@@ -2,19 +2,36 @@
 use super::*;
 
 #[test]
-fn parallel_receiver_work_is_bounded_and_interleaved() {
-    let assignments = parallel_map(144, 12, None, |index| {
-        let name = std::thread::current().name().map(str::to_owned);
-        (index, name)
-    })
-    .expect("worker assignment");
-    for (index, (actual_index, name)) in assignments.iter().enumerate() {
-        assert_eq!(*actual_index, index);
-        assert_eq!(
-            name.as_deref(),
-            Some(format!("transport-solve-{}", index % 12).as_str())
-        );
+fn parallel_receiver_work_is_bounded_exactly_once_and_ordered() {
+    for workers in [2, 12, 64] {
+        let executions: Vec<_> = (0..144)
+            .map(|_| std::sync::atomic::AtomicUsize::new(0))
+            .collect();
+        let assignments = parallel_map(executions.len(), workers, None, |index| {
+            executions[index].fetch_add(1, Ordering::Relaxed);
+            let name = std::thread::current().name().map(str::to_owned);
+            (index, name)
+        })
+        .expect("worker assignment");
+        assert_eq!(assignments.len(), executions.len());
+        for (index, (actual_index, name)) in assignments.iter().enumerate() {
+            assert_eq!(*actual_index, index);
+            assert_eq!(executions[index].load(Ordering::Relaxed), 1);
+            let worker = name
+                .as_deref()
+                .and_then(|name| name.strip_prefix("transport-solve-"))
+                .and_then(|suffix| suffix.parse::<usize>().ok())
+                .expect("named transport worker");
+            assert!(worker < workers.min(MAX_TRANSPORT_WORKERS));
+        }
     }
+    let caller = std::thread::current().id();
+    let serial = parallel_map(144, 1, None, |index| (index, std::thread::current().id()))
+        .expect("serial fallback");
+    assert_eq!(
+        serial,
+        (0..144).map(|index| (index, caller)).collect::<Vec<_>>()
+    );
 }
 
 fn probe_charts() -> Vec<(LightmapPatch, Chart)> {
