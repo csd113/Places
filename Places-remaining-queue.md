@@ -90,6 +90,23 @@ Reuse the current scene snapshot and indexed posed-character data for one cohere
 
 ## Audio, HUD and environment work
 
+### 62. Give all humanoid NPCs the same default animation set
+Finish the Mall stocking Feltling's pickup, walking carry, and placement first. Use the Dot's cloud Blender for animation authoring. Bind real motions to each current humanoid rig and enforce the same inventory for future rigs:
+
+1. Relaxed idle, weight shift, look around, notice, and turn to face.
+2. Walk, jog, run, start, stop, turn in place, sidestep, and step back.
+3. Crouch down, crouch idle and walk, stand up, ascend and descend stairs, step over a low obstacle, land, and regain balance.
+4. Sit down, seated idle/look/talk, lean forward, and stand up.
+5. Reach and pick up from the floor or a surface; one- and two-handed idle and walking carry; place down, hand over, drop, and throw.
+6. Open and close doors, press buttons, pull levers, operate machines, lean on counters, and stock shelves.
+7. Wave, nod, shake head, point, beckon, shrug, and talk/listen with small gestures.
+
+The suggested reactions and floor get-up set is not a default requirement; do not remove existing specialized motions. Verify the roster, retargeting and actual motion playback, including hand-to-prop contact and seat height. Do not expose clips a rig cannot play or increase unconditional work for inactive actors. No Mall export or full bake for this check.
+
+### 63. Give every character entity physics-driven ragdolls
+Cover all current character rigs, including non-humanoid creatures, and provide a validation path for future characters. Verify the handoff from live pose, collision profiles, joint limits, stable rest, interrupts, resets and cleanup. Keep this distinct from humanoid animation parity; a baked fall does not replace physics. Use the Dot's Blender for any required asset authoring. This is follow-up scope, not a prerequisite for publishing the finished, unbaked Mall.
+
+
 ## Closed experiment: editor automation API
 
 **Failed and closed.** The Windows shop-light preflight at GPT‑6.2 Sol High produced identical edits and one-step Undo/Redo, but the paired API used 684,406 whole-task tokens versus 308,293 for Desktop Computer Use. The optimized rerun measured the Desktop arm at 306,802 tokens. Its API attempt ended before pairing or editing and spent 422,346 tokens, so it did not yield a valid optimized pair. No formal cohort ran. The API and its planned follow-ups are retired; native editor workflows remain supported.
