@@ -91,7 +91,7 @@ Reuse the current scene snapshot and indexed posed-character data for one cohere
 ## Audio, HUD and environment work
 
 ### 62. Give all humanoid NPCs the same default animation set
-Finish the Mall stocking Feltling's pickup, walking carry, and placement first. Use the Dot's cloud Blender for animation authoring. Bind real motions to each current humanoid rig and enforce the same inventory for future rigs:
+Finish the Mall stocking Feltling's pickup, walking carry, and placement first. Use the Dot's cloud Blender for animation authoring. Keep the existing mannequin clips and their playback unchanged. Reuse compatible motions, retarget copies when required by another rig, and craft only missing motions. Bind real motions to each current humanoid rig and enforce the same inventory for future rigs:
 
 1. Relaxed idle, weight shift, look around, notice, and turn to face.
 2. Walk, jog, run, start, stop, turn in place, sidestep, and step back.
