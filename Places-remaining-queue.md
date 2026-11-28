@@ -31,6 +31,63 @@ Reuse validated scene data when opening and saving. Reuse validated source snaps
 ### 44. Keep light, trigger, and water references stable across edits
 Normalize blank IDs consistently between the editor and runtime. Preserve existing ID references when an edit deletes or reorders entries, including positional water IDs where applicable. Keep array order and numeric precision intact. Verify targets still resolve to the same objects after supported edits, undo, and reopen.
 
+## Runtime FPS audit follow-ups
+
+Audit baseline: [`710e0474`](https://github.com/csd113/Places/commit/710e04741c88f6a9745d83e9f26aba7325be75f2). These are desktop runtime items, not GitHub issue numbers. They do not reopen the bottle fixes already measured separately: batching fracture renderer updates, caching moving-prop wake sweeps, and batching fracture-only physics query refresh. Use a baseline that already includes those fixes when benchmarking overlapping hot paths.
+
+**Required for every item below.** Run a fresh, independent **GPT-6.2 Sol Medium code review** on the exact diff or commit. Resolve blocking findings and have subsequent code changes re-reviewed. Prove an **individual, repeatable in-game FPS gain** with a paired release-build A/B that isolates this item from other optimizations. Use repeat runs on the same hardware, editor-authored workload, camera path, simulation workload, resolution, renderer options, and instrumentation. Disable V-sync, frame caps, and verbose traces; record actual presentation mode and physical drawable size and verify the run is not refresh-capped. Record baseline and candidate FPS plus p50/p95/p99 frame times, worst hitch, and a counter or sub-timer confirming the intended work was reduced. Check an unaffected control scene for regressions and preserve visuals, physics, and gameplay. The improvement must exceed run-to-run variation; fewer calls, a faster microbenchmark, or a combined gain do not pass. If the targeted workload cannot show a repeatable FPS gain, leave the item unaccepted and do not land the optimization on that evidence. No full Mall bake or export for these checks.
+
+### 45. Reuse unchanged moving-object shadow data
+Profile caster synchronization separately from receiver refresh and lighting samples. Reuse caster records and inverses where transforms and mesh identity match; only sweep mesh residency for membership changes. Preserve old/new dirty bounds, self-exclusion, ordering, and shadow transmission. Compare one and many moving casters among stationary ones (`render/common/dynamic_visibility.rs`).
+
+### 46. Compute receiver bounds once per lighting update
+Reuse each receiver's world bounds across dirty-region comparisons. Preserve fast paths, invalidation, and cached visibility. Count bounds transforms and region tests with scattered movers and stable receivers (`lighting/receiver_refresh.rs`).
+
+### 47. Reuse instanced visibility per draw group and view
+Index slot-to-group membership and reuse visible instance runs across compatible submeshes and statistics. Check the static instance path too. Preserve material compatibility, draw order, and separate camera, shadow, and reflection views. Count membership probes, cull tests, and CPU draw encoding (`render/wgpu/dynamic.rs`, `render/wgpu/world.rs`).
+
+### 48. Skip detailed visibility statistics when no one requests them
+Avoid repeating post-submit geometry visibility scans in ordinary play. Keep benchmark and opt-in diagnostic counters fresh and semantically identical. Measure the normal path with instrumentation independent of the detailed-statistics switch (`render/wgpu/renderer.rs`).
+
+### 49. Skip heavy/light solver-profile pair checks that cannot qualify
+Use actual eligible body masses to rule out threshold crossings before computing swept bounds or scanning pairs; profile local candidate filtering for genuinely mixed masses. Preserve the 32x/256x thresholds, first-contact expansion, held/sleep rules, and hysteresis. Measure equal-mass and mixed stacks and record pair checks (`physics/contact_solver.rs`).
+
+### 50. Refresh only changed collision bounds during ordinary physics steps
+Track dirty handles and refresh at the existing query deadlines. Remove provably duplicate player pose writes and avoid mutably touching unchanged door/NPC proxies. Verify new and re-enabled bodies, carry previews, crouching, mechanism motion, and rays still see current bounds. Count visits vs. changed bounds before wake checks, within substeps, and after solving (`physics/world.rs`, `physics/collision.rs`).
+
+### 51. Limit player wake checks to nearby dormant bodies
+Use a conservative spatial query rather than checking all dormant props, retaining the exact contact and penetration tests and stable key order. Keep the all-dormant wake path working. Compare crowded rooms with most props far from the player (`physics/activation.rs`).
+
+### 52. Resolve Tall Guest prop release identities once
+Eliminate the repeated linear body-to-entity scan by sharing the lookup with prop observation or indexing stable body keys. Preserve handle generations, release serials, and held, reset, and despawn behavior. Measure 32/128/256 props with and without a Guest (`entities/mod.rs`, `game/app/item_runtime.rs`).
+
+### 53. Avoid duplicate actor-frame publication
+Track actual pose and visual changes and coalesce complete list rebuilds only where no intervening gameplay consumer needs the intermediate state. Test an idle Feltling with an active route or fade; preserve action, route, mechanism, and reset ordering (`entities/mod.rs`, `game/mod.rs`).
+
+### 54. Skip unneeded swept trigger snapshots and reuse bounds
+Compute identical bounds once and build full swept paths only for actual item-aware trigger consumers. Keep current transform and release observations needed elsewhere. Compare no triggers, player-only triggers, and item triggers; preserve swept crossing and ordered occupancy edges (`physics/trigger_path.rs`, `entities/volumes.rs`).
+
+### 55. Reduce repeated prop pose and visibility lookups
+Use stable ID-to-slot lookup and avoid redundant unchanged publications where safe. Preserve first poses, interpolation, visibility changes, restoration, globe effects, and reindexing. Count lookup probes and time this narrow path separately from dynamic lighting (`game/app/item_runtime.rs`, `render/wgpu/renderer.rs`).
+
+### 56. Reuse bounds and unchanged uniform data in dynamic GPU sync
+Profile the CPU assembly pass and reuse exact cached world bounds. Only pursue dirty-input tracking if measures justify it; preserve blacklight, caustics, receiver gains, and existing GPU write deduplication. Measure CPU assembly and committed upload bytes separately (`render/wgpu/dynamic.rs`).
+
+### 57. Gate optional contact bookkeeping on actual demand
+Avoid repeated linear pair deduplication for unused trace and bowling data, or use indexed bounded entries where capture is needed. Preserve hit/audio/onset processing, max impulse, caps, and stable order. Compare normal play with traces off against an active bowling rack (`physics/world.rs`, `game/app/mannequin_bowling.rs`).
+
+### 58. Skip water response scans on worlds with no water
+Short-circuit prop-water processing when there are truly no water volumes. Do not treat authored but disabled volumes the same; retain wet/dry transition cleanup. Compare a dry prop-heavy fixture and verify enabled/disabled water behavior in a control (`physics/water.rs`).
+
+### 59. Reuse collision context across Feltlings and Tall Guests
+Reuse invariant door, collider, and locomotion data, build orphan-release context only when needed, and skip empty Guest work where no publication is required. Preserve self/prey filters and the order in which later actors see earlier accepted motion. Count allocations and copied records (`entities/feltlings.rs`, `entities/mod.rs`).
+
+### 60. Avoid eager visibility rays when scripts do not need them
+Resolve or memoize visibility on demand against the same pre-script snapshot. Preserve scripted Patrol's separate consumer, original ray semantics, and moving-door visibility. Compare scripts that query actors with ones that do not (`entities/mod.rs`, `ai/perception.rs`, `ai/tasks.rs`).
+
+### 61. Share visibility setup across flashlight rays
+Reuse the current scene snapshot and indexed posed-character data for one coherent ray batch. Keep individual rays, self-exclusion, and invalidation after scene mutations. Measure with the flashlight active and multiple responding actors; preserve visual and gameplay results (`render/wgpu/renderer.rs`, `lighting/flashlight.rs`).
+
 ## Audio, HUD and environment work
 
 ## Closed experiment: editor automation API
