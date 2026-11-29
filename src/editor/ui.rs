@@ -9,7 +9,7 @@ use super::document::{ObjectId, ObjectKind};
 mod bake_progress;
 pub(super) mod components;
 pub(super) mod dock;
-mod gameplay;
+pub(super) mod gameplay;
 mod geometry;
 mod inspector;
 pub(super) mod library;
@@ -104,6 +104,10 @@ pub(super) enum Action {
     NavAllFloors,
     NavClear,
     Create,
+    OpenPhysicsProp,
+    TogglePhysicsPropLock,
+    TogglePhysicsPropPickup,
+    PlacePhysicsProp,
     Gameplay,
     GameplayActions,
     Components(usize),

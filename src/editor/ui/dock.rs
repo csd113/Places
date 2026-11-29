@@ -191,6 +191,14 @@ fn left(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
             Action::Add(ObjectKind::Prop),
             open,
         );
+        button(
+            v,
+            hits,
+            [5.0, 200.0, 94.0, 13.0],
+            "Physics Prop >",
+            Action::OpenPhysicsProp,
+            open,
+        );
     }
     if app.compile.is_some() || app.viewport.local_progress().is_some() {
         return;
