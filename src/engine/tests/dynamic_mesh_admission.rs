@@ -756,3 +756,213 @@ fn water_pose_events_coalesce_retire_and_reuse_their_bounded_allocation() -> Res
     );
     Ok(())
 }
+
+// Unlike receiver lifecycle coverage, this one-triangle fixture checks exact
+// blended transmission, shared-mesh self exclusion and failed pose rollback
+// directly, without assets, GPU, or map baking.
+#[test]
+fn item45_exact_blend_through_shadow_sync_lifecycle() -> Result<(), String> {
+    use crate::engine::render::common::dynamic_visibility::DynamicVisibility;
+
+    let mut scene = DynamicScene::new();
+    let mesh = scene
+        .register_model(
+            "half-transparent",
+            &triangle(),
+            Vec::new(),
+            &[MaterialAlpha::blend(0.5)],
+        )
+        .ok_or("model refused")?;
+    let (from, to) = ([0.125, 0.25, -1.0], [0.125, 0.25, 2.0]);
+    let near = scene
+        .spawn_registered(mesh, [0.0; 3], SpawnOrientation::YAW_ONLY, 0.0, 1.0)
+        .ok_or("near caster refused")?;
+    let far = scene
+        .spawn_registered(mesh, [0.0, 0.0, 1.0], SpawnOrientation::YAW_ONLY, 0.0, 1.0)
+        .ok_or("far caster refused")?;
+    let mut visibility = DynamicVisibility::new();
+    let expected = |vis: &DynamicVisibility, excluded, fraction: f32| {
+        assert_eq!(
+            vis.transmittance(from, to, excluded).to_bits(),
+            fraction.to_bits()
+        );
+    };
+    assert!(visibility.sync(&scene)?);
+    assert!(!visibility.sync(&scene)?);
+    expected(&visibility, None, 0.25);
+    expected(&visibility, Some(near), 0.5);
+    expected(&visibility, Some(far), 0.5);
+    let initial = visibility.revision();
+
+    let start_near = scene.get(near).ok_or("near missing")?.world_bounds();
+    assert!(scene.set_transform(near, [5.0, 0.0, 0.0], 0.0, 1.0));
+    let end_near = scene.get(near).ok_or("near missing")?.world_bounds();
+    assert!(scene.set_transform(far, [0.0, 0.0, 1.0], 0.0, f32::MIN_POSITIVE));
+    assert!(visibility.sync(&scene).is_err());
+    assert_eq!(visibility.revision(), initial);
+    expected(&visibility, None, 0.25);
+    assert!(scene.set_transform(far, [0.0, 0.0, 1.0], 0.0, 1.0));
+    assert!(visibility.sync(&scene)?);
+    assert_eq!(
+        visibility.changed_regions_since(initial),
+        Some([start_near, end_near].as_slice()),
+    );
+    expected(&visibility, None, 0.5);
+    expected(&visibility, Some(far), 1.0);
+
+    let moved = visibility.revision();
+    let start_far = scene.get(far).ok_or("far missing")?.world_bounds();
+    assert!(scene.despawn(far));
+    assert!(visibility.sync(&scene)?);
+    assert_eq!(
+        visibility.changed_regions_since(moved),
+        Some([start_far].as_slice())
+    );
+    expected(&visibility, None, 1.0);
+    assert_eq!(visibility.stats().meshes, 1);
+    assert!(scene.despawn(near));
+    assert!(visibility.sync(&scene)?);
+    assert_eq!(visibility.stats().meshes, 0);
+    Ok(())
+}
+
+fn assert_rejected_caster_publication(
+    visibility: &mut crate::engine::render::common::dynamic_visibility::DynamicVisibility,
+    scene: &DynamicScene,
+    excluded: super::DynamicId,
+    changes_from: u64,
+) {
+    let (from, to) = ([0.125, 0.25, -1.0], [0.125, 0.25, 2.0]);
+    let snapshot = |vis: &crate::engine::render::common::dynamic_visibility::DynamicVisibility| {
+        let stats = vis.stats();
+        (
+            vis.revision(),
+            vis.changed_bounds_since(changes_from),
+            vis.changed_regions_since(changes_from).map(<[_]>::to_vec),
+            [None, Some(excluded)].map(|id| vis.transmittance(from, to, id).to_bits()),
+            [
+                stats.casters,
+                stats.meshes,
+                stats.triangles,
+                stats.model_builds,
+            ],
+            stats.preparation_millis.to_bits(),
+        )
+    };
+    let before = snapshot(visibility);
+    assert!(
+        visibility.sync(scene).is_err(),
+        "a visible caster with an invalid inverse must reject the update"
+    );
+    assert_eq!(snapshot(visibility), before, "failed sync published state");
+}
+
+// Protects transactional membership publication when a valid new mesh precedes
+// an invalid caster, and when visibility changes do not bump the scene revision.
+// Two triangle meshes cover rejected updates and successful recovery, including
+// ordered exact bounds and reuse of hidden geometry, with no assets or bake.
+#[test]
+fn rejected_caster_membership_leaves_last_publication_intact() -> Result<(), String> {
+    use crate::engine::render::common::dynamic_visibility::DynamicVisibility;
+
+    let mut scene = DynamicScene::new();
+    let glass = scene
+        .register_model(
+            "glass",
+            &triangle(),
+            Vec::new(),
+            &[MaterialAlpha::blend(0.5)],
+        )
+        .ok_or("glass refused")?;
+    let other = scene
+        .register_model("other", &triangle(), Vec::new(), &[])
+        .ok_or("other mesh refused")?;
+    let mut spawn = |mesh, location| {
+        scene
+            .spawn_registered(mesh, location, SpawnOrientation::YAW_ONLY, 0.0, 1.0)
+            .ok_or("caster refused")
+    };
+    let near = spawn(glass, [0.0; 3])?;
+    let far_at = [0.0, 0.0, 1.0];
+    let far = spawn(glass, far_at)?;
+    let mut visibility = DynamicVisibility::new();
+    let before_first = visibility.revision();
+    assert!(visibility.sync(&scene)?);
+    let before_admission = visibility.revision();
+
+    let mut spawn_other = |location| {
+        scene
+            .spawn_registered(other, location, SpawnOrientation::YAW_ONLY, 0.0, 1.0)
+            .ok_or("new caster refused")
+    };
+    let first = spawn_other([4.0, 0.0, 0.0])?;
+    let second_at = [5.0, 0.0, 0.0];
+    let second = spawn_other(second_at)?;
+    assert!(scene.set_transform(second, second_at, 0.0, f32::MIN_POSITIVE));
+    assert_rejected_caster_publication(&mut visibility, &scene, near, before_first);
+    assert!(scene.set_transform(second, second_at, 0.0, 1.0));
+    assert!(visibility.sync(&scene)?);
+    let bounds = |current: &DynamicScene, id| {
+        current
+            .get(id)
+            .map(super::DynamicObject::world_bounds)
+            .ok_or("missing caster")
+    };
+    let admitted = [bounds(&scene, first)?, bounds(&scene, second)?];
+    assert_eq!(
+        visibility.changed_regions_since(before_admission),
+        Some(admitted.as_slice())
+    );
+    assert_eq!(visibility.stats().model_builds, 2, "one build per mesh");
+    let before_hide = visibility.revision();
+
+    assert!(scene.set_visible(near, false));
+    assert!(scene.set_transform(far, far_at, 0.0, f32::MIN_POSITIVE));
+    assert_rejected_caster_publication(&mut visibility, &scene, near, before_admission);
+    assert!(scene.set_transform(far, far_at, 0.0, 1.0));
+    assert!(visibility.sync(&scene)?);
+    let near_bounds = bounds(&scene, near)?;
+    assert_eq!(
+        visibility.changed_regions_since(before_hide),
+        Some([near_bounds].as_slice())
+    );
+    let before_restore = visibility.revision();
+
+    let far_before = bounds(&scene, far)?;
+    assert!(scene.set_transform(far, [5.0, 0.0, 1.0], 0.0, 1.0));
+    assert!(scene.set_transform(near, [0.0; 3], 0.0, f32::MIN_POSITIVE));
+    assert!(scene.set_visible(near, true));
+    assert_rejected_caster_publication(&mut visibility, &scene, far, before_hide);
+    assert!(scene.set_transform(near, [0.0; 3], 0.0, 1.0));
+    assert!(visibility.sync(&scene)?);
+    let far_after = bounds(&scene, far)?;
+    let restored = [far_before, near_bounds, far_after];
+    assert_eq!(
+        visibility.changed_regions_since(before_restore),
+        Some(restored.as_slice())
+    );
+    assert_eq!(
+        visibility.changed_bounds_since(before_restore),
+        Some(far_before.union(&near_bounds).union(&far_after))
+    );
+
+    assert!(scene.set_visible(first, false));
+    assert!(scene.set_visible(second, false));
+    assert!(visibility.sync(&scene)?);
+    assert_eq!(visibility.stats().meshes, 2, "hidden mesh stays resident");
+    assert!(scene.set_visible(second, true));
+    assert!(scene.set_visible(first, true));
+    let hidden = visibility.revision();
+    assert!(visibility.sync(&scene)?);
+    assert_eq!(
+        visibility.changed_regions_since(hidden),
+        Some(admitted.as_slice()),
+        "restore follows scene order, not the order of visibility calls"
+    );
+    assert_eq!(
+        visibility.stats().model_builds,
+        2,
+        "restore does not build either mesh"
+    );
+    Ok(())
+}
