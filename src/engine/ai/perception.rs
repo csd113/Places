@@ -8,14 +8,110 @@
 //! leaves. Both are evaluated on a staggered interval per agent by
 //! [`crate::engine::ai::AiWorld`], never as a global per-frame scan.
 
+use std::cell::Cell;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
 use glam::Vec3;
 
 use crate::engine::collision::{DoorCollider, WallAabb, ray_aabb_entry};
 use crate::engine::collision_index::CollisionIndex;
-use crate::engine::door::Doors;
+use crate::engine::door::{DoorRuntime, Doors};
+use crate::engine::entities::WorldContext;
 use crate::engine::entities::id::EntityHandle;
 
 use super::{AiAgent, AiTickContext};
+
+/// One observation boundary for both Luau actor reads and scripted Patrol.
+#[derive(Default)]
+pub(crate) struct ActorSight {
+    actors: Vec<ActorSightSample>,
+    eye: Vec3,
+    leaves: Vec<DoorCollider>,
+    solids: Vec<WallAabb>,
+    statics: Option<(Arc<Vec<WallAabb>>, CollisionIndex)>,
+}
+
+struct ActorSightSample {
+    handle: EntityHandle,
+    torso: Vec3,
+    visible: Cell<Option<bool>>,
+}
+
+impl ActorSight {
+    pub(crate) fn clear(&mut self) {
+        self.actors.clear();
+    }
+
+    /// Snapshot only what the original player-to-torso ray read. This survives
+    /// the sim tick for input, hints, and other handlers that run between ticks.
+    pub(crate) fn capture(
+        &mut self,
+        ctx: &WorldContext<'_>,
+        shared_walls: Option<&Arc<Vec<WallAabb>>>,
+        agents: &[AiAgent],
+        doors: &Doors,
+        solids: &[WallAabb],
+    ) {
+        if !self.statics.as_ref().is_some_and(|(previous, _)| {
+            shared_walls.is_some_and(|walls| Arc::ptr_eq(previous, walls))
+        }) {
+            let walls = shared_walls.map_or_else(|| Arc::new(ctx.walls.to_vec()), Arc::clone);
+            self.statics = Some((walls, ctx.index.fork()));
+        }
+        self.eye = ctx.eye;
+        self.leaves.clear();
+        self.leaves
+            .extend(doors.into_iter().map(DoorRuntime::collider));
+        self.solids.clear();
+        self.solids.extend_from_slice(solids);
+        self.actors
+            .extend(agents.iter().map(|agent| ActorSightSample {
+                handle: agent.handle,
+                torso: Vec3::new(
+                    agent.position.x,
+                    agent.profile.height.mul_add(0.6, agent.position.y),
+                    agent.position.z,
+                ),
+                visible: Cell::new(None),
+            }));
+        self.actors.sort_unstable_by_key(|actor| actor.handle);
+    }
+
+    pub(crate) fn visible(&self, handle: EntityHandle, deferred_ns: Option<&AtomicU64>) -> bool {
+        let Some(actor) = self
+            .actors
+            .binary_search_by_key(&handle, |sample| sample.handle)
+            .ok()
+            .and_then(|slot| self.actors.get(slot))
+        else {
+            return false;
+        };
+        if let Some(visible) = actor.visible.get() {
+            return visible;
+        }
+        let Some((walls, index)) = &self.statics else {
+            return false;
+        };
+        let started = deferred_ns.map(|_| Instant::now());
+        let visible = sight_clear_with_solids(
+            index,
+            walls,
+            &self.leaves,
+            &self.solids,
+            self.eye,
+            actor.torso,
+            false,
+        );
+        if let Some((ray_start, deferred)) = started.zip(deferred_ns) {
+            let elapsed = u64::try_from(ray_start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            let _previous = deferred.fetch_add(elapsed, Ordering::Relaxed);
+        }
+        actor.visible.set(Some(visible));
+        visible
+    }
+}
 
 /// How long a stimulus stays audible, in seconds.
 pub const STIMULUS_TTL_S: f32 = 3.0;

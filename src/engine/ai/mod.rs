@@ -762,7 +762,8 @@ pub struct AiTickContext<'a> {
     pub sight_obstacle_keys: &'a [u64],
     /// Bounded observed physical/object identities, refreshed at perception cadence.
     pub objects: &'a [tasks::AiObject],
-    pub player_visible: &'a [EntityHandle],
+    /// Optional pre-script player-to-actor observation for scripted Patrol.
+    pub player_sight: Option<&'a dyn Fn(EntityHandle) -> bool>,
     pub use_acks: &'a [tasks::UseAck],
 }
 

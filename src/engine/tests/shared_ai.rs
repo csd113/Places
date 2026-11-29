@@ -86,7 +86,7 @@ impl Fixture {
                 sight_obstacles: &self.obstacles,
                 sight_obstacle_keys: &self.obstacle_keys,
                 objects: &self.objects,
-                player_visible: &[],
+                player_sight: None,
                 use_acks: &self.acks,
             },
             &mut out,

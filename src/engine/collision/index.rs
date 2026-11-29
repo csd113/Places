@@ -24,6 +24,7 @@
 //! average occupancy stays near one box per cell.
 
 use std::cell::{Cell, RefCell};
+use std::sync::Arc;
 
 use glam::Vec3;
 
@@ -51,6 +52,13 @@ const MAX_CELLS: u64 = 1 << 20;
 /// back to visiting every box, which is always correct.
 const MAX_RAY_SAMPLES: f32 = 1_000_000.0;
 
+struct CellLists {
+    /// `cells + 1` offsets into [`Self::items`].
+    starts: Vec<u32>,
+    /// Box indices, cell-major.
+    items: Vec<u32>,
+}
+
 /// A box index and the cell lists it belongs to, in compressed sparse row form.
 pub struct CollisionIndex {
     cell_m: f32,
@@ -58,10 +66,7 @@ pub struct CollisionIndex {
     origin_z: f32,
     cells_x: u32,
     cells_z: u32,
-    /// `cells + 1` offsets into [`Self::items`].
-    starts: Vec<u32>,
-    /// Box indices, cell-major.
-    items: Vec<u32>,
+    lists: Option<Arc<CellLists>>,
     /// One stamp per box, so a query can visit each box once.
     stamps: Vec<Cell<u32>>,
     /// The current query stamp; bumped at the start of every traversal.
@@ -86,8 +91,7 @@ impl CollisionIndex {
             origin_z: 0.0,
             cells_x: 0,
             cells_z: 0,
-            starts: Vec::new(),
-            items: Vec::new(),
+            lists: None,
             stamps: Vec::new(),
             stamp: Cell::new(0),
             scratch: RefCell::new(Vec::new()),
@@ -178,12 +182,28 @@ impl CollisionIndex {
             origin_z: min_z,
             cells_x,
             cells_z,
-            starts,
-            items,
+            lists: (!items.is_empty()).then(|| Arc::new(CellLists { starts, items })),
             stamps: (0..boxes_len).map(|_| Cell::new(0)).collect(),
             stamp: Cell::new(0),
             scratch: RefCell::new(Vec::new()),
             boxes: boxes_len,
+        }
+    }
+
+    /// Retains the exact immutable cell layout for a separate observation.
+    /// Each reader gets its own traversal stamps and scratch.
+    pub(crate) fn fork(&self) -> Self {
+        Self {
+            cell_m: self.cell_m,
+            origin_x: self.origin_x,
+            origin_z: self.origin_z,
+            cells_x: self.cells_x,
+            cells_z: self.cells_z,
+            lists: self.lists.clone(),
+            stamps: (0..self.boxes).map(|_| Cell::new(0)).collect(),
+            stamp: Cell::new(0),
+            scratch: RefCell::new(Vec::new()),
+            boxes: self.boxes,
         }
     }
 
@@ -201,7 +221,7 @@ impl CollisionIndex {
     /// True when the index carries no boxes; every query visits nothing.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.items.is_empty()
+        self.lists.is_none()
     }
 
     /// Boxes indexed.
@@ -427,18 +447,21 @@ impl CollisionIndex {
 
     /// Appends every not-yet-stamped box of the cell rectangle to `out`.
     fn collect_cells(&self, range: (u32, u32, u32, u32), stamp: u32, out: &mut Vec<u32>) {
+        let Some(lists) = &self.lists else {
+            return;
+        };
         for z in range.1..=range.3 {
             for x in range.0..=range.2 {
                 let slot = cell_slot(x, z, self.cells_x);
-                let start = self.starts.get(slot).copied().unwrap_or(0);
-                let end = self
+                let start = lists.starts.get(slot).copied().unwrap_or(0);
+                let end = lists
                     .starts
                     .get(slot.saturating_add(1))
                     .copied()
                     .unwrap_or(start);
                 for item in start..end {
                     let Some(&box_index) =
-                        self.items.get(usize::try_from(item).unwrap_or(usize::MAX))
+                        lists.items.get(usize::try_from(item).unwrap_or(usize::MAX))
                     else {
                         continue;
                     };

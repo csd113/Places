@@ -738,7 +738,8 @@ fn cross_level_rider_admission_preserves_cabin_pose_or_rejects() -> Result<(), S
             // The same record must reject a blocked exact position, rather
             // than silently moving the player to the cabin centre.
             let mut blocked = port_game(&def);
-            blocked.walls.push(crate::engine::collision::WallAabb {
+            let mut blocked_walls = blocked.walls().to_vec();
+            blocked_walls.push(crate::engine::collision::WallAabb {
                 min_x: expected.x - 0.2,
                 max_x: expected.x + 0.2,
                 min_z: expected.z - 0.2,
@@ -747,8 +748,7 @@ fn cross_level_rider_admission_preserves_cabin_pose_or_rejects() -> Result<(), S
                 max_y: 9.0,
                 step_up: 0.0,
             });
-            blocked.collision_index =
-                crate::engine::collision_index::CollisionIndex::build(&blocked.walls);
+            blocked.set_walls(blocked_walls);
             let previous = blocked.player_position;
             assert!(blocked.arrive_elevator_from(&arrival).is_err());
             assert_eq!(blocked.player_position, previous);

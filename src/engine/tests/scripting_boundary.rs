@@ -26,6 +26,7 @@ fn read_only_host_queries_have_a_hard_count_budget() -> Result<(), String> {
     let points = BTreeSet::new();
     let groups = BTreeSet::new();
     let calls = Cell::new(0usize);
+    let deferred_sight_ns = std::sync::atomic::AtomicU64::new(0);
     let completion = Cell::new(CampaignChange::None);
     // Isolate the hard count boundary from cooperative wall deadlines: an
     // overloaded CI worker must still exercise the native guard itself.
@@ -39,6 +40,7 @@ fn read_only_host_queries_have_a_hard_count_budget() -> Result<(), String> {
             &points,
             &groups,
             &calls,
+            &deferred_sight_ns,
             &completion,
             32,
         )?;
@@ -191,6 +193,7 @@ fn named_runtime_lifecycle_refuses_authored_deletion_and_queries_live_items() ->
     let groups = BTreeSet::new();
     for cycle in 0_u8..2 {
         let calls = Cell::new(0usize);
+        let deferred_sight_ns = std::sync::atomic::AtomicU64::new(0);
         let completion = Cell::new(CampaignChange::None);
         module
             .lua
@@ -204,6 +207,7 @@ fn named_runtime_lifecycle_refuses_authored_deletion_and_queries_live_items() ->
                     &points,
                     &groups,
                     &calls,
+                    &deferred_sight_ns,
                     &completion,
                     8,
                 )?;
@@ -238,6 +242,7 @@ fn named_runtime_lifecycle_refuses_authored_deletion_and_queries_live_items() ->
                     &points,
                     &groups,
                     &calls,
+                    &deferred_sight_ns,
                     &completion,
                     8,
                 )?;

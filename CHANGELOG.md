@@ -121,6 +121,12 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Check scripted actor visibility only when requested and reuse results within
+  the original snapshot. On the tested Mac workloads, this saved 10.94 µs per
+  frame with no actor reads and 5.98 µs with repeated reads, and cut rays from
+  12 to zero and four respectively. Distinct reads cost about 0.55 µs more per
+  frame. Whole-frame means stayed within 1.5%; repeated-read p95 rose about
+  0.2 ms. No overall FPS gain was demonstrated.
 - Skip full prop movement histories when no trigger needs them, without changing
   what scripts and the Tall Guest can observe. Mac tests saved 3.90–5.93 µs of
   CPU time per frame in the affected scenes.

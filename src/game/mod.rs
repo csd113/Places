@@ -429,7 +429,7 @@ pub struct Game {
     pub player_yaw: f32,
     configured_walk_speed: f32,
     pub player_pitch: f32,
-    pub walls: Vec<WallAabb>,
+    walls: std::sync::Arc<Vec<WallAabb>>,
     /// The spatial index over [`Game::walls`], rebuilt whenever the wall list
     /// is replaced. It only narrows the candidate set for movement, support,
     /// headroom, routes and aiming; the exact predicates still decide the
@@ -605,7 +605,7 @@ impl Game {
             player_yaw: spawn_yaw.rem_euclid(TWO_PI),
             player_pitch: 0.0,
             collision_index: CollisionIndex::build(&world.walls),
-            walls: world.walls,
+            walls: std::sync::Arc::new(world.walls),
             floor: world.floor,
             ceiling: world.ceiling,
             water: world.water,
@@ -765,8 +765,7 @@ impl Game {
     /// re-seeds every trigger volume from the spawn position.
     pub fn reset_level(&mut self, spawn_pos: Vec3, spawn_yaw: f32, world: CollisionWorld) {
         self.ground_surfaces = world.ground_surfaces;
-        self.walls = world.walls;
-        self.collision_index = CollisionIndex::build(&self.walls);
+        self.set_walls(world.walls);
         self.floor = world.floor;
         self.water = world.water;
         self.ceiling = world.ceiling;
@@ -967,7 +966,9 @@ impl Game {
             floor: &self.floor,
             index: &self.collision_index,
         };
-        let tick = self.world.tick_with_routes(&ctx, &routes);
+        let tick = self
+            .world
+            .tick_with_routes(&ctx, &routes, Some(&self.walls));
         self.last_tick = tick;
         if tick.player_reset {
             // `reset_to_start` ends the frame: the player is at the spawn and
@@ -2037,10 +2038,9 @@ impl Game {
     /// Replaces the wall set and rebuilds the index in one step.
     ///
     /// Any caller that edits the collision world after construction (tests and
-    /// future level mutations) must use this rather than pushing onto
-    /// [`Game::walls`], so the index can never go stale.
+    /// future level mutations) must use this so the index can never go stale.
     pub fn set_walls(&mut self, walls: Vec<WallAabb>) {
-        self.walls = walls;
+        self.walls = std::sync::Arc::new(walls);
         self.collision_index = CollisionIndex::build(&self.walls);
     }
 
@@ -2765,7 +2765,7 @@ impl Game {
                 candidates.push(Vec3::new(x, origin.y, z));
             }
         }
-        for wall in &self.walls {
+        for wall in self.walls.iter() {
             if wall.max_y <= origin.y + CONTACT_EPS
                 || wall.min_y >= origin.y + self.body_height() - CONTACT_EPS
                 || !wall.overlaps_disc(origin.x, origin.z, self.body_half() - CONTACT_EPS)
