@@ -449,10 +449,12 @@ fn manifest_publication_checks_exact_pretty_bytes_before_replacing_or_staging() 
     Ok(())
 }
 
-// Exercise the final disk boundary independently of the edit gate. Neither
-// stale typed cache nor an otherwise valid project can admit bad raw identity.
+// Invalid display metadata must never enter the validated raw/typed pair that
+// Save and Save All reuse. An unrelated accepted edit is still saveable.
 #[test]
-fn save_rechecks_authored_identity_before_replacing_source() -> Result<(), String> {
+fn save_reuses_only_validated_authored_identity() -> Result<(), String> {
+    use super::persistence::RAW_VALIDATION_CALLS;
+
     let (_fixture, mut doc) = Project::create("identity")?;
     let path = doc.project.resolve(&doc.manifest().level(None)?.source)?;
     let before = read(&path)?;
@@ -470,32 +472,30 @@ fn save_rechecks_authored_identity_before_replacing_source() -> Result<(), Strin
             "package author contains control characters",
         ),
     ] {
-        doc.selected.raw = valid.clone();
+        let mut invalid_scene = valid.clone();
         drop(
-            doc.selected
-                .raw
+            invalid_scene
                 .as_object_mut()
                 .ok_or("Invalid starter scene")?
                 .insert(field.into(), json!(invalid)),
         );
-        for result in [doc.save(), doc.save_all()] {
-            let error = result
-                .err()
-                .ok_or("Invalid member identity was published")?;
-            assert!(
-                error.contains(&*path.to_string_lossy()) && error.contains(message),
-                "{error}"
-            );
-        }
+        let error = doc
+            .accept_edit(invalid_scene)
+            .err()
+            .ok_or("Invalid member admitted")?;
+        assert!(error.contains(message), "{error}");
         assert_eq!(
-            read(&path)?,
-            before,
-            "failure must leave prior bytes intact"
+            doc.raw(),
+            &valid,
+            "invalid edits never replace the accepted revision"
         );
-        assert!(doc.selected_is_dirty(), "failure must retain pending edits");
+        assert_eq!(read(&path)?, before);
+        assert!(doc.selected_is_dirty());
     }
-    doc.selected.raw = valid;
+    RAW_VALIDATION_CALLS.set(0);
     doc.save()?;
+    doc.save_all()?;
+    assert_eq!(RAW_VALIDATION_CALLS.get(), 0);
     assert!(
         !Document::open(doc.root())?.level().crosshair,
         "valid control saves"

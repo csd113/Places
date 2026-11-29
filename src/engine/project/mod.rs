@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 pub use assets::{BuiltinAssetKind, BuiltinAssetRef, validate_level_assets};
+pub(crate) use folder::LevelSource;
 pub use folder::{ProjectFolder, read_bounded_file};
 pub use json::check_editable_source;
 pub use path::ProjectPath;

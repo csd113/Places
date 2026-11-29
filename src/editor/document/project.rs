@@ -122,10 +122,10 @@ impl Document {
         manifest
             .levels
             .iter_mut()
-            .find(|level| level.id == self.selected.level.id)
+            .find(|level| level.id == self.level_id())
             .ok_or("Missing selected level")?
             .thumbnail = None;
-        if self.selected.level.id == manifest.entry_level {
+        if self.level_id() == manifest.entry_level {
             manifest.thumbnail = None;
         }
         self.publish_manifest(&manifest)
@@ -143,7 +143,7 @@ impl Document {
                 manifest
                     .levels
                     .iter_mut()
-                    .find(|level| level.id == self.selected.level.id)
+                    .find(|level| level.id == self.level_id())
                     .ok_or("Missing selected level")?
                     .display_name = value.into();
             }
@@ -168,7 +168,7 @@ impl Document {
                 manifest
                     .levels
                     .iter_mut()
-                    .find(|level| level.id == self.selected.level.id)
+                    .find(|level| level.id == self.level_id())
                     .ok_or("Missing selected level")?
                     .thumbnail = path;
             }

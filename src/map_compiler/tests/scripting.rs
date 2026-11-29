@@ -32,7 +32,7 @@ fn project_script_snapshot_is_selected_bounded_and_invalidates_identity() -> Res
     .map_err(|e| e.to_string())?;
     let second = super::super::project::read_source(&fixture.0, None)?;
     assert_ne!(
-        first.identity, second.identity,
+        first.source_hash, second.source_hash,
         "editing only Luau invalidates compiler identity"
     );
     let prepared_key = |level: &crate::engine::level::LevelDef| {

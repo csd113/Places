@@ -2,11 +2,18 @@ use std::fs::{self, File};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use super::{MANIFEST_NAME, MAX_MANIFEST_BYTES, ProjectManifest, ProjectPath};
+use super::{MANIFEST_NAME, MAX_MANIFEST_BYTES, ProjectLevel, ProjectManifest, ProjectPath};
 use crate::engine::level::LevelDef;
 
 const MAX_SCRIPT_BYTES: u64 = crate::engine::scripting::MAX_SOURCE_BYTES;
 const MAX_THUMBNAIL_BYTES: u64 = 4 * 1024 * 1024;
+
+pub struct LevelSource {
+    pub path: PathBuf,
+    pub bytes: Vec<u8>,
+    pub raw: serde_json::Value,
+    pub level: LevelDef,
+}
 
 /// Validated project metadata and its canonical root. No global current project
 /// or working-directory changes: callers explicitly carry this value.
@@ -28,6 +35,15 @@ impl ProjectFolder {
 
     /// Returns the bytes used for both the parsed manifest and editor conflicts.
     pub(crate) fn open_snapshot(input: &Path) -> Result<(Self, Vec<u8>), String> {
+        let (root, canonical) = Self::resolve_manifest(input)?;
+        let bytes = read_bounded_file(&canonical, MAX_MANIFEST_BYTES)?;
+        let manifest = ProjectManifest::from_json(&bytes)?;
+        let project = Self { root, manifest };
+        project.validate_files(None)?;
+        Ok((project, bytes))
+    }
+
+    pub(crate) fn resolve_manifest(input: &Path) -> Result<(PathBuf, PathBuf), String> {
         let path = if input.is_dir() {
             input.join(MANIFEST_NAME)
         } else {
@@ -54,11 +70,7 @@ impl ProjectFolder {
         if !canonical.starts_with(&root) {
             return Err("project manifest symlink escapes project root".into());
         }
-        let bytes = read_bounded_file(&canonical, MAX_MANIFEST_BYTES)?;
-        let manifest = ProjectManifest::from_json(&bytes)?;
-        let project = Self { root, manifest };
-        project.validate_files(None)?;
-        Ok((project, bytes))
+        Ok((root, canonical))
     }
 
     /// Preflights a manifest using the current root and the staged size of a
@@ -122,21 +134,32 @@ impl ProjectFolder {
     /// # Errors
     /// Rejects unsupported/invalid maps, path errors and mismatching level IDs.
     pub fn read_level(&self, id: Option<&str>) -> Result<(PathBuf, Vec<u8>, LevelDef), String> {
-        self.read_level_with_admission(id, |_| Ok(()))
+        let source = self.read_level_with_admission(id, |_| Ok(()))?;
+        Ok((source.path, source.bytes, source.level))
     }
 
     pub(crate) fn read_level_with_admission(
         &self,
         id: Option<&str>,
         admit: impl FnOnce(&[u8]) -> Result<(), String>,
-    ) -> Result<(PathBuf, Vec<u8>, LevelDef), String> {
-        let selected = self.manifest.level(id)?;
+    ) -> Result<LevelSource, String> {
+        self.read_level_with(self.manifest.level(id)?, admit, |level| {
+            self.verify_game_mode(level)
+        })
+    }
+
+    pub(crate) fn read_level_with(
+        &self,
+        selected: &ProjectLevel,
+        admit: impl FnOnce(&[u8]) -> Result<(), String>,
+        verify_mode: impl FnOnce(&LevelDef) -> Result<(), String>,
+    ) -> Result<LevelSource, String> {
         let path = self.resolve(&selected.source)?;
         let bytes = read_bounded_file(&path, crate::engine::level::MAX_LEVEL_JSON_BYTES)?;
         let validate = || {
             admit(&bytes)?;
             let (raw, level) = super::source::read_level_source(&bytes)?;
-            self.verify_game_mode(&level)?;
+            verify_mode(&level)?;
             if !level.script_sources.is_empty() {
                 return Err("script_sources is compiler-owned".into());
             }
@@ -153,10 +176,16 @@ impl ProjectFolder {
                 ));
             }
             self.verify_flicker_scripts(&raw)?;
-            Ok(level)
+            Ok((raw, level))
         };
-        let level = validate().map_err(|error: String| format!("{}: {error}", path.display()))?;
-        Ok((path, bytes, level))
+        let (raw, level) =
+            validate().map_err(|error: String| format!("{}: {error}", path.display()))?;
+        Ok(LevelSource {
+            path,
+            bytes,
+            raw,
+            level,
+        })
     }
 
     pub(crate) fn verify_flicker_scripts(&self, raw: &serde_json::Value) -> Result<(), String> {
@@ -178,6 +207,20 @@ impl ProjectFolder {
     /// # Errors
     /// Rejects unsafe references, oversized/invalid UTF-8 sources and inline code.
     pub fn attach_scripts(&self, level: &mut LevelDef) -> Result<(), String> {
+        self.attach_scripts_from(level, |path| {
+            let bytes = read_bounded_file(&self.resolve(path)?, MAX_SCRIPT_BYTES)?;
+            String::from_utf8(bytes).map_err(|error| format!("{}: {error}", path.as_str()))
+        })?;
+        crate::engine::scripting::validate_sources(level)
+    }
+
+    // Capturing an export binds script checks to the same bytes it will recover.
+    // The capture caller runs check_level (which also validates sources).
+    pub(crate) fn attach_scripts_from(
+        &self,
+        level: &mut LevelDef,
+        mut read_script: impl FnMut(&ProjectPath) -> Result<String, String>,
+    ) -> Result<(), String> {
         if !level.script_sources.is_empty() {
             return Err(
                 "script_sources is compiler-owned; use project-local script references".into(),
@@ -199,20 +242,14 @@ impl ProjectFolder {
             if level.script_sources.len() >= 16 {
                 return Err("A map supports at most 16 Luau modules".into());
             }
-            let bytes = read_bounded_file(
-                &self.resolve(path)?,
-                crate::engine::scripting::MAX_SOURCE_BYTES,
-            )?;
-            let source =
-                String::from_utf8(bytes).map_err(|error| format!("{}: {error}", path.as_str()))?;
             level
                 .script_sources
                 .push(crate::engine::scripting::ScriptSource {
                     path: path.clone(),
-                    source,
+                    source: read_script(path)?,
                 });
         }
-        crate::engine::scripting::validate_sources(level)
+        Ok(())
     }
 
     pub(crate) fn verify_game_mode(&self, level: &LevelDef) -> Result<(), String> {
