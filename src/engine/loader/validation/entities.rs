@@ -1394,6 +1394,26 @@ fn validate_action(
         ActionDef::ShowMessage { title, lines } => {
             crate::engine::level::validate_message(title, lines)?;
         }
+        ActionDef::ShowConversation {
+            actors: [speaker, companion],
+            title,
+            line,
+        } => {
+            crate::engine::level::validate_message(title, std::slice::from_ref(line))?;
+            if speaker == companion {
+                return Err("Conversation needs two distinct AI bodies".into());
+            }
+            for id in [speaker, companion] {
+                check_action_target(
+                    action_context,
+                    Some(id),
+                    implicit,
+                    index,
+                    "an AI body",
+                    |facts| facts.has_ai,
+                )?;
+            }
+        }
         ActionDef::HandoffItem { target }
         | ActionDef::ReleaseItem { target }
         | ActionDef::RetireHidden { target } => {

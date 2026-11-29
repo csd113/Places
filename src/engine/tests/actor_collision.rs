@@ -64,6 +64,7 @@ fn indexed_actor_poses_match_reverse_scan_with_generation_and_order_controls() -
         scripted: &[],
         obstacles: &[],
         sight_obstacles: &[],
+        sight_obstacle_keys: &[],
         objects: &[],
         player_visible: &[],
         use_acks: &[],

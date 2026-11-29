@@ -1636,15 +1636,22 @@ fn emit_void_wall(
     if !(max[0] > min[0] && max[1] > min[1] && max[2] > min[2]) {
         return;
     }
-    let key = wall_key(
+    let wall = wall_key(
         context,
         Some(MaterialRef::with_shine(&piece.material, None)),
     );
-    let tile = context.materials.tile_metres(key);
     for face in piece.faces() {
         let normal = face.normal;
         let vertical = normal[1].abs() < 0.5;
         let up = normal[1] > 0.0;
+        let deck = piece.deck_material.as_deref().filter(|_| up);
+        let (key, kind) = deck.map_or((wall, PatchKind::Wall), |material| {
+            (
+                floor_key(context, Some(MaterialRef::with_shine(material, None))),
+                PatchKind::Floor,
+            )
+        });
+        let tile = context.materials.tile_metres(key);
         // A vertical face keeps the wall vocabulary's UV convention: `u` runs
         // along the face's horizontal extent, `v` is measured down from the
         // box top. A horizontal face tiles in world X/Z like a floor or cap.
@@ -1679,7 +1686,7 @@ fn emit_void_wall(
                 vertical,
                 up,
                 key,
-                kind: PatchKind::Wall,
+                kind,
             },
         );
     }
@@ -2698,7 +2705,7 @@ fn emit_local_face(
     );
 }
 
-/// Emits one guardrail: its two rails and its posts.
+/// Emits one guardrail: its two metal or wood members, posts, and optional glass.
 fn emit_guardrail(
     context: &EmitContext<'_, '_>,
     buckets: &mut SpatialBuckets<SurfaceKey>,
@@ -2713,6 +2720,33 @@ fn emit_guardrail(
     let post_tile = context.materials.tile_metres(post_key);
     for band in geometry.bands() {
         emit_rail_run(context, buckets, scratch, key, tile, &frame, &band);
+    }
+    if let Some((id, pane)) = rail.glass.as_deref().zip(geometry.glazing()) {
+        let pane_key = wall_key(context, Some(MaterialRef::id(id)));
+        let length = pane.length();
+        let pane_tile = context.materials.tile_metres(pane_key);
+        let locals = [
+            pane.corner(0.0, 0.0, false),
+            pane.corner(length, 0.0, false),
+            pane.corner(length, 0.0, true),
+            pane.corner(0.0, 0.0, true),
+        ];
+        let uv = locals.map(|[along, _, y]| tiled_uv(along, y, pane_tile));
+        // One double-sided sheet, just like a window pane. Do not emit a
+        // second reverse-winding face: it would double the alpha coverage.
+        emit_local_face(
+            context,
+            buckets,
+            scratch,
+            pane_key,
+            PatchKind::Wall,
+            &frame,
+            locals,
+            uv,
+            frame.normal(0.0, 1.0),
+            true,
+            false,
+        );
     }
     let post_half = crate::engine::level::GUARDRAIL_POST_SIZE_M * 0.5;
     for (at, bottom, top) in geometry.posts() {

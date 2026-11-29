@@ -475,16 +475,18 @@ fn railing_rejects_the_low_ceiling_on_its_actual_storey() -> Result<(), String> 
     Ok(())
 }
 
-// One editable-source write and semantic encode/decode guard the direction
-// against losing its instance scope or being dropped from a package.
+// One editable-source write and semantic roundtrip guard the per-belt
+// direction and startup power used by runtime initialization.
 #[test]
-fn escalator_direction_defaults_and_roundtrips_authoring_and_runtime_semantics()
--> Result<(), String> {
-    use crate::engine::escalator::Direction;
+fn escalator_settings_roundtrip_authoring_and_runtime_semantics() -> Result<(), String> {
+    use crate::engine::{
+        escalator::{Direction, Escalator},
+        level::LevelSurfaces,
+    };
 
-    let rig = |x| {
+    let rig = |x, escalator| {
         json!({"model":"mall:escalator","x":x,"z":1_u32,"occludes":false,
-            "escalator":{"initial_running":true},
+            "escalator":escalator,
             "components":[{"component":"animation","clip":"escalator_run","looped":true}]})
     };
     let fixture = Fixture::with_level(&json!({
@@ -492,7 +494,7 @@ fn escalator_direction_defaults_and_roundtrips_authoring_and_runtime_semantics()
         "spawn":{"x":1_u32,"z":1_u32},
         "rooms":[{"width":8_u32,"depth":10_u32,"height":6_u32}],
         "floor_regions":[{"x":1_u32,"z":7.6_f32,"width":6_u32,"depth":2.4_f32,"offset_y":3_u32}],
-        "props":[rig(2_u32),rig(5_u32)]
+        "props":[rig(2_u32,json!({"initial_running":true})),rig(5_u32,json!({}))]
     }))?;
     let mut doc = Document::open(&fixture.0)?;
     let catalog = AssetCatalog::builtin();
@@ -518,6 +520,23 @@ fn escalator_direction_defaults_and_roundtrips_authoring_and_runtime_semantics()
         json!(Direction::Up)
     );
     assert!(doc.redo(), "redo restores the chosen direction");
+
+    let other = ObjectId::Prop(1);
+    let power = S::EscalatorInitialRunning;
+    assert_eq!(doc.gameplay_value(selected, power), json!(true));
+    assert_eq!(doc.gameplay_value(other, power), json!(false));
+    let before_invalid = doc.raw().clone();
+    assert!(
+        doc.set_gameplay_value(selected, power, json!("on"), &catalog)
+            .is_err()
+    );
+    assert_eq!(doc.raw(), &before_invalid);
+    doc.set_gameplay_value(selected, power, json!(false), &catalog)?;
+    assert!(doc.undo(), "startup power is an undoable inspector change");
+    assert_eq!(doc.gameplay_value(selected, power), json!(true));
+    assert!(doc.redo(), "redo restores the chosen startup power");
+    assert_eq!(doc.gameplay_value(other, power), json!(false));
+    doc.set_gameplay_value(other, power, json!(true), &catalog)?;
     doc.save()?;
     let reopened = Document::open(&fixture.0)?;
     assert_eq!(
@@ -540,7 +559,14 @@ fn escalator_direction_defaults_and_roundtrips_authoring_and_runtime_semantics()
         .filter_map(|prop| prop.escalator.as_ref())
         .map(|def| (def.direction, def.initial_running))
         .collect();
-    assert_eq!(directions, [(Direction::Down, true), (Direction::Up, true)]);
+    assert_eq!(
+        directions,
+        [(Direction::Down, false), (Direction::Up, true)]
+    );
+    let level = reopened.level();
+    let belts = Escalator::resolve(level, &LevelSurfaces::new(level));
+    let running: Vec<_> = belts.iter().map(Escalator::running).collect();
+    assert_eq!(running, [false, true]);
     Ok(())
 }
 

@@ -74,6 +74,9 @@ pub struct ElevatorDef {
     #[serde(default)]
     pub rotation_degrees: f32,
     pub stops: Vec<Stop>,
+    /// A permanently inert mechanical blank, independent of the destinations.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disabled_basement: bool,
     #[serde(default)]
     pub initial_stop: usize,
     #[serde(default = "speed")]

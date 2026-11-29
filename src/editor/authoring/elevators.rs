@@ -1,5 +1,5 @@
 //! First-class elevator setup: ordinary fields, installed destinations and one undo.
-use super::{App, Command, Draft, Field, Hit, Kind, Tool, Value, Vertex, number, text, ui};
+use super::{App, Command, Draft, Field, Hit, Kind, Tool, Value, Vertex, flag, number, text, ui};
 use crate::editor::document::{Document, ObjectId};
 
 pub(super) fn fields(record: Option<&Value>) -> Vec<Field> {
@@ -12,6 +12,11 @@ pub(super) fn fields(record: Option<&Value>) -> Vec<Field> {
             kind: Kind::InitialStop,
             ..number("/initial_stop", "Start at / click to choose", "0")
         },
+        flag(
+            "/disabled_basement",
+            "Show disabled Basement button",
+            "false",
+        ),
     ];
     let count = record
         .and_then(|r| r.get("stops"))

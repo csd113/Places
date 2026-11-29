@@ -27,6 +27,7 @@ struct Fixture {
     noises: Vec<crate::engine::ai::AiStimulus>,
     walls: Vec<WallAabb>,
     obstacles: Vec<WallAabb>,
+    obstacle_keys: Vec<u64>,
     index: CollisionIndex,
     doors: Doors,
     floor: WalkableFloor,
@@ -43,6 +44,7 @@ impl Fixture {
             noises: Vec::new(),
             walls: Vec::new(),
             obstacles: Vec::new(),
+            obstacle_keys: Vec::new(),
             index: CollisionIndex::empty(),
             doors: Doors::default(),
             floor: WalkableFloor::default(),
@@ -82,6 +84,7 @@ impl Fixture {
                 scripted,
                 obstacles: &self.obstacles,
                 sight_obstacles: &self.obstacles,
+                sight_obstacle_keys: &self.obstacle_keys,
                 objects: &self.objects,
                 player_visible: &[],
                 use_acks: &self.acks,
@@ -99,6 +102,7 @@ impl Fixture {
             id: id.to_string(),
             object_type: "parcel".to_string(),
             position,
+            physical_key: None,
             loose,
             radius: 0.1,
             carried_by: None,
@@ -717,6 +721,7 @@ fn released_delivery_body_does_not_occlude_its_own_contact() -> Result<(), Strin
     let mut f = Fixture::new();
     let owner = f.add("actor", 1, Vec3::new(0.0, 0.0, 3.0), AiDef::default());
     f.object("parcel", 10, Vec3::new(0.0, 0.15, 3.3), true);
+    f.objects.first_mut().ok_or("parcel")?.physical_key = Some(42);
     f.object("shelf", 11, Vec3::new(0.0, 0.0, 3.0), false);
     let mut delivery = fetch();
     if let TaskDef::Fetch {
@@ -734,19 +739,35 @@ fn released_delivery_body_does_not_occlude_its_own_contact() -> Result<(), Strin
     let _pickup = f.tick(0.25, &[]);
     f.objects.first_mut().ok_or("parcel")?.carried_by = Some(owner);
     let _carried = f.tick(0.25, &[]);
-    f.objects.first_mut().ok_or("parcel")?.carried_by = None;
+    let parcel = f.objects.first_mut().ok_or("parcel")?;
+    parcel.carried_by = None;
+    // The old perception sample was taken while custody removed the solver
+    // body. The real release collider is available before that sample refreshes.
+    parcel.physical_key = None;
+    parcel.position.y = 0.55;
     f.obstacles
         .push(WallAabb::with_y(-0.2, 0.0, 3.1, 0.4, 0.5, 0.4));
+    f.obstacle_keys.push(42);
     let released = f.tick(0.25, &[]);
     assert!(
         released.task_effects.iter().any(|effect| matches!(
             effect,
             crate::engine::ai::tasks::TaskEffect::Use { token: _, point: _ }
         )),
-        "released cargo must permit its destination contact"
+        "released cargo must permit its destination contact despite stale perception"
+    );
+    let _unblocked_pending = f.tick(0.25, &[]);
+    assert!(
+        f.world
+            .agent("actor")
+            .ok_or("actor")?
+            .controller
+            .last_result
+            .is_none()
     );
     f.obstacles
         .push(WallAabb::with_y(-0.2, 0.6, 3.0, 0.4, 0.3, 0.4));
+    f.obstacle_keys.push(43);
     let _blocked = f.tick(0.25, &[]);
     assert_eq!(
         f.world
@@ -1053,6 +1074,131 @@ fn long_waits_complete_but_stuck_moves_still_timeout() -> Result<(), String> {
         Some("long_wait:complete")
     );
     assert!(finished.controller.runs.is_empty());
+    Ok(())
+}
+
+fn assert_conversation_preserves_seat(
+    f: &mut Fixture,
+    [shopper, companion]: [EntityHandle; 2],
+    token: crate::engine::ai::controller::OperationToken,
+) -> Result<(), String> {
+    assert!(f.world.can_converse([shopper, companion]));
+    assert!(!f.world.can_converse([shopper, shopper]));
+    let read_clocks = |world: &AiWorld| -> Result<[u32; 3], String> {
+        Ok([
+            world.agent("shopper").ok_or("shopper")?.clock.to_bits(),
+            world.agent("companion").ok_or("companion")?.clock.to_bits(),
+            world.agent("other").ok_or("other")?.clock.to_bits(),
+        ])
+    };
+    let [seat_before, walk_before, other_before] = read_clocks(&f.world)?;
+    let seat_yaw = f
+        .world
+        .agent("shopper")
+        .ok_or("shopper")?
+        .yaw_degrees
+        .to_bits();
+    let eye = Vec3::new(1.0, 1.6, 1.5);
+    f.world.sync_conversation(Some([shopper, companion]), eye);
+    for _ in 0_u8..8 {
+        let _holding = f.tick(0.5, &[]);
+    }
+    let [seat_during, walk_during, other_during] = read_clocks(&f.world)?;
+    assert_eq!(seat_before, seat_during);
+    assert_eq!(walk_before, walk_during);
+    assert_ne!(other_before, other_during, "other actors keep running");
+    let seated = f.world.agent("shopper").ok_or("shopper")?;
+    assert_eq!(seated.controller.active, Some(token));
+    assert!(seated.has_held_seat());
+    assert_eq!(
+        seated.yaw_degrees.to_bits(),
+        seat_yaw,
+        "don't pivot the bench socket"
+    );
+    assert_eq!(f.world.conversation_gaze(shopper), Some(eye));
+    f.world.sync_conversation(None, eye);
+    assert_eq!(f.world.conversation_gaze(shopper), None);
+    Ok(())
+}
+
+#[test]
+fn acknowledged_chair_holds_full_authored_time_from_contact() -> Result<(), String> {
+    use crate::engine::ai::tasks::TaskEffect;
+
+    let mut f = Fixture::new();
+    let shopper = f.add("shopper", 1, Vec3::ZERO, AiDef::default());
+    let companion = f.add("companion", 2, Vec3::new(-1.5, 0.0, 0.0), AiDef::default());
+    let _other = f.add("other", 3, Vec3::new(-3.0, 0.0, 0.0), AiDef::default());
+    f.object("bench", 10, Vec3::new(0.3, 0.45, 0.0), false);
+    assert!(f.world.request_task(
+        "shopper",
+        request(
+            "seated",
+            80,
+            TaskDef::Use {
+                point: UsePoint {
+                    target: "bench".into(),
+                    approach: Vec3::ZERO.to_array(),
+                    contact: [0.3, 0.45, 0.0],
+                    yaw_degrees: None,
+                    reach: 1.5,
+                    kind: UseKind::Chair,
+                    contact_seconds: 0.5,
+                    hold_seconds: 600.0,
+                    clip: None,
+                    socket: None,
+                },
+            },
+        ),
+    ));
+    let _begin = f.tick(0.5, &[]);
+    let contact = f.tick(0.5, &[]);
+    let token = contact
+        .task_effects
+        .iter()
+        .find_map(|effect| match effect {
+            TaskEffect::Use { token, point: _ } => Some(*token),
+            TaskEffect::Pickup { token: _, item: _ }
+            | TaskEffect::Putdown {
+                token: _,
+                contact: _,
+            }
+            | TaskEffect::Animate { token: _, clip: _ } => None,
+        })
+        .ok_or("expected chair contact")?;
+    let _pending = f.tick(0.5, &[]);
+    f.acks.push(crate::engine::ai::tasks::UseAck {
+        token,
+        target: "bench".into(),
+        completed_at: f.time,
+    });
+    let _seated = f.tick(0.5, &[]);
+    assert_conversation_preserves_seat(&mut f, [shopper, companion], token)?;
+    for _ in 0_u16..1199 {
+        let _hold = f.tick(0.5, &[]);
+    }
+    let actor = f.world.agent("shopper").ok_or("shopper")?;
+    assert_eq!(actor.controller.last_result, None);
+    assert_eq!(
+        actor
+            .controller
+            .runs
+            .first()
+            .ok_or("seated task")?
+            .progress
+            .status,
+        "seated"
+    );
+    let _done = f.tick(0.5, &[]);
+    assert_eq!(
+        f.world
+            .agent("shopper")
+            .ok_or("shopper")?
+            .controller
+            .last_result
+            .as_deref(),
+        Some("seated:complete")
+    );
     Ok(())
 }
 

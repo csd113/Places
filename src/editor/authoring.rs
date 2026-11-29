@@ -1,5 +1,6 @@
 //! Focused source forms: complete records are validated before admission.
 mod creatures;
+pub(super) mod decks;
 mod elevators;
 mod generators;
 mod sheets;
@@ -42,6 +43,7 @@ pub(super) enum Tool {
     Elevator,
     Recess,
     Surround,
+    Glazing,
     RailPath,
     Tunnel,
     Column,
@@ -49,6 +51,7 @@ pub(super) enum Tool {
     ArcWall,
     WallTrim,
     Room,
+    Deck,
     Ramp,
     Stairs,
     Rail,
@@ -115,6 +118,7 @@ impl Tool {
             Self::Elevator => "Elevator / floor travel",
             Self::Recess => "Wall recess / TV niche",
             Self::Surround => "Door / window surround",
+            Self::Glazing => "Glazed window / storefront lite",
             Self::RailPath => "Railing / fence path",
             Self::Tunnel => "Crouch tunnel",
             Self::Column => "Rectangular pillar",
@@ -122,6 +126,7 @@ impl Tool {
             Self::ArcWall => "Curved wall",
             Self::WallTrim => "Automatic wall trim",
             Self::Room => "New Room",
+            Self::Deck => "Suspended deck",
             Self::Ramp => "Ramp",
             Self::Stairs => "Staircase",
             Self::Rail => "Guardrail",
@@ -141,13 +146,14 @@ impl Tool {
         match self {
             Self::Light => "ceiling_lights",
             Self::Elevator => "elevators",
-            Self::Recess | Self::Surround => "openings",
+            Self::Recess | Self::Surround | Self::Glazing => "openings",
             Self::Tunnel => "tunnels",
             Self::Column => "columns",
             Self::Pillar => "pillars",
             Self::ArcWall => "arc_walls",
             Self::Wall | Self::WallTrim => "walls",
             Self::Feltling | Self::TallGuest => "props",
+            Self::Deck => "void_walls",
             Self::Ramp => "ramps",
             Self::Stairs => "stairs",
             Self::Rail | Self::RailPath => "guardrails",
@@ -221,8 +227,9 @@ impl Tool {
             Self::Feltling | Self::TallGuest => Vec::new(),
             Self::Wall => wall_fields(),
             Self::Shaft => shaft_fields(),
+            Self::Deck => decks::fields(),
             Self::Light => light_fields(),
-            Self::Recess | Self::Surround | Self::RailPath | Self::Tunnel => {
+            Self::Recess | Self::Surround | Self::Glazing | Self::RailPath | Self::Tunnel => {
                 generators::fields(self)
             }
             Self::Column | Self::Pillar | Self::ArcWall => self.pillar_fields(),
@@ -266,6 +273,7 @@ impl Tool {
                 number("/post_spacing", "Post spacing m", "1.2"),
                 text("/material", "Rail material", ""),
                 text("/post_material", "Post material", ""),
+                text("/glass", "Glass infill / blank = open railing", ""),
             ],
             Self::Water => water_fields(),
             Self::Sky | Self::Weather | Self::Sun => self.environment_fields(),
@@ -364,6 +372,7 @@ impl Tool {
             | Self::Elevator
             | Self::Recess
             | Self::Surround
+            | Self::Glazing
             | Self::RailPath
             | Self::Tunnel
             | Self::Column
@@ -379,6 +388,7 @@ impl Tool {
             | Self::LocalFloor
             | Self::GlobalPatch
             | Self::GlobalRegion
+            | Self::Deck
             | Self::Route
             | Self::Room => Vec::new(),
         }
@@ -566,6 +576,51 @@ impl Draft {
             original,
         })
     }
+    fn adjacent_record(&self, doc: &super::document::Document, next: bool) -> usize {
+        if self.tool == Tool::Deck {
+            return decks::step(doc.level(), self.index, next);
+        }
+        let records =
+            generators::collection(doc.raw(), self.tool, self.owner).and_then(Value::as_array);
+        let maximum = records.map_or(0, Vec::len);
+        if self.tool == Tool::Glazing
+            && let Some(openings) = records
+        {
+            let editable = |index| openings.get(index).is_some_and(generators::glazable);
+            return if next {
+                (self.index.saturating_add(1)..maximum)
+                    .find(|&index| editable(index))
+                    .unwrap_or(maximum)
+            } else {
+                (0..self.index)
+                    .rev()
+                    .find(|&index| editable(index))
+                    .unwrap_or(self.index)
+            };
+        }
+        if next {
+            self.index.saturating_add(1).min(maximum)
+        } else {
+            self.index.saturating_sub(1)
+        }
+    }
+
+    fn check_geometry(
+        &self,
+        doc: &super::document::Document,
+        level: &crate::engine::level::LevelDef,
+    ) -> Result<(), String> {
+        if self.tool == Tool::Room {
+            validate_room_overlap(level, self.index)?;
+        } else if self.tool == Tool::Deck {
+            decks::check(level, self.index)?;
+            super::railings::preserve_support(doc.level(), level)?;
+        } else if matches!(self.tool, Tool::Rail | Tool::RailPath) {
+            super::railings::validate_changed(level, doc.level(), self.index)?;
+        }
+        Ok(())
+    }
+
     fn toggle_wall(&mut self, index: usize) {
         if self.tool != Tool::WallTrim {
             return;
@@ -654,6 +709,9 @@ impl Draft {
                 drop(object.remove("visual"));
             }
         }
+        if self.tool == Tool::Glazing && record.get("glass").is_none() {
+            return Err("A glazed window needs an installed glass material".into());
+        }
         if self.tool == Tool::Recess
             && record.pointer("/surround/width").is_none()
             && let Some(object) = record.as_object_mut()
@@ -706,6 +764,9 @@ impl Draft {
             return doc.local_floor_candidate(self.index, &record);
         }
         let mut raw = self.expected.clone();
+        if self.tool == Tool::Deck {
+            decks::normalize(&mut record, doc.level())?;
+        }
         if self.tool == Tool::Elevator {
             elevators::link_destinations(doc, &record, &mut raw)?;
         }
@@ -890,17 +951,8 @@ impl App {
                 let Some(Popup::AuthoringForm(draft)) = &self.popup else {
                     return Ok(true);
                 };
-                let maximum = self
-                    .document
-                    .as_ref()
-                    .and_then(|doc| generators::collection(doc.raw(), draft.tool, draft.owner))
-                    .and_then(Value::as_array)
-                    .map_or(0, Vec::len);
-                let index = if next {
-                    draft.index.saturating_add(1).min(maximum)
-                } else {
-                    draft.index.saturating_sub(1)
-                };
+                let doc = self.document.as_ref().ok_or("Open a project first")?;
+                let index = draft.adjacent_record(doc, next);
                 self.popup = Some(Popup::AuthoringForm(Box::new(Draft::new(
                     self,
                     draft.tool,
@@ -982,12 +1034,7 @@ impl App {
         self.check_focused_edit(&raw)?;
         let global_modifier = matches!(draft.tool, Tool::GlobalPatch | Tool::GlobalRegion);
         crate::engine::project::validate_level_assets(&level, &self.catalog)?;
-        if draft.tool == Tool::Room {
-            validate_room_overlap(&level, draft.index)?;
-        }
-        if matches!(draft.tool, Tool::Rail | Tool::RailPath) {
-            super::railings::validate_changed(&level, doc.level(), draft.index)?;
-        }
+        draft.check_geometry(doc, &level)?;
         if apply {
             self.viewport
                 .set_environment_preview(draft.environment_before);
@@ -1021,6 +1068,7 @@ impl App {
                 Tool::Elevator
                 | Tool::Recess
                 | Tool::Surround
+                | Tool::Glazing
                 | Tool::RailPath
                 | Tool::Tunnel
                 | Tool::WallTrim
@@ -1036,6 +1084,7 @@ impl App {
                 | Tool::LocalFloor
                 | Tool::GlobalPatch
                 | Tool::GlobalRegion
+                | Tool::Deck
                 | Tool::Route => {}
             }
             self.popup = None;
@@ -1151,6 +1200,11 @@ impl App {
                 return Err("No saved record to delete".into());
             }
             drop(values.remove(draft.index));
+        }
+        if draft.tool == Tool::Deck {
+            let doc = self.document.as_ref().ok_or("Open a project first")?;
+            let level = doc.validate_candidate(&raw)?;
+            super::railings::preserve_support(doc.level(), &level)?;
         }
         self.document
             .as_mut()

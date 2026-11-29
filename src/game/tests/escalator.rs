@@ -163,11 +163,11 @@ fn escalator_open_atrium_keeps_both_lanes_and_the_lower_passage() -> Result<(), 
     Ok(())
 }
 
-fn verify_atrium_floor_render(level: &LevelDef) {
+fn floor_witness(level: &LevelDef) -> impl Fn(Vec3) -> bool {
     use crate::engine::render::{SurfaceKind, build_level_geometry_with_catalog};
     let mesh =
         build_level_geometry_with_catalog(level, &crate::engine::loader::PropCatalog::builtin());
-    let floor_at = |point: Vec3| {
+    move |point: Vec3| {
         mesh.ranges
             .iter()
             .filter(|range| range.key.kind == SurfaceKind::Floor)
@@ -189,7 +189,27 @@ fn verify_atrium_floor_render(level: &LevelDef) {
                         && (y - y1).abs() < 0.001
                 })
             })
-    };
+    }
+}
+
+fn verify_atrium_floor_render(level: &LevelDef) {
+    let floor_at = floor_witness(level);
+    for x in [2.0, 5.0] {
+        assert!(
+            !floor_at(Vec3::new(x, 0.0, 1.3)),
+            "both bottom plates own the floor"
+        );
+        for (side, z) in [(0.0, 0.9), (0.7, 1.3), (0.0, 2.21)] {
+            assert!(
+                floor_at(Vec3::new(x + side, 0.0, z)),
+                "approach, flank and ground below the incline stay rendered"
+            );
+        }
+    }
+    assert!(
+        floor_at(Vec3::new(3.5, 0.0, 1.3)),
+        "floor between belts stays rendered"
+    );
     for z in [7.1, 7.9, 8.6] {
         assert!(
             floor_at(Vec3::new(2.0, 0.0, z)),
@@ -204,6 +224,54 @@ fn verify_atrium_floor_render(level: &LevelDef) {
         floor_at(Vec3::new(2.0, 3.0, 8.6)),
         "the rest of the upper walkway stays rendered"
     );
+}
+
+// Free lanes can share the floor or sit above it. The latter must not
+// punch through a lower floor. All four rotations use the fixed foot plate.
+#[test]
+fn free_escalator_lower_plate_replaces_only_coplanar_floor() -> Result<(), String> {
+    let mut level = LevelDef::from_json(
+        r#"{"schema":"places-level","format_version":1,
+        "id":"free_plate","name":"Free plate","spawn":{"x":1,"z":1},
+        "rooms":[{"x":0,"z":0,"width":14,"depth":14,"height":8}],
+        "props":[{"id":"lift","model":"mall:escalator","x":7,"z":7,"occludes":false,
+        "escalator":{"placement":"free","rise":0.75},
+        "components":[{"component":"animation","clip":"escalator_run","looped":true}]}]}"#,
+    )
+    .map_err(|error| error.to_string())?;
+    let base = Vec3::new(7.0, 0.0, 7.0);
+    for (yaw, along) in [
+        (0.0, Vec3::Z),
+        (90.0, Vec3::X),
+        (180.0, Vec3::NEG_Z),
+        (270.0, Vec3::NEG_X),
+    ] {
+        for (height, retained) in [(0.0, false), (0.2, true)] {
+            let prop = level.props.first_mut().ok_or("free lane")?;
+            prop.rotation_degrees = yaw;
+            prop.y = height;
+            crate::engine::loader::validate_level(&level)?;
+            let floor_at = floor_witness(&level);
+            let across = Vec3::new(along.z, 0.0, -along.x);
+            assert_eq!(
+                floor_at(base + along * 0.3),
+                retained,
+                "yaw {yaw}, height {height}"
+            );
+            assert!(floor_at(base - along * 0.0005), "approach at yaw {yaw}");
+            assert_eq!(
+                floor_at(base + along * 0.6005),
+                retained,
+                "moving comb air gap at yaw {yaw}, height {height}"
+            );
+            assert!(floor_at(base + along * 1.2005), "incline at yaw {yaw}");
+            assert!(
+                floor_at(base + along * 0.3 + across * 0.6005),
+                "flank at yaw {yaw}"
+            );
+        }
+    }
+    Ok(())
 }
 
 fn game(level: &LevelDef, feet: Vec3) -> Game {
@@ -365,7 +433,11 @@ fn escalator_free_rig_and_compiled_belt_share_both_integral_landings() -> Result
     use crate::engine::props::PropAssets;
     let mut assets =
         PropAssets::with_root(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets"));
-    for (rise, direction) in [(1.35_f32, Direction::Up), (3.75_f32, Direction::Down)] {
+    for (rise, direction) in [
+        (1.35_f32, Direction::Up),
+        (3.0_f32, Direction::Down),
+        (3.75_f32, Direction::Down),
+    ] {
         let mut level = level()?;
         level.floor_regions.clear();
         let room = level.rooms.first_mut().ok_or("room")?;
@@ -380,6 +452,21 @@ fn escalator_free_rig_and_compiled_belt_share_both_integral_landings() -> Result
         definition.initial_running = true;
         let rig = assets.resolve_placement("environments/mall/props/escalator.glb", prop)?;
         let dimensions = Dimensions::new(rise)?;
+        let pan = rig.model.submeshes.last().ok_or("return-well surface")?;
+        assert_eq!(pan.index_count, 6, "the well is one fixed quad");
+        let first = usize::try_from(pan.first_index).map_err(|error| error.to_string())?;
+        for &vertex_id in rig.model.indices.get(first..).ok_or("well indices")? {
+            let index = usize::from(vertex_id);
+            let [_, y, z] = rig.model.vertices.get(index).ok_or("well vertex")?.pos;
+            let &[node, ..] = rig.model.joints.get(index).ok_or("well rigid node")?;
+            assert!(y < -0.047 && (0.59..=1.2).contains(&z));
+            assert!(
+                rig.model
+                    .animations
+                    .iter()
+                    .all(|clip| { !clip.channels.iter().any(|channel| channel.node == node) })
+            );
+        }
         let (_, [_, max_y, max_z]) = rig.model.bounds().ok_or("fitted geometry")?;
         assert!(
             (max_z - dimensions.length).abs() < 0.001 && (max_y - rise - 0.997).abs() < 0.001,
@@ -892,6 +979,30 @@ fn escalator_uses_one_capped_frame_budget_and_defers_power_changes() -> Result<(
     assert!(
         !next_frame.powered_this_frame(),
         "new power commits at the following frame boundary"
+    );
+    Ok(())
+}
+
+#[test]
+fn escalator_backing_does_not_double_the_atrium_slab() -> Result<(), String> {
+    let level = atrium()?;
+    crate::engine::loader::validate_level(&level)?;
+    let report = crate::map_compiler::geometry_check::check_level(&level, "atrium backing", true);
+    let duplicates: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|finding| {
+            finding.check == "duplicate-surface"
+                && finding.id.starts_with("Wall")
+                && (finding.position.get(1).copied().unwrap_or(f32::INFINITY)
+                    + crate::engine::level::MIN_STRUCTURE_M)
+                    .abs()
+                    < 0.001
+        })
+        .collect();
+    assert!(
+        duplicates.is_empty(),
+        "duplicate undersides: {duplicates:?}"
     );
     Ok(())
 }

@@ -92,6 +92,7 @@ impl EntityWorld {
                     |renderable| renderable.model.clone(),
                 ),
                 position: physical.map_or(pose.position, |observation| observation.center),
+                physical_key: physical.map(|observation| observation.key),
                 loose: physical.is_some_and(|observation| !observation.held),
                 radius: physical.map_or(0.0, |observation| {
                     observation.half.x.max(observation.half.z)
@@ -134,13 +135,17 @@ impl EntityWorld {
                         continue;
                     }
                     let high = self
-                        .components
-                        .transforms
-                        .get(item_handle)
-                        .zip(self.components.transforms.get(token.owner))
-                        .is_some_and(|(item_pose, actor_pose)| {
-                            item_pose.position.y - actor_pose.position.y > 0.5
-                        });
+                        .ai_feltling_carry(token)
+                        .then(|| self.ai_physical.get(&item_handle))
+                        .flatten()
+                        .map(|observation| observation.center.y)
+                        .or_else(|| {
+                            self.components
+                                .transforms
+                                .get(item_handle)
+                                .map(|pose| pose.position.y)
+                        })
+                        .is_some_and(|height| self.ai_tabletop_contact(token, height));
                     self.play_ai_clip(
                         &actor,
                         token,
@@ -154,7 +159,17 @@ impl EntityWorld {
                     self.commands.push(WorldCommand::AiPickup { token, item });
                 }
                 TaskEffect::Putdown { token: _, contact } => {
-                    self.play_ai_clip(&actor, token, "set_down_floor", tick);
+                    let tabletop = self.ai_feltling_tabletop(token, contact[1]);
+                    self.play_ai_clip(
+                        &actor,
+                        token,
+                        if tabletop {
+                            "set_down_tabletop"
+                        } else {
+                            "set_down_floor"
+                        },
+                        tick,
+                    );
                     self.commands
                         .push(WorldCommand::AiPutdown { token, contact });
                 }
@@ -167,6 +182,34 @@ impl EntityWorld {
             }
         }
     }
+    fn ai_feltling_carry(&self, token: OperationToken) -> bool {
+        self.components
+            .renderables
+            .get(token.owner)
+            .is_some_and(|renderable| {
+                crate::engine::props::feltling_carry::is_feltling(&renderable.model)
+            })
+    }
+
+    pub(crate) fn ai_feltling_tabletop(&self, token: OperationToken, height: f32) -> bool {
+        self.ai_feltling_carry(token) && self.ai_tabletop_contact(token, height)
+    }
+
+    fn ai_tabletop_contact(&self, token: OperationToken, height: f32) -> bool {
+        let cutoff = if self.ai_feltling_carry(token) {
+            self.components
+                .nav_agents
+                .get(token.owner)
+                .map_or(0.26, |agent| agent.height * 0.43)
+        } else {
+            0.5
+        };
+        self.components
+            .transforms
+            .get(token.owner)
+            .is_some_and(|actor| height - actor.position.y > cutoff)
+    }
+
     fn play_ai_clip(
         &mut self,
         actor: &str,
@@ -233,16 +276,21 @@ impl EntityWorld {
                 return false;
             }
         } else if let Some(target) = self.handle_of(&point.target) {
-            if point.kind != UseKind::Chair
-                && !self
-                    .components
-                    .interactables
-                    .get(target)
-                    .is_some_and(|interaction| interaction.enabled)
-            {
+            let interactive = self
+                .components
+                .interactables
+                .get(target)
+                .is_some_and(|interaction| interaction.enabled);
+            let passive_shelf = point.kind == UseKind::Shelf
+                && self.ai.reserved_item(token).is_some()
+                && self.components.renderables.contains(target);
+            if point.kind != UseKind::Chair && !interactive && !passive_shelf {
                 return false;
             }
-            let _queued = self.emit(EventKind::Interact, target, "", Some(token.owner));
+            // A passive shelf is a placement surface, not a player button.
+            if interactive || point.kind == UseKind::Chair {
+                let _queued = self.emit(EventKind::Interact, target, "", Some(token.owner));
+            }
         }
         self.ai_use_acks
             .retain(|ack| ack.token != token || ack.target != point.target);
@@ -301,7 +349,8 @@ impl EntityWorld {
             paused,
         } = &mut carrying
         {
-            *paused = agent.light_look_target.is_some();
+            *paused = agent.light_look_target.is_some()
+                || (self.ai.conversation_gaze(agent.handle).is_some() && agent.has_held_seat());
         }
         carrying
     }

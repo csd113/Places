@@ -277,16 +277,27 @@ fn emit_floors(
             .filter(|&&(owner, lane)| lane.cuts_deck_in(room_index, owner))
             .map(|&(_, lane)| lane)
             .collect();
-        let grid = context
-            .surfaces
-            .floor_grid_with_cuts(room, belts.iter().map(|lane| lane.floor_cuts()));
+        let lower_belts: Vec<_> = lanes
+            .iter()
+            .filter(|&&(owner, _)| owner == room_index)
+            .map(|&(_, lane)| lane)
+            .collect();
+        let grid = context.surfaces.floor_grid_with_exact_cuts(
+            room,
+            belts.iter().map(|lane| lane.floor_cuts()),
+            lower_belts.iter().map(|lane| lane.lower_fixture_cuts()),
+        );
         let (floor_surfaces, labels) = floor_surfaces(
             &grid,
             context.surfaces,
             base_key,
             &room_patches,
             context.materials,
-            &belts,
+            &super::FloorPlates {
+                upper: &belts,
+                lower: &lower_belts,
+                room_y: room.floor_y,
+            },
         );
 
         for (label, surface) in floor_surfaces.iter().enumerate() {

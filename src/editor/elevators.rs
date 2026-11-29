@@ -3,6 +3,10 @@ mod embedding;
 mod links;
 pub(super) use links::footprint;
 mod placement;
+#[cfg(test)]
+#[path = "tests/elevator_shaft_faces.rs"]
+mod shaft_face_tests;
+pub(super) mod shaft_faces;
 use super::{
     App,
     actions::Popup,

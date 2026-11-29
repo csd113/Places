@@ -213,6 +213,19 @@ fn left(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     );
 }
 
+fn deck_tool(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, open: bool) {
+    button(
+        v,
+        hits,
+        [54.0, 101.0, 45.0, 11.0],
+        "Deck >",
+        Action::Author(crate::editor::authoring::Command::Open(
+            crate::editor::authoring::Tool::Deck,
+        )),
+        open,
+    );
+}
+
 fn primary_tools(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     let open = app.document.is_some();
     match app.dock.tab {
@@ -236,7 +249,7 @@ fn primary_tools(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
                     [
                         5.0,
                         y,
-                        if action == Action::Add(ObjectKind::Room) {
+                        if matches!(action, Action::Add(ObjectKind::Room) | Action::StairWizard) {
                             45.0
                         } else {
                             94.0
@@ -265,6 +278,7 @@ fn primary_tools(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
                 Action::Place(Tool::RailPath),
                 open,
             );
+            deck_tool(v, hits, open);
         }
         Tab::Assets => {
             for (x, width, label, catalog) in [

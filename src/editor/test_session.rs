@@ -1,5 +1,6 @@
 //! Disposable first-person mode: production simulation owners, no document or profile writes.
 mod commands;
+mod npc_carry;
 mod physics;
 mod speech;
 mod tools;
@@ -220,6 +221,9 @@ impl Session {
         renderer: &mut Renderer,
         audio: &mut AudioSystem,
     ) -> Result<(), String> {
+        self.speech
+            .subtitles
+            .synchronize_conversation(&mut self.game);
         self.game.entities_mut().begin_script_frame();
         self.reconcile_cinematic_input();
         if self.speech.subtitles.guidance_requested.is_some() {
@@ -435,6 +439,9 @@ impl Session {
         renderer.update_water_player(self.game.player_position, self.game.feet_y());
         let _updated = renderer.update_dynamic(delta);
         renderer.sync_characters();
+        self.physics
+            .carry
+            .update(&mut self.game, &mut self.physics.world, renderer, delta);
         for id in &characters.finished {
             self.game.entities_mut().notify_animation_complete(id, "");
         }
@@ -604,6 +611,8 @@ impl Session {
             "pitch": self.game.player_pitch,
             "feet_y": self.game.feet_y(),
             "doors": self.game.doors().checkpoint(),
+            "escalators": self.game.entities().escalators().iter()
+                .map(crate::engine::escalator::Escalator::diagnostics).collect::<Vec<_>>(),
             "physics": self.physics.world.stats(),
             "bodies": self.physics.world.snapshots(),
             "held_item": self.physics.world.held(),

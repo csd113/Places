@@ -350,6 +350,7 @@ fn exit_contact_gate(prop: PropDef, variant: &str, cue: PoseCue) -> Result<(), S
     let _updated = scene.update(
         0.0,
         &[crate::engine::entity::EntityFrame {
+            head_target: None,
             instance_id: instance_id.clone(),
             rigid_transform: None,
             transform: None,

@@ -771,8 +771,8 @@ impl WgpuDynamic {
 
     /// Changes draw visibility without releasing any object or mesh resources.
     /// The next ordinary sync refreshes restored lighting and frame counters.
-    pub fn set_object_visible(&mut self, slot: usize, visible: bool) -> bool {
-        let Some(object) = self.objects.get_mut(slot) else {
+    pub fn set_object_visible(&mut self, id: DynamicId, visible: bool) -> bool {
+        let Some(object) = self.objects.iter_mut().find(|object| object.id == id) else {
             return false;
         };
         object.visible = visible && !object.diagnostic_hidden;

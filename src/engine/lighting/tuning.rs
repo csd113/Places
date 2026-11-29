@@ -267,11 +267,12 @@ pub struct FixtureProfile {
     pub quads: u64,
     /// Translation from the mounting plane to the delivered model origin.
     pub model_offset_y: f32,
-    /// Measured luminous plane and aperture for authored utility housings.
+    /// Measured luminous plane and aperture for authored model housings.
     pub emitter_override: Option<(f32, LightShape)>,
     /// Only these delivered material slots follow fixture emission/circuits.
     pub emissive_slots: &'static [u16],
     wall: WallFixture,
+    mall: Option<MallCeilingFixture>,
 }
 
 /// Named wall luminaires can share a carrier without sharing an aperture,
@@ -284,13 +285,33 @@ enum WallFixture {
     WarmBulkhead,
 }
 
+/// Original Mall ceiling fixtures share the normal mount and circuit paths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MallCeilingFixture {
+    AtriumTray,
+    ShopDownlight,
+}
+
 impl FixtureProfile {
     /// Default linear RGB output when a placement does not author a colour.
     #[must_use]
     pub const fn default_color(self) -> LightColor {
+        if self.mall.is_some() {
+            return LightColor::rgb(1.0, 0.96, 0.90);
+        }
         match self.wall {
             WallFixture::WarmBulkhead => LightColor::rgb(1.0, 0.44, 0.12),
             WallFixture::Generic | WallFixture::PoolStrips => DEFAULT_LIGHT_COLOR,
+        }
+    }
+
+    /// Starting range when the level has not authored one.
+    #[must_use]
+    pub const fn default_range(self) -> f32 {
+        match self.mall {
+            Some(MallCeilingFixture::AtriumTray) => 6.5,
+            Some(MallCeilingFixture::ShopDownlight) => 5.0,
+            None => super::light::DEFAULT_LIGHT_RANGE_M,
         }
     }
 
@@ -306,14 +327,14 @@ impl FixtureProfile {
     /// Whether this housing focuses light through water by default.
     #[must_use]
     pub const fn supports_caustics(self) -> bool {
-        matches!(self.kind, FixtureKind::RoundRecessed)
+        (matches!(self.kind, FixtureKind::RoundRecessed) && self.mall.is_none())
             || matches!(self.wall, WallFixture::PoolStrips)
     }
 
     /// Whether this fixture needs its own sheet instead of its family's sheet.
     #[must_use]
     pub const fn uses_private_face(self) -> bool {
-        matches!(self.wall, WallFixture::WarmBulkhead)
+        matches!(self.wall, WallFixture::WarmBulkhead) || self.mall.is_some()
     }
 
     /// Width and height half-extents plus forward depth of the fallback lens.
@@ -451,7 +472,7 @@ pub const ROUND_LENS_DROP_M: f32 = 0.017;
 /// `asset_type: "light"` entries and each entry's visible-face PNG in
 /// agreement, so a catalogued fixture can never silently render as some other
 /// fixture or fall back to an untextured sheet.
-pub const LIGHT_FIXTURE_IDS: [&str; 12] = [
+pub const LIGHT_FIXTURE_IDS: [&str; 14] = [
     "core:fluorescent_panel_01",
     "core:pool_light_round",
     "core:pool_light_wall",
@@ -464,6 +485,8 @@ pub const LIGHT_FIXTURE_IDS: [&str; 12] = [
     "backrooms:light_fluorescent_damaged",
     "backrooms:light_fluorescent_missing_diffuser",
     "maintenance:warm_bulkhead",
+    "mall:atrium_flush_tray",
+    "mall:shop_recessed_downlight",
 ];
 
 /// The profile of a fixture family.
@@ -473,6 +496,7 @@ pub const fn fixture_profile_for_kind(kind: FixtureKind) -> FixtureProfile {
         FixtureKind::FluorescentPanel => FixtureProfile {
             kind,
             wall: WallFixture::Generic,
+            mall: None,
             model: None,
             model_offset_y: 0.0,
             emitter_override: None,
@@ -486,6 +510,7 @@ pub const fn fixture_profile_for_kind(kind: FixtureKind) -> FixtureProfile {
         FixtureKind::BlacklightTube => FixtureProfile {
             kind,
             wall: WallFixture::Generic,
+            mall: None,
             model: None,
             model_offset_y: 0.0,
             emitter_override: None,
@@ -497,6 +522,7 @@ pub const fn fixture_profile_for_kind(kind: FixtureKind) -> FixtureProfile {
         FixtureKind::RoundRecessed => FixtureProfile {
             kind,
             wall: WallFixture::Generic,
+            mall: None,
             model: None,
             model_offset_y: 0.0,
             emitter_override: None,
@@ -508,6 +534,7 @@ pub const fn fixture_profile_for_kind(kind: FixtureKind) -> FixtureProfile {
         FixtureKind::WallSconce => FixtureProfile {
             kind,
             wall: WallFixture::Generic,
+            mall: None,
             model: None,
             model_offset_y: 0.0,
             emitter_override: None,
@@ -519,6 +546,7 @@ pub const fn fixture_profile_for_kind(kind: FixtureKind) -> FixtureProfile {
         FixtureKind::FlushMount => FixtureProfile {
             kind,
             wall: WallFixture::Generic,
+            mall: None,
             model: None,
             model_offset_y: 0.0,
             emitter_override: None,
@@ -539,7 +567,7 @@ pub const fn fixture_profile_for_kind(kind: FixtureKind) -> FixtureProfile {
 #[must_use]
 pub fn fixture_profile(fixture_id: &str) -> FixtureProfile {
     let kind = match fixture_id {
-        "core:pool_light_round" => FixtureKind::RoundRecessed,
+        "core:pool_light_round" | "mall:shop_recessed_downlight" => FixtureKind::RoundRecessed,
         "core:pool_light_wall" | "maintenance:warm_bulkhead" => FixtureKind::WallSconce,
         "home:ceiling_light_round" => FixtureKind::FlushMount,
         "arcade:blacklight_tube" => FixtureKind::BlacklightTube,
@@ -591,6 +619,38 @@ pub fn fixture_profile(fixture_id: &str) -> FixtureProfile {
         // Damaged diffuser fragments stay passive; only the intact tubes glow.
         profile.emissive_slots = &[2];
     }
+    let mall = match fixture_id {
+        "mall:atrium_flush_tray" => Some((
+            MallCeilingFixture::AtriumTray,
+            [0.592, 0.292],
+            0.052,
+            -0.006,
+            [0.525, 0.230],
+        )),
+        "mall:shop_recessed_downlight" => Some((
+            MallCeilingFixture::ShopDownlight,
+            [0.094, 0.094],
+            0.040,
+            -0.005,
+            [0.044, 0.044],
+        )),
+        _ => None,
+    };
+    if let Some((variant, [body_x, body_z], height, emitter_y, [half_width, half_depth])) = mall {
+        profile.mall = Some(variant);
+        profile.half_width = body_x;
+        profile.half_depth = body_z;
+        profile.model_offset_y = -height;
+        // These taps are below the delivered diffuser, in air, not in the rim.
+        profile.emitter_override = Some((
+            emitter_y,
+            LightShape::Rect {
+                half_width,
+                half_depth,
+            },
+        ));
+        profile.emissive_slots = &[4];
+    }
     profile
 }
 
@@ -602,6 +662,8 @@ pub fn fixture_model_id(fixture_id: &str) -> Option<&'static str> {
         "core:pool_light_round" => Some("core:pool_light_round_housing"),
         "core:pool_light_wall" => Some("core:pool_light_wall_housing"),
         "maintenance:warm_bulkhead" => Some("maintenance:warm_bulkhead_housing"),
+        "mall:atrium_flush_tray" => Some("mall:atrium_tray_housing"),
+        "mall:shop_recessed_downlight" => Some("mall:shop_downlight_housing"),
         "backrooms:light_fluorescent_recessed" => Some("backrooms:fluorescent_recessed"),
         "backrooms:light_fluorescent_surface" => Some("backrooms:fluorescent_surface"),
         "backrooms:light_fluorescent_hanging" => Some("backrooms:fluorescent_hanging"),

@@ -4,6 +4,39 @@
 //! minimum reading time protect cinematic interruption without a real clock;
 //! no assets, renderer, sleeps or map bake.
 use super::*;
+
+#[test]
+fn conversation_holds_only_the_current_page_and_never_queues_another() {
+    let mut speech = Subtitles::default();
+    let family = [
+        EntityHandle::from_parts(1, 0),
+        EntityHandle::from_parts(2, 0),
+    ];
+    let other = [
+        EntityHandle::from_parts(3, 0),
+        EntityHandle::from_parts(4, 0),
+    ];
+    speech.begin_conversation("Shopper".into(), "Early shopping today.".into(), family);
+    speech.begin_conversation("Other".into(), "No suspended backlog.".into(), other);
+    assert_eq!(speech.queue.len(), 1);
+    assert_eq!(
+        speech.queue.front().and_then(|line| line.actors),
+        Some(family)
+    );
+    speech.push("Sign".into(), &["Normal notice.".into()]);
+    assert!(speech.navigate(sdl3::keyboard::Keycode::Backspace, false));
+    assert_eq!(speech.queue.front().and_then(|line| line.actors), None);
+    speech.clear();
+    speech.begin_conversation("Shopper".into(), "Early shopping today.".into(), family);
+    for _ in 0_u8..40 {
+        speech.tick(0.1);
+    }
+    assert!(
+        !speech.active(),
+        "expiry releases the same participants as skip"
+    );
+}
+
 #[test]
 fn speech_retains_pages_and_consecutive_messages_without_blocking_gameplay() -> Result<(), String> {
     let mut speech = Subtitles::default();

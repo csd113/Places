@@ -3,7 +3,7 @@
 mod actions;
 mod audio_runtime;
 mod authoring_trace;
-mod carry_runtime;
+pub mod carry_runtime;
 mod checkpoints;
 mod console_input;
 pub(super) mod elevator_cargo;
@@ -1053,6 +1053,7 @@ impl FrameLoop<'_> {
             perf::startup_mark("input responsive");
         }
 
+        self.subtitles.synchronize_conversation(self.game);
         self.update_simulation_frame();
         self.reconcile_gameplay_reset();
         self.log_player_state();
@@ -1537,6 +1538,16 @@ impl FrameLoop<'_> {
                         self.items.target = None;
                         self.game.reset_timing();
                         self.trace_world("guidance_shown");
+                    }
+                }
+                crate::engine::entities::WorldCommand::ShowConversation {
+                    actors,
+                    title,
+                    line,
+                } => {
+                    if self.message.is_none() && self.outcome.is_none() {
+                        self.subtitles.begin_conversation(title, line, actors);
+                        self.subtitles.synchronize_conversation(self.game);
                     }
                 }
                 crate::engine::entities::WorldCommand::EndRun { won, title, detail } => {

@@ -250,7 +250,11 @@ impl App {
     pub(super) fn browser_page(&self) -> Option<(Rc<[String]>, usize)> {
         match self.popup {
             Some(Popup::DoorAssets) => Some((self.door_choices(), 0)),
-            Some(Popup::Library { materials, page }) => Some((self.library(materials), page)),
+            Some(Popup::Library {
+                materials,
+                page,
+                wall_side: _,
+            }) => Some((self.library(materials), page)),
             Some(Popup::GameplayChoices {
                 choice: choice @ (GameplayChoice::EntityModel | GameplayChoice::Fixture),
                 page,
@@ -332,7 +336,12 @@ impl App {
 
     pub(super) const fn reset_browser_page(&mut self) {
         if let Some(
-            Popup::Library { page, materials: _ } | Popup::GameplayChoices { page, choice: _ },
+            Popup::Library {
+                page,
+                materials: _,
+                wall_side: _,
+            }
+            | Popup::GameplayChoices { page, choice: _ },
         ) = &mut self.popup
         {
             *page = 0;
