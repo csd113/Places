@@ -131,6 +131,9 @@ fn style_fixtures(
     if !fixtures && !ceiling {
         return Ok(0);
     }
+    if fixtures {
+        super::super::document::gameplay::pin_light_ids(raw, doc.level())?;
+    }
     let mut prepared = doc.level().clone();
     crate::map_compiler::prepare_level(&mut prepared, catalog, None);
     let mut count = 0_usize;

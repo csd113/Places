@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use crate::engine::level::{LevelDef, LevelSurfaces};
+use crate::engine::level::{LevelDef, LevelSurfaces, authored_instance_id};
 
 use super::objects::{array_mut, object_mut, set_number, set_position};
 use super::{ObjectId, ObjectInfo, ObjectKind, Transform};
@@ -106,17 +106,35 @@ impl GameplaySetting {
     }
 }
 
+pub(super) fn reference_identity(level: &LevelDef, id: ObjectId) -> Option<String> {
+    if let ObjectId::Light(index) = id {
+        let light = level.ceiling_lights.get(index)?;
+        return authored_instance_id(light.id.as_deref()).map_or_else(
+            || level.light_ids().nth(index),
+            |authored| Some(authored.to_owned()),
+        );
+    }
+    if let ObjectId::Trigger(index) = id {
+        return level
+            .volumes
+            .get(index)
+            .map(|volume| volume.instance_id(index));
+    }
+    None
+}
+
+impl super::Document {
+    pub(in crate::editor) fn reference_identity(&self, id: ObjectId) -> Option<String> {
+        reference_identity(self.level(), id)
+    }
+}
+
 pub(super) fn enumerate(level: &LevelDef) -> Vec<ObjectInfo> {
     let records = level
-        .ceiling_lights
-        .iter()
+        .light_instance_ids()
+        .into_iter()
         .enumerate()
-        .map(|(i, v)| {
-            (
-                ObjectId::Light(i),
-                v.id.as_ref().unwrap_or(&v.fixture).clone(),
-            )
-        })
+        .map(|(i, id)| (ObjectId::Light(i), id))
         .chain(
             level
                 .sound_emitters
@@ -131,16 +149,13 @@ pub(super) fn enumerate(level: &LevelDef) -> Vec<ObjectInfo> {
                 .enumerate()
                 .map(|(i, v)| (ObjectId::Door(i), format!("Door / {}", v.id))),
         )
-        .chain(level.volumes.iter().enumerate().map(|(i, v)| {
-            (
-                ObjectId::Trigger(i),
-                format!(
-                    "Trigger / {}",
-                    v.id.clone()
-                        .unwrap_or_else(|| format!("{}", i.saturating_add(1)))
-                ),
-            )
-        }));
+        .chain(
+            level
+                .volume_instance_ids()
+                .into_iter()
+                .enumerate()
+                .map(|(i, id)| (ObjectId::Trigger(i), format!("Trigger / {id}"))),
+        );
     let all_records = records.chain(level.spawn_points.iter().enumerate().map(|(i, v)| {
         (
             ObjectId::SpawnPoint(i),
@@ -351,7 +366,7 @@ pub(super) fn add(
     Ok(constructor(index))
 }
 
-pub(super) fn unique_id(raw: &Value, prefix: &str) -> Result<String, String> {
+pub(in crate::editor) fn unique_id(raw: &Value, prefix: &str) -> Result<String, String> {
     for index in 1_u32..=1_000_000 {
         let candidate = format!("{prefix}_{index}");
         if !has_id(raw, &candidate) {
@@ -362,9 +377,18 @@ pub(super) fn unique_id(raw: &Value, prefix: &str) -> Result<String, String> {
 }
 
 pub(super) fn pin_gameplay_ids(raw: &mut Value, level: &LevelDef) -> Result<(), String> {
-    pin_collection_ids(raw, level.light_instance_ids(), ObjectId::Light)?;
+    pin_light_ids(raw, level)?;
+    pin_trigger_ids(raw, level)
+}
+
+pub(in crate::editor) fn pin_light_ids(raw: &mut Value, level: &LevelDef) -> Result<(), String> {
+    pin_collection_ids(raw, level.light_instance_ids(), ObjectId::Light)
+}
+
+pub(super) fn pin_trigger_ids(raw: &mut Value, level: &LevelDef) -> Result<(), String> {
     pin_collection_ids(raw, level.volume_instance_ids(), ObjectId::Trigger)
 }
+
 fn pin_collection_ids(
     raw: &mut Value,
     ids: Vec<String>,
@@ -372,11 +396,7 @@ fn pin_collection_ids(
 ) -> Result<(), String> {
     for (index, identity) in ids.into_iter().enumerate() {
         let object = object_mut(raw, constructor(index))?;
-        if object
-            .get("id")
-            .and_then(Value::as_str)
-            .is_none_or(str::is_empty)
-        {
+        if authored_instance_id(object.get("id").and_then(Value::as_str)).is_none() {
             drop(object.insert("id".into(), identity.into()));
         }
     }
@@ -386,7 +406,7 @@ fn pin_collection_ids(
 fn has_id(raw: &Value, id: &str) -> bool {
     match raw {
         Value::Object(entries) => {
-            entries.get("id").and_then(Value::as_str) == Some(id)
+            authored_instance_id(entries.get("id").and_then(Value::as_str)) == Some(id)
                 || entries.values().any(|entry| has_id(entry, id))
         }
         Value::Array(entries) => entries.iter().any(|entry| has_id(entry, id)),
