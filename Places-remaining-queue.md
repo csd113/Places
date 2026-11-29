@@ -37,32 +37,34 @@ Audit baseline: [`710e0474`](https://github.com/csd113/Places/commit/710e04741c8
 
 **Required for every item below (53–61).** Implement each code fix with **GPT-6.2 Sol Extra High**. Run a fresh, independent **GPT-6.2 Sol Medium code review** on the exact diff or commit. Resolve blocking findings and have subsequent code changes re-reviewed. Demonstrate an **individual, repeatable improvement** with a paired release-build A/B that isolates the change. Overall FPS is one valid result, not a requirement. A repeatable reduction in a relevant cost such as CPU or GPU time, memory, allocations, or I/O on a representative workload also qualifies. Use matched settings and repeat runs to distinguish the gain from noise. Record FPS, p50/p95/p99 frame times and worst hitch when relevant, and check an unaffected control. Show the measured cost of the targeted work; a counter alone or a combined result without attribution is not enough. Preserve visuals, physics, and gameplay, and do not land a material regression. For native frame measurements, hold hardware, editor-authored workload, camera path, simulation, resolution, renderer options and instrumentation constant; disable V-sync, caps and verbose traces; record the actual present mode and drawable size. If there is no repeatable improvement and no justified follow-up, close as not adopted and record why in the closeout commit. No full Mall bake or export for these checks.
 
+Work through the items below in the listed order, not numerical order. After the active item 53, prioritize likely absolute CPU time saved per frame. The order is a forecast, not a change to the measurement or review requirements.
+
 ### 53. Avoid duplicate actor-frame publication
 Track actual pose and visual changes and coalesce complete list rebuilds only where no intervening gameplay consumer needs the intermediate state. Test an idle Feltling with an active route or fade; preserve action, route, mechanism, and reset ordering (`entities/mod.rs`, `game/mod.rs`).
 
 ### 54. Skip unneeded swept trigger snapshots and reuse bounds
 Compute identical bounds once and build full swept paths only for actual item-aware trigger consumers. Keep current transform and release observations needed elsewhere. Compare no triggers, player-only triggers, and item triggers; preserve swept crossing and ordered occupancy edges (`physics/trigger_path.rs`, `entities/volumes.rs`).
 
-### 55. Reduce repeated prop pose and visibility lookups
-Use stable ID-to-slot lookup and avoid redundant unchanged publications where safe. Preserve first poses, interpolation, visibility changes, restoration, globe effects, and reindexing. Count lookup probes and time this narrow path separately from dynamic lighting (`game/app/item_runtime.rs`, `render/wgpu/renderer.rs`).
+### 60. Avoid eager visibility rays when scripts do not need them
+Resolve or memoize visibility on demand against the same pre-script snapshot. Preserve scripted Patrol's separate consumer, original ray semantics, and moving-door visibility. Compare scripts that query actors with ones that do not (`entities/mod.rs`, `ai/perception.rs`, `ai/tasks.rs`).
 
 ### 56. Reuse bounds and unchanged uniform data in dynamic GPU sync
 Profile the CPU assembly pass and reuse exact cached world bounds. Only pursue dirty-input tracking if measures justify it; preserve blacklight, caustics, receiver gains, and existing GPU write deduplication. Measure CPU assembly and committed upload bytes separately (`render/wgpu/dynamic.rs`).
 
-### 57. Gate optional contact bookkeeping on actual demand
-Avoid repeated linear pair deduplication for unused trace and bowling data, or use indexed bounded entries where capture is needed. Preserve hit/audio/onset processing, max impulse, caps, and stable order. Compare normal play with traces off against an active bowling rack (`physics/world.rs`, `game/app/mannequin_bowling.rs`).
-
-### 58. Skip water response scans on worlds with no water
-Short-circuit prop-water processing when there are truly no water volumes. Do not treat authored but disabled volumes the same; retain wet/dry transition cleanup. Compare a dry prop-heavy fixture and verify enabled/disabled water behavior in a control (`physics/water.rs`).
-
 ### 59. Reuse collision context across Feltlings and Tall Guests
 Reuse invariant door, collider, and locomotion data, build orphan-release context only when needed, and skip empty Guest work where no publication is required. Preserve self/prey filters and the order in which later actors see earlier accepted motion. Count allocations and copied records (`entities/feltlings.rs`, `entities/mod.rs`).
 
-### 60. Avoid eager visibility rays when scripts do not need them
-Resolve or memoize visibility on demand against the same pre-script snapshot. Preserve scripted Patrol's separate consumer, original ray semantics, and moving-door visibility. Compare scripts that query actors with ones that do not (`entities/mod.rs`, `ai/perception.rs`, `ai/tasks.rs`).
+### 57. Gate optional contact bookkeeping on actual demand
+Avoid repeated linear pair deduplication for unused trace and bowling data, or use indexed bounded entries where capture is needed. Preserve hit/audio/onset processing, max impulse, caps, and stable order. Compare normal play with traces off against an active bowling rack (`physics/world.rs`, `game/app/mannequin_bowling.rs`).
+
+### 55. Reduce repeated prop pose and visibility lookups
+Use stable ID-to-slot lookup and avoid redundant unchanged publications where safe. Preserve first poses, interpolation, visibility changes, restoration, globe effects, and reindexing. Count lookup probes and time this narrow path separately from dynamic lighting (`game/app/item_runtime.rs`, `render/wgpu/renderer.rs`).
 
 ### 61. Share visibility setup across flashlight rays
 Reuse the current scene snapshot and indexed posed-character data for one coherent ray batch. Keep individual rays, self-exclusion, and invalidation after scene mutations. Measure with the flashlight active and multiple responding actors; preserve visual and gameplay results (`render/wgpu/renderer.rs`, `lighting/flashlight.rs`).
+
+### 58. Skip water response scans on worlds with no water
+Short-circuit prop-water processing when there are truly no water volumes. Do not treat authored but disabled volumes the same; retain wet/dry transition cleanup. Compare a dry prop-heavy fixture and verify enabled/disabled water behavior in a control (`physics/water.rs`).
 
 ## Audio, HUD and environment work
 
