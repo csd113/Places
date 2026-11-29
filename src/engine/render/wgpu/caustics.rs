@@ -3,6 +3,7 @@
 //! Movable blockers refresh complete cell certificates on scene revisions.
 //! One threaded volume tree serves every camera and receiver. Imagery is a PNG.
 
+use crate::engine::lighting::caustics_controls::{self, WaterUpdate};
 use crate::engine::lighting::caustics_field as field;
 use field::receiver::{CausticsReceiver as ReceiverSample, ReceiverInputs};
 
@@ -494,30 +495,31 @@ impl Caustics {
         let Some(node) = self.nodes.iter_mut().find(|node| node.meta[2] == priority) else {
             return false;
         };
-        let controls = CausticsDef {
-            tint: tint.unwrap_or([node.tint_speed[0], node.tint_speed[1], node.tint_speed[2]]),
-            speed: speed.unwrap_or(node.tint_speed[3]),
-            strength: strength.unwrap_or(node.params[0]),
+        let previous = CausticsDef {
+            tint: [node.tint_speed[0], node.tint_speed[1], node.tint_speed[2]],
+            speed: node.tint_speed[3],
+            strength: node.params[0],
         };
-        if !controls.is_valid() {
-            return false;
+        match caustics_controls::water_update(
+            previous,
+            node.params[1],
+            self.last_seconds,
+            tint,
+            speed,
+            strength,
+        ) {
+            WaterUpdate::Invalid => return false,
+            WaterUpdate::Unchanged => return true,
+            WaterUpdate::Changed {
+                controls,
+                phase_offset,
+            } => {
+                let [r, g, b] = controls.tint;
+                node.tint_speed = [r, g, b, controls.speed];
+                node.params[0] = controls.strength;
+                node.params[1] = phase_offset;
+            }
         }
-        let tint_speed = [
-            controls.tint[0],
-            controls.tint[1],
-            controls.tint[2],
-            controls.speed,
-        ];
-        if node.tint_speed.map(f32::to_bits) == tint_speed.map(f32::to_bits)
-            && node.params[0].to_bits() == controls.strength.to_bits()
-        {
-            return true;
-        }
-        node.params[1] = self
-            .last_seconds
-            .mul_add(node.tint_speed[3] - controls.speed, node.params[1]);
-        node.tint_speed = tint_speed;
-        node.params[0] = controls.strength;
         queue.write_buffer(&self.buffer, 16, bytemuck::cast_slice(&self.nodes));
         true
     }
@@ -529,14 +531,12 @@ impl Caustics {
         if self.nodes.is_empty() {
             return;
         }
-        let source_active = self.field.has_active_sources();
-        let active = self.focus_enabled
-            && self.nodes.iter().any(|node| {
-                node.meta[2] > 0
-                    && node.params[0] > 0.0
-                    && node.tint_speed[..3].iter().any(|channel| *channel > 0.0)
-                    && (source_active || flashlight_active)
-            });
+        let active = caustics_controls::focus_active(
+            self.focus_enabled,
+            self.field.has_active_sources(),
+            flashlight_active,
+            || self.has_focus_water(),
+        );
         let count = if active {
             u32::try_from(self.nodes.len()).unwrap_or(0)
         } else {
@@ -608,12 +608,16 @@ impl Caustics {
     /// shadowed, so moving a blocker away can restore their receiver energy.
     #[must_use]
     pub fn has_active_sources(&self) -> bool {
-        self.field.has_active_sources()
-            && self.nodes.iter().any(|node| {
-                node.meta[2] > 0
-                    && node.params[0] > 0.0
-                    && node.tint_speed.iter().take(3).any(|channel| *channel > 0.0)
-            })
+        caustics_controls::receiver_active(self.field.has_active_sources(), || {
+            self.has_focus_water()
+        })
+    }
+
+    fn has_focus_water(&self) -> bool {
+        self.nodes.iter().any(|node| {
+            let [r, g, b, _] = node.tint_speed;
+            node.meta[2] > 0 && caustics_controls::water_can_focus([r, g, b], node.params[0])
+        })
     }
 
     /// Developer evidence for bounded memory, live controls and source support.
@@ -644,7 +648,7 @@ impl Caustics {
                     "speed": node.tint_speed[3],
                     "strength": node.params[0],
                     "phase_offset": node.params[1],
-                    "phase": self.last_seconds.mul_add(node.tint_speed[3], node.params[1]),
+                    "phase": caustics_controls::phase_at(self.last_seconds, node.tint_speed[3], node.params[1]),
                 })
             })
             .collect();

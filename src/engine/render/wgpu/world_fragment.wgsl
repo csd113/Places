@@ -174,21 +174,19 @@ fn target_color(color: vec3<f32>) -> vec3<f32> {
 // material opacity and authored cutout threshold as the ordinary world pass.
 @fragment
 fn fs_shadow(in: VsOut) {
-    if (environment.opacity < 0.5) { discard; }
+    if (flashlight_discard_opaque(environment.opacity)) { discard; }
 }
 
 @fragment
 fn fs_shadow_cutout(in: VsOut) {
     let alpha = textureSample(base_texture, base_sampler, in.uv).a * in.color.a * material.opacity * environment.opacity;
-    if (alpha < material.alpha_cutoff) { discard; }
+    if (flashlight_discard_cutout(alpha, material.alpha_cutoff)) { discard; }
 }
 
 @fragment
 fn fs_shadow_blend(in: VsOut) {
-    // Straight transparent glass and water pass the beam. A fully covering
-    // blend primitive still blocks, matching its visible solid coverage.
     let alpha = textureSample(base_texture, base_sampler, in.uv).a * in.color.a * material.opacity * environment.opacity;
-    if (alpha < 0.95) { discard; }
+    if (flashlight_discard_blend(alpha)) { discard; }
 }
 
 
