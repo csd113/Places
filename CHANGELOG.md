@@ -121,6 +121,9 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Skip redundant NPC state rebuilds while preserving pose, route, and fade
+  updates. Two Mac Quick Test workloads measured 22–34% less CPU time for
+  state publication and route/fade handling, with no proven overall FPS gain.
 - Reuse existing prop lookups when the Tall Guest tracks released objects.
   Focused Mac tests measured 16–64% less CPU time for that step with 32–256
   props. Overall FPS improvement was not established.
