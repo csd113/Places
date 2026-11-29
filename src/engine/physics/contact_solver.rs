@@ -4,11 +4,45 @@ use std::collections::BTreeMap;
 
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::parry::shape::{Ball, Shape};
-use rapier3d::prelude::{ActiveHooks, ColliderHandle, PhysicsWorld, SpringCoefficients};
+use rapier3d::prelude::{ActiveHooks, ColliderHandle, PhysicsWorld, RigidBody, SpringCoefficients};
 
 use super::FIXED_STEP;
 use super::config::BodyMotion;
 use super::world::BodyEntry;
+
+const ROBUST_RATIO: f32 = 32.0;
+const HIGH_RATIO: f32 = 256.0;
+
+struct MassRange {
+    min: f32,
+    max: f32,
+}
+
+impl MassRange {
+    const EMPTY: Self = Self {
+        min: f32::INFINITY,
+        max: 0.0,
+    };
+
+    const fn include(&mut self, mass: f32) {
+        self.min = self.min.min(mass);
+        self.max = self.max.max(mass);
+    }
+
+    // Every eligible pair has an awake end. Its ratio is bounded by one
+    // of these two extrema quotients, using the same division as a pair.
+    const fn max_ratio_with_awake(&self, awake: &Self) -> f32 {
+        if awake.max > 0.0 {
+            (awake.max / self.min).max(self.max / awake.min)
+        } else {
+            1.0
+        }
+    }
+
+    fn can_reach_robust_with(&self, mass: f32) -> bool {
+        self.max / mass >= ROBUST_RATIO || mass / self.min >= ROBUST_RATIO
+    }
+}
 
 #[derive(Default)]
 pub(super) struct ContactSolver {
@@ -35,58 +69,80 @@ impl ContactSolver {
         held: Option<u64>,
     ) {
         self.restore_contact_hooks(world);
-        self.bodies.clear();
-        for (&key, entry) in entries {
-            if entry.motion != BodyMotion::Dynamic || entry.recovery.suspended {
-                continue;
+        let mut dynamic = MassRange::EMPTY;
+        let mut awake = MassRange::EMPTY;
+        for (_, _, body, mass) in Self::eligible_bodies(world, entries) {
+            // A held kinematic prop's authored mass never enters this profile.
+            if body.is_dynamic() {
+                dynamic.include(mass);
+                if !body.is_sleeping() {
+                    awake.include(mass);
+                }
             }
-            let Some(body) = world
-                .bodies
-                .get(entry.body)
-                .filter(|body| body.is_enabled())
-            else {
-                continue;
-            };
-            let mass = body.mass();
-            if mass <= 0.0 {
-                continue;
-            }
-            // Catch the first approaching contact, not just last tick's
-            // manifolds. Angular travel conservatively expands the bound.
-            let margin = body
-                .angvel()
-                .length()
-                .mul_add(entry.radius, body.linvel().length())
-                .mul_add(FIXED_STEP, 0.02);
-            let current_bounds = entry.shape.compute_aabb(body.position());
-            let swept_bounds = if body.is_kinematic() {
-                // Endpoint boxes miss intermediate orientations during a
-                // slow-world control interval. The enclosing ball covers the
-                // whole angular sweep, including a half-turn of a long prop.
-                let ball = Ball::new(entry.radius);
-                ball.compute_aabb(body.position())
-                    .merged(&ball.compute_aabb(body.next_position()))
-            } else {
-                current_bounds
-            };
-            self.bodies.push(SolverBody {
-                key,
-                collider: entry.collider,
-                mass,
-                dynamic: body.is_dynamic(),
-                sleeping: body.is_sleeping(),
-                bounds: swept_bounds.loosened(margin),
-            });
         }
-        let ratio = self.maximum_nearby_ratio();
+        let mass_ratio_limit = dynamic.max_ratio_with_awake(&awake);
+        let can_reach_robust = mass_ratio_limit >= ROBUST_RATIO;
+        // Even without a qualifying pair this tick, hysteresis can still
+        // require the held prop and all of its neighbors to refresh contacts.
+        let needs_hand_bounds =
+            held.is_some() && (can_reach_robust || self.quiet_seconds > FIXED_STEP);
+        self.bodies.clear();
+        if can_reach_robust || needs_hand_bounds {
+            for (key, entry, body, mass) in Self::eligible_bodies(world, entries) {
+                if !needs_hand_bounds {
+                    // Sleepers may only pair with awake peers. Bodies that
+                    // cannot cross 32x need neither a bound nor a pair visit.
+                    let peers = if body.is_sleeping() { &awake } else { &dynamic };
+                    if !body.is_dynamic() || !peers.can_reach_robust_with(mass) {
+                        continue;
+                    }
+                }
+                // Catch the first approaching contact, not just last tick's
+                // manifolds. Angular travel conservatively expands the bound.
+                let margin = body
+                    .angvel()
+                    .length()
+                    .mul_add(entry.radius, body.linvel().length())
+                    .mul_add(FIXED_STEP, 0.02);
+                let current_bounds = entry.shape.compute_aabb(body.position());
+                let swept_bounds = if body.is_kinematic() {
+                    // Endpoint boxes miss intermediate orientations during a
+                    // slow-world control interval. The enclosing ball covers the
+                    // whole angular sweep, including a half-turn of a long prop.
+                    let ball = Ball::new(entry.radius);
+                    ball.compute_aabb(body.position())
+                        .merged(&ball.compute_aabb(body.next_position()))
+                } else {
+                    current_bounds
+                };
+                self.bodies.push(SolverBody {
+                    key,
+                    collider: entry.collider,
+                    mass,
+                    dynamic: body.is_dynamic(),
+                    sleeping: body.is_sleeping(),
+                    bounds: swept_bounds.loosened(margin),
+                });
+            }
+        }
+        let ratio = if can_reach_robust {
+            let highest_profile = if mass_ratio_limit >= HIGH_RATIO {
+                HIGH_RATIO
+            } else {
+                ROBUST_RATIO
+            };
+            self.nearby_profile_ratio(highest_profile)
+        } else {
+            1.0
+        };
         // Retain one profile as a pair separates so manifold churn cannot
-        // toggle stiffness every tick. At most 128 props enter this query.
-        self.quiet_seconds = if ratio >= 32.0 {
+        // toggle stiffness every tick.
+        self.quiet_seconds = if ratio >= ROBUST_RATIO {
             0.25
         } else {
             (self.quiet_seconds - FIXED_STEP).max(0.0)
         };
-        self.high_ratio_seconds = if ratio >= 256.0 {
+        self.high_ratio_seconds = if ratio >= HIGH_RATIO {
             0.25
         } else {
             (self.high_ratio_seconds - FIXED_STEP).max(0.0)
@@ -129,12 +185,32 @@ impl ContactSolver {
         // One-millimetre recycling retains resting anchors at bounded cost.
         parameters.contact_recycling = robust;
         parameters.normalized_contact_recycle_distance = 0.001;
-        if robust {
+        if robust && held.is_some() {
             self.fresh_hand_neighborhood(world, held);
         }
     }
 
-    fn maximum_nearby_ratio(&self) -> f32 {
+    fn eligible_bodies<'a>(
+        world: &'a PhysicsWorld,
+        entries: &'a BTreeMap<u64, BodyEntry>,
+    ) -> impl Iterator<Item = (u64, &'a BodyEntry, &'a RigidBody, f32)> {
+        entries.iter().filter_map(|(&key, entry)| {
+            if entry.motion != BodyMotion::Dynamic || entry.recovery.suspended {
+                return None;
+            }
+            let body = world
+                .bodies
+                .get(entry.body)
+                .filter(|body| body.is_enabled())?;
+            let mass = body.mass();
+            if mass <= 0.0 {
+                return None;
+            }
+            Some((key, entry, body, mass))
+        })
+    }
+
+    fn nearby_profile_ratio(&self, highest_profile: f32) -> f32 {
         let mut ratio = 1.0_f32;
         for (index, first) in self.bodies.iter().enumerate() {
             for second in self.bodies.iter().skip(index.saturating_add(1)) {
@@ -146,6 +222,10 @@ impl ContactSolver {
                 }
                 if first.bounds.intersects(&second.bounds) {
                     ratio = ratio.max(first.mass.max(second.mass) / first.mass.min(second.mass));
+                    // Both timer decisions are now settled.
+                    if ratio >= highest_profile {
+                        return ratio;
+                    }
                 }
             }
         }

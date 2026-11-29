@@ -121,6 +121,9 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Skip physics solver profile checks for props whose masses cannot qualify.
+  Mac playtests measured 72–75% less CPU time for profile selection, with no
+  proven overall FPS gain or change to the solver’s decisions.
 - Skip detailed render statistics during ordinary play while keeping them for
   benchmarks and diagnostics. Mac tests measured about 98% less CPU time for
   that accounting step, with identical captures and no proven FPS gain.
