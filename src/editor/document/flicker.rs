@@ -2,53 +2,11 @@
 //! No renderer state or independent lighting scheduler belongs to the editor.
 use super::{Document, ObjectId, objects, persistence};
 use crate::engine::project::{ProjectPath, read_bounded_file};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Flicker {
-    pub enabled: bool,
-    pub circuit: bool,
-    pub autostart: bool,
-    pub steady: f32,
-    pub dark: f32,
-    pub gap: f32,
-    pub pulses: u8,
-    pub delay: f32,
-}
-impl Default for Flicker {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            circuit: false,
-            autostart: true,
-            steady: 3.0,
-            dark: 0.12,
-            gap: 0.1,
-            pulses: 1,
-            delay: 0.0,
-        }
-    }
-}
-impl Flicker {
-    pub fn validate(&self) -> Result<(), String> {
-        for (label, value, minimum, maximum) in [
-            ("Steady seconds", self.steady, 0.1, 300.0),
-            ("Dark seconds", self.dark, 0.05, 300.0),
-            ("Burst gap seconds", self.gap, 0.05, 30.0),
-            ("Start delay seconds", self.delay, 0.0, 3600.0),
-        ] {
-            if !value.is_finite() || !(minimum..=maximum).contains(&value) {
-                return Err(format!("{label} must be {minimum} to {maximum}"));
-            }
-        }
-        if !(1..=8).contains(&self.pulses) {
-            return Err("Burst count must be 1 to 8".into());
-        }
-        Ok(())
-    }
-}
+pub use crate::engine::project::flicker::Flicker;
+use crate::engine::project::flicker::members;
 
 impl Document {
     pub(crate) fn flicker_owner(&self, id: ObjectId) -> Result<Option<(usize, Value)>, String> {
@@ -379,113 +337,6 @@ return {{
         paused = !settings.autostart,
         muted = !authored_on
     )
-}
-
-fn members(
-    level: &crate::engine::level::LevelDef,
-    index: usize,
-    circuit: bool,
-) -> Result<Vec<usize>, String> {
-    let lights = &level.ceiling_lights;
-    let selected = lights
-        .get(index)
-        .ok_or("Selected fixture no longer exists")?;
-    if !circuit {
-        if selected.switch_group.is_some() {
-            return Err("This fixture belongs to a shared circuit. Choose Circuit, or clear Shared circuit in Configure > Components > Light controller first.".into());
-        }
-        return Ok(vec![index]);
-    }
-    let group = selected
-        .switch_group
-        .as_ref()
-        .ok_or("Set Shared circuit in Configure > Components > Light controller first")?;
-    if level
-        .props
-        .iter()
-        .any(|p| p.switch_group.as_ref() == Some(group))
-    {
-        return Err("This circuit includes prop lights. Use a fixture-only circuit for prepared illumination flicker.".into());
-    }
-    let members: Vec<_> = lights
-        .iter()
-        .enumerate()
-        .filter_map(|(i, light)| (light.switch_group.as_ref() == Some(group)).then_some(i))
-        .collect();
-    if members.len() > 8 {
-        return Err("A flicker circuit supports at most eight fixtures".into());
-    }
-    if members
-        .iter()
-        .filter_map(|i| lights.get(*i))
-        .any(|l| l.enabled != selected.enabled)
-    {
-        return Err("Circuit members must have the same authored Casts light state".into());
-    }
-    Ok(members)
-}
-
-pub(super) fn validate(raw: &Value, level: &crate::engine::level::LevelDef) -> Result<(), String> {
-    let ids = level.light_instance_ids();
-    let mut claimed = std::collections::BTreeSet::new();
-    for (index, light) in raw
-        .get("ceiling_lights")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .enumerate()
-    {
-        let Some(meta) = light.get("editor_flicker") else {
-            continue;
-        };
-        let settings: Flicker = serde_json::from_value(
-            meta.get("settings")
-                .cloned()
-                .ok_or("Missing flicker settings")?,
-        )
-        .map_err(|e| format!("Flicker settings: {e}"))?;
-        settings.validate()?;
-        if !settings.enabled {
-            continue;
-        }
-        if level.ceiling_lights.get(index).map(|l| l.enabled)
-            != meta.get("authored_on").and_then(Value::as_bool)
-        {
-            return Err(
-                "Disable illumination flicker before changing Casts light, then apply it again."
-                    .into(),
-            );
-        }
-        let current = members(level, index, settings.circuit)?;
-        let expected: Vec<_> = current.iter().filter_map(|i| ids.get(*i)).collect();
-        if meta.get("members") != Some(&json!(expected)) {
-            return Err("Disable illumination flicker before changing its circuit members or fixture IDs, then apply it again.".into());
-        }
-        for member in current {
-            if !claimed.insert(member) {
-                return Err("Overlapping illumination flicker controllers".into());
-            }
-            if !level
-                .ceiling_lights
-                .get(member)
-                .is_some_and(|l| l.switchable)
-            {
-                return Err("Disable illumination flicker before clearing Switchable".into());
-            }
-        }
-        let path = meta
-            .get("script")
-            .and_then(Value::as_str)
-            .ok_or("Enabled flicker requires its linked Luau module")?;
-        if !raw
-            .get("scripts")
-            .and_then(Value::as_array)
-            .is_some_and(|paths| paths.iter().any(|p| p.as_str() == Some(path)))
-        {
-            return Err("Disable illumination flicker before unlinking its module".into());
-        }
-    }
-    Ok(())
 }
 
 pub(super) fn check_delete(

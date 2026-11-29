@@ -12,9 +12,6 @@ mod properties;
 mod shadow_only;
 mod spawn_zones;
 mod triggers;
-pub(super) fn validate_drafts(raw: &Value) -> Result<(), String> {
-    triggers::validate_drafts(raw)
-}
 
 /// A focused property supported by the contextual gameplay inspector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
