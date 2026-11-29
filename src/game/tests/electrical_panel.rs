@@ -1,7 +1,7 @@
 //! Small native aiming and checkpoint test, without assets, GPU or a full bake.
 use super::super::{AppState, CollisionWorld, EYE_HEIGHT, Game, Settings};
 use crate::engine::level::LevelDef;
-use crate::game::input::InputState;
+use crate::game::input::{Control, InputState, ScriptedHold};
 use glam::Vec3;
 use serde_json::json;
 
@@ -186,6 +186,59 @@ fn electrical_panel_lever_stays_independent_and_can_repower_a_dark_room() -> Res
     settle(&mut resumed);
     assert_power(&resumed, true)?;
     assert_fixture_emission_handoff(&mut resumed, true);
+    Ok(())
+}
+
+#[test]
+fn noclip_interact_latches_once_and_uses_an_exposed_lever_not_its_door() -> Result<(), String> {
+    let level = circuit_scene()?;
+    let eye = Vec3::new(2.0, EYE_HEIGHT, 2.55);
+    let mut game = Game::new(eye, 0.0, CollisionWorld::from_level(&level));
+    game.set_app_state(AppState::Playing);
+    let _entered_with_door_closed = game.set_noclip(true)?;
+    assert_eq!(aim(&game), None, "the cabinet door is not a light control");
+    assert!(
+        game.dispatch_interaction().is_none(),
+        "Interact must not open the door in noclip"
+    );
+    let _disabled = game.set_noclip(false)?;
+
+    let _open = game.dispatch_interaction().ok_or("cabinet door")?;
+    settle(&mut game);
+    let _enabled = game.set_noclip(true)?;
+    assert_eq!(aim(&game).as_deref(), Some("panel"));
+    let mut input = InputState::default();
+    input.apply_move_script(
+        &[ScriptedHold {
+            control: Control::Interact,
+            first_seconds: 0.0,
+            last_seconds: 1.0,
+        }],
+        0.0,
+    );
+    game.update_player_movement(&mut input, &Settings::default());
+    assert!(
+        game.take_interact_press(),
+        "noclip must latch the normal Interact edge"
+    );
+    assert_eq!(
+        game.dispatch_interaction()
+            .ok_or("switch not dispatched")?
+            .lights_toggled,
+        1
+    );
+    game.update_player_movement(&mut input, &Settings::default());
+    assert!(
+        !game.take_interact_press(),
+        "holding Interact must not repeat"
+    );
+    assert!(
+        game.noclip_enabled(),
+        "using the switch must not exit noclip"
+    );
+    settle(&mut game);
+    assert_power(&game, false)?;
+    assert_fixture_emission_handoff(&mut game, false);
     Ok(())
 }
 

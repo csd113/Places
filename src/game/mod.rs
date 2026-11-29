@@ -1343,6 +1343,7 @@ impl Game {
         if self.noclip_enabled() {
             let _belt_time = self.latch_escalator_time(self.sim_delta_seconds, contacts.items());
             self.last_command_velocity = Vec3::ZERO;
+            self.update_interact(&frame_input);
             self.update_noclip(&frame_input, settings, motion);
             self.finish_pending_local_elevator_departure(false);
             return;
@@ -1986,7 +1987,7 @@ impl Game {
     /// Uses the actual eye position (stance-aware, so a crouched player aims
     /// from the crouched eye), each instance's authored reach, and the
     /// collision world as occluders: no target through a wall or behind a
-    /// nearer obstruction.
+    /// nearer obstruction. Noclip only permits a reachable light control.
     #[must_use]
     pub fn interaction_target(&self) -> Option<usize> {
         nearest_target_indexed(
@@ -1997,6 +1998,7 @@ impl Game {
             &self.walls,
             self.world.door_colliders(),
         )
+        .filter(|index| !self.noclip_enabled() || self.world.is_light_switch_interaction(*index))
     }
 
     /// While carrying, E uses a reachable aimed door or carry-capable NPC.
@@ -2071,9 +2073,12 @@ impl Game {
     /// Dispatches the native loop's already selected, occlusion-checked target.
     /// This keeps the action and hand affordance on the same world instance.
     pub fn dispatch_interaction_at(&mut self, target: Option<usize>) -> Option<DispatchReport> {
+        let reachable = target.filter(|index| {
+            !self.noclip_enabled() || self.world.is_light_switch_interaction(*index)
+        });
         let report = self
             .world
-            .dispatch_interaction_from(target, Some(self.player_position))?;
+            .dispatch_interaction_from(reachable, Some(self.player_position))?;
         if report.player_reset {
             self.reset_to_spawn();
         }
