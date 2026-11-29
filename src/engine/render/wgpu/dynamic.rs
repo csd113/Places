@@ -718,10 +718,8 @@ impl WgpuDynamic {
             let previous = object.environment.uploaded_uniform();
             let transform_changed = previous.model != transform.to_cols_array_2d();
             let model_environment = if transform_changed {
-                object.world_bounds = crate::engine::render::common::props::transform_bounds(
-                    &live.mesh().bounds,
-                    &transform,
-                );
+                // The live placement already computed these bounds with this model.
+                object.world_bounds = live.world_bounds();
                 object.culling_reflected = super::world::culling_reflected(transform);
                 environment.with_model(transform)
             } else {
