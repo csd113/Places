@@ -400,6 +400,9 @@ fn create_renderer(
     renderer.set_bloom_enabled(settings.bloom_enabled());
     renderer.set_texture_filtering(settings.texture_filtering_preset());
     renderer.set_culling(!bench.no_cull());
+    if bench.enabled() {
+        renderer.enable_render_stats();
+    }
     #[cfg(feature = "visual-diagnostics")]
     if let Ok(selector) = std::env::var("PLACES_VISUAL_DIAGNOSTIC") {
         renderer.set_visual_diagnostic(&selector)?;

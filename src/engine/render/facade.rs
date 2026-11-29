@@ -1093,7 +1093,12 @@ impl Renderer {
         self.renderer.capture_default_framebuffer()
     }
 
-    /// Counters for the most recently submitted frame.
+    /// Requests detailed stats for subsequent surface submissions.
+    pub(crate) const fn enable_render_stats(&mut self) {
+        self.renderer.enable_render_stats();
+    }
+
+    /// Counters for the most recently submitted frame if requested, otherwise defaults.
     #[must_use]
     pub const fn render_stats(&self) -> RenderStats {
         self.renderer.render_stats()

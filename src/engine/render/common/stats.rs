@@ -174,9 +174,9 @@ impl SceneVisibility {
 
 /// Geometry counters for the frame that was most recently submitted.
 ///
-/// Filled in by [`Renderer::render_scene`] and read by the debug-only benchmark
-/// harness. Source visibility describes the main-view cull decisions; actual
-/// indices and commands describe encoding, including transparency splits.
+/// Collected on request for benchmarks and visual diagnostic receipts. Source
+/// visibility describes the main-view cull decisions; actual indices and
+/// commands describe encoding, including transparency splits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RenderStats {
     /// Matching eligible/visible scopes per family.

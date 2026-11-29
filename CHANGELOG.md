@@ -121,6 +121,9 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Skip detailed render statistics during ordinary play while keeping them for
+  benchmarks and diagnostics. Mac tests measured about 98% less CPU time for
+  that accounting step, with identical captures and no proven FPS gain.
 - Reuse unchanged moving-object shadow data and keep the cache intact when an
   update fails. Mac tests measured 25–71% less CPU time for shadow caster updates
   in the moving-object tests, with no proven overall FPS gain.
