@@ -216,3 +216,39 @@ fn water_caustics_defaults_roundtrip_and_reject_nonfinite_or_unbounded_controls(
     }
     Ok(())
 }
+
+// A live speed edit must retain phase, and invalid or bitwise-identical
+// controls must not be reported as changes that require a buffer upload.
+#[test]
+fn caustics_live_water_speed_edit_retains_phase() -> Result<(), String> {
+    use crate::engine::lighting::caustics_controls::{WaterUpdate, phase_at, water_update};
+
+    let previous = CausticsDef {
+        tint: [0.25, 0.5, 0.75],
+        speed: 2.0,
+        strength: 1.0,
+    };
+    let seconds = 3.0;
+    let offset = 0.5;
+    assert!(matches!(
+        water_update(previous, offset, seconds, None, Some(2.0), None),
+        WaterUpdate::Unchanged
+    ));
+    assert!(matches!(
+        water_update(previous, offset, seconds, None, Some(f32::NAN), None),
+        WaterUpdate::Invalid
+    ));
+    let WaterUpdate::Changed {
+        controls,
+        phase_offset,
+    } = water_update(previous, offset, seconds, None, Some(4.0), None)
+    else {
+        return Err("live water speed change was not applied".into());
+    };
+    assert_eq!(controls.speed.to_bits(), 4.0_f32.to_bits());
+    assert_eq!(
+        phase_at(seconds, controls.speed, phase_offset).to_bits(),
+        phase_at(seconds, previous.speed, offset).to_bits()
+    );
+    Ok(())
+}

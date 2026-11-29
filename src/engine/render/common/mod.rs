@@ -51,6 +51,7 @@ pub use crate::engine::lighting::attached_lights::{
     DynamicLight, DynamicLightSet, MAX_DYNAMIC_LIGHTS,
 };
 pub use crate::engine::lighting::flashlight::Flashlight;
+pub use crate::engine::lighting::preparation::LightmapBuildOptions;
 pub use crate::engine::lighting::reflection_probe::{
     MAX_PROBE_MIPS, mip_levels_for, prefilter_hdr_cube,
 };
@@ -76,7 +77,7 @@ pub use dynamic::{
 use fixtures::{add_flush_mount_fixture, add_panel_fixture, add_round_fixture, add_wall_fixture};
 use geometry::build_level_geometry_mesh;
 pub use level_build::{
-    BuildTimings, GraphicsTransition, LevelBuild, LightmapBuildOptions, StaticLightState,
+    BuildTimings, GraphicsTransition, LevelBuild, StaticLightState,
     build_authoring_environment_preview, build_authoring_preview, build_level_geometry,
     build_level_geometry_timed, build_level_geometry_with_assets,
     build_level_geometry_with_assets_and_lighting,
