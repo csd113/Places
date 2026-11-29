@@ -185,16 +185,26 @@ impl Runtime {
         let player_bounds = player
             .compute_aabb()
             .loosened(CONTACT_MARGIN + MAX_PLAYER_PENETRATION);
-        let touching: Vec<u64> = self
-            .entries
-            .iter()
-            .filter_map(|(&key, entry)| {
-                if !entry.dormant || !entry.motion.is_movable() || entry.recovery.suspended {
+        // Both wake deadlines use the published query bounds. The BVH can
+        // return fat or stale bounds, so retain the live shape rejection and
+        // exact contact test below.
+        let mut touching: Vec<u64> = self
+            .world
+            .intersect_aabb_conservative(
+                player_bounds,
+                query_filter().exclude_collider(self.player_collider),
+            )
+            .filter_map(|(handle, _)| {
+                let key = self.key_for_collider(handle)?;
+                let entry = self.entries.get(&key)?;
+                if entry.collider != handle
+                    || !entry.dormant
+                    || !entry.motion.is_movable()
+                    || entry.recovery.suspended
+                {
                     return None;
                 }
                 let body = self.world.bodies.get(entry.body)?;
-                // Conservative rejection only; the original exact contact test
-                // and stable key order still decide every activation.
                 if !entry
                     .shape
                     .compute_aabb(body.position())
@@ -215,6 +225,8 @@ impl Runtime {
                 .then_some(key)
             })
             .collect();
+        // BVH traversal is not body-key order. Collect before changing Rapier.
+        touching.sort_unstable();
         for key in touching {
             let _activated = self.activate_key(key);
         }
