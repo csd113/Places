@@ -901,7 +901,7 @@ pub struct WgpuRenderer {
     /// without the engine ever naming a [`DynamicId`]. Cleared wherever the
     /// neutral scene is wiped (a level change or a demo respawn), because the
     /// objects it maps are gone with it.
-    runtime_objects: HashMap<u64, DynamicId>,
+    runtime_objects: HashMap<u64, RuntimeObject>,
     /// The installed level's doors: their placement and code-built models.
     /// Built at level install, consumed by [`Self::spawn_doors`] whenever the
     /// neutral scene is cleared (a level change or a demo respawn).
@@ -992,6 +992,11 @@ pub struct WgpuRenderer {
     /// Keeps the raw SDL handles alive until after the surface and GPU fields.
     /// Headless compilers retain no window. SDL's clone owns the same context.
     window: Option<Window>,
+}
+
+struct RuntimeObject {
+    id: DynamicId,
+    slot: usize,
 }
 
 /// Stages neutral membership edits for one synchronous runtime update.
@@ -2218,7 +2223,7 @@ impl WgpuRenderer {
         let replaced = self
             .runtime_objects
             .remove(&key)
-            .is_some_and(|previous| self.dynamic.despawn(previous));
+            .is_some_and(|previous| self.dynamic.despawn(previous.id));
         // The catalogue maps a registry id to its model path; a string the
         // catalogue does not know is tried as a model path directly, so the
         // call serves both the engine's registry ids and raw paths.
@@ -2238,6 +2243,7 @@ impl WgpuRenderer {
                 return false;
             }
         };
+        let slot = self.dynamic.len();
         let Some(id) = self
             .dynamic
             .spawn(&asset, position, yaw_degrees, scale, 0.0)
@@ -2247,7 +2253,7 @@ impl WgpuRenderer {
             }
             return false;
         };
-        let _previous_value = self.runtime_objects.insert(key, id);
+        let _previous_value = self.runtime_objects.insert(key, RuntimeObject { id, slot });
         if let Some(tint) = self.prop_catalog.tint(model) {
             let _tint_applied = self.dynamic.set_albedo_tint(id, tint);
         }
@@ -2360,8 +2366,8 @@ impl WgpuRenderer {
         let mut removed = 0usize;
         for key in keys {
             self.effects.set_globe_visible(*key, false);
-            if let Some(id) = self.runtime_objects.remove(key) {
-                removed = removed.saturating_add(usize::from(self.dynamic.despawn(id)));
+            if let Some(object) = self.runtime_objects.remove(key) {
+                removed = removed.saturating_add(usize::from(self.dynamic.despawn(object.id)));
             }
         }
         removed
@@ -2382,7 +2388,7 @@ impl WgpuRenderer {
         position: [f32; 3],
         yaw_degrees: f32,
     ) -> bool {
-        let Some(id) = self.runtime_objects.get(&key).copied() else {
+        let Some(&RuntimeObject { id, slot: _ }) = self.runtime_objects.get(&key) else {
             return false;
         };
         let Some(scale) = self.dynamic.get(id).map(DynamicObject::scale) else {
@@ -2403,7 +2409,7 @@ impl WgpuRenderer {
         position: [f32; 3],
         orientation: [f32; 4],
     ) -> bool {
-        let Some(id) = self.runtime_objects.get(&key).copied() else {
+        let Some(&RuntimeObject { id, slot: _ }) = self.runtime_objects.get(&key) else {
             return false;
         };
         if !self.dynamic.set_pose(id, position, orientation) {
@@ -2419,7 +2425,7 @@ impl WgpuRenderer {
     /// movable shadows or receive lighting updates. The next dynamic update
     /// refreshes the shared visibility resource and restored lighting.
     pub fn set_runtime_model_visible(&mut self, key: u64, visible: bool) -> bool {
-        let Some(id) = self.runtime_objects.get(&key).copied() else {
+        let Some(&RuntimeObject { id, slot: _ }) = self.runtime_objects.get(&key) else {
             return false;
         };
         if !self.dynamic.set_visible(id, visible) {
@@ -2433,17 +2439,47 @@ impl WgpuRenderer {
         true
     }
 
+    /// Publishes the current interpolated physics pose of a retained model.
+    /// A reported physics model is visible. Other callers keep using the
+    /// unconditional setters, including recovery and scripted model edits.
+    pub fn publish_physics_prop_pose(
+        &mut self,
+        key: u64,
+        position: [f32; 3],
+        orientation: [f32; 4],
+    ) {
+        let Some(RuntimeObject { id, slot }) = self.runtime_objects.get_mut(&key) else {
+            return;
+        };
+        let Some(pose_accepted) =
+            self.dynamic
+                .publish_visible_pose(*id, slot, position, orientation)
+        else {
+            return;
+        };
+        // Globe shell movement and its local flake transform are separate.
+        // Keep forwarding accepted poses and visibility even when the shell
+        // has not changed, without touching the independently animated clock.
+        self.effects.set_globe_visible(key, true);
+        if let Some(gpu) = self.world_dynamic.as_mut() {
+            gpu.restore_object_visibility_at(*id, *slot);
+        }
+        if pose_accepted {
+            self.effects.set_globe_pose(key, position, orientation);
+        }
+    }
+
     /// Read-only pose, sampled HDR and published uniform data for one runtime key.
     /// Allocates only on an explicit diagnostic call and performs no GPU readback.
     #[must_use]
     pub fn runtime_model_lighting_snapshot(&self, key: u64) -> Option<serde_json::Value> {
-        let id = self.runtime_objects.get(&key)?;
+        let id = self.runtime_objects.get(&key)?.id;
         let (slot, object) = self
             .dynamic
             .objects()
             .iter()
             .enumerate()
-            .find(|(_, object)| object.id() == *id)?;
+            .find(|(_, object)| object.id() == id)?;
         let assets = self.prop_assets.stats();
         let mut snapshot = object.diagnostic_lighting_snapshot();
         let fields = snapshot.as_object_mut()?;
@@ -2487,7 +2523,7 @@ impl WgpuRenderer {
         if self.check_device_lost() {
             return false;
         }
-        let Some(id) = self.runtime_objects.get(&key).copied() else {
+        let Some(&RuntimeObject { id, slot: _ }) = self.runtime_objects.get(&key) else {
             return false;
         };
         // Selecting the variant that is already live is not a material change:
@@ -3599,11 +3635,11 @@ impl WgpuRenderer {
     /// Current actual rigid prop bounds, including authored scale and orientation.
     #[must_use]
     pub fn runtime_model_world_bounds(&self, key: u64) -> Option<crate::engine::spatial::Aabb> {
-        let id = self.runtime_objects.get(&key)?;
+        let id = self.runtime_objects.get(&key)?.id;
         self.dynamic
             .objects()
             .iter()
-            .find(|object| object.id() == *id)
+            .find(|object| object.id() == id)
             .map(crate::engine::render::common::dynamic::DynamicObject::world_bounds)
     }
 

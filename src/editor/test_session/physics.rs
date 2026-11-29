@@ -202,8 +202,7 @@ impl PreparedPhysics {
             }
         }
         self.world.for_each_pose(|key, pose| {
-            let _visible = renderer.set_runtime_model_visible(key, true);
-            let _changed = renderer.set_runtime_model_pose(
+            renderer.publish_physics_prop_pose(
                 key,
                 pose.position.to_array(),
                 pose.rotation.to_array(),

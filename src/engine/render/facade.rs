@@ -665,6 +665,18 @@ impl Renderer {
         self.renderer.set_runtime_model_visible(key, visible)
     }
 
+    /// Publishes a visible model's interpolated physics pose without
+    /// reapplying an identical placement.
+    pub(crate) fn publish_physics_prop_pose(
+        &mut self,
+        key: u64,
+        position: [f32; 3],
+        orientation: [f32; 4],
+    ) {
+        self.renderer
+            .publish_physics_prop_pose(key, position, orientation);
+    }
+
     /// Explicit trace snapshot of live pose, sampled HDR and published uniforms.
     /// Missing runtime keys return `None`; this performs no GPU readback.
     #[must_use]

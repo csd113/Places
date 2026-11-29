@@ -399,6 +399,14 @@ fn normalized_pose_rotation(orientation: [f32; 4]) -> Option<Quat> {
     })))
 }
 
+fn validated_pose_rotation(translation: [f32; 3], orientation: [f32; 4]) -> Option<Quat> {
+    if translation.iter().all(|value| value.is_finite()) {
+        normalized_pose_rotation(orientation)
+    } else {
+        None
+    }
+}
+
 /// One live dynamic object: a shared model-space mesh plus its own transform,
 /// spin and light probe.
 #[derive(Debug)]
@@ -410,6 +418,9 @@ pub struct DynamicObject {
     mesh: Arc<DynamicMesh>,
     /// Shared by visibility, lighting and rendering until the next pose mutation.
     placement: std::sync::OnceLock<DynamicPlacement>,
+    /// Raw interpolated input from the last successful physics publication.
+    /// Other placement writers invalidate it when they change the transform.
+    physics_pose: Option<([u32; 3], [u32; 4])>,
     translation: Vec3,
     /// Orientation applied before the spin; identity for yaw-only objects.
     base_rotation: Quat,
@@ -562,6 +573,7 @@ impl DynamicObject {
             || self.scale.to_bits() != scale.to_bits()
         {
             let _previous = self.placement.take();
+            self.physics_pose = None;
         }
         self.translation = translation;
         self.base_rotation = rotation;
@@ -1341,6 +1353,7 @@ impl DynamicScene {
             mesh_index,
             mesh,
             placement: std::sync::OnceLock::new(),
+            physics_pose: None,
             translation: Vec3::from(translation),
             base_rotation: orientation.base_rotation,
             spin_axis: axis.normalize(),
@@ -1443,6 +1456,7 @@ impl DynamicScene {
             mesh_index,
             mesh,
             placement: std::sync::OnceLock::new(),
+            physics_pose: None,
             translation: Vec3::from(translation),
             base_rotation,
             spin_axis: axis.normalize(),
@@ -1590,26 +1604,77 @@ impl DynamicScene {
         translation: [f32; 3],
         orientation: [f32; 4],
     ) -> bool {
-        if !translation.iter().all(|value| value.is_finite()) {
-            return false;
-        }
-        let Some(rotation) = normalized_pose_rotation(orientation) else {
+        let Some(rotation) = validated_pose_rotation(translation, orientation) else {
             return false;
         };
         let Some(object) = self.objects.iter_mut().find(|object| object.id == id) else {
             return false;
         };
-        let previous_bounds =
-            (self.water_interactions && object.visible).then(|| object.world_bounds());
+        Self::apply_pose(
+            object,
+            translation,
+            rotation,
+            self.water_interactions,
+            &mut self.water_motion,
+            &mut self.water_motion_index,
+        );
+        true
+    }
+
+    /// Restores and poses a physics model in one checked slot lookup. The
+    /// hint is repaired if a prior removal shifted the survivor. Missing ids
+    /// return `None`; an invalid pose still restores visibility as before.
+    pub(in crate::engine::render) fn publish_visible_pose(
+        &mut self,
+        id: DynamicId,
+        slot: &mut usize,
+        translation: [f32; 3],
+        orientation: [f32; 4],
+    ) -> Option<bool> {
+        if self.objects.get(*slot).is_none_or(|object| object.id != id) {
+            *slot = self.objects.iter().position(|object| object.id == id)?;
+        }
+        let object = self.objects.get_mut(*slot)?;
+        if !object.visible {
+            object.visible = true;
+        }
+        let pose = (translation.map(f32::to_bits), orientation.map(f32::to_bits));
+        if object.physics_pose == Some(pose) {
+            return Some(true);
+        }
+        let Some(rotation) = validated_pose_rotation(translation, orientation) else {
+            return Some(false);
+        };
+        Self::apply_pose(
+            object,
+            translation,
+            rotation,
+            self.water_interactions,
+            &mut self.water_motion,
+            &mut self.water_motion_index,
+        );
+        object.physics_pose = Some(pose);
+        Some(true)
+    }
+
+    fn apply_pose(
+        object: &mut DynamicObject,
+        translation: [f32; 3],
+        rotation: Quat,
+        water_interactions: bool,
+        water_motion: &mut Vec<WaterMotion>,
+        water_motion_index: &mut HashMap<DynamicId, usize>,
+    ) {
+        let previous_bounds = (water_interactions && object.visible).then(|| object.world_bounds());
         object.set_placement(Vec3::from(translation), rotation, 0.0, object.scale);
         if let Some(previous) = previous_bounds {
             let current = object.world_bounds();
             if current != previous {
                 Self::queue_water_motion(
-                    &mut self.water_motion,
-                    &mut self.water_motion_index,
+                    water_motion,
+                    water_motion_index,
                     WaterMotion {
-                        id,
+                        id: object.id,
                         previous,
                         current: Some(current),
                     },
@@ -1618,7 +1683,6 @@ impl DynamicScene {
         }
         object.spin_degrees_per_second = 0.0;
         object.float = None;
-        true
     }
 
     /// Suspends or restores an object without changing its pose or resources.

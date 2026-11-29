@@ -39,9 +39,6 @@ Audit baseline: [`710e0474`](https://github.com/csd113/Places/commit/710e04741c8
 
 Work through the items below in the listed order, not numerical order. Prioritize likely absolute CPU time saved per frame. The order is a forecast, not a change to the measurement or review requirements.
 
-### 55. Reduce repeated prop pose and visibility lookups
-Use stable ID-to-slot lookup and avoid redundant unchanged publications where safe. Preserve first poses, interpolation, visibility changes, restoration, globe effects, and reindexing. Count lookup probes and time this narrow path separately from dynamic lighting (`game/app/item_runtime.rs`, `render/wgpu/renderer.rs`).
-
 ### 61. Share visibility setup across flashlight rays
 Reuse the current scene snapshot and indexed posed-character data for one coherent ray batch. Keep individual rays, self-exclusion, and invalidation after scene mutations. Measure with the flashlight active and multiple responding actors; preserve visual and gameplay results (`render/wgpu/renderer.rs`, `lighting/flashlight.rs`).
 
