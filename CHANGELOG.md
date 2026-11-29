@@ -121,6 +121,9 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Reuse each lighting receiver’s world bounds across changed regions. On the
+  Mac lighting stress test this cut repeat calculations by 96% and saved about
+  7 µs per busy frame in receiver planning, with no proven overall FPS gain.
 - Render only exposed slab side faces where flat floors meet. Rebuild older
   geometry caches for the corrected mesh.
 - Preserve the exact authored angle of wall-mounted warm bulkhead lights
