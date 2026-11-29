@@ -5638,7 +5638,9 @@ impl WgpuRenderer {
         [crate::engine::render::common::dynamic_lights::ContactShadowUniform; 8],
         usize,
     ) {
-        use crate::engine::lighting::contact_shadows::{eligible_caster, rank_contact_shadows};
+        use crate::engine::lighting::contact_shadows::{
+            ContactProjection, eligible_caster, rank_contact_shadows,
+        };
         use crate::engine::render::common::dynamic_lights::ContactShadowUniform;
 
         let Some(level) = self.installed_level.as_ref() else {
@@ -5663,14 +5665,14 @@ impl WgpuRenderer {
                 (
                     object.world_bounds(),
                     object.entity_lighting().and_then(|sample| sample.prepared),
+                    ContactProjection::Midpoint,
                 )
             });
         let characters = self
-            .characters
-            .characters()
+            .world_characters
             .iter()
-            .chain(self.characters.runtime_characters())
-            .filter(|character| {
+            .flat_map(|gpu| gpu.posed_characters(&self.characters))
+            .filter(|(character, _)| {
                 eligible_caster(
                     character.is_visible(),
                     character
@@ -5681,11 +5683,16 @@ impl WgpuRenderer {
                         .map(|submesh| submesh.alpha.mode),
                 )
             })
-            .flat_map(|character| {
+            .flat_map(|(character, posed_bounds)| {
                 let sample = character.entity_lighting().prepared;
+                let projection = if character.uses_posed_contact() {
+                    ContactProjection::Base
+                } else {
+                    ContactProjection::Midpoint
+                };
                 character
-                    .contact_subject_bounds()
-                    .map(move |bounds| (bounds, sample))
+                    .contact_subject_bounds(posed_bounds)
+                    .map(move |bounds| (bounds, sample, projection))
             });
         let (ranked, count) = rank_contact_shadows(
             dynamic.chain(characters),

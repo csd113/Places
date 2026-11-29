@@ -362,7 +362,9 @@ fn exit_contact_gate(prop: PropDef, variant: &str, cue: PoseCue) -> Result<(), S
         }],
     );
     let visual = scene.character(&instance_id).ok_or("posed exit visual")?;
-    let contacts: Vec<_> = visual.contact_subject_bounds().collect();
+    let contacts: Vec<_> = visual
+        .contact_subject_bounds(visual.posed_bounds())
+        .collect();
     assert_eq!(
         contacts.len(),
         if variant == "single" { 3 } else { 4 },

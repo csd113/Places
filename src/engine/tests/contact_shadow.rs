@@ -1,18 +1,22 @@
-//! One source-only regression for the buried runtime-crate footprint. No
-//! existing test covers contact admission; two tiny rooms need no assets/bake/GPU.
-use super::contact_shadow;
+//! Contact admission and posed floor projection share one two-room fixture.
+//! Neither needs assets, a map bake or a GPU.
+use super::{ContactProjection, contact_shadow};
 use crate::engine::level::{LevelDef, LevelSurfaces};
 use crate::engine::spatial::Aabb;
 
-#[test]
-fn buried_contact_rejects_overhead_floors_without_losing_supported_casters() -> Result<(), String> {
-    let level = LevelDef::from_json(
+fn contact_level() -> Result<LevelDef, String> {
+    LevelDef::from_json(
         r#"{"schema":"places-level","format_version":1,"id":"contact","name":"Contact",
         "spawn":{"x":0,"z":0},"rooms":[
         {"x":-2,"z":-2,"width":4,"depth":4,"floor_y":3},
         {"x":-2,"z":-2,"width":4,"depth":4,"floor_y":0}]}"#,
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| error.to_string())
+}
+
+#[test]
+fn buried_contact_rejects_overhead_floors_without_losing_supported_casters() -> Result<(), String> {
+    let level = contact_level()?;
     let surfaces = LevelSurfaces::new(&level);
     let shadow = |bottom, top| {
         contact_shadow(
@@ -22,6 +26,7 @@ fn buried_contact_rejects_overhead_floors_without_losing_supported_casters() -> 
             },
             &surfaces,
             [0.0, 1.0, 0.0],
+            ContactProjection::Midpoint,
         )
     };
     assert!(
@@ -64,6 +69,7 @@ fn buried_contact_rejects_overhead_floors_without_losing_supported_casters() -> 
         },
         &surfaces,
         [-0.245_791_63, -0.730_540_16, -0.637_100_8],
+        ContactProjection::Midpoint,
     )
     .ok_or("lost grounded character under residual floor light")?;
     assert_eq!(downward.incoming, [0.0, 1.0, 0.0, 1.0]);
@@ -74,9 +80,50 @@ fn buried_contact_rejects_overhead_floors_without_losing_supported_casters() -> 
         },
         &surfaces,
         [0.6, 0.8, 0.0],
+        ContactProjection::Midpoint,
     )
     .ok_or("lost valid overhead projection")?;
     assert!((overhead.incoming[0] - 0.6).abs() < 0.000_001);
     assert!((overhead.incoming[1] - 0.8).abs() < 0.000_001);
+    Ok(())
+}
+
+// A posed character elevated and lowered at the same tilted light. Only the
+// air gap should move its grounding footprint, not the animated torso height.
+// Reuse the lower storey for two CPU samples of the CPU and WGSL inputs.
+#[test]
+fn posed_contact_stays_at_the_base_and_projects_only_across_an_air_gap() -> Result<(), String> {
+    let level = contact_level()?;
+    let surfaces = LevelSurfaces::new(&level);
+    let grounding = |bottom| {
+        contact_shadow(
+            Aabb {
+                min: [1.1, bottom, -0.6],
+                max: [1.5, 1.8, -0.2],
+            },
+            &surfaces,
+            [0.6, 0.8, 0.0],
+            ContactProjection::Base,
+        )
+        .ok_or("lost posed contact")
+    };
+    let resting = grounding(0.0)?;
+    let elevated = grounding(0.2)?;
+    assert!(
+        (resting.position_floor[0] - 1.3).abs() < 1.0e-6
+            && (resting.position_floor[2] + 0.4).abs() < 1.0e-6,
+        "grounding is centred at the current world-space subject"
+    );
+    assert!(
+        (resting.position_floor[1] - resting.position_floor[3]).abs() < f32::EPSILON,
+        "the light angle cannot detach a ground contact"
+    );
+    let displacement = -(elevated.position_floor[1] - elevated.position_floor[3])
+        * elevated.incoming[0]
+        / elevated.incoming[1];
+    assert!(
+        (displacement + 0.15).abs() < 1.0e-6,
+        "a raised contact still projects away from the source, across only the air gap"
+    );
     Ok(())
 }

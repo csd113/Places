@@ -1432,18 +1432,23 @@ impl Character {
         self.transform
     }
 
-    /// Transformed mesh bind bounds for the lightweight projected shadow.
-    /// Culling padding is excluded; animation silhouette remains approximate.
-    #[must_use]
-    pub fn contact_bounds(&self) -> Aabb {
+    /// The ordinary skinned body needs a contact aligned to the submitted pose.
+    /// Balloons and mechanisms have their own contact geometry.
+    pub(crate) fn uses_posed_contact(&self) -> bool {
+        self.asset.model.skin.is_some()
+            && self.animator.balloon_rig.is_none()
+            && self.contact_boxes.is_empty()
+    }
+
+    fn contact_bounds(&self, posed_bounds: Aabb) -> Aabb {
         if !self.is_visible() {
             return Aabb::EMPTY;
         }
-        if self.ragdoll_owned {
-            return self.world_bounds;
-        }
         if self.balloon_color.is_some() {
             return transform_bounds(&self.lighting_local_bounds, &self.transform);
+        }
+        if self.uses_posed_contact() {
+            return posed_bounds;
         }
         transform_bounds(&self.bind_bounds, &self.transform)
     }
@@ -1451,8 +1456,8 @@ impl Character {
     /// Independent posed solids for compound mechanisms. A frame's aperture
     /// never becomes one broad fake grounding subject; overhead stock fades
     /// through the ordinary floor-support query, not a special shadow bake.
-    pub fn contact_subject_bounds(&self) -> impl Iterator<Item = Aabb> + '_ {
-        std::iter::once(self.contact_bounds())
+    pub fn contact_subject_bounds(&self, posed_bounds: Aabb) -> impl Iterator<Item = Aabb> + '_ {
+        std::iter::once(self.contact_bounds(posed_bounds))
             .filter(|_| self.contact_boxes.is_empty())
             .chain(
                 self.contact_boxes
