@@ -89,6 +89,51 @@ impl PlayerContacts<'_> {
 }
 
 impl Game {
+    /// Publishes solved transforms and observations independently of swept
+    /// volume occupancy. Player and Quick Test use the same two paths.
+    pub(crate) fn publish_item_observations<'a>(
+        &mut self,
+        physics: &ItemWorld,
+        swept: &mut Vec<crate::engine::physics::ItemTriggerBody>,
+        identity: impl Fn(u64) -> Option<(&'a str, &'a str)>,
+        seed: bool,
+    ) {
+        swept.clear();
+        if physics.captures_trigger_paths() {
+            physics.for_each_trigger_body(|body| swept.push(body));
+            let bodies = swept.iter().filter_map(|body| {
+                let (instance, asset) = identity(body.physical.key)?;
+                Some(crate::engine::entities::ResolvedTriggerBody {
+                    body,
+                    instance,
+                    asset,
+                })
+            });
+            self.entities_mut().observe_physical_bodies(
+                bodies
+                    .clone()
+                    .map(crate::engine::entities::ResolvedTriggerBody::physical),
+            );
+            let occupants = bodies.map(crate::engine::entities::ResolvedTriggerBody::trigger_item);
+            if seed {
+                self.seed_volume_occupants_iter(occupants);
+            } else {
+                self.update_volume_occupants_iter(occupants);
+            }
+        } else {
+            self.entities_mut()
+                .observe_physical_bodies(physics.physical_bodies().filter_map(|body| {
+                    let (instance, _) = identity(body.key)?;
+                    Some((body, instance))
+                }));
+            if seed {
+                self.seed_volume_occupants(&[]);
+            } else {
+                self.update_volume_occupants(&[]);
+            }
+        }
+    }
+
     pub(crate) fn update_player_movement_with_items(
         &mut self,
         input: &mut InputState,

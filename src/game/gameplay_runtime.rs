@@ -629,6 +629,13 @@ impl Runtime {
         self.trigger_labels
     }
 
+    pub(crate) fn physical_instances(&self) -> impl Iterator<Item = &str> {
+        self.given
+            .iter()
+            .filter(|prop| prop.physical)
+            .map(|prop| prop.instance.as_str())
+    }
+
     /// Exact session identity and model, allocated once when the prop is created.
     #[must_use]
     pub fn given_identity(&self, key: u64) -> Option<(&str, &str)> {
