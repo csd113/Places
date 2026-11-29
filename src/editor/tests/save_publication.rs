@@ -212,3 +212,239 @@ fn save_all_reports_only_completed_replacements_and_new_sidecars() -> Result<(),
     assert_eq!(reopened.script_text(&b), Some(new_b));
     Ok(())
 }
+
+#[test]
+fn compact_scene_at_the_exact_limit_survives_a_failed_save_and_reopens() -> Result<(), String> {
+    use crate::engine::level::MAX_LEVEL_JSON_BYTES;
+
+    let (_project, mut doc) = Project::create("scene-size")?;
+    let source = doc.root().join("levels/entry.json");
+    let original = read(&source)?;
+    let mut raw = doc.raw().clone();
+    *raw.get_mut("name").ok_or("Missing scene name")? = json!("Edited scene");
+    let light = raw
+        .pointer_mut("/ceiling_lights/0")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("Missing starter light")?;
+    drop(light.insert(
+        "future_light".into(),
+        json!({"wide": u64::MAX, "fraction": 0.125_f64}),
+    ));
+    drop(raw.as_object_mut().ok_or("Missing scene object")?.insert(
+        "future_scene".into(),
+        json!({"escaped": "é\n\\\"", "padding": ""}),
+    ));
+    let empty_size = serde_json::to_vec(&raw)
+        .map_err(|error| error.to_string())?
+        .len();
+    let limit = usize::try_from(MAX_LEVEL_JSON_BYTES).map_err(|error| error.to_string())?;
+    let padding = limit
+        .checked_sub(empty_size)
+        .ok_or("Fixture exceeds source limit")?;
+    // Escapes count as two serialized bytes each but need only one in the
+    // retained JSON, keeping this exact-boundary fixture in the heap budget.
+    *raw.pointer_mut("/future_scene/padding")
+        .ok_or("Missing padding")? = json!(format!(
+        "{}{}",
+        "\\".repeat(padding / 2),
+        "x".repeat(padding % 2)
+    ));
+    doc.accept_edit(raw)?;
+    FAIL_REPLACEMENT.set(Some(source.clone()));
+    let failure = doc
+        .save()
+        .err()
+        .ok_or("Replacement unexpectedly succeeded")?;
+    assert!(
+        failure.contains("Injected atomic replacement failure"),
+        "{failure}"
+    );
+    assert_eq!(
+        read(&source)?,
+        original,
+        "a failed save preserves the previous bytes"
+    );
+    assert!(
+        doc.selected_is_dirty(),
+        "a failed save keeps the accepted edit"
+    );
+
+    doc.save_all()?;
+    let compact = serde_json::to_vec(doc.raw()).map_err(|error| error.to_string())?;
+    assert_eq!(
+        compact.len(),
+        limit,
+        "fixture exercises the inclusive byte limit"
+    );
+    assert_eq!(
+        read(&source)?,
+        compact,
+        "fallback uses exact deterministic compact JSON"
+    );
+    let reopened = Document::open(doc.root())?;
+    assert!(
+        reopened.raw() == doc.raw(),
+        "reopen preserves edited values and nested unknown fields"
+    );
+    drop(reopened);
+
+    let mut too_large = doc.raw().clone();
+    *too_large.get_mut("name").ok_or("Missing scene name")? = json!("Edited scenex");
+    let oversize = doc
+        .accept_edit(too_large)
+        .err()
+        .ok_or("Oversized edit accepted")?;
+    assert!(
+        oversize.contains("Level source exceeds the engine source limit"),
+        "{oversize}"
+    );
+    assert!(
+        !doc.selected_is_dirty(),
+        "a rejected edit leaves the savepoint clean"
+    );
+    assert_eq!(
+        read(&source)?,
+        compact,
+        "oversize rejection cannot replace the prior scene"
+    );
+    Ok(())
+}
+
+#[test]
+fn compact_fallback_preserves_the_prior_scene_if_fresh_open_would_refuse() -> Result<(), String> {
+    use crate::engine::level::MAX_LEVEL_JSON_BYTES;
+    use serde_json::Value;
+
+    // The open prescan charges four Values for each array separator. About
+    // 27 MiB of actual Values therefore adds over 96 MiB to the 160 MiB
+    // prescan charge for the exact-size compact file.
+    const NULLS: usize = 27 * 1024 * 1024 / std::mem::size_of::<Value>();
+    let (_project, mut doc) = Project::create("compact-reopen-budget")?;
+    let source = doc.root().join("levels/entry.json");
+    let original = read(&source)?;
+    let mut raw = doc.raw().clone();
+    let scene = raw.as_object_mut().ok_or("Missing scene object")?;
+    drop(scene.insert(
+        "future_array".into(),
+        Value::Array(vec![Value::Null; NULLS]),
+    ));
+    drop(scene.insert("future_padding".into(), json!("")));
+    let size = serde_json::to_vec(&raw)
+        .map_err(|error| error.to_string())?
+        .len();
+    let limit = usize::try_from(MAX_LEVEL_JSON_BYTES).map_err(|error| error.to_string())?;
+    let padding = limit
+        .checked_sub(size)
+        .ok_or("Fixture exceeds source limit")?;
+    *raw.get_mut("future_padding").ok_or("Missing padding")? = json!("x".repeat(padding));
+
+    doc.accept_edit(raw)?;
+    let rejected = doc
+        .save_all()
+        .err()
+        .ok_or("Unreopenable compact scene was written")?;
+    assert!(rejected.contains("reopen memory budget"), "{rejected}");
+    assert_eq!(read(&source)?, original, "refusal must precede publication");
+    assert!(
+        doc.selected_is_dirty(),
+        "refusal keeps the accepted edit available"
+    );
+    assert!(
+        Document::open(doc.root()).is_ok(),
+        "the previous scene still reopens"
+    );
+    Ok(())
+}
+
+#[test]
+fn manifest_publication_checks_exact_pretty_bytes_before_replacing_or_staging() -> Result<(), String>
+{
+    use crate::engine::project::{MANIFEST_NAME, MAX_MANIFEST_BYTES, ProjectLevel, ProjectPath};
+
+    let (_project, starter) = Project::create("manifest-size")?;
+    let mut manifest = starter.manifest().clone();
+    let root = starter.root().to_path_buf();
+    let destination = root.join(MANIFEST_NAME);
+    drop(starter);
+    manifest.description = "base".into();
+    // Tiny starter scenes make a valid project whose descriptions can fill a
+    // large manifest without introducing any large or baked scenes.
+    for index in 0_u8..64 {
+        let id = format!("member-{index}");
+        let source = ProjectPath::new(format!("levels/{id}.json"))?;
+        let scene = super::persistence::starter_scene_bytes(&id, &id)?;
+        fs::write(root.join(source.as_str()), scene).map_err(|error| error.to_string())?;
+        manifest.levels.push(ProjectLevel {
+            id,
+            source,
+            display_name: String::new(),
+            description: ".".into(),
+            thumbnail: None,
+            scripts: Vec::new(),
+        });
+    }
+    let pretty = |value: &_| serde_json::to_vec_pretty(value).map_err(|error| error.to_string());
+    let limit = usize::try_from(MAX_MANIFEST_BYTES).map_err(|error| error.to_string())?;
+    let mut padding = limit
+        .saturating_sub(1)
+        .saturating_sub(pretty(&manifest)?.len());
+    for member in manifest.levels.iter_mut().skip(1) {
+        let fill = padding.min(4095);
+        member.description.push_str(&"x".repeat(fill));
+        padding = padding.saturating_sub(fill);
+    }
+    let before = pretty(&manifest)?;
+    assert_eq!(
+        before.len(),
+        limit.saturating_sub(1),
+        "fixture starts one byte below the manifest limit"
+    );
+    fs::write(&destination, before).map_err(|error| error.to_string())?;
+
+    let mut doc = Document::open(&root)?;
+    doc.update_manifest("description", "basex")?;
+    let exact = read(&destination)?;
+    assert_eq!(
+        exact.len(),
+        limit,
+        "the exact pretty manifest limit is inclusive"
+    );
+    assert_eq!(Document::open(&root)?.manifest().description, "basex");
+
+    let failure = doc
+        .update_manifest("description", "basexx")
+        .err()
+        .ok_or("Oversized manifest published")?;
+    assert!(
+        failure.contains("project manifest exceeds 256 KiB"),
+        "{failure}"
+    );
+    assert_eq!(
+        read(&destination)?,
+        exact,
+        "oversized manifest must leave the previous file intact"
+    );
+
+    let add_error = doc
+        .add_level("new")
+        .err()
+        .ok_or("Oversized member manifest published")?;
+    assert!(
+        add_error.contains("project manifest exceeds 256 KiB"),
+        "{add_error}"
+    );
+    assert_eq!(
+        read(&destination)?,
+        exact,
+        "a rejected Add cannot replace the prior manifest"
+    );
+    assert!(
+        !root.join("levels/new.json").exists(),
+        "Add preflights before publishing the new scene"
+    );
+    assert!(
+        !root.join(".places-editor-pending-member").exists(),
+        "Add preflights before staging recovery"
+    );
+    Ok(())
+}
