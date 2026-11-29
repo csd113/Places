@@ -69,6 +69,10 @@ use super::world::{
     DynamicLightsUniform, EnvironmentUniform, WgpuWorldGeometry, WorldDrawTotals, WorldPipeline,
     WorldTextures, environment_bind_group_layout, prepare_world_frame,
 };
+use crate::engine::lighting::flashlight::{
+    Flashlight, PosedBlocker, PosedVisibilityCache, camera_attached_light,
+};
+use crate::engine::lighting::transport::TransportScene;
 use crate::engine::loader::LoadedLevel;
 use crate::engine::logging;
 use crate::engine::quality::{
@@ -83,6 +87,7 @@ use crate::engine::render::common::character::{CharacterScene, EntityFrame};
 use crate::engine::render::common::dynamic::{
     DynamicId, DynamicObject, DynamicScene, DynamicUpdate, SpawnOrientation,
 };
+use crate::engine::render::common::dynamic_visibility::DynamicVisibility;
 use crate::engine::render::common::effects::EffectScene;
 use crate::engine::render::common::level_build::{GraphicsTransition, LevelBuild};
 use crate::engine::render::common::materials::MaterialRenderState;
@@ -93,6 +98,92 @@ use crate::engine::render::common::reflections::{
 use crate::engine::render::common::stats::{GpuTiming, LevelBuildStats, RenderStats};
 use crate::engine::render::common::view::DrawableSize;
 use crate::engine::scene::LocomotionSnapshot;
+
+/// Static transport and synchronized movable geometry for one synchronous
+/// group of rays. No readiness flag outlives the exclusive renderer borrow.
+struct WorldVisibilityBatch<'a> {
+    transport: &'a mut Option<Arc<TransportScene>>,
+    level: Option<&'a crate::engine::level::LevelDef>,
+    build: Option<&'a LevelBuild>,
+    materials: Option<&'a crate::engine::materials::MaterialTable>,
+    dynamic: &'a DynamicScene,
+    visibility: &'a mut DynamicVisibility,
+    error: &'a mut Option<String>,
+    ready: Option<bool>,
+}
+
+impl<'a> WorldVisibilityBatch<'a> {
+    fn split(
+        renderer: &'a mut WgpuRenderer,
+    ) -> (
+        Self,
+        &'a mut Option<Flashlight>,
+        &'a CharacterScene,
+        &'a mut PosedVisibilityCache,
+    ) {
+        (
+            Self {
+                transport: &mut renderer.dynamic_transport,
+                level: renderer.installed_level.as_ref(),
+                build: renderer.retained_build.as_deref(),
+                materials: renderer.visibility_materials.as_ref(),
+                dynamic: &renderer.dynamic,
+                visibility: &mut renderer.dynamic_visibility,
+                error: &mut renderer.dynamic_visibility_error,
+                ready: None,
+            },
+            &mut renderer.flashlight,
+            &renderer.characters,
+            &mut renderer.flashlight_characters,
+        )
+    }
+
+    fn new(renderer: &'a mut WgpuRenderer) -> Self {
+        Self::split(renderer).0
+    }
+
+    fn prepare(&mut self) -> bool {
+        // Build the existing transport resource only on demand, regardless of
+        // static light or texture settings. This does not run a light solve.
+        if self.transport.is_none()
+            && let (Some(level), Some(build), Some(materials)) =
+                (self.level, self.build, self.materials)
+        {
+            *self.transport =
+                crate::engine::render::common::light_transport::build_transport_scene(
+                    level,
+                    &build.mesh,
+                    &build.batches,
+                    materials,
+                    &build.lighting,
+                    &[],
+                )
+                .map(|(scene, _)| Arc::new(scene));
+        }
+        if self.transport.is_none() {
+            return false;
+        }
+        *self.error = self.visibility.sync(self.dynamic).err();
+        self.error.is_none()
+    }
+
+    fn transmittance(&mut self, from: [f32; 3], to: [f32; 3], excluded: Option<DynamicId>) -> f32 {
+        if !from.iter().chain(&to).all(|value| value.is_finite()) {
+            return 0.0;
+        }
+        let ready = self.ready.unwrap_or_else(|| {
+            let ready = self.prepare();
+            self.ready = Some(ready);
+            ready
+        });
+        if !ready {
+            return 0.0;
+        }
+        self.transport.as_deref().map_or(0.0, |transport| {
+            transport.transmittance(from, to) * self.visibility.transmittance(from, to, excluded)
+        })
+    }
+}
 
 /// Three warm steady frames only; the explicit diagnostic is excluded from timing.
 fn cpu_trace_start(seconds: f32) -> Option<std::time::Instant> {
@@ -719,8 +810,7 @@ pub struct WgpuRenderer {
     flashlight: Option<crate::engine::render::common::Flashlight>,
     flashlight_shadow: Option<super::flashlight::FlashlightShadow>,
     flashlight_pipeline: Option<WorldPipeline>,
-    flashlight_characters:
-        std::cell::RefCell<crate::engine::lighting::flashlight::PosedVisibilityCache>,
+    flashlight_characters: PosedVisibilityCache,
     /// The static world mesh uploaded for the loaded level, if any.
     world: Option<WgpuWorldGeometry>,
     /// The loaded level's uploaded prop batches, if any.
@@ -1339,7 +1429,7 @@ impl WgpuRenderer {
             flashlight: None,
             flashlight_shadow: None,
             flashlight_pipeline: None,
-            flashlight_characters: std::cell::RefCell::default(),
+            flashlight_characters: PosedVisibilityCache::default(),
             world: None,
             world_props: None,
             static_light_bank: None,
@@ -1920,32 +2010,6 @@ impl WgpuRenderer {
         result
     }
 
-    /// Static lighting and texture settings do not gate collision visibility.
-    /// Build the existing transport resource on demand where the prepared
-    /// practical-light path did not already install one; there is no solve.
-    fn ensure_flashlight_transport(&mut self) {
-        if self.dynamic_transport.is_some() {
-            return;
-        }
-        let (Some(level), Some(build), Some(materials)) = (
-            self.installed_level.as_ref(),
-            self.retained_build.as_ref(),
-            self.visibility_materials.as_ref(),
-        ) else {
-            return;
-        };
-        self.dynamic_transport =
-            crate::engine::render::common::light_transport::build_transport_scene(
-                level,
-                &build.mesh,
-                &build.batches,
-                materials,
-                &build.lighting,
-                &[],
-            )
-            .map(|(scene, _)| Arc::new(scene));
-    }
-
     #[must_use]
     pub fn light_transmittance(
         &mut self,
@@ -1953,54 +2017,68 @@ impl WgpuRenderer {
         to: [f32; 3],
         excluded: Option<DynamicId>,
     ) -> f32 {
-        if !from.iter().chain(&to).all(|value| value.is_finite()) {
-            return 0.0;
-        }
-        self.ensure_flashlight_transport();
-        let Some(transport) = self.dynamic_transport.as_deref() else {
-            return 0.0;
-        };
-        match self.dynamic_visibility.sync(&self.dynamic) {
-            Ok(_) => self.dynamic_visibility_error = None,
-            Err(error) => {
-                self.dynamic_visibility_error = Some(error);
-                return 0.0;
-            }
-        }
-        transport.transmittance(from, to)
-            * self.dynamic_visibility.transmittance(from, to, excluded)
+        WorldVisibilityBatch::new(self).transmittance(from, to, excluded)
     }
 
-    /// Incident beam light using the same falloff/cone as material shading and
-    /// the shared static/movable triangle visibility. Animated blockers use
-    /// their current posed geometry and exclude only the receiver instance.
-    #[must_use]
-    pub fn flashlight_illumination(
+    /// Shares current visibility across source placement and receiver anchors
+    /// without allowing the callback to mutate the renderer scene mid-batch.
+    pub(crate) fn update_flashlight(
         &mut self,
-        point: [f32; 3],
-        excluded_instance: Option<&str>,
-    ) -> f32 {
-        let Some(light) = self.flashlight else {
-            return 0.0;
-        };
-        let incident = light.illumination(point);
-        if incident <= 0.0 {
-            return 0.0;
+        attachment: Option<(glam::Vec3, glam::Vec3, glam::Vec3)>,
+        observe: impl FnOnce(&mut dyn FnMut(&str, glam::Vec3) -> f32),
+    ) {
+        let (mut world, beam, characters, cache) = WorldVisibilityBatch::split(self);
+        let candidate = attachment.map(|(eye, forward, right)| {
+            camera_attached_light(eye, forward, right, |from, to| {
+                world.transmittance(from.to_array(), to.to_array(), None)
+            })
+        });
+        if candidate.is_none_or(Flashlight::is_well_formed) {
+            *beam = candidate;
         }
-        let from = light.position.to_array();
-        let throughput = self.light_transmittance(from, point, None);
-        if throughput <= 0.0 {
-            return 0.0;
-        }
-        incident
-            * throughput
-            * super::flashlight::character_transmittance(
-                &self.characters,
-                &self.flashlight_characters,
-                from,
-                point,
-                excluded_instance,
-            )
+        let mut posed = None;
+        observe(&mut |id, anchor| {
+            let Some(light) = *beam else {
+                return 0.0;
+            };
+            let point = anchor.to_array();
+            let incident = light.illumination(point);
+            if incident <= 0.0 {
+                return 0.0;
+            }
+            let from = light.position.to_array();
+            let throughput = world.transmittance(from, point, None);
+            if throughput <= 0.0 {
+                return 0.0;
+            }
+            let blockers = posed.get_or_insert_with(|| {
+                cache.batch(
+                    characters
+                        .characters()
+                        .iter()
+                        .chain(characters.runtime_characters())
+                        .map(|character| (character.blood_identity(), character)),
+                    |character| PosedBlocker {
+                        asset: std::ptr::from_ref(character.asset().as_ref()).addr(),
+                        instance: character.instance_id(),
+                        opacity: character.opacity(),
+                        revision: character.animator().revision(),
+                        bounds: character.world_bounds(),
+                        model: character.transform(),
+                        textures: &character.asset().model.textures,
+                    },
+                )
+            });
+            incident
+                * throughput
+                * cache.transmittance(
+                    blockers,
+                    crate::engine::render::common::light_transport::character_visibility_scene,
+                    from,
+                    point,
+                    Some(id),
+                )
+        });
     }
 
     fn prepare_flashlight_shadow(&mut self) {
@@ -2611,7 +2689,7 @@ impl WgpuRenderer {
         self.fixture_sheets.clear();
         self.material_animations = LevelEmissionAnimations::default();
         self.flashlight = None;
-        self.flashlight_characters.borrow_mut().clear();
+        self.flashlight_characters.clear();
         self.blacklights = crate::engine::lighting::ultraviolet::BlacklightSet::default();
         self.textures.release_profile_textures();
         self.caustics = super::caustics::Caustics::empty(&self.device, &self.textures);
@@ -5044,7 +5122,7 @@ impl WgpuRenderer {
             self.animation_seconds = 0.0;
         }
         self.blacklights = blacklights;
-        self.flashlight_characters.get_mut().clear();
+        self.flashlight_characters.clear();
         self.visibility_materials = Some(loaded.materials.clone());
         self.dynamic_lighting = Some(build.lighting.clone());
         self.entity_lighting_revision = self.entity_lighting_revision.wrapping_add(1);

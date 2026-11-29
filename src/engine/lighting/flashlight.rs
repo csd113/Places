@@ -5,7 +5,7 @@ use glam::Vec3;
 use super::attached_lights::{MAX_DYNAMIC_LIGHT_INTENSITY, MAX_DYNAMIC_LIGHT_RADIUS};
 use super::transport::TransportScene;
 use crate::engine::{loader::RawImage, spatial::Aabb};
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 /// A handheld spotlight sharing the attached-light material term. The beam is
 /// renderer neutral; gameplay samples the same angular and distance response.
@@ -113,14 +113,11 @@ pub fn camera_attached_light(
     }
 }
 
-/// Only gameplay ray candidates acquire a local posed visibility resource.
-/// Textures are copied once per asset identity; pose refreshes share those PNGs.
+/// Resident acceleration data for one character birth, built only when a
+/// gameplay ray overlaps its current bounds.
 struct CharacterVisibility {
-    birth: u64,
-    asset: usize,
-    revision: u64,
-    opacity_bits: u32,
-    textures: Vec<Arc<RawImage>>,
+    key: (usize, u64, u32),
+    present: bool,
     scene: Option<TransportScene>,
 }
 
@@ -135,29 +132,64 @@ pub struct PosedBlocker<'a> {
     pub textures: &'a [Arc<RawImage>],
 }
 
+struct BatchBlocker<'a, T> {
+    birth: u64,
+    character: &'a T,
+    blocker: PosedBlocker<'a>,
+    inverse: Option<glam::Mat4>,
+}
+
+/// Ordered, current pose descriptions borrowed from an unchanging scene.
+/// The hash index of resident meshes does not determine ray traversal order.
+pub struct PosedVisibilityBatch<'a, T>(Vec<BatchBlocker<'a, T>>);
+
 #[derive(Default)]
-pub struct PosedVisibilityCache(Vec<CharacterVisibility>);
+pub struct PosedVisibilityCache(HashMap<u64, CharacterVisibility>);
 
 impl PosedVisibilityCache {
     pub fn clear(&mut self) {
         self.0.clear();
     }
 
-    pub fn transmittance<'a, T: 'a, I: Iterator<Item = (u64, &'a T)>>(
+    pub fn batch<'a, T: 'a>(
         &mut self,
-        current: impl Fn() -> I,
+        current: impl Iterator<Item = (u64, &'a T)>,
         describe: impl Fn(&'a T) -> PosedBlocker<'a>,
+    ) -> PosedVisibilityBatch<'a, T> {
+        let blockers = current
+            .filter_map(|(birth, character)| {
+                if let Some(cached) = self.0.get_mut(&birth) {
+                    cached.present = true;
+                }
+                let blocker = describe(character);
+                if blocker.opacity <= 0.0 {
+                    return None;
+                }
+                Some(BatchBlocker {
+                    birth,
+                    character,
+                    blocker,
+                    inverse: None,
+                })
+            })
+            .collect();
+        self.0
+            .retain(|_, cached| std::mem::take(&mut cached.present));
+        PosedVisibilityBatch(blockers)
+    }
+
+    pub fn transmittance<T>(
+        &mut self,
+        batch: &mut PosedVisibilityBatch<'_, T>,
         build_scene: impl Fn(&T, &[Arc<RawImage>]) -> Option<TransportScene>,
         from: [f32; 3],
         to: [f32; 3],
         excluded: Option<&str>,
     ) -> f32 {
-        let cache = &mut self.0;
-        cache.retain(|cached| current().any(|(birth, _)| birth == cached.birth));
         let mut throughput = 1.0;
-        for (birth, character) in current() {
-            let blocker = describe(character);
-            if blocker.opacity <= 0.0 || excluded.is_some_and(|id| blocker.instance == Some(id)) {
+        for entry in &mut batch.0 {
+            let blocker = &entry.blocker;
+            if excluded.is_some_and(|id| blocker.instance == Some(id)) {
                 continue;
             }
             let bounds = blocker.bounds;
@@ -169,46 +201,23 @@ impl PosedVisibilityCache {
             {
                 continue;
             }
-            let asset = blocker.asset;
-            let index = cache
-                .iter()
-                .position(|cached| cached.birth == birth)
-                .unwrap_or(cache.len());
-            if index == cache.len() {
-                let textures = cache
-                    .iter()
-                    .find(|cached| cached.asset == asset)
-                    .map_or_else(
-                        || blocker.textures.to_vec(),
-                        |cached| cached.textures.clone(),
-                    );
-                cache.push(CharacterVisibility {
-                    birth,
-                    asset,
-                    revision: u64::MAX,
-                    opacity_bits: u32::MAX,
-                    textures,
-                    scene: None,
+            let key = (blocker.asset, blocker.revision, blocker.opacity.to_bits());
+            let cache = self
+                .0
+                .entry(entry.birth)
+                .or_insert_with(|| CharacterVisibility {
+                    key,
+                    present: false,
+                    scene: build_scene(entry.character, blocker.textures),
                 });
+            if cache.key != key {
+                cache.scene = build_scene(entry.character, blocker.textures);
+                cache.key = key;
             }
-            let Some(cached) = cache.get_mut(index) else {
+            let Some(scene) = cache.scene.as_ref() else {
                 return 0.0;
             };
-            if cached.asset != asset {
-                cached.asset = asset;
-                cached.revision = u64::MAX;
-                blocker.textures.clone_into(&mut cached.textures);
-            }
-            let opacity_bits = blocker.opacity.to_bits();
-            if cached.revision != blocker.revision || cached.opacity_bits != opacity_bits {
-                cached.scene = build_scene(character, &cached.textures);
-                cached.revision = blocker.revision;
-                cached.opacity_bits = opacity_bits;
-            }
-            let Some(scene) = cached.scene.as_ref() else {
-                return 0.0;
-            };
-            let inverse = blocker.model.inverse();
+            let inverse = entry.inverse.get_or_insert_with(|| blocker.model.inverse());
             if !inverse.is_finite() {
                 return 0.0;
             }
