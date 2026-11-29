@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 
-use super::{History, SaveProgress};
+use super::{SaveProgress, history::History};
 use crate::engine::level::{LevelDef, MAX_LEVEL_JSON_BYTES};
 use crate::engine::project::{
     MANIFEST_NAME, MAX_MANIFEST_BYTES, ProjectFolder, ProjectManifest, read_bounded_file, source,
@@ -14,12 +14,12 @@ use crate::engine::project::{
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 pub(super) struct LevelDocument {
-    pub(super) raw: Value,
-    pub(super) level: LevelDef,
-    pub(super) byte_count: usize,
-    pub(super) history: History,
+    raw: Value,
+    level: LevelDef,
+    byte_count: usize,
+    history: History,
     pub(super) objects: Vec<super::ObjectInfo>,
-    pub(super) dirty: bool,
+    dirty: bool,
     path: PathBuf,
     saved: Value,
     disk_bytes: Vec<u8>,
@@ -31,11 +31,14 @@ impl LevelDocument {
         id: Option<&str>,
         mut admit: impl FnMut(usize) -> Result<(), String>,
     ) -> Result<Self, String> {
-        let (path, disk_bytes, level) = project
+        let source = project
             .read_level_with_admission(id, |bytes| admit(super::source::opening_charge(bytes)?))?;
-        let raw: Value = serde_json::from_slice(&disk_bytes)
-            .map_err(|error| format!("{}: {error}", path.display()))?;
-        // The typed view is read through ProjectFolder, but never serialized.
+        let crate::engine::project::LevelSource {
+            path,
+            bytes: disk_bytes,
+            raw,
+            level,
+        } = source;
         let byte_count = disk_bytes.len();
         admit(
             super::history::value_heap_charge(&raw)
@@ -58,7 +61,58 @@ impl LevelDocument {
         Ok(opened)
     }
 
-    pub(super) fn update_view(&mut self) {
+    pub(super) const fn raw(&self) -> &Value {
+        &self.raw
+    }
+
+    pub(super) const fn level(&self) -> &LevelDef {
+        &self.level
+    }
+
+    pub(super) const fn byte_count(&self) -> usize {
+        self.byte_count
+    }
+
+    pub(super) const fn history(&self) -> &History {
+        &self.history
+    }
+
+    // Only the edit gate and validated history restoration can install a new
+    // raw/typed pair. Save uses that pair, but still checks live dependencies.
+    pub(super) fn install_edit(&mut self, edited: Value, level: LevelDef, byte_count: usize) {
+        let mut timing = crate::engine::perf::loading::StageTimer::new("editor-edit-install");
+        let old = std::mem::replace(&mut self.raw, edited);
+        self.history.edit(old, self.byte_count);
+        self.byte_count = byte_count;
+        self.level = level;
+        timing.step("history-install");
+        self.update_view();
+        timing.step("dirty-enumerate");
+    }
+
+    pub(super) fn restore_history(&mut self, redo: bool) -> bool {
+        let mut timing = crate::engine::perf::loading::StageTimer::new("editor-history");
+        let Some(candidate) = self.history.candidate(redo) else {
+            return false;
+        };
+        // Validate before moving either history cursor so even an unexpected
+        // validation failure cannot consume an undo/redo revision.
+        let Ok((level, _)) = validate_raw(candidate, &self.level.id) else {
+            return false;
+        };
+        timing.step("validation");
+        let Some(byte_count) = self.history.restore(redo, &mut self.raw, self.byte_count) else {
+            return false;
+        };
+        timing.step("restore");
+        self.level = level;
+        self.update_view();
+        self.byte_count = byte_count;
+        timing.step("dirty-enumerate-install");
+        true
+    }
+
+    fn update_view(&mut self) {
         self.dirty = self.raw != self.saved;
         self.objects = super::objects::enumerate(&self.level);
     }
@@ -75,7 +129,7 @@ impl LevelDocument {
         self.dirty
     }
 
-    pub(super) fn preflight(&self, project: &ProjectFolder) -> Result<(), String> {
+    fn check_source(&self, project: &ProjectFolder) -> Result<(), String> {
         let source = &project.manifest().level(Some(&self.level.id))?.source;
         let resolved = project.resolve(source)?;
         if resolved != self.path {
@@ -90,13 +144,21 @@ impl LevelDocument {
                 self.path.display()
             ));
         }
+        Ok(())
+    }
+
+    fn check_links(&self, project: &ProjectFolder) -> Result<(), String> {
         super::game_modes::verify_saved_copy(project, &self.saved)?;
-        let validate = || {
-            drop(validate_raw(&self.raw, &self.level.id)?);
+        let check = || {
+            crate::engine::loader::validate_live_level_assets(&self.level)?;
             project.verify_flicker_scripts(&self.raw)
         };
-        validate().map_err(|error| format!("{}: {error}", self.path.display()))?;
-        Ok(())
+        check().map_err(|error| format!("{}: {error}", self.path.display()))
+    }
+
+    pub(super) fn preflight(&self, project: &ProjectFolder) -> Result<(), String> {
+        self.check_source(project)?;
+        self.check_links(project)
     }
 
     pub(super) fn save_bytes(&self) -> Result<Vec<u8>, String> {
@@ -110,12 +172,17 @@ impl LevelDocument {
         bytes: Vec<u8>,
         progress: &mut SaveProgress,
     ) -> Result<(), String> {
-        self.preflight(project)?;
-        if let Some(path) = super::game_modes::publish_copy(project.root(), &self.level)? {
-            progress.new_mode_copies.push(path);
+        if self.level.game_mode.is_some() {
+            self.preflight(project)?;
+            if let Some(path) = super::game_modes::publish_copy(project.root(), &self.level)? {
+                progress.new_mode_copies.push(path);
+            }
         }
-        atomic_replace(&self.path, &bytes)
-            .map_err(|error| format!("Could not save level {}: {error}", self.path.display()))?;
+        atomic_replace_checked(&self.path, &bytes, || {
+            self.check_links(project)?;
+            self.check_source(project)
+        })
+        .map_err(|error| format!("Could not save level {}: {error}", self.path.display()))?;
         self.disk_bytes = bytes;
         self.saved = self.raw.clone();
         self.dirty = false;
@@ -311,6 +378,14 @@ thread_local! {
 }
 
 pub(in crate::editor) fn atomic_replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    atomic_replace_checked(path, bytes, || Ok(()))
+}
+
+fn atomic_replace_checked(
+    path: &Path,
+    bytes: &[u8],
+    check: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
     let parent = path.parent().ok_or("Source has no parent folder")?;
     let (temporary, mut file) = reserve_temporary(parent)?;
     let result = (|| {
@@ -328,6 +403,7 @@ pub(in crate::editor) fn atomic_replace(path: &Path, bytes: &[u8]) -> Result<(),
                 path.display()
             ));
         }
+        check()?;
         fs::rename(&temporary, path)
             .map_err(|error| format!("Could not publish {} atomically: {error}", path.display()))
     })();

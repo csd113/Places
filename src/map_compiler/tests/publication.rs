@@ -150,7 +150,7 @@ fn project_inputs_are_protected_while_display_edits_keep_member_identity() -> Re
     assert!(Guard::new(&root.0, &out).is_err());
     fs::remove_file(&out).map_err(|e| e.to_string())?;
     let guard = Guard::new(&root.0, &out)?;
-    let original = super::super::project::read_source(&root.0, None)?.identity;
+    let original = super::super::project::read_source(&root.0, None)?.source_hash;
     metadata.name = "Renamed".into();
     metadata.author = "New author".into();
     metadata.description = "New description".into();
@@ -170,7 +170,7 @@ fn project_inputs_are_protected_while_display_edits_keep_member_identity() -> Re
     );
     assert_eq!(
         original,
-        super::super::project::read_source(&root.0, None)?.identity
+        super::super::project::read_source(&root.0, None)?.source_hash
     );
     metadata.package_version =
         crate::engine::package::release::ReleaseVersion::try_from("1.0.1".to_string())?;
@@ -181,9 +181,56 @@ fn project_inputs_are_protected_while_display_edits_keep_member_identity() -> Re
     .map_err(|e| e.to_string())?;
     assert_ne!(
         original,
-        super::super::project::read_source(&root.0, None)?.identity
+        super::super::project::read_source(&root.0, None)?.source_hash
     );
     Ok(())
+}
+
+// Byte-only edits made after capture must refuse the actual archive rename,
+// even when the already validated typed level and manifest would be equal.
+#[test]
+fn captured_project_refuses_byte_only_edits_at_publication() -> Result<(), String> {
+    let root = fixture()?;
+    let source = root.0.join("levels/test_room.json");
+    fs::create_dir(root.0.join("levels")).map_err(|e| e.to_string())?;
+    let authored = include_bytes!("../../../tests/fixtures/levels/test_room.json");
+    fs::write(&source, authored).map_err(|e| e.to_string())?;
+    let manifest = root.0.join("places.project.json");
+    let metadata = br#"{"schema":"places-project","project_format":1,"id":"project","name":"Project","entry_level":"test_room","levels":[{"id":"test_room","source":"levels/test_room.json"}]}"#;
+    fs::write(&manifest, metadata).map_err(|e| e.to_string())?;
+    let out = root.0.join("out.placesmap");
+    fs::write(&out, b"prior output").map_err(|e| e.to_string())?;
+    let (guard, mut members) = Guard::capture(&root.0, &out, |_, _| true)?;
+    let original = guard.member(None, &mut members)?.source_hash;
+    assert_eq!(
+        original,
+        super::super::project::read_source(&root.0, None)?.source_hash
+    );
+
+    for (path, bytes) in [
+        (&source, authored.as_slice()),
+        (&manifest, metadata.as_slice()),
+    ] {
+        let mut reformatted = bytes.to_vec();
+        reformatted.push(b' ');
+        guard.check()?;
+        let error = archive::write_archive_guarded(
+            &out,
+            entries(),
+            || Ok(()),
+            || {
+                fs::write(path, &reformatted).map_err(|e| e.to_string())?;
+                guard.check()
+            },
+        )
+        .err()
+        .ok_or("Byte-only source change was published")?;
+        assert!(error.contains("Editable input changed"), "{error}");
+        assert_eq!(fs::read(&out).map_err(|e| e.to_string())?, b"prior output");
+        assert_eq!(fs::read(path).map_err(|e| e.to_string())?, reformatted);
+        fs::write(path, bytes).map_err(|e| e.to_string())?;
+    }
+    guard.check()
 }
 
 fn asset_fixture(root: &std::path::Path) -> Result<crate::engine::level::LevelDef, String> {

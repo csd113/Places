@@ -2,10 +2,15 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 
-use crate::engine::package::{PackageReader, archive, hash, project};
+use crate::engine::package::{
+    PackageReader, archive, hash,
+    project::{self, CapturedMembers, SourceFiles},
+};
 use crate::engine::project::ProjectFolder;
 
+use super::project::SourceSnapshot;
 use super::project_spool::ProjectSpool;
+use super::publication::ProjectInputs;
 use super::{AssetInputs, BuildReport, BuildRequest, progress};
 
 pub(super) fn operation_report(request: &BuildRequest) -> BuildReport {
@@ -40,25 +45,26 @@ fn export_inner(request: &BuildRequest) -> Result<BuildReport, String> {
     let started = std::time::Instant::now();
     let assets = AssetInputs::read(crate::engine::paths::assets()?)?;
     let _asset_scope = assets.scope();
-    let folder = ProjectFolder::open(&request.source)?;
-    let publication_guard = super::publication::Guard::new(&request.source, &request.out)?;
-    check_destination(&request.out, &folder.manifest().id)?;
     progress::stage("validating complete project sources");
-    let sources = project::snapshot(&folder, &progress::check_cancelled)?;
+    let (publication_guard, mut members) = capture_export(request)?;
+    let inputs = publication_guard
+        .project()
+        .ok_or("Expected captured project sources")?;
+    let folder = &inputs.folder;
+    check_destination(&request.out, &folder.manifest().id)?;
     publication_guard.check()?;
     let check_publication = || publication_guard.check_assets(&assets);
     if !request.force
         && request.out.exists()
-        && project_is_current(request, &folder, &sources, &assets)?
+        && project_is_current(request, inputs, &members, &assets)?
     {
         check_publication()?;
         return current_project_report(request, started);
     }
     let staging = archive::OwnedStaging::reserve(&request.out)?;
     let result = (|| {
-        let staged_source = stage_sources(&staging, &sources)?;
         let mut blobs = ProjectSpool::new_owned(&staging)?;
-        let mut index = stage_project_index(&folder, &sources, &mut blobs)?;
+        let mut index = stage_project_index(folder, &inputs.files, &mut blobs)?;
         let mut last_report = None;
         let mut warnings = Vec::new();
         let mut cache_decisions = Vec::new();
@@ -66,7 +72,11 @@ fn export_inner(request: &BuildRequest) -> Result<BuildReport, String> {
             progress::check_cancelled()?;
             #[cfg(unix)]
             staging.check()?;
-            if !request.force && member_current(request, &staged_source, &level.id, &assets) {
+            let snapshot = inputs.member(Some(&level.id), &mut members)?;
+            if !request.force
+                && request.out.exists()
+                && member_current(request, snapshot.clone(), &assets)
+            {
                 #[cfg(unix)]
                 staging.check()?;
                 index
@@ -82,12 +92,7 @@ fn export_inner(request: &BuildRequest) -> Result<BuildReport, String> {
             #[cfg(unix)]
             if !request.force
                 && let Some(mut sibling) = super::project_cache::stage_current_sibling(
-                    request,
-                    &folder,
-                    level,
-                    &staged_source,
-                    &staging,
-                    &assets,
+                    request, folder, level, &snapshot, &staging, &assets,
                 )?
             {
                 staging.check()?;
@@ -110,7 +115,7 @@ fn export_inner(request: &BuildRequest) -> Result<BuildReport, String> {
             }
             let built = staging.with_path(|root| {
                 let output = root.join(format!("{}.placesmap", level.id));
-                build_staged(request, &staged_source, &output, &level.id, &assets)
+                build_staged(request, &output, snapshot, &staging, &assets)
             })?;
             warnings.extend(built.warnings.iter().cloned());
             cache_decisions.extend(built.cache_decisions.iter().cloned().map(|mut decision| {
@@ -139,6 +144,15 @@ fn export_inner(request: &BuildRequest) -> Result<BuildReport, String> {
     finish_staging(result, &staging)
 }
 
+fn capture_export(
+    request: &BuildRequest,
+) -> Result<(super::publication::Guard, CapturedMembers), String> {
+    if !super::project::is_project(&request.source) {
+        return Err("Project export requires a project folder or manifest".into());
+    }
+    super::publication::Guard::capture(&request.source, &request.out, |_, _| true)
+}
+
 fn current_project_report(
     request: &BuildRequest,
     started: std::time::Instant,
@@ -156,7 +170,7 @@ fn current_project_report(
 
 fn stage_project_index(
     folder: &ProjectFolder,
-    sources: &BTreeMap<crate::engine::project::ProjectPath, Vec<u8>>,
+    sources: &SourceFiles,
     blobs: &mut ProjectSpool,
 ) -> Result<project::ProjectPackage, String> {
     let mut index = project::ProjectPackage {
@@ -168,6 +182,7 @@ fn stage_project_index(
         sources: BTreeMap::new(),
     };
     for (path, bytes) in sources {
+        progress::check_cancelled()?;
         let name = blobs.add_bytes(bytes)?;
         let _old = index.sources.insert(path.clone(), name);
     }
@@ -231,21 +246,17 @@ fn spool_records(
     })
 }
 
-fn member_current(
-    request: &BuildRequest,
-    source: &std::path::Path,
-    id: &str,
-    assets: &AssetInputs,
-) -> bool {
-    super::verification::verify_selected_with_assets(
-        source,
-        Some(id),
+fn member_current(request: &BuildRequest, snapshot: SourceSnapshot, assets: &AssetInputs) -> bool {
+    let id = snapshot.level.id.clone();
+    super::verification::verify_snapshot(
+        &request.source,
         &request.out,
         assets,
         request.capture_probes,
+        snapshot,
     )
     .is_ok_and(|report| report.current)
-        && crate::engine::package::world::inspect_level(&request.out, id).is_ok_and(|manifest| {
+        && crate::engine::package::world::inspect_level(&request.out, &id).is_ok_and(|manifest| {
             if request.compact
                 && !super::read_build_inputs(&request.out, &manifest)
                     .is_ok_and(|inputs| inputs.compact)
@@ -262,18 +273,19 @@ fn member_current(
 
 fn project_is_current(
     request: &BuildRequest,
-    folder: &ProjectFolder,
-    sources: &BTreeMap<crate::engine::project::ProjectPath, Vec<u8>>,
+    inputs: &ProjectInputs,
+    members: &CapturedMembers,
     assets: &AssetInputs,
 ) -> Result<bool, String> {
     let mut reader = super::open_package(&request.out)?;
     let Some(index) = project::read_index(&mut reader)? else {
         return Ok(false);
     };
-    if index.project != *folder.manifest() || index.sources.len() != sources.len() {
+    if index.project != *inputs.folder.manifest() || index.sources.len() != inputs.files.len() {
         return Ok(false);
     }
-    for (path, bytes) in sources {
+    for (path, bytes) in &inputs.files {
+        progress::check_cancelled()?;
         let Some(record) = index.sources.get(path) else {
             return Ok(false);
         };
@@ -281,10 +293,23 @@ fn project_is_current(
             return Ok(false);
         }
     }
-    Ok(index
-        .levels
-        .iter()
-        .all(|level| member_current(request, &request.source, &level.id, assets)))
+    for member in &inputs.folder.manifest().levels {
+        progress::check_cancelled()?;
+        let level = members.get(&member.id).ok_or("Missing captured level")?;
+        let bytes = inputs
+            .files
+            .get(&member.source)
+            .ok_or("Missing captured level source")?;
+        let snapshot = super::project::captured_member(
+            &inputs.folder,
+            level.clone().into_level(bytes, &inputs.files)?,
+            bytes,
+        )?;
+        if !member_current(request, snapshot, assets) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn spool_map(
@@ -327,21 +352,26 @@ fn spool_map(
 
 fn build_staged(
     request: &BuildRequest,
-    source: &std::path::Path,
     out: &std::path::Path,
-    level: &str,
+    snapshot: SourceSnapshot,
+    staging: &archive::OwnedStaging,
     assets: &AssetInputs,
 ) -> Result<BuildReport, String> {
+    let level = snapshot.level.id.clone();
     let mut selected = request.clone();
-    selected.source = source.into();
-    selected.project_level = Some(level.into());
+    selected.project_level = Some(level.clone());
     selected.out = out.into();
     let rejected = if request.force {
         None
     } else {
-        super::project_cache::seed(&request.out, level, out).err()
+        super::project_cache::seed(&request.out, &level, out).err()
     };
-    let mut report = super::build_project_member(&selected, assets)?;
+    let mut report = super::build_captured_member(
+        &selected,
+        assets,
+        snapshot,
+        super::CapturedOwner::Staging(staging),
+    )?;
     if let Some(error) = rejected {
         report.warnings.push(format!(
             "Previous prepared cache for '{level}' was rejected: {error}"
@@ -397,32 +427,6 @@ pub(super) fn package_entries(
         sha256: fingerprint.clone(),
     });
     Ok((entries, fingerprint))
-}
-
-fn stage_sources(
-    staging: &archive::OwnedStaging,
-    sources: &BTreeMap<crate::engine::project::ProjectPath, Vec<u8>>,
-) -> Result<std::path::PathBuf, String> {
-    use std::io::Write as _;
-    let root = std::path::Path::new("source");
-    #[cfg(unix)]
-    staging.create_directories(root)?;
-    #[cfg(not(unix))]
-    staging.with_path(|path| fs::create_dir(path.join(root)).map_err(|error| error.to_string()))?;
-    for (path, bytes) in sources {
-        progress::check_cancelled()?;
-        let relative = root.join(path.as_str());
-        staging.create_directories(relative.parent().ok_or("Staged source has no parent")?)?;
-        let mut file = staging.with_path(|staging_root| {
-            fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(staging_root.join(relative))
-                .map_err(|error| error.to_string())
-        })?;
-        file.write_all(bytes).map_err(|error| error.to_string())?;
-    }
-    staging.with_path(|path| Ok(path.join(root)))
 }
 
 fn publish(
