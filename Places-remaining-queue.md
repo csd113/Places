@@ -39,9 +39,6 @@ Audit baseline: [`710e0474`](https://github.com/csd113/Places/commit/710e04741c8
 
 Work through the items below in the listed order, not numerical order. Prioritize likely absolute CPU time saved per frame. The order is a forecast, not a change to the measurement or review requirements.
 
-### 56. Reuse bounds and unchanged uniform data in dynamic GPU sync
-Profile the CPU assembly pass and reuse exact cached world bounds. Only pursue dirty-input tracking if measures justify it; preserve blacklight, caustics, receiver gains, and existing GPU write deduplication. Measure CPU assembly and committed upload bytes separately (`render/wgpu/dynamic.rs`).
-
 ### 59. Reuse collision context across Feltlings and Tall Guests
 Reuse invariant door, collider, and locomotion data, build orphan-release context only when needed, and skip empty Guest work where no publication is required. Preserve self/prey filters and the order in which later actors see earlier accepted motion. Count allocations and copied records (`entities/feltlings.rs`, `entities/mod.rs`).
 
