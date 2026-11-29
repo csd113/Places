@@ -26,6 +26,7 @@ pub struct AiObject {
     pub id: String,
     pub object_type: String,
     pub position: Vec3,
+    pub physical_key: Option<u64>,
     pub loose: bool,
     pub radius: f32,
     pub carried_by: Option<EntityHandle>,
@@ -66,6 +67,8 @@ pub struct Progress {
     pub stage_seconds: f32,
     pub index: usize,
     pub item: Option<EntityHandle>,
+    /// Kept for this reservation while physical custody temporarily removes the body.
+    item_body_key: Option<u64>,
     pub last_known: Option<Vec3>,
     pub lost_seconds: f32,
     pub next_observation: f32,
@@ -374,6 +377,16 @@ fn step(
                     decision_seconds: _
                 }
         )
+        // The watchdog bounds approach and unconfirmed contact. An
+        // acknowledged chair may legitimately hold for an authored 600 s.
+        && !matches!(def, TaskDef::Use { point }
+            if point.kind == super::authoring::UseKind::Chair
+                && matches!(p.phase, 2 | 3)
+                && ctx.use_acks.iter().any(|ack| {
+                    ack.token == token
+                        && ack.target == point.target
+                        && ack.completed_at >= p.contact_requested_at
+                }))
     {
         return Step::Failed("timeout");
     }
@@ -477,6 +490,7 @@ fn step(
                 if let Some(object) = candidate {
                     let _old = reservations.insert(object.handle, token);
                     p.item = Some(object.handle);
+                    p.item_body_key = object.physical_key;
                     p.last_known = Some(object.position);
                     p.observed_radius = object.radius;
                     p.lost_seconds = 0.0;
@@ -497,6 +511,11 @@ fn step(
                 stop(agent);
                 return Step::Running;
             };
+            // An observation taken while the actor holds the parcel has no
+            // solver body. Keep the earlier exact key across that gap.
+            if let Some(key) = object.physical_key {
+                p.item_body_key = Some(key);
+            }
             if p.phase < 3 && object.carried_by == Some(agent.handle) {
                 p.phase = 3;
                 p.stage_seconds = 0.0;
@@ -632,7 +651,7 @@ fn step(
                     agent,
                     ctx,
                     out,
-                    Some(object.position),
+                    Some((object.position, p.item_body_key)),
                 ) {
                     Step::Complete => {
                         if object.carried_by.is_none() && object.loose {
@@ -785,7 +804,7 @@ fn use_point(
     agent: &mut AiAgent,
     ctx: &AiTickContext<'_>,
     out: &mut AiOutcome,
-    delivery_body: Option<Vec3>,
+    delivery_body: Option<(Vec3, Option<u64>)>,
 ) -> Step {
     let approach = Vec3::from_array(point.approach);
     let contact = Vec3::from_array(point.contact);
@@ -821,15 +840,21 @@ fn use_point(
     }
     let eye = agent.position + Vec3::Y * (agent.profile.height * 0.65);
     if eye.distance(contact) > point.reach
-        || !super::perception::sight_clear_with_ignored_body(
-            ctx.index,
-            ctx.walls,
-            ctx.leaves,
-            ctx.sight_obstacles,
-            eye,
-            contact,
-            delivery_body.or(Some(contact)),
-        )
+        || if let Some((_, Some(key))) = delivery_body {
+            // Fresh solver bounds can move ahead of the parcel's perception
+            // snapshot during release. Only that parcel may be ignored.
+            !super::perception::sight_clear_with_ignored_item(ctx, eye, contact, key)
+        } else {
+            !super::perception::sight_clear_with_ignored_body(
+                ctx.index,
+                ctx.walls,
+                ctx.leaves,
+                ctx.sight_obstacles,
+                eye,
+                contact,
+                delivery_body.map_or(Some(contact), |(anchor, _)| Some(anchor)),
+            )
+        }
     {
         return Step::Failed("interaction_out_of_reach");
     }
@@ -879,6 +904,26 @@ fn use_point(
         })
     {
         return Step::Failed("hand_contact_failed");
+    }
+    if point.kind == super::authoring::UseKind::Chair {
+        if p.phase == 2
+            && ctx.use_acks.iter().any(|ack| {
+                ack.token == token
+                    && ack.target == point.target
+                    && ack.completed_at >= p.contact_requested_at
+            })
+        {
+            p.phase = 3;
+            p.stage_seconds = 0.0;
+        }
+        if p.phase == 3 {
+            p.status = "seated";
+            return if p.stage_seconds >= point.hold_seconds {
+                Step::Complete
+            } else {
+                Step::Running
+            };
+        }
     }
     if p.phase == 2
         && p.stage_seconds >= point.hold_seconds

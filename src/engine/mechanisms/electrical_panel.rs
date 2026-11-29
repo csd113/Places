@@ -31,8 +31,8 @@ pub const INTERNAL_MODELS: [(&str, &str); 5] = [
 pub const CAPABILITY: &str = "electrical-panel-v1";
 pub const SIZE: [f32; 3] = [0.58, 0.72, 0.18];
 pub const MAX_PANELS: usize = 64;
-/// One Full circuit can bake a bounded whole room's fixtures as a group.
-pub const MAX_CIRCUIT_SOURCES: usize = 64;
+/// Full-only single-panel admission and prepared transport member bound.
+pub const MAX_CIRCUIT_SOURCES: usize = 96;
 pub(crate) const MOUNT_GAP: f32 = 0.002;
 const DOOR_HINGE: Vec3 = Vec3::new(-0.276, 0.0, 0.164);
 const LEVER_AXLE: Vec3 = Vec3::new(0.0, 0.020, 0.077);

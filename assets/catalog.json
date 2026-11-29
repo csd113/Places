@@ -5711,6 +5711,152 @@
       }
     },
     {
+      "id": "home:display_shelving_empty",
+      "display_name": "Empty Display Shelving",
+      "asset_class": "environment",
+      "theme": "home",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/home/props/display_shelving_empty.glb",
+      "size": [
+        1,
+        1.8,
+        0.35
+      ],
+      "color": "#d7c9ae",
+      "category": "Furniture",
+      "solid": true,
+      "description": "Open timber display case with four empty shelves.",
+      "editor_placement_physics": {
+        "motion": "fixed",
+        "shape": {
+          "kind": "compound",
+          "parts": [
+            {
+              "offset": [
+                0,
+                0.035,
+                0
+              ],
+              "shape": {
+                "kind": "cuboid",
+                "half_extents": [
+                  0.448,
+                  0.025,
+                  0.175
+                ]
+              }
+            },
+            {
+              "offset": [
+                0,
+                0.46,
+                0
+              ],
+              "shape": {
+                "kind": "cuboid",
+                "half_extents": [
+                  0.448,
+                  0.025,
+                  0.175
+                ]
+              }
+            },
+            {
+              "offset": [
+                0,
+                0.887,
+                0
+              ],
+              "shape": {
+                "kind": "cuboid",
+                "half_extents": [
+                  0.448,
+                  0.025,
+                  0.175
+                ]
+              }
+            },
+            {
+              "offset": [
+                0,
+                1.314,
+                0
+              ],
+              "shape": {
+                "kind": "cuboid",
+                "half_extents": [
+                  0.448,
+                  0.025,
+                  0.175
+                ]
+              }
+            },
+            {
+              "offset": [
+                0,
+                1.775,
+                0
+              ],
+              "shape": {
+                "kind": "cuboid",
+                "half_extents": [
+                  0.448,
+                  0.025,
+                  0.175
+                ]
+              }
+            },
+            {
+              "offset": [
+                -0.475,
+                0.9,
+                0
+              ],
+              "shape": {
+                "kind": "cuboid",
+                "half_extents": [
+                  0.025,
+                  0.9,
+                  0.175
+                ]
+              }
+            },
+            {
+              "offset": [
+                0.475,
+                0.9,
+                0
+              ],
+              "shape": {
+                "kind": "cuboid",
+                "half_extents": [
+                  0.025,
+                  0.9,
+                  0.175
+                ]
+              }
+            },
+            {
+              "offset": [
+                0,
+                0.902,
+                -0.163
+              ],
+              "shape": {
+                "kind": "cuboid",
+                "half_extents": [
+                  0.4475,
+                  0.872,
+                  0.012
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
       "id": "home:rug",
       "display_name": "Cream Pile Rug",
       "asset_class": "environment",
@@ -17526,6 +17672,145 @@
           ]
         }
       }
+    },
+    {
+      "id": "mall:storefront_mullion_2600",
+      "display_name": "Mall Storefront Mullion 2.60 m",
+      "asset_class": "environment",
+      "theme": "mall",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/mall/props/storefront_mullion_2600.glb",
+      "size": [
+        0.042,
+        2.6,
+        0.068
+      ],
+      "solid": false,
+      "category": "Architecture",
+      "description": "Thin floor-pivot vertical frame for real fixed opening lites."
+    },
+    {
+      "id": "mall:storefront_transom_1200",
+      "display_name": "Mall Storefront Transom 1.20 m",
+      "asset_class": "environment",
+      "theme": "mall",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/mall/props/storefront_transom_1200.glb",
+      "size": [
+        1.2,
+        0.04956,
+        0.06392
+      ],
+      "solid": false,
+      "category": "Architecture",
+      "description": "Slim horizontal glazing frame stock. Do not put a sill across the entry."
+    },
+    {
+      "id": "mall:tex_brushed_stainless_01",
+      "display_name": "Mall Brushed Stainless Texture",
+      "asset_class": "environment",
+      "theme": "mall",
+      "asset_type": "texture",
+      "source": "file",
+      "model": "environments/mall/textures/walls/brushed_stainless_01.png",
+      "surface": "wall",
+      "description": "Neutral satin stainless for caps, posts and opening trim."
+    },
+    {
+      "id": "mall:brushed_stainless_01",
+      "display_name": "Mall Brushed Stainless",
+      "asset_class": "environment",
+      "theme": "mall",
+      "asset_type": "material",
+      "source": "definition",
+      "texture": "mall:tex_brushed_stainless_01",
+      "surface": "wall",
+      "tile_metres": 0.6,
+      "specular": 0.33,
+      "shine": 0.41,
+      "description": "Neutral satin stainless for caps, posts and opening trim."
+    },
+    {
+      "id": "mall:tex_railing_glass_clear_01",
+      "display_name": "Mall Clear Railing Glass Texture",
+      "asset_class": "environment",
+      "theme": "mall",
+      "asset_type": "texture",
+      "source": "file",
+      "model": "environments/mall/textures/walls/railing_glass_clear_01.png",
+      "surface": "wall",
+      "description": "Nearly clear neutral green-grey straight-alpha architectural glass. Use on the new generated glass infill."
+    },
+    {
+      "id": "mall:railing_glass_clear_01",
+      "display_name": "Mall Clear Railing Glass",
+      "asset_class": "environment",
+      "theme": "mall",
+      "asset_type": "material",
+      "source": "definition",
+      "texture": "mall:tex_railing_glass_clear_01",
+      "surface": "wall",
+      "tile_metres": 1.2,
+      "alpha_mode": "blend",
+      "specular": 0.43,
+      "shine": 0.72,
+      "description": "Nearly clear neutral green-grey straight-alpha architectural glass. Use on the new generated glass infill."
+    },
+    {
+      "id": "mall:atrium_flush_tray",
+      "display_name": "Mall Atrium Flush Tray",
+      "asset_class": "environment",
+      "theme": "mall",
+      "asset_type": "light",
+      "source": "file",
+      "model": "environments/mall/textures/lights/atrium_tray_optic_01.png",
+      "description": "Broad powered rectangular ceiling optic with a shallow white rim."
+    },
+    {
+      "id": "mall:atrium_tray_housing",
+      "display_name": "Mall Atrium Flush Tray Housing",
+      "asset_class": "environment",
+      "theme": "mall",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/mall/props/atrium_tray_housing.glb",
+      "size": [
+        1.184,
+        0.052,
+        0.584
+      ],
+      "solid": false,
+      "category": "Lighting",
+      "description": "Broad powered rectangular ceiling optic with a shallow white rim. Geometry only. Place the matched fixture to cast."
+    },
+    {
+      "id": "mall:shop_recessed_downlight",
+      "display_name": "Mall Shop Recessed Downlight",
+      "asset_class": "environment",
+      "theme": "mall",
+      "asset_type": "light",
+      "source": "file",
+      "model": "environments/mall/textures/lights/shop_downlight_optic_01.png",
+      "description": "Small neutral-warm circular recessed ceiling optic."
+    },
+    {
+      "id": "mall:shop_downlight_housing",
+      "display_name": "Mall Shop Recessed Downlight Housing",
+      "asset_class": "environment",
+      "theme": "mall",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/mall/props/shop_downlight_housing.glb",
+      "size": [
+        0.188,
+        0.04,
+        0.188
+      ],
+      "solid": false,
+      "category": "Lighting",
+      "description": "Small neutral-warm circular recessed ceiling optic. Geometry only. Place the matched fixture to cast."
     }
   ]
 }

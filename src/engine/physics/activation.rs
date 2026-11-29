@@ -33,6 +33,12 @@ pub(super) struct WakeSweep {
     remaining: f32,
 }
 
+struct WakePrediction {
+    motion: NonlinearRigidMotion,
+    bounds: Aabb,
+    contact_margin: f32,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct WakeTarget {
     key: u64,
@@ -276,13 +282,20 @@ impl Runtime {
         let mut cursor = 0_usize;
         while let Some(sweep) = sweeps.get(cursor).copied() {
             cursor = cursor.saturating_add(1);
+            // Waking targets does not step or reposition this sweep's source.
+            let Some(prediction) = self.wake_prediction(sweep) else {
+                continue;
+            };
             for target in &targets {
-                let dormant = self
-                    .entries
-                    .get(&target.key)
-                    .is_some_and(|entry| entry.dormant);
-                if dormant
-                    && let Some(impact) = self.predicted_impact(sweep, *target)
+                if !prediction.bounds.intersects(&target.bounds)
+                    || !self
+                        .entries
+                        .get(&target.key)
+                        .is_some_and(|entry| entry.dormant)
+                {
+                    continue;
+                }
+                if let Some(impact) = self.predicted_impact(sweep, *target, &prediction)
                     && self.activate_key(target.key)
                     && sweeps.len() < MAX_ITEM_BODIES
                 {
@@ -348,9 +361,8 @@ impl Runtime {
         }
     }
 
-    fn predicted_impact(&self, sweep: WakeSweep, target: WakeTarget) -> Option<WakeImpact> {
+    fn wake_prediction(&self, sweep: WakeSweep) -> Option<WakePrediction> {
         let source = self.entries.get(&sweep.key)?;
-        let destination = self.entries.get(&target.key)?;
         let body = self.world.bodies.get(source.body)?;
         // The solver can apply a speculative impulse before shapes overlap.
         // Activate inside the same prediction distance so a dormant fixed
@@ -375,9 +387,24 @@ impl Runtime {
             .compute_aabb(body.position())
             .merged(&source.shape.compute_aabb(&end_pose))
             .loosened(contact_margin + angular_margin);
-        if !bounds.intersects(&target.bounds) {
-            return None;
-        }
+        Some(WakePrediction {
+            motion,
+            bounds,
+            contact_margin,
+        })
+    }
+
+    fn predicted_impact(
+        &self,
+        sweep: WakeSweep,
+        target: WakeTarget,
+        prediction: &WakePrediction,
+    ) -> Option<WakeImpact> {
+        let source = self.entries.get(&sweep.key)?;
+        let destination = self.entries.get(&target.key)?;
+        let body = self.world.bodies.get(source.body)?;
+        let motion = &prediction.motion;
+        let contact_margin = prediction.contact_margin;
         let existing = contact(
             body.position(),
             source.shape.as_ref(),
@@ -394,7 +421,7 @@ impl Runtime {
             // Query the pair directly, including before the first world step,
             // instead of traversing the world's composite broad-phase again.
             let cast = cast_shapes_nonlinear(
-                &motion,
+                motion,
                 source.shape.as_ref(),
                 &NonlinearRigidMotion::constant_position(target.pose),
                 destination.shape.as_ref(),
@@ -426,7 +453,7 @@ impl Runtime {
         let speed = velocity.dot(normal);
         if speed < ACTIVATION_SPEED
             || !speed.is_finite()
-            || !self.impact_path_clear(sweep, &motion, source.collider, destination.collider)
+            || !self.impact_path_clear(sweep, motion, source.collider, destination.collider)
         {
             return None;
         }

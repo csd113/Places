@@ -994,6 +994,42 @@ pub struct WgpuRenderer {
     window: Option<Window>,
 }
 
+/// Stages neutral membership edits for one synchronous runtime update.
+/// Intermediate debris can be retired before any frame sees it.
+pub(in crate::engine::render) struct RuntimeModelBatch<'a> {
+    renderer: &'a mut WgpuRenderer,
+    membership_changed: bool,
+}
+
+impl RuntimeModelBatch<'_> {
+    pub(in crate::engine::render) fn spawn(
+        &mut self,
+        key: u64,
+        path: &str,
+        position: [f32; 3],
+        orientation: [f32; 4],
+        scale: f32,
+    ) -> bool {
+        // A failed replacement may still have removed the previous model.
+        self.membership_changed = true;
+        self.renderer
+            .spawn_runtime_model_inner(key, path, position, 0.0, scale, false)
+            && self
+                .renderer
+                .set_runtime_model_pose(key, position, orientation)
+    }
+
+    pub(in crate::engine::render) fn despawn(&mut self, keys: &[u64]) -> usize {
+        let removed = self.renderer.remove_runtime_models(keys);
+        self.membership_changed |= removed > 0;
+        removed
+    }
+
+    pub(in crate::engine::render) fn set_visible(&mut self, key: u64, visible: bool) -> bool {
+        self.renderer.set_runtime_model_visible(key, visible)
+    }
+}
+
 impl WgpuRenderer {
     /// Creates the wgpu backend for an existing SDL window.
     ///
@@ -2221,6 +2257,22 @@ impl WgpuRenderer {
         true
     }
 
+    /// Publishes the final live set before the frame advances. The closure
+    /// can validate and roll back each individual edit before this upload.
+    pub(in crate::engine::render) fn with_runtime_model_batch(
+        &mut self,
+        update: impl FnOnce(&mut RuntimeModelBatch<'_>),
+    ) {
+        let mut batch = RuntimeModelBatch {
+            renderer: self,
+            membership_changed: false,
+        };
+        update(&mut batch);
+        if batch.membership_changed {
+            batch.renderer.upload_dynamic();
+        }
+    }
+
     /// Spawns an authored prop through the shared runtime model cache.
     ///
     /// `position` is the prop's world-space model origin, including its resolved
@@ -2294,6 +2346,14 @@ impl WgpuRenderer {
 
     /// Removes a group and publishes its GPU membership only once.
     pub fn despawn_runtime_models(&mut self, keys: &[u64]) -> usize {
+        let removed = self.remove_runtime_models(keys);
+        if removed > 0 {
+            self.upload_dynamic();
+        }
+        removed
+    }
+
+    fn remove_runtime_models(&mut self, keys: &[u64]) -> usize {
         if self.check_device_lost() {
             return 0;
         }
@@ -2303,9 +2363,6 @@ impl WgpuRenderer {
             if let Some(id) = self.runtime_objects.remove(key) {
                 removed = removed.saturating_add(usize::from(self.dynamic.despawn(id)));
             }
-        }
-        if removed > 0 {
-            self.upload_dynamic();
         }
         removed
     }
@@ -2369,14 +2426,9 @@ impl WgpuRenderer {
             return false;
         }
         self.effects.set_globe_visible(key, visible);
-        if let Some(slot) = self
-            .dynamic
-            .objects()
-            .iter()
-            .position(|object| object.id() == id)
-            && let Some(gpu) = self.world_dynamic.as_mut()
-        {
-            let _visibility_set = gpu.set_object_visible(slot, visible);
+        if let Some(gpu) = self.world_dynamic.as_mut() {
+            // During a batched edit neutral slots can be ahead of GPU slots.
+            let _visibility_set = gpu.set_object_visible(id, visible);
         }
         true
     }
@@ -2616,7 +2668,7 @@ impl WgpuRenderer {
                 crate::engine::render::common::elevators::models(
                     &self.prop_catalog,
                     &mut self.prop_assets,
-                    &e.stops,
+                    e,
                 )
                 .map_err(|error| logging::warn(format!("[elevators] {}: {error}", e.id)))
                 .ok()
@@ -3177,7 +3229,7 @@ impl WgpuRenderer {
 
     /// Uploads the dynamic scene's GPU meshes, materials and environments.
     ///
-    /// Called after the static level exists, once per dynamic spawn.
+    /// Reconciles the final neutral membership with retained GPU resources.
     fn upload_dynamic(&mut self) {
         if self.check_device_lost() {
             self.world_dynamic = None;

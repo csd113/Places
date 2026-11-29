@@ -441,7 +441,7 @@ fn push_architecture_materials(level: &LevelDef, push: &mut impl FnMut(&str)) {
         push_all([piece.material.as_ref(), piece.cap_material.as_ref(), None]);
     }
     for piece in &level.void_walls {
-        push_all([Some(&piece.material), None, None]);
+        push_all([Some(&piece.material), piece.deck_material.as_ref(), None]);
     }
     for piece in &level.arc_walls {
         push_all([
@@ -466,7 +466,11 @@ fn push_architecture_materials(level: &LevelDef, push: &mut impl FnMut(&str)) {
         ]);
     }
     for rail in &level.guardrails {
-        push_all([rail.material.as_ref(), rail.post_material.as_ref(), None]);
+        push_all([
+            rail.material.as_ref(),
+            rail.post_material.as_ref(),
+            rail.glass.as_ref(),
+        ]);
     }
     for strip in &level.thresholds {
         push_all([strip.material.as_ref(), None, None]);

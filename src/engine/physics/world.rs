@@ -305,6 +305,8 @@ pub(super) struct BodyEntry {
 pub(super) struct Runtime {
     pub world: PhysicsWorld,
     pub(super) floor_contacts: FloorContactHooks,
+    // None publishes immediately. Some tracks the one synchronous fracture batch.
+    pending_fracture_queries: Option<bool>,
     pub entries: BTreeMap<u64, BodyEntry>,
     break_fragment_count: usize,
     pub ragdolls: BTreeMap<String, super::ragdoll::Ragdoll>,
@@ -560,6 +562,7 @@ impl ItemWorld {
             let mut initialized = Runtime {
                 world,
                 floor_contacts,
+                pending_fracture_queries: None,
                 entries: BTreeMap::new(),
                 break_fragment_count: 0,
                 ragdolls: BTreeMap::new(),
@@ -770,7 +773,11 @@ impl ItemWorld {
                 water,
             },
         );
-        runtime.refresh_queries();
+        if admission == ItemAdmission::BreakFragment {
+            runtime.request_fracture_query_refresh();
+        } else {
+            runtime.refresh_queries();
+        }
         Ok(())
     }
 
@@ -1651,12 +1658,12 @@ impl ItemWorld {
 
     /// Conservative current solver bounds for live solid items.
     pub fn navigation_obstacles(&self) -> impl Iterator<Item = WallAabb> + '_ {
-        self.item_obstacles().map(|(bounds, _)| bounds)
+        self.item_obstacles().map(|(_, bounds, _)| bounds)
     }
 
-    /// Each live item box and whether it blocks NPC locomotion. A held body
-    /// retains its authored motion type while the solver drives it kinematically.
-    pub(crate) fn item_obstacles(&self) -> impl Iterator<Item = (WallAabb, bool)> + '_ {
+    /// The solver key, current box, and whether each live item blocks NPC locomotion.
+    /// A held body retains its authored motion type while driven kinematically.
+    pub(crate) fn item_obstacles(&self) -> impl Iterator<Item = (u64, WallAabb, bool)> + '_ {
         self.runtime.iter().flat_map(|runtime| {
             let held = runtime.held.as_ref().map(|held| held.key);
             runtime.entries.iter().filter_map(move |(key, entry)| {
@@ -1667,6 +1674,7 @@ impl ItemWorld {
                 let bounds = collider.compute_aabb();
                 let blocks_npc = entry.motion != BodyMotion::Dynamic || held == Some(*key);
                 Some((
+                    *key,
                     WallAabb::with_y(
                         bounds.mins.x,
                         bounds.mins.y,
@@ -1814,10 +1822,23 @@ impl Runtime {
             self.held.as_ref().map(|held| held.key),
         );
         self.prepare_impact_step();
+        let held = self.held.as_ref().map(|held| held.key);
+        for (&key, record) in &mut self.breakables {
+            if record.is_bottle()
+                && record.pieces.is_empty()
+                && let Some(entry) = self.entries.get(&key)
+            {
+                if held == Some(key) || entry.dormant || entry.recovery.suspended {
+                    record.reset_fall();
+                } else {
+                    record.sample_fall(entry.impact_motion.center.y);
+                }
+            }
+        }
         let bottle_listener = prop_fracture::bottle_contacts::Step::new(
             &self.entries,
             &self.breakables,
-            self.held.as_ref().map(|held| held.key),
+            held,
             (self.player_collider, self.player_velocity),
         );
         self.world
@@ -1873,6 +1894,9 @@ impl Runtime {
     }
 
     pub(super) fn clear_item_contacts(&mut self, key: u64) {
+        if let Some(record) = self.breakables.get_mut(&key) {
+            record.reset_fall();
+        }
         if let Some(entry) = self.entries.get_mut(&key) {
             self.contact_onsets.remove_collider(entry.collider);
             entry.trigger_path = TriggerPath::new(entry.current, entry.center, &entry.shape);
@@ -2025,6 +2049,14 @@ impl Runtime {
             collider,
             position,
         )
+    }
+
+    fn request_fracture_query_refresh(&mut self) {
+        if let Some(pending) = &mut self.pending_fracture_queries {
+            *pending = true;
+        } else {
+            self.refresh_queries();
+        }
     }
 
     fn refresh_dirty_queries(&mut self) {

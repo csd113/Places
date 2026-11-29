@@ -33,6 +33,7 @@ impl Placement {
             x: self.at[0],
             z: self.at[2],
             rotation_degrees: self.rotation,
+            disabled_basement: false,
             initial_stop: 0,
             speed_mps: 1.5,
             stops: Vec::new(),

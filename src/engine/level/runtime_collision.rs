@@ -8,9 +8,9 @@ pub use mesh::MeshClearance;
 pub use physics::PhysicalPatch;
 
 use super::{
-    CeilingProfileDef, DEFAULT_WATER_MATERIAL, LevelDef, LevelSurfaces, MIN_STRUCTURE_M,
-    ROOM_EDGE_EPS_M, RampSurface, StairSurface, WallAxis, WaterMotionDef, WaterShape,
-    ceiling_y_for_volume,
+    ArchitectureBox, CeilingProfileDef, DEFAULT_WATER_MATERIAL, LevelDef, LevelSurfaces,
+    MIN_STRUCTURE_M, ROOM_EDGE_EPS_M, RampSurface, StairSurface, WallAxis, WaterMotionDef,
+    WaterShape, ceiling_y_for_volume,
 };
 use crate::engine::collision::WallAabb;
 use crate::engine::package::binary::{Reader, Writer};
@@ -250,6 +250,9 @@ struct WalkableRoom {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WalkableFloor {
     rooms: Vec<WalkableRoom>,
+    // Query metadata only. The existing box owns every physical contact.
+    // Rebuilt from authenticated source for compiled worlds.
+    deck_tops: Vec<ArchitectureBox>,
     /// AI-only landing surfaces; omitted from the player/compiled collision floor.
     cabins: Vec<crate::engine::elevator::CabinFrame>,
 }
@@ -329,6 +332,11 @@ impl WalkableFloor {
                 },
             )
             .saturating_add(
+                self.deck_tops
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<ArchitectureBox>()),
+            )
+            .saturating_add(
                 self.cabins
                     .capacity()
                     .saturating_mul(std::mem::size_of::<crate::engine::elevator::CabinFrame>()),
@@ -404,8 +412,28 @@ impl WalkableFloor {
         }
         Self {
             rooms,
+            deck_tops: level
+                .void_walls
+                .iter()
+                .filter_map(super::VoidWallDef::deck_box)
+                .collect(),
             cabins: Vec::new(),
         }
+    }
+
+    pub(crate) fn bind_deck_tops(&mut self, level: &LevelDef) {
+        self.deck_tops = level
+            .void_walls
+            .iter()
+            .filter_map(super::VoidWallDef::deck_box)
+            .collect();
+    }
+
+    fn deck_heights(&self, x: f32, z: f32) -> impl Iterator<Item = f32> + '_ {
+        self.deck_tops.iter().filter_map(move |deck| {
+            ((deck.min[0]..=deck.max[0]).contains(&x) && (deck.min[2]..=deck.max[2]).contains(&z))
+                .then_some(deck.max[1])
+        })
     }
 
     /// Reattaches lane identity to the certified floor surfaces after package
@@ -525,6 +553,7 @@ impl WalkableFloor {
                 visit(ramp.height_at(x, z));
             }
         }
+        self.deck_heights(x, z).for_each(&mut visit);
         for cabin in &self.cabins {
             let local = cabin.local(glam::Vec3::new(x, cabin.origin.y, z));
             if local.x.abs() <= 1.2 && local.z >= -0.2 && local.z <= 2.4 {
@@ -958,6 +987,7 @@ impl WalkableFloor {
             .and_then(|(_, pitch)| pitch);
         base.into_iter()
             .chain(self.overlay_heights(x, z).filter(|height| *height <= max_y))
+            .chain(self.deck_heights(x, z).filter(|height| *height <= max_y))
             .max_by(f32::total_cmp)
     }
 
@@ -985,6 +1015,11 @@ impl WalkableFloor {
                     )
                 })
             })
+            .chain(
+                self.deck_heights(x, z)
+                    .filter(|height| *height <= max_y)
+                    .map(|height| (height, false)),
+            )
             .max_by(|(a, _), (b, _)| a.total_cmp(b))
     }
 
@@ -999,6 +1034,7 @@ impl WalkableFloor {
             .iter()
             .filter_map(|room| Self::room_height_at(room, x, z, sampling))
             .chain(self.overlay_heights(x, z))
+            .chain(self.deck_heights(x, z))
             .filter(|height| *height <= max_y)
             .max_by(f32::total_cmp)
     }
@@ -1112,6 +1148,7 @@ impl WalkableFloor {
         }
         Ok(Self {
             rooms,
+            deck_tops: Vec::new(),
             cabins: Vec::new(),
         })
     }

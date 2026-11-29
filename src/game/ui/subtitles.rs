@@ -1,5 +1,6 @@
 //! Non-modal speech shares the ordinary text/rectangle pipeline.
 use super::{add_rect_rgba, draw_text, menu, row_y, text_width};
+use crate::engine::entities::id::EntityHandle;
 use crate::engine::render::Vertex;
 use std::collections::VecDeque;
 
@@ -9,6 +10,7 @@ struct Speech {
     rows: Vec<String>,
     page: usize,
     elapsed: f32,
+    actors: Option<[EntityHandle; 2]>,
 }
 
 /// Keeps consecutive messages in order; pausing never spends their reading time.
@@ -23,6 +25,28 @@ impl Subtitles {
         self.queue.clear();
     }
     pub fn push(&mut self, speaker: String, lines: &[String]) {
+        self.push_page(speaker, lines, None);
+    }
+
+    pub(crate) fn begin_conversation(
+        &mut self,
+        speaker: String,
+        line: String,
+        actors: [EntityHandle; 2],
+    ) {
+        // Interact is an edge and never builds a queue of suspended actors.
+        if self.queue.is_empty() && self.guidance_requested.is_none() {
+            self.push_page(speaker, &[line], Some(actors));
+        }
+    }
+
+    pub(crate) fn synchronize_conversation(&self, game: &mut crate::game::Game) {
+        let actors = self.queue.front().and_then(|speech| speech.actors);
+        let eye = game.player_position;
+        game.entities_mut().ai_mut().sync_conversation(actors, eye);
+    }
+
+    fn push_page(&mut self, speaker: String, lines: &[String], actors: Option<[EntityHandle; 2]>) {
         let rows = menu::wrap(&lines.join("\n"), 54);
         // Held/repeated interactions must not build a backlog of the same speech.
         if self
@@ -37,6 +61,7 @@ impl Subtitles {
             rows,
             page: 0,
             elapsed: 0.0,
+            actors,
         });
     }
     pub fn advance(&mut self) {

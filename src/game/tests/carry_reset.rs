@@ -3,11 +3,24 @@
 //! carry reconciliation helper verify reset custody, original dormant pose and
 //! no duplicate/resurrected unrelated body. No assets, GPU, window or map bake.
 
-use super::{Attachment, CarryRuntime, OwnedItemReset};
+use super::{Attachment, CarryRuntime, ContactMotion, OwnedItemReset};
 use crate::engine::level::LevelDef;
 use crate::engine::physics::{BodyMotion, ItemPose, ItemWorld, PhysicsDef, ShapeDef};
 use crate::game::{CollisionWorld, Game};
 use glam::{Mat4, Quat, Vec3};
+
+#[test]
+fn feltling_tabletop_does_not_release_below_the_surface() {
+    let contact = Vec3::new(-6.76, 3.989, 21.02);
+    let low = Vec3::new(-6.815, 3.859, 21.048);
+    let supported = Vec3::new(-6.815, 3.98, 21.011);
+    let mut motion = ContactMotion::new(Vec3::new(-6.9, 3.7, 21.23));
+    motion.expect_placement(contact, true);
+    assert!(!motion.at_contact(low, 0.016));
+    assert!(!motion.at_contact(low, 0.016));
+    assert!(!motion.at_contact(supported, 0.016));
+    assert!(motion.at_contact(supported, 0.016));
+}
 
 struct Fixture {
     game: Game,

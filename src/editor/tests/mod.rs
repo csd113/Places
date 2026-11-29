@@ -25,3 +25,5 @@ mod utility_lights;
 mod cinematics;
 
 mod game_modes;
+
+mod deck;

@@ -3,6 +3,41 @@ use super::{Document, ObjectId, Transform, objects, persistence};
 use crate::engine::level::{LevelDef, LevelSurfaces, WallAxis, WallDef, WallOpeningDef};
 use serde_json::{Value, json};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::editor) enum WallSide {
+    North,
+    South,
+    West,
+    East,
+}
+
+impl WallSide {
+    pub const fn length_faces(axis: WallAxis) -> [Self; 2] {
+        match axis {
+            WallAxis::X => [Self::North, Self::South],
+            WallAxis::Z => [Self::West, Self::East],
+        }
+    }
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::North => "north",
+            Self::South => "south",
+            Self::West => "west",
+            Self::East => "east",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::North => "North",
+            Self::South => "South",
+            Self::West => "West",
+            Self::East => "East",
+        }
+    }
+}
+
 pub fn endpoints(wall: &WallDef) -> [[f32; 3]; 2] {
     let y = wall.y + 0.12;
     match wall.axis() {
@@ -55,7 +90,119 @@ pub(in crate::editor) enum DoorwayTarget {
     Aperture { index: usize, offset: f32 },
 }
 
+/// Reuses the native numeric field sheet with an exact world coordinate.
+pub(in crate::editor) const SPLIT_FIELD: usize = 25;
+
 impl Document {
+    /// Splits a wall without moving its world-space fittings or changing its
+    /// materials. Separate records allow different side finishes along a run.
+    pub(in crate::editor) fn wall_split_candidate(
+        &self,
+        index: usize,
+        coordinate: f32,
+    ) -> Result<(Value, ObjectId), String> {
+        let wall = self.level().walls.get(index).ok_or("Select a wall")?;
+        if wall.width <= 0.0 || wall.depth <= 0.0 || !coordinate.is_finite() {
+            return Err("Split requires positive wall extents and a finite coordinate".into());
+        }
+        let (axis, origin_key, extent_key, origin) = match wall.axis() {
+            WallAxis::X => (WallAxis::X, "x", "width", wall.x),
+            WallAxis::Z => (WallAxis::Z, "z", "depth", wall.z),
+        };
+        let distance = coordinate - origin;
+        let length = wall.length();
+        let minimum = 0.5_f32.max(wall.thickness() + 0.02);
+        if distance < minimum || length - distance < minimum {
+            return Err(
+                "Keep both wall pieces at least 0.50 m long and longer than their thickness".into(),
+            );
+        }
+        if wall.openings.iter().any(|opening| {
+            let trim = opening
+                .surround
+                .as_ref()
+                .map_or(0.0, |s| s.width + s.trim_width);
+            (opening.offset - trim - 0.015..=opening.end() + trim + 0.015).contains(&distance)
+        }) {
+            return Err("Split a clear solid span, away from an opening or its trim".into());
+        }
+        let mut raw = self.raw().clone();
+        let record = objects::object_mut(&mut raw, ObjectId::Wall(index))?;
+        let mut far = record.clone();
+        drop(record.insert(extent_key.into(), json!(distance)));
+        drop(far.insert(origin_key.into(), json!(coordinate)));
+        drop(far.insert(extent_key.into(), json!(length - distance)));
+        if let Some(raw_openings) = record.remove("openings") {
+            let entries = raw_openings.as_array().ok_or("Invalid openings")?;
+            let (mut near_openings, mut far_openings) = (Vec::new(), Vec::new());
+            for raw_entry in entries {
+                let mut entry = raw_entry.clone();
+                let offset = entry
+                    .get("offset")
+                    .and_then(Value::as_f64)
+                    .ok_or("Missing opening offset")?;
+                if offset < f64::from(distance) {
+                    near_openings.push(entry);
+                } else {
+                    drop(
+                        entry
+                            .as_object_mut()
+                            .ok_or("Invalid opening")?
+                            .insert("offset".into(), json!(offset - f64::from(distance))),
+                    );
+                    far_openings.push(entry);
+                }
+            }
+            drop(record.insert("openings".into(), json!(near_openings)));
+            drop(far.insert("openings".into(), json!(far_openings)));
+        }
+        let records = objects::array_mut(&mut raw, "walls")?;
+        let far_index = records.len();
+        records.push(Value::Object(far));
+        let (checked, _) = persistence::validate_raw(&raw, self.level_id())?;
+        if ![index, far_index].iter().all(|i| {
+            checked
+                .walls
+                .get(*i)
+                .is_some_and(|part| part.axis() == axis)
+        }) {
+            return Err("A wall piece would change orientation".into());
+        }
+        Ok((raw, ObjectId::Wall(far_index)))
+    }
+
+    pub(in crate::editor) fn set_wall_side_material(
+        &mut self,
+        index: usize,
+        side: WallSide,
+        material: Option<&str>,
+    ) -> Result<bool, String> {
+        let wall = self.level().walls.get(index).ok_or("Select a wall")?;
+        if !WallSide::length_faces(wall.axis()).contains(&side) {
+            return Err("Wall orientation changed. Select one of its two length faces.".into());
+        }
+        if wall.faces.get(side.key()).map(String::as_str) == material {
+            return Ok(false);
+        }
+        let mut raw = self.raw().clone();
+        let record = objects::object_mut(&mut raw, ObjectId::Wall(index))?;
+        let faces = record
+            .entry("faces")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or("Invalid wall face materials")?;
+        if let Some(material_id) = material {
+            drop(faces.insert(side.key().into(), json!(material_id)));
+        } else {
+            drop(faces.remove(side.key()));
+            if faces.is_empty() {
+                drop(record.remove("faces"));
+            }
+        }
+        self.accept_edit(raw)?;
+        Ok(true)
+    }
+
     pub(crate) fn wall_segment_candidate(
         &self,
         start: [f32; 3],

@@ -26,6 +26,7 @@ pub(super) fn fields(tool: Tool) -> Vec<Field> {
                 "home:baseboard_white_01",
             ),
         ],
+        Tool::Glazing => glazing_fields(),
         Tool::Surround => vec![
             number("/surround/width", "Frame width m", "0.07"),
             number("/surround/projection", "Frame projection m", "0.025"),
@@ -61,25 +62,11 @@ pub(super) fn fields(tool: Tool) -> Vec<Field> {
             number("/thickness", "Shell thickness m", "0.1"),
             text("/material", "Shell material / blank = wall", ""),
         ],
-        Tool::RailPath => vec![
-            number("/height", "Railing / fence height m", "1"),
-            number("/post_spacing", "Post spacing m", "1.2"),
-            text("/material", "Rail material / blank = wall", ""),
-            text("/post_material", "Post material / blank = rail", ""),
-            number("/x", "Start X / world metres", "1"),
-            number("/z", "Start Z / world metres", "1"),
-            Field {
-                path: "/path".into(),
-                label: "Next X,Z pairs e.g. [[4,1],[4,4]]",
-                kind: Kind::Json,
-                default: "[[4,1],[4,4]]",
-            },
-            number("/y", "World base Y / blank = follow floor", ""),
-            number("/rise", "Section rise / blank = follow floor", ""),
-        ],
+        Tool::RailPath => rail_path_fields(),
         Tool::Wall
         | Tool::Light
         | Tool::Shaft
+        | Tool::Deck
         | Tool::Feltling
         | Tool::TallGuest
         | Tool::Elevator
@@ -104,9 +91,46 @@ pub(super) fn fields(tool: Tool) -> Vec<Field> {
     }
 }
 
+fn rail_path_fields() -> Vec<Field> {
+    vec![
+        number("/height", "Railing / fence height m", "1"),
+        number("/post_spacing", "Post spacing m", "1.2"),
+        text("/material", "Rail material / blank = wall", ""),
+        text("/post_material", "Post material / blank = rail", ""),
+        number("/x", "Start X / world metres", "1"),
+        number("/z", "Start Z / world metres", "1"),
+        Field {
+            path: "/path".into(),
+            label: "Next X,Z pairs e.g. [[4,1],[4,4]]",
+            kind: Kind::Json,
+            default: "[[4,1],[4,4]]",
+        },
+        number("/y", "World base Y / blank = follow floor", ""),
+        number("/rise", "Section rise / blank = follow floor", ""),
+        text("/glass", "Glass infill / blank = open railing", ""),
+    ]
+}
+
+fn glazing_fields() -> Vec<Field> {
+    vec![
+        number("/offset", "Along wall / near edge m", "0.5"),
+        number("/width", "Clear pane width m", "1.8"),
+        number("/height", "Clear pane height m", "2.0"),
+        number("/sill", "Pane base above wall base m", "0.15"),
+        text(
+            "/glass",
+            "Glass material / installed ID",
+            "core:glass_window_clear_01",
+        ),
+        text("/surround/material", "Frame material / blank = wall", ""),
+        number("/surround/width", "Frame width m", "0.045"),
+        number("/surround/projection", "Frame projection m", "0.018"),
+    ]
+}
+
 pub(super) fn owner(app: &App, tool: Tool) -> Result<Option<usize>, String> {
     match tool {
-        Tool::Recess | Tool::Surround => match app.selected {
+        Tool::Recess | Tool::Surround | Tool::Glazing => match app.selected {
             Some(ObjectId::Wall(i)) => Ok(Some(i)),
             _ => Err("Select the carrier wall first".into()),
         },
@@ -117,6 +141,7 @@ pub(super) fn owner(app: &App, tool: Tool) -> Result<Option<usize>, String> {
         Tool::Wall
         | Tool::Light
         | Tool::Shaft
+        | Tool::Deck
         | Tool::Feltling
         | Tool::TallGuest
         | Tool::Elevator
@@ -175,12 +200,24 @@ pub(super) fn collection_mut(
     crate::editor::document::record_array_mut(parent, tool.collection())
 }
 
+pub(super) fn glazable(record: &Value) -> bool {
+    record.get("kind").and_then(Value::as_str) == Some("window")
+        && record.get("recess").is_none_or(Value::is_null)
+}
+
 pub(super) fn initialize(
     app: &App,
     tool: Tool,
     owner: Option<usize>,
     original: &mut Option<Value>,
 ) -> Result<(), String> {
+    if tool == Tool::Deck
+        && original
+            .as_ref()
+            .is_some_and(|record| record.get("deck_material").is_none())
+    {
+        return Err("This box is not a suspended deck".into());
+    }
     if tool == Tool::Surround && original.is_none() {
         return Err("Make a doorway/window first, then select its opening using < or >".into());
     }
@@ -203,6 +240,16 @@ pub(super) fn initialize(
     if tool == Tool::Recess && original.is_none() {
         *original = Some(serde_json::json!({"kind":"recess"}));
     }
+    if tool == Tool::Glazing {
+        if original.as_ref().is_some_and(|value| !glazable(value)) {
+            return Err(
+                "Keep doorway apertures clear. Add a separate window in the adjacent wall.".into(),
+            );
+        }
+        let record = original.get_or_insert_with(|| serde_json::json!({"kind":"window"}));
+        let object = record.as_object_mut().ok_or("Invalid opening")?;
+        drop(object.insert("solid".into(), Value::Bool(true)));
+    }
     if tool == Tool::Room && original.is_none() {
         *original = Some(super::default_room(
             app,
@@ -216,6 +263,9 @@ pub(super) fn open_index(app: &App, tool: Tool) -> usize {
     let Some(doc) = &app.document else {
         return 0;
     };
+    if tool == Tool::Deck {
+        return super::decks::first(doc.level());
+    }
     if tool == Tool::RailPath {
         return doc
             .level()
@@ -223,6 +273,17 @@ pub(super) fn open_index(app: &App, tool: Tool) -> usize {
             .iter()
             .position(|r| !r.path.is_empty())
             .unwrap_or_else(|| doc.level().guardrails.len());
+    }
+    if tool == Tool::Glazing
+        && let Some(ObjectId::Wall(i)) = app.selected
+    {
+        return doc
+            .raw()
+            .pointer(&format!("/walls/{i}/openings"))
+            .and_then(Value::as_array)
+            .map_or(0, |windows| {
+                windows.iter().position(glazable).unwrap_or(windows.len())
+            });
     }
     if tool == Tool::Recess
         && let Some(ObjectId::Wall(i)) = app.selected

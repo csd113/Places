@@ -49,8 +49,8 @@ impl Document {
     /// Reads the contextual property without replacing unsupported source data.
     #[must_use]
     pub fn gameplay_value(&self, id: ObjectId, setting: GameplaySetting) -> Value {
-        if setting == GameplaySetting::EscalatorDirection {
-            return self.escalator_direction_value(id);
+        if let Some(value) = self.escalator_setting_value(id, setting) {
+            return value;
         }
         if let Some(value) = self.spawn_zone_value(id, setting) {
             return value;
@@ -125,7 +125,9 @@ impl Document {
                 GameplaySetting::Cooldown => json!(0.0_f32),
                 GameplaySetting::Aggregate => json!("per_actor"),
                 GameplaySetting::ExitEvent => json!("enter_volume"),
-                GameplaySetting::EscalatorDirection => Value::Null,
+                GameplaySetting::EscalatorDirection | GameplaySetting::EscalatorInitialRunning => {
+                    Value::Null
+                }
                 GameplaySetting::Red
                 | GameplaySetting::Green
                 | GameplaySetting::Blue
@@ -148,15 +150,29 @@ impl Document {
             })
     }
 
-    fn escalator_direction_value(&self, id: ObjectId) -> Value {
+    fn escalator_setting_value(&self, id: ObjectId, setting: GameplaySetting) -> Option<Value> {
+        if !matches!(
+            setting,
+            GameplaySetting::EscalatorDirection | GameplaySetting::EscalatorInitialRunning
+        ) {
+            return None;
+        }
         let ObjectId::Prop(index) = id else {
-            return Value::Null;
+            return Some(Value::Null);
         };
-        self.level()
-            .props
-            .get(index)
-            .and_then(|prop| prop.escalator.as_ref())
-            .map_or(Value::Null, |definition| json!(definition.direction))
+        Some(
+            self.level()
+                .props
+                .get(index)
+                .and_then(|prop| prop.escalator.as_ref())
+                .map_or(Value::Null, |definition| {
+                    if setting == GameplaySetting::EscalatorInitialRunning {
+                        json!(definition.initial_running)
+                    } else {
+                        json!(definition.direction)
+                    }
+                }),
+        )
     }
 
     fn audio_setting(&self, id: ObjectId, setting: GameplaySetting) -> Option<Value> {
@@ -211,6 +227,28 @@ impl Document {
         Ok(())
     }
 
+    fn stage_audio_attenuation(
+        raw: &mut Value,
+        id: ObjectId,
+        setting: GameplaySetting,
+        value: Value,
+    ) -> Result<(), String> {
+        if !matches!(id, ObjectId::Audio(_)) {
+            return Err("Attenuation belongs to a standalone sound emitter".into());
+        }
+        let object = object_mut(raw, id)?;
+        let mut distances = object
+            .get("attenuation")
+            .cloned()
+            .unwrap_or_else(|| json!([1.0_f32, 24.0_f32]));
+        let component = distances
+            .get_mut(usize::from(setting == GameplaySetting::AudioFar))
+            .ok_or("Invalid attenuation vector")?;
+        *component = value;
+        drop(object.insert("attenuation".into(), distances));
+        Ok(())
+    }
+
     /// Changes one supported property in one validated undo step.
     ///
     /// # Errors
@@ -236,19 +274,7 @@ impl Document {
             setting,
             GameplaySetting::AudioNear | GameplaySetting::AudioFar
         ) {
-            if !matches!(id, ObjectId::Audio(_)) {
-                return Err("Attenuation belongs to a standalone sound emitter".into());
-            }
-            let object = object_mut(&mut raw, id)?;
-            let mut distances = object
-                .get("attenuation")
-                .cloned()
-                .unwrap_or_else(|| json!([1.0_f32, 24.0_f32]));
-            let component = distances
-                .get_mut(usize::from(setting == GameplaySetting::AudioFar))
-                .ok_or("Invalid attenuation vector")?;
-            *component = value;
-            drop(object.insert("attenuation".into(), distances));
+            Self::stage_audio_attenuation(&mut raw, id, setting, value)?;
             return self.accept_edit(raw);
         }
         if setting == GameplaySetting::ShadowOnly {
@@ -297,8 +323,11 @@ impl Document {
                 .and_then(Value::as_object_mut)
                 .ok_or("Enable physics first")?;
             drop(object.insert(setting.key().into(), value));
-        } else if setting == GameplaySetting::EscalatorDirection {
-            set_escalator_direction(&mut raw, id, value)?;
+        } else if matches!(
+            setting,
+            GameplaySetting::EscalatorDirection | GameplaySetting::EscalatorInitialRunning
+        ) {
+            set_escalator_setting(&mut raw, id, setting, value)?;
         } else if matches!(
             setting,
             GameplaySetting::Red | GameplaySetting::Green | GameplaySetting::Blue
@@ -428,15 +457,20 @@ impl Document {
     }
 }
 
-fn set_escalator_direction(raw: &mut Value, id: ObjectId, value: Value) -> Result<(), String> {
+fn set_escalator_setting(
+    raw: &mut Value,
+    id: ObjectId,
+    setting: GameplaySetting,
+    value: Value,
+) -> Result<(), String> {
     let ObjectId::Prop(_) = id else {
-        return Err("Belt direction belongs to an escalator".into());
+        return Err("Belt settings belong to an escalator".into());
     };
     let escalator = object_mut(raw, id)?
         .get_mut("escalator")
         .and_then(Value::as_object_mut)
-        .ok_or("Belt direction belongs to an escalator")?;
-    drop(escalator.insert(GameplaySetting::EscalatorDirection.key().into(), value));
+        .ok_or("Belt settings belong to an escalator")?;
+    drop(escalator.insert(setting.key().into(), value));
     Ok(())
 }
 
@@ -542,6 +576,7 @@ fn resolved_light_value(
             | GameplaySetting::ShadowOnly
             | GameplaySetting::Bidirectional
             | GameplaySetting::EscalatorDirection
+            | GameplaySetting::EscalatorInitialRunning
             | GameplaySetting::Locked
             | GameplaySetting::Swing
             | GameplaySetting::Speed

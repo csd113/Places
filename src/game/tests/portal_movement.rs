@@ -36,6 +36,62 @@ fn tick(game: &mut Game, command: &InputState) {
     let _origin = game.update_playing_frame(command, &Settings::default(), (0.0, 0.0));
 }
 
+/// Physical taps can arrive and release before the frame, even without a device.
+#[test]
+fn released_direction_taps_are_consumed_once_by_gameplay() -> Result<(), String> {
+    use crate::game::input::InputHandler;
+    use sdl3::{
+        event::Event,
+        keyboard::{Keycode, Mod},
+    };
+
+    let mut game = flat()?;
+    let settings = Settings::default();
+    let mut input = InputHandler::new();
+    for key in [Keycode::W, Keycode::Up] {
+        let down = Event::KeyDown {
+            timestamp: 0,
+            window_id: 1,
+            keycode: Some(key),
+            scancode: None,
+            keymod: Mod::NOMOD,
+            repeat: false,
+            which: 0,
+            raw: 0,
+        };
+        let up = Event::KeyUp {
+            timestamp: 0,
+            window_id: 1,
+            keycode: Some(key),
+            scancode: None,
+            keymod: Mod::NOMOD,
+            repeat: false,
+            which: 0,
+            raw: 0,
+        };
+        input.handle_gameplay_event(&down, &settings.bindings);
+        input.handle_gameplay_event(&up, &settings.bindings);
+    }
+    let start = game.player_position;
+    let pitch = game.player_pitch;
+    game.set_benchmark_simulation_delta(VERTICAL_SUBSTEP);
+    game.update_player_movement(input.state_mut(), &settings);
+    assert!(game.player_position.z < start.z, "released W must move");
+    assert_ne!(game.player_pitch, pitch, "released Up must look");
+    let moved_pitch = game.player_pitch;
+    let moved_velocity = game.horizontal_velocity.length();
+    game.set_benchmark_simulation_delta(VERTICAL_SUBSTEP);
+    game.update_player_movement(input.state_mut(), &settings);
+    assert_eq!(
+        game.player_pitch, moved_pitch,
+        "no repeated look after release"
+    );
+    assert!(
+        game.horizontal_velocity.length() < moved_velocity,
+        "no repeated movement input"
+    );
+    Ok(())
+}
 fn timed_replay(hz: u16) -> Result<Vec3, String> {
     let script = [
         ScriptedHold {

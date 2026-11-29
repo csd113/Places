@@ -559,6 +559,11 @@ impl Document {
         self.admit_document_bytes(self.edit_charge(edited))?;
         timing.step("admission");
         let validated = persistence::validate_raw(edited, self.level_id())?;
+        if self.raw().get("walls") != edited.get("walls")
+            || self.raw().get("elevators") != edited.get("elevators")
+        {
+            super::elevators::shaft_faces::validate_new(self.level(), &validated.0)?;
+        }
         timing.step("validation");
         Ok(validated)
     }

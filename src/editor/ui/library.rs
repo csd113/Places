@@ -38,28 +38,7 @@ pub(in crate::editor) fn draw_grid(
         &search_label(app, "Search assets..."),
         Action::BrowserSearch,
     );
-    if matches!(
-        app.popup,
-        Some(crate::editor::actions::Popup::Library {
-            materials: true,
-            page: _
-        })
-    ) && matches!(
-        app.selected,
-        Some(crate::editor::document::ObjectId::Room(_))
-    ) {
-        popup_button(
-            v,
-            hits,
-            [300.0, 48.0, 62.0, 10.0],
-            if app.browser.material_ceiling {
-                "Ceiling"
-            } else {
-                "Surface"
-            },
-            Action::MaterialTarget,
-        );
-    }
+    draw_material_target(app, v, hits);
     popup_button(
         v,
         hits,
@@ -119,6 +98,47 @@ pub(in crate::editor) fn draw_grid(
     }
 }
 
+fn draw_material_target(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+    if matches!(
+        app.popup,
+        Some(crate::editor::actions::Popup::Library {
+            materials: true,
+            page: _,
+            wall_side: _
+        })
+    ) && matches!(
+        app.selected,
+        Some(crate::editor::document::ObjectId::Room(_))
+    ) {
+        popup_button(
+            v,
+            hits,
+            [300.0, 48.0, 62.0, 10.0],
+            if app.browser.material_ceiling {
+                "Ceiling"
+            } else {
+                "Surface"
+            },
+            Action::MaterialTarget,
+        );
+    }
+    if let Some(crate::editor::actions::Popup::Library {
+        wall_side: Some((_, side)),
+        materials: _,
+        page: _,
+    }) = app.popup
+    {
+        text(v, &format!("{} face", side.label()), 300.0, 49.0, INK, 20);
+        popup_button(
+            v,
+            hits,
+            [245.0, 231.0, 111.0, 9.0],
+            "Inherit wall material",
+            Action::ResetWallSideMaterial,
+        );
+    }
+}
+
 fn draw_tiles(
     app: &App,
     v: &mut Vec<Vertex>,
@@ -155,6 +175,20 @@ fn draw_tiles(
         }
         let assigned = app.selected.and_then(|selected| {
             let doc = app.document.as_ref()?;
+            if let Some(crate::editor::actions::Popup::Library {
+                wall_side: Some((wall_index, side)),
+                materials: _,
+                page: _,
+            }) = app.popup
+            {
+                return doc
+                    .level()
+                    .walls
+                    .get(wall_index)?
+                    .faces
+                    .get(side.key())
+                    .map(String::as_str);
+            }
             let (key, i) = selected.collection();
             doc.raw()
                 .get(key)?

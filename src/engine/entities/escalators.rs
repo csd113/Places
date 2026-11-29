@@ -41,6 +41,7 @@ impl super::EntityWorld {
         mechanisms.escalator_frame_start = self.entity_frames.len();
         self.entity_frames
             .extend(mechanisms.escalators.iter().map(|escalator| EntityFrame {
+                head_target: None,
                 rigid_transform: None,
                 instance_id: escalator.id.clone(),
                 transform: None,

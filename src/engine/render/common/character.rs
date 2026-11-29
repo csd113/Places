@@ -2803,6 +2803,23 @@ impl CharacterScene {
         }
     }
 
+    fn apply_conversation_gaze(character: &mut Character, world_target: Option<Vec3>) -> bool {
+        let target =
+            world_target.map(|world| character.transform.inverse().transform_point3(world));
+        let needs_restore = character.animator.last_head_target.is_some();
+        if target.is_none() && !needs_restore {
+            return false;
+        }
+        let applied = target.filter(|local| character.animator.apply_head_gaze(*local));
+        character.animator.last_head_target = applied;
+        if needs_restore && applied.is_none() {
+            character.animator.compose_globals();
+            character.animator.compute_deltas();
+            character.animator.revision = character.animator.revision.wrapping_add(1);
+        }
+        applied.is_some() || needs_restore
+    }
+
     /// Advances one character against this frame's handoff.
     ///
     /// Animation ownership stays with the actor, including an absent frame.
@@ -2847,7 +2864,9 @@ impl CharacterScene {
                 return character.set_balloon_pose(balloon);
             }
             if let Some(cue) = entity_frame.cue.as_ref() {
-                let changed = character.animator.update_cued(animation_delta, cue);
+                let base_changed = character.animator.update_cued(animation_delta, cue);
+                let posed = Self::apply_conversation_gaze(character, entity_frame.head_target);
+                let changed = base_changed || posed;
                 if changed
                     && matches!(
                         cue,
@@ -3135,6 +3154,7 @@ pub struct CharacterAnimator {
     cue_needs_sample: bool,
     /// True once a one-shot cue reached its last key; consumed by the caller.
     cue_finished: bool,
+    last_head_target: Option<Vec3>,
     /// The speed the walk clip is authored for, in metres per second.
     ///
     /// Kept as the fallback for an asset whose clips carry no declared
@@ -3491,6 +3511,7 @@ impl CharacterAnimator {
             cue_fade: None,
             cue_needs_sample: false,
             cue_finished: false,
+            last_head_target: None,
             walk_reference_speed: WALK_REFERENCE_SPEED_MPS,
             clip_reference_speeds,
             clip_kinds,
@@ -4546,6 +4567,78 @@ impl CharacterAnimator {
                 };
             }
         }
+    }
+
+    /// A transient local head rotation, calibrated against the rig's rest
+    /// heading. The authored pose buffer is unchanged after publishing.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "Bounded f32 vector and quaternion pose composition has no panic or integer overflow path."
+    )]
+    fn apply_head_gaze(&mut self, target: Vec3) -> bool {
+        if self.rigid || !target.is_finite() {
+            return false;
+        }
+        let Some(head) = self
+            .rig
+            .nodes
+            .iter()
+            .position(|node| node.name.eq_ignore_ascii_case("head"))
+        else {
+            return false;
+        };
+        self.compose_globals();
+        let Some((global, rest)) = self
+            .node_globals
+            .get(head)
+            .zip(self.rig.rest_global.get(head))
+        else {
+            return false;
+        };
+        let direction = (target - global.w_axis.truncate()).normalize_or_zero();
+        let forward = global
+            .transform_vector3(rest.inverse().transform_vector3(Vec3::Z))
+            .normalize_or_zero();
+        if direction == Vec3::ZERO || forward == Vec3::ZERO {
+            return false;
+        }
+        let yaw = crate::engine::entity::angle_difference(
+            forward.x.atan2(forward.z),
+            direction.x.atan2(direction.z),
+        )
+        .clamp(-1.25, 1.25);
+        let pitch = (direction.y.atan2(direction.x.hypot(direction.z))
+            - forward.y.atan2(forward.x.hypot(forward.z)))
+        .clamp(-0.4, 0.4);
+        let yaw_rotation = Quat::from_rotation_y(yaw);
+        let right = Vec3::Y.cross(yaw_rotation * forward).normalize_or_zero();
+        let gaze = if right == Vec3::ZERO {
+            yaw_rotation
+        } else {
+            Quat::from_axis_angle(right, -pitch) * yaw_rotation
+        };
+        let parent = self
+            .rig
+            .parent
+            .get(head)
+            .copied()
+            .flatten()
+            .and_then(|node| self.node_globals.get(usize::from(node)))
+            .map_or(Quat::IDENTITY, |matrix| {
+                matrix.to_scale_rotation_translation().1
+            });
+        let Some(pose) = self.pose.get_mut(head) else {
+            return false;
+        };
+        let original = pose.rotation;
+        pose.rotation = parent.inverse() * gaze * parent * original;
+        self.compose_globals();
+        if let Some(base_pose) = self.pose.get_mut(head) {
+            base_pose.rotation = original;
+        }
+        self.compute_deltas();
+        self.revision = self.revision.wrapping_add(1);
+        true
     }
 
     /// Composes every node's local pose into a global transform, parents

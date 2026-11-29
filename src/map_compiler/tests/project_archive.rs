@@ -33,6 +33,20 @@ fn write_fixture(
     root: &Path,
     chartless: Chartless,
 ) -> Result<(PathBuf, project::ProjectPackage), String> {
+    write_keyed_fixture(root, chartless, None)
+}
+
+struct CacheKeys<'a> {
+    source: &'a str,
+    package: &'a str,
+    stage: &'a str,
+}
+
+fn write_keyed_fixture(
+    root: &Path,
+    chartless: Chartless,
+    keys: Option<&CacheKeys<'_>>,
+) -> Result<(PathBuf, project::ProjectPackage), String> {
     let project_bytes = br#"{"schema":"places-project","project_format":1,"id":"cache","name":"Cache","entry_level":"entry","levels":[{"id":"entry","source":"levels/entry.json"},{"id":"second","source":"levels/second.json"}]}"#;
     let manifest = ProjectManifest::from_json(project_bytes)?;
     let mut blobs = BTreeMap::new();
@@ -51,7 +65,7 @@ fn write_fixture(
             revision: 1,
             catalog_inputs: None,
             compiler_code_sha256: None,
-            source_sha256: id.into(),
+            source_sha256: keys.map_or(id, |cache| cache.source).into(),
             catalog_sha256: "catalog".into(),
             tool_sha256: "tool".into(),
             capture_probes: true,
@@ -64,7 +78,14 @@ fn write_fixture(
         let prepared = hash::blob_name(&[], ".fixture");
         let common = hash::blob_name(&[], ".record");
         drop(blobs.insert(common.clone(), Vec::new()));
-        let mut inner = serde_json::json!({"schema":"places-map","package_format":crate::engine::package::FORMAT_VERSION,"package_id":index.project.id,"package_version":index.project.package_version,"places_version":index.places_version,"id":id,"name":id,"lighting_fingerprint":"stage","entries":[{"name":"build-inputs.json","role":"compiler-inputs","bytes":inputs.len(),"sha256":hash::sha256_hex(&inputs)},{"name":prepared,"role":"","bytes":0_u32,"sha256":hash::sha256_hex(&[])}],"variants":[{"lightmap_quality":"off","quality_profile":"low","entries":{"mesh":prepared,"props":prepared,"lighting":prepared,"collision":prepared,"navigation":prepared}}]});
+        let mut inner = serde_json::json!({"schema":"places-map","package_format":crate::engine::package::FORMAT_VERSION,"package_id":index.project.id,"package_version":index.project.package_version,"places_version":index.places_version,"id":id,"name":id,"lighting_fingerprint":keys.map_or("stage", |cache| cache.stage),"entries":[{"name":"build-inputs.json","role":"compiler-inputs","bytes":inputs.len(),"sha256":hash::sha256_hex(&inputs)},{"name":prepared,"role":"","bytes":0_u32,"sha256":hash::sha256_hex(&[])}],"variants":[{"lightmap_quality":"off","quality_profile":"low","entries":{"mesh":prepared,"props":prepared,"lighting":prepared,"collision":prepared,"navigation":prepared}}]});
+        if let Some(cache) = keys {
+            let manifest_fields = inner.as_object_mut().ok_or("expected manifest object")?;
+            drop(manifest_fields.insert(
+                "compiler_fingerprint".into(),
+                serde_json::json!(cache.package),
+            ));
+        }
         let mut alternate = BTreeMap::new();
         if id == "second" && !matches!(chartless, Chartless::Absent) {
             add_chartless(
@@ -404,6 +425,92 @@ fn shared_props_capability_tracks_the_stored_recipe_revision() -> Result<(), Str
     assert!(
         super::super::blobs_need_shared_props_v2(&[stored(future)]).is_err(),
         "an unsupported recipe cannot be silently labelled as v2"
+    );
+    Ok(())
+}
+
+// One hashed in-memory-style archive fixture, no assets, map bake or GPU.
+// Prove the old keys hit before switching only the geometry revision.
+#[test]
+fn lower_escalator_geometry_revision_misses_both_unchanged_source_caches() -> Result<(), String> {
+    use super::super::{
+        fingerprint, fingerprint_with_revision, lighting_fingerprint,
+        lighting_fingerprint_with_revision, read_build_inputs, reuse_current,
+        reuse_prepared_lighting,
+    };
+    use crate::engine::{level::LevelDef, quality::LightmapQuality};
+
+    let root = Fixture(std::env::temp_dir().join(format!(
+        "places-compiler-escalator-revision-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    )));
+    fs::create_dir(&root.0).map_err(|error| error.to_string())?;
+    let unchanged = r#"{"schema":"places-level","format_version":1,"id":"entry","name":"Entry","spawn":{"x":1,"z":1}}"#;
+    let level = LevelDef::from_json(unchanged).map_err(|error| error.to_string())?;
+    let source_hash = hash::sha256_hex(unchanged.as_bytes());
+    let qualities = [LightmapQuality::Off];
+    let old_package = fingerprint_with_revision(&source_hash, &qualities, &[], 9);
+    let old_stage = lighting_fingerprint_with_revision(&level, &qualities, &[], 9)?;
+    let (archive, _) = write_keyed_fixture(
+        &root.0,
+        Chartless::Absent,
+        Some(&CacheKeys {
+            source: &source_hash,
+            package: &old_package,
+            stage: &old_stage,
+        }),
+    )?;
+    let manifest = crate::engine::package::world::inspect_level(&archive, "entry")?;
+    let inputs = read_build_inputs(&archive, &manifest)?;
+    let release = (manifest.package_id.as_str(), manifest.package_version);
+    assert_eq!(
+        inputs.source_sha256, source_hash,
+        "unchanged source drives both keys"
+    );
+    let _old_package_hit = reuse_current(&archive, &old_package, &inputs, &[], &qualities, release)
+        .map_err(|reasons| format!("old package should hit: {reasons:?}"))?;
+    let (reused, _) = reuse_prepared_lighting(
+        &archive,
+        &old_stage,
+        &level,
+        &qualities,
+        &inputs,
+        &mut Vec::new(),
+    )?;
+    assert_eq!(
+        reused.len(),
+        1,
+        "the old prepared stage is otherwise reusable"
+    );
+    let package_miss = reuse_current(
+        &archive,
+        &fingerprint(&source_hash, &qualities, &[]),
+        &inputs,
+        &[],
+        &qualities,
+        release,
+    )
+    .err()
+    .ok_or("unchanged source reused a revision-9 package")?;
+    assert_eq!(
+        package_miss,
+        ["compiler, solver, geometry or record-format identity changed"],
+        "only the package identity differs"
+    );
+    let stage_miss = reuse_prepared_lighting(
+        &archive,
+        &lighting_fingerprint(&level, &qualities, &[])?,
+        &level,
+        &qualities,
+        &inputs,
+        &mut Vec::new(),
+    )
+    .err()
+    .ok_or("unchanged source reused revision-9 geometry and lighting")?;
+    assert_eq!(
+        stage_miss, "prepared geometry, illumination, assets or tool identity changed",
+        "the stage is rejected by its key before reusing prepared records"
     );
     Ok(())
 }

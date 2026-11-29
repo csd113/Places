@@ -464,69 +464,69 @@ impl Renderer {
     /// Shared game/Quick Test boundary for committing solved prop fractures.
     pub(crate) fn sync_prop_fractures(
         &mut self,
-        world: &mut crate::engine::physics::ItemWorld,
+        items: &mut crate::engine::physics::ItemWorld,
         mut bottle_shattered: impl FnMut(glam::Vec3),
     ) {
-        let retired = world.drain_fragment_retirements();
-        if !retired.is_empty() {
-            let _retired = self.despawn_runtime_models(&retired);
-        }
-        for plan in world.drain_break_plans() {
-            let panels = plan.kind.panels();
-            if panels.is_empty() {
-                continue;
-            }
-            match world.reserve_break_fragments(panels.len()) {
-                Ok(expired_fragments) if !expired_fragments.is_empty() => {
-                    let _despawned = self.despawn_runtime_models(&expired_fragments);
+        self.renderer.with_runtime_model_batch(|batch| {
+            items.with_fracture_queries_deferred(|world| {
+                let retired = world.drain_fragment_retirements();
+                if !retired.is_empty() {
+                    let _retired = batch.despawn(&retired);
                 }
-                Ok(_) => {}
-                Err(error) => {
-                    crate::engine::logging::warn_once("prop-fragment-reserve", error);
-                    continue;
-                }
-            }
-            let mut staged = Vec::with_capacity(panels.len());
-            let result: Result<(), String> = panels.iter().copied().try_for_each(|panel| {
-                let key = world
-                    .next_fragment_key()
-                    .ok_or("Fracture piece key unavailable")?;
-                let pose = world.spawn_break_fragment(key, plan, panel)?;
-                staged.push(key);
-                if self.spawn_runtime_model(
-                    key,
-                    panel.path,
-                    pose.position.to_array(),
-                    0.0,
-                    plan.scale,
-                ) && self.set_runtime_model_pose(
-                    key,
-                    pose.position.to_array(),
-                    pose.rotation.to_array(),
-                ) {
-                    Ok(())
-                } else {
-                    Err("Fracture piece renderer admission failed".into())
+                for plan in world.drain_break_plans() {
+                    let panels = plan.kind.panels();
+                    if panels.is_empty() {
+                        continue;
+                    }
+                    match world.reserve_break_fragments(panels.len()) {
+                        Ok(expired_fragments) if !expired_fragments.is_empty() => {
+                            let _despawned = batch.despawn(&expired_fragments);
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            crate::engine::logging::warn_once("prop-fragment-reserve", error);
+                            continue;
+                        }
+                    }
+                    let mut staged = Vec::with_capacity(panels.len());
+                    let result: Result<(), String> = panels.iter().copied().try_for_each(|panel| {
+                        let key = world
+                            .next_fragment_key()
+                            .ok_or("Fracture piece key unavailable")?;
+                        let pose = world.spawn_break_fragment(key, plan, panel)?;
+                        staged.push(key);
+                        if batch.spawn(
+                            key,
+                            panel.path,
+                            pose.position.to_array(),
+                            pose.rotation.to_array(),
+                            plan.scale,
+                        ) {
+                            Ok(())
+                        } else {
+                            Err("Fracture piece renderer admission failed".into())
+                        }
+                    });
+                    if result.is_ok()
+                        && batch.set_visible(plan.key, false)
+                        && world.commit_break(plan.key, staged.clone())
+                    {
+                        if plan.kind.is_bottle() {
+                            bottle_shattered(plan.pose.position);
+                        }
+                        continue;
+                    }
+                    let _restored = batch.set_visible(plan.key, true);
+                    for key in &staged {
+                        let _removed = world.remove(*key);
+                    }
+                    let _discarded = batch.despawn(&staged);
+                    if let Err(error) = result {
+                        crate::engine::logging::warn_once("festive-prop-fracture", error);
+                    }
                 }
             });
-            if result.is_ok()
-                && self.set_runtime_model_visible(plan.key, false)
-                && world.commit_break(plan.key, staged.clone())
-            {
-                if plan.kind.is_bottle() {
-                    bottle_shattered(plan.pose.position);
-                }
-                continue;
-            }
-            let _restored = self.set_runtime_model_visible(plan.key, true);
-            for key in &staged {
-                let _removed = world.remove(*key);
-            }
-            let _discarded = self.despawn_runtime_models(&staged);
-            if let Err(error) = result {
-                crate::engine::logging::warn_once("festive-prop-fracture", error);
-            }
-        }
+        });
     }
 
     /// Spawns the level's dynamic demonstration objects.

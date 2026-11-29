@@ -156,3 +156,70 @@ fn low_overlapping_slab_remains_a_headroom_obstacle() -> Result<(), String> {
     );
     Ok(())
 }
+
+// Both storeys share X/Z. A marked deck must open the upper route without
+// inventing stairs, while an old outward solid remains a box, not a nav floor.
+// This uses a four-metre span and two small landings, no assets or lightmaps.
+#[test]
+fn suspended_deck_navigation_keeps_both_levels_and_legacy_boxes() -> Result<(), String> {
+    let mut level = tiny_level(serde_json::json!({
+        "rooms":[
+            {"x":-1_f32,"width":6_f32,"depth":2_f32,"height":6_f32},
+            {"x":-1_f32,"width":1_f32,"depth":2_f32,"height":3_f32,"floor_y":3_f32},
+            {"x":4_f32,"width":1_f32,"depth":2_f32,"height":3_f32,"floor_y":3_f32}
+        ],
+        "void_walls":[{"min":[0_f32,2.75_f32,0_f32],"max":[4_f32,3_f32,2_f32],"faces":"outward",
+            "material":"home:wall_paint_offwhite_01"}]
+    }))?;
+    let wall = level.void_walls.first().ok_or("missing legacy box")?;
+    assert!(
+        serde_json::to_value(wall)
+            .map_err(|err| err.to_string())?
+            .get("deck_material")
+            .is_none(),
+        "legacy records do not serialize new keys"
+    );
+    let class = crate::engine::nav::reference_class();
+    let upper_start = Vec3::new(-0.5, 3.0, 1.0);
+    let upper_end = Vec3::new(4.5, 3.0, 1.0);
+    let lower_start = Vec3::new(-0.5, 0.0, 1.0);
+    let lower_end = Vec3::new(4.5, 0.0, 1.0);
+    let legacy = NavMesh::from_record(baked(&level, class, 1)?)?;
+    assert!(
+        !complete(&legacy, upper_start, upper_end),
+        "legacy box is not an upper navigation surface"
+    );
+    assert!(
+        complete(&legacy, lower_start, lower_end),
+        "legacy lower route is unaffected"
+    );
+    let walls = level.collision_aabbs();
+    level
+        .void_walls
+        .first_mut()
+        .ok_or("missing deck")?
+        .deck_material = Some("core:pool_tile_deck_01".into());
+    assert_eq!(
+        walls,
+        level.collision_aabbs(),
+        "marking the top does not duplicate any body"
+    );
+    let bridge = NavMesh::from_record(baked(&level, class, 1)?)?;
+    assert!(
+        complete(&bridge, upper_start, upper_end),
+        "west joins the elevated span"
+    );
+    assert!(
+        complete(&bridge, upper_end, upper_start),
+        "east joins the span in reverse"
+    );
+    assert!(
+        complete(&bridge, lower_start, lower_end),
+        "grade stays routable under the deck"
+    );
+    assert!(
+        !complete(&bridge, lower_start, upper_end),
+        "overlap alone is not a storey transition"
+    );
+    Ok(())
+}

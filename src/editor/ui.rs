@@ -192,6 +192,8 @@ pub(super) enum Action {
     MaterialTarget,
     DoorAssets,
     Materials,
+    WallSideMaterials(super::document::wall_edit::WallSide),
+    ResetWallSideMaterial,
     ChooseAsset(usize),
     Page(bool),
     ClosePopup,

@@ -642,6 +642,8 @@ pub struct EntityFrame {
     /// An explicit pose override (interaction wins over the route). Absent
     /// follows the actor's own supplied locomotion or frame displacement.
     pub cue: Option<PoseCue>,
+    /// An opt-in gaze overlay. Never moves the character root or seat socket.
+    pub head_target: Option<Vec3>,
     /// Opacity of the entity this frame, `1.0` when it has no `fade`
     /// component.
     pub opacity: f32,

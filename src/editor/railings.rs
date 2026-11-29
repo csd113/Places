@@ -180,6 +180,21 @@ pub(super) fn validate_changed(
     {
         return Ok(());
     }
+    validate_footing(level, rail)
+}
+
+pub(super) fn preserve_support(before: &LevelDef, after: &LevelDef) -> Result<(), String> {
+    for rail in &before.guardrails {
+        if validate_footing(before, rail).is_ok() && validate_footing(after, rail).is_err() {
+            return Err(
+                "This edit would leave an existing railing unsupported; move it first".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn validate_footing(level: &LevelDef, rail: &GuardrailDef) -> Result<(), String> {
     let floor = WalkableFloor::from_level(level);
     let ceiling = WalkableCeiling::from_level(level);
     let surfaces = LevelSurfaces::new(level);
@@ -282,6 +297,13 @@ fn floor_bounds(level: &LevelDef) -> impl Iterator<Item = (f32, f32, f32, f32)> 
         .chain(level.floor_regions.iter().map(FloorRegionDef::bounds))
         .chain(level.ramps.iter().map(RampDef::bounds))
         .chain(level.stairs.iter().map(StairDef::bounds))
+        .chain(
+            level
+                .void_walls
+                .iter()
+                .filter_map(crate::engine::level::VoidWallDef::deck_box)
+                .map(|deck| (deck.min[0], deck.max[0], deck.min[2], deck.max[2])),
+        )
 }
 
 fn line_is_clear(

@@ -179,6 +179,18 @@ pub(super) fn validate_void_walls(level: &LevelDef) -> Result<(), String> {
                 "void wall {label} must have min below max on every axis"
             ));
         }
+        if let Some(deck_material) = &piece.deck_material {
+            if piece.deck_box().is_none() {
+                return Err(format!(
+                    "void wall {label} deck requires a solid outward box"
+                ));
+            }
+            if !crate::engine::assets::is_valid_asset_id(deck_material) {
+                return Err(format!(
+                    "void wall {label} deck material needs a logical asset id"
+                ));
+            }
+        }
         let material = piece.material.trim();
         if material.is_empty() {
             return Err(format!("void wall {label} names no material"));

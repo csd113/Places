@@ -1058,9 +1058,7 @@ fn baked_lights(
             rotation_degrees: light.rotation_degrees,
             color,
             intensity,
-            range: light
-                .range
-                .unwrap_or(crate::engine::lighting::DEFAULT_LIGHT_RANGE_M),
+            range: light.range.unwrap_or_else(|| profile.default_range()),
             falloff: light.falloff.unwrap_or_default(),
             enabled: light.enabled,
             caustics: light.caustics(),
@@ -4024,6 +4022,9 @@ const fn allocation_bytes<T>(values: &Vec<T>) -> usize {
 #[path = "../tests/probe_visibility.rs"]
 mod probe_visibility_tests;
 
+#[cfg(test)]
+#[path = "../tests/mall_fixture_apertures.rs"]
+mod mall_fixture_apertures;
 #[cfg(test)]
 #[path = "../tests/wall_fixture_apertures.rs"]
 mod wall_fixture_aperture_tests;

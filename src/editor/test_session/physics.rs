@@ -17,6 +17,7 @@ pub(super) struct BottleAudioWitness {
 
 pub(in crate::editor) struct PreparedPhysics {
     pub(super) world: ItemWorld,
+    pub(super) carry: super::npc_carry::Carry,
     pub(super) bottle_audio: BottleAudioWitness,
     pub(super) authored: Vec<(u64, String, String)>,
     spawns: Vec<(u64, usize, [f32; 3])>,
@@ -37,12 +38,25 @@ impl PreparedPhysics {
         let mut prepared = Self {
             world: ItemWorld::from_level_with_materials(level, &collision.walls, &loaded.materials),
             bottle_audio: BottleAudioWitness::default(),
+            carry: super::npc_carry::Carry::default(),
             authored: Vec::new(),
             spawns: Vec::new(),
             trigger_bodies: Vec::new(),
         };
         let surfaces = LevelSurfaces::new(level);
         let ids = level.prop_instance_ids();
+        let carry_items: std::collections::BTreeSet<_> = level
+            .props
+            .iter()
+            .flat_map(|prop| &prop.components)
+            .filter_map(|component| {
+                if let crate::engine::level::ComponentDef::Carry(def) = component {
+                    Some(def.item.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
         let fixed = level
             .props
             .iter()
@@ -89,13 +103,26 @@ impl PreparedPhysics {
                 )?;
                 prepared.world.install_breakable(key, prop);
                 prepared.spawns.push((key, index, position.to_array()));
-                prepared.authored.push((
-                    key,
-                    ids.get(index)
-                        .cloned()
-                        .ok_or("Physical prop identity is missing")?,
-                    prop.model.clone(),
-                ));
+                let id = ids.get(index).ok_or("Physical prop identity is missing")?;
+                if carry_items.contains(id.as_str()) {
+                    prepared.carry.register(
+                        id.clone(),
+                        key,
+                        crate::game::app::carry_runtime::OwnedItemReset {
+                            definition: definition.clone(),
+                            bounds,
+                            pose: crate::engine::physics::ItemPose {
+                                position,
+                                rotation: prop.orientation(),
+                            },
+                            scale: prop.scale,
+                            fracture: crate::engine::physics::prop_fracture::eligible(prop),
+                        },
+                    );
+                }
+                prepared
+                    .authored
+                    .push((key, id.clone(), prop.model.clone()));
             }
         }
         crate::engine::resources::checkpoint()?;
@@ -150,6 +177,9 @@ impl PreparedPhysics {
         renderer.sync_prop_fractures(&mut self.world, |position| {
             let played = crate::game::audio::play_bottle_shatter(audio, position);
             witness.shatter = witness.shatter.saturating_add(u64::from(played));
+            crate::engine::logging::info(format_args!(
+                "[quick-test bottle] prop_glass_shatter accepted={played}"
+            ));
         });
         // Quick Test has no generic contact playback. Only the newly added
         // bottle cues opt into this narrow, shared route.
@@ -157,6 +187,10 @@ impl PreparedPhysics {
             ImpactAudio::BottleGlass => {
                 let played = crate::game::audio::play_impact_cue(audio, "impact_glass", impact);
                 witness.glass = witness.glass.saturating_add(u64::from(played));
+                crate::engine::logging::info(format_args!(
+                    "[quick-test bottle] impact_glass release={:?} accepted={played}",
+                    impact.release
+                ));
             }
             ImpactAudio::ReplacedByShatter => witness.replaced = witness.replaced.saturating_add(1),
             ImpactAudio::Surface => {}

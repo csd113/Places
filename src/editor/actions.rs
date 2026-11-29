@@ -7,7 +7,7 @@ use crate::engine::paths;
 use sdl3::video::Window;
 
 use super::App;
-use super::document::{Document, ObjectKind};
+use super::document::{Document, ObjectId, ObjectKind, wall_edit::WallSide};
 use super::process::{BuildOutcome, CompileJob, PlayJob, PlayOutcome};
 use super::ui::{self, Action, Hit};
 
@@ -66,6 +66,7 @@ pub(super) enum Popup {
     Library {
         materials: bool,
         page: usize,
+        wall_side: Option<(usize, WallSide)>,
     },
     Geometry,
     Create,
@@ -282,7 +283,11 @@ impl Popup {
             }
             Self::Number { value, field } => draw_number(app, v, value, *field),
             Self::DoorAssets => ui::library::draw_grid(app, v, hits, &app.door_choices(), 0, None),
-            Self::Library { materials, page } => ui::library_popup(app, v, hits, *materials, *page),
+            Self::Library {
+                materials,
+                page,
+                wall_side: _,
+            } => ui::library_popup(app, v, hits, *materials, *page),
         }
     }
 }
@@ -377,11 +382,30 @@ impl App {
     }
 
     pub(super) fn library(&self, materials: bool) -> std::rc::Rc<[String]> {
-        self.browser.choices(if materials {
+        let choices = self.browser.choices(if materials {
             super::browser::ChoiceKind::Materials
         } else {
             super::browser::ChoiceKind::Models
-        })
+        });
+        if matches!(
+            self.popup,
+            Some(Popup::Library {
+                wall_side: Some(_),
+                materials: _,
+                page: _
+            })
+        ) {
+            return choices
+                .iter()
+                .filter(|id| {
+                    self.catalog
+                        .get(id)
+                        .is_some_and(|entry| entry.surface.as_deref() == Some("wall"))
+                })
+                .cloned()
+                .collect();
+        }
+        choices
     }
 
     fn confirm_action(&mut self, action: Action, window: &Window) -> Result<(), String> {
@@ -559,6 +583,8 @@ impl App {
                 | Action::Delete
                 | Action::Duplicate
                 | Action::Materials
+                | Action::WallSideMaterials(_)
+                | Action::ResetWallSideMaterial
                 | Action::Gameplay
                 | Action::Components(_)
                 | Action::GameSetting(_)
@@ -660,6 +686,7 @@ impl App {
             }
             Action::BrowserTheme => self.browser_theme(),
             Action::ChooseAsset(index) => self.choose_asset(index)?,
+            Action::ResetWallSideMaterial => self.assign_wall_side_material(None)?,
             Action::Page(forward) => self.page_library(forward),
             Action::ClosePopup | Action::ConfirmCancel => self.close_popup(),
             Action::ConfirmSave | Action::ConfirmDiscard => self.confirm_action(action, window)?,
@@ -973,6 +1000,29 @@ impl App {
         Ok(true)
     }
 
+    fn assign_wall_side_material(&mut self, material: Option<&str>) -> Result<(), String> {
+        let Some(Popup::Library {
+            wall_side: Some((index, side)),
+            materials: _,
+            page: _,
+        }) = self.popup
+        else {
+            return Err("Open a specific wall side first".into());
+        };
+        let id = ObjectId::Wall(index);
+        if self.selected != Some(id) || !self.editable(id) {
+            return Err("The wall selection changed or is locked or hidden".into());
+        }
+        let document = self.document.as_mut().ok_or("Open a project first")?;
+        if document.set_wall_side_material(index, side, material)? {
+            self.changed();
+        }
+        let name = material.unwrap_or("wall default");
+        self.status = format!("{} face uses {name}.", side.label());
+        self.popup = None;
+        Ok(())
+    }
+
     fn choose_asset(&mut self, index: usize) -> Result<(), String> {
         if matches!(self.popup, Some(Popup::DoorAssets)) {
             let id = self
@@ -995,12 +1045,20 @@ impl App {
             return Ok(());
         }
 
-        if let Some(Popup::Library { materials, page: _ }) = self.popup {
+        if let Some(Popup::Library {
+            materials,
+            wall_side,
+            page: _,
+        }) = self.popup
+        {
             let id = self
                 .library(materials)
                 .get(index)
                 .cloned()
                 .ok_or("Asset selection expired")?;
+            if wall_side.is_some() {
+                return self.assign_wall_side_material(Some(&id));
+            }
             if materials {
                 let selected = self.selected.ok_or("Select a room or wall")?;
                 let doc = self.document.as_mut().ok_or("Open a project first")?;
@@ -1087,13 +1145,23 @@ impl App {
             });
             return;
         }
-        let count = if let Some(Popup::Library { materials, page: _ }) = self.popup {
+        let count = if let Some(Popup::Library {
+            materials,
+            page: _,
+            wall_side: _,
+        }) = self.popup
+        {
             self.library(materials).len()
         } else {
             0
         };
         let page_size = self.browser_page_size();
-        if let Some(Popup::Library { page, materials: _ }) = &mut self.popup {
+        if let Some(Popup::Library {
+            page,
+            materials: _,
+            wall_side: _,
+        }) = &mut self.popup
+        {
             *page = if forward {
                 page.saturating_add(1)
                     .min(count.saturating_sub(1).checked_div(page_size).unwrap_or(0))
@@ -1128,6 +1196,7 @@ impl App {
     const fn field_label(&self, field: usize) -> &'static str {
         match field {
             super::escalators::LENGTH_FIELD => "Escalator length including plates (m)",
+            super::document::wall_edit::SPLIT_FIELD => "Wall split world coordinate (m)",
             20..=23 => "Room edge displacement (m)",
             11 => "Pitch (degrees)",
             12 => "Roll (degrees)",
@@ -1154,6 +1223,15 @@ impl App {
     }
 
     pub(super) fn field(&self, field: usize) -> Result<f32, String> {
+        if field == super::document::wall_edit::SPLIT_FIELD {
+            let wall = self.selected_wall_for_split()?;
+            let (x, z) = wall.length_origin();
+            let origin = match wall.axis() {
+                crate::engine::level::WallAxis::X => x,
+                crate::engine::level::WallAxis::Z => z,
+            };
+            return Ok(wall.length().mul_add(0.5, origin));
+        }
         if (20..=23).contains(&field) {
             return Ok(0.0);
         }
@@ -1184,7 +1262,61 @@ impl App {
         .ok_or_else(|| "Unknown transform field".into())
     }
 
+    fn selected_wall_for_split(&self) -> Result<&crate::engine::level::WallDef, String> {
+        let Some(super::document::ObjectId::Wall(index)) = self.selected else {
+            return Err("Select a wall first".into());
+        };
+        self.document
+            .as_ref()
+            .and_then(|doc| doc.level().walls.get(index))
+            .ok_or_else(|| "Select a wall first".into())
+    }
+
+    fn split_wall(&mut self, coordinate: f32) -> Result<(), String> {
+        let Some(id @ super::document::ObjectId::Wall(index)) = self.selected else {
+            return Err("Select a wall first".into());
+        };
+        if !self.editable(id) {
+            return Err("Unlock and show the wall first".into());
+        }
+        let doc = self.document.as_ref().ok_or("Open a project first")?;
+        let expected = doc.raw().clone();
+        let (candidate, far) = doc.wall_split_candidate(index, coordinate)?;
+        self.check_focused_edit(&candidate)?;
+        self.document
+            .as_mut()
+            .ok_or("Open a project first")?
+            .apply_authoring_edit(&expected, candidate)?;
+        self.selected = Some(far);
+        self.changed();
+        self.status =
+            "Wall split in one undo step; the higher-coordinate piece is selected.".into();
+        Ok(())
+    }
+
+    fn apply_room_edge(
+        &mut self,
+        edge: super::document::room_resize::Edge,
+        value: f32,
+    ) -> Result<(), String> {
+        let doc = self.document.as_ref().ok_or("Open a project first")?;
+        let expected = doc.raw().clone();
+        let (candidate, _) =
+            doc.room_edge_candidate(self.selected.ok_or("Select a room")?, edge, value)?;
+        self.check_focused_edit(&candidate)?;
+        self.document
+            .as_mut()
+            .ok_or("Open a project first")?
+            .apply_authoring_edit(&expected, candidate)?;
+        self.changed();
+        self.status = "Room edge applied as one undo step.".into();
+        Ok(())
+    }
+
     pub(super) fn apply_field(&mut self, field: usize, mut value: f32) -> Result<(), String> {
+        if field == super::document::wall_edit::SPLIT_FIELD {
+            return self.split_wall(value);
+        }
         if !value.is_finite() {
             return Err("Enter a finite number".into());
         }
@@ -1199,18 +1331,7 @@ impl App {
             .and_then(|index| super::document::room_resize::Edge::ALL.get(index))
             .copied()
         {
-            let doc = self.document.as_ref().ok_or("Open a project first")?;
-            let expected = doc.raw().clone();
-            let (candidate, _) =
-                doc.room_edge_candidate(self.selected.ok_or("Select a room")?, edge, value)?;
-            self.check_focused_edit(&candidate)?;
-            self.document
-                .as_mut()
-                .ok_or("Open a project first")?
-                .apply_authoring_edit(&expected, candidate)?;
-            self.changed();
-            self.status = "Room edge applied as one undo step.".into();
-            return Ok(());
+            return self.apply_room_edge(edge, value);
         }
         if self.view.snap && field < 6 {
             value = (value / self.step).round() * self.step;

@@ -4,6 +4,34 @@ use glam::Vec3;
 pub(super) mod bottle_contacts;
 mod bottles;
 
+const BOTTLE_FALL_M: f32 = 0.6096;
+
+#[derive(Default)]
+struct BottleFall {
+    peak: Option<f32>,
+    rebounding: bool,
+}
+
+impl BottleFall {
+    fn sample(&mut self, height: f32) {
+        if !self.rebounding && height.is_finite() {
+            self.peak = Some(self.peak.map_or(height, |top| top.max(height)));
+        }
+    }
+
+    fn land(&mut self, height: f32, stable: bool) -> bool {
+        let peak = self.peak.take();
+        let broken = peak.is_some_and(|top| top - height > BOTTLE_FALL_M);
+        // Do not turn a bounce or the following settling contacts into a second
+        // descent. A settled support or explicit pickup/reset can rearm it.
+        self.rebounding = !stable;
+        if stable {
+            self.sample(height);
+        }
+        broken
+    }
+}
+
 use crate::engine::level::PropDef;
 use crate::engine::physics::{BodyMotion, ImpactRelease, MAX_BREAK_FRAGMENTS, PhysicsDef};
 
@@ -85,6 +113,7 @@ pub(super) struct BreakableBody {
     kind: Breakable,
     scale: f32,
     tested: Option<u64>,
+    fall: BottleFall,
     pub(super) pending: bool,
     pub(super) pieces: Vec<u64>,
 }
@@ -137,6 +166,20 @@ impl BreakableBody {
         self.kind.is_bottle()
     }
 
+    pub(super) fn sample_fall(&mut self, height: f32) {
+        self.fall.sample(height);
+    }
+
+    pub(super) fn reset_fall(&mut self) {
+        self.fall = BottleFall::default();
+    }
+
+    fn witness_landing(&mut self, height: f32, stable: bool) -> bool {
+        let broken = self.fall.land(height, stable);
+        self.pending |= broken;
+        broken
+    }
+
     pub(super) fn saved_contact(&self, release: ImpactRelease, serial: u64) -> Option<bool> {
         (release == self.kind.release()).then_some(self.tested == Some(serial))
     }
@@ -162,8 +205,9 @@ impl BreakableBody {
         }
         self.tested = Some(entry.release_serial);
         let (min_speed, min_impulse) = self.kind.thresholds();
-        self.pending = speed >= min_speed && impulse >= min_impulse;
-        self.pending
+        let qualified = speed >= min_speed && impulse >= min_impulse;
+        self.pending |= qualified;
+        qualified
     }
     fn can_test(&self, key: u64, entry: &BodyEntry, held: bool) -> bool {
         entry.originating_release == self.kind.release()
@@ -224,6 +268,7 @@ impl ItemWorld {
                     kind,
                     scale,
                     tested: None,
+                    fall: BottleFall::default(),
                     pending: false,
                     pieces: Vec::new(),
                 },
@@ -410,9 +455,28 @@ impl ItemWorld {
                 }
             }
         }
-        runtime.refresh_queries();
+        runtime.request_fracture_query_refresh();
         runtime.populate_counts(&mut self.stats);
         true
+    }
+
+    /// The shared fracture update admits, retires and rolls back using
+    /// handles and registries, never spatial queries. Publish once on exit
+    /// so the next gameplay query sees only committed surviving shards.
+    pub(crate) fn with_fracture_queries_deferred(&mut self, update: impl FnOnce(&mut Self)) {
+        if let Some(runtime) = self.runtime.as_mut() {
+            debug_assert!(
+                runtime.pending_fracture_queries.is_none(),
+                "nested fracture update"
+            );
+            runtime.pending_fracture_queries = Some(false);
+        }
+        update(self);
+        if let Some(runtime) = self.runtime.as_mut()
+            && runtime.pending_fracture_queries.take() == Some(true)
+        {
+            runtime.refresh_queries();
+        }
     }
 
     pub(crate) fn drain_fragment_retirements(&mut self) -> Vec<u64> {

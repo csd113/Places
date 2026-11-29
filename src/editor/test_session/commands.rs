@@ -161,6 +161,12 @@ impl Session {
             WorldCommand::ShowMessage { title, lines } => {
                 self.enqueue_message(title, &lines, false);
             }
+            WorldCommand::ShowConversation { actors, title, line } => {
+                if self.speech.modal.is_empty() {
+                    self.speech.subtitles.begin_conversation(title, line, actors);
+                    self.speech.subtitles.synchronize_conversation(&mut self.game);
+                }
+            }
             WorldCommand::EndRun { won, title, detail } => {
                 self.game.entities_mut().cancel_cinematic();
                 let outcome = if won { "Completed." } else { "Run ended." };
@@ -213,9 +219,16 @@ impl Session {
             WorldCommand::PlayerForm { model: _, scale: _ } => return Err("Player forms require final package testing.".into()),
             WorldCommand::Ragdoll { target: _, enabled: _, velocity: _ } => return Err("Ragdoll ownership requires final package testing.".into()),
             WorldCommand::MannequinPins { group: _, enabled: _, target: _ } => return Err("Mannequin pin games require final package testing.".into()),
-            WorldCommand::AiPutdown { token: _, contact: _ }
-            | WorldCommand::AiUse { token: _, point: _ }
-            | WorldCommand::AiPickup { token: _, item: _ }
+            WorldCommand::AiPickup { token, item } => self.physics.carry.request_pickup(&self.game, renderer, token, item)?,
+            WorldCommand::AiPutdown { token, contact } => self.physics.carry.request_putdown(&self.game, renderer, token, contact.into())?,
+            WorldCommand::AiUse { token, point }
+                if point.kind == crate::engine::ai::authoring::UseKind::Chair
+                    || (point.kind == crate::engine::ai::authoring::UseKind::Shelf
+                        && self.game.entities().ai().reserved_item(token).is_some()) =>
+            {
+                self.physics.carry.request_use_contact(token, point);
+            }
+            WorldCommand::AiUse { token: _, point: _ }
             | WorldCommand::HandoffItem { target: _ }
             | WorldCommand::ReleaseItem { target: _ }
             | WorldCommand::RetireHidden { target: _ } => return Err("Actor carry/use assemblies require final package testing. Player pickup/drop physics are available in quick testing.".into()),

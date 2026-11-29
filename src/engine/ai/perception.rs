@@ -353,17 +353,52 @@ pub fn sight_clear_with_ignored_body(
     to: Vec3,
     body_anchor: Option<Vec3>,
 ) -> bool {
+    sight_clear_except(index, walls, leaves, solids, from, to, |_, solid| {
+        body_anchor.is_some_and(|anchor| {
+            anchor.x >= solid.min_x
+                && anchor.x <= solid.max_x
+                && anchor.y >= solid.min_y
+                && anchor.y <= solid.max_y
+                && anchor.z >= solid.min_z
+                && anchor.z <= solid.max_z
+        })
+    })
+}
+
+/// Exact collider exclusion for a known held or recently released item.
+pub(super) fn sight_clear_with_ignored_item(
+    ctx: &super::AiTickContext<'_>,
+    from: Vec3,
+    to: Vec3,
+    body_key: u64,
+) -> bool {
+    let ignored = ctx
+        .sight_obstacle_keys
+        .iter()
+        .position(|key| *key == body_key);
+    sight_clear_except(
+        ctx.index,
+        ctx.walls,
+        ctx.leaves,
+        ctx.sight_obstacles,
+        from,
+        to,
+        |index, _| ignored == Some(index),
+    )
+}
+
+fn sight_clear_except(
+    index: &CollisionIndex,
+    walls: &[WallAabb],
+    leaves: &[DoorCollider],
+    solids: &[WallAabb],
+    from: Vec3,
+    to: Vec3,
+    ignored: impl Fn(usize, &WallAabb) -> bool,
+) -> bool {
     sight_clear_with_leaves(index, walls, leaves, from, to)
-        && !solids.iter().any(|solid| {
-            let intended_body = body_anchor.is_some_and(|anchor| {
-                anchor.x >= solid.min_x
-                    && anchor.x <= solid.max_x
-                    && anchor.y >= solid.min_y
-                    && anchor.y <= solid.max_y
-                    && anchor.z >= solid.min_z
-                    && anchor.z <= solid.max_z
-            });
-            !intended_body
+        && !solids.iter().enumerate().any(|(slot, solid)| {
+            !ignored(slot, solid)
                 && crate::engine::collision::segment_overlaps_aabb(
                     from,
                     to,

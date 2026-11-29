@@ -1,0 +1,15 @@
+{
+  "package_version": "1.0.0",
+  "schema": "places-project",
+  "project_format": 1,
+  "id": "room_1795627717493",
+  "name": "Mall Atrium Shell",
+  "entry_level": "room_1795627717493",
+  "levels": [
+    {
+      "id": "room_1795627717493",
+      "source": "levels/room_1795627717493.json",
+      "display_name": "Mall Atrium Shell"
+    }
+  ]
+}

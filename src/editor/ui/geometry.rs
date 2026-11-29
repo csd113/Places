@@ -63,15 +63,28 @@ pub(in crate::editor) fn geometry_popup(app: &App, v: &mut Vec<Vertex>, hits: &m
         )),
         true,
     );
-    let floor = matches!(app.selected, Some(ObjectId::Room(_)));
-    button(
-        v,
-        hits,
-        [140.0, 157.0, 240.0, 15.0],
-        "Room shape tools >",
-        Action::Shape,
-        floor,
-    );
+    let wall = matches!(app.selected, Some(ObjectId::Wall(_)));
+    if wall {
+        button(
+            v,
+            hits,
+            [140.0, 157.0, 240.0, 15.0],
+            "Glazed window / storefront lite >",
+            Action::Author(crate::editor::authoring::Command::Open(
+                crate::editor::authoring::Tool::Glazing,
+            )),
+            true,
+        );
+    } else {
+        button(
+            v,
+            hits,
+            [140.0, 157.0, 240.0, 15.0],
+            "Room shape tools >",
+            Action::Shape,
+            matches!(app.selected, Some(ObjectId::Room(_))),
+        );
+    }
     button(
         v,
         hits,

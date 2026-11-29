@@ -395,6 +395,7 @@ fn round_hits(doc: &Document, eye: Vec3, ray: Vec3) -> Vec<Hit> {
             z: pillar.z,
             rotation_degrees: yaw,
             id: String::new(),
+            disabled_basement: false,
             initial_stop: 0,
             speed_mps: 1.5,
             stops: Vec::new(),

@@ -486,6 +486,7 @@ pub struct RailGeometry {
     rise: f32,
     height: f32,
     spacing: f32,
+    glazed: bool,
     miters: [f32; 2],
     caps: [bool; 2],
     shared_start: bool,
@@ -518,6 +519,7 @@ impl RailGeometry {
             rise: rail.resolved_rise(surfaces),
             height,
             spacing: rail.post_spacing(),
+            glazed: rail.glass.is_some(),
             miters: [
                 previous.and_then(|p| rail_miter(rail, p)).unwrap_or(0.0),
                 next.and_then(|n| rail_miter(rail, n)).unwrap_or(0.0),
@@ -540,11 +542,28 @@ impl RailGeometry {
         self.rise.mul_add(along / self.length, self.base_y)
     }
 
+    // A low metal shoe supports a single glass plane. It meets the top
+    // channel and the next run edge-on without any paired coplanar faces.
+    const GLASS_SHOE_TOP: f32 = 0.1;
+
+    pub(crate) fn glazing(&self) -> Option<RailBand<'_>> {
+        let height = self.height - super::GUARDRAIL_RAIL_THICKNESS_M;
+        self.glazed.then_some(RailBand {
+            run: self,
+            height,
+            thickness: height - Self::GLASS_SHOE_TOP,
+        })
+    }
+
     pub(crate) fn bands(&self) -> [RailBand<'_>; 2] {
         [
             (self.height, super::GUARDRAIL_RAIL_THICKNESS_M),
             (
-                super::GUARDRAIL_MIDRAIL_TOP_M,
+                if self.glazed {
+                    Self::GLASS_SHOE_TOP
+                } else {
+                    super::GUARDRAIL_MIDRAIL_TOP_M
+                },
                 super::GUARDRAIL_MIDRAIL_THICKNESS_M,
             ),
         ]

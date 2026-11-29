@@ -7,79 +7,104 @@
 //! publication. Existing package tests do not exercise these solver branches.
 use super::*;
 
-// Distinguishes the 27th fixture from the old eight-source limit. No bake
-// beyond this 2 m CPU fixture, and zero bounces isolate the direct term.
+// The only switched energy comes from the last fixture. A distinct fixed
+// emitter must survive in the base field. The 2 m, zero-bounce CPU fixture
+// protects atlas and probe paths at the old and new limits without a map bake.
+fn panel_bake_scene(count: u16) -> Result<TransportScene, String> {
+    let emitters = (0..=count)
+        .map(|index| {
+            let fixed = index == count;
+            TransportEmitter {
+                position: [0.5, 1.7, 0.8],
+                shape: EmitterShape::Point,
+                color: if fixed {
+                    [0.0, 1.0, 0.0]
+                } else {
+                    [1.0, 0.0, 0.0]
+                },
+                intensity: if index >= count.saturating_sub(1) {
+                    1.0
+                } else {
+                    0.0
+                },
+                range: 6.0,
+                falloff: LightFalloff::Smooth,
+                height_factor: 1.0,
+                directional: false,
+                switchable: (!fixed).then_some(usize::from(index)),
+            }
+        })
+        .collect();
+    Ok(TransportScene::new(Vec::new(), emitters)
+        .ok_or("valid master circuit scene")?
+        .with_switchable_groups(vec![(0, (0..usize::from(count)).collect())]))
+}
+
 #[test]
 fn electrical_panel_full_circuit_bakes_every_direct_source_outside_base() -> Result<(), String> {
     let (_, charts) = fixture()?;
-    let emitters = (0..27_u16)
-        .map(|index| TransportEmitter {
-            position: [0.5, 1.7, 0.8],
-            shape: EmitterShape::Point,
-            color: [1.0; 3],
-            intensity: if index == 26 { 1.0 } else { 0.0 },
-            range: 6.0,
-            falloff: LightFalloff::Smooth,
-            height_factor: 1.0,
-            directional: false,
-            switchable: Some(usize::from(index)),
-        })
-        .collect();
-    let scene = TransportScene::new(Vec::new(), emitters)
-        .ok_or("valid master circuit scene")?
-        .with_switchable_groups(vec![(0, (0..27).collect())]);
-    let solved = scene
-        .solve_with_probes(
-            &charts,
-            SolveOptions {
-                taps_per_axis: 1,
-                bounces: 0,
-                gather_samples: 8,
-                workers: 1,
-            },
-            None,
-            true,
-        )
-        .map_err(|error| error.name().to_string())?;
-    let group = solved
-        .solution
-        .switchable
-        .first()
-        .ok_or("missing prepared circuit atlas")?;
-    assert_eq!(
-        solved.solution.switchable.len(),
-        1,
-        "one control owns all sources, not 27 atlas layers"
-    );
-    assert!(
-        group
-            .1
-            .iter()
-            .flat_map(|chart| &chart.texels)
-            .any(|texel| texel.irradiance[0] > 0.0),
-        "the atlas retains direct lighting even from the last source"
-    );
-    assert!(
-        solved
+    let options = SolveOptions {
+        taps_per_axis: 1,
+        bounces: 0,
+        gather_samples: 8,
+        workers: 1,
+    };
+    for count in [64, 96] {
+        let solved = panel_bake_scene(count)?
+            .solve_with_probes(&charts, options, None, true)
+            .map_err(|error| error.name().to_string())?;
+        let group = solved
             .solution
-            .charts
-            .iter()
-            .flat_map(|chart| &chart.texels)
-            .all(|texel| texel.irradiance.iter().all(|v| v.abs() <= f32::EPSILON)),
-        "with no environment light, the off atlas cannot retain fixture energy"
-    );
-    let mut field = solved.probes.ok_or("missing prepared probes")?;
-    field.assign_rooms(|_| Some(0));
-    let at = [0.5, 1.0, 0.8];
-    let off = field
-        .sample_nonlocal_with_switchable_indirect(at, None, |_| false, |_, _| true)
-        .ok_or("missing off probe")?;
-    let on = field
-        .sample_nonlocal_with_switchable_indirect(at, None, |_| true, |_, _| true)
-        .ok_or("missing on probe")?;
+            .switchable
+            .first()
+            .ok_or("missing prepared atlas")?;
+        assert_eq!(
+            solved.solution.switchable.len(),
+            1,
+            "{count} sources share one switched atlas group"
+        );
+        assert!(
+            group
+                .1
+                .iter()
+                .flat_map(|chart| &chart.texels)
+                .any(|texel| texel.irradiance[0] > 0.0),
+            "the atlas includes switched energy from source {count}"
+        );
+        let base = || {
+            solved
+                .solution
+                .charts
+                .iter()
+                .flat_map(|chart| &chart.texels)
+        };
+        assert!(
+            base().all(|texel| texel.irradiance[0].abs() <= f32::EPSILON)
+                && base().any(|texel| texel.irradiance[1] > 0.0),
+            "the fixed green emitter remains in the base, without switched red"
+        );
+        let mut field = solved.probes.ok_or("missing prepared probes")?;
+        field.assign_rooms(|_| Some(0));
+        let at = [0.5, 1.0, 0.8];
+        let off = field
+            .sample_nonlocal_with_switchable_indirect(at, None, |_| false, |_, _| true)
+            .ok_or("missing off probe")?;
+        let on = field
+            .sample_nonlocal_with_switchable_indirect(at, None, |_| true, |_, _| true)
+            .ok_or("missing on probe")?;
+        assert!(
+            off.irradiance[0].abs() <= f32::EPSILON
+                && on.irradiance[0] > 0.0
+                && off.irradiance[1] > 0.0
+                && (off.irradiance[1] - on.irradiance[1]).abs() <= f32::EPSILON,
+            "probes toggle source {count} without affecting the fixed emitter"
+        );
+    }
     assert!(
-        off.irradiance.iter().all(|v| v.abs() <= f32::EPSILON) && on.irradiance[0] > 0.0,
-        "switching removes and restores the direct probe term without live slots"
+        panel_bake_scene(97)?
+            .solve_with_probes(&charts, options, None, true)
+            .is_err(),
+        "a 97-member transport group is rejected before a solve"
     );
     Ok(())
 }
