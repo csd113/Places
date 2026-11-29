@@ -121,6 +121,9 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Reuse existing prop lookups when the Tall Guest tracks released objects.
+  Focused Mac tests measured 16–64% less CPU time for that step with 32–256
+  props. Overall FPS improvement was not established.
 - Check only nearby dormant props for player contact, keeping the exact wake
   behavior. In two Mac playtests, CPU time for this check fell by 19–47%.
 - Refresh only changed collision bounds during ordinary physics steps. Mac

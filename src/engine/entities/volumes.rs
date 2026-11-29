@@ -46,6 +46,39 @@ pub struct TriggerItem<'a> {
     pub path_times: Option<&'a [f64]>,
 }
 
+/// A solver snapshot paired with its resolved placement identity. Keep the
+/// solver-only release metadata out of the volume query payload.
+#[derive(Clone, Copy)]
+pub(crate) struct ResolvedTriggerBody<'a> {
+    pub body: &'a crate::engine::physics::ItemTriggerBody,
+    pub instance: &'a str,
+    pub asset: &'a str,
+}
+
+impl<'a> ResolvedTriggerBody<'a> {
+    pub(crate) fn trigger_item(self) -> TriggerItem<'a> {
+        let Self {
+            body,
+            instance,
+            asset,
+        } = self;
+        TriggerItem {
+            key: body.key,
+            instance,
+            asset,
+            from: body.previous,
+            to: body.current,
+            half_extents: body.half_extents,
+            held: body.held,
+            sleeping: body.sleeping,
+            up_y: body.up_y,
+            path: Some(body.path()),
+            centre_path: Some(body.centre_path()),
+            path_times: Some(body.path_times()),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OccupantId {
     Player,

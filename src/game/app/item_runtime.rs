@@ -722,17 +722,15 @@ impl FrameLoop<'_> {
         self.items
             .world
             .for_each_trigger_body(|body| self.items.trigger_bodies.push(body));
-        let actors = trigger_items(
+        let bodies = resolved_trigger_bodies(
             &self.items.trigger_bodies,
             &self.items.authored,
             &self.console_runtime,
         );
         self.game
             .entities_mut()
-            .observe_physical_items(actors.clone());
-        self.game
-            .entities_mut()
-            .observe_item_releases(&self.items.trigger_bodies);
+            .observe_physical_bodies(bodies.clone());
+        let actors = bodies.map(crate::engine::entities::ResolvedTriggerBody::trigger_item);
         if seed {
             self.game.seed_volume_occupants_iter(actors);
         } else {
@@ -891,11 +889,11 @@ impl FrameLoop<'_> {
     }
 }
 
-fn trigger_items<'a>(
+fn resolved_trigger_bodies<'a>(
     bodies: &'a [crate::engine::physics::ItemTriggerBody],
     authored: &'a [(u64, String, String)],
     session: &'a crate::game::gameplay_runtime::Runtime,
-) -> impl Iterator<Item = crate::engine::entities::TriggerItem<'a>> + Clone {
+) -> impl Iterator<Item = crate::engine::entities::ResolvedTriggerBody<'a>> + Clone {
     bodies.iter().filter_map(move |body| {
         // Authored placements are installed in ascending key order. Removal
         // retains that ordering; session placements have their own identities.
@@ -905,19 +903,10 @@ fn trigger_items<'a>(
             .and_then(|index| authored.get(index))
             .map(|(_, instance, asset)| (instance.as_str(), asset.as_str()))
             .or_else(|| session.given_identity(body.key))?;
-        Some(crate::engine::entities::TriggerItem {
-            key: body.key,
+        Some(crate::engine::entities::ResolvedTriggerBody {
+            body,
             instance,
             asset,
-            from: body.previous,
-            to: body.current,
-            path: Some(body.path()),
-            half_extents: body.half_extents,
-            held: body.held,
-            sleeping: body.sleeping,
-            up_y: body.up_y,
-            centre_path: Some(body.centre_path()),
-            path_times: Some(body.path_times()),
         })
     })
 }
