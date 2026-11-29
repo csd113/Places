@@ -1,5 +1,7 @@
 //! Map-local mode snapshots are published before level sources, never linked to presets.
 use super::{Document, persistence};
+use std::io;
+use std::path::{Path, PathBuf};
 
 /// Check only the small rules value, without cloning/deserializing the saved
 /// geometry again during every source conflict preflight.
@@ -53,28 +55,33 @@ impl Document {
     }
 }
 
-pub(super) fn publish_copy(root: &std::path::Path, level: &LevelDef) -> Result<(), String> {
+/// Returns the path only if this call published a new copy.
+pub(super) fn publish_copy(root: &Path, level: &LevelDef) -> Result<Option<PathBuf>, String> {
     if level.game_mode.is_none() {
-        return Ok(());
+        return Ok(None);
     }
     let mode = GameMode::from_level(level);
     let directory = root.join("game_modes");
     super::super::game_modes::safe_directory(&directory)?;
     let path = root.join(mode.project_path()?.as_str());
-    if path.symlink_metadata().is_ok() {
-        if path
-            .symlink_metadata()
-            .map_err(|error| error.to_string())?
-            .file_type()
-            .is_symlink()
-        {
-            return Err("Game mode copies must not be symlinks".into());
+    match path.symlink_metadata() {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() {
+                return Err("Game mode copies must not be symlinks".into());
+            }
+            mode.verify_copy(&crate::engine::project::read_bounded_file(
+                &path,
+                crate::engine::game_mode::MAX_MODE_BYTES,
+            )?)?;
+            Ok(None)
         }
-        mode.verify_copy(&crate::engine::project::read_bounded_file(
-            &path,
-            crate::engine::game_mode::MAX_MODE_BYTES,
-        )?)
-    } else {
-        persistence::atomic_create(&path, &mode.bytes()?)
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            persistence::atomic_create(&path, &mode.bytes()?)?;
+            Ok(Some(path))
+        }
+        Err(error) => Err(format!(
+            "Could not inspect game mode copy {}: {error}",
+            path.display()
+        )),
     }
 }
