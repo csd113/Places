@@ -12,6 +12,7 @@ mod entity_routes;
 mod entity_sequences;
 mod essential_recovery;
 mod feltling;
+mod flashlight_visibility;
 mod floor_recovery;
 mod fog_volumes;
 mod gameplay_authoring;

@@ -2,46 +2,13 @@
 //! material coverage are submitted by the ordinary world pipeline.
 
 use glam::Vec3;
-use std::cell::RefCell;
 
-use crate::engine::lighting::flashlight::{Flashlight, PosedBlocker, PosedVisibilityCache};
+use crate::engine::lighting::flashlight::Flashlight;
 use crate::engine::spatial::{DepthRange, Frustum};
 
 use super::world::{WorldFrame, WorldPipeline};
 
 pub const SHADOW_EDGE: u32 = 1024;
-
-pub fn character_transmittance(
-    characters: &crate::engine::render::common::CharacterScene,
-    cache_store: &RefCell<PosedVisibilityCache>,
-    from: [f32; 3],
-    to: [f32; 3],
-    excluded: Option<&str>,
-) -> f32 {
-    let current = || {
-        characters
-            .characters()
-            .iter()
-            .chain(characters.runtime_characters())
-            .map(|character| (character.blood_identity(), character))
-    };
-    cache_store.borrow_mut().transmittance(
-        current,
-        |character| PosedBlocker {
-            asset: std::ptr::from_ref(character.asset().as_ref()).addr(),
-            instance: character.instance_id(),
-            opacity: character.opacity(),
-            revision: character.animator().revision(),
-            bounds: character.world_bounds(),
-            model: character.transform(),
-            textures: &character.asset().model.textures,
-        },
-        crate::engine::render::common::light_transport::character_visibility_scene,
-        from,
-        to,
-        excluded,
-    )
-}
 
 pub struct FlashlightShadow {
     pub view: wgpu::TextureView,
