@@ -1,5 +1,5 @@
 //! Power gating composes existing prepared circuit contributions with flicker.
-use super::{EntityHandle, EntityWorld, LevelDef};
+use super::{ActionDef, EntityHandle, EntityWorld, EventKind, LevelDef};
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) enum Power {
@@ -18,6 +18,55 @@ pub(super) struct CircuitPower {
 }
 
 impl EntityWorld {
+    /// A native circuit control or an authored Interact binding that directly
+    /// controls a switchable light. A cabinet door is separate from its lever.
+    #[must_use]
+    pub(crate) fn is_light_switch_interaction(&self, index: usize) -> bool {
+        let Some(item) = self.interactables.get(index) else {
+            return false;
+        };
+        if !item.enabled
+            || item.door_index.is_some()
+            || item.leaf_range.is_some()
+            || item.id.starts_with("@elevator:")
+        {
+            return false;
+        }
+        let Some(owner) = self.handle_of(&item.id) else {
+            return false;
+        };
+        self.circuit_power
+            .iter()
+            .any(|circuit| circuit.switches.contains(&owner))
+            || self.bindings_by_owner.get(&owner).is_some_and(|bindings| {
+                bindings
+                    .iter()
+                    .filter_map(|binding_index| self.bindings.get(*binding_index))
+                    .filter(|binding| {
+                        binding.on == EventKind::Interact
+                            && binding.key.as_deref().is_none_or(str::is_empty)
+                    })
+                    .flat_map(|binding| &binding.actions)
+                    .any(|action| self.action_controls_light(owner, action))
+            })
+    }
+
+    fn action_controls_light(&self, owner: EntityHandle, action: &ActionDef) -> bool {
+        let (ActionDef::Toggle { target } | ActionDef::SetLight { target, on: _ }) = action else {
+            return false;
+        };
+        target
+            .as_deref()
+            .map_or(Some(owner), |id| self.handle_of(id.trim()))
+            .is_some_and(|light_handle| {
+                self.components
+                    .lights
+                    .get(light_handle)
+                    .is_some_and(|light| light.switchable)
+                    && !self.panel_owns_light(light_handle)
+            })
+    }
+
     pub(super) fn reset_circuit_power(&mut self) {
         for circuit in &mut self.circuit_power {
             circuit.power = if circuit.authored {
