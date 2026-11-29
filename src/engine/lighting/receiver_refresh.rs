@@ -4,7 +4,10 @@ use glam::Mat4;
 
 use super::LevelLighting;
 use super::entity_receivers::{self, EntityStaticRayCache, MovableOccluders};
-use crate::engine::{entity::DynamicId, spatial::Aabb};
+use crate::engine::{
+    entity::DynamicId,
+    spatial::{Aabb, transform_bounds},
+};
 
 /// Center samples depend on the field, authored lighting and exact position,
 /// independently of movable-caster visibility. The caller's revision covers
@@ -158,11 +161,15 @@ impl<'a> EntityLightingRefreshContext<'a> {
                     visibility
                         .changed_regions_since(cached.observed_dynamic_revision)
                         .is_some_and(|regions| {
+                            if regions.is_empty() {
+                                return true;
+                            }
+                            let world_bounds = transform_bounds(&bounds, &model);
                             regions.iter().all(|dirty| {
                                 !entity_receivers::visibility_affects(
                                     self.lighting,
                                     self.field,
-                                    crate::engine::spatial::transform_bounds(&bounds, &model),
+                                    world_bounds,
                                     *dirty,
                                 ) || rays.is_some_and(|cache| !cache.visibility_affected(*dirty))
                             })
