@@ -209,6 +209,10 @@ outside that inventory.
 
 ### Editor, import and export
 
+- Check scene size before saving. Keep readable JSON normally, and use compact
+  JSON when needed to fit the scene limit without replacing a reopenable file
+  with one the editor cannot open.
+
 - Prevent simultaneous editor saves from overwriting newer edits. If Save All
   stops partway through, show which files saved and keep unsaved edits available
   for retry.
