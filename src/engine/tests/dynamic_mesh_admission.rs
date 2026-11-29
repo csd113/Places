@@ -966,3 +966,124 @@ fn rejected_caster_membership_leaves_last_publication_intact() -> Result<(), Str
     );
     Ok(())
 }
+
+// A retained rigid object must restore its exact pose and visibility even if
+// a non-physics writer moved or hid it after the last (unchanged) solver pose.
+// One shared triangle exercises the wet motion queue without a map or GPU.
+#[test]
+fn physics_placement_respects_non_physics_mutation_and_exact_motion() -> Result<(), String> {
+    let mut scene = DynamicScene::new();
+    let mesh = scene
+        .register_model("rigid:test", &triangle(), Vec::new(), &[])
+        .ok_or("mesh refused")?;
+    let id = scene
+        .spawn_registered(mesh, [0.0; 3], SpawnOrientation::YAW_ONLY, 0.0, 1.0)
+        .ok_or("object refused")?;
+    scene.enable_water_interactions(true);
+    let mut slot = 0;
+    let rotation = [0.0, 0.0, 0.0, 1.0];
+    let pose = [1.0, 0.0, 0.0];
+    assert_eq!(
+        scene.publish_visible_pose(id, &mut slot, pose, rotation),
+        Some(true)
+    );
+    assert_eq!(scene.drain_water_motion().count(), 1);
+    assert_eq!(
+        scene.publish_visible_pose(id, &mut slot, pose, rotation),
+        Some(true)
+    );
+    assert_eq!(scene.drain_water_motion().count(), 0);
+
+    assert!(scene.set_transform(id, [2.0, 0.0, 0.0], 30.0, 1.0));
+    assert!(scene.set_visible(id, false));
+    assert_eq!(scene.drain_water_motion().count(), 1);
+    assert_eq!(
+        scene.publish_visible_pose(id, &mut slot, pose, rotation),
+        Some(true)
+    );
+    assert_eq!(scene.drain_water_motion().count(), 1);
+    let restored = scene.get(id).ok_or("object missing")?;
+    assert!(restored.visible());
+    assert_eq!(
+        restored.translation().map(f32::to_bits),
+        pose.map(f32::to_bits)
+    );
+    assert_eq!(restored.spin_degrees().to_bits(), 0.0_f32.to_bits());
+
+    // Sub-epsilon motion is not an unchanged input.
+    let tiny_pose = [1.0_f32.next_up(), 0.0, 0.0];
+    assert_eq!(
+        scene.publish_visible_pose(id, &mut slot, tiny_pose, rotation),
+        Some(true)
+    );
+    let bits = scene
+        .get(id)
+        .ok_or("object missing")?
+        .translation()
+        .map(f32::to_bits);
+    assert_eq!(bits, tiny_pose.map(f32::to_bits));
+    assert!(scene.set_visible(id, false));
+    assert_eq!(
+        scene.publish_visible_pose(id, &mut slot, pose, [0.0; 4]),
+        Some(false)
+    );
+    let after_invalid = scene.get(id).ok_or("object missing")?;
+    assert!(
+        after_invalid.visible(),
+        "visibility does not depend on a valid pose"
+    );
+    assert_eq!(after_invalid.translation().map(f32::to_bits), bits);
+    Ok(())
+}
+
+// A fracture or retirement can shift a survivor into an old slot and a new
+// model into the survivor's slot. A stale hint must never update either.
+#[test]
+fn physics_placement_repairs_shifted_slots_without_addressing_replacements() -> Result<(), String> {
+    let mut scene = DynamicScene::new();
+    let mesh = scene
+        .register_model("rigid:slots", &triangle(), Vec::new(), &[])
+        .ok_or("mesh refused")?;
+    let retired = scene
+        .spawn_registered(mesh, [0.0; 3], SpawnOrientation::YAW_ONLY, 0.0, 1.0)
+        .ok_or("first object refused")?;
+    let survivor = scene
+        .spawn_registered(mesh, [0.0; 3], SpawnOrientation::YAW_ONLY, 0.0, 1.0)
+        .ok_or("survivor refused")?;
+    let mut survivor_slot = 1;
+    let rotation = [0.0, 0.0, 0.0, 1.0];
+    assert_eq!(
+        scene.publish_visible_pose(survivor, &mut survivor_slot, [3.0; 3], rotation),
+        Some(true)
+    );
+    assert!(scene.despawn(retired));
+    let replacement = scene
+        .spawn_registered(mesh, [4.0; 3], SpawnOrientation::YAW_ONLY, 0.0, 1.0)
+        .ok_or("replacement refused")?;
+    assert_eq!(
+        scene.publish_visible_pose(retired, &mut 0, [5.0; 3], rotation),
+        None
+    );
+    assert_eq!(
+        scene.publish_visible_pose(survivor, &mut survivor_slot, [6.0; 3], rotation),
+        Some(true)
+    );
+    assert_eq!(survivor_slot, 0);
+    assert_eq!(
+        scene
+            .get(survivor)
+            .ok_or("survivor missing")?
+            .translation()
+            .map(f32::to_bits),
+        [6.0_f32.to_bits(); 3]
+    );
+    assert_eq!(
+        scene
+            .get(replacement)
+            .ok_or("replacement missing")?
+            .translation()
+            .map(f32::to_bits),
+        [4.0_f32.to_bits(); 3]
+    );
+    Ok(())
+}

@@ -777,6 +777,19 @@ impl WgpuDynamic {
         true
     }
 
+    /// Checks the neutral slot hint against the published GPU object. A
+    /// membership edit can temporarily leave their orders out of step.
+    pub(super) fn restore_object_visibility_at(&mut self, id: DynamicId, slot: usize) {
+        if let Some(object) = self.objects.get_mut(slot).filter(|object| object.id == id) {
+            let visible = !object.diagnostic_hidden;
+            if object.visible != visible {
+                object.visible = visible;
+            }
+        } else {
+            let _restored = self.set_object_visible(id, true);
+        }
+    }
+
     /// The exact uniform last sent for the scene slot.
     #[must_use]
     pub fn diagnostic_uniform(&self, slot: usize) -> Option<&EnvironmentUniform> {

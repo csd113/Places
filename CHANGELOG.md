@@ -121,6 +121,10 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Reuse prop renderer lookups and skip unchanged physics pose and visibility
+  updates. On the Mac, the targeted pass fell from 4.36 to 2.01 µs per frame
+  with 25 still props and from 4.28 to 2.34 µs with 25 moving and resetting
+  props. Interpolated render states matched; no overall FPS gain is claimed.
 - Record optional physics contact history only when bowling or native traces
   need it. The Mac stacked-crate test kept the same 24 solver contacts and
   cut the contact pass from 6.29 to 5.02 µs per frame with no rack or trace.

@@ -827,8 +827,7 @@ impl FrameLoop<'_> {
         }
         let elapsed = started.elapsed().as_secs_f64() * 1000.0_f64;
         self.items.world.for_each_pose(|key, pose| {
-            let _visible = self.renderer.set_runtime_model_visible(key, true);
-            let _changed = self.renderer.set_runtime_model_pose(
+            self.renderer.publish_physics_prop_pose(
                 key,
                 pose.position.to_array(),
                 pose.rotation.to_array(),
