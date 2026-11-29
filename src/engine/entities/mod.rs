@@ -2149,10 +2149,15 @@ impl EntityWorld {
     }
 
     fn refresh_guest_colliders(&mut self) {
+        self.publish_guest_colliders(None);
+    }
+
+    fn publish_guest_colliders(&mut self, prey_bodies: Option<&[Option<DoorCollider>]>) {
         self.door_colliders.truncate(self.guest_collider_start);
         for guest in &self.guests {
             let start = self.door_colliders.len();
-            self.door_colliders.extend(guest.body_colliders());
+            self.door_colliders
+                .extend_from_slice(guest.posed_colliders());
             self.interactables
                 .sync_body_range(&guest.state.id, start, self.door_colliders.len());
             if let Some(index) = self.interactables.index_of(&guest.state.id) {
@@ -2163,9 +2168,12 @@ impl EntityWorld {
                 );
             }
         }
-        for feltling in &self.feltlings {
+        for (index, feltling) in self.feltlings.iter().enumerate() {
             let start = self.door_colliders.len();
-            self.door_colliders.extend(feltling.collider());
+            let body = prey_bodies
+                .and_then(|bodies| bodies.get(index))
+                .map_or_else(|| feltling.collider(), |body| *body);
+            self.door_colliders.extend(body);
             self.interactables.sync_body_range(
                 &feltling.state.id,
                 start,
@@ -4777,9 +4785,7 @@ impl EntityWorld {
             }
             tick.frames_dirty |= self.tick_encounter(ctx);
             self.tick_ai(ctx, &mut tick);
-            self.release_orphaned_prey(ctx);
-            self.tick_feltlings(ctx);
-            self.tick_guests(ctx);
+            self.tick_creatures(ctx);
             let transforms: Vec<_> = self
                 .guests
                 .iter()
@@ -5030,21 +5036,51 @@ impl EntityWorld {
         self.sync_feltling_interactables();
     }
 
+    fn tick_creatures(&mut self, ctx: &WorldContext<'_>) {
+        if self.feltlings.is_empty() && self.guests.is_empty() {
+            // Load, reset and retirement publish their own collider changes.
+            return;
+        }
+        let mut leaves = Vec::with_capacity(self.door_colliders.len());
+        leaves.extend_from_slice(
+            self.door_colliders
+                .get(..self.guest_collider_start)
+                .unwrap_or(&[]),
+        );
+        let door_count = leaves.len();
+        let mut prey_bodies = Vec::new();
+        if !self.feltlings.is_empty() {
+            for guest in &self.guests {
+                leaves.extend_from_slice(guest.posed_colliders());
+            }
+            self.release_orphaned_prey(ctx, &mut leaves);
+            prey_bodies.extend(
+                self.feltlings
+                    .iter()
+                    .map(crate::engine::feltling::Feltling::collider),
+            );
+            self.tick_feltlings(ctx, &mut leaves, &mut prey_bodies);
+            leaves.truncate(door_count);
+        }
+        // Feltling-only ticks have already published poses and interactables.
+        if !self.guests.is_empty() {
+            self.tick_guests(ctx, &mut leaves, &mut prey_bodies);
+        }
+    }
+
     fn acoustic_prey(
         &self,
-        prey_handles: &[(String, u64, EntityHandle)],
+        prey_handles: &[Option<(u64, EntityHandle)>],
+        prey_bodies: &[Option<DoorCollider>],
     ) -> Vec<crate::engine::tall_guest::prey::AcousticTarget> {
-        let prey_targets: Vec<_> = self
-            .feltlings
+        self.feltlings
             .iter()
-            .filter_map(|prey| prey.collider().map(|collider| (prey, collider)))
+            .zip(prey_handles.iter().zip(prey_bodies))
+            .filter_map(|(prey, (identity, body))| Some((prey, identity, (*body)?)))
             .enumerate()
-            .filter(|(_, (prey, _))| prey.attachment.is_none() && prey.enabled())
-            .filter_map(|(leaf_offset, (prey, collider))| {
-                let key = prey_handles
-                    .iter()
-                    .find(|(id, _, _)| id == &prey.state.id)?
-                    .1;
+            .filter(|(_, (prey, _, _))| prey.attachment.is_none() && prey.enabled())
+            .filter_map(|(leaf_offset, (prey, identity, collider))| {
+                let (key, _) = (*identity)?;
                 Some(crate::engine::tall_guest::prey::AcousticTarget {
                     id: prey.state.id.clone(),
                     key,
@@ -5055,112 +5091,134 @@ impl EntityWorld {
                     leaf_offset,
                 })
             })
-            .collect();
-        prey_targets
+            .collect()
     }
 
-    fn tick_guests(&mut self, ctx: &WorldContext<'_>) {
+    fn tick_guests(
+        &mut self,
+        ctx: &WorldContext<'_>,
+        leaves: &mut Vec<DoorCollider>,
+        prey_bodies: &mut [Option<DoorCollider>],
+    ) {
         let prey_handles: Vec<_> = self
             .feltlings
             .iter()
-            .filter_map(|prey| {
+            .map(|prey| {
                 let handle = self.handle_of(&prey.state.id)?;
-                Some((prey.state.id.clone(), self.stable_key(handle)?, handle))
+                Some((self.stable_key(handle)?, handle))
             })
             .collect();
-        let prey_targets = self.acoustic_prey(&prey_handles);
+        let prey_identity = |key| {
+            prey_handles.iter().enumerate().find_map(|(index, entry)| {
+                let (identity, handle) = (*entry)?;
+                (identity == key).then_some((index, handle))
+            })
+        };
+        // Acoustic evidence keeps the original pose and offsets. Collision
+        // leaves below instead follow any accepted capture motion.
+        let prey_targets = self.acoustic_prey(&prey_handles, prey_bodies);
         let mut prey_events = Vec::new();
         let stimuli: Vec<_> = self.stimuli.iter().cloned().collect();
-        let mut bodies: Vec<_> = self
-            .guests
-            .iter()
-            .map(crate::engine::tall_guest::Guest::body_colliders)
-            .collect();
-        let base = self
-            .door_colliders
-            .get(..self.guest_collider_start)
-            .unwrap_or(&[]);
+        let door_count = leaves.len();
+        leaves.extend(prey_bodies.iter().flatten().copied());
+        let mut prey_end = leaves.len();
         let ambient = self.guest_ambient();
         let mut catches = Vec::new();
-        for (index, guest) in self.guests.iter_mut().enumerate() {
-            let mut leaves = base.to_vec();
-            leaves.extend(
-                self.feltlings
-                    .iter()
-                    .filter_map(crate::engine::feltling::Feltling::collider),
-            );
-            for (other, body) in bodies.iter().enumerate() {
-                if other != index {
-                    leaves.extend_from_slice(body);
-                }
-            }
-            let scene = guest_sensing::PropScene {
-                prey_leaf_start: base.len(),
-                prey: &prey_targets,
-                items: &self.ai_physical,
-                layout: &self.guest_acoustics,
-                ambient: &ambient,
-                doors: &self.doors,
-                leaves: &leaves,
-                solids: &self.item_obstacles.all,
+        for guest_index in 0..self.guests.len() {
+            let (earlier, tail) = self.guests.split_at_mut(guest_index);
+            let Some((guest, later)) = tail.split_first_mut() else {
+                break;
             };
-            let was_capturing = guest.capture.is_some();
-            if !was_capturing {
-                guest.tick(ctx, &leaves, &self.item_obstacles, &stimuli, &scene);
+            leaves.truncate(prey_end);
+            // Keep original actor order, but borrow earlier actors' accepted
+            // poses instead of copying every actor into a separate snapshot.
+            for other in earlier.iter().chain(later.iter()) {
+                leaves.extend_from_slice(other.posed_colliders());
+            }
+            if guest.capture.is_none() {
+                let scene = guest_sensing::PropScene {
+                    prey_leaf_start: door_count,
+                    prey: &prey_targets,
+                    items: &self.ai_physical,
+                    layout: &self.guest_acoustics,
+                    ambient: &ambient,
+                    doors: &self.doors,
+                    leaves,
+                    solids: &self.item_obstacles.all,
+                };
+                guest.tick(ctx, leaves, &self.item_obstacles, &stimuli, &scene);
                 if let Some(key) = guest.prey_key()
-                    && let Some((id, _, _)) = prey_handles
-                        .iter()
-                        .find(|(_, identity, _)| *identity == key)
-                    && let Some(prey) = self.feltlings.iter_mut().find(|prey| prey.state.id == *id)
+                    && let Some((target, _)) = prey_identity(key)
+                    && let Some(prey) = self.feltlings.get_mut(target)
                 {
                     let _started = guest.begin_capture(prey, key);
                 }
-            }
-            if let Some(key) = guest.prey_key()
-                && was_capturing
-            {
-                let identity = prey_handles
-                    .iter()
-                    .find(|(_, identity, _)| *identity == key);
-                let target_leaf = identity.and_then(|(id, _, _)| {
-                    self.feltlings
-                        .iter()
-                        .filter_map(|prey| prey.collider().map(|collider| (prey, collider)))
-                        .enumerate()
-                        .find(|(_, (prey, _))| prey.state.id == *id)
-                        .and_then(|(offset, (_, collider))| {
-                            base.len().checked_add(offset).map(|slot| (slot, collider))
-                        })
-                });
-                if guest.capture_owns_prey()
-                    && let Some((slot, collider)) = target_leaf
-                    && leaves.get(slot) == Some(&collider)
+            } else if let Some(key) = guest.prey_key() {
+                let identity = prey_identity(key);
+                let mut rebuild_prey_leaves = guest.capture_owns_prey()
+                    && identity.is_some_and(|(index, _)| {
+                        Self::exclude_capture_prey(leaves, door_count, prey_bodies, index)
+                    });
+                let target = identity.and_then(|(index, _)| self.feltlings.get_mut(index));
+                let events = guest.tick_capture(ctx, leaves, &self.item_obstacles.all, target);
+                if let Some((index, handle)) = identity
+                    && let Some(prey) = self.feltlings.get(index)
+                    && let Some(body) = prey_bodies.get_mut(index)
                 {
-                    let _removed = leaves.remove(slot);
+                    let current = prey.collider();
+                    rebuild_prey_leaves |= *body != current;
+                    *body = current;
+                    prey_events.push((
+                        guest.state.id.clone(),
+                        prey.state.id.clone(),
+                        key,
+                        handle,
+                        events,
+                    ));
                 }
-                let target = identity.and_then(|(id, _, _)| {
-                    self.feltlings.iter_mut().find(|prey| prey.state.id == *id)
-                });
-                let events = guest.tick_capture(ctx, &leaves, &self.item_obstacles.all, target);
-                if let Some((id, _, handle)) = identity {
-                    prey_events.push((guest.state.id.clone(), id.clone(), key, *handle, events));
+                if rebuild_prey_leaves {
+                    leaves.truncate(door_count);
+                    leaves.extend(prey_bodies.iter().flatten().copied());
+                    prey_end = leaves.len();
                 }
-            }
-            // Later actors must see earlier accepted motion from this same tick.
-            if let Some(body) = bodies.get_mut(index) {
-                *body = guest.body_colliders();
             }
             if guest.take_attack_request() {
                 catches.push(guest.state.id.clone());
             }
         }
+        // Consuming prey can retire a controller and change indices.
+        let membership_may_change = prey_events
+            .iter()
+            .any(|(_, _, _, _, events)| events.consumed);
         self.finish_prey_events(prey_events);
-        self.refresh_guest_colliders();
+        self.publish_guest_colliders((!membership_may_change).then_some(prey_bodies));
         for id in catches {
             if let Some(handle) = self.handle_of(&id) {
                 let _queued = self.emit_depth(EventKind::Caught, handle, "player", Some(handle), 0);
             }
         }
+    }
+
+    fn exclude_capture_prey(
+        leaves: &mut Vec<DoorCollider>,
+        door_count: usize,
+        bodies: &[Option<DoorCollider>],
+        index: usize,
+    ) -> bool {
+        let Some((before, tail)) = bodies.split_at_checked(index) else {
+            return false;
+        };
+        let Some(Some(body)) = tail.first() else {
+            return false;
+        };
+        let Some(slot) = door_count.checked_add(before.iter().flatten().count()) else {
+            return false;
+        };
+        if leaves.get(slot) != Some(body) {
+            return false;
+        }
+        let _removed = leaves.remove(slot);
+        true
     }
 
     /// Physical evidence remains independent of audio-device admission.
