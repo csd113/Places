@@ -39,9 +39,6 @@ Audit baseline: [`710e0474`](https://github.com/csd113/Places/commit/710e04741c8
 
 Work through the items below in the listed order, not numerical order. Prioritize likely absolute CPU time saved per frame. The order is a forecast, not a change to the measurement or review requirements.
 
-### 59. Reuse collision context across Feltlings and Tall Guests
-Reuse invariant door, collider, and locomotion data, build orphan-release context only when needed, and skip empty Guest work where no publication is required. Preserve self/prey filters and the order in which later actors see earlier accepted motion. Count allocations and copied records (`entities/feltlings.rs`, `entities/mod.rs`).
-
 ### 57. Gate optional contact bookkeeping on actual demand
 Avoid repeated linear pair deduplication for unused trace and bowling data, or use indexed bounded entries where capture is needed. Preserve hit/audio/onset processing, max impulse, caps, and stable order. Compare normal play with traces off against an active bowling rack (`physics/world.rs`, `game/app/mannequin_bowling.rs`).
 

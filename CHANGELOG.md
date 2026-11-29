@@ -121,6 +121,11 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Reuse collision setup across Feltlings and Tall Guests and skip work when
+  there are no actors to update. On the Mac test with seven Feltlings and
+  two Tall Guests, creature updates saved about 58 µs per frame and body
+  collider copies fell from 5,367 to 990 per frame. No overall FPS gain was
+  demonstrated.
 - Reuse the scene's cached bounds for moving props instead of calculating them
   twice. The moving-prop Mac test avoided about 16 bounds transforms per frame
   and reduced bounds CPU time from 3.02 to 2.34 µs per frame. Bounds and lighting
