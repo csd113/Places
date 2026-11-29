@@ -872,7 +872,9 @@ pub struct WgpuRenderer {
     lighting_quality: QualityLevel,
     /// The last level upload's counters.
     level_stats: LevelBuildStats,
-    /// The last submitted frame's counters.
+    /// Whether a consumer needs the post-submit visibility accounting.
+    collect_render_stats: bool,
+    /// The last submitted frame's counters when collection is enabled.
     render_stats: RenderStats,
     /// Persistent asynchronous render-pass timestamp queries/readback slots.
     gpu_timer: GpuTimer,
@@ -1365,6 +1367,9 @@ impl WgpuRenderer {
             quality: QualityLevel::default(),
             lighting_quality: QualityLevel::default(),
             level_stats: LevelBuildStats::default(),
+            // Visual diagnostic receipts report the last surface submission,
+            // even for capture-only runs or before the first mode selection.
+            collect_render_stats: cfg!(feature = "visual-diagnostics") && logging::verbose(),
             render_stats: RenderStats::default(),
             gpu_timer,
             #[cfg(feature = "visual-diagnostics")]
@@ -5951,7 +5956,12 @@ impl WgpuRenderer {
         self.level_stats
     }
 
-    /// The most recently submitted frame's counters.
+    /// Requests detailed stats for subsequent surface submissions.
+    pub(crate) const fn enable_render_stats(&mut self) {
+        self.collect_render_stats = true;
+    }
+
+    /// The most recently submitted frame's counters, if requested.
     #[must_use]
     pub const fn render_stats(&self) -> RenderStats {
         self.render_stats
@@ -6273,7 +6283,9 @@ impl WgpuRenderer {
                     trace_submitted,
                 ]);
                 self.pending_frame = Some(texture);
-                self.record_render_stats(totals, &frame);
+                if self.collect_render_stats {
+                    self.record_render_stats(totals, &frame);
+                }
             }
             Acquired::Skip => {}
         }
