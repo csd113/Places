@@ -4505,13 +4505,32 @@ impl EntityWorld {
             .is_some_and(|handle| self.live_spawns.contains(&handle))
     }
 
-    /// Physical query transforms follow the solver, rather than stale placement
-    /// coordinates. This reuses the bounded trigger snapshot and creates no poses.
+    /// Query transforms follow solved physics even in a level with no item
+    /// triggers. Use the actual shape centre independently of the transform.
     pub(crate) fn observe_physical_bodies<'a>(
         &mut self,
-        bodies: impl Iterator<Item = ResolvedTriggerBody<'a>>,
+        bodies: impl Iterator<Item = (crate::engine::physics::ItemPhysicalBody, &'a str)>,
     ) {
-        self.observe_physical_snapshots(bodies.map(|body| (body.trigger_item(), Some(body.body))));
+        self.script_physical.clear();
+        self.ai_physical.clear();
+        let observing = self.scripts.has_enabled_modules() || !self.ai.is_empty();
+        let observe_releases = !self.guests.is_empty();
+        for (body, instance) in bodies {
+            self.observe_physical_snapshot(
+                instance,
+                body.current,
+                ai_runtime::PhysicalObservation {
+                    key: body.key,
+                    center: body.centre,
+                    half: body.half_extents,
+                    held: body.held,
+                    release: if observe_releases { body.release } else { None },
+                    bounds: observe_releases.then_some(body.current_bounds),
+                    sleeping: body.sleeping,
+                },
+                observing.then_some(body.up_y),
+            );
+        }
     }
 
     #[cfg(test)]
@@ -4519,51 +4538,48 @@ impl EntityWorld {
         &mut self,
         items: impl Iterator<Item = TriggerItem<'a>>,
     ) {
-        self.observe_physical_snapshots(items.map(|item| (item, None)));
-    }
-
-    fn observe_physical_snapshots<'a>(
-        &mut self,
-        items: impl Iterator<
-            Item = (
-                TriggerItem<'a>,
-                Option<&'a crate::engine::physics::ItemTriggerBody>,
-            ),
-        >,
-    ) {
-        let observing = self.scripts.has_enabled_modules() || !self.ai.is_empty();
-        let observe_releases = !self.guests.is_empty();
         self.script_physical.clear();
         self.ai_physical.clear();
-        for (item, snapshot) in items {
-            if let Some(handle) = self.handle_of(item.instance)
-                && let Some(transform) = self.components.transforms.get_mut(handle)
-            {
-                transform.position = item.to;
-                // Guest release and bounds belong to the same body snapshot.
-                // Join them here with the generation-checked handle already in hand.
-                let guest_body = if observe_releases { snapshot } else { None };
-                let _old = self.ai_physical.insert(
-                    handle,
-                    ai_runtime::PhysicalObservation {
-                        key: item.key,
-                        center: item
-                            .centre_path
-                            .and_then(|path| path.last())
-                            .copied()
-                            .unwrap_or(item.to),
-                        half: item.half_extents,
-                        held: item.held,
-                        release: guest_body.and_then(|body| body.release),
-                        bounds: guest_body.map(|body| body.current_bounds),
-                        sleeping: item.sleeping,
-                    },
-                );
-                if observing {
-                    self.script_physical
-                        .push((handle, item.up_y, item.held, item.sleeping));
-                }
+        let observing = self.scripts.has_enabled_modules() || !self.ai.is_empty();
+        for item in items {
+            self.observe_physical_snapshot(
+                item.instance,
+                item.to,
+                ai_runtime::PhysicalObservation {
+                    key: item.key,
+                    center: item
+                        .centre_path
+                        .and_then(|path| path.last())
+                        .copied()
+                        .unwrap_or(item.to),
+                    half: item.half_extents,
+                    held: item.held,
+                    release: None,
+                    bounds: None,
+                    sleeping: item.sleeping,
+                },
+                observing.then_some(item.up_y),
+            );
+        }
+    }
+
+    fn observe_physical_snapshot(
+        &mut self,
+        instance: &str,
+        position: Vec3,
+        body: ai_runtime::PhysicalObservation,
+        up_y: Option<f32>,
+    ) {
+        if let Some(handle) = self.handle_of(instance)
+            && let Some(transform) = self.components.transforms.get_mut(handle)
+        {
+            transform.position = position;
+            if let Some(axis_y) = up_y {
+                self.script_physical
+                    .push((handle, axis_y, body.held, body.sleeping));
             }
+            // Tall Guest release and bounds use that same generation-checked handle.
+            let _old = self.ai_physical.insert(handle, body);
         }
     }
 

@@ -1030,7 +1030,7 @@ fn centre_and_settled_receipts_reject_rotated_envelopes_and_rearm_cleanly() -> R
     use crate::engine::level::ItemReceiptDef;
     let body = rotating_receipt_body()?;
     assert!(
-        body.half_extents.y > 0.3,
+        body.physical.half_extents.y > 0.3,
         "rotating box retains its safe overlap envelope"
     );
     assert!(
@@ -1039,13 +1039,13 @@ fn centre_and_settled_receipts_reject_rotated_envelopes_and_rearm_cleanly() -> R
     );
     let rotated = TriggerItem {
         from: body.previous,
-        to: body.current,
-        half_extents: body.half_extents,
+        to: body.physical.current,
+        half_extents: body.physical.half_extents,
         path: Some(body.path()),
         centre_path: Some(body.centre_path()),
         path_times: Some(body.path_times()),
         held: false,
-        sleeping: body.sleeping,
+        sleeping: body.physical.sleeping,
         ..item(1, 0.5, 0.5)
     };
     for (receipt, expected) in [(ItemReceiptDef::Overlap, 1), (ItemReceiptDef::Centre, 0)] {
@@ -1151,4 +1151,52 @@ fn rotating_receipt_body() -> Result<crate::engine::physics::ItemTriggerBody, St
     let mut snapshot = None;
     physics.for_each_trigger_body(|body| snapshot = Some(body));
     snapshot.ok_or_else(|| "missing rotated box".to_string())
+}
+
+// Demand and the volume's actual filter use the same authored identity. A
+// three-sample out-and-back must still publish enter then exit in all modes
+// that can consume it, even when the endpoint chord has zero length.
+#[test]
+fn item_trigger_demand_matches_physical_filters_and_keeps_edge_order() -> Result<(), String> {
+    let points = [
+        Vec3::new(-1.0, 0.5, 0.5),
+        Vec3::new(0.5, 0.5, 0.5),
+        Vec3::new(-1.0, 0.5, 0.5),
+    ];
+    for (filter, needs_other, needs_matching) in [
+        (r#"{"kind":"player"}"#, false, false),
+        (r#"{"kind":"item"}"#, true, true),
+        (r#"{"kind":"any"}"#, true, true),
+        (r#"{"kind":"entity","instance":"duck_1"}"#, false, true),
+    ] {
+        let mut world = fixture(filter, "per_actor", SOUND_BINDINGS)?;
+        assert_eq!(
+            world.needs_item_trigger_paths(["unrelated"]),
+            needs_other,
+            "unrelated physical identity for {filter}"
+        );
+        let capture = world.needs_item_trigger_paths(["duck_1"]);
+        assert_eq!(
+            capture, needs_matching,
+            "exact physical identity for {filter}"
+        );
+        let mut bounced = item(1, -1.0, -1.0);
+        bounced.path = Some(&points);
+        let occupants = capture.then_some(bounced).into_iter();
+        world.update_volume_paths_iter(&[point(), point()], None, occupants);
+        let mut queue = world.events().clone();
+        if capture {
+            let enter = queue.pop().ok_or("missing out-and-back enter")?;
+            let exit = queue.pop().ok_or("missing out-and-back exit")?;
+            assert_eq!(
+                enter.kind,
+                EventKind::EnterVolume,
+                "earliest edge for {filter}"
+            );
+            assert_eq!(exit.kind, EventKind::ExitVolume, "last edge for {filter}");
+            assert_eq!(enter.key, "duck_1", "physical actor for {filter}");
+        }
+        assert!(queue.is_empty(), "no spurious edges for {filter}");
+    }
+    Ok(())
 }

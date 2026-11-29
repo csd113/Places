@@ -167,6 +167,7 @@ impl PreparedPhysics {
             game.entities().escalators(),
             game.entities().escalator_frame_seconds(),
         );
+        self.sync_trigger_demand(game);
         self.world.step_with_player_velocity(
             seconds,
             player_context(game),
@@ -211,30 +212,25 @@ impl PreparedPhysics {
         self.update_triggers(game, false);
     }
 
-    pub(super) fn update_triggers(&mut self, game: &mut Game, seed: bool) {
-        self.trigger_bodies.clear();
+    fn sync_trigger_demand(&mut self, game: &Game) {
+        let instances = self
+            .authored
+            .iter()
+            .map(|(_, instance, _)| instance.as_str());
         self.world
-            .for_each_trigger_body(|body| self.trigger_bodies.push(body));
-        let bodies = self.trigger_bodies.iter().filter_map(|body| {
-            // Prepared placements are in ascending source-index (key) order.
-            let index = self
-                .authored
-                .binary_search_by_key(&body.key, |(key, _, _)| *key)
-                .ok()?;
-            let (_, instance, asset) = self.authored.get(index)?;
-            Some(crate::engine::entities::ResolvedTriggerBody {
-                body,
-                instance,
-                asset,
-            })
-        });
-        game.entities_mut().observe_physical_bodies(bodies.clone());
-        let occupants = bodies.map(crate::engine::entities::ResolvedTriggerBody::trigger_item);
+            .set_capture_trigger_paths(game.entities().needs_item_trigger_paths(instances));
+    }
+
+    pub(super) fn update_triggers(&mut self, game: &mut Game, seed: bool) {
         if seed {
-            game.seed_volume_occupants_iter(occupants);
-        } else {
-            game.update_volume_occupants_iter(occupants);
+            self.sync_trigger_demand(game);
         }
+        game.publish_item_observations(
+            &self.world,
+            &mut self.trigger_bodies,
+            |key| placement_identity(&self.authored, key),
+            seed,
+        );
         let held = self.world.held().and_then(|key| {
             self.authored
                 .iter()
@@ -243,4 +239,13 @@ impl PreparedPhysics {
         });
         game.entities_mut().observe_held_item(held);
     }
+}
+
+fn placement_identity(authored: &[(u64, String, String)], key: u64) -> Option<(&str, &str)> {
+    // Prepared placements are in ascending source-index (key) order.
+    let index = authored
+        .binary_search_by_key(&key, |(body_key, _, _)| *body_key)
+        .ok()?;
+    let (_, instance, asset) = authored.get(index)?;
+    Some((instance, asset))
 }

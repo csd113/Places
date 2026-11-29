@@ -121,6 +121,9 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Skip full prop movement histories when no trigger needs them, without changing
+  what scripts and the Tall Guest can observe. Mac tests saved 3.90–5.93 µs of
+  CPU time per frame in the affected scenes.
 - Skip redundant NPC state rebuilds while preserving pose, route, and fade
   updates. Two Mac Quick Test workloads measured 22–34% less CPU time for
   state publication and route/fade handling, with no proven overall FPS gain.
