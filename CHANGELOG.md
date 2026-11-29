@@ -121,6 +121,9 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Skip prop-water scans on maps with no authored water volumes. The 72-crate
+  dry Mac test cut targeted CPU time from 0.977 to 0.473 µs per frame.
+  Existing wet/dry transitions and behavior with disabled water were retained.
 - Share visibility setup across flashlight rays without changing ray results
   or NPC responses. The Mac test with 9–10 responding NPCs saved 10.4 µs per
   frame as a median paired change, with no material whole-frame regression
