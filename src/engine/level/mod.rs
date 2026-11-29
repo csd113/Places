@@ -598,6 +598,10 @@ const fn default_true() -> bool {
 }
 
 impl WaterVolumeDef {
+    pub(crate) fn instance_id(index: usize) -> String {
+        format!("water_{}", index.saturating_add(1))
+    }
+
     /// Footprint as `(x0, x1, z0, z1)`, normalised.
     ///
     /// A rectangle's fallback `0.0` extent or a circle's fallback `0.0` radius
@@ -2272,6 +2276,13 @@ pub struct TriggerVolumeDef {
 }
 
 impl TriggerVolumeDef {
+    pub(crate) fn instance_id(&self, index: usize) -> String {
+        authored_instance_id(self.id.as_deref()).map_or_else(
+            || format!("trigger_{}", index.saturating_add(1)),
+            str::to_owned,
+        )
+    }
+
     /// Footprint as `(x0, x1, z0, z1)`, normalised.
     #[must_use]
     pub fn bounds(&self) -> (f32, f32, f32, f32) {
@@ -2657,6 +2668,11 @@ impl DoorDef {
         let yaw = self.rotation_degrees.to_radians();
         (yaw.sin(), yaw.cos())
     }
+}
+
+// Optional authored identities share one blank/whitespace policy with the editor.
+pub(crate) fn authored_instance_id(id: Option<&str>) -> Option<&str> {
+    id.map(str::trim).filter(|trimmed| !trimmed.is_empty())
 }
 
 impl LevelDef {
@@ -8287,28 +8303,24 @@ impl LevelDef {
     /// name. A switchable fixture's id is the name a `toggle` action addresses.
     #[must_use]
     pub fn light_instance_ids(&self) -> Vec<String> {
+        self.light_ids().collect()
+    }
+
+    pub(crate) fn light_ids(&self) -> impl Iterator<Item = String> {
         let mut counters: HashMap<&str, usize> = HashMap::new();
-        self.ceiling_lights
-            .iter()
-            .map(|fixture| {
-                if let Some(id) = fixture
-                    .id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|id| !id.is_empty())
-                {
-                    return id.to_string();
-                }
-                let short = fixture
-                    .fixture
-                    .rsplit(':')
-                    .next()
-                    .unwrap_or(&fixture.fixture);
-                let count = counters.entry(short).or_insert(0);
-                *count = count.saturating_add(1);
-                format!("{short}_{count}")
-            })
-            .collect()
+        self.ceiling_lights.iter().map(move |fixture| {
+            if let Some(id) = authored_instance_id(fixture.id.as_deref()) {
+                return id.to_string();
+            }
+            let short = fixture
+                .fixture
+                .rsplit(':')
+                .next()
+                .unwrap_or(&fixture.fixture);
+            let count = counters.entry(short).or_insert(0);
+            *count = count.saturating_add(1);
+            format!("{short}_{count}")
+        })
     }
 
     /// Stable per-instance id for every trigger volume, in array order.
@@ -8320,27 +8332,17 @@ impl LevelDef {
         self.volumes
             .iter()
             .enumerate()
-            .map(|(index, volume)| {
-                volume
-                    .id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|id| !id.is_empty())
-                    .map_or_else(
-                        || format!("trigger_{}", index.saturating_add(1)),
-                        str::to_string,
-                    )
-            })
+            .map(|(index, volume)| volume.instance_id(index))
             .collect()
     }
 
-    /// Stable per-instance id for every water volume, in array order.
+    /// Positional instance id for every water volume, in array order.
     #[must_use]
     pub fn water_instance_ids(&self) -> Vec<String> {
         self.water
             .iter()
             .enumerate()
-            .map(|(index, _)| format!("water_{}", index.saturating_add(1)))
+            .map(|(index, _)| WaterVolumeDef::instance_id(index))
             .collect()
     }
 

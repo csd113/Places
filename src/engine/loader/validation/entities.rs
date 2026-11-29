@@ -10,7 +10,7 @@ use crate::engine::entities::spawn::{
 };
 use crate::engine::level::{
     ActionDef, ComponentDef, ConditionDef, EventBindingDef, EventKindName, LevelDef,
-    MAX_ACTIONS_PER_SOURCE, MAX_BINDINGS_PER_ENTITY, TriggerVolumeDef,
+    MAX_ACTIONS_PER_SOURCE, MAX_BINDINGS_PER_ENTITY,
 };
 use crate::engine::props::catalog::PropCatalog;
 use glam::Vec3;
@@ -187,7 +187,7 @@ pub(super) fn validate_instance_ids(level: &LevelDef) -> Result<LevelIndex<'_>, 
     for (i, id) in door_ids.iter().enumerate() {
         validate_instance_id(&mut seen, &mut first, id, &format!("Door {i}"), "instance")?;
     }
-    let volume_ids = volume_instance_ids(level);
+    let volume_ids = level.volume_instance_ids();
     for (i, id) in volume_ids.iter().enumerate() {
         validate_instance_id(
             &mut seen,
@@ -477,30 +477,6 @@ fn validate_instance_id<'a>(
     }
     drop(first.insert(trimmed, context.to_string()));
     Ok(())
-}
-
-/// The stable instance id of one authored trigger volume: its own id when
-/// authored, else `trigger_<n>` with `n` the 1-based authored position.
-fn volume_id(index: usize, volume: &TriggerVolumeDef) -> String {
-    volume
-        .id
-        .as_deref()
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .map_or_else(
-            || format!("trigger_{}", index.saturating_add(1)),
-            str::to_string,
-        )
-}
-
-/// Every trigger volume's stable instance id, in authored order.
-fn volume_instance_ids(level: &LevelDef) -> Vec<String> {
-    level
-        .volumes
-        .iter()
-        .enumerate()
-        .map(|(index, volume)| volume_id(index, volume))
-        .collect()
 }
 
 /// Validates one record's components and records the capabilities they grant.
@@ -1081,7 +1057,7 @@ fn authored_bindings(level: &LevelDef) -> Vec<AuthoredBindings<'_>> {
             });
         }
     }
-    let volume_ids = volume_instance_ids(level);
+    let volume_ids = level.volume_instance_ids();
     for (i, volume) in level.volumes.iter().enumerate() {
         if volume.bindings.is_empty() {
             continue;
@@ -2916,7 +2892,7 @@ pub fn validate_installed_item_filters(level: &LevelDef) -> Result<(), String> {
             held: _,
         } = &volume.filter
         {
-            let context = format!("Trigger volume {index} (`{}`)", volume_id(index, volume));
+            let context = format!("Trigger volume {index} (`{}`)", volume.instance_id(index));
             validate_filter_asset(
                 &context,
                 asset_id,
@@ -2953,7 +2929,7 @@ pub(super) fn validate_volumes(level: &LevelDef, index: &LevelIndex<'_>) -> Resu
         ));
     }
     for (i, volume) in level.volumes.iter().enumerate() {
-        let context = format!("Trigger volume {i} (`{}`)", volume_id(i, volume));
+        let context = format!("Trigger volume {i} (`{}`)", volume.instance_id(i));
         validate_volume_filter(&context, level, &volume.filter, index)?;
         if !volume.x.is_finite()
             || !volume.z.is_finite()

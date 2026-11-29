@@ -638,6 +638,14 @@ fn ensure_carrier_override(doc: &Document, id: &str, instance: &Instance) -> Res
     Ok(())
 }
 
+fn removed_light_id(doc: &Document, collection: &str, instance: &str, key: &str) -> Option<String> {
+    if collection != "ceiling_lights" {
+        return None;
+    }
+    let (index, _record) = member(doc.raw(), collection, instance, key)?;
+    doc.reference_identity(ObjectId::Light(index))
+}
+
 pub(super) fn update(
     doc: &Document,
     selected: ObjectId,
@@ -649,6 +657,7 @@ pub(super) fn update(
     let fresh = instantiated(&s, &id, instance.destination, true)?;
     let mut raw = doc.raw().clone();
     let mut overrides = 0_usize;
+    let mut removed_lights = Vec::new();
     for key in COLLECTIONS {
         let previous: Vec<_> = instance
             .baseline
@@ -683,6 +692,7 @@ pub(super) fn update(
                 }
                 *a.get_mut(i).ok_or("Member disappeared")? = v;
             } else {
+                removed_lights.extend(removed_light_id(doc, key, &id, &old.key));
                 drop(a.remove(i));
             }
         }
@@ -696,6 +706,7 @@ pub(super) fn update(
             objects::array_mut(&mut raw, key)?.push(new.record.clone());
         }
     }
+    super::super::document::references::check_deleted_targets(&mut raw, removed_lights)?;
     // Keep deleted-member tombstones in the baseline until the instance detaches.
     let mut baseline = fresh;
     for old in &instance.baseline {

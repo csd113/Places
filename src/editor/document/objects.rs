@@ -649,8 +649,11 @@ pub(in crate::editor) fn add(
 
 pub(super) fn delete(raw: &mut Value, level: &LevelDef, id: ObjectId) -> Result<(), String> {
     super::flicker::check_delete(raw, level, id)?;
-    super::gameplay::pin_gameplay_ids(raw, level)?;
-    if matches!(id, ObjectId::Prop(_)) {
+    if matches!(id, ObjectId::Light(_)) {
+        super::gameplay::pin_light_ids(raw, level)?;
+    } else if matches!(id, ObjectId::Trigger(_)) {
+        super::gameplay::pin_trigger_ids(raw, level)?;
+    } else if matches!(id, ObjectId::Prop(_)) {
         pin_prop_ids(raw, level)?;
     }
     let (collection, index) = id.collection();

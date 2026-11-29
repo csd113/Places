@@ -246,6 +246,7 @@ impl Document {
         }
         objects::delete(&mut raw, self.level(), id)?;
         cleanup_switches(&mut raw)?;
+        super::references::check_deleted_target(&mut raw, self.level(), id)?;
         self.finish_circuit_edit(raw, affected)
     }
 
