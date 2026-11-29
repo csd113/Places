@@ -1,7 +1,7 @@
 //! Script buffers share project conflict checks and atomic publication. Invalid
 //! source may be saved for later editing; Check/Build requires valid Luau.
 
-use super::{Document, persistence};
+use super::{Document, SaveProgress, persistence};
 use crate::engine::project::{ProjectPath, read_bounded_file};
 use crate::engine::scripting::{MAX_SOURCE_BYTES, ScriptSource};
 use std::fs;
@@ -251,10 +251,13 @@ impl Document {
         Ok(())
     }
 
-    pub(super) fn save_scripts(&mut self) -> Result<(), String> {
+    pub(super) fn save_scripts(&mut self, progress: &mut SaveProgress) -> Result<(), String> {
         for script in self.scripts.values_mut().filter(|script| script.is_dirty()) {
-            persistence::atomic_replace(&script.path, script.text.as_bytes())?;
+            persistence::atomic_replace(&script.path, script.text.as_bytes()).map_err(|error| {
+                format!("Could not save script {}: {error}", script.path.display())
+            })?;
             script.disk = script.text.as_bytes().to_vec();
+            progress.saved.push(script.path.clone());
         }
         Ok(())
     }

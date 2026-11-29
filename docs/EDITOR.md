@@ -54,8 +54,13 @@ plus atomic rename. Unknown fields remain intact; the manifest remains byte-for-
 Unsupported versions, duplicate keys, numbers that cannot be preserved exactly,
 external source/manifest changes and unsafe paths are refused. Per-level histories
 and dirty states survive switching. Close/New/Open with unsaved changes offers
-Save, Discard, Cancel; failed saves retain edits. Save-all preflights visited
-sources; an I/O failure may leave an already saved subset, each atomically.
+Save, Discard, Cancel; failed saves retain edits. Places editors share a project
+writer lock from conflict checks through publication. If the project is busy,
+retry. A stale source must be reconciled before saving. Other programs do not
+necessarily honor the lock. Save-all preflights visited sources, but a later
+failure may leave an already saved subset. The save error lists those paths
+and any newly published game-mode copies separately. The terminal has the full
+message if the status bar is too short.
 
 Final build saves all dirty levels and compiles the selected source to its sibling
 `.placesmap`. One job runs at a time. Save is unavailable during compilation;
