@@ -20,6 +20,10 @@ use super::world::{ItemWorld, PlayerContext, Runtime};
 use super::{FIXED_STEP, HOLD_DISTANCE, PICKUP_REACH};
 use crate::engine::collision::DoorCollider;
 
+#[cfg(test)]
+#[path = "../tests/held_hand_clearance.rs"]
+mod tests;
+
 const HOLD_SPEED: f32 = 4.0;
 const SWEEP_MARGIN: f32 = 0.006;
 const CAMERA_RADIUS: f32 = 0.10;
@@ -1338,6 +1342,30 @@ impl Runtime {
         ideal: Vec3,
     ) -> Vec3 {
         let clipped = self.clip_world_center(entry, start, player.eye, ideal);
+        let reach = subtract(ideal, player.eye);
+        let forward = reach.normalize_or_zero();
+        let clearance = entry.radius + SWEEP_MARGIN;
+        // A full-size sweep from the eye can graze scenery entirely behind
+        // both the item and its destination. Keep clipping near the held
+        // body (including table wedges), but don't pull it back toward a
+        // camera-side graze if the direct reach and the actual hand pose are
+        // clear. The real move still sweeps from the current pose.
+        if subtract(ideal, clipped).dot(forward) > clearance
+            && subtract(point(start.translation), clipped).dot(forward) > clearance
+            && self
+                .world
+                .cast_ray(
+                    &Ray::new(vector(player.eye), vector(reach)),
+                    1.0,
+                    true,
+                    self.carry_filter(entry.collider)
+                        .exclude_rigid_body(self.player),
+                )
+                .is_none()
+            && self.hand_center_clear(entry, start, ideal, player.eye)
+        {
+            return ideal;
+        }
         if self.hand_center_clear(entry, start, clipped, player.eye) {
             return clipped;
         }

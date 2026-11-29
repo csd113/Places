@@ -1280,6 +1280,20 @@ impl WgpuCharacters {
             .map(|entry| entry.world_bounds)
     }
 
+    /// Join submitted poses to their actors by the same keys used for draws.
+    /// This includes runtime entries and excludes any failed GPU admissions.
+    pub(super) fn posed_characters<'a>(
+        &'a self,
+        scene: &'a CharacterScene,
+    ) -> impl Iterator<Item = (&'a Character, Aabb)> + 'a {
+        self.characters.iter().filter_map(move |entry| {
+            entry
+                .key
+                .resolve(scene)
+                .map(|character| (character, entry.world_bounds))
+        })
+    }
+
     /// One character's geometry: its own vertex buffer, the shared index
     /// buffer and one submesh's index range.
     #[must_use]
