@@ -121,6 +121,8 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Check only nearby dormant props for player contact, keeping the exact wake
+  behavior. In two Mac playtests, CPU time for this check fell by 19–47%.
 - Refresh only changed collision bounds during ordinary physics steps. Mac
   playtests measured 83–84% less CPU time for this refresh, with no proven
   overall FPS gain. Carrying, crouching, and ray queries keep their existing

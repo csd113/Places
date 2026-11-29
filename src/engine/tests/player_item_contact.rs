@@ -190,3 +190,117 @@ fn prop_body_dimensions_control_live_item_clearance_and_sweeps() -> Result<(), S
     );
     Ok(())
 }
+
+// Fresh dormant shapes must use the new player hull on the first fractional
+// frame, without waiting for Rapier. Four spheres distinguish an allowed gap,
+// deep penetration, an AABB-only corner and distant geometry, with no assets.
+#[test]
+fn first_player_wake_uses_live_stance_enablement_and_exact_contact() -> Result<(), String> {
+    let mut world = ItemWorld::default();
+    let standing = PlayerContext {
+        half: 0.4,
+        eye: Vec3::new(0.0, 1.6, 0.0),
+        feet: Vec3::ZERO,
+        height: 1.8,
+        view: Vec3::X,
+        yaw: 0.0,
+        active: true,
+    };
+    let crouched = PlayerContext {
+        height: 0.9,
+        eye: Vec3::new(0.0, 0.8, 0.0),
+        ..standing
+    };
+    let disabled = PlayerContext {
+        active: false,
+        ..standing
+    };
+    world.sync_context(disabled, &[]);
+    let bounds = (Vec3::splat(-0.2), Vec3::splat(0.2));
+    for (key, motion, center) in [
+        (4, BodyMotion::Dynamic, Vec3::new(0.0, 1.4, 4.0)),
+        (3, BodyMotion::Dynamic, Vec3::new(0.59, 1.4, 0.59)),
+        (2, BodyMotion::Dynamic, Vec3::new(-0.58, 1.4, 0.0)),
+        (1, BodyMotion::Kinematic, Vec3::new(0.605, 1.4, 0.0)),
+    ] {
+        world.spawn_authored(
+            key,
+            &PhysicsDef {
+                motion,
+                shape: Some(ShapeDef::Sphere { radius: 0.2 }),
+                ..PhysicsDef::default()
+            },
+            bounds,
+            center,
+            0.0,
+            1.0,
+        )?;
+    }
+    let interval = FIXED_STEP * 0.5;
+    world.step(interval, disabled, &[]);
+    assert!(
+        world.body_is_dormant(1),
+        "an inactive player cannot wake items"
+    );
+    world.step(interval, crouched, &[]);
+    assert!(
+        world.body_is_dormant(1),
+        "the crouched hull is below the item"
+    );
+    world.step(interval, standing, &[]);
+    assert_eq!(
+        world.stats().substeps,
+        0,
+        "wake must precede the first solve"
+    );
+    assert!(
+        !world.body_is_dormant(1),
+        "the first in-margin standing contact wakes a newly inserted kinematic body"
+    );
+    assert!(
+        (2..=4).all(|key| world.body_is_dormant(key)),
+        "the embedded sphere, AABB-only corner and distant sphere must remain dormant"
+    );
+    Ok(())
+}
+
+// The endpoint misses the receiver. A far, active kinematic body lets the
+// two-tick frame run so only the first interpolated player sample can wake it.
+#[test]
+fn player_wake_still_checks_intermediate_fixed_tick_samples() -> Result<(), String> {
+    let mut world = ItemWorld::default();
+    let start = PlayerContext {
+        half: 0.4,
+        eye: Vec3::new(0.0, 1.6, -0.9),
+        feet: Vec3::new(0.0, 0.0, -0.9),
+        height: 1.8,
+        view: Vec3::Z,
+        yaw: 0.0,
+        active: true,
+    };
+    let end = PlayerContext {
+        eye: Vec3::new(0.0, 1.6, 0.9),
+        feet: Vec3::new(0.0, 0.0, 0.9),
+        ..start
+    };
+    let bounds = (Vec3::splat(-0.2), Vec3::splat(0.2));
+    let profile = PhysicsDef {
+        motion: BodyMotion::Kinematic,
+        shape: Some(ShapeDef::Sphere { radius: 0.2 }),
+        ..PhysicsDef::default()
+    };
+    world.spawn(2, &profile, bounds, Vec3::splat(4.0), 0.0, 1.0)?;
+    world.spawn_authored(1, &profile, bounds, Vec3::new(0.605, 0.9, 0.0), 0.0, 1.0)?;
+    world.sync_context(start, &[]);
+    world.step(2.0 * FIXED_STEP, end, &[]);
+    assert_eq!(
+        world.stats().substeps,
+        2,
+        "fixture must run both fixed ticks"
+    );
+    assert!(
+        !world.body_is_dormant(1),
+        "only the interpolated contact before the first tick wakes the receiver"
+    );
+    Ok(())
+}
