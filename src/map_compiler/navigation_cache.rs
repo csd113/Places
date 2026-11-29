@@ -168,21 +168,20 @@ pub(super) fn sibling_warnings<R: std::io::Read + std::io::Seek>(
 
 pub(super) fn prepare(
     request: &BuildRequest,
+    exported: Option<&std::path::Path>,
     level: &LevelDef,
     warnings: &mut Vec<String>,
     decisions: &mut Vec<super::CacheDecision>,
 ) -> Result<(Vec<u8>, NavBakeReport, Vec<u8>), String> {
     let fingerprint = fingerprint(level)?;
     if !request.force {
-        let mut paths = vec![request.out.clone()];
-        paths.extend(super::project::exported_cache(&request.source));
-        for path in paths {
+        for path in std::iter::once(request.out.as_path()).chain(exported) {
             let result = (|| {
-                let mut reader = super::open_package(&path)?;
+                let mut reader = super::open_package(path)?;
                 crate::engine::package::project::select(&mut reader, Some(&level.id))?;
                 let manifest = super::read_manifest(&mut reader)?;
                 let current = read_current(&mut reader, &manifest, &fingerprint)?;
-                super::verify_declared_entries(&path, &manifest)?;
+                super::verify_declared_entries(path, &manifest)?;
                 Ok::<_, String>(current)
             })();
             if let Ok((bytes, cached)) = result {

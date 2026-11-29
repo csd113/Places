@@ -2683,7 +2683,7 @@ fn cycle_dfs(
 }
 
 /// Resolves every authored sound request before compilation or package admission.
-pub(super) fn validate_audio_references(level: &LevelDef) -> Result<(), String> {
+pub fn authored_audio_references(level: &LevelDef) -> Vec<&str> {
     let components = level
         .props
         .iter()
@@ -2750,14 +2750,25 @@ pub(super) fn validate_audio_references(level: &LevelDef) -> Result<(), String> 
                 }
             }),
     );
-    if sounds.is_empty() {
+    sounds
+}
+
+pub(super) fn validate_audio_references(level: &LevelDef) -> Result<(), String> {
+    validate_installed_audio(authored_audio_references(level))
+}
+
+pub fn validate_installed_audio<'a>(
+    sounds: impl IntoIterator<Item = &'a str>,
+) -> Result<(), String> {
+    let mut cues = sounds.into_iter().peekable();
+    if cues.peek().is_none() {
         return Ok(());
     }
     let root = crate::engine::assets::resolve_asset_root().ok_or_else(|| {
         "Authored audio requires an installed assets/audio/catalog.json".to_string()
     })?;
     let catalog = crate::engine::audio::AudioCatalog::load(&root)?;
-    for sound in sounds {
+    for sound in cues {
         if !catalog.contains(sound) {
             return Err(format!(
                 "Unknown authored audio cue `{sound}` in assets/audio/catalog.json"
@@ -2856,13 +2867,8 @@ fn validate_volume_filter(
     else {
         return Ok(());
     };
-    if let Some(asset_id) = asset
-        && (!crate::engine::assets::is_valid_asset_id(asset_id)
-            || !PropCatalog::load_default().contains(asset_id))
-    {
-        return Err(format!(
-            "{context} filter names unknown item asset `{asset_id}`"
-        ));
+    if let Some(asset_id) = asset {
+        validate_filter_asset(context, asset_id, &PropCatalog::load_default())?;
     }
     if let Some(instance_id) = instance {
         let ids = level.prop_instance_ids();
@@ -2883,6 +2889,39 @@ fn validate_volume_filter(
             return Err(format!(
                 "{context} filter asset and instance selectors refer to different item types"
             ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_filter_asset(
+    context: &str,
+    asset_id: &str,
+    catalog: &PropCatalog,
+) -> Result<(), String> {
+    if !crate::engine::assets::is_valid_asset_id(asset_id) || !catalog.contains(asset_id) {
+        return Err(format!(
+            "{context} filter names unknown item asset `{asset_id}`"
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_installed_item_filters(level: &LevelDef) -> Result<(), String> {
+    let mut catalog = None;
+    for (index, volume) in level.volumes.iter().enumerate() {
+        if let crate::engine::level::TriggerFilterDef::Item {
+            asset: Some(asset_id),
+            instance: _,
+            held: _,
+        } = &volume.filter
+        {
+            let context = format!("Trigger volume {index} (`{}`)", volume_id(index, volume));
+            validate_filter_asset(
+                &context,
+                asset_id,
+                catalog.get_or_insert_with(PropCatalog::load_default),
+            )?;
         }
     }
     Ok(())

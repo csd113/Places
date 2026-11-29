@@ -11,7 +11,10 @@ mod validation;
 pub(super) use validation::props::validate_prop_physics;
 pub(crate) use validation::validation_has_checkpoints;
 pub use validation::{MAX_LIFETIME_SECONDS, validate_level};
-pub(crate) use validation::{point_buried_in_wall, script_calls};
+pub(crate) use validation::{
+    authored_audio_references, point_buried_in_wall, script_calls, validate_installed_audio,
+    validate_live_level_assets,
+};
 
 /// Re-exported so the rest of the crate keeps its historical import paths.
 pub use crate::engine::materials::{

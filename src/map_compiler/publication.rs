@@ -1,10 +1,12 @@
 //! Shared editable-input and destination guards, checked again after encoding.
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::engine::package::{hash, project};
-use crate::engine::project::{ProjectFolder, ProjectPath};
+use crate::engine::package::{
+    hash,
+    project::{CapturedMembers, CapturedSources, SourceFiles},
+};
+use crate::engine::project::{ProjectFolder, ProjectManifest, read_bounded_file};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct FileIdentity {
@@ -56,41 +58,178 @@ fn destination_path(path: &Path) -> Result<PathBuf, String> {
         .join(path.file_name().ok_or("Output has no filename")?))
 }
 
+pub(super) struct ProjectInputs {
+    input: PathBuf,
+    pub folder: ProjectFolder,
+    pub files: SourceFiles,
+    audio: std::collections::BTreeSet<String>,
+}
+
+impl ProjectInputs {
+    pub(super) fn capture(
+        source: &Path,
+        retain: impl Fn(&ProjectManifest, &str) -> bool,
+    ) -> Result<(Self, CapturedMembers), String> {
+        let (folder, manifest_bytes) = ProjectFolder::open_snapshot(source)?;
+        let captured = CapturedSources::capture(
+            &folder,
+            manifest_bytes,
+            retain,
+            &super::progress::check_cancelled,
+        )?;
+        Ok((
+            Self {
+                input: source.into(),
+                folder,
+                files: captured.files,
+                audio: captured.audio,
+            },
+            captured.members,
+        ))
+    }
+
+    pub(super) fn member(
+        &self,
+        id: Option<&str>,
+        members: &mut CapturedMembers,
+    ) -> Result<super::project::SourceSnapshot, String> {
+        let selected = self.folder.manifest().level(id)?;
+        let level = members
+            .remove(&selected.id)
+            .ok_or("Missing captured level")?;
+        let bytes = self
+            .files
+            .get(&selected.source)
+            .ok_or("Missing captured level source")?;
+        super::project::captured_member(&self.folder, level.into_level(bytes, &self.files)?, bytes)
+    }
+
+    pub(super) fn check(&self) -> Result<(), String> {
+        crate::engine::loader::validate_installed_audio(self.audio.iter().map(String::as_str))?;
+        if !CapturedSources::unchanged(
+            &self.input,
+            &self.folder,
+            &self.files,
+            &super::progress::check_cancelled,
+        )? {
+            return Err(input_changed());
+        }
+        super::progress::check_cancelled()
+    }
+}
+
 enum Inputs {
-    Project(PathBuf, Box<ProjectFolder>, BTreeMap<ProjectPath, Vec<u8>>),
+    Project(Box<ProjectInputs>),
     Standalone(PathBuf, FileIdentity),
 }
 
 pub(super) struct Guard {
     inputs: Inputs,
+    destination: Destination,
+}
+
+pub(super) struct Destination {
     out: PathBuf,
-    destination: PathBuf,
+    canonical: PathBuf,
     original: Option<FileIdentity>,
+}
+
+impl Destination {
+    pub(super) fn new(out: &Path) -> Result<Self, String> {
+        Ok(Self {
+            out: out.into(),
+            canonical: destination_path(out)?,
+            original: output_identity(out)?,
+        })
+    }
+
+    pub(super) fn check(&self) -> Result<(), String> {
+        super::progress::check_cancelled()?;
+        if destination_path(&self.out)? != self.canonical
+            || output_identity(&self.out)? != self.original
+        {
+            return Err(
+                "Compiler destination changed during compilation; external work retained".into(),
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn protect_project(&self, inputs: &ProjectInputs) -> Result<(), String> {
+        for path in inputs.files.keys() {
+            super::progress::check_cancelled()?;
+            self.reject_alias(&inputs.folder.resolve(path)?)?;
+        }
+        Ok(())
+    }
+
+    fn reject_alias(&self, source: &Path) -> Result<(), String> {
+        reject_alias(source, &self.canonical, self.original.as_ref())
+    }
 }
 
 impl Guard {
     pub(super) fn new(source: &Path, out: &Path) -> Result<Self, String> {
-        let destination = destination_path(out)?;
-        let original = output_identity(out)?;
-        let inputs = if super::project::is_project(source) {
-            let folder = ProjectFolder::open(source)?;
-            let sources = project::snapshot(&folder, &super::progress::check_cancelled)?;
-            for path in sources.keys() {
-                reject_alias(&folder.resolve(path)?, &destination, original.as_ref())?;
-            }
-            Inputs::Project(source.into(), Box::new(folder), sources)
+        Self::capture(source, out, |_, _| false).map(|(guard, _)| guard)
+    }
+
+    pub(super) fn capture(
+        source: &Path,
+        out: &Path,
+        retain: impl Fn(&ProjectManifest, &str) -> bool,
+    ) -> Result<(Self, CapturedMembers), String> {
+        let destination = Destination::new(out)?;
+        let (inputs, members) = if super::project::is_project(source) {
+            let (inputs, members) = ProjectInputs::capture(source, retain)?;
+            destination.protect_project(&inputs)?;
+            (Inputs::Project(Box::new(inputs)), members)
         } else {
             let canonical = fs::canonicalize(source).map_err(|e| e.to_string())?;
-            reject_alias(&canonical, &destination, original.as_ref())?;
+            destination.reject_alias(&canonical)?;
             let identity = output_identity(&canonical)?.ok_or("Source disappeared")?;
-            Inputs::Standalone(source.into(), identity)
+            (
+                Inputs::Standalone(source.into(), identity),
+                CapturedMembers::new(),
+            )
         };
-        Ok(Self {
-            inputs,
-            out: out.into(),
-            destination,
-            original,
-        })
+        Ok((
+            Self {
+                inputs,
+                destination,
+            },
+            members,
+        ))
+    }
+
+    pub(super) fn project(&self) -> Option<&ProjectInputs> {
+        match &self.inputs {
+            Inputs::Project(inputs) => Some(inputs),
+            Inputs::Standalone(..) => None,
+        }
+    }
+
+    pub(super) fn member(
+        &self,
+        selected: Option<&str>,
+        members: &mut CapturedMembers,
+    ) -> Result<super::project::SourceSnapshot, String> {
+        match &self.inputs {
+            Inputs::Project(inputs) => inputs.member(selected, members),
+            Inputs::Standalone(path, identity) => {
+                if selected.is_some() {
+                    return Err("--level requires a project folder or places.project.json".into());
+                }
+                let bytes = read_bounded_file(
+                    &identity.canonical,
+                    crate::engine::level::MAX_LEVEL_JSON_BYTES,
+                )?;
+                let snapshot = super::project::standalone(path, &bytes)?;
+                if snapshot.source_hash != identity.hash {
+                    return Err(input_changed());
+                }
+                Ok(snapshot)
+            }
+        }
     }
 
     pub(super) fn check_assets(&self, assets: &super::AssetInputs) -> Result<(), String> {
@@ -100,32 +239,23 @@ impl Guard {
     }
 
     pub(super) fn check(&self) -> Result<(), String> {
-        super::progress::check_cancelled()?;
-        if destination_path(&self.out)? != self.destination
-            || output_identity(&self.out)? != self.original
-        {
-            return Err(
-                "Compiler destination changed during compilation; external work retained".into(),
-            );
-        }
-        let unchanged = match &self.inputs {
-            Inputs::Project(input, folder, sources) => {
-                let current = ProjectFolder::open(input)?;
-                current.root() == folder.root()
-                    && project::snapshot(&current, &super::progress::check_cancelled)? == *sources
-            }
+        self.destination.check()?;
+        match &self.inputs {
+            Inputs::Project(inputs) => inputs.check()?,
             Inputs::Standalone(path, original) => {
-                output_identity(&fs::canonicalize(path).map_err(|e| e.to_string())?)?.as_ref()
-                    == Some(original)
+                if output_identity(&fs::canonicalize(path).map_err(|e| e.to_string())?)?.as_ref()
+                    != Some(original)
+                {
+                    return Err(input_changed());
+                }
             }
-        };
-        if !unchanged {
-            return Err(
-                "Editable input changed during compilation; previous output retained".into(),
-            );
         }
         super::progress::check_cancelled()
     }
+}
+
+fn input_changed() -> String {
+    "Editable input changed during compilation; previous output retained".into()
 }
 
 fn reject_alias(

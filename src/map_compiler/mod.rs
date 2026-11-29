@@ -309,26 +309,71 @@ pub fn build(request: &BuildRequest) -> Result<BuildReport, String> {
     let scope = progress::BuildScope::start(&request.source, request.project_level.as_deref());
     let result = crate::engine::paths::assets()
         .and_then(AssetInputs::read)
-        .and_then(|assets| build_inner(request, &assets, true));
+        .and_then(|assets| build_inner(request, &assets, None));
     scope.finish(&result);
     result
 }
 
-fn build_project_member(
+fn build_captured_member(
     request: &BuildRequest,
     assets: &AssetInputs,
+    snapshot: project::SourceSnapshot,
+    owner: CapturedOwner<'_>,
 ) -> Result<BuildReport, String> {
     let scope = progress::BuildScope::start(&request.source, request.project_level.as_deref());
-    let result = build_inner(request, assets, false);
+    let result = build_inner(request, assets, Some((snapshot, owner)));
     scope.finish(&result);
     result
+}
+
+// Private staged outputs depend on the outer export's live-input guard.
+#[derive(Clone, Copy)]
+enum CapturedOwner<'a> {
+    Staging(&'a crate::engine::package::archive::OwnedStaging),
+    Project(&'a publication::ProjectInputs),
+}
+
+enum BuildPublication<'a> {
+    Live(publication::Guard),
+    Captured(publication::Destination, CapturedOwner<'a>),
+}
+
+impl BuildPublication<'_> {
+    fn check(&self) -> Result<(), String> {
+        match self {
+            Self::Live(guard) => guard.check(),
+            Self::Captured(destination, CapturedOwner::Staging(staging)) => {
+                staging.with_path(|_| destination.check())
+            }
+            Self::Captured(destination, CapturedOwner::Project(inputs)) => {
+                destination.check()?;
+                inputs.check()
+            }
+        }
+    }
+
+    fn check_assets(&self, assets: &AssetInputs) -> Result<(), String> {
+        if !matches!(self, Self::Captured(_, CapturedOwner::Staging(_))) {
+            assets.check()?;
+        }
+        self.check()?;
+        assets.check_reads()
+    }
+
+    fn project(&self) -> Option<&publication::ProjectInputs> {
+        match self {
+            Self::Live(guard) => guard.project(),
+            Self::Captured(_, CapturedOwner::Staging(_)) => None,
+            Self::Captured(_, CapturedOwner::Project(inputs)) => Some(inputs),
+        }
+    }
 }
 
 #[expect(clippy::too_many_lines, reason = "one cohesive build pipeline")]
 fn build_inner(
     request: &BuildRequest,
     asset_inputs: &AssetInputs,
-    check_live_assets: bool,
+    captured: Option<(project::SourceSnapshot, CapturedOwner<'_>)>,
 ) -> Result<BuildReport, String> {
     progress::check_cancelled()?;
     let started = Instant::now();
@@ -344,27 +389,35 @@ fn build_inner(
     let mut warnings = Vec::new();
 
     let _asset_scope = asset_inputs.scope();
-    let publication = publication::Guard::new(&request.source, &request.out)?;
-    let snapshot = project::read_source(&request.source, request.project_level.as_deref())?;
+    let (snapshot, publication) = if let Some((snapshot, owner)) = captured {
+        let destination = publication::Destination::new(&request.out)?;
+        if let CapturedOwner::Project(inputs) = owner {
+            destination.protect_project(inputs)?;
+        }
+        (snapshot, BuildPublication::Captured(destination, owner))
+    } else {
+        let (guard, mut members) =
+            publication::Guard::capture(&request.source, &request.out, |manifest, id| {
+                id == request
+                    .project_level
+                    .as_deref()
+                    .unwrap_or(&manifest.entry_level)
+            })?;
+        let snapshot = guard.member(request.project_level.as_deref(), &mut members)?;
+        (snapshot, BuildPublication::Live(guard))
+    };
     publication::check_map_destination(&request.out, &snapshot.level.id, &snapshot.package_id)?;
     publication.check()?;
-    let source_bytes = snapshot.identity;
     let mut level = snapshot.level;
     let catalog = asset_inputs.catalog();
     admit_build_level(&mut level, &request.variants, catalog)?;
-    let source_hash = sha256_hex(&source_bytes);
+    let source_hash = snapshot.source_hash;
     let asset_root = asset_inputs.root();
     let mut assets = crate::engine::props::PropAssets::with_root(asset_root);
-    let check_publication = || {
-        if check_live_assets {
-            publication.check_assets(asset_inputs)
-        } else {
-            publication.check()?;
-            // A staged member is private. The outer project checks every
-            // member's live inputs together before publishing the archive.
-            asset_inputs.check_reads()
-        }
-    };
+    let check_publication = || publication.check_assets(asset_inputs);
+    let exported_cache = publication
+        .project()
+        .map(|inputs| project::exported_cache(&inputs.folder));
 
     progress::stage("resolving assets and dependency identities");
     let dependencies = collect_dependencies(&level, asset_inputs, &mut warnings)?;
@@ -458,8 +511,13 @@ fn build_inner(
     progress::stage("preparing navigation and collision inputs");
     // Navigation is variant-independent: bake and insert it once, then let
     // every variant reference the same content-addressed blob.
-    let (navigation_bytes, navigation_report, navigation_inputs) =
-        navigation_cache::prepare(request, &level, &mut warnings, &mut cache_decisions)?;
+    let (navigation_bytes, navigation_report, navigation_inputs) = navigation_cache::prepare(
+        request,
+        exported_cache.as_deref(),
+        &level,
+        &mut warnings,
+        &mut cache_decisions,
+    )?;
     // Optional cache diagnostics must not make an otherwise valid large map
     // exceed the compiler-metadata record limit. Such maps can still bake.
     if navigation_cache::fits_provenance_record(navigation_inputs.len()) {
@@ -491,14 +549,14 @@ fn build_inner(
             &mut warnings,
         )
         .or_else(|original| {
-            let Some(exported) = project::exported_cache(&request.source) else {
+            let Some(exported) = exported_cache.as_deref() else {
                 return Err(original);
             };
             if exported == request.out || !exported.is_file() {
                 return Err(original);
             }
             reuse_prepared_lighting(
-                &exported,
+                exported,
                 &lighting_fingerprint,
                 &level,
                 &request.variants,

@@ -116,7 +116,8 @@ fn shared_level_source_checks_preserve_unknown_data_and_reject_invalid_input() -
         "empty optional author is valid"
     );
     assert_eq!(
-        standalone.identity, valid,
+        standalone.source_hash,
+        crate::engine::package::hash::sha256_hex(&valid),
         "standalone identity is exact bytes"
     );
     drop(read_source(&project, Some("entry"))?);

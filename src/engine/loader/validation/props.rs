@@ -94,6 +94,15 @@ pub(super) fn validate_props(level: &LevelDef) -> Result<(), String> {
     let _validated_doors = crate::engine::animated_door::load(level)?;
     crate::engine::escalator::validate(level)?;
     crate::engine::electrical_panel::validate(level)?;
+    validate_character_rigs(level)
+}
+
+pub fn validate_installed_rigs(level: &LevelDef) -> Result<(), String> {
+    let _validated_doors = crate::engine::animated_door::load(level)?;
+    validate_character_rigs(level)
+}
+
+fn validate_character_rigs(level: &LevelDef) -> Result<(), String> {
     let _validated_guests = crate::engine::tall_guest::load(level)?;
     let _validated_feltlings = crate::engine::feltling::load(level)?;
     Ok(())

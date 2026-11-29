@@ -45,7 +45,7 @@ impl Document {
         if !matches!(id, ObjectId::FogRegion(_) | ObjectId::GroundFog(_)) {
             return Err("Select regional or ground fog to edit atmosphere".into());
         }
-        let mut edited = self.selected.raw.clone();
+        let mut edited = self.raw().clone();
         let object = objects::object_mut(&mut edited, id)?;
         if value.is_null() {
             drop(object.remove(key));
