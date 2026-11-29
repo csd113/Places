@@ -12,10 +12,6 @@
 
 ## Release blockers and compact checks
 
-## Internal test-map cleanup
-
-**Next approved task.** Recount the internal demo and benchmark maps and update the inventory. Trace CI, scripts, documentation, release routing, and manual test coverage. Remove only checked-in test maps whose coverage is obsolete or demonstrably duplicated; update references and verify the retained workflows. Keep unique benchmarks and fixtures, public maps, archives, and local or user-authored work. Report what was removed and what remains.
-
 ## Audio, HUD and environment work
 
 ### 62. Give all humanoid NPCs the same default animation set
