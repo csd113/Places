@@ -7,6 +7,7 @@ mod caustics_metadata;
 mod checkpoints;
 mod dense_prop_receivers;
 mod elevator_items;
+mod entity_frame_publication;
 mod entity_routes;
 mod entity_sequences;
 mod essential_recovery;

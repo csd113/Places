@@ -433,6 +433,16 @@ impl Feltling {
         true
     }
 
+    pub(super) fn matches_frame_pose(&self, frame: &EntityFrame) -> bool {
+        frame.transform == Some((self.state.position, self.state.yaw))
+            && frame.rigid_transform == self.attachment
+            && self.animator.matches_articulated_cue(
+                frame.cue.as_ref(),
+                &self.state.clip,
+                self.state.progress,
+            )
+    }
+
     #[must_use]
     pub fn frame(&self) -> EntityFrame {
         EntityFrame {

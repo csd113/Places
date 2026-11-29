@@ -3946,6 +3946,25 @@ impl CharacterAnimator {
             .collect()
     }
 
+    /// Tests the exact gameplay-owned pose without copying the local joints.
+    pub(crate) fn matches_articulated_cue(
+        &self,
+        cue: Option<&crate::engine::entity::PoseCue>,
+        clip: &str,
+        clip_progress: f32,
+    ) -> bool {
+        use crate::engine::entity::PoseCue;
+        matches!(cue, Some(PoseCue::Articulated { name, progress, joints })
+        if name == clip
+            && progress.to_bits() == clip_progress.to_bits()
+            && joints.len() == self.pose.len()
+            && joints.iter().zip(&self.pose).all(|(joint, local)| {
+                joint.translation == local.translation
+                    && joint.rotation == local.rotation
+                    && joint.scale == local.scale
+            }))
+    }
+
     /// Changes one model-space joint transform, preserving parent ownership.
     /// Invalid or singular transforms leave the current pose intact.
     pub fn set_node_global(&mut self, name: &str, global: Mat4) -> bool {
