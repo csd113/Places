@@ -121,6 +121,10 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Refresh only changed collision bounds during ordinary physics steps. Mac
+  playtests measured 83–84% less CPU time for this refresh, with no proven
+  overall FPS gain. Carrying, crouching, and ray queries keep their existing
+  update timing.
 - Skip physics solver profile checks for props whose masses cannot qualify.
   Mac playtests measured 72–75% less CPU time for profile selection, with no
   proven overall FPS gain or change to the solver’s decisions.

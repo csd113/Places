@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use glam::{Quat, Vec3};
 use rapier3d::parry::shape::TriMeshFlags;
+use rapier3d::parry::utils::PoseOpt;
 use rapier3d::prelude::CoefficientCombineRule;
 use rapier3d::prelude::{
     ActiveHooks, Collider, ColliderBuilder, ColliderHandle, MassProperties, PhysicsWorld, Pose,
@@ -44,6 +45,21 @@ pub(super) fn refresh_collider(world: &mut PhysicsWorld, handle: ColliderHandle)
             collider.compute_aabb(),
         );
     }
+}
+
+/// Publish an out-of-step collider edit without consuming Rapier's solver flags.
+pub(super) fn publish_query_collider(world: &mut PhysicsWorld, handle: ColliderHandle) {
+    if let Some(collider) = world.colliders.get(handle)
+        && let Some(parent) = collider.parent().and_then(|body| world.bodies.get(body))
+    {
+        let current = collider.position_wrt_parent().prepend_to(parent.position());
+        if current != *collider.position()
+            && let Some(changed) = world.colliders.get_mut(handle)
+        {
+            changed.set_position(current);
+        }
+    }
+    refresh_collider(world, handle);
 }
 
 pub(super) const fn vector(value: Vec3) -> Vector {
