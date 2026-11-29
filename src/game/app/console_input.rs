@@ -116,6 +116,8 @@ impl FrameLoop<'_> {
             return true;
         }
         if let Some(command) = self.console.handle_event(event) {
+            // `physics step` can solve before the regular item update.
+            self.sync_item_contact_history();
             self.console_runtime.execute(
                 command,
                 &mut self.console,

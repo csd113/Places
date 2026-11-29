@@ -6,7 +6,10 @@ use std::time::Instant;
 use glam::Vec3;
 
 use super::FrameLoop;
-use crate::engine::{level::LevelDef, physics::PlayerContext};
+use crate::engine::{
+    level::LevelDef,
+    physics::{ContactHistory, PlayerContext},
+};
 use crate::game::AppState;
 
 #[derive(Clone, Copy)]
@@ -742,6 +745,24 @@ impl FrameLoop<'_> {
         );
     }
 
+    pub(super) fn sync_item_contact_history(&mut self) {
+        // Any world-event snapshot can include both histories even with
+        // per-frame body tracing disabled. The trace sink can fail at runtime.
+        let demand = if self.trace.is_recording() {
+            ContactHistory::PairsAndImpulses
+        } else if self
+            .items
+            .miniatures
+            .as_ref()
+            .is_some_and(super::mannequin_bowling::Rack::has_standing_pin)
+        {
+            ContactHistory::Impulses
+        } else {
+            ContactHistory::None
+        };
+        self.items.world.set_contact_history(demand);
+    }
+
     pub(crate) fn update_physical_items(&mut self) {
         let delta = if self.simulation_active() {
             self.items
@@ -772,6 +793,7 @@ impl FrameLoop<'_> {
             },
         );
         self.sync_item_trigger_demand();
+        self.sync_item_contact_history();
         self.items.world.step_with_player_velocity(
             delta,
             context,
@@ -820,7 +842,7 @@ impl FrameLoop<'_> {
             self.observe_held_item();
             self.trace_world("item_auto_dropped");
         }
-        if self.items.trace_bodies {
+        if self.items.trace_bodies && self.trace.will_record("physics_frame") {
             self.trace.record("physics_frame", self.load_generation, &serde_json::json!({"frame": self.game.frame_count(), "held": self.items.world.held(), "stats": stats, "bodies": self.items.world.snapshots(), "contacts": self.items.world.contact_pairs(), "contact_impulses": self.items.world.contact_impulses()}).to_string());
         }
         if let Some(file) = self.items.log.as_mut()

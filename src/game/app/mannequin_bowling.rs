@@ -26,6 +26,12 @@ pub(super) struct Rack {
     balls: Vec<u64>,
 }
 
+impl Rack {
+    pub(super) fn has_standing_pin(&self) -> bool {
+        self.pins.iter().any(|pin| !pin.ragdolled)
+    }
+}
+
 fn proxy(group: &str) -> PhysicsDef {
     let part = |offset, half_extents| CompoundPart {
         offset,
@@ -212,7 +218,7 @@ impl FrameLoop<'_> {
         let Some(mut rack) = self.items.miniatures.take() else {
             return;
         };
-        let contacts = if rack.pins.iter().any(|pin| !pin.ragdolled) {
+        let contacts = if rack.has_standing_pin() {
             self.items.world.contact_impulses()
         } else {
             Vec::new()

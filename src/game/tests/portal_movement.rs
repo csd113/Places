@@ -481,6 +481,9 @@ fn replay_carry_jump(
             );
             return Ok((game.player_position.z, game.feet_y()));
         }
+        if hitch_frame && matches!(witness, JumpWitness::Push) {
+            items.set_contact_history(crate::engine::physics::ContactHistory::Impulses);
+        }
         items.step_with_player_velocity(raw_delta, context, &[], game.airborne_velocity());
         if hitch_frame && matches!(witness, JumpWitness::Push) {
             assert!(
