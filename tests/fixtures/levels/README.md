@@ -1,23 +1,68 @@
-# Engine regression scenes
+# Internal test maps
 
-These are functional test inputs, outside the playable lineup and distribution.
-Preserve the intended positive and negative controls when changing a fixture.
+These authored levels sit outside the playable release roster. Many have
+manual or native checks that complement smaller CPU tests. Preserve negative
+and boundary controls even when they are not playable.
 
-- `movement_test`, `level0_pit`, `vertical_diagnostic`: controller steps,
-  slopes, jumps, water, ladders, swept reset triggers and height limits.
-- `geometry_*`, `repair/`, `invalid/`: checker positives, planted errors and
-  loader-negative controls. `invalid/geometry_invalid` must fail compilation.
-- `prop_showcase`, `prop_stress`, `entity_showcase`, `halloween_entities`:
-  geometry, batching, collision, clip/pose/routes and component behavior.
-- `capacity_dense`, `capacity_beyond_former_limits`: count, batching and u32
-  material boundaries. The synthetic-ID boundary witness is CPU-only.
-- `lighting_*`, `water_transmission`, `rendering_diagnostic`,
-  `fog_void_validation`, `round_pool_and_proximity_fade`: named transport,
-  isolation, decals, fog, water and alpha controls.
-- `material_transport`, `architecture_before`, `architecture_after`: compact
-  extracted controls for source colour, glass coverage, dependency closure,
-  unchanged traversal and passable decorative refinements.
-- `office_asset_review`, `outdoor_kit_showcase`: focused asset-family QA.
+## Counting
+
+Count Git-tracked JSON documents with `schema: "places-level"`, once per
+source path. In `projects/`, use the members declared by each tracked
+`places.project.json`. Exclude the release allowlist, bundled menu,
+`places-mall`, `underground-mall` and archives. In `tests/fixtures/`, count
+level sources recursively in `levels/`, `native/` and `feltling/`, not project
+or camera manifests, action scripts, generated packages or untracked content.
+
+This gives **16 levels in 11 dedicated projects and 54 fixture levels**
+(43 engine, 10 native, one Feltling). The ten projects in the older inventory
+contain 15 levels by these rules. Encounter Lab adds the sixteenth.
+
+## Dedicated projects
+
+| Project | Levels | Distinct check |
+| --- | ---: | --- |
+| [Celestial Placement](../../../projects/celestial-placement) | 3 | East/west sun and moon direction and shadow controls |
+| [Elevator Lab](../../../projects/elevator-lab) | 2 | Physical shaft, stacked landings and in-transit checkpoint rollback |
+| [Elevator Links](../../../projects/elevator-links) | 2 | Same-height logical destinations, annex returns, passenger and item custody, door safety and cancellation |
+| [Encounter Lab](../../../projects/encounter-lab) | 1 | Two zombie spawn zones, optional companion and death/reset |
+| [Janitor Supplies / Maintenance](../../../projects/janitor-supplies) | 2 | Static asset preview and switch, pickup and physics reset controls |
+| [Mannequin Appearances](../../../projects/mannequin-appearances) | 1 | Appearance presets across animation, spawning and ragdolls |
+| [Mannequin R2 Review](../../../projects/mannequin-r2-review) | 1 | Ordered clips, loop policies, socket offsets and authored handling/locomotion comparisons |
+| [Movement Gym](../../../projects/movement-gym) | 1 | Stairs, slopes, steps, acceleration and blocked unduck |
+| [Performance Lab](../../../projects/performance-lab) | 1 | Repeatable contact groups, actor/spawn/lifetime load and timing views |
+| [Ragdoll Lab](../../../projects/ragdoll-lab) | 1 | Wall/stair/prop contacts, eight-body load, socket release and reset |
+| [Shadow Gallery](../../../projects/shadow-only-review) | 1 | Placed and spawned hidden meshes casting shadows, range, mirrors, occlusion and interaction |
+
+## Fixtures
+
+**Engine (43).** Filenames below omit `.json`.
+
+- Movement, collision and recovery — `movement_test`, `level0_pit`,
+  `vertical_diagnostic`, `body_contact_native`, `terrain_side_contact_native`,
+  `escape_recovery_native`, `editor_trim_contacts`, `test_room`.
+- Geometry — `geometry_intentional`, `geometry_broken`,
+  `repair/{clean,gap_review,wall_step_x,wall_step_z}`,
+  `invalid/geometry_invalid`. The last must fail production source validation.
+- Entities, navigation and budgets — `entity_showcase`, `halloween_entities`,
+  `prop_showcase`, `prop_stress`, `navigation_layers`, `shared_ai_acceptance`,
+  `shared_ai_layers_acceptance`, `capacity_dense`, `capacity_beyond_former_limits`.
+  The latter is a CPU-only synthetic-ID/u32 boundary witness.
+- Lighting and graphics — `elevator_dark`, `elevator_dark_lit`,
+  `elevator_light_screen`, `lighting_contact_walls`, `lighting_diagnostic`,
+  `lighting_isolation`, `lighting_quality`, `lighting_repair_cases`,
+  `material_transport`, `graphics_fixture_contract`, `rendering_diagnostic`,
+  `fog_void_validation`, `round_pool_and_proximity_fade`, `water_transmission`,
+  `water_flow`.
+- Architecture and assets — `architecture_before`, `architecture_after`,
+  `office_asset_review`, `outdoor_kit_showcase`.
+
+**Native (10).** `birthday-light-response.json`, `developer-console.level.json`,
+`item-physics.level.json`, `item-surfaces.level.json`, `sound.level.json`,
+`sound-stress.level.json` and the [four issue 24 controls](../native/issue24-assets).
+The engine fixtures with their own native cameras still count as engine
+fixtures, not a second time here.
+
+**Feltling (1).** [Feltling guide fixture](../feltling/levels/feltling_guide.json).
 
 The maintained Home and Pool levels are `projects/environments/levels/home.json`
 and `projects/environments/levels/pool.json`.
