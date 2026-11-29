@@ -684,7 +684,11 @@ fn missed_bottle_pair(
         },
     ];
     commit_witnesses(&mut contacts, &mut runtime.breakables, &runtime.entries);
-    runtime.collect_impacts(&world.surface_materials, &contacts);
+    runtime.collect_impacts(
+        &world.surface_materials,
+        &contacts,
+        crate::engine::physics::ContactHistory::None,
+    );
     assert!(runtime.impacts.is_empty(), "no ordinary graph event");
     runtime.collect_missed_bottle_impacts(&world.surface_materials, &mut contacts);
     assert_eq!(runtime.impacts.len(), 1, "one event for the same CCD pair");

@@ -121,6 +121,11 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Record optional physics contact history only when bowling or native traces
+  need it. The Mac stacked-crate test kept the same 24 solver contacts and
+  cut the contact pass from 6.29 to 5.02 µs per frame with no rack or trace.
+  Bowling chain hits and sampled trace records matched. No overall FPS gain
+  was demonstrated.
 - Reuse collision setup across Feltlings and Tall Guests and skip work when
   there are no actors to update. On the Mac test with seven Feltlings and
   two Tall Guests, creature updates saved about 58 µs per frame and body
