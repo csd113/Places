@@ -30,7 +30,7 @@ use super::collision::{
 };
 use super::config::{BodyMotion, PhysicsDef, validate_reset_group};
 use super::contact_solver::ContactSolver;
-use super::contacts::ContactOnsets;
+use super::contacts::{ContactHistory, ContactImpulse, ContactOnsets, FrameContacts};
 use super::hold::HeldItem;
 use super::impacts::{
     ImpactAudio, ImpactBudget, ImpactEvent, ImpactMotion, QueuedImpact, SurfaceMaterial,
@@ -51,7 +51,6 @@ mod snapshot;
 const MAX_SUBSTEPS: usize = 12;
 const MAX_FRAME_SECONDS: f32 = 0.1;
 const MAX_IMPACTS: usize = 32;
-const MAX_CONTACT_PAIRS: usize = 256;
 const MAX_FIXED_PROP_SHAPES: usize = 1024;
 // Articulated ragdolls use bits 6 and above.
 const LOOSE_ITEM_GROUP: Group = Group::GROUP_5;
@@ -231,14 +230,6 @@ impl Default for PhysicsStats {
     }
 }
 
-/// Positive solved item-pair impulse, maximized across this frame's substeps.
-/// Speculative geometry with zero solver impulse is excluded.
-#[derive(Debug, Clone, Copy, Serialize)]
-pub struct ContactImpulse {
-    pub pair: [u64; 2],
-    pub impulse: f32,
-}
-
 /// Explicit world-clock controls. Player and carry controls use real frame time.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct SimulationState {
@@ -341,8 +332,7 @@ pub(super) struct Runtime {
     retired_break_parts: Vec<u64>,
     impact_budget: ImpactBudget,
     contact_onsets: ContactOnsets,
-    frame_contacts: Vec<[u64; 2]>,
-    frame_contact_impulses: Vec<ContactImpulse>,
+    frame_contacts: FrameContacts,
     pub wake_sweeps: Vec<WakeSweep>,
     pub wake_targets: Vec<WakeTarget>,
     pub recovery: RecoveryState,
@@ -371,6 +361,7 @@ pub struct ItemWorld {
     pub(super) recovery_space: RecoverySpace,
     pub(super) runtime: Option<Box<Runtime>>,
     capture_trigger_paths: bool,
+    contact_history: ContactHistory,
     pending_player: Option<PlayerContext>,
     pending_doors: Vec<DoorCollider>,
     pub(super) accumulator: f32,
@@ -395,6 +386,7 @@ impl Default for ItemWorld {
             recovery_space: RecoverySpace::default(),
             runtime: None,
             capture_trigger_paths: true,
+            contact_history: ContactHistory::None,
             pending_player: None,
             pending_doors: Vec::new(),
             accumulator: 0.0,
@@ -485,6 +477,7 @@ impl ItemWorld {
             recovery_space: RecoverySpace::from_level(level, walls),
             runtime: None,
             capture_trigger_paths: true,
+            contact_history: ContactHistory::None,
             pending_player: None,
             pending_doors: Vec::new(),
             accumulator: 0.0,
@@ -599,8 +592,7 @@ impl ItemWorld {
                 retired_break_parts: Vec::new(),
                 impact_budget: ImpactBudget::default(),
                 contact_onsets: ContactOnsets::default(),
-                frame_contacts: Vec::with_capacity(MAX_CONTACT_PAIRS),
-                frame_contact_impulses: Vec::with_capacity(MAX_CONTACT_PAIRS),
+                frame_contacts: FrameContacts::default(),
                 wake_sweeps: Vec::new(),
                 wake_targets: Vec::new(),
                 recovery: RecoveryState::default(),
@@ -1062,10 +1054,7 @@ impl ItemWorld {
         }
         let _removed = runtime.world.remove_body(entry.body);
         runtime.contact_onsets.remove_collider(entry.collider);
-        runtime.frame_contacts.retain(|pair| !pair.contains(&key));
-        runtime
-            .frame_contact_impulses
-            .retain(|contact| !contact.pair.contains(&key));
+        runtime.frame_contacts.remove(key);
         runtime
             .impacts
             .retain(|impact| impact.event.key != key && impact.event.other_key != Some(key));
@@ -1407,6 +1396,7 @@ impl ItemWorld {
                     &self.surface_materials,
                     &mut self.stats,
                     alpha,
+                    self.contact_history,
                 );
                 self.simulation.fixed_steps = self.simulation.fixed_steps.saturating_add(1);
                 previous_alpha = alpha;
@@ -1461,6 +1451,7 @@ impl ItemWorld {
                 &self.surface_materials,
                 &mut self.stats,
                 1.0,
+                self.contact_history,
             );
             runtime.populate_counts(&mut self.stats);
             self.stats.step_millis = started.elapsed().as_secs_f64() * 1_000.0_f64;
@@ -1748,24 +1739,27 @@ impl ItemWorld {
         })
     }
 
+    /// Selects history to collect during subsequent regular or explicit steps.
+    /// Changing demand does not discard the previous step's history.
+    pub const fn set_contact_history(&mut self, demand: ContactHistory) {
+        self.contact_history = demand;
+    }
+
     /// Item-only solver contacts accumulated across the latest frame's fixed
-    /// steps, in stable key order. The diagnostic list contains at most 256 pairs.
+    /// steps if pair history was requested, in stable key order (at most 256).
     #[must_use]
     pub fn contact_pairs(&self) -> Vec<[u64; 2]> {
-        self.runtime.as_ref().map_or_else(Vec::new, |runtime| {
-            let mut pairs = runtime.frame_contacts.clone();
-            pairs.sort_unstable();
-            pairs
-        })
+        self.runtime
+            .as_ref()
+            .map_or_else(Vec::new, |runtime| runtime.frame_contacts.pairs())
     }
-    /// At most 256 positive item-pair impulses; allocated only when requested.
+    /// At most 256 finite positive item-pair maxima, in stable key order.
+    /// Empty when the latest frame did not request impulse history.
     #[must_use]
     pub fn contact_impulses(&self) -> Vec<ContactImpulse> {
-        self.runtime.as_ref().map_or_else(Vec::new, |runtime| {
-            let mut contacts = runtime.frame_contact_impulses.clone();
-            contacts.sort_unstable_by_key(|contact| contact.pair);
-            contacts
-        })
+        self.runtime
+            .as_ref()
+            .map_or_else(Vec::new, |runtime| runtime.frame_contacts.impulses())
     }
 }
 
@@ -1819,7 +1813,6 @@ impl PlayerContext {
 impl Runtime {
     fn begin_frame(&mut self, stats: &mut PhysicsStats) {
         self.frame_contacts.clear();
-        self.frame_contact_impulses.clear();
         self.reset_trigger_paths();
         stats.body_count = self.owned_body_count();
         stats.static_colliders = self.static_count;
@@ -1868,6 +1861,7 @@ impl Runtime {
         surface_materials: &SurfaceMaterials,
         stats: &mut PhysicsStats,
         frame_fraction: f32,
+        contact_history: ContactHistory,
     ) {
         stats.recovered_bodies = stats
             .recovered_bodies
@@ -1916,7 +1910,7 @@ impl Runtime {
             &mut self.breakables,
             &self.entries,
         );
-        self.collect_impacts(surface_materials, &bottle_contacts);
+        self.collect_impacts(surface_materials, &bottle_contacts, contact_history);
         self.collect_missed_bottle_impacts(surface_materials, &mut bottle_contacts);
         if self.capture_trigger_paths {
             for entry in self.entries.values_mut() {
@@ -1975,9 +1969,7 @@ impl Runtime {
             entry.reset_trigger_path(self.capture_trigger_paths);
             entry.impact_cooldown = 0.0;
         }
-        self.frame_contacts.retain(|pair| !pair.contains(&key));
-        self.frame_contact_impulses
-            .retain(|contact| !contact.pair.contains(&key));
+        self.frame_contacts.remove(key);
         self.impacts
             .retain(|impact| impact.event.key != key && impact.event.other_key != Some(key));
     }
@@ -2344,6 +2336,7 @@ impl Runtime {
         &mut self,
         surface_materials: &SurfaceMaterials,
         bottle_contacts: &[prop_fracture::bottle_contacts::Witness],
+        contact_history: ContactHistory,
     ) {
         self.contact_onsets.begin_step();
         // Split borrows retain zero-allocation traversal of the solver graph.
@@ -2355,17 +2348,14 @@ impl Runtime {
             let second = self.key_for_collider(contact.collider2);
             let impulse = contact.total_impulse_magnitude();
             let keys = [first, second];
-            let pair = first
-                .or_else(|| self.contact_aliases.get(&contact.collider1).copied())
-                .zip(second.or_else(|| self.contact_aliases.get(&contact.collider2).copied()))
-                .filter(|(a, b)| a != b)
-                .map(|(a, b)| [a.min(b), a.max(b)]);
-            record_frame_contact(
-                &mut self.frame_contacts,
-                &mut self.frame_contact_impulses,
-                pair,
-                impulse,
-            );
+            if contact_history != ContactHistory::None {
+                self.frame_contacts.record(contact_history, impulse, || {
+                    (
+                        first.or_else(|| self.contact_aliases.get(&contact.collider1).copied()),
+                        second.or_else(|| self.contact_aliases.get(&contact.collider2).copied()),
+                    )
+                });
+            }
             if !self
                 .contact_onsets
                 .observe(contact.collider1, contact.collider2, impulse)
@@ -2666,28 +2656,6 @@ fn impact_contact(
         })
         .max_by(|left, right| left.0.total_cmp(&right.0))
         .map(|(_, position, speed, normal)| (position, speed, normal))
-}
-
-fn record_frame_contact(
-    contacts: &mut Vec<[u64; 2]>,
-    impulses: &mut Vec<ContactImpulse>,
-    pair: Option<[u64; 2]>,
-    impulse: f32,
-) {
-    let Some(contact_pair) = pair else { return };
-    if !contacts.contains(&contact_pair) && contacts.len() < MAX_CONTACT_PAIRS {
-        contacts.push(contact_pair);
-    }
-    if impulse.is_finite() && impulse > 0.0 {
-        if let Some(row) = impulses.iter_mut().find(|row| row.pair == contact_pair) {
-            row.impulse = row.impulse.max(impulse);
-        } else if impulses.len() < MAX_CONTACT_PAIRS {
-            impulses.push(ContactImpulse {
-                pair: contact_pair,
-                impulse,
-            });
-        }
-    }
 }
 
 fn inherit_release(entries: &mut BTreeMap<u64, BodyEntry>, key: u64, keys: [Option<u64>; 2]) {

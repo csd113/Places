@@ -6,7 +6,8 @@ use glam::{Quat, Vec3};
 
 use crate::engine::level::LevelDef;
 use crate::engine::physics::{
-    BodyMotion, BodySnapshot, FIXED_STEP, ItemWorld, PhysicsDef, PlayerContext, ShapeDef,
+    BodyMotion, BodySnapshot, ContactHistory, FIXED_STEP, ItemWorld, PhysicsDef, PlayerContext,
+    ShapeDef,
 };
 
 fn player(active: bool) -> PlayerContext {
@@ -71,6 +72,7 @@ fn carry_push_has_one_physical_trajectory_at_all_control_rates() -> Result<(), S
     for active in [false, true] {
         for rate in [30_u16, 60, 120, 144, 240, 480] {
             let mut world = world()?;
+            world.set_contact_history(ContactHistory::Impulses);
             let mut context = player(active);
             spawn(&mut world, 1, 1.0, 0.1, Vec3::new(-1.15, 0.15, 0.0))?;
             spawn(&mut world, 2, 1.0, 0.1, Vec3::new(-0.7, 0.101, 0.0))?;
@@ -176,6 +178,7 @@ fn slow_world_carry_stays_responsive_between_physical_ticks() -> Result<(), Stri
 fn angular_carry_pushes_free_props_but_stops_at_a_supported_jam() -> Result<(), String> {
     for supported in [false, true] {
         let mut world = world()?;
+        world.set_contact_history(ContactHistory::Impulses);
         let mut context = player(false);
         context.eye = Vec3::new(-0.85, 0.2, 0.0);
         context.feet = Vec3::new(-0.85, 0.0, 0.0);

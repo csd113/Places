@@ -18,6 +18,7 @@ pub use activation::ActivationReport;
 pub use config::{
     BodyMotion, CompoundPart, PhysicsDef, PrimitiveShapeDef, ShapeDef, WaterPhysicsDef,
 };
+pub use contacts::{ContactHistory, ContactImpulse};
 pub(crate) use hold::{HeldPlayerContact, HeldPlayerSlide};
 pub(crate) use impacts::ImpactAudio;
 pub use impacts::{ImpactEvent, ImpactRelease, ReleaseIdentity, SurfaceMaterial};
@@ -26,8 +27,8 @@ pub use trigger_path::{ItemPhysicalBody, ItemTriggerBody};
 pub use world::checkpoint;
 pub(crate) use world::prop_fracture;
 pub use world::{
-    BodySnapshot, BodyState, ContactImpulse, ItemPose, ItemWorld, PhysicsStats, PlayerContext,
-    ResetReport, SimulationState,
+    BodySnapshot, BodyState, ItemPose, ItemWorld, PhysicsStats, PlayerContext, ResetReport,
+    SimulationState,
 };
 
 /// Metres per second squared, shared by player and rigid-body gravity.
