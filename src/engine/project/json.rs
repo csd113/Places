@@ -1,4 +1,4 @@
-//! Refuse source values the editor's JSON representation cannot preserve.
+//! Refuse ambiguous JSON and numbers the source representation cannot preserve.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -12,9 +12,8 @@ use serde::de::{self, MapAccess, SeqAccess, Visitor};
 pub fn check_editable_source(bytes: &[u8]) -> Result<(), String> {
     check_number_precision(bytes)?;
     let mut parser = serde_json::Deserializer::from_slice(bytes);
-    let _checked = UniqueKeys::deserialize(&mut parser).map_err(|error| {
-        format!("Cannot safely edit source with duplicate/unsupported JSON: {error}")
-    })?;
+    let _checked = UniqueKeys::deserialize(&mut parser)
+        .map_err(|error| format!("Invalid source JSON: {error}"))?;
     parser.end().map_err(|error| error.to_string())
 }
 
@@ -45,11 +44,10 @@ fn check_number_precision(bytes: &[u8]) -> Result<(), String> {
                 .get(begin..index)
                 .ok_or("Invalid JSON number bounds")?;
             let original = std::str::from_utf8(token).map_err(|error| error.to_string())?;
-            let parsed: serde_json::Number = serde_json::from_slice(token)
-                .map_err(|error| format!("{} ({error})", precision_error()))?;
-            if normalize_number(original)? != normalize_number(&parsed.to_string())? {
-                return Err(precision_error());
-            }
+            check_number(original).map_err(|error| {
+                let field = number_field(bytes.get(..begin).unwrap_or_default());
+                format!("Unsupported numeric precision at {field:?} (byte {begin}): {error}")
+            })?;
             continue;
         }
         index = index.saturating_add(1);
@@ -57,8 +55,76 @@ fn check_number_precision(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn precision_error() -> String {
-    "Unsupported numeric precision: this source contains a number the editor cannot preserve exactly; the source was not changed".into()
+fn check_number(original: &str) -> Result<(), String> {
+    let parsed: serde_json::Number =
+        serde_json::from_str(original).map_err(|error| error.to_string())?;
+    if normalize_number(original)? != normalize_number(&parsed.to_string())? {
+        return Err("number cannot round-trip exactly".into());
+    }
+    Ok(())
+}
+
+// The numeric scan records the byte offset. Recover its JSON Pointer only
+// on failure, so successful validation does not allocate paths for values.
+fn number_field(prefix: &[u8]) -> String {
+    enum Frame<'a> {
+        Object(&'a [u8]),
+        Array(usize),
+    }
+    let mut stack = Vec::new();
+    let mut quoted_at = None;
+    let mut escaped = false;
+    for (index, byte) in prefix.iter().copied().enumerate() {
+        if let Some(start) = quoted_at {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                quoted_at = None;
+                if let Some(Frame::Object(key)) = stack.last_mut()
+                    && prefix
+                        .get(index.saturating_add(1)..)
+                        .into_iter()
+                        .flatten()
+                        .find(|candidate| !candidate.is_ascii_whitespace())
+                        == Some(&b':')
+                {
+                    *key = prefix.get(start..=index).unwrap_or_default();
+                }
+            }
+            continue;
+        }
+        if stack.len() >= 128 && matches!(byte, b'{' | b'[') {
+            return "#".into();
+        }
+        match byte {
+            b'"' => quoted_at = Some(index),
+            b'{' => stack.push(Frame::Object(&[])),
+            b'[' => stack.push(Frame::Array(0)),
+            b'}' | b']' => {
+                let _closed = stack.pop();
+            }
+            b',' => {
+                if let Some(Frame::Array(item)) = stack.last_mut() {
+                    *item = item.saturating_add(1);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut pointer = String::from("#");
+    for item in stack {
+        pointer.push('/');
+        match item {
+            Frame::Object(key) => {
+                let decoded: String = serde_json::from_slice(key).unwrap_or_default();
+                pointer.push_str(&decoded.replace('~', "~0").replace('/', "~1"));
+            }
+            Frame::Array(index) => pointer.push_str(&index.to_string()),
+        }
+    }
+    pointer
 }
 
 /// Decimal normalization compares mathematical values, so 1e-06 and 0.000001
@@ -67,9 +133,7 @@ fn normalize_number(text: &str) -> Result<(bool, String, i64), String> {
     let (mantissa, exponent) = match text.split_once(['e', 'E']) {
         Some((mantissa, exponent)) => (
             mantissa,
-            exponent
-                .parse::<i64>()
-                .map_err(|error| format!("{} ({error})", precision_error()))?,
+            exponent.parse::<i64>().map_err(|error| error.to_string())?,
         ),
         None => (text, 0_i64),
     };
@@ -82,14 +146,13 @@ fn normalize_number(text: &str) -> Result<(bool, String, i64), String> {
     if significant.is_empty() {
         return Ok((false, String::new(), 0));
     }
-    let fraction_count = i64::try_from(fraction.len())
-        .map_err(|error| format!("{} ({error})", precision_error()))?;
+    let fraction_count = i64::try_from(fraction.len()).map_err(|error| error.to_string())?;
     let trailing_count = i64::try_from(leading_trimmed.len().saturating_sub(significant.len()))
-        .map_err(|error| format!("{} ({error})", precision_error()))?;
+        .map_err(|error| error.to_string())?;
     let normalized_exponent = exponent
         .checked_sub(fraction_count)
         .and_then(|value| value.checked_add(trailing_count))
-        .ok_or_else(precision_error)?;
+        .ok_or("decimal exponent is out of range")?;
     Ok((negative, significant.into(), normalized_exponent))
 }
 

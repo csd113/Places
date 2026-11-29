@@ -1,5 +1,3 @@
-pub(super) use crate::engine::project::check_editable_source;
-
 // Bound fragmented JSON before ProjectFolder materializes any raw/typed trees.
 // Charge source/disk/typed storage and two JSON copies conservatively, including
 // Vec growth and map nodes. Quoted punctuation cannot inflate structural counts.

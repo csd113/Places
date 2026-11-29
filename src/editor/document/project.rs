@@ -18,7 +18,8 @@ impl Document {
             source,
             crate::engine::level::MAX_LEVEL_JSON_BYTES,
         )?;
-        let level = member_publication::standalone_level(&bytes)?;
+        let level = member_publication::standalone_level(&bytes)
+            .map_err(|error| format!("{}: {error}", source.display()))?;
         let id = &level.id;
         let mut manifest = self.manifest().clone();
         let target = ProjectPath::new(format!("levels/{id}.json"))?;

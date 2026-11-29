@@ -448,3 +448,57 @@ fn manifest_publication_checks_exact_pretty_bytes_before_replacing_or_staging() 
     );
     Ok(())
 }
+
+// Exercise the final disk boundary independently of the edit gate. Neither
+// stale typed cache nor an otherwise valid project can admit bad raw identity.
+#[test]
+fn save_rechecks_authored_identity_before_replacing_source() -> Result<(), String> {
+    let (_fixture, mut doc) = Project::create("identity")?;
+    let path = doc.project.resolve(&doc.manifest().level(None)?.source)?;
+    let before = read(&path)?;
+    doc.set_crosshair(false)?;
+    let valid = doc.raw().clone();
+    for (field, invalid, message) in [
+        (
+            "name",
+            "é".repeat(129),
+            "package name is longer than 256 bytes",
+        ),
+        (
+            "author",
+            "Bad\nAuthor".into(),
+            "package author contains control characters",
+        ),
+    ] {
+        doc.selected.raw = valid.clone();
+        drop(
+            doc.selected
+                .raw
+                .as_object_mut()
+                .ok_or("Invalid starter scene")?
+                .insert(field.into(), json!(invalid)),
+        );
+        for result in [doc.save(), doc.save_all()] {
+            let error = result
+                .err()
+                .ok_or("Invalid member identity was published")?;
+            assert!(
+                error.contains(&*path.to_string_lossy()) && error.contains(message),
+                "{error}"
+            );
+        }
+        assert_eq!(
+            read(&path)?,
+            before,
+            "failure must leave prior bytes intact"
+        );
+        assert!(doc.selected_is_dirty(), "failure must retain pending edits");
+    }
+    doc.selected.raw = valid;
+    doc.save()?;
+    assert!(
+        !Document::open(doc.root())?.level().crosshair,
+        "valid control saves"
+    );
+    Ok(())
+}
