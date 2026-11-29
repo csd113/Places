@@ -3,7 +3,10 @@
 
 use glam::Vec3;
 
-use super::{CLIP, DEFAULT_RISE, DEFAULT_RISE_END, Dimensions, PITCH_M, RISE_START};
+use super::{
+    CLIP, DEFAULT_RISE, DEFAULT_RISE_END, Dimensions, HALF_WIDTH, LOWER_WELL_END, LOWER_WELL_Y,
+    PITCH_M, RISE_START,
+};
 use crate::engine::gltf::{
     AnimationInterpolation, AnimationPath, PropAnimation, PropAnimationChannel, PropModel,
     PropNode, PropSubmesh, PropVertex,
@@ -79,6 +82,50 @@ pub fn fit_model(source: &PropModel, dimensions: Dimensions) -> Result<PropModel
         reference_speed_mps: None,
         kind: None,
     });
+    Ok(model)
+}
+
+/// Cover the line of sight beneath the cycling comb without altering a tread,
+/// adding a collider, or making the lip taller. The surface is recessed below
+/// the fixed plate, uses its metal material, and stays rigid in both rigs.
+pub fn with_lower_well(mut model: PropModel) -> Result<PropModel, String> {
+    let &metal = model
+        .submeshes
+        .first()
+        .ok_or("Escalator has no metal shell")?;
+    let fixed = add_node(&mut model, Vec3::ZERO)?;
+    let start = RISE_START - 0.006;
+    let [front_left, rear_left, rear_right, front_right] = [
+        ([-HALF_WIDTH, LOWER_WELL_Y, start], [0.391, 0.016]),
+        ([-HALF_WIDTH, LOWER_WELL_Y, LOWER_WELL_END], [0.391, 0.179]),
+        ([HALF_WIDTH, LOWER_WELL_Y, LOWER_WELL_END], [0.484, 0.179]),
+        ([HALF_WIDTH, LOWER_WELL_Y, start], [0.484, 0.016]),
+    ];
+    append(
+        &mut model,
+        metal,
+        [
+            front_left,
+            rear_left,
+            rear_right,
+            front_left,
+            rear_right,
+            front_right,
+        ]
+        .into_iter()
+        .map(|(pos, uv)| {
+            (
+                PropVertex {
+                    pos,
+                    normal: Some([0.0, 1.0, 0.0]),
+                    color: [0.48, 0.48, 0.45, 1.0],
+                    uv,
+                },
+                fixed,
+            )
+        }),
+    )?;
+    model.triangles = model.indices.len() / 3;
     Ok(model)
 }
 

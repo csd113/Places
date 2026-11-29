@@ -403,6 +403,8 @@ fn draw_wall_selection(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut
 fn form_hint(tool: Tool) -> &'static str {
     if tool == Tool::Shaft {
         "Cuts BOTH floors/ceilings; tall carrier. Add stairs and landings next."
+    } else if tool == Tool::Deck {
+        "Join flush room floors. Keep barriers until both long edges are protected."
     } else if tool == Tool::Stairs {
         "Positive rise; Page > reverse ascent. Cut the shaft first."
     } else if tool == Tool::Light {
@@ -422,6 +424,8 @@ fn form_hint(tool: Tool) -> &'static str {
         "Solid backing required. More > materials / optional trim."
     } else if tool == Tool::Surround {
         "Follows opening size. Delete removes surround only."
+    } else if tool == Tool::Glazing {
+        "Adds a solid glass lite. Keep it beside, not across, the entry."
     } else if tool == Tool::RailPath {
         "Corners use X,Z pairs; blank Y/rise follows the floor."
     } else {

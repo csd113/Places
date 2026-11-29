@@ -680,7 +680,7 @@ fn merge_light_runs(
 const WALL_COINCIDENCE_EPS: f32 = 1e-3;
 
 /// Current pre-release geometry revision; superseded layouts require recompilation.
-pub const GEOMETRY_REVISION: u32 = 9;
+pub const GEOMETRY_REVISION: u32 = 13;
 
 /// One material run of a coalesced wall group: a rectangle in the group's own
 /// (length, height) space over which the visible material is constant.
@@ -2740,6 +2740,12 @@ struct FloorSurface {
     key: SurfaceKey,
 }
 
+struct FloorPlates<'a> {
+    upper: &'a [crate::engine::escalator::Lane],
+    lower: &'a [crate::engine::escalator::Lane],
+    room_y: f32,
+}
+
 /// Resolves every floor grid cell of a room to its surface (height offset and
 /// material), returning the distinct surfaces and one label per cell.
 ///
@@ -2753,7 +2759,7 @@ fn floor_surfaces(
     base_key: SurfaceKey,
     patches: &[&FloorPatchDef],
     materials: &MaterialLookup<'_>,
-    belts: &[crate::engine::escalator::Lane],
+    plates: &FloorPlates<'_>,
 ) -> (Vec<FloorSurface>, Vec<u32>) {
     let (cells_x, cells_z) = (grid.cells_x(), grid.cells_z());
     let mut surfaces: Vec<FloorSurface> = Vec::new();
@@ -2772,8 +2778,16 @@ fn floor_surfaces(
             // Architecture emits the ramp's actual slope. Keeping this
             // carrier would cover a recessed ramp with an invisible deck and
             // would retain a buried second floor under an ascending one.
+            let offset = grid.offset_at(ix, iz);
             if surfaces_at.ramp_at(x, z).is_some()
-                || belts.iter().any(|lane| lane.covers_upper_plate(x, z))
+                || plates
+                    .upper
+                    .iter()
+                    .any(|lane| lane.covers_upper_plate(x, z))
+                || plates
+                    .lower
+                    .iter()
+                    .any(|lane| lane.covers_lower_fixture((x0, x1, z0, z1), plates.room_y + offset))
             {
                 continue;
             }
@@ -2795,10 +2809,7 @@ fn floor_surfaces(
                     },
                     |material| materials.key(MaterialSlot::Floor, material),
                 );
-            let resolved = FloorSurface {
-                offset: grid.offset_at(ix, iz),
-                key,
-            };
+            let resolved = FloorSurface { offset, key };
             let label = surfaces
                 .iter()
                 .position(|existing| *existing == resolved)

@@ -480,6 +480,7 @@ fn implicit_renderer_catalog_roots_follow_the_captured_bindings() -> Result<(), 
             level: None,
             arrival_elevator: None,
         }],
+        disabled_basement: false,
         initial_stop: 0,
         speed_mps: 1.5,
     });

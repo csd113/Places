@@ -598,6 +598,46 @@ struct ShelterSearch {
 }
 
 impl AiAgent {
+    pub(crate) fn has_held_seat(&self) -> bool {
+        self.controller.active.is_some_and(|token| {
+            self.controller
+                .runs
+                .iter()
+                .any(|run| run.token == token && run.progress.status == "seated")
+        })
+    }
+
+    fn converse(&mut self, eye: Vec3, delta: f32, out: &mut AiOutcome) {
+        if self.speed_mps > 0.0 {
+            self.speed_mps = 0.0;
+            out.cues_changed = true;
+        }
+        // Seated actors keep the chair socket and yaw. Only their head
+        // layer looks at the listener. Standing actors turn in place.
+        if !self.has_held_seat() {
+            let direction = Vec3::new(
+                eye.x - self.position.x,
+                eye.y - self.position.y,
+                eye.z - self.position.z,
+            );
+            if direction.x.hypot(direction.z) > 0.05 {
+                let heading = direction.x.atan2(direction.z);
+                let from = self.yaw_degrees.to_radians();
+                let yaw = crate::engine::entity::turn_toward(
+                    from,
+                    heading,
+                    (240.0_f32 * delta).to_radians(),
+                )
+                .to_degrees();
+                if yaw.to_bits() != self.yaw_degrees.to_bits() {
+                    self.yaw_degrees = yaw;
+                    out.moved
+                        .push((self.handle, self.position, yaw, self.spawned));
+                }
+            }
+        }
+    }
+
     /// The cue this agent's locomotion state maps to.
     #[must_use]
     pub fn cue(&self) -> PoseCue {
@@ -718,6 +758,8 @@ pub struct AiTickContext<'a> {
     pub obstacles: &'a [WallAabb],
     /// All live physics item boxes, including loose props, for sight and reach.
     pub sight_obstacles: &'a [WallAabb],
+    /// Solver keys in the same order as sight obstacles, or empty for unkeyed bounds.
+    pub sight_obstacle_keys: &'a [u64],
     /// Bounded observed physical/object identities, refreshed at perception cadence.
     pub objects: &'a [tasks::AiObject],
     pub player_visible: &'a [EntityHandle],
@@ -845,6 +887,7 @@ pub const FLEE_PATH_ATTEMPTS: usize = 3;
 #[derive(Debug)]
 pub struct AiWorld {
     agents: Vec<AiAgent>,
+    conversation: Option<([EntityHandle; 2], Vec3)>,
     epoch: u64,
     next_operation: u64,
     reservations: std::collections::BTreeMap<EntityHandle, controller::OperationToken>,
@@ -865,6 +908,7 @@ impl Default for AiWorld {
     fn default() -> Self {
         Self {
             agents: Vec::new(),
+            conversation: None,
             epoch: NEXT_AI_EPOCH
                 .try_update(
                     std::sync::atomic::Ordering::Relaxed,
@@ -1117,6 +1161,7 @@ impl AiWorld {
     /// Restores every placed agent to its authored pose and clears runtime
     /// state; spawned agents keep their position (their entity is gone).
     pub fn reset(&mut self) {
+        self.conversation = None;
         self.reservations.clear();
         self.alerts = senses::Alerts::default();
         for agent in &mut self.agents {
@@ -1233,6 +1278,44 @@ impl AiWorld {
         if let Some(agent) = self.agents.iter_mut().find(|agent| agent.handle == handle) {
             agent.after_script_move = Some(after_move);
         }
+    }
+
+    pub(crate) fn can_converse(&self, actors @ [speaker, companion]: [EntityHandle; 2]) -> bool {
+        speaker != companion
+            && actors.iter().all(|handle| {
+                self.agents.iter().any(|agent| {
+                    agent.handle == *handle
+                        && !agent.caught
+                        && !agent.frozen()
+                        && !agent.controller.sequence_owns_motion
+                        && !matches!(agent.state, AiState::Hidden)
+                        && agent.light_look_target.is_none()
+                })
+            })
+    }
+
+    pub(crate) fn sync_conversation(&mut self, actors: Option<[EntityHandle; 2]>, eye: Vec3) {
+        let next = actors
+            .filter(|pair| eye.is_finite() && self.can_converse(*pair))
+            .map(|pair| (pair, eye));
+        if self.conversation != next {
+            for agent in &mut self.agents {
+                if self
+                    .conversation
+                    .is_some_and(|(pair, _)| pair.contains(&agent.handle))
+                    || next.is_some_and(|(pair, _)| pair.contains(&agent.handle))
+                {
+                    agent.pose_dirty.mark();
+                }
+            }
+        }
+        self.conversation = next;
+    }
+
+    pub(crate) fn conversation_gaze(&self, handle: EntityHandle) -> Option<Vec3> {
+        self.conversation
+            .filter(|(pair, _)| pair.contains(&handle))
+            .map(|(_, eye)| eye)
     }
 
     /// Applies an opt-in renderer-backed light hold without replacing AI state.
@@ -1691,6 +1774,14 @@ impl AiWorld {
             published = out.moved.len();
             let previous_speed = agent.speed_mps;
             out.cues_changed |= agent.pose_dirty.take();
+            if let Some((pair, eye)) = self.conversation
+                && pair.contains(&agent.handle)
+                && !ctx.scripted.contains(&agent.handle)
+                && !agent.caught
+            {
+                agent.converse(eye, ctx.delta, out);
+                continue;
+            }
             let previous_owner = agent.controller.owner;
             let owner = agent.controller.arbitrate(
                 agent.caught || matches!(agent.state, AiState::Catch { target: _ }),

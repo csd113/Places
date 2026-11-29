@@ -3128,5 +3128,33 @@
     "path": "editor/previews/debris_track_bent_offcut.png",
     "sha256": "78679249335a6548da8f0bafdd0b20ca15e34af451378369c12670e98366fd25",
     "source": "environments/maintenance/props/debris_track_bent_offcut.glb"
+  },
+  "mall:atrium_flush_tray": {
+    "geometry_revision": 4,
+    "method": "Original fixture Blender render, cropped and letterboxed",
+    "path": "editor/previews/mall_atrium_flush_tray.png",
+    "sha256": "6e5c1ac032beb7bc8c609fb909a1002ee1554c60f41ce27bea0ca26980283855",
+    "source": "environments/mall/textures/lights/atrium_tray_optic_01.png"
+  },
+  "mall:atrium_tray_housing": {
+    "geometry_revision": 4,
+    "method": "Original fixture Blender render, cropped and letterboxed",
+    "path": "editor/previews/mall_atrium_flush_tray.png",
+    "sha256": "6e5c1ac032beb7bc8c609fb909a1002ee1554c60f41ce27bea0ca26980283855",
+    "source": "environments/mall/props/atrium_tray_housing.glb"
+  },
+  "mall:shop_recessed_downlight": {
+    "geometry_revision": 4,
+    "method": "Original fixture Blender render, cropped and letterboxed",
+    "path": "editor/previews/mall_shop_recessed_downlight.png",
+    "sha256": "66bc7d7b943c499137cee0c0297f8ede18434fbad3136e6205503800e4abe561",
+    "source": "environments/mall/textures/lights/shop_downlight_optic_01.png"
+  },
+  "mall:shop_downlight_housing": {
+    "geometry_revision": 4,
+    "method": "Original fixture Blender render, cropped and letterboxed",
+    "path": "editor/previews/mall_shop_recessed_downlight.png",
+    "sha256": "66bc7d7b943c499137cee0c0297f8ede18434fbad3136e6205503800e4abe561",
+    "source": "environments/mall/props/shop_downlight_housing.glb"
   }
 }

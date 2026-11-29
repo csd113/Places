@@ -185,6 +185,12 @@ pub enum WorldCommand {
         title: String,
         lines: Vec<String>,
     },
+    /// Normal native subtitle and its exact pair of hold participants.
+    ShowConversation {
+        actors: [EntityHandle; 2],
+        title: String,
+        line: String,
+    },
     /// Concise authored win/death feedback, consumed by the native player.
     EndRun {
         won: bool,
@@ -468,12 +474,14 @@ enum WeatherEndpoints {
 #[derive(Default)]
 struct ItemObstacles {
     all: Vec<WallAabb>,
+    keys: Vec<u64>,
     locomotion: Vec<WallAabb>,
 }
 
 impl ItemObstacles {
     fn clear(&mut self) {
         self.all.clear();
+        self.keys.clear();
         self.locomotion.clear();
     }
 }
@@ -1085,6 +1093,11 @@ impl EntityWorld {
                     | WorldCommand::PlayerHealth { action: _ }
                     | WorldCommand::Blood { emission: _ }
                     | WorldCommand::ShowMessage { title: _, lines: _ }
+                    | WorldCommand::ShowConversation {
+                        actors: _,
+                        title: _,
+                        line: _
+                    }
                     | WorldCommand::Ragdoll {
                         target: _,
                         enabled: _,
@@ -2769,6 +2782,25 @@ impl EntityWorld {
                     self.commands.push(WorldCommand::ShowMessage {
                         title: title.clone(),
                         lines: lines.clone(),
+                    });
+                    report.actions_run = report.actions_run.saturating_add(1);
+                } else {
+                    report.unsupported = report.unsupported.saturating_add(1);
+                }
+            }
+            ActionDef::ShowConversation {
+                actors,
+                title,
+                line,
+            } => {
+                if let Some(pair) = self.conversation_actors(actors)
+                    && crate::engine::level::validate_message(title, std::slice::from_ref(line))
+                        .is_ok()
+                {
+                    self.commands.push(WorldCommand::ShowConversation {
+                        actors: pair,
+                        title: title.clone(),
+                        line: line.clone(),
                     });
                     report.actions_run = report.actions_run.saturating_add(1);
                 } else {
@@ -4722,11 +4754,12 @@ impl EntityWorld {
     /// Publishes current physical solids and the subset used for NPC locomotion.
     pub(crate) fn sync_item_obstacles(&mut self, items: &crate::engine::physics::ItemWorld) {
         self.item_obstacles.clear();
-        for (bounds, blocks_npc) in items
+        for (key, bounds, blocks_npc) in items
             .item_obstacles()
             .take(crate::engine::physics::MAX_ITEM_BODIES)
         {
             self.item_obstacles.all.push(bounds);
+            self.item_obstacles.keys.push(key);
             if blocks_npc {
                 self.item_obstacles.locomotion.push(bounds);
             }
@@ -4735,7 +4768,7 @@ impl EntityWorld {
 
     #[cfg(test)]
     pub(crate) fn set_navigation_obstacles(&mut self, obstacles: impl Iterator<Item = WallAabb>) {
-        self.item_obstacles.all.clear();
+        self.item_obstacles.clear();
         self.item_obstacles
             .all
             .extend(obstacles.take(crate::engine::physics::MAX_ITEM_BODIES));
@@ -4789,6 +4822,7 @@ impl EntityWorld {
             scripted: &scripted,
             obstacles: &self.item_obstacles.locomotion,
             sight_obstacles: &self.item_obstacles.all,
+            sight_obstacle_keys: &self.item_obstacles.keys,
             objects: &self.ai_objects,
             player_visible: &self.script_visible.iter().copied().collect::<Vec<_>>(),
             use_acks: &self.ai_use_acks,
@@ -5157,6 +5191,24 @@ impl EntityWorld {
             player_movement: None,
             movement_serial: None,
         });
+    }
+
+    /// Resolve both actors together so a wrong or retired participant cannot
+    /// leave just one character suspended.
+    pub(crate) fn conversation_actors(
+        &self,
+        [speaker, companion]: &[String; 2],
+    ) -> Option<[EntityHandle; 2]> {
+        let pair = [self.handle_of(speaker)?, self.handle_of(companion)?];
+        self.ai.can_converse(pair).then_some(pair)
+    }
+
+    pub(crate) fn player_interacting_with(&self, actors: [EntityHandle; 2]) -> bool {
+        self.script_event.as_ref().is_some_and(|event| {
+            event.kind == EventKind::Interact
+                && event.actor == Some(crate::engine::ai::PLAYER_TARGET_HANDLE)
+                && actors.contains(&event.subject)
+        })
     }
 
     /// The shared AI runtime.
@@ -5698,8 +5750,13 @@ impl EntityWorld {
             // once ordinary locomotion resumes, the state-driven gait wins so
             // a finished one-shot cannot pin the agent in a held pose.
             let carrying_cue = self.ai_frame_cue(agent);
+            let head_target = self
+                .ai
+                .conversation_gaze(agent.handle)
+                .filter(|_| agent.has_held_seat());
             let (opacity, glow) = self.frame_visuals(&agent.instance_id);
             self.entity_frames.push(EntityFrame {
+                head_target,
                 rigid_transform: None,
                 instance_id: agent.instance_id.clone(),
                 // The frame contract is radians with 0 facing world +Z, the
@@ -5736,6 +5793,7 @@ impl EntityWorld {
                 .unwrap_or_else(|| state.cue.clone());
             let (opacity, glow) = self.frame_visuals(&route.instance_id);
             self.entity_frames.push(EntityFrame {
+                head_target: None,
                 rigid_transform: None,
                 instance_id: route.instance_id.clone(),
                 transform: Some((state.position, state.yaw)),
@@ -5763,6 +5821,7 @@ impl EntityWorld {
             // The renderer matches frames to the characters it claimed; a
             // frame for an instance it does not draw is ignored there.
             self.entity_frames.push(EntityFrame {
+                head_target: None,
                 rigid_transform: None,
                 instance_id: instance_id.clone(),
                 transform: None,
@@ -5786,6 +5845,7 @@ impl EntityWorld {
             self.entity_frames
                 .retain(|frame| frame.instance_id != door.id);
             self.entity_frames.push(EntityFrame {
+                head_target: None,
                 rigid_transform: None,
                 instance_id: door.id.clone(),
                 transform: None,
@@ -5838,6 +5898,7 @@ impl EntityWorld {
             let opacity = self.frame_opacity(handle);
             let glow = self.frame_glow(handle);
             self.entity_frames.push(EntityFrame {
+                head_target: None,
                 rigid_transform: None,
                 shadow_only: self.frame_shadow_only(&instance_id),
                 instance_id,

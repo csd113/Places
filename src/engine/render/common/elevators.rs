@@ -1,11 +1,12 @@
 //! Authored passenger-lift meshes. Gameplay remains the only transform owner.
 use crate::engine::elevator::{
-    CABIN_DOOR_Z, DOOR_BUTTON_GLYPH, Elevator, LANDING_DOOR_Z, MODEL_IDS, Phase, Stop,
+    CABIN_DOOR_Z, DOOR_BUTTON_GLYPH, Elevator, ElevatorDef, LANDING_DOOR_Z, MODEL_IDS, Phase, Stop,
     door_button_height, door_leaf_x,
 };
-use crate::engine::gltf::{PropModel, PropSubmesh};
+use crate::engine::gltf::{PropModel, PropSubmesh, PropVertex};
 pub use crate::engine::lighting::elevator::cabin_lights;
 use crate::engine::loader::PropCatalog;
+use crate::engine::materials::{MaterialAlpha, MaterialEmission, MaterialResponse};
 use crate::engine::props::PropAssets;
 
 /// Main rendered steel skin; collision intentionally retains wider stock.
@@ -61,7 +62,7 @@ impl Models {
 pub fn models(
     catalog: &PropCatalog,
     assets: &mut PropAssets,
-    stops: &[Stop],
+    elevator: &ElevatorDef,
 ) -> Result<Models, String> {
     let mut resolved = Vec::new();
     for id in MODEL_IDS {
@@ -89,8 +90,16 @@ pub fn models(
         .clone();
     let button = &resolved.get(3).ok_or("Missing elevator button")?.model;
     Ok(Models {
-        cabins: (0..stops.len())
-            .map(|current| attach_buttons(cabin.clone(), button, stops, current))
+        cabins: (0..elevator.stops.len())
+            .map(|current| {
+                attach_buttons(
+                    cabin.clone(),
+                    button,
+                    &elevator.stops,
+                    current,
+                    elevator.disabled_basement,
+                )
+            })
             .collect::<Result<Vec<_>, _>>()?,
         frame,
         leaf,
@@ -101,6 +110,7 @@ fn attach_buttons(
     button: &PropModel,
     stops: &[Stop],
     current: usize,
+    disabled_basement: bool,
 ) -> Result<PropModel, String> {
     if cabin.textures.len() != 1
         || button.textures.len() != 1
@@ -151,13 +161,16 @@ fn attach_buttons(
         .enumerate()
         .map(|(row, (index, stop))| {
             let y = f32::from(u16::try_from(row).unwrap_or(0)) * 0.11;
-            (y, panel_symbol(&stop.label, index))
+            (y, Some(panel_symbol(&stop.label, index)))
         });
     let door = (
         1.58 - door_button_height(stops.len().saturating_sub(1)),
-        DOOR_BUTTON_GLYPH,
+        Some(DOOR_BUTTON_GLYPH),
     );
-    for (y, glyph) in destinations.chain(std::iter::once(door)) {
+    // Below the existing rows. Neither active hit targets nor landing indices move.
+    let blank_y = door.0 + 0.11;
+    let blank = disabled_basement.then_some((blank_y, None));
+    for (y, glyph) in destinations.chain(std::iter::once(door)).chain(blank) {
         let offset = u16::try_from(cabin.vertices.len())
             .map_err(|_conversion_error| "Elevator vertex budget exceeded")?;
         collect(button, offset)?;
@@ -165,7 +178,18 @@ fn attach_buttons(
             .vertices
             .extend(button.vertices.iter().copied().map(|mut vertex| {
                 vertex.pos[1] -= y;
-                number_uv(&mut vertex.uv, glyph);
+                if let Some(symbol) = glyph {
+                    number_uv(&mut vertex.uv, symbol);
+                } else {
+                    let [u, v] = vertex.uv;
+                    if (0.5..0.75).contains(&u) && (0.75..1.0).contains(&v) {
+                        // Existing fitted atlas, plain margin of the first glyph cell.
+                        vertex.uv = [0.506, 0.754];
+                    }
+                    for channel in vertex.color.iter_mut().take(3) {
+                        *channel *= 0.46;
+                    }
+                }
                 vertex
             }));
     }
@@ -179,8 +203,80 @@ fn attach_buttons(
         cabin.indices.extend(indices);
         cabin.submeshes.push(sub);
     }
+    if disabled_basement {
+        add_basement_letters(&mut cabin, blank_y)?;
+    }
     cabin.triangles = cabin.indices.len() / 3;
     Ok(cabin)
+}
+
+/// Engraved text is geometry on the existing button, with no generated texture.
+fn add_basement_letters(cabin: &mut PropModel, offset_y: f32) -> Result<(), String> {
+    use crate::engine::render::font::{FONT_DATA, FONT_FIRST_CHAR};
+    const PIXEL: f32 = 0.002_05;
+    // A passenger sees the control from the cabin's local +Z side.
+    const BUTTON_FRONT: f32 = 0.429;
+    let first_index = u32::try_from(cabin.indices.len())
+        .map_err(|_conversion_error| "Elevator index budget exceeded")?;
+    for (column, letter) in (0_u16..).zip(b"BASEMENT") {
+        let Some(rows) = FONT_DATA.get(usize::from(letter.saturating_sub(FONT_FIRST_CHAR))) else {
+            continue;
+        };
+        for (row, bits) in (0_u16..).zip(rows) {
+            for bit in 0_u16..8 {
+                if bits & (0b1000_0000_u8 >> bit) == 0 {
+                    continue;
+                }
+                let left =
+                    f32::from(column.saturating_mul(8).saturating_add(bit)).mul_add(PIXEL, 0.874);
+                let top = f32::from(row).mul_add(-PIXEL, 1.587 - offset_y);
+                let right = left + PIXEL;
+                let bottom = top - PIXEL;
+                let start = u16::try_from(cabin.vertices.len())
+                    .map_err(|_conversion_error| "Elevator letter vertex budget exceeded")?;
+                let second = start
+                    .checked_add(1)
+                    .ok_or("Elevator letter index overflow")?;
+                let third = start
+                    .checked_add(2)
+                    .ok_or("Elevator letter index overflow")?;
+                let fourth = start
+                    .checked_add(3)
+                    .ok_or("Elevator letter index overflow")?;
+                cabin.vertices.extend(
+                    [
+                        [left, top, BUTTON_FRONT],
+                        [left, bottom, BUTTON_FRONT],
+                        [right, bottom, BUTTON_FRONT],
+                        [right, top, BUTTON_FRONT],
+                    ]
+                    .map(|pos| PropVertex {
+                        pos,
+                        normal: Some([0.0, 0.0, 1.0]),
+                        color: [0.88, 0.84, 0.72, 1.0],
+                        uv: [0.0, 0.0],
+                    }),
+                );
+                cabin
+                    .indices
+                    .extend([start, second, third, start, third, fourth]);
+            }
+        }
+    }
+    let index_count = u32::try_from(cabin.indices.len())
+        .map_err(|_conversion_error| "Elevator index budget exceeded")?
+        .saturating_sub(first_index);
+    cabin.submeshes.push(PropSubmesh {
+        double_sided: false,
+        response: MaterialResponse::NONE,
+        material: 0,
+        texture: None,
+        emission: MaterialEmission::NONE,
+        alpha: MaterialAlpha::OPAQUE,
+        first_index,
+        index_count,
+    });
+    Ok(())
 }
 #[must_use]
 pub fn parts(e: &Elevator) -> Vec<(Part, [f32; 3])> {

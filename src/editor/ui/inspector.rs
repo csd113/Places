@@ -107,6 +107,22 @@ fn advanced_controls(
                 *top += ROW;
             }
         }
+        if let (ObjectId::Wall(index), Some(document)) = (id, &app.document)
+            && let Some(wall) = document.level().walls.get(index)
+        {
+            let label = match wall.axis() {
+                crate::engine::level::WallAxis::X => "Split at world X >",
+                crate::engine::level::WallAxis::Z => "Split at world Z >",
+            };
+            row_button(
+                vertices,
+                hits,
+                top,
+                label,
+                Action::Field(crate::editor::document::wall_edit::SPLIT_FIELD),
+                app.editable(id),
+            );
+        }
         let (label, action) = if matches!(id, ObjectId::Light(_)) {
             (
                 "Flicker / glow >",
@@ -188,14 +204,17 @@ fn object_essentials(
         ObjectId::Room(_) => {
             row_button(vertices, hits, top, "Room shape >", Action::Shape, editable);
         }
-        ObjectId::Wall(_) => row_button(
-            vertices,
-            hits,
-            top,
-            "Make doorway",
-            Action::Place(crate::editor::construction::Tool::Doorway),
-            editable,
-        ),
+        ObjectId::Wall(index) => {
+            wall_side_controls(app, vertices, hits, index, top, editable);
+            row_button(
+                vertices,
+                hits,
+                top,
+                "Make doorway",
+                Action::Place(crate::editor::construction::Tool::Doorway),
+                editable,
+            );
+        }
         ObjectId::Door(_) => {
             row_button(
                 vertices,
@@ -222,18 +241,7 @@ fn object_essentials(
                 editable,
             );
             if let Some(definition) = selected_prop.and_then(|prop| prop.escalator.as_ref()) {
-                use crate::engine::escalator::Direction;
-                row_button(
-                    vertices,
-                    hits,
-                    top,
-                    match definition.direction {
-                        Direction::Up => "Direction: Up",
-                        Direction::Down => "Direction: Down",
-                    },
-                    Action::GameSetting(Setting::EscalatorDirection),
-                    editable,
-                );
+                escalator_essentials(vertices, hits, top, definition, editable);
             }
             prop_mount_control(
                 vertices,
@@ -256,6 +264,71 @@ fn object_essentials(
         | ObjectId::GroundFog(_)
         | ObjectId::SpawnPoint(_) => {}
     }
+}
+
+fn wall_side_controls(
+    app: &App,
+    vertices: &mut Vec<Vertex>,
+    hits: &mut Vec<Hit>,
+    index: usize,
+    top: &mut f32,
+    editable: bool,
+) {
+    if let Some(wall) = app
+        .document
+        .as_ref()
+        .and_then(|doc| doc.level().walls.get(index))
+    {
+        use crate::editor::document::wall_edit::WallSide;
+        for side in WallSide::length_faces(wall.axis()) {
+            let name = wall.faces.get(side.key()).map_or("Inherit", |material_id| {
+                app.catalog
+                    .get(material_id)
+                    .map_or(material_id.as_str(), |entry| entry.display_name.as_str())
+            });
+            row_button(
+                vertices,
+                hits,
+                top,
+                &format!("{} side: {name} >", side.label()),
+                Action::WallSideMaterials(side),
+                editable,
+            );
+        }
+    }
+}
+
+fn escalator_essentials(
+    vertices: &mut Vec<Vertex>,
+    hits: &mut Vec<Hit>,
+    top: &mut f32,
+    definition: &crate::engine::escalator::Definition,
+    editable: bool,
+) {
+    use crate::engine::escalator::Direction;
+    row_button(
+        vertices,
+        hits,
+        top,
+        match definition.direction {
+            Direction::Up => "Direction: Up",
+            Direction::Down => "Direction: Down",
+        },
+        Action::GameSetting(Setting::EscalatorDirection),
+        editable,
+    );
+    row_button(
+        vertices,
+        hits,
+        top,
+        if definition.initial_running {
+            "Starts running: On"
+        } else {
+            "Starts running: Off"
+        },
+        Action::GameSetting(Setting::EscalatorInitialRunning),
+        editable,
+    );
 }
 
 fn prop_mount_control(

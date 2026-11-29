@@ -1,8 +1,9 @@
 //! Small in-memory rigid-body witnesses for the source-only bottle policy.
 //! No candidate art, renderer, audio device, or map build is required.
 use super::bottle_contacts::{Witness, commit_witnesses};
-use super::{BottleKind, Breakable};
+use super::{BOTTLE_FALL_M, BottleFall, BottleKind, Breakable};
 use crate::engine::{
+    collision::WallAabb,
     level::LevelDef,
     physics::{
         BodyMotion, FIXED_STEP, ImpactAudio, ImpactRelease, ItemWorld, PhysicsDef, PlayerContext,
@@ -34,6 +35,20 @@ fn fracture_level() -> Result<LevelDef, String> {
 
 fn fixture(kind: Breakable, position: Vec3) -> Result<ItemWorld, String> {
     let mut world = ItemWorld::from_level(&fracture_level()?, &[]);
+    world.spawn(BOTTLE, &profile(), BOUNDS, position, 0.0, 1.0)?;
+    world.register_breakable(BOTTLE, kind, 1.0);
+    Ok(world)
+}
+
+fn with_support(
+    kind: Breakable,
+    position: Vec3,
+    supports: &[WallAabb],
+) -> Result<ItemWorld, String> {
+    let level = LevelDef::from_json(
+        r#"{"schema":"places-level","format_version":1,"id":"bottle_fracture","name":"Bottle fracture","spawn":{"x":1,"z":1},"rooms":[{"x":-3,"z":-3,"width":6,"depth":6,"height":3,"material":"home:hardwood_oak_01"}]}"#,
+    ).map_err(|error| error.to_string())?;
+    let mut world = ItemWorld::from_level(&level, supports);
     world.spawn(BOTTLE, &profile(), BOUNDS, position, 0.0, 1.0)?;
     world.register_breakable(BOTTLE, kind, 1.0);
     Ok(world)
@@ -345,9 +360,12 @@ fn reserve_exhaustion_keeps_old_debris_and_new_original() -> Result<(), String> 
 }
 
 #[test]
-fn bottle_solver_routes_only_own_strong_throw_to_one_fracture() -> Result<(), String> {
-    let initial = Vec3::new(0.0, 1.4, -1.0);
-    let p = player();
+fn bottle_solver_still_fractures_a_strong_throw_over_a_short_distance() -> Result<(), String> {
+    let initial = Vec3::new(0.0, 0.4, -1.0);
+    let p = PlayerContext {
+        eye: Vec3::new(0.0, 0.5, 0.0),
+        ..player()
+    };
     for release in [
         ImpactRelease::Natural,
         ImpactRelease::Dropped,
@@ -362,9 +380,9 @@ fn bottle_solver_routes_only_own_strong_throw_to_one_fracture() -> Result<(), St
                 world.drop()
             });
         }
-        // Match the CCD speed of the vertical throw without granting throw
-        // provenance to the drop. Both must retain the real solved contact.
-        if release == ImpactRelease::Dropped {
+        // Match the CCD speed of the throw without granting throw provenance.
+        // Gravity descent alone is too short to break these two bottles.
+        if release != ImpactRelease::Thrown {
             assert!(world.set_fixture_velocity(BOTTLE, Vec3::new(0.0, -8.0, 0.0), Vec3::ZERO));
         }
         step(&mut world, 70);
@@ -410,6 +428,102 @@ fn bottle_solver_routes_only_own_strong_throw_to_one_fracture() -> Result<(), St
             }
         });
         assert!(found, "expected a real floor impact for {release:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn bottle_fall_boundary_is_strict_and_rebounds_do_not_rearm() {
+    for (height, expected) in [
+        (BOTTLE_FALL_M.next_down(), false),
+        (BOTTLE_FALL_M, false),
+        (BOTTLE_FALL_M.next_up(), true),
+    ] {
+        let mut fall = BottleFall::default();
+        fall.sample(height);
+        assert_eq!(fall.land(0.0, false), expected);
+        fall.sample(10.0);
+        assert!(!fall.land(0.0, false), "a rebound must not rearm");
+        assert!(
+            !fall.land(0.0, true),
+            "a settled support re-arms the next fall"
+        );
+        fall.sample(1.0);
+        assert!(fall.land(0.0, false));
+    }
+}
+
+#[test]
+fn every_bottle_uses_actual_descent_onto_raised_support() -> Result<(), String> {
+    let shelf = WallAabb::with_y(-0.3, 1.0, -1.8, 0.6, 0.2, 1.0);
+    for kind in [
+        BottleKind::Beer,
+        BottleKind::Vodka,
+        BottleKind::Wine,
+        BottleKind::Gin,
+    ] {
+        for (distance, breaks) in [
+            (BOTTLE_FALL_M - 0.005, false),
+            (BOTTLE_FALL_M + 0.005, true),
+        ] {
+            let mut world = with_support(
+                Breakable::Bottle(kind),
+                Vec3::new(0.0, shelf.max_y + distance, -1.1),
+                &[shelf],
+            )?;
+            step(&mut world, 86);
+            let plans = world.drain_break_plans();
+            assert_eq!(plans.len(), usize::from(breaks), "distance {distance:.4}");
+            if let Some(plan) = plans.first() {
+                let piece = world.next_fragment_key().ok_or("fragment key")?;
+                world.spawn(
+                    piece,
+                    &profile(),
+                    BOUNDS,
+                    plan.pose.position + Vec3::X,
+                    0.0,
+                    1.0,
+                )?;
+                assert!(world.commit_break(BOTTLE, vec![piece]));
+            }
+            let mut heard = false;
+            world.drain_impact_audio(|event, audio| {
+                if event.key == BOTTLE {
+                    heard |= audio
+                        == if breaks {
+                            ImpactAudio::ReplacedByShatter
+                        } else {
+                            ImpactAudio::BottleGlass
+                        };
+                }
+            });
+            assert!(
+                heard,
+                "the physical impact must route audio at distance {distance:.4}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn supported_unheld_bottle_can_roll_off_high_but_not_low_shelf() -> Result<(), String> {
+    for (height, breaks) in [(0.45, false), (0.86, true)] {
+        let shelf = WallAabb::with_y(-0.5, 0.0, -1.8, 0.75, height, 1.1);
+        let mut world = with_support(BEER, Vec3::new(0.0, height, -1.25), &[shelf])?;
+        step(&mut world, 12);
+        assert!(world.set_fixture_velocity(BOTTLE, Vec3::new(2.0, 0.0, 0.0), Vec3::ZERO));
+        step(&mut world, 80);
+        let plans = world.drain_break_plans();
+        assert_eq!(
+            plans.len(),
+            usize::from(breaks),
+            "passive height {height:.2}"
+        );
+        let (landed, _) = world
+            .body_pose_velocity(BOTTLE)
+            .ok_or("bottle after roll-off")?;
+        assert!(landed.position.x > shelf.max_x && landed.position.y < 0.2);
     }
     Ok(())
 }
@@ -557,6 +671,7 @@ fn missed_bottle_pair(
             speed: second_speed,
             impulse: 0.2,
             fracture: false,
+            landing: None,
         },
         Witness {
             key: BOTTLE,
@@ -565,6 +680,7 @@ fn missed_bottle_pair(
             speed: first_speed,
             impulse: 0.2,
             fracture: false,
+            landing: None,
         },
     ];
     commit_witnesses(&mut contacts, &mut runtime.breakables, &runtime.entries);

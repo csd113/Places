@@ -29,15 +29,24 @@ struct Attachment {
 /// Contact retains the loose item's exact pose, then continuously seats it in
 /// the authored grip during the lift. A contact offset must not become a
 /// permanent gap between the fingers and the held item.
-struct GripAlignment {
+pub struct GripAlignment {
     start: Mat4,
-    target: Mat4,
+    pub(crate) target: Mat4,
     elapsed: f32,
     first_sample: bool,
 }
 
 impl GripAlignment {
-    fn advance(&mut self, delta: f32) -> Mat4 {
+    pub(crate) const fn new(start: Mat4, target: Mat4) -> Self {
+        Self {
+            start,
+            target,
+            elapsed: 0.0,
+            first_sample: true,
+        }
+    }
+
+    pub(crate) fn advance(&mut self, delta: f32) -> Mat4 {
         if self.first_sample {
             self.first_sample = false;
             return self.start;
@@ -58,16 +67,16 @@ impl GripAlignment {
 }
 
 /// Original authored body contract captured before physical ownership leaves.
-struct OwnedItemReset {
-    definition: crate::engine::physics::PhysicsDef,
-    bounds: (Vec3, Vec3),
-    pose: crate::engine::physics::ItemPose,
-    scale: f32,
-    fracture: Option<crate::engine::physics::prop_fracture::Breakable>,
+pub struct OwnedItemReset {
+    pub(crate) definition: crate::engine::physics::PhysicsDef,
+    pub(crate) bounds: (Vec3, Vec3),
+    pub(crate) pose: crate::engine::physics::ItemPose,
+    pub(crate) scale: f32,
+    pub(crate) fracture: Option<crate::engine::physics::prop_fracture::Breakable>,
 }
 
 impl OwnedItemReset {
-    fn restore(
+    pub(crate) fn restore(
         &self,
         physics: &mut crate::engine::physics::ItemWorld,
         key: u64,
@@ -106,22 +115,33 @@ struct RestoredCarry {
 }
 
 /// A request follows the actual posed grip, rather than a wall-clock delay.
-struct ContactMotion {
+pub struct ContactMotion {
     start: Vec3,
     previous: Vec3,
     expected: Option<Vec3>,
+    tabletop: bool,
 }
 
 impl ContactMotion {
-    const fn new(position: Vec3) -> Self {
+    pub(crate) const fn new(position: Vec3) -> Self {
         Self {
             start: position,
             previous: position,
             expected: None,
+            tabletop: false,
         }
     }
 
-    fn at_contact(&mut self, position: Vec3, delta: f32) -> bool {
+    pub(crate) const fn expect_placement(&mut self, contact: Vec3, tabletop: bool) {
+        self.expected = Some(contact);
+        self.tabletop = tabletop;
+    }
+
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "world and animated socket positions are finite; a non-finite result cannot enter the ordered contact window"
+    )]
+    pub(crate) fn at_contact(&mut self, position: Vec3, delta: f32) -> bool {
         let moved = position.distance(self.start) >= 0.08;
         let speed = if delta > 0.0 {
             position.distance(self.previous) / delta
@@ -131,9 +151,17 @@ impl ContactMotion {
         self.previous = position;
         moved
             && speed < 0.12
-            && self
-                .expected
-                .is_none_or(|expected| position.distance(expected) <= 0.18)
+            && self.expected.is_none_or(|expected| {
+                if self.tabletop {
+                    // A loose approximation accepts the beginning of the reach,
+                    // when the prop is still below a Feltling-height support.
+                    let error = position - expected;
+                    glam::Vec2::new(error.x, error.z).length() <= 0.085
+                        && (-0.026..=0.06).contains(&error.y)
+                } else {
+                    position.distance(expected) <= 0.18
+                }
+            })
     }
 }
 
@@ -687,7 +715,10 @@ impl FrameLoop<'_> {
         {
             self.release_carried_item(&actor);
             if let Some(motion) = self.items.carry.pending_putdowns.get_mut(&actor) {
-                motion.expected = Some(contact);
+                motion.expect_placement(
+                    contact,
+                    self.game.entities().ai_feltling_tabletop(token, contact.y),
+                );
             }
         }
     }

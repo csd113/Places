@@ -247,6 +247,7 @@ fn actors_own_idle_movement_and_action_independently_of_the_player() -> Result<(
         "explicit player locomotion remains active"
     );
     let frame = EntityFrame {
+        head_target: None,
         rigid_transform: None,
         instance_id: "npc".into(),
         transform: Some((Vec3::new(0.1, 0.0, 0.0), 0.0)),
@@ -279,6 +280,7 @@ fn actors_own_idle_movement_and_action_independently_of_the_player() -> Result<(
     let _action_update = scene.update(
         0.1,
         &[EntityFrame {
+            head_target: None,
             cue: Some(PoseCue::Walk { speed_mps: 1.0 }),
             ..frame
         }],

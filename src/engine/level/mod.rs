@@ -793,6 +793,12 @@ pub enum ActionDef {
     },
     /// Show a dismissible, optional authored explanation without advancing play.
     ShowMessage { title: String, lines: Vec<String> },
+    /// One non-modal speech page with a shared, non-destructive AI hold.
+    ShowConversation {
+        actors: [String; 2],
+        title: String,
+        line: String,
+    },
     /// Give an AI body a goal through the shared bounded planner and mover.
     Navigate {
         target: String,
@@ -1151,6 +1157,10 @@ impl ActionDef {
             } | Self::AiSenses {
                 target: _,
                 rules: _
+            } | Self::ShowConversation {
+                actors: _,
+                title: _,
+                line: _
             }
         )
     }
@@ -1168,6 +1178,11 @@ impl ActionDef {
                 action: _,
             } => "health",
             Self::ShowMessage { title: _, lines: _ } => "show_message",
+            Self::ShowConversation {
+                actors: _,
+                title: _,
+                line: _,
+            } => "show_conversation",
             Self::Navigate {
                 target: _,
                 position: _,
@@ -1380,6 +1395,11 @@ impl ActionDef {
                 action: _,
             }
             | Self::ShowMessage { title: _, lines: _ }
+            | Self::ShowConversation {
+                actors: _,
+                title: _,
+                line: _,
+            }
             | Self::EndRun {
                 won: _,
                 title: _,
@@ -5214,7 +5234,7 @@ impl ArchwayDef {
     }
 }
 
-/// A reusable guardrail or stair handrail: a wooden rail run with posts.
+/// A reusable guardrail or stair handrail with optional solid glass infill.
 ///
 /// The rail runs along its own local `+X` axis from `(x, z)`, rotated by
 /// `rotation_degrees` about Y (0 runs east, 90 north, 180 west, 270 south), and
@@ -5270,6 +5290,9 @@ pub struct GuardrailDef {
     /// Per-surface shine override for [`Self::post_material`].
     #[serde(default)]
     pub post_shine: Option<f32>,
+    /// Optional translucent infill material. Omission retains the open rail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glass: Option<String>,
 }
 
 const fn default_guardrail_height() -> f32 {
@@ -6387,17 +6410,20 @@ impl LightFixtureDef {
             .sanitized()
     }
 
-    /// Authored range, or the documented default when omitted.
+    /// Authored range, or the selected fixture's default when omitted.
     #[must_use]
     pub fn range(&self) -> f32 {
         self.range
             .filter(|value| value.is_finite() && *value > 0.0)
-            .map_or(crate::engine::lighting::DEFAULT_LIGHT_RANGE_M, |value| {
-                value.clamp(
-                    crate::engine::lighting::MIN_LIGHT_RANGE_M,
-                    crate::engine::lighting::MAX_LIGHT_RANGE_M,
-                )
-            })
+            .map_or_else(
+                || crate::engine::lighting::fixture_profile(&self.fixture).default_range(),
+                |value| {
+                    value.clamp(
+                        crate::engine::lighting::MIN_LIGHT_RANGE_M,
+                        crate::engine::lighting::MAX_LIGHT_RANGE_M,
+                    )
+                },
+            )
     }
 
     /// Authored falloff curve, or the documented default when omitted.
@@ -7409,8 +7435,12 @@ pub struct VoidWallDef {
     pub min: [f32; 3],
     /// Maximum world corner of the box; strictly above `min` on every axis.
     pub max: [f32; 3],
-    /// Level material id every face draws.
+    /// Wall material, also used on top unless this box is a deck.
     pub material: String,
+    /// Opts a closed, outward solid into architectural walking support.
+    /// This is also the floor material of its top face.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deck_material: Option<String>,
     /// Which faces are emitted and which way their normals point.
     #[serde(default, skip_serializing_if = "void_wall_faces_is_inward")]
     pub faces: VoidWallFaces,
@@ -7456,6 +7486,16 @@ impl VoidWallDef {
     #[must_use]
     pub fn resolved_box(&self) -> Option<ArchitectureBox> {
         ArchitectureBox::from_corners(self.min, self.max)
+    }
+
+    /// A suspended deck uses the same volume and collider as its box.
+    #[must_use]
+    pub(crate) fn deck_box(&self) -> Option<ArchitectureBox> {
+        if self.deck_material.is_some() && self.solid && self.faces == VoidWallFaces::Outward {
+            self.resolved_box()
+        } else {
+            None
+        }
     }
 
     /// The box's faces as drawn, in a fixed order: the three negative faces
@@ -9957,6 +9997,15 @@ impl<'a> LevelSurfaces<'a> {
         room: &RoomDef,
         extra_cuts: impl Iterator<Item = (f32, f32, f32, f32)>,
     ) -> RoomFloorGrid {
+        self.floor_grid_with_exact_cuts(room, extra_cuts, std::iter::empty())
+    }
+
+    pub(crate) fn floor_grid_with_exact_cuts(
+        &self,
+        room: &RoomDef,
+        extra_cuts: impl Iterator<Item = (f32, f32, f32, f32)>,
+        exact_cuts: impl Iterator<Item = (f32, f32, f32, f32)>,
+    ) -> RoomFloorGrid {
         let cells_x = crate::engine::lighting::light_grid_cells(room.width.abs());
         let cells_z = crate::engine::lighting::light_grid_cells(room.depth.abs());
         let mut edges_x: Vec<f32> = Vec::new();
@@ -9986,8 +10035,30 @@ impl<'a> LevelSurfaces<'a> {
             edges_x.extend([x0, x1]);
             edges_z.extend([z0, z1]);
         }
-        let xs = cut_positions(room.x, room.width, cells_x, &edges_x);
-        let zs = cut_positions(room.z, room.depth, cells_z, &edges_z);
+        let mut xs = cut_positions(room.x, room.width, cells_x, &edges_x);
+        let mut zs = cut_positions(room.z, room.depth, cells_z, &edges_z);
+        // Render plates replace whole cells. Keep their exact boundaries even
+        // when a floor patch or nominal grid line lies within FLOOR_CUT_EPS.
+        let mut plate_cuts = exact_cuts.peekable();
+        if plate_cuts.peek().is_some() {
+            for (x0, x1, z0, z1) in plate_cuts {
+                xs.extend(
+                    [x0, x1]
+                        .into_iter()
+                        .filter(|x| room.x < *x && *x < room.x + room.width),
+                );
+                zs.extend(
+                    [z0, z1]
+                        .into_iter()
+                        .filter(|z| room.z < *z && *z < room.z + room.depth),
+                );
+            }
+            for positions in [&mut xs, &mut zs] {
+                positions.sort_by(f32::total_cmp);
+                positions
+                    .dedup_by(|a, b| (*a).partial_cmp(b).is_some_and(std::cmp::Ordering::is_eq));
+            }
+        }
         let mut offsets = Vec::with_capacity(
             xs.len()
                 .saturating_sub(1)

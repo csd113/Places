@@ -24,6 +24,7 @@ fn cabin_light_keeps_the_interior_on_and_tracks_the_actual_seal() -> Result<(), 
             level: None,
             arrival_elevator: None,
         }],
+        disabled_basement: false,
         initial_stop: 0,
         speed_mps: 1.5,
     };
