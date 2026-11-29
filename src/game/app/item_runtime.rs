@@ -124,9 +124,13 @@ impl PreparedItems {
                 )?;
             } else {
                 let key = crate::engine::physics::prop_fracture::authored_item_key(index);
+                let physics = loaded
+                    .catalog
+                    .assets()
+                    .fitted_pickup_physics(&prop.model, def);
                 prepared.world.spawn_authored_oriented(
                     key,
-                    def,
+                    &physics,
                     (Vec3::from_array(min), Vec3::from_array(max)),
                     position,
                     prop.orientation(),
