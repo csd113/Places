@@ -12,6 +12,9 @@
 
 ## Release blockers and compact checks
 
+### 64. Pick wall trim finishes directly in the editor
+Do this after the active item 52 closes and before starting item 53. In Basic mode, let users choose a premade trim finish by recognizable name and preview instead of typing a catalog ID. Reuse the existing catalog picker or thumbnail support; keep white as the default and preserve current material IDs (including manually entered finishes), Bottom/Top/Both placement, multi-wall editing, preview, apply and undo. Keep raw IDs available where appropriate in Advanced mode. No custom color system, per-edge material redesign, or map changes. Verify in the native editor with white trim on a blue wall and a second catalog finish, including save/reopen.
+
 ## Level JSON correctness and performance
 
 Audit baseline: [`b58a3a2f`](https://github.com/csd113/Places/commit/b58a3a2fd1d6d04e52c3ba3f98d411cbbac80f35). Keep v1 JSON and readable scene output by default. No bulk map rewrite, full Mall export, or full lighting bake.
