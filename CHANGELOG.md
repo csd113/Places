@@ -121,6 +121,10 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Share visibility setup across flashlight rays without changing ray results
+  or NPC responses. The Mac test with 9–10 responding NPCs saved 10.4 µs per
+  frame as a median paired change, with no material whole-frame regression
+  detected. No overall FPS gain was demonstrated.
 - Reuse prop renderer lookups and skip unchanged physics pose and visibility
   updates. On the Mac, the targeted pass fell from 4.36 to 2.01 µs per frame
   with 25 still props and from 4.28 to 2.34 µs with 25 moving and resetting

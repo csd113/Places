@@ -25,7 +25,7 @@ pub mod tools;
 pub mod ui;
 pub mod world_labels;
 
-pub(crate) use app::flashlight::install as install_flashlight;
+pub(crate) use app::flashlight::update as update_flashlight;
 pub use app::run;
 
 use std::time::Instant;

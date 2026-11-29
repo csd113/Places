@@ -39,9 +39,6 @@ Audit baseline: [`710e0474`](https://github.com/csd113/Places/commit/710e04741c8
 
 Work through the items below in the listed order, not numerical order. Prioritize likely absolute CPU time saved per frame. The order is a forecast, not a change to the measurement or review requirements.
 
-### 61. Share visibility setup across flashlight rays
-Reuse the current scene snapshot and indexed posed-character data for one coherent ray batch. Keep individual rays, self-exclusion, and invalidation after scene mutations. Measure with the flashlight active and multiple responding actors; preserve visual and gameplay results (`render/wgpu/renderer.rs`, `lighting/flashlight.rs`).
-
 ### 58. Skip water response scans on worlds with no water
 Short-circuit prop-water processing when there are truly no water volumes. Do not treat authored but disabled volumes the same; retain wet/dry transition cleanup. Compare a dry prop-heavy fixture and verify enabled/disabled water behavior in a control (`physics/water.rs`).
 

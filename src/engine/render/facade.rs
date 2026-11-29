@@ -143,15 +143,12 @@ impl Renderer {
         self.renderer.light_transmittance(from, to, excluded)
     }
 
-    /// The rendered beam's incident light, including real scene occlusion.
-    #[must_use]
-    pub fn flashlight_illumination(
+    pub(crate) fn update_flashlight(
         &mut self,
-        point: [f32; 3],
-        excluded_instance: Option<&str>,
-    ) -> f32 {
-        self.renderer
-            .flashlight_illumination(point, excluded_instance)
+        attachment: Option<(glam::Vec3, glam::Vec3, glam::Vec3)>,
+        observe: impl FnOnce(&mut dyn FnMut(&str, glam::Vec3) -> f32),
+    ) {
+        self.renderer.update_flashlight(attachment, observe);
     }
 
     /// Selects an opt-in development view independently of authored content.

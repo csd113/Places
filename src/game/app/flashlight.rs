@@ -2,7 +2,6 @@
 
 use glam::Vec3;
 
-use crate::engine::lighting::flashlight::camera_attached_light;
 use crate::engine::render::Renderer;
 
 #[derive(Default)]
@@ -25,19 +24,24 @@ impl Power {
     }
 }
 
-pub fn install(renderer: &mut Renderer, enabled: bool, eye: Vec3, yaw: f32, pitch: f32) {
-    let light = enabled.then(|| {
+pub fn update(
+    renderer: &mut Renderer,
+    enabled: bool,
+    eye: Vec3,
+    yaw: f32,
+    pitch: f32,
+    observe: impl FnOnce(&mut dyn FnMut(&str, Vec3) -> f32),
+) {
+    let attachment = enabled.then(|| {
         let forward = Vec3::new(
             yaw.sin() * pitch.cos(),
             pitch.sin(),
             -yaw.cos() * pitch.cos(),
         );
         let right = Vec3::new(yaw.cos(), 0.0, yaw.sin());
-        camera_attached_light(eye, forward, right, |from, to| {
-            renderer.light_transmittance(from.to_array(), to.to_array(), None)
-        })
+        (eye, forward, right)
     });
-    let _accepted = renderer.set_flashlight(light);
+    renderer.update_flashlight(attachment, observe);
 }
 
 impl crate::game::app::FrameLoop<'_> {
@@ -67,21 +71,26 @@ impl crate::game::app::FrameLoop<'_> {
             (eye, yaw, pitch)
         };
         let lit = self.flashlight_is_lit();
-        install(self.renderer, lit, source_eye, source_yaw, source_pitch);
         // Observe the exact prepared meshes/source used by this rendered frame.
         // AI consumes that observation on the following simulation tick.
-        if self.game.app_state() == crate::game::AppState::Playing
+        let observe = self.game.app_state() == crate::game::AppState::Playing
             && !self.console.is_open()
-            && self.load_intent.is_none()
-        {
-            let delta = self.game.world_delta_seconds();
-            self.game
-                .entities_mut()
-                .update_light_observations(delta, source_eye, |id, point| {
-                    self.renderer
-                        .flashlight_illumination(point.to_array(), Some(id))
-                });
-        }
+            && self.load_intent.is_none();
+        update(
+            self.renderer,
+            lit,
+            source_eye,
+            source_yaw,
+            source_pitch,
+            |sample| {
+                if observe {
+                    let delta = self.game.world_delta_seconds();
+                    self.game
+                        .entities_mut()
+                        .update_light_observations(delta, source_eye, sample);
+                }
+            },
+        );
         crate::engine::render::RenderCamera::new(eye, yaw, pitch, self.settings.fov_degrees)
     }
 
