@@ -66,6 +66,7 @@ pub(in crate::engine::entities) struct TriggerIndex {
     traversal: Vec<usize>,
     pub handles: Vec<EntityHandle>,
     filters: Vec<TriggerFilterDef>,
+    has_any_or_item: bool,
     watchers: Vec<WatchedEntity>,
     watch_by_id: HashMap<String, usize>,
     watch_for_volume: Vec<Option<usize>>,
@@ -103,6 +104,15 @@ impl TriggerIndex {
             let slot = result.handles.len();
             result.handles.push(handle);
             result.filters.push(volume.filter.clone());
+            result.has_any_or_item |= matches!(
+                volume.filter,
+                TriggerFilterDef::Any
+                    | TriggerFilterDef::Item {
+                        asset: _,
+                        instance: _,
+                        held: _
+                    }
+            );
             let watch = if let TriggerFilterDef::Entity { instance } = &volume.filter {
                 let next = result.watchers.len();
                 let watch_index =
@@ -142,6 +152,14 @@ impl TriggerIndex {
             );
         }
         result
+    }
+
+    pub fn needs_item_paths<'a>(&self, instances: impl IntoIterator<Item = &'a str>) -> bool {
+        self.has_any_or_item
+            || (!self.watch_by_id.is_empty()
+                && instances
+                    .into_iter()
+                    .any(|id| self.watch_by_id.contains_key(id)))
     }
 
     pub fn begin(&mut self) {

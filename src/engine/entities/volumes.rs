@@ -56,6 +56,10 @@ pub(crate) struct ResolvedTriggerBody<'a> {
 }
 
 impl<'a> ResolvedTriggerBody<'a> {
+    pub(crate) const fn physical(self) -> (crate::engine::physics::ItemPhysicalBody, &'a str) {
+        (self.body.physical, self.instance)
+    }
+
     pub(crate) fn trigger_item(self) -> TriggerItem<'a> {
         let Self {
             body,
@@ -63,15 +67,15 @@ impl<'a> ResolvedTriggerBody<'a> {
             asset,
         } = self;
         TriggerItem {
-            key: body.key,
+            key: body.physical.key,
             instance,
             asset,
             from: body.previous,
-            to: body.current,
-            half_extents: body.half_extents,
-            held: body.held,
-            sleeping: body.sleeping,
-            up_y: body.up_y,
+            to: body.physical.current,
+            half_extents: body.physical.half_extents,
+            held: body.physical.held,
+            sleeping: body.physical.sleeping,
+            up_y: body.physical.up_y,
             path: Some(body.path()),
             centre_path: Some(body.centre_path()),
             path_times: Some(body.path_times()),
@@ -288,6 +292,15 @@ impl TriggerFilterDef {
 }
 
 impl EntityWorld {
+    /// Whether a volume can consume a swept physical item. A named actor
+    /// filter only needs item history when it can resolve to a physical item.
+    pub(crate) fn needs_item_trigger_paths<'a>(
+        &self,
+        instances: impl IntoIterator<Item = &'a str>,
+    ) -> bool {
+        self.trigger_index.needs_item_paths(instances)
+    }
+
     /// Baselines every eligible occupant without emitting edges after a load or teleport.
     pub fn seed_volume_occupants(&mut self, feet: Vec3, items: &[TriggerItem<'_>]) {
         self.seed_volume_occupants_iter(feet, items.iter().copied());

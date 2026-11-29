@@ -37,7 +37,7 @@ use super::impacts::{
 };
 use super::recovery::{RecoverySpace, RecoveryState, RecoveryTracker};
 use super::surfaces::{FloorContactHooks, FloorSurfaces, SurfaceMaterials};
-use super::trigger_path::{ItemTriggerBody, TriggerPath};
+use super::trigger_path::{ItemPhysicalBody, ItemTriggerBody, TriggerBounds, TriggerPath};
 use super::water::{WaterBody, WaterWork};
 use super::{FIXED_STEP, GRAVITY, MAX_BODIES};
 
@@ -302,11 +302,19 @@ pub(super) struct BodyEntry {
     pub water: Option<WaterBody>,
 }
 
+impl BodyEntry {
+    fn reset_trigger_path(&mut self, capture: bool) {
+        self.trigger_path
+            .reset(self.current, self.center, &self.shape, capture);
+    }
+}
+
 pub(super) struct Runtime {
     pub world: PhysicsWorld,
     pub(super) floor_contacts: FloorContactHooks,
     // None publishes immediately. Some tracks the one synchronous fracture batch.
     pending_fracture_queries: Option<bool>,
+    capture_trigger_paths: bool,
     pub entries: BTreeMap<u64, BodyEntry>,
     break_fragment_count: usize,
     pub ragdolls: BTreeMap<String, super::ragdoll::Ragdoll>,
@@ -362,6 +370,7 @@ pub struct ItemWorld {
     fixed_props: Vec<FixedPropShape>,
     pub(super) recovery_space: RecoverySpace,
     pub(super) runtime: Option<Box<Runtime>>,
+    capture_trigger_paths: bool,
     pending_player: Option<PlayerContext>,
     pending_doors: Vec<DoorCollider>,
     pub(super) accumulator: f32,
@@ -385,6 +394,7 @@ impl Default for ItemWorld {
             fixed_props: Vec::new(),
             recovery_space: RecoverySpace::default(),
             runtime: None,
+            capture_trigger_paths: true,
             pending_player: None,
             pending_doors: Vec::new(),
             accumulator: 0.0,
@@ -474,6 +484,7 @@ impl ItemWorld {
             fixed_props: Vec::new(),
             recovery_space: RecoverySpace::from_level(level, walls),
             runtime: None,
+            capture_trigger_paths: true,
             pending_player: None,
             pending_doors: Vec::new(),
             accumulator: 0.0,
@@ -563,6 +574,7 @@ impl ItemWorld {
                 world,
                 floor_contacts,
                 pending_fracture_queries: None,
+                capture_trigger_paths: self.capture_trigger_paths,
                 entries: BTreeMap::new(),
                 break_fragment_count: 0,
                 ragdolls: BTreeMap::new(),
@@ -737,7 +749,7 @@ impl ItemWorld {
         let interpolation_center = runtime.world.bodies.get(body).map_or(center, |rigid_body| {
             add(center, point(rigid_body.local_center_of_mass()))
         });
-        let trigger_path = TriggerPath::new(initial, center, &shape);
+        let trigger_path = TriggerPath::new(initial, center, &shape, runtime.capture_trigger_paths);
         if admission == ItemAdmission::BreakFragment {
             runtime.break_fragment_count = runtime.break_fragment_count.saturating_add(1);
         }
@@ -1564,39 +1576,56 @@ impl ItemWorld {
             })
     }
 
-    /// Visits at most 128 live movable collision bounds in stable key order.
+    /// Selects swept history before stepping. Changing consumers also seeds
+    /// the new mode at the current pose, without replaying a discarded sweep.
+    pub(crate) fn set_capture_trigger_paths(&mut self, capture: bool) {
+        if self.capture_trigger_paths == capture {
+            return;
+        }
+        self.capture_trigger_paths = capture;
+        if let Some(runtime) = self.runtime.as_mut() {
+            runtime.capture_trigger_paths = capture;
+            runtime.reset_trigger_paths();
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn captures_trigger_paths(&self) -> bool {
+        self.capture_trigger_paths
+    }
+
+    /// Visits live movable collision bounds in stable key order.
     /// Paths retain every fixed substep and the latest carried position, so
     /// trigger checks see turns and reversals between rendered frames.
     pub fn for_each_trigger_body(&self, mut visit: impl FnMut(ItemTriggerBody)) {
         let Some(runtime) = self.runtime.as_ref() else {
             return;
         };
-        for (&key, entry) in &runtime.entries {
-            if !entry.motion.is_movable() || entry.recovery.suspended {
-                continue;
-            }
-            let mut snapshot = entry.trigger_path.snapshot(
-                key,
+        for (key, entry) in runtime.observable_items() {
+            let bounds = entry.trigger_path.current_bounds(
                 entry.current,
                 entry.center,
                 &entry.shape,
                 entry.radius,
             );
-            snapshot.release = Some(super::ReleaseIdentity {
-                key,
-                generation: entry.release_serial,
-                kind: entry.originating_release,
-            });
-            snapshot.held = runtime.held.as_ref().is_some_and(|held| held.key == key);
-            snapshot.sleeping = entry.motion == BodyMotion::Dynamic
-                && !entry.dormant
-                && runtime
-                    .world
-                    .bodies
-                    .get(entry.body)
-                    .is_some_and(rapier3d::prelude::RigidBody::is_sleeping);
-            visit(snapshot);
+            let physical = runtime.physical_item(key, entry, bounds);
+            visit(entry.trigger_path.snapshot(physical, bounds));
         }
+    }
+
+    /// Publishes current state without materializing or copying any path arrays.
+    pub(crate) fn physical_bodies(&self) -> impl Iterator<Item = ItemPhysicalBody> + '_ {
+        self.runtime.iter().flat_map(|runtime| {
+            runtime.observable_items().map(|(key, entry)| {
+                let bounds = entry.trigger_path.current_bounds(
+                    entry.current,
+                    entry.center,
+                    &entry.shape,
+                    entry.radius,
+                );
+                runtime.physical_item(key, entry, bounds)
+            })
+        })
     }
 
     /// Exact authored floor identity at a supported position. Room/storey,
@@ -1791,12 +1820,45 @@ impl Runtime {
     fn begin_frame(&mut self, stats: &mut PhysicsStats) {
         self.frame_contacts.clear();
         self.frame_contact_impulses.clear();
-        for entry in self.entries.values_mut() {
-            entry.trigger_path = TriggerPath::new(entry.current, entry.center, &entry.shape);
-        }
+        self.reset_trigger_paths();
         stats.body_count = self.owned_body_count();
         stats.static_colliders = self.static_count;
         self.populate_counts(stats);
+    }
+
+    fn observable_items(&self) -> impl Iterator<Item = (u64, &BodyEntry)> {
+        self.entries.iter().filter_map(|(&key, entry)| {
+            (entry.motion.is_movable() && !entry.recovery.suspended).then_some((key, entry))
+        })
+    }
+
+    fn physical_item(
+        &self,
+        key: u64,
+        entry: &BodyEntry,
+        bounds: TriggerBounds,
+    ) -> ItemPhysicalBody {
+        let mut physical = bounds.physical(key, entry.current.rotation);
+        physical.release = Some(super::ReleaseIdentity {
+            key,
+            generation: entry.release_serial,
+            kind: entry.originating_release,
+        });
+        physical.held = self.held.as_ref().is_some_and(|held| held.key == key);
+        physical.sleeping = entry.motion == BodyMotion::Dynamic
+            && !entry.dormant
+            && self
+                .world
+                .bodies
+                .get(entry.body)
+                .is_some_and(rapier3d::prelude::RigidBody::is_sleeping);
+        physical
+    }
+
+    fn reset_trigger_paths(&mut self) {
+        for entry in self.entries.values_mut() {
+            entry.reset_trigger_path(self.capture_trigger_paths);
+        }
     }
 
     fn advance_world(
@@ -1856,10 +1918,21 @@ impl Runtime {
         );
         self.collect_impacts(surface_materials, &bottle_contacts);
         self.collect_missed_bottle_impacts(surface_materials, &mut bottle_contacts);
-        for entry in self.entries.values_mut() {
-            entry
-                .trigger_path
-                .record(entry.current, entry.center, &entry.shape, frame_fraction);
+        if self.capture_trigger_paths {
+            for entry in self.entries.values_mut() {
+                entry.trigger_path.record(
+                    entry.current,
+                    entry.center,
+                    &entry.shape,
+                    frame_fraction,
+                );
+            }
+        } else {
+            // Non-trigger observers still use the conservative envelope of
+            // a turn, even when it returns to its starting orientation.
+            for entry in self.entries.values_mut() {
+                entry.trigger_path.record_rotation(entry.current.rotation);
+            }
         }
         stats.substeps = stats.substeps.saturating_add(1);
     }
@@ -1899,7 +1972,7 @@ impl Runtime {
         }
         if let Some(entry) = self.entries.get_mut(&key) {
             self.contact_onsets.remove_collider(entry.collider);
-            entry.trigger_path = TriggerPath::new(entry.current, entry.center, &entry.shape);
+            entry.reset_trigger_path(self.capture_trigger_paths);
             entry.impact_cooldown = 0.0;
         }
         self.frame_contacts.retain(|pair| !pair.contains(&key));
@@ -2020,7 +2093,7 @@ impl Runtime {
         entry.current = entry.authored_pose;
         entry.dormant_pose = entry.authored_pose;
         entry.solver_pose = None;
-        entry.trigger_path = TriggerPath::new(entry.authored_pose, entry.center, &entry.shape);
+        entry.reset_trigger_path(self.capture_trigger_paths);
         entry.impact_motion = ImpactMotion::default();
         entry.impact_cooldown = 0.0;
     }

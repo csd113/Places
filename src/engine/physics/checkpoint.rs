@@ -495,7 +495,7 @@ impl ItemWorld {
             entry.current = target;
             entry.previous = target;
             entry.solver_pose = None;
-            entry.trigger_path = super::TriggerPath::new(target, entry.center, &entry.shape);
+            entry.reset_trigger_path(runtime.capture_trigger_paths);
             entry.impact_motion = super::ImpactMotion::default();
             entry.impact_cooldown = 0.0;
             let provenance = item.provenance.as_ref();

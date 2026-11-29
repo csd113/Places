@@ -135,11 +135,11 @@ fn trigger_bounds_preserve_frame_start_and_material_queries_require_support() ->
     world.for_each_trigger_body(|body| snapshot = Some(body));
     let body = snapshot.ok_or("trigger body snapshot disappeared")?;
     assert!(
-        (body.previous.x + 2.0).abs() < 1.0e-5 && body.current.x > -1.65,
+        (body.previous.x + 2.0).abs() < 1.0e-5 && body.physical.current.x > -1.65,
         "the trigger sweep must span all four substeps"
     );
     assert!(
-        body.half_extents.distance(Vec3::splat(0.1)) < 1.0e-5 && !body.held,
+        body.physical.half_extents.distance(Vec3::splat(0.1)) < 1.0e-5 && !body.physical.held,
         "trigger geometry must retain the physical collider bounds and carry state"
     );
     assert_eq!(
@@ -186,7 +186,8 @@ fn trigger_path_retains_a_bounce_crossing_hidden_by_frame_endpoints() -> Result<
     world.for_each_trigger_body(|body| snapshot = Some(body));
     let body = snapshot.ok_or("bouncing trigger body disappeared")?;
     assert!(
-        body.previous.x + body.half_extents.x < 0.55 && body.current.x + body.half_extents.x < 0.55,
+        body.previous.x + body.physical.half_extents.x < 0.55
+            && body.physical.current.x + body.physical.half_extents.x < 0.55,
         "frame endpoints must both lie on the near side of the test trigger"
     );
     assert!(
@@ -240,7 +241,7 @@ fn rotating_trigger_bounds_enclose_the_intermediate_diagonal() -> Result<(), Str
     world.for_each_trigger_body(|body| snapshot = Some(body));
     let body = snapshot.ok_or("rotating trigger body disappeared")?;
     assert!(
-        body.half_extents.x > 1.05 && body.half_extents.z > 1.05,
+        body.physical.half_extents.x > 1.05 && body.physical.half_extents.z > 1.05,
         "rotation bounds must enclose the diagonal beyond both endpoint AABBs"
     );
     assert!(
@@ -267,10 +268,11 @@ fn trigger_path_keeps_stationary_ticks_and_frame_tail() {
         position: Vec3::X,
         ..start
     };
-    let mut trace = TriggerPath::new(start, Vec3::ZERO, &shape);
+    let mut trace = TriggerPath::new(start, Vec3::ZERO, &shape, true);
     trace.record(start, Vec3::ZERO, &shape, 0.25);
     trace.record(end, Vec3::ZERO, &shape, 0.75);
-    let body = trace.snapshot(1, end, Vec3::ZERO, &shape, 0.1);
+    let bounds = trace.current_bounds(end, Vec3::ZERO, &shape, 0.1);
+    let body = trace.snapshot(bounds.physical(1, end.rotation), bounds);
     assert_eq!(
         body.path(),
         &[Vec3::ZERO, Vec3::ZERO, Vec3::X, Vec3::X],
@@ -281,4 +283,118 @@ fn trigger_path_keeps_stationary_ticks_and_frame_tail() {
         &[0.0_f64, 0.25_f64, 0.75_f64, 1.0_f64],
         "each tick and frame tail retain their clock"
     );
+}
+
+// The compact path still feeds the item-52 release/prop observations. A
+// thrown, off-centre two-part collider exposes a different overlap endpoint
+// and actual centre, unlike a centered box. Two four-tick worlds suffice.
+fn thrown_offset_body(capture: bool) -> Result<ItemWorld, String> {
+    use crate::engine::physics::config::PrimitiveShapeDef;
+    use crate::engine::physics::{CompoundPart, ShapeDef};
+
+    let mut world = ItemWorld::from_level(&level()?, &[]);
+    world.set_capture_trigger_paths(capture);
+    world.spawn(
+        7,
+        &PhysicsDef {
+            motion: BodyMotion::Dynamic,
+            pickup: true,
+            shape: Some(ShapeDef::Compound {
+                parts: vec![
+                    CompoundPart {
+                        offset: [0.4, 0.0, 0.0],
+                        shape: PrimitiveShapeDef::Sphere { radius: 0.15 },
+                    },
+                    CompoundPart {
+                        offset: [0.65, 0.15, 0.0],
+                        shape: PrimitiveShapeDef::Sphere { radius: 0.1 },
+                    },
+                ],
+            }),
+            ..PhysicsDef::default()
+        },
+        (Vec3::splat(-0.5), Vec3::splat(0.5)),
+        Vec3::new(0.0, 2.0, 0.0),
+        0.0,
+        1.0,
+    )?;
+    assert!(
+        world.pickup(7, Vec3::new(0.4, 2.0, 1.0), Vec3::NEG_Z, 0.0),
+        "test prop must be acquired by its offset collision shape"
+    );
+    let held = world.physical_bodies().next().ok_or("held observation")?;
+    assert!(
+        held.held && !held.sleeping,
+        "carried state must stay observable"
+    );
+    assert!(world.throw(Vec3::NEG_Z), "the clear release must succeed");
+    assert!(
+        world.set_fixture_velocity(7, Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 0.0, 9.0)),
+        "controlled post-release spin must be accepted"
+    );
+    world.step(4.0 * FIXED_STEP, player(), &[]);
+    Ok(world)
+}
+
+#[test]
+fn compact_observation_preserves_rotating_shape_and_release() -> Result<(), String> {
+    use crate::engine::physics::ImpactRelease;
+
+    let swept = thrown_offset_body(true)?;
+    let compact = thrown_offset_body(false)?;
+    let mut resolved = None;
+    swept.for_each_trigger_body(|body| resolved = Some(body));
+    let full = resolved.ok_or("missing swept item")?;
+    let current = compact
+        .physical_bodies()
+        .next()
+        .ok_or("missing compact item")?;
+    assert!(
+        current.centre.distance(current.current) > 0.3,
+        "a rotating off-centre shape must publish different centre and overlap endpoint"
+    );
+    let reference = full.physical;
+    assert_eq!(
+        current.current, reference.current,
+        "published transform position"
+    );
+    assert_eq!(current.centre, reference.centre, "actual AABB centre");
+    assert_eq!(
+        full.centre_path().last(),
+        Some(&current.centre),
+        "swept centre tail"
+    );
+    assert_eq!(
+        current.half_extents, reference.half_extents,
+        "rotation-safe envelope"
+    );
+    assert!(
+        current.half_extents.min_element() > 0.7,
+        "both centre and offset pieces must fit the conservative turning envelope"
+    );
+    let bounds = current.current_bounds;
+    let (min, max) = compact.body_bounds(7).ok_or("core solver bounds")?;
+    assert!(
+        Vec3::new(bounds.min_x, bounds.min_y, bounds.min_z).distance(min) < 1.0e-5
+            && Vec3::new(bounds.max_x, bounds.max_y, bounds.max_z).distance(max) < 1.0e-5,
+        "Guest avoidance needs the real final core bounds, not the swept envelope"
+    );
+    assert_eq!(
+        current.release, reference.release,
+        "release identity survives either path"
+    );
+    let release = current.release.ok_or("missing release provenance")?;
+    assert!(
+        release.key == 7 && release.generation > 0 && release.kind == ImpactRelease::Thrown,
+        "the latest actual throw must retain its key, generation, and cause"
+    );
+    assert!(
+        !current.held && !current.sleeping,
+        "the thrown prop must stay awake and unheld"
+    );
+    assert!(
+        (current.up_y - reference.up_y).abs() < f32::EPSILON && current.up_y < 0.99,
+        "scripts must still receive the actual tilted local up axis"
+    );
+    Ok(())
 }

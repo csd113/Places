@@ -22,7 +22,7 @@ pub(crate) use hold::{HeldPlayerContact, HeldPlayerSlide};
 pub(crate) use impacts::ImpactAudio;
 pub use impacts::{ImpactEvent, ImpactRelease, ReleaseIdentity, SurfaceMaterial};
 pub use recovery::{EscapeReason, RecoveryEvent, RecoveryOutcome};
-pub use trigger_path::ItemTriggerBody;
+pub use trigger_path::{ItemPhysicalBody, ItemTriggerBody};
 pub use world::checkpoint;
 pub(crate) use world::prop_fracture;
 pub use world::{
