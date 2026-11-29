@@ -209,6 +209,10 @@ outside that inventory.
 
 ### Editor, import and export
 
+- Use the same level JSON checks in the editor and compiler. Report the source
+  file and field for invalid metadata, broken flicker links and other input errors
+  before compilation starts.
+
 - Check scene size before saving. Keep readable JSON normally, and use compact
   JSON when needed to fit the scene limit without replacing a reopenable file
   with one the editor cannot open.
