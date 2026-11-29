@@ -592,6 +592,7 @@ pub struct AssetEntry {
     pub physics: Option<crate::engine::physics::config::PhysicsDef>,
     /// Optional profile the editor writes when inserting a new placement.
     pub editor_placement_physics: Option<crate::engine::physics::config::PhysicsDef>,
+    previous_pickup_shape: Option<PreviousPickupShape>,
     /// Surface a material applies to (`wall`, `floor`, `ceiling`).
     pub surface: Option<String>,
     /// Base texture asset a material draws with (`core:tex_carpet_beige_01`).
@@ -655,6 +656,23 @@ pub struct AssetEntry {
 }
 
 impl AssetEntry {
+    /// Apply the fitted catalog shape only to pickup placements that saved the
+    /// corresponding old default. Keep all other authored physics untouched.
+    #[must_use]
+    pub fn fitted_pickup_physics<'a>(
+        &self,
+        authored: &'a crate::engine::physics::PhysicsDef,
+    ) -> std::borrow::Cow<'a, crate::engine::physics::PhysicsDef> {
+        match (&self.previous_pickup_shape, &self.physics) {
+            (Some(previous), Some(current)) if previous.matches(authored) => {
+                let mut fitted = authored.clone();
+                fitted.shape.clone_from(&current.shape);
+                std::borrow::Cow::Owned(fitted)
+            }
+            _ => std::borrow::Cow::Borrowed(authored),
+        }
+    }
+
     /// True when this asset is placed as a model by the prop pipeline.
     ///
     /// Environment props and entities are both placeable, which is exactly how
@@ -693,12 +711,33 @@ pub struct AssetCatalog {
     themes: Vec<AssetThemeDef>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct PreviousPickupShape(Option<crate::engine::physics::ShapeDef>);
+
+impl PreviousPickupShape {
+    fn matches(&self, physics: &crate::engine::physics::PhysicsDef) -> bool {
+        physics.pickup
+            && physics.motion == crate::engine::physics::BodyMotion::Dynamic
+            && physics.shape == self.0
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PickupShapeFit {
+    // An omitted previous shape denotes the old model-bounds cuboid.
+    previous: Option<crate::engine::physics::ShapeDef>,
+    fitted: crate::engine::physics::ShapeDef,
+}
+
 /// A strict runtime-only override; visual catalog fields are never accepted.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GameplayOverride {
     #[serde(default)]
     physics: Option<crate::engine::physics::config::PhysicsDef>,
+    #[serde(default)]
+    pickup_shape: Option<PickupShapeFit>,
     #[serde(default)]
     ground_friction: Option<f32>,
 }
@@ -1073,6 +1112,7 @@ impl CatalogEntryFile {
                 .or(self.editor_placement_physics.as_ref())
                 .cloned(),
             editor_placement_physics: self.editor_placement_physics.clone(),
+            previous_pickup_shape: None,
             surface: self
                 .surface
                 .as_deref()
@@ -1728,12 +1768,31 @@ impl AssetCatalog {
                 .entries
                 .get(id)
                 .ok_or_else(|| format!("gameplay asset `{id}` is not declared in the catalog"))?;
-            if definition.physics.is_none() && definition.ground_friction.is_none() {
+            if definition.physics.is_none()
+                && definition.ground_friction.is_none()
+                && definition.pickup_shape.is_none()
+            {
                 return Err(format!(
                     "gameplay asset `{id}` declares no physical override"
                 ));
             }
             validate_asset_physics(id, &entry.asset_type, definition.physics.as_ref())?;
+            if let Some(fit) = &definition.pickup_shape {
+                let previous = PreviousPickupShape(fit.previous.clone());
+                let Some(profile) = definition.physics.as_ref().or(entry.physics.as_ref()) else {
+                    return Err(format!(
+                        "gameplay asset `{id}` has no pickup profile to fit"
+                    ));
+                };
+                if !previous.matches(profile) || fit.previous.as_ref() == Some(&fit.fitted) {
+                    return Err(format!(
+                        "gameplay asset `{id}` has no matching old pickup shape"
+                    ));
+                }
+                let mut fitted = profile.clone();
+                fitted.shape = Some(fit.fitted.clone());
+                validate_asset_physics(id, &entry.asset_type, Some(&fitted))?;
+            }
             validate_ground_friction(
                 id,
                 &entry.asset_type,
@@ -1745,6 +1804,18 @@ impl AssetCatalog {
             if let Some(entry) = self.entries.get_mut(&id) {
                 if let Some(physics) = definition.physics {
                     entry.physics = Some(physics);
+                }
+                if let Some(fit) = definition.pickup_shape {
+                    let previous = PreviousPickupShape(fit.previous);
+                    if let Some(editor) = &mut entry.editor_placement_physics
+                        && previous.matches(editor)
+                    {
+                        editor.shape = Some(fit.fitted.clone());
+                    }
+                    if let Some(profile) = &mut entry.physics {
+                        profile.shape = Some(fit.fitted);
+                    }
+                    entry.previous_pickup_shape = Some(previous);
                 }
                 if let Some(friction) = definition.ground_friction {
                     entry.ground_friction = Some(friction);
@@ -1907,6 +1978,20 @@ impl AssetCatalog {
     #[must_use]
     pub fn placeable(&self, id: &str) -> Option<&AssetEntry> {
         self.get(id).filter(|entry| entry.is_placeable())
+    }
+
+    /// The physical profile used for a saved placement, including any
+    /// compatible correction of that model's old pickup shape.
+    #[must_use]
+    pub fn fitted_pickup_physics<'a>(
+        &self,
+        id: &str,
+        authored: &'a crate::engine::physics::PhysicsDef,
+    ) -> std::borrow::Cow<'a, crate::engine::physics::PhysicsDef> {
+        self.placeable(id).map_or_else(
+            || std::borrow::Cow::Borrowed(authored),
+            |entry| entry.fitted_pickup_physics(authored),
+        )
     }
 
     /// The entry with this logical id when it is a surface material.

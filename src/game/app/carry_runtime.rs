@@ -380,14 +380,19 @@ impl FrameLoop<'_> {
     }
 
     fn carry_item_reset(&mut self, item: &str) -> Option<OwnedItemReset> {
-        let level = &self.current_level.as_ref()?.level;
+        let loaded = self.current_level.as_ref()?;
+        let level = &loaded.level;
         let identities = level.prop_instance_ids();
         let prop = level
             .props
             .iter()
             .zip(&identities)
             .find_map(|(prop, identity)| (identity == item).then_some(prop))?;
-        let definition = prop.physics.as_ref()?.clone();
+        let definition = loaded
+            .catalog
+            .assets()
+            .fitted_pickup_physics(&prop.model, prop.physics.as_ref()?)
+            .into_owned();
         let (minimum, maximum) = self.renderer.rigid_runtime_model_bounds(&prop.model).ok()?;
         let surfaces = crate::engine::level::LevelSurfaces::new(level);
         Some(OwnedItemReset {

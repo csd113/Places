@@ -93,9 +93,13 @@ impl PreparedPhysics {
                 )?;
             } else {
                 let key = crate::engine::physics::prop_fracture::authored_item_key(index);
+                let fitted = loaded
+                    .catalog
+                    .assets()
+                    .fitted_pickup_physics(&prop.model, definition);
                 prepared.world.spawn_authored_oriented(
                     key,
-                    definition,
+                    &fitted,
                     bounds,
                     position,
                     prop.orientation(),
@@ -109,7 +113,7 @@ impl PreparedPhysics {
                         id.clone(),
                         key,
                         crate::game::app::carry_runtime::OwnedItemReset {
-                            definition: definition.clone(),
+                            definition: fitted.into_owned(),
                             bounds,
                             pose: crate::engine::physics::ItemPose {
                                 position,
