@@ -259,6 +259,55 @@ pub(super) fn host<'scope>(
         )?,
     )?;
     api.set(
+        "conversation",
+        capability(
+            scope,
+            calls,
+            move |_,
+                  (adult, child, raw_title, raw_line): (
+                HostString,
+                HostString,
+                HostString,
+                HostString,
+            )| {
+                let actors = [entity(world, adult)?, entity(world, child)?];
+                let Some(pair) = world.conversation_actors(&actors) else {
+                    return Ok(false);
+                };
+                if !world.player_interacting_with(pair)
+                    || pair
+                        .iter()
+                        .any(|handle| world.ai().conversation_gaze(*handle).is_some())
+                {
+                    return Ok(false);
+                }
+                let title = text(raw_title, 80)?;
+                let line = text(raw_line, 72)?;
+                crate::engine::level::validate_message(&title, std::slice::from_ref(&line))
+                    .map_err(error)?;
+                push(
+                    queue,
+                    limit,
+                    ActionDef::ShowConversation {
+                        actors,
+                        title,
+                        line,
+                    },
+                )?;
+                Ok(true)
+            },
+        )?,
+    )?;
+    api.set(
+        "conversation_active",
+        capability(scope, calls, move |_, value: HostString| {
+            let id = entity(world, value)?;
+            Ok(world
+                .handle_of(&id)
+                .is_some_and(|handle| world.ai().conversation_gaze(handle).is_some()))
+        })?,
+    )?;
+    api.set(
         "player",
         capability(scope, calls, move |vm, ()| {
             let result = vm.create_table()?;

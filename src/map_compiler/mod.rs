@@ -2018,7 +2018,21 @@ pub(crate) fn companion_models(level: &LevelDef) -> impl Iterator<Item = &'stati
         .into_iter()
         .flatten()
         .map(|(_, path)| path);
-    crate::engine::physics::prop_fracture::dependency_paths(level).chain(costumes)
+    let carry = level
+        .props
+        .iter()
+        .map(|prop| prop.model.as_str())
+        .chain(
+            level
+                .spawn_templates
+                .iter()
+                .map(|template| template.model.as_str()),
+        )
+        .any(crate::engine::props::feltling_carry::is_feltling)
+        .then_some(crate::engine::props::feltling_carry::CLIP_MODEL);
+    crate::engine::physics::prop_fracture::dependency_paths(level)
+        .chain(costumes)
+        .chain(carry)
 }
 
 fn collect_dependencies(

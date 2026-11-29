@@ -1,6 +1,6 @@
 //! Places gameplay, player controls, menus and native application.
 
-mod app;
+pub(crate) mod app;
 pub(crate) mod audio;
 pub mod bench;
 mod campaign;
@@ -312,6 +312,7 @@ impl CollisionWorld {
         navigation: Option<crate::engine::nav::NavMesh>,
     ) -> Self {
         statics.floor.bind_escalator_lanes(level);
+        statics.floor.bind_deck_tops(level);
         Self {
             ground_surfaces: GroundSurfaces::default(),
             walls: statics.walls,
@@ -1714,20 +1715,20 @@ impl Game {
         // Rim contact is recomputed for this locomotion interval.
         self.pressed_exit_support = None;
 
-        // Planar horizontal movement (independent of pitch). The held
+        // Planar horizontal movement (independent of pitch). The
         // directions keep the accumulation order the movement keys have always
         // had (forward, back, left, right).
         let sin_yaw = self.player_yaw.sin();
         let cos_yaw = self.player_yaw.cos();
-        let held_directions = [
+        let directions = [
             (Control::MoveForward, Vec3::new(sin_yaw, 0.0, -cos_yaw)),
             (Control::MoveBackward, Vec3::new(-sin_yaw, 0.0, cos_yaw)),
             (Control::StrafeLeft, Vec3::new(-cos_yaw, 0.0, -sin_yaw)),
             (Control::StrafeRight, Vec3::new(cos_yaw, 0.0, sin_yaw)),
         ];
-        let move_dir: Vec3 = held_directions
+        let move_dir: Vec3 = directions
             .iter()
-            .filter(|(control, _)| input.is_held(*control))
+            .filter(|(control, _)| input.is_held(*control) || input.was_pressed(*control))
             .map(|(_, direction)| *direction)
             .sum();
 
@@ -1882,10 +1883,10 @@ impl Game {
         let look_speed_v = settings.look_speed_v.to_radians();
 
         // Horizontal camera turn (yaw)
-        if input.is_held(Control::LookLeft) {
+        if input.is_held(Control::LookLeft) || input.was_pressed(Control::LookLeft) {
             self.player_yaw = look_speed_h.mul_add(-delta, self.player_yaw);
         }
-        if input.is_held(Control::LookRight) {
+        if input.is_held(Control::LookRight) || input.was_pressed(Control::LookRight) {
             self.player_yaw = look_speed_h.mul_add(delta, self.player_yaw);
         }
         // Mouse yaw: `mouse_sensitivity` degrees per pixel. Pixel motion is
@@ -1899,10 +1900,10 @@ impl Game {
         // moves the pitch down for a downward motion, like LookDown, and
         // follows the inversion preference.
         let pitch_sign = if settings.invert_look { -1.0 } else { 1.0 };
-        if input.is_held(Control::LookUp) {
+        if input.is_held(Control::LookUp) || input.was_pressed(Control::LookUp) {
             self.player_pitch = (look_speed_v * pitch_sign).mul_add(delta, self.player_pitch);
         }
-        if input.is_held(Control::LookDown) {
+        if input.is_held(Control::LookDown) || input.was_pressed(Control::LookDown) {
             self.player_pitch = (look_speed_v * -pitch_sign).mul_add(delta, self.player_pitch);
         }
         let mouse_pitch = -(vertical * settings.mouse_sensitivity * pitch_sign).to_radians();

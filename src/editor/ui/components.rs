@@ -303,7 +303,7 @@ fn hub(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
                     hits,
                     [
                         f32::from(u16::try_from(index).unwrap_or(0)).mul_add(48.0, 140.0),
-                        160.0,
+                        176.0,
                         45.0,
                         11.0,
                     ],
@@ -322,7 +322,7 @@ fn hub(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         vertices,
         "Add/remove validates dependent events before changing source.",
         140.0,
-        174.0,
+        192.0,
         MUTED,
         68,
     );

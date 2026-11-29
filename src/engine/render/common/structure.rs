@@ -8,7 +8,7 @@ use super::{
     subtract_rectangles, subtract_rectangles_with_tolerance, tiled_uv,
 };
 use crate::engine::{
-    level::{MIN_STRUCTURE_M, WalkableFloor},
+    level::{MIN_STRUCTURE_M, PhysicalPatch, WalkableFloor},
     lighting::lightmap::PatchKind,
     spatial::SpatialBuckets,
 };
@@ -84,7 +84,7 @@ pub(super) fn emit(
             .filter(|room| room.ceiling.is_flat() && (room.eave_y() - patch.backing).abs() < 0.0001)
             .map(crate::engine::level::RoomDef::bounds)
             .collect();
-        for (x0, x1, z0, z1) in subtract_rectangles((a.x, c.x, a.z, c.z), &covered) {
+        for (x0, x1, z0, z1) in visible_backing(patch, &patches, &covered) {
             face(
                 context,
                 buckets,
@@ -121,6 +121,41 @@ pub(super) fn emit(
     }
     emit_edges(context, buckets, scratch, groups);
 }
+
+/// An overlay belt intentionally keeps the walkable carrier beneath it. Only
+/// the carrier owns their shared bottom plane. Keep uncovered backing, leave
+/// vertical edge bands alone, and never change player or rigid-body support.
+fn visible_backing(
+    patch: &PhysicalPatch,
+    patches: &[PhysicalPatch],
+    ceiling: &[Band],
+) -> Vec<Band> {
+    let [a, _, c, _] = patch.corners;
+    let visible = subtract_rectangles((a.x, c.x, a.z, c.z), ceiling);
+    if patch.belt.is_none() {
+        return visible;
+    }
+    let carrier: Vec<_> = patches
+        .iter()
+        .filter(|other| {
+            other.belt.is_none()
+                && (other.backing - patch.backing).abs() < 0.0001
+                && (other.room_floor_y - patch.room_floor_y).abs() < 0.0001
+        })
+        .map(|other| {
+            let [min, _, max, _] = other.corners;
+            (min.x, max.x, min.z, max.z)
+        })
+        .collect();
+    if carrier.is_empty() {
+        return visible;
+    }
+    visible
+        .into_iter()
+        .flat_map(|rect| subtract_rectangles_with_tolerance(rect, &carrier, SLAB_EDGE_EPS))
+        .collect()
+}
+
 fn emit_edges(
     context: &EmitContext<'_, '_>,
     buckets: &mut SpatialBuckets<SurfaceKey>,

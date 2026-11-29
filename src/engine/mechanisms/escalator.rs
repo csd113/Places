@@ -11,6 +11,9 @@ pub const MODEL: &str = "mall:escalator";
 pub const CLIP: &str = "escalator_run";
 const HALF_WIDTH: f32 = 0.6;
 const RISE_START: f32 = 0.6;
+// Two lower steps are visible across the comb while the others re-enter below it.
+const LOWER_WELL_END: f32 = 1.2;
+const LOWER_WELL_Y: f32 = -0.055;
 const DEFAULT_RISE_END: f32 = 6.6;
 const DEFAULT_BELT_END: f32 = 7.2;
 const DEFAULT_RISE: f32 = 3.0;
@@ -32,7 +35,7 @@ const AXES: [(Vec2, f32); 4] = [
 ];
 
 mod rig;
-pub(crate) use rig::fit_model;
+pub(crate) use rig::{fit_model, with_lower_well};
 
 /// A common footprint and tread layout for the model, collision and clock.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -459,6 +462,24 @@ impl Lane {
         let PlanBounds(x0, x1, z0, z1) =
             self.bounds(self.dimensions.rise_end, self.dimensions.length);
         (x0, x1, z0, z1)
+    }
+
+    /// Exact render-grid boundary for the plate and its recessed return well.
+    pub(crate) fn lower_fixture_cuts(self) -> (f32, f32, f32, f32) {
+        let PlanBounds(x0, x1, z0, z1) = self.bounds(0.0, LOWER_WELL_END);
+        (x0, x1, z0, z1)
+    }
+
+    /// Replace only the surface flush with the mechanism base. An elevated
+    /// free belt must not cut a hole in the differently leveled floor below.
+    pub(crate) fn covers_lower_fixture(self, cell: (f32, f32, f32, f32), y: f32) -> bool {
+        let (x0, x1, z0, z1) = cell;
+        let (left, right, front, back) = self.lower_fixture_cuts();
+        (y - self.origin.y).abs() <= SUPPORT_EPS
+            && left <= x0
+            && x1 <= right
+            && front <= z0
+            && z1 <= back
     }
 
     pub(crate) fn support_height_at(self, x: f32, z: f32) -> Option<f32> {

@@ -268,13 +268,15 @@ pub(super) fn guardrail_geometry(level: &LevelDef) -> Vec<RailGeometry> {
 }
 
 /// One fixed compound per run, with disjoint child shapes for the open
-/// railing. Do not hull the compound as a whole: its empty bays are physical.
+/// railing. Only explicitly glazed runs have solid panes in their bays.
 pub(super) fn install_guardrails(world: &mut PhysicsWorld, rails: &[RailGeometry]) {
-    let half_width = GUARDRAIL_RAIL_WIDTH_M * 0.5;
+    let rail_half = GUARDRAIL_RAIL_WIDTH_M * 0.5;
     let post_half = GUARDRAIL_POST_SIZE_M * 0.5;
     for rail in rails {
         let mut parts = Vec::new();
-        for band in rail.bands() {
+        let metal = rail.bands().into_iter().map(|band| (band, rail_half));
+        let glazing = rail.glazing().map(|pane| (pane, 0.006));
+        for (band, half_width) in metal.chain(glazing) {
             let corner = |at, side, upper| {
                 let [along, across, y] = band.corner(at, side, upper);
                 Vector::new(along, y - rail.base_y, across)

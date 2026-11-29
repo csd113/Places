@@ -124,6 +124,26 @@ fn assert_actor_barrier(compiled: &CompiledCollision) {
 }
 
 #[test]
+fn guardrail_items_glass_infill_closes_only_opted_in_bays() -> Result<(), String> {
+    let mut level = crate::engine::package::semantics::parse(LEGACY_SEMANTICS)?;
+    let walls = level.collision_aabbs();
+    let crossing = Vec3::new(0.6, 0.63, 0.0);
+    let go = |layout: &LevelDef, colliders: &[WallAabb]| {
+        shoot(layout, colliders, &[], crossing, Vec3::Z, 0.035, 7.0)
+    };
+    assert!(go(&level, &walls)? > 0.1);
+    level
+        .guardrails
+        .first_mut()
+        .ok_or("Fixture guardrail missing")?
+        .glass = Some("core:glass_window_clear_01".into());
+    let after = level.collision_aabbs();
+    assert_eq!(walls, after);
+    assert!(go(&level, &after)? < 0.02);
+    Ok(())
+}
+
+#[test]
 fn guardrail_items_open_gap_preserves_actor_and_package_barriers() -> Result<(), String> {
     // The unchanged v1 semantics require no new fields. The packaged controller
     // walls round-trip unchanged while ItemWorld consumes the same semantics.

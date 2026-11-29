@@ -128,13 +128,22 @@ impl App {
                 self.viewport.highlight(None, &[]);
             }
             Action::Field(field) => self.open_number(field)?,
-            Action::Assets | Action::Materials => {
+            Action::Assets | Action::Materials | Action::WallSideMaterials(_) => {
+                let wall_side = if let Action::WallSideMaterials(side) = action {
+                    let Some(super::document::ObjectId::Wall(index)) = self.selected else {
+                        return Err("Select a wall first".into());
+                    };
+                    Some((index, side))
+                } else {
+                    None
+                };
                 self.browser.material_ceiling = false;
                 self.browser.query.clear();
                 self.browser.theme = 0;
                 self.popup = Some(Popup::Library {
-                    materials: action == Action::Materials,
+                    materials: action != Action::Assets,
                     page: 0,
+                    wall_side,
                 });
             }
             _ => return Ok(false),

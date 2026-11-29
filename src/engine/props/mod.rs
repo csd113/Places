@@ -15,6 +15,7 @@
 //! draws normally and gets one developer warning naming the budget it breaks.
 
 pub(crate) mod catalog;
+pub(crate) mod feltling_carry;
 pub(crate) mod feltling_costume;
 
 use std::collections::HashMap;
@@ -415,9 +416,9 @@ impl PropAssets {
         path: &str,
         prop: &crate::engine::level::PropDef,
     ) -> Result<Arc<LoadedPropAsset>, String> {
-        use crate::engine::escalator::{Dimensions, fit_model};
+        use crate::engine::escalator::{Dimensions, fit_model, with_lower_well};
         let source = self.resolve(path)?;
-        let Some(definition) = prop.escalator.as_ref().filter(|def| def.custom_rise()) else {
+        let Some(definition) = prop.escalator.as_ref() else {
             return Ok(source);
         };
         let key = (path.to_string(), definition.rise.to_bits());
@@ -426,9 +427,14 @@ impl PropAssets {
         if let Some(asset) = self.escalator_fits.get(&key).and_then(Weak::upgrade) {
             return Ok(asset);
         }
+        let model = if definition.custom_rise() {
+            fit_model(&source.model, Dimensions::new(definition.rise)?)?
+        } else {
+            source.model.clone()
+        };
         let asset = Arc::new(LoadedPropAsset {
             model_path: path.to_string(),
-            model: fit_model(&source.model, Dimensions::new(definition.rise)?)?,
+            model: with_lower_well(model)?,
         });
         drop(self.escalator_fits.insert(key, Arc::downgrade(&asset)));
         Ok(asset)
@@ -475,6 +481,10 @@ impl PropAssets {
                 "completed model {model_path} differs from its reviewed bounds"
             ));
         }
+        if model_path == feltling_carry::BASE_MODEL {
+            // Preserve the reviewed capture/costume rig and append only validated clips.
+            self.append_feltling_carry(&mut model)?;
+        }
         for image in &mut model.textures {
             self.intern_texture(image);
         }
@@ -482,6 +492,24 @@ impl PropAssets {
             model_path: model_path.to_string(),
             model,
         }))
+    }
+
+    fn append_feltling_carry(&self, model: &mut PropModel) -> Result<(), String> {
+        let path = feltling_carry::CLIP_MODEL;
+        if let Some(reads) = crate::engine::assets::reads::current() {
+            reads.capture_validation_model(path)?;
+        }
+        let bytes = match self.inputs.get(path) {
+            Some(input) => input.clone()?,
+            None => match self.read_input(path) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    crate::engine::logging::warn_once("feltling-carry-assets", error);
+                    return Ok(());
+                }
+            },
+        };
+        feltling_carry::append(model, &bytes)
     }
 
     fn intern_texture(&mut self, image: &mut Arc<crate::engine::materials::RawImage>) {

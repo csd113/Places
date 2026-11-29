@@ -436,6 +436,7 @@ impl Feltling {
     #[must_use]
     pub fn frame(&self) -> EntityFrame {
         EntityFrame {
+            head_target: None,
             rigid_transform: self.attachment,
             instance_id: self.state.id.clone(),
             transform: Some((self.state.position, self.state.yaw)),

@@ -63,8 +63,8 @@ fn assert_fixture_emission_handoff(game: &mut Game, on: bool) {
 
 const FIXTURES: u16 = 27;
 
-fn circuit_scene() -> Result<LevelDef, String> {
-    let lights: Vec<_> = (0..FIXTURES)
+fn circuit_scene_with(count: u16, fixed_light: bool) -> Result<LevelDef, String> {
+    let mut lights: Vec<_> = (0..count)
         .map(|i| {
             let (fixture, mount) = if i < 23 {
                 ("core:fluorescent_panel_01", "ceiling")
@@ -77,6 +77,12 @@ fn circuit_scene() -> Result<LevelDef, String> {
             })
         })
         .collect();
+    if fixed_light {
+        lights.push(json!({
+            "id":"fixed_light","fixture":"core:fluorescent_panel_01",
+            "x":3_u32,"z":2_u32,"enabled":true
+        }));
+    }
     let level: LevelDef = serde_json::from_value(json!({
         "schema":"places-level","format_version":1_u32,"id":"panel","name":"Electrical panel",
         "saving":true,"requires_full_lighting":true,"spawn":{"x":2_u32,"z":2_u32},
@@ -89,6 +95,11 @@ fn circuit_scene() -> Result<LevelDef, String> {
             ],"bindings":[{"on":"interact","key":"off","actions":[{"action":"set_state","name":"noticed","value":true}]}]
         }],"ceiling_lights":lights
     })).map_err(|error| error.to_string())?;
+    Ok(level)
+}
+
+fn circuit_scene() -> Result<LevelDef, String> {
+    let level = circuit_scene_with(FIXTURES, false)?;
     crate::engine::loader::validate_level(&level)?;
     Ok(level)
 }
@@ -268,5 +279,105 @@ fn electrical_panel_does_not_broaden_trigger_or_local_light_controls() -> Result
         [true, true, false, false, false],
         "restoring the panel cannot repower an independent circuit or fixture"
     );
+    Ok(())
+}
+
+// One tiny generated room checks the exact admission edge and scoped exception
+// without trusting the production constant as its expected result.
+#[test]
+fn electrical_panel_admits_96_sources_but_not_97() -> Result<(), String> {
+    use crate::engine::loader::validate_level;
+
+    for count in [64, 96] {
+        let level = circuit_scene_with(count, true)?;
+        validate_level(&level)?;
+        let sources: usize = level
+            .ceiling_lights
+            .iter()
+            .filter(|light| light.switchable)
+            .map(crate::engine::level::LightFixtureDef::baked_source_count)
+            .sum();
+        assert_eq!(sources, usize::from(count), "count actual baked sources");
+    }
+    let error = validate_level(&circuit_scene_with(97, true)?)
+        .err()
+        .ok_or("97 switched sources were admitted")?;
+    assert!(error.contains("up to 96 fixture sources"), "{error}");
+    let mut split = circuit_scene_with(96, true)?;
+    split
+        .ceiling_lights
+        .first_mut()
+        .ok_or("missing switched fixture")?
+        .switch_group = Some("other".into());
+    assert!(
+        validate_level(&split).is_err(),
+        "two large groups remain invalid"
+    );
+    let mut not_full = circuit_scene_with(96, true)?;
+    not_full.requires_full_lighting = false;
+    assert!(validate_level(&not_full).is_err(), "Full remains mandatory");
+    for count in [8, 9] {
+        let mut ordinary = circuit_scene_with(count, true)?;
+        ordinary
+            .props
+            .first_mut()
+            .ok_or("missing switch")?
+            .electrical_panel = None;
+        assert_eq!(
+            validate_level(&ordinary).is_ok(),
+            count == 8,
+            "ordinary switch budget remains eight"
+        );
+    }
+    Ok(())
+}
+
+fn opened_breaker(level: &LevelDef) -> Result<(Game, usize), String> {
+    let mut game = Game::new(
+        Vec3::new(2.0, EYE_HEIGHT, 2.55),
+        0.0,
+        CollisionWorld::from_level(level),
+    );
+    game.set_app_state(AppState::Playing);
+    let _opened = game.dispatch_interaction().ok_or("cannot open cabinet")?;
+    settle(&mut game);
+    let switch_index = game.interactables().index_of("panel").ok_or("no lever")?;
+    assert_eq!(
+        game.interaction_target(),
+        Some(switch_index),
+        "physical lever is exposed"
+    );
+    Ok((game, switch_index))
+}
+
+// Two native presses exercise all 96 members, not just the representative,
+// while the unlinked lamp is left untouched. No wall-time assertion in CI.
+#[test]
+fn electrical_panel_hands_every_fixture_to_the_renderer_at_96() -> Result<(), String> {
+    let level = circuit_scene_with(96, true)?;
+    crate::engine::loader::validate_level(&level)?;
+    let (mut game, switch_index) = opened_breaker(&level)?;
+    let _initial = game.take_light_toggles();
+    for on in [false, true] {
+        let report = game
+            .dispatch_interaction_at(Some(switch_index))
+            .ok_or("lever use failed")?;
+        assert_eq!(report.lights_toggled, 1, "one breaker transaction");
+        let mut updates = game.take_light_toggles();
+        updates.sort_unstable();
+        assert!(
+            updates
+                .into_iter()
+                .eq((0..96_usize).map(|index| (index, on))),
+            "each of the 96 controlled fixtures changes exactly once"
+        );
+        let states = game.light_states();
+        assert_eq!(states.len(), 97, "includes the fixed lamp");
+        assert_eq!(states.last(), Some(&(96, true)), "fixed lamp remains on");
+        assert!(
+            states.iter().take(96).all(|(_, active)| *active == on),
+            "all breaker fixtures follow the physical lever"
+        );
+    }
     Ok(())
 }

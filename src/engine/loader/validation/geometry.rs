@@ -1089,7 +1089,9 @@ fn validate_guardrails(level: &LevelDef) -> Result<(), String> {
         if rail.y.is_some_and(|y| !y.is_finite()) {
             return Err(format!("Guardrail {i} base height must be a finite number"));
         }
-        if blank_material(rail.material.as_deref()) || blank_material(rail.post_material.as_deref())
+        if blank_material(rail.material.as_deref())
+            || blank_material(rail.post_material.as_deref())
+            || blank_material(rail.glass.as_deref())
         {
             return Err(format!(
                 "Guardrail {i} materials must be non-empty ids when specified"
