@@ -100,6 +100,7 @@ pub const WORLD_SHADER_SRC: &str = concat!(
     include_str!("attached_lights.wgsl"),
     include_str!("../../lighting/attached_light_visibility.wgsl"),
     include_str!("../../lighting/flashlight_visibility.wgsl"),
+    include_str!("../../lighting/flashlight_caster.wgsl"),
     include_str!("../../lighting/attached_light_response.wgsl"),
     "\n",
     include_str!("world.wgsl"),

@@ -130,21 +130,27 @@
 //!   are kept separate from membership.
 //! - `ultraviolet` owns source slots, receiver samples, grid density and dirty-
 //!   region keys. The renderer clips/interpolates its mesh and packs the uniform.
-//! - `caustics_field` owns sources, receiver lattice and visibility certificates.
+//! - `preparation` owns bake quality, solve budgets and the prepared-atlas key.
+//!   The shared editor and compiler build adapter applies package page limits
+//!   before keying. Player compatibility is separate from compiler currentness.
+//! - `caustics_field` owns sources, receiver lattice and visibility certificates;
+//!   `caustics_controls` owns phase continuity and activation.
 //!   The renderer supplies volumes and a movable-caster view, and encodes the GPU
 //!   tree, textures and uploads. Moving receivers exclude only their own caster.
 //! - `flashlight` owns placement policy and CPU observation/posed blocker sampling.
-//!   The matching shader uses geometric normal bias and comparison taps. Camera
-//!   pose, input timing, mesh conversion and shadow-target submission are adapters.
+//!   Its WGSL owns geometric normal bias, comparison taps and caster opacity.
+//!   Camera pose, input timing, texture sampling and shadow submission are adapters.
 //! - `reflections` and `reflection_probe` own eligibility, routing, clustering and
 //!   prefiltering. Shader weighting/taps/mips live here; capture transforms,
-//!   target textures and readback remain renderer-owned.
+//!   target textures and readback remain renderer-owned. Live probe captures
+//!   have only a base mip; their rough broad tap is distinct from packaged mips.
 //! - `transport_surfaces` owns sampled material albedo and ray coverage policy.
 //!   Renderer glue maps actual draw ranges and materials to those neutral inputs.
 //!
 
 pub(crate) mod attached_lights;
 mod bake;
+pub(in crate::engine) mod caustics_controls;
 pub(in crate::engine) mod caustics_field;
 pub(crate) mod character_cavity;
 mod color;
@@ -159,6 +165,7 @@ mod light;
 pub mod lightmap;
 pub(in crate::engine) mod posed_topology;
 pub(in crate::engine) mod posed_visibility;
+pub(in crate::engine) mod preparation;
 pub(crate) mod prepared_source;
 pub(crate) mod probe_placement;
 pub mod probes;

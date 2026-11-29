@@ -1,5 +1,44 @@
 # Agent Notes
 
+## Repository Work and Cleanup
+
+Use the authorized GitHub branch as the source of truth for published Places code.
+Before editing, confirm the repository root, authorized branch and revision, Git
+status, and applicable instructions. Preserve unrelated edits and keep the diff
+focused. Do not commit disposable generated files or create routine task reports
+or reference documents unless requested.
+
+- Prefer the canonical checkout. Use a separate clone, worktree, or output root
+  only when the task requires isolation. Before building, resolve Cargo's target
+  and intermediate build directories from configuration, options and environment.
+  Use one explicit, task-owned scratch root for both, separate from global Cargo
+  home, shared build directories and user or editor data. Check free space before
+  large builds and monitor growth during long runs.
+- Run focused validation and the applicable project checks. For documentation or
+  instruction-only changes, check the diff and Markdown structure without a Cargo
+  build. Report checks run and why any applicable check was skipped.
+- After success, failure, or cancellation, verify that processes using the outputs
+  have stopped. Preserve named deliverables, original data and uncommitted work.
+  Use `cargo clean` with the matching configuration and environment only for
+  verified idle, unshared task outputs. Preview ambiguous cleanup with
+  `cargo clean --dry-run --verbose`. Remove only exact disposable paths within the
+  authorized scope. Do not use broad globs, delete live or unique data, empty
+  Trash, or keep backups of reproducible output.
+- Retire temporary checkouts through Git only when authorized. Preserve unique
+  edits, refs and stashes. Confirm that remaining checkouts do not depend on an
+  object-store alternate before removing it. Verify the final diff and report
+  what was removed or blocked. For substantial cleanup, report measured free
+  space before and after.
+
+## Source Subsystem Ownership
+
+Keep feature policy, algorithms and state in the relevant source subsystem.
+Extend an existing owner when it fits, or give a genuinely new subsystem a
+clear name. Keep game, editor, compiler and renderer integrations thin where
+they orchestrate, pass data, or satisfy platform and GPU contracts. Do not
+duplicate policy or move unrelated code just because it calls the feature.
+Follow the documented dependency direction.
+
 ## Map and Environment Authoring
 
 All future level builds made by Codex must use the game's actual in-game editor.
@@ -72,8 +111,7 @@ Before considering any coding task complete, you must:
    and confirm it exits with status 0.
 2. Run `cargo build --locked --release --workspace --all-features` and confirm
    the production executables build successfully.
-3. If justified Rust tests are added in future, run `cargo test --workspace`
-   as well. The 0.11.0 cleanup removed all existing project-owned Rust tests.
+3. When adding or changing Rust tests, run `cargo test --workspace` as well.
 
 Rules for fixing lint violations:
 - Fix the root cause (proper Result/Option handling, checked/saturating
