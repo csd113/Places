@@ -27,6 +27,7 @@ mod tests;
 const HOLD_SPEED: f32 = 4.0;
 const SWEEP_MARGIN: f32 = 0.006;
 const CAMERA_RADIUS: f32 = 0.10;
+const CARRY_SHOULDER_MARGIN: f32 = 0.12;
 const OBSTRUCTED_SECONDS: f32 = 0.35;
 const AUTO_DROP_MARGIN: f32 = 0.5;
 
@@ -112,6 +113,7 @@ impl HeldItem {
 enum CarryRoute {
     PositiveOrbit,
     NegativeOrbit,
+    Outward,
     Above,
 }
 
@@ -218,8 +220,15 @@ fn carry_waypoint(
     let outward = radial
         .try_normalize()
         .unwrap_or_else(|| view_rotation(player.yaw).mul_vec3(Vec3::X));
-    let clearance = player.half + radius + 0.12;
+    let clearance = player.half + radius + CARRY_SHOULDER_MARGIN;
     match route {
+        CarryRoute::Outward => add(
+            center,
+            add(
+                scaled(outward, clearance),
+                Vec3::new(0.0, desired.y - center.y, 0.0),
+            ),
+        ),
         CarryRoute::Above => {
             let above = 2.0_f32.mul_add(SWEEP_MARGIN, player.feet.y + player.height + radius);
             if center.y < above - SWEEP_MARGIN {
@@ -1262,22 +1271,32 @@ impl Runtime {
         let radial = Vec3::new(center.x - player.feet.x, 0.0, center.z - player.feet.z);
         let right = view_rotation(player.yaw).mul_vec3(Vec3::X);
         let tangent = Vec3::new(-radial.z, 0.0, radial.x);
-        let positive_first = tangent.dot(right) >= 0.0;
+        // Take the shorter arc to the current hand. Retain the previous side
+        // only as a tie break near an exact half-turn. A side used for a
+        // steep pickup can point away from the hand once the player looks up.
+        let toward_hand = tangent.dot(subtract(desired, center));
+        let positive_first = if toward_hand.abs() > 1.0e-5 {
+            toward_hand > 0.0
+        } else {
+            match previous_route {
+                Some(CarryRoute::PositiveOrbit) => true,
+                Some(CarryRoute::NegativeOrbit) => false,
+                Some(CarryRoute::Above | CarryRoute::Outward) | None => tangent.dot(right) >= 0.0,
+            }
+        };
         let (first, second) = if positive_first {
             (CarryRoute::PositiveOrbit, CarryRoute::NegativeOrbit)
         } else {
             (CarryRoute::NegativeOrbit, CarryRoute::PositiveOrbit)
         };
-        // Keep an orbit's direction across frames so a half-turn cannot make
-        // its preferred side flip as the object passes the player's shoulder.
-        for route in [
-            previous_route,
-            Some(first),
-            Some(second),
-            Some(CarryRoute::Above),
-        ]
-        .into_iter()
-        .flatten()
+        // At a shoulder corner the preferred tangent can hit the player
+        // before the hand is visible. Try creating clearance on the same
+        // side before reversing around the body and undoing that progress.
+        let clearance = player.half + entry.radius + CARRY_SHOULDER_MARGIN;
+        let outward = (radial.length() < clearance).then_some(CarryRoute::Outward);
+        for route in [Some(first), outward, Some(second), Some(CarryRoute::Above)]
+            .into_iter()
+            .flatten()
         {
             let waypoint = carry_waypoint(route, center, desired, player, entry.radius);
             if let Some(candidate) =
@@ -1317,6 +1336,9 @@ impl Runtime {
                 query_filter().predicate(&only_player),
             )
             .is_some();
+        if crosses_capsule {
+            return true;
+        }
         let from_center = subtract(player.eye, point(start.translation));
         let closest_time = if motion.length_squared() > 1.0e-8 {
             (from_center.dot(motion) / motion.length_squared()).clamp(0.0, 1.0)
@@ -1329,9 +1351,21 @@ impl Runtime {
         // after swept previews have already followed the moving controller.
         // Moving away from that initial proximity is not a path crossing;
         // the destination still has to pass the exact camera/shape check.
-        crosses_capsule
-            || (closest_time > 0.0
-                && nearest.distance_squared(player.eye) < camera_clearance.powi(2))
+        if closest_time <= 0.0 || nearest.distance_squared(player.eye) >= camera_clearance.powi(2) {
+            return false;
+        }
+        // A tall or thin item can pass beside the camera while its bounding
+        // sphere covers it. Only the actual swept shape needs a detour.
+        cast_shapes(
+            &start,
+            vector(motion),
+            entry.shape.as_ref(),
+            &pose(player.eye, Quat::IDENTITY),
+            Vector::ZERO,
+            &Ball::new(CAMERA_RADIUS),
+            options,
+        )
+        .map_or(true, |hit| hit.is_some())
     }
 
     fn clipped_hand_center(
@@ -1342,29 +1376,46 @@ impl Runtime {
         ideal: Vec3,
     ) -> Vec3 {
         let clipped = self.clip_world_center(entry, start, player.eye, ideal);
-        let reach = subtract(ideal, player.eye);
-        let forward = reach.normalize_or_zero();
-        let clearance = entry.radius + SWEEP_MARGIN;
-        // A full-size sweep from the eye can graze scenery entirely behind
-        // both the item and its destination. Keep clipping near the held
-        // body (including table wedges), but don't pull it back toward a
-        // camera-side graze if the direct reach and the actual hand pose are
-        // clear. The real move still sweeps from the current pose.
-        if subtract(ideal, clipped).dot(forward) > clearance
-            && subtract(point(start.translation), clipped).dot(forward) > clearance
-            && self
-                .world
-                .cast_ray(
-                    &Ray::new(vector(player.eye), vector(reach)),
-                    1.0,
-                    true,
-                    self.carry_filter(entry.collider)
-                        .exclude_rigid_body(self.player),
-                )
-                .is_none()
-            && self.hand_center_clear(entry, start, ideal, player.eye)
-        {
-            return ideal;
+        // Keep the radial fallback for a genuinely obstructed hand. Do
+        // not use an off-axis hit on a virtual copy to move a clear hand.
+        if clipped != ideal {
+            let direction = subtract(ideal, player.eye);
+            let filter = self
+                .carry_filter(entry.collider)
+                .exclude_rigid_body(self.player);
+            match self.world.cast_ray(
+                &Ray::new(vector(player.eye), vector(direction)),
+                1.0,
+                true,
+                filter,
+            ) {
+                None if self.hand_player_clear(entry, start, ideal, player.eye)
+                    && !self.stopped_dynamic_blocks_hand(entry, start, ideal) =>
+                {
+                    // The actual translation sweep owns scenery contact.
+                    // Forcing a radial target here can send a sideways-moving
+                    // prop off its real approach to an otherwise valid wall.
+                    return ideal;
+                }
+                Some((blocker, _)) => {
+                    let only_blocker = |handle, _: &Collider| handle == blocker;
+                    let on_reach = self.sweep_hand_from_eye(
+                        entry,
+                        start,
+                        player.eye,
+                        ideal,
+                        filter.predicate(&only_blocker),
+                    );
+                    if on_reach != ideal
+                        && self.hand_center_clear(entry, start, on_reach, player.eye)
+                    {
+                        return on_reach;
+                    }
+                }
+                // A blocked end pose may need the radial clearance even
+                // when the reach ray itself misses the nearby surface.
+                None => {}
+            }
         }
         if self.hand_center_clear(entry, start, clipped, player.eye) {
             return clipped;
@@ -1419,22 +1470,7 @@ impl Runtime {
         eye: Vec3,
     ) -> bool {
         let candidate = Pose::from_parts(vector(center), start.rotation);
-        let player_clear = self
-            .world
-            .colliders
-            .get(self.player_collider)
-            .is_some_and(|collider| {
-                !collider.is_enabled()
-                    || distance(
-                        &candidate,
-                        entry.shape.as_ref(),
-                        collider.position(),
-                        collider.shape(),
-                    )
-                    .is_ok_and(|separation| separation.distance >= SWEEP_MARGIN * 2.0)
-            });
-        player_clear
-            && camera_clear(&candidate, &entry.shape, eye)
+        self.hand_player_clear(entry, start, center, eye)
             && self
                 .world
                 .intersect_shape(
@@ -1446,6 +1482,53 @@ impl Runtime {
                 .is_none()
     }
 
+    fn hand_player_clear(
+        &self,
+        entry: &super::world::BodyEntry,
+        start: Pose,
+        center: Vec3,
+        eye: Vec3,
+    ) -> bool {
+        let candidate = Pose::from_parts(vector(center), start.rotation);
+        self.world
+            .colliders
+            .get(self.player_collider)
+            .is_some_and(|collider| {
+                !collider.is_enabled()
+                    || distance(
+                        &candidate,
+                        entry.shape.as_ref(),
+                        collider.position(),
+                        collider.shape(),
+                    )
+                    .is_ok_and(|separation| separation.distance >= SWEEP_MARGIN * 2.0)
+            })
+            && camera_clear(&candidate, &entry.shape, eye)
+    }
+
+    fn stopped_dynamic_blocks_hand(
+        &self,
+        entry: &super::world::BodyEntry,
+        start: Pose,
+        center: Vec3,
+    ) -> bool {
+        if self.held.as_ref().is_none_or(|held| !held.block_dynamic) {
+            return false;
+        }
+        // A stopped or previewed carry cannot push an active body out of its
+        // way. Preserve the attainable radial clearance for a real wedge.
+        let mut filter = query_filter().exclude_collider(entry.collider);
+        filter.flags |= QueryFilterFlags::EXCLUDE_FIXED | QueryFilterFlags::EXCLUDE_KINEMATIC;
+        self.world
+            .intersect_shape(
+                Pose::from_parts(vector(center), start.rotation),
+                entry.shape.as_ref(),
+                filter,
+            )
+            .next()
+            .is_some()
+    }
+
     fn clip_world_center(
         &self,
         entry: &super::world::BodyEntry,
@@ -1453,11 +1536,22 @@ impl Runtime {
         eye: Vec3,
         ideal: Vec3,
     ) -> Vec3 {
-        let from_eye = Pose::from_parts(vector(eye), start.rotation);
-        let movement = subtract(ideal, eye);
         let filter = self
             .carry_filter(entry.collider)
             .exclude_rigid_body(self.player);
+        self.sweep_hand_from_eye(entry, start, eye, ideal, filter)
+    }
+
+    fn sweep_hand_from_eye(
+        &self,
+        entry: &super::world::BodyEntry,
+        start: Pose,
+        eye: Vec3,
+        ideal: Vec3,
+        filter: QueryFilter<'_>,
+    ) -> Vec3 {
+        let from_eye = Pose::from_parts(vector(eye), start.rotation);
+        let movement = subtract(ideal, eye);
         let options = ShapeCastOptions {
             max_time_of_impact: 1.0,
             target_distance: SWEEP_MARGIN,
