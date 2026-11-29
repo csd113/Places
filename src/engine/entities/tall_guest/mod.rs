@@ -2762,6 +2762,16 @@ impl Guest {
         accepted
     }
 
+    pub(super) fn matches_frame_pose(&self, frame: &EntityFrame) -> bool {
+        frame.transform == Some((self.state.position, self.state.yaw))
+            && frame.rigid_transform.is_none()
+            && self.animator.matches_articulated_cue(
+                frame.cue.as_ref(),
+                &self.state.clip,
+                self.state.clip_time / duration(&self.state.clip),
+            )
+    }
+
     #[must_use]
     pub fn frame(&self) -> EntityFrame {
         EntityFrame {

@@ -532,6 +532,8 @@ pub struct EntityWorld {
     animation_overrides: Vec<(String, PoseCue)>,
     scripted_poses: std::collections::BTreeSet<String>,
     entity_frames: Vec<EntityFrame>,
+    // None means the writable route-state accessor invalidated the handoff.
+    entity_frame_time: Option<f32>,
     timers: Timers,
     sequences: Sequences,
     sequence_runs: Vec<SequenceRuntime>,
@@ -663,6 +665,10 @@ fn ai_player_target(ctx: &WorldContext<'_>) -> AiTarget {
 impl EntityWorld {
     /// An empty world: nothing exists until a level is resolved into it.
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "One field initializer per runtime owner; no control flow."
+    )]
     pub fn new() -> Self {
         Self {
             health_settings: crate::engine::health::HealthSettings::default(),
@@ -708,6 +714,7 @@ impl EntityWorld {
             animation_overrides: Vec::new(),
             scripted_poses: std::collections::BTreeSet::new(),
             entity_frames: Vec::new(),
+            entity_frame_time: None,
             timers: Timers::new(),
             sequences: Sequences::new(),
             sequence_runs: Vec::new(),
@@ -2354,6 +2361,7 @@ impl EntityWorld {
 
     /// Per-route state, mutably.
     pub fn route_states_mut(&mut self) -> &mut [RouteState] {
+        self.entity_frame_time = None;
         &mut self.route_states
     }
 
@@ -3989,6 +3997,7 @@ impl EntityWorld {
         for handle in expired {
             if self.despawn_handle(handle) {
                 tick.despawned = tick.despawned.saturating_add(1);
+                tick.frames_dirty = true;
             }
         }
     }
@@ -4665,6 +4674,40 @@ impl EntityWorld {
 
     /// Advances the whole runtime by one frame.
     pub fn tick(&mut self, ctx: &WorldContext<'_>) -> WorldTick {
+        self.tick_simulation(ctx, true)
+    }
+
+    /// The game advances routes and fades immediately after the entity tick.
+    /// They read live controllers and transforms, not the render handoff.
+    /// Publish once across that boundary; resets skip both end-of-tick phases.
+    pub(crate) fn tick_with_routes(
+        &mut self,
+        ctx: &WorldContext<'_>,
+        routes: &RouteWorld<'_>,
+    ) -> WorldTick {
+        let mut tick = self.tick_simulation(ctx, false);
+        if !tick.player_reset {
+            tick.frames_dirty = self.advance_routes_and_fades(
+                ctx.delta_seconds,
+                routes,
+                Some(ctx.eye),
+                tick.frames_dirty,
+            );
+            self.publish_tick_frames(&mut tick);
+        }
+        tick
+    }
+
+    fn publish_tick_frames(&mut self, tick: &mut WorldTick) {
+        tick.frames_dirty |= !tick.frames_dirty && self.creature_frames_changed();
+        if tick.frames_dirty {
+            self.rebuild_entity_frames();
+        } else {
+            self.refresh_balloon_frames();
+        }
+    }
+
+    fn tick_simulation(&mut self, ctx: &WorldContext<'_>, publish: bool) -> WorldTick {
         self.tick_health(ctx.delta_seconds);
         let mut tick = WorldTick::default();
         self.script_player = ctx.feet;
@@ -4698,6 +4741,7 @@ impl EntityWorld {
         }
         self.spawns_this_tick = 0;
         self.scripts.begin_tick();
+        let mut sync_creatures = false;
         if ctx.delta_seconds.is_finite() && ctx.delta_seconds > 0.0 {
             self.sim_time += ctx.delta_seconds;
             self.tick_bindings(ctx.delta_seconds);
@@ -4738,7 +4782,7 @@ impl EntityWorld {
                     transform.yaw_degrees = yaw.to_degrees();
                 }
             }
-            tick.frames_dirty |= !self.guests.is_empty() || !self.feltlings.is_empty();
+            sync_creatures = !self.guests.is_empty() || !self.feltlings.is_empty();
             self.tick_moves(ctx, &mut tick);
             self.tick_lifetimes(ctx.delta_seconds, &mut tick);
         }
@@ -4746,16 +4790,17 @@ impl EntityWorld {
         // stopped. Dispatch those without advancing any simulation controller.
         self.pump_events(&mut tick);
         self.report_queue_refusals(&mut tick);
-        if tick.frames_dirty {
+        // Keep the original gameplay synchronization boundary, independent
+        // of whether the resulting render frames need replacing.
+        if tick.frames_dirty || sync_creatures {
             self.sync_transformed_interactables();
             self.sync_routed_interactables();
         }
-        if tick.frames_dirty {
-            // Routes and fades publish after this tick in update_entities;
-            // only action/AI changes require an earlier handoff here.
-            self.rebuild_entity_frames();
-        } else {
-            self.refresh_balloon_frames();
+        if publish {
+            // Standalone ticks historically sampled cycle fades when creatures
+            // also triggered publication; keep that handoff without the rebuild.
+            tick.frames_dirty |= sync_creatures && !tick.frames_dirty && self.cycle_fade_changed();
+            self.publish_tick_frames(&mut tick);
         }
         tick
     }
@@ -5468,12 +5513,23 @@ impl EntityWorld {
     /// distance from it drives every proximity fade. `None` (load seeding and
     /// resets) holds the controllers, so no entity fades until the first frame
     /// the player is known.
-    #[expect(clippy::arithmetic_side_effects, reason = "bounded pose comparisons")] // bounded pose comparisons
     pub fn update_entities(&mut self, delta: f32, world: &RouteWorld<'_>, player: Option<Vec3>) {
+        if self.advance_routes_and_fades(delta, world, player, false) {
+            self.rebuild_entity_frames();
+        }
+    }
+
+    #[expect(clippy::arithmetic_side_effects, reason = "bounded pose comparisons")]
+    fn advance_routes_and_fades(
+        &mut self,
+        delta: f32,
+        world: &RouteWorld<'_>,
+        player: Option<Vec3>,
+        mut frames_dirty: bool,
+    ) -> bool {
+        frames_dirty |= self.entity_frame_time.is_none();
         if !self.route_states.iter().any(|state| !state.finished) && !self.any_enabled_fade() {
-            // Completed routes retain their last handoff; no frame strings or
-            // pose overrides need rebuilding until a reset or action changes them.
-            return;
+            return frames_dirty;
         }
         if !self.routes.is_empty() {
             let mut moved = false;
@@ -5489,6 +5545,7 @@ impl EntityWorld {
                 };
                 let before = state.position;
                 let before_yaw = state.yaw;
+                let before_step = (state.step, state.blocked, state.finished);
                 let trace = self.trigger_index.route_path(&route.instance_id, before);
                 if let Some((path, times)) = trace {
                     route.advance_with_trace(state, delta, world, |position, fraction| {
@@ -5504,13 +5561,36 @@ impl EntityWorld {
                 {
                     moved = true;
                 }
+                let pose_changed =
+                    state.position != before || state.yaw.to_bits() != before_yaw.to_bits();
+                // A route's own cue only changes on a step, blocked or finish
+                // transition. Compare the effective cue (including overrides)
+                // without cloning it during steady waits or play steps.
+                if !frames_dirty
+                    && (pose_changed || before_step != (state.step, state.blocked, state.finished))
+                {
+                    let override_cue = self
+                        .animation_overrides
+                        .iter()
+                        .rev()
+                        .find(|(id, _)| id == &route.instance_id)
+                        .map(|(_, cue)| cue);
+                    frames_dirty |= self
+                        .entity_frames
+                        .iter()
+                        .find(|frame| frame.instance_id == route.instance_id)
+                        .is_none_or(|frame| {
+                            frame.transform != Some((state.position, state.yaw))
+                                || frame.cue.as_ref() != Some(override_cue.unwrap_or(&state.cue))
+                        });
+                }
             }
             if moved {
                 self.sync_routed_interactables();
             }
         }
-        self.advance_proximity_fades(delta, player);
-        self.rebuild_entity_frames();
+        let proximity_changed = self.advance_proximity_fades(delta, player);
+        frames_dirty || proximity_changed || self.cycle_fade_changed()
     }
 
     /// Fixed substep the proximity fade controller integrates in, in seconds.
@@ -5542,17 +5622,9 @@ impl EntityWorld {
     /// [`Self::FADE_SUBSTEP_SECONDS`] substeps, so 30, 60 and 144 fps produce
     /// the same opacity for the same elapsed time and an interrupted fade
     /// never jumps.
-    fn advance_proximity_fades(&mut self, delta: f32, player: Option<Vec3>) {
-        if !self
-            .components
-            .fades
-            .iter()
-            .any(|(_, fade)| fade.is_proximity())
-        {
-            return;
-        }
+    fn advance_proximity_fades(&mut self, delta: f32, player: Option<Vec3>) -> bool {
         let Some(player_position) = player.filter(|position| position.is_finite()) else {
-            return;
+            return false;
         };
         let handles: Vec<(EntityHandle, f32)> = self
             .components
@@ -5570,6 +5642,9 @@ impl EntityWorld {
                 (handle, distance)
             })
             .collect();
+        if handles.is_empty() {
+            return false;
+        }
         for (handle, distance) in &handles {
             if let Some(fade) = self.components.fades.get_mut(*handle) {
                 fade.hold_direction(*distance);
@@ -5581,6 +5656,7 @@ impl EntityWorld {
             0.0
         };
         let mut remaining = step_delta;
+        let mut changed = false;
         // A bounded float countdown: at most the 60 s guard divided by the
         // substep, so a corrupt caller can never spin this loop.
         for _ in 0..Self::MAX_FADE_SUBSTEPS {
@@ -5591,10 +5667,24 @@ impl EntityWorld {
             remaining -= step;
             for (handle, _) in &handles {
                 if let Some(fade) = self.components.fades.get_mut(*handle) {
+                    let before = fade.live_opacity;
                     fade.advance(step);
+                    changed |= fade.enabled && fade.live_opacity.to_bits() != before.to_bits();
                 }
             }
         }
+        changed
+    }
+
+    fn cycle_fade_changed(&self) -> bool {
+        let published_time = self.entity_frame_time.unwrap_or(self.sim_time);
+        published_time.to_bits() != self.sim_time.to_bits()
+            && self.components.fades.iter().any(|(_, fade)| {
+                fade.enabled
+                    && !fade.is_proximity()
+                    && fade.opacity_at(published_time).to_bits()
+                        != fade.opacity_at(self.sim_time).to_bits()
+            })
     }
 
     /// The live world position of one entity, when it has one.
@@ -5702,22 +5792,50 @@ impl EntityWorld {
         })
     }
 
-    /// True when any entity's fade is enabled: the frame list then has to be
-    /// rebuilt every tick, even when the level authors no routes.
+    /// Whether fade control is active even when no authored route is running.
     fn any_enabled_fade(&self) -> bool {
         self.components.fades.iter().any(|(_, fade)| fade.enabled)
     }
 
-    /// Rebuilds the per-frame character handoff.
-    ///
-    /// A routed entity's frame carries its live transform and pose; an
-    /// animation override that names a non-routed placed instance (an animated
-    /// prop the renderer claims as a rigid character, such as a wall switch)
-    /// gets a cue-only frame, exactly as the pre-runtime handoff did, so
-    /// `play_animation`/`toggle_animation` still reach it. Every frame also
-    /// carries the entity's fade opacity and attached glow at the current
-    /// simulation time, and a placed entity that carries either component
-    /// without a route/AI/override still gets a frame.
+    /// Compare the controller-owned frame in place before allocating a new
+    /// articulated cue. Explicit lifecycle and action rebuilds remain eager.
+    fn creature_frames_changed(&self) -> bool {
+        let retained = |id: &str| {
+            self.entity_frames
+                .iter()
+                .rev()
+                .find(|frame| frame.instance_id == id)
+        };
+        self.guests.iter().any(|guest| {
+            retained(&guest.state.id).is_none_or(|frame| {
+                !guest.matches_frame_pose(frame)
+                    || self.creature_visuals_changed(frame, guest.enabled(), true)
+            })
+        }) || self.feltlings.iter().any(|feltling| {
+            retained(&feltling.state.id).is_none_or(|frame| {
+                !feltling.matches_frame_pose(frame)
+                    || self.creature_visuals_changed(frame, feltling.enabled(), false)
+            })
+        })
+    }
+
+    fn creature_visuals_changed(&self, frame: &EntityFrame, enabled: bool, guest: bool) -> bool {
+        let owner = self.handle_of(&frame.instance_id);
+        let opacity = if enabled {
+            owner.map_or(1.0, |handle| self.frame_opacity(handle))
+        } else {
+            0.0
+        };
+        let has_glow = enabled
+            && owner
+                .and_then(|handle| self.components.glows.get(handle))
+                .is_some_and(|glow| glow.enabled);
+        let shadow_only = enabled && guest && self.frame_shadow_only(&frame.instance_id);
+        frame.opacity.to_bits() != opacity.to_bits()
+            || frame.glow.is_some() != has_glow
+            || frame.shadow_only != shadow_only
+    }
+
     fn append_creature_frames(&mut self) {
         for guest in &self.guests {
             self.entity_frames
@@ -5748,7 +5866,11 @@ impl EntityWorld {
             .extend(self.retired_guest_frames.iter().cloned());
     }
 
+    /// Rebuilds the character handoff in playback order. Route and AI frames
+    /// carry live transforms; a non-routed animation override is cue-only.
+    /// Fade, glow and other visuals can also own a frame without locomotion.
     pub fn rebuild_entity_frames(&mut self) {
+        self.entity_frame_time = Some(self.sim_time);
         self.entity_frames.clear();
         // AI agents own their locomotion: their frame carries the live
         // transform and the state-driven pose, and wins over a route with the
