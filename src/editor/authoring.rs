@@ -764,6 +764,37 @@ impl Draft {
             return doc.local_floor_candidate(self.index, &record);
         }
         let mut raw = self.expected.clone();
+        if self.tool == Tool::Light {
+            if let Some(original) = self
+                .expected
+                .get("ceiling_lights")
+                .and_then(|lights| lights.get(self.index))
+            {
+                if original.get("fixture") != record.get("fixture") {
+                    super::document::gameplay::pin_light_ids(&mut raw, doc.level())?;
+                    let pinned = super::document::objects::object_mut(
+                        &mut raw,
+                        super::document::ObjectId::Light(self.index),
+                    )?;
+                    if let Some(id) = pinned.get("id") {
+                        drop(
+                            record
+                                .as_object_mut()
+                                .ok_or("Invalid fixture")?
+                                .insert("id".into(), id.clone()),
+                        );
+                    }
+                }
+            } else {
+                let id = super::document::gameplay::unique_id(&raw, "editor_light")?;
+                drop(
+                    record
+                        .as_object_mut()
+                        .ok_or("Invalid fixture")?
+                        .insert("id".into(), id.into()),
+                );
+            }
+        }
         if self.tool == Tool::Deck {
             decks::normalize(&mut record, doc.level())?;
         }
@@ -1168,7 +1199,23 @@ impl App {
         ) {
             return Err("Use scene Delete for a room".into());
         }
-        let mut raw = draft.expected.clone();
+        let doc = self.document.as_mut().ok_or("Open a project first")?;
+        if doc.raw() != &draft.expected {
+            return Err("Scene changed; reopen the authoring form".into());
+        }
+        if draft.tool == Tool::Light {
+            doc.delete(super::document::ObjectId::Light(draft.index))?;
+            self.selected = None;
+            self.focus.isolated = None;
+            self.popup = None;
+            self.changed();
+            return Ok(());
+        }
+        let mut raw = if draft.tool == Tool::Water {
+            doc.delete_water_candidate(draft.index)?
+        } else {
+            draft.expected.clone()
+        };
         if creatures::native(draft.tool) {
             let prop = raw
                 .get_mut("props")
@@ -1177,10 +1224,7 @@ impl App {
                 .ok_or("Missing creature")?;
             drop(prop.remove(creatures::key(draft.tool)));
         } else if draft.tool == Tool::Elevator {
-            raw = crate::editor::elevators::remove_candidate(
-                self.document.as_ref().ok_or("Open a project")?,
-                draft.index,
-            )?;
+            raw = crate::editor::elevators::remove_candidate(doc, draft.index)?;
         } else if draft.tool == Tool::Surround {
             let values = generators::collection_mut(&mut raw, draft.tool, draft.owner)?;
             let opening = values
@@ -1194,7 +1238,7 @@ impl App {
                     .ok_or("Invalid level")?
                     .remove(draft.tool.collection()),
             );
-        } else {
+        } else if draft.tool != Tool::Water {
             let values = generators::collection_mut(&mut raw, draft.tool, draft.owner)?;
             if draft.index >= values.len() {
                 return Err("No saved record to delete".into());
@@ -1202,14 +1246,10 @@ impl App {
             drop(values.remove(draft.index));
         }
         if draft.tool == Tool::Deck {
-            let doc = self.document.as_ref().ok_or("Open a project first")?;
             let level = doc.validate_candidate(&raw)?;
             super::railings::preserve_support(doc.level(), &level)?;
         }
-        self.document
-            .as_mut()
-            .ok_or("Open a project first")?
-            .apply_authoring_edit(&draft.expected, raw)?;
+        doc.apply_authoring_edit(&draft.expected, raw)?;
         self.popup = None;
         self.changed();
         Ok(())

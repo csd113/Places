@@ -22,13 +22,14 @@ impl Document {
         {
             return Err("Identity requires 1..96 letters, digits, colon, dot, underscore or hyphen, with no leading colon".into());
         }
+        let resolved = self.reference_identity(id);
         let mut raw = self.raw().clone();
         objects::pin_prop_ids(&mut raw, self.level())?;
         super::super::gameplay::pin_gameplay_ids(&mut raw, self.level())?;
         let object = objects::object_mut(&mut raw, id)?;
-        let previous = object
-            .get("id")
-            .and_then(Value::as_str)
+        let previous = resolved
+            .as_deref()
+            .or_else(|| object.get("id").and_then(Value::as_str))
             .ok_or("Instance has no runtime identity")?
             .to_string();
         if previous == identity {

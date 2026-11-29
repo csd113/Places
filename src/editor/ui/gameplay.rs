@@ -136,9 +136,14 @@ pub(in crate::editor) fn gameplay_popup(
         .raw()
         .get(collection)
         .and_then(|record| record.get(object_index));
-    let identity = object
-        .and_then(|record| record.get("id"))
-        .and_then(serde_json::Value::as_str)
+    let resolved = doc.reference_identity(id);
+    let identity = resolved
+        .as_deref()
+        .or_else(|| {
+            object
+                .and_then(|record| record.get("id"))
+                .and_then(serde_json::Value::as_str)
+        })
         .unwrap_or("Placed object");
     let heading = match id {
         ObjectId::Light(_) => "LIGHT",
