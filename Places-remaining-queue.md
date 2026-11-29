@@ -31,17 +31,6 @@ Reuse validated scene data when opening and saving. Reuse validated source snaps
 ### 44. Keep light, trigger, and water references stable across edits
 Normalize blank IDs consistently between the editor and runtime. Preserve existing ID references when an edit deletes or reorders entries, including positional water IDs where applicable. Keep array order and numeric precision intact. Verify targets still resolve to the same objects after supported edits, undo, and reopen.
 
-## Runtime performance audit follow-ups
-
-Audit baseline: [`710e0474`](https://github.com/csd113/Places/commit/710e04741c88f6a9745d83e9f26aba7325be75f2). These are desktop runtime items, not GitHub issue numbers. They do not reopen the bottle fixes already measured separately: batching fracture renderer updates, caching moving-prop wake sweeps, and batching fracture-only physics query refresh. Use a baseline that already includes those fixes when benchmarking overlapping hot paths.
-
-**Required for every runtime item below.** Implement each code fix with **GPT-6.2 Sol Extra High**. Run a fresh, independent **GPT-6.2 Sol Medium code review** on the exact diff or commit. Resolve blocking findings and have subsequent code changes re-reviewed. Demonstrate an **individual, repeatable improvement** with a paired release-build A/B that isolates the change. Overall FPS is one valid result, not a requirement. A repeatable reduction in a relevant cost such as CPU or GPU time, memory, allocations, or I/O on a representative workload also qualifies. Use matched settings and repeat runs to distinguish the gain from noise. Record FPS, p50/p95/p99 frame times and worst hitch when relevant, and check an unaffected control. Show the measured cost of the targeted work; a counter alone or a combined result without attribution is not enough. Preserve visuals, physics, and gameplay, and do not land a material regression. For native frame measurements, hold hardware, editor-authored workload, camera path, simulation, resolution, renderer options and instrumentation constant; disable V-sync, caps and verbose traces; record the actual present mode and drawable size. If there is no repeatable improvement and no justified follow-up, close as not adopted and record why in the closeout commit. No full Mall bake or export for these checks.
-
-Work through the items below in the listed order, not numerical order. Prioritize likely absolute CPU time saved per frame. The order is a forecast, not a change to the measurement or review requirements.
-
-### 58. Skip water response scans on worlds with no water
-Short-circuit prop-water processing when there are truly no water volumes. Do not treat authored but disabled volumes the same; retain wet/dry transition cleanup. Compare a dry prop-heavy fixture and verify enabled/disabled water behavior in a control (`physics/water.rs`).
-
 ## Audio, HUD and environment work
 
 ### 62. Give all humanoid NPCs the same default animation set

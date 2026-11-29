@@ -458,8 +458,16 @@ fn clip_interval(volume: &WaterVolume, bottom: f32, top: f32) -> Option<(f32, f3
 
 impl Runtime {
     pub(super) fn apply_water(&mut self, water: &WaterVolumes) {
+        // The volume list is fixed for this item world. Disabled volumes
+        // remain in it so their bodies still go through dry-state cleanup.
+        if !water.is_empty() {
+            self.apply_authored_water(water);
+        }
+    }
+
+    fn apply_authored_water(&mut self, water: &WaterVolumes) {
         self.wake_current_water(water);
-        if self.entries.len() < MIN_PARALLEL_WATER_BODIES || water.is_empty() {
+        if self.entries.len() < MIN_PARALLEL_WATER_BODIES {
             self.apply_water_serial(water);
             return;
         }
