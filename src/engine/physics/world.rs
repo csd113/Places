@@ -25,7 +25,8 @@ use crate::engine::materials::MaterialTable;
 use super::activation::{WakeSweep, WakeTarget};
 use super::collision::{
     add, door_pose, guardrail_geometry, install_guardrails, install_static, mass_properties,
-    model_shape, point, pose, quaternion, query_filter, refresh_collider, scaled, subtract, vector,
+    model_shape, point, pose, publish_query_collider, quaternion, query_filter, refresh_collider,
+    scaled, subtract, vector,
 };
 use super::config::{BodyMotion, PhysicsDef, validate_reset_group};
 use super::contact_solver::ContactSolver;
@@ -42,6 +43,9 @@ use super::{FIXED_STEP, GRAVITY, MAX_BODIES};
 
 #[path = "checkpoint.rs"]
 pub mod checkpoint;
+#[cfg(test)]
+#[path = "../tests/collision_query_deadlines.rs"]
+mod collision_query_deadlines;
 mod snapshot;
 
 const MAX_SUBSTEPS: usize = 12;
@@ -311,6 +315,7 @@ pub(super) struct Runtime {
     player_height: f32,
     player_half: f32,
     doors: Vec<(RigidBodyHandle, bool)>,
+    dirty_query_colliders: Vec<ColliderHandle>,
     pub player_velocity: Vec3,
     pub(super) carry_follow_velocity: Vec3,
     previous_player: Option<Vec3>,
@@ -565,6 +570,7 @@ impl ItemWorld {
                 player_height: 1.8,
                 player_half: PLAYER_RADIUS,
                 doors: Vec::new(),
+                dirty_query_colliders: Vec::new(),
                 player_velocity: Vec3::ZERO,
                 carry_follow_velocity: Vec3::ZERO,
                 previous_player: None,
@@ -598,8 +604,8 @@ impl ItemWorld {
                 initialized.last_player = Some(context);
                 initialized.update_player(context);
                 initialized.update_doors(&self.pending_doors, true);
-                initialized.refresh_queries();
             }
+            initialized.refresh_queries();
             Box::new(initialized)
         })
     }
@@ -1326,7 +1332,7 @@ impl ItemWorld {
         runtime.last_player = Some(player);
         runtime.update_player(player);
         runtime.update_doors(doors, interval <= 0.0);
-        runtime.refresh_queries();
+        runtime.refresh_dirty_queries();
         if interval > 0.0 {
             runtime.activate_player_contacts();
             runtime.activate_tread_contacts();
@@ -1373,7 +1379,7 @@ impl ItemWorld {
                     (alpha - previous_alpha).mul_add(control_interval, runtime.control_remainder);
                 runtime.control_remainder = 0.0;
                 runtime.update_player(sample);
-                runtime.refresh_queries();
+                runtime.refresh_dirty_queries();
                 runtime.activate_player_contacts();
                 runtime.advance_held(sample, carry_delta.max(f32::EPSILON), false);
                 runtime.advance_world(
@@ -1389,9 +1395,10 @@ impl ItemWorld {
             }
             runtime.control_remainder = (1.0 - previous_alpha) * control_interval;
             self.accumulator = remaining;
-            // Queries and release checks use the actual controller output.
+            // Rapier publishes solved body bounds. Only an out-of-step player
+            // change needs publishing before previews and release checks.
             runtime.update_player(player);
-            runtime.refresh_queries();
+            runtime.refresh_dirty_queries();
             if runtime.control_remainder > f32::EPSILON {
                 runtime.preview_held(player, runtime.control_remainder);
             }
@@ -1462,7 +1469,7 @@ impl ItemWorld {
         }
         runtime.update_player(player);
         runtime.update_doors(doors, true);
-        runtime.refresh_queries();
+        runtime.refresh_dirty_queries();
     }
 
     /// Mirrors gameplay enable/disable actions onto the resolved water used by
@@ -2020,7 +2027,16 @@ impl Runtime {
         )
     }
 
+    fn refresh_dirty_queries(&mut self) {
+        for handle in self.dirty_query_colliders.drain(..) {
+            publish_query_collider(&mut self.world, handle);
+        }
+    }
+
+    /// Bulk refresh for explicit edits such as resets, recovery and fracture.
+    /// Ordinary steps only publish out-of-step actor or carry changes.
     pub(super) fn refresh_queries(&mut self) {
+        self.dirty_query_colliders.clear();
         self.world
             .bodies
             .propagate_modified_body_positions_to_colliders(&mut self.world.colliders);
@@ -2088,33 +2104,48 @@ impl Runtime {
     }
 
     fn update_player(&mut self, player: PlayerContext) {
-        if let Some(collider) = self.world.colliders.get_mut(self.player_collider) {
-            collider.set_enabled(player.active);
-        }
-        if (player.height - self.player_height).abs() > 1.0e-4
-            || (player.half - self.player_half).abs() > 1.0e-4
+        let resize = (player.height - self.player_height).abs() > 1.0e-4
+            || (player.half - self.player_half).abs() > 1.0e-4;
+        let enablement_changed = self
+            .world
+            .colliders
+            .get(self.player_collider)
+            .is_some_and(|collider| collider.is_enabled() != player.active);
+        if (resize || enablement_changed)
+            && let Some(collider) = self.world.colliders.get_mut(self.player_collider)
         {
-            if let Some(collider) = self.world.colliders.get_mut(self.player_collider) {
+            collider.set_enabled(player.active);
+            if resize {
                 collider.set_shape(SharedShape::cuboid(
                     player.half,
                     player.height * 0.5,
                     player.half,
                 ));
+                self.player_height = player.height;
+                self.player_half = player.half;
             }
-            self.player_height = player.height;
-            self.player_half = player.half;
         }
-        if let Some(body) = self.world.bodies.get_mut(self.player) {
-            let center = Vec3::new(
-                player.feet.x,
-                player.height.mul_add(0.5, player.feet.y),
-                player.feet.z,
-            );
-            let target = pose(center, Quat::IDENTITY);
-            // Player motion is prescribed externally: no solver correction is
-            // fed back into the controller, including during stance changes.
-            body.set_position(target, false);
-            body.set_next_kinematic_position(target);
+
+        let center = Vec3::new(
+            player.feet.x,
+            player.height.mul_add(0.5, player.feet.y),
+            player.feet.z,
+        );
+        let target = pose(center, Quat::IDENTITY);
+        let mut moved = false;
+        if let Some(body) = self.world.bodies.get(self.player) {
+            moved = *body.position() != target;
+            if (moved || *body.next_position() != target)
+                && let Some(changed) = self.world.bodies.get_mut(self.player)
+            {
+                // This sets both current and next pose. Player motion is
+                // prescribed externally, not a Rapier kinematic sweep.
+                changed.set_position(target, false);
+            }
+        }
+
+        if resize || enablement_changed || moved {
+            self.dirty_query_colliders.push(self.player_collider);
         }
     }
 
@@ -2141,7 +2172,7 @@ impl Runtime {
                 } else {
                     InteractionGroups::all()
                 };
-                let (handle, _collider) = self.world.insert(
+                let (handle, collider) = self.world.insert(
                     RigidBodyBuilder::kinematic_position_based().pose(door_pose(door)),
                     ColliderBuilder::cuboid(
                         door.width * 0.5,
@@ -2152,15 +2183,32 @@ impl Runtime {
                     .friction(0.7),
                 );
                 self.doors.push((handle, door.npc_body));
+                self.dirty_query_colliders.push(collider);
             }
+            return;
         }
         for (&(handle, _), door) in self.doors.iter().zip(doors) {
-            if let Some(body) = self.world.bodies.get_mut(handle) {
-                let target = door_pose(door);
+            let Some(body) = self.world.bodies.get(handle) else {
+                continue;
+            };
+            let target = door_pose(door);
+            let moved = *body.position() != target;
+            if !moved && *body.next_position() == target {
+                continue;
+            }
+            if immediate
+                && moved
+                && let Some(&collider) = body.colliders().first()
+            {
+                self.dirty_query_colliders.push(collider);
+            }
+            if let Some(changed) = self.world.bodies.get_mut(handle) {
                 if immediate {
-                    body.set_position(target, false);
+                    changed.set_position(target, false);
+                } else {
+                    // Rapier advances this target and publishes its bounds.
+                    changed.set_next_kinematic_position(target);
                 }
-                body.set_next_kinematic_position(target);
             }
         }
     }
