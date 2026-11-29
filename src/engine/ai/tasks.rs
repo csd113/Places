@@ -748,7 +748,7 @@ fn step(
                 p.phase = 1;
             }
             if *track_player
-                && (ctx.player_visible.contains(&agent.handle)
+                && (ctx.player_sight.is_some_and(|sight| sight(agent.handle))
                     || agent.contact.as_ref().is_some_and(|contact| {
                         !contact.heard_only && contact.handle == super::PLAYER_TARGET_HANDLE
                     }))
