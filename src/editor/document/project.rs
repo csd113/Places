@@ -201,9 +201,7 @@ impl Document {
             thumbnail: None,
             scripts: Vec::new(),
         });
-        let starter = persistence::starter_scene(id, id);
-        drop(persistence::validate_raw(&starter, id)?);
-        let bytes = serde_json::to_vec_pretty(&starter).map_err(|error| error.to_string())?;
+        let bytes = persistence::starter_scene_bytes(id, id)?;
         self.publish_member(&manifest, &source, &bytes, None)?;
         self.select_published_level(id)
     }

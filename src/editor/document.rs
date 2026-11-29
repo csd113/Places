@@ -716,17 +716,23 @@ impl Document {
         // preflight and every publication. This coordinates Places editors only.
         let _writer = member_publication::lock(self.root())?;
         self.preflight()?;
+        // Preflight the actual output for every source this save will write
+        // before publishing any source, game-mode copy, or script.
+        let prepared = std::iter::once(&mut self.selected)
+            .chain(self.other_levels.values_mut().filter(|_| all_levels))
+            .filter(|document| document.is_dirty())
+            .map(|document| {
+                let bytes = document.save_bytes()?;
+                Ok((document, bytes))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         let mut progress = SaveProgress::default();
-        let result = (|| {
-            self.selected.save(&self.project, &mut progress)?;
-            if all_levels {
-                for document in self.other_levels.values_mut() {
-                    document.save(&self.project, &mut progress)?;
-                }
-            }
-            self.save_scripts(&mut progress)
-        })();
-        result.map_err(|error| progress.report_failure(self.root(), error))
+        let published = prepared
+            .into_iter()
+            .try_for_each(|(document, bytes)| document.save(&self.project, bytes, &mut progress));
+        published
+            .and_then(|()| self.save_scripts(&mut progress))
+            .map_err(|error| progress.report_failure(self.root(), error))
     }
 
     fn preflight(&self) -> Result<(), String> {
