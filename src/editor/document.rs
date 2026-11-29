@@ -25,6 +25,7 @@ pub(crate) mod intent;
 pub(crate) mod mounting;
 pub(super) mod objects;
 pub(super) mod persistence;
+pub(super) mod physics_placement;
 mod project;
 pub(super) mod references;
 mod scripts;

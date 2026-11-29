@@ -79,6 +79,73 @@ pub(in crate::editor) fn create_popup(vertices: &mut Vec<Vertex>, hits: &mut Vec
         Action::ClosePopup,
         true,
     );
+    button(
+        vertices,
+        hits,
+        [140.0, 233.0, 240.0, 12.0],
+        "Physics Prop >",
+        Action::OpenPhysicsProp,
+        true,
+    );
+}
+
+pub(in crate::editor) fn physics_prop_popup(
+    vertices: &mut Vec<Vertex>,
+    hits: &mut Vec<Hit>,
+    model: &str,
+    options: crate::editor::document::physics_placement::Options,
+    pickup_available: bool,
+) {
+    text(vertices, "PLACE PHYSICS PROP", 140.0, 75.0, ACCENT, 56);
+    text(vertices, model, 140.0, 90.0, INK, 58);
+    for (y, checked, label, action, enabled) in [
+        (
+            107.0,
+            options.locked,
+            "Lock Object Physics",
+            Action::TogglePhysicsPropLock,
+            true,
+        ),
+        (
+            124.0,
+            options.allow_pickup,
+            "Allow Physics Block Pickup",
+            Action::TogglePhysicsPropPickup,
+            pickup_available,
+        ),
+    ] {
+        let check = if checked { "[x]" } else { "[ ]" };
+        button(
+            vertices,
+            hits,
+            [140.0, y, 240.0, 14.0],
+            &format!("{check} {label}"),
+            action,
+            enabled,
+        );
+    }
+    let hint = if pickup_available {
+        "Locked objects stay fixed and cannot be picked up."
+    } else {
+        "This catalog model does not allow pickup."
+    };
+    text(vertices, hint, 140.0, 146.0, MUTED, 58);
+    button(
+        vertices,
+        hits,
+        [140.0, 175.0, 112.0, 14.0],
+        "Place Physics Prop",
+        Action::PlacePhysicsProp,
+        true,
+    );
+    button(
+        vertices,
+        hits,
+        [269.0, 175.0, 111.0, 14.0],
+        "Cancel",
+        Action::ClosePopup,
+        true,
+    );
 }
 
 fn property(
