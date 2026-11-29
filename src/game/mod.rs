@@ -962,21 +962,18 @@ impl Game {
             nav: self.navigation.as_ref(),
         };
         self.trigger_sweep_ready = true;
-        let tick = self.world.tick(&ctx);
-        self.last_tick = tick;
-        if tick.player_reset {
-            // `reset_to_start` ends the frame: the player is at the spawn and
-            // nothing else this frame may act on the teleported state.
-            self.reset_to_spawn();
-            return;
-        }
         let routes = RouteWorld {
             walls: &self.walls,
             floor: &self.floor,
             index: &self.collision_index,
         };
-        self.world
-            .update_entities(delta, &routes, Some(self.player_position));
+        let tick = self.world.tick_with_routes(&ctx, &routes);
+        self.last_tick = tick;
+        if tick.player_reset {
+            // `reset_to_start` ends the frame: the player is at the spawn and
+            // nothing else this frame may act on the teleported state.
+            self.reset_to_spawn();
+        }
     }
 
     /// Advances a non-playable menu world through the normal scripts, AI and door runtime.
