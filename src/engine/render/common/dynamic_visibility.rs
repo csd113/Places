@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
 
-use super::dynamic::{DynamicId, DynamicMesh, DynamicScene};
+use super::dynamic::{DynamicId, DynamicMesh, DynamicObject, DynamicScene};
 use crate::engine::lighting::entity_receivers::MovableOccluders;
 use crate::engine::lighting::transport::TransportScene;
 use crate::engine::spatial::{
@@ -19,14 +19,109 @@ struct CachedMesh {
     scene: Arc<TransportScene>,
 }
 
+/// Builds only missing geometry, without touching the published residency or
+/// preparation metrics until the entire membership update is valid.
+struct PendingMeshes {
+    new: HashMap<usize, CachedMesh>,
+    preparation_millis: f64,
+}
+
+impl PendingMeshes {
+    fn prepare(
+        &mut self,
+        resident: &HashMap<usize, CachedMesh>,
+        mesh: &Arc<DynamicMesh>,
+    ) -> Result<Arc<TransportScene>, String> {
+        use std::collections::hash_map::Entry;
+
+        let identity = mesh_identity(mesh);
+        if let Some(cached) = resident.get(&identity) {
+            return Ok(Arc::clone(&cached.scene));
+        }
+        let cached = match self.new.entry(identity) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let started = std::time::Instant::now();
+                let scene = super::light_transport::dynamic_mesh_visibility_scene(mesh)
+                    .ok_or_else(|| {
+                        format!(
+                            "cannot prepare movable visibility for '{}'",
+                            mesh.model_path
+                        )
+                    })?;
+                self.preparation_millis = started
+                    .elapsed()
+                    .as_secs_f64()
+                    .mul_add(1000.0_f64, self.preparation_millis);
+                entry.insert(CachedMesh {
+                    mesh: Arc::clone(mesh),
+                    scene: Arc::new(scene),
+                })
+            }
+        };
+        Ok(Arc::clone(&cached.scene))
+    }
+}
+
+#[derive(Clone)]
 struct Caster {
     id: DynamicId,
     mesh: usize,
+    pose: CasterPose,
+    scene: Arc<TransportScene>,
+}
+
+impl Caster {
+    fn same_member(&self, id: DynamicId, mesh: usize) -> bool {
+        self.id == id && self.mesh == mesh
+    }
+
+    fn same_placement(&self, other: &Self) -> bool {
+        self.mesh == other.mesh && self.pose.matrix == other.pose.matrix
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CasterPose {
     matrix: [[u32; 4]; 4],
     inverse: Mat4,
     bounds: Aabb,
     rounding_scale: f64,
-    scene: Arc<TransportScene>,
+}
+
+impl CasterPose {
+    fn prepare(
+        object: &DynamicObject,
+        transform: Mat4,
+        matrix: [[u32; 4]; 4],
+    ) -> Result<Self, String> {
+        let invalid = || {
+            format!(
+                "invalid movable visibility transform for '{}'",
+                object.mesh().model_path
+            )
+        };
+        if !transform.is_finite() {
+            return Err(invalid());
+        }
+        let inverse = transform.inverse();
+        let bounds = object.world_bounds();
+        if !inverse.is_finite()
+            || !bounds
+                .min
+                .iter()
+                .chain(&bounds.max)
+                .all(|value| value.is_finite())
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            matrix,
+            inverse,
+            bounds,
+            rounding_scale: placement_rounding_scale(transform, object.mesh().bounds),
+        })
+    }
 }
 
 /// Measured preparation and resident geometry counters. Triangle count is not
@@ -46,6 +141,7 @@ pub struct DynamicVisibilityStats {
 pub struct DynamicVisibility {
     meshes: HashMap<usize, CachedMesh>,
     casters: Vec<Caster>,
+    pending_poses: Vec<(usize, CasterPose)>,
     revision: u64,
     changed_from: u64,
     changed_bounds: Aabb,
@@ -152,144 +248,120 @@ impl DynamicVisibility {
     /// Call after every object transform advanced and before receiver samples.
     /// A stationary scene performs no allocation, scene construction or update.
     pub fn sync(&mut self, dynamic: &DynamicScene) -> Result<bool, String> {
-        let changed = dynamic.revision() != self.scene_revision
-            || dynamic
-                .objects()
-                .iter()
-                .filter(|object| object.visible())
-                .count()
-                != self.casters.len()
-            || dynamic
-                .objects()
-                .iter()
-                .filter(|object| object.visible())
-                .zip(&self.casters)
-                .any(|(object, previous)| {
-                    object.id() != previous.id
-                        || mesh_identity(object.mesh()) != previous.mesh
-                        || matrix_bits(object.transform()) != previous.matrix
-                });
-        if !changed {
-            return Ok(false);
+        if dynamic.revision() == self.scene_revision
+            && let Some(changed) = self.sync_poses(dynamic)?
+        {
+            return Ok(changed);
         }
-        for object in dynamic.objects().iter().filter(|object| object.visible()) {
+        self.sync_membership(dynamic)?;
+        Ok(true)
+    }
+
+    // A scene revision does not track suspending and restoring objects. Check
+    // the visible IDs and meshes in order while staging only the changed poses.
+    // Do not publish any pose or invalidate bounds until every change validates.
+    fn sync_poses(&mut self, dynamic: &DynamicScene) -> Result<Option<bool>, String> {
+        self.pending_poses.clear();
+        let mut objects = dynamic.objects().iter().filter(|object| object.visible());
+        for (slot, previous) in self.casters.iter().enumerate() {
+            let Some(object) = objects.next() else {
+                return Ok(None);
+            };
+            if !previous.same_member(object.id(), mesh_identity(object.mesh())) {
+                return Ok(None);
+            }
             let transform = object.transform();
-            let bounds = object.world_bounds();
-            if !transform.is_finite()
-                || !transform.inverse().is_finite()
-                || !bounds
-                    .min
-                    .iter()
-                    .chain(&bounds.max)
-                    .all(|value| value.is_finite())
-            {
-                return Err(format!(
-                    "invalid movable visibility transform for '{}'",
-                    object.mesh().model_path
-                ));
+            let matrix = matrix_bits(transform);
+            if matrix != previous.pose.matrix {
+                self.pending_poses
+                    .push((slot, CasterPose::prepare(object, transform, matrix)?));
             }
-            let identity = mesh_identity(object.mesh());
-            if self.meshes.contains_key(&identity) {
-                continue;
-            }
-            let started = std::time::Instant::now();
-            let scene = super::light_transport::dynamic_mesh_visibility_scene(object.mesh())
-                .ok_or_else(|| {
-                    format!(
-                        "cannot prepare movable visibility for '{}'",
-                        object.mesh().model_path
-                    )
-                })?;
-            self.preparation_millis = started
-                .elapsed()
-                .as_secs_f64()
-                .mul_add(1000.0_f64, self.preparation_millis);
-            self.model_builds = self.model_builds.saturating_add(1);
-            drop(self.meshes.insert(
-                identity,
-                CachedMesh {
-                    mesh: Arc::clone(object.mesh()),
-                    scene: Arc::new(scene),
-                },
-            ));
         }
-        let mut changed_regions = std::mem::take(&mut self.changed_regions);
-        changed_regions.clear();
-        self.changed_caster_regions(dynamic, &mut changed_regions);
-        let changed_bounds = changed_regions
+        if objects.next().is_some() {
+            return Ok(None);
+        }
+        if self.pending_poses.is_empty() {
+            return Ok(Some(false));
+        }
+        self.changed_regions.clear();
+        for (slot, pose) in self.pending_poses.drain(..) {
+            // The slots came from iterating this same slice, whose length
+            // and order have not changed. No error can interrupt publication.
+            #[allow(
+                clippy::indexing_slicing,
+                reason = "slot enumerated from the same unchanged slice"
+            )]
+            let caster = &mut self.casters[slot];
+            self.changed_regions
+                .extend([caster.pose.bounds, pose.bounds]);
+            caster.pose = pose;
+        }
+        self.publish_changes(dynamic.revision());
+        Ok(Some(true))
+    }
+
+    fn sync_membership(&mut self, dynamic: &DynamicScene) -> Result<(), String> {
+        let previous_slots: HashMap<_, _> = self
+            .casters
             .iter()
-            .fold(Aabb::EMPTY, |bounds, region| bounds.union(region));
-        self.changed_regions = changed_regions;
-        self.casters.clear();
+            .enumerate()
+            .map(|(slot, caster)| (caster.id, slot))
+            .collect();
+        let mut casters = Vec::with_capacity(dynamic.objects().len());
+        let mut meshes = PendingMeshes {
+            new: HashMap::new(),
+            preparation_millis: self.preparation_millis,
+        };
         for object in dynamic.objects().iter().filter(|object| object.visible()) {
+            let id = object.id();
+            let mesh = mesh_identity(object.mesh());
             let transform = object.transform();
-            let inverse = transform.inverse();
-            let bounds = object.world_bounds();
-            let identity = mesh_identity(object.mesh());
-            let mesh = self
-                .meshes
-                .get(&identity)
-                .ok_or("movable visibility cache entry is missing")?;
-            self.casters.push(Caster {
-                id: object.id(),
-                mesh: identity,
-                matrix: matrix_bits(transform),
-                inverse,
-                bounds,
-                rounding_scale: placement_rounding_scale(transform, object.mesh().bounds),
-                scene: Arc::clone(&mesh.scene),
-            });
+            let matrix = matrix_bits(transform);
+            if let Some(previous) = previous_slots
+                .get(&id)
+                .and_then(|slot| self.casters.get(*slot))
+                .filter(|caster| caster.mesh == mesh && caster.pose.matrix == matrix)
+            {
+                casters.push(previous.clone());
+            } else {
+                let pose = CasterPose::prepare(object, transform, matrix)?;
+                let scene = meshes.prepare(&self.meshes, object.mesh())?;
+                casters.push(Caster {
+                    id,
+                    mesh,
+                    pose,
+                    scene,
+                });
+            }
         }
+        // All fallible preparation is complete. Commit membership, dirty
+        // history and mesh accounting together.
+        self.changed_regions.clear();
+        collect_membership_regions(&self.casters, &casters, &mut self.changed_regions);
+        self.casters = casters;
+        self.model_builds = self.model_builds.saturating_add(meshes.new.len());
+        self.preparation_millis = meshes.preparation_millis;
+        self.meshes.extend(meshes.new);
+        // Keep geometry for suspended objects too. Transform-only updates
+        // cannot make a mesh unused and never sweep this cache.
         self.meshes.retain(|identity, cached| {
             dynamic.objects().iter().any(|object| {
                 mesh_identity(object.mesh()) == *identity
                     && Arc::ptr_eq(object.mesh(), &cached.mesh)
             })
         });
-        self.changed_from = self.revision;
-        self.changed_bounds = changed_bounds;
-        self.revision = self.revision.wrapping_add(1);
-        self.scene_revision = dynamic.revision();
-        Ok(true)
+        self.publish_changes(dynamic.revision());
+        Ok(())
     }
 
-    fn changed_caster_regions(&self, dynamic: &DynamicScene, regions: &mut Vec<Aabb>) {
-        let objects = || dynamic.objects().iter().filter(|object| object.visible());
-        let same_layout = objects().count() == self.casters.len()
-            && objects()
-                .zip(&self.casters)
-                .all(|(object, previous)| object.id() == previous.id);
-        if same_layout {
-            for (object, previous) in objects().zip(&self.casters) {
-                if mesh_identity(object.mesh()) != previous.mesh
-                    || matrix_bits(object.transform()) != previous.matrix
-                {
-                    regions.push(previous.bounds);
-                    regions.push(object.world_bounds());
-                }
-            }
-        } else {
-            // Admission/removal/reordering is uncommon and bounded by the scene
-            // budget. Match identity so unchanged neighbours retain dependencies.
-            for previous in &self.casters {
-                if !objects().any(|object| {
-                    object.id() == previous.id
-                        && mesh_identity(object.mesh()) == previous.mesh
-                        && matrix_bits(object.transform()) == previous.matrix
-                }) {
-                    regions.push(previous.bounds);
-                }
-            }
-            for object in objects() {
-                if !self.casters.iter().any(|previous| {
-                    object.id() == previous.id
-                        && mesh_identity(object.mesh()) == previous.mesh
-                        && matrix_bits(object.transform()) == previous.matrix
-                }) {
-                    regions.push(object.world_bounds());
-                }
-            }
-        }
+    fn publish_changes(&mut self, scene_revision: u64) {
+        self.changed_from = self.revision;
+        self.changed_bounds = self
+            .changed_regions
+            .iter()
+            .fold(Aabb::EMPTY, |bounds, region| bounds.union(region));
+        self.revision = self.revision.wrapping_add(1);
+        self.scene_revision = scene_revision;
     }
 
     /// Visibility uses the drawn mesh/UV/alpha in its current world transform.
@@ -321,18 +393,20 @@ impl DynamicVisibility {
         let segment = REFINE.then(|| VisibilitySegment::new(from, to));
         for caster in &self.casters {
             if excluded == Some(caster.id)
-                || !segment_bounds_overlap(from, to, caster.bounds)
-                || segment
-                    .as_ref()
-                    .is_some_and(|query| !query.overlaps(caster.bounds, caster.rounding_scale))
+                || !segment_bounds_overlap(from, to, caster.pose.bounds)
+                || segment.as_ref().is_some_and(|query| {
+                    !query.overlaps(caster.pose.bounds, caster.pose.rounding_scale)
+                })
             {
                 continue;
             }
             let local_from = caster
+                .pose
                 .inverse
                 .transform_point3(Vec3::from_array(from))
                 .to_array();
             let local_to = caster
+                .pose
                 .inverse
                 .transform_point3(Vec3::from_array(to))
                 .to_array();
@@ -384,10 +458,11 @@ impl DynamicVisibility {
         {
             // The support corner gives the exact far projection of this AABB.
             let projection = caster
+                .pose
                 .bounds
                 .min
                 .into_iter()
-                .zip(caster.bounds.max)
+                .zip(caster.pose.bounds.max)
                 .zip(origin_wide.to_array())
                 .zip(unit.to_array())
                 .map(|(((minimum, maximum), start), direction)| {
@@ -401,16 +476,17 @@ impl DynamicVisibility {
                 .sum::<f64>();
             distance = distance.max(projection);
             allowance_scale = caster
+                .pose
                 .bounds
                 .min
                 .iter()
-                .chain(&caster.bounds.max)
+                .chain(&caster.pose.bounds.max)
                 .fold(allowance_scale, |scale, value| {
                     scale.max(f64::from(value.abs()))
                 });
             // The shared segment query shortens its far endpoint in model-local
             // units. Convert that tolerance to world-ray units before extending.
-            let inverse = caster.inverse.as_dmat4();
+            let inverse = caster.pose.inverse.as_dmat4();
             let local_origin = inverse.transform_point3(origin_wide);
             let local_rate = inverse.transform_vector3(unit).length();
             if !local_rate.is_finite() || local_rate <= 0.0_f64 {
@@ -453,8 +529,8 @@ impl DynamicVisibility {
             .iter()
             .filter(|caster| excluded != Some(caster.id))
             .all(|caster| {
-                !light_region_bounds_overlap(envelope, caster.bounds)
-                    || !finite_light_region_overlaps(source, receivers, caster.bounds)
+                !light_region_bounds_overlap(envelope, caster.pose.bounds)
+                    || !finite_light_region_overlaps(source, receivers, caster.pose.bounds)
             })
     }
 
@@ -474,8 +550,36 @@ impl DynamicVisibility {
                 .iter()
                 .filter(|caster| excluded != Some(caster.id))
                 .all(|caster| {
-                    !directional_light_region_overlaps(incoming, receivers, caster.bounds)
+                    !directional_light_region_overlaps(incoming, receivers, caster.pose.bounds)
                 })
+    }
+}
+
+fn collect_membership_regions(previous: &[Caster], current: &[Caster], regions: &mut Vec<Aabb>) {
+    let same_layout = previous.len() == current.len()
+        && previous
+            .iter()
+            .zip(current)
+            .all(|(old, new)| old.id == new.id);
+    if same_layout {
+        for (old, new) in previous.iter().zip(current) {
+            if !old.same_placement(new) {
+                regions.extend([old.pose.bounds, new.pose.bounds]);
+            }
+        }
+    } else {
+        // Admission, removal and reordering are uncommon. Retain old/new
+        // ordering and match by ID so unaffected neighbours stay cached.
+        for (before, after) in [(previous, current), (current, previous)] {
+            for caster in before {
+                if !after
+                    .iter()
+                    .any(|other| caster.id == other.id && caster.same_placement(other))
+                {
+                    regions.push(caster.pose.bounds);
+                }
+            }
+        }
     }
 }
 

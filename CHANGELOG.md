@@ -121,6 +121,9 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Reuse unchanged moving-object shadow data and keep the cache intact when an
+  update fails. Mac tests measured 25–71% less CPU time for shadow caster updates
+  in the moving-object tests, with no proven overall FPS gain.
 - Reuse each lighting receiver’s world bounds across changed regions. On the
   Mac lighting stress test this cut repeat calculations by 96% and saved about
   7 µs per busy frame in receiver planning, with no proven overall FPS gain.
