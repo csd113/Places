@@ -16,9 +16,6 @@
 
 Audit baseline: [`b58a3a2f`](https://github.com/csd113/Places/commit/b58a3a2fd1d6d04e52c3ba3f98d411cbbac80f35). Keep v1 JSON and readable scene output by default. No bulk map rewrite, full Mall export, or full lighting bake.
 
-### 41. Make accepted scene edits fit the on-disk size limit
-Preflight the actual output bytes before writing. Keep pretty JSON by default, with deterministic compact output when an otherwise valid scene would exceed the 32 MiB limit after indentation. Check the manifest's 256 KiB boundary separately without changing the exact encodings used by game-mode filenames or manifest recovery. Verify near-limit save and reopen preserves values, unknown fields, and the previous file on failure.
-
 ### 42. Share level JSON validation across entry points
 Align editor open/import/save and standalone/project compiler checks for duplicate keys, number precision, and known metadata. Diagnose stale flicker links and invalid package title or author before build work. Point errors at the file and field. Preserve unknown fields and intentional project-only rules. Verify valid and invalid fixtures produce consistent results across the relevant entry points.
 
@@ -30,7 +27,7 @@ Normalize blank IDs consistently between the editor and runtime. Preserve existi
 
 ## Internal test-map cleanup
 
-**Run after level JSON items 41–44.** Recount the internal demo and benchmark maps and update the inventory. Trace CI, scripts, documentation, release routing, and manual test coverage. Remove only checked-in test maps whose coverage is obsolete or demonstrably duplicated; update references and verify the retained workflows. Keep unique benchmarks and fixtures, public maps, archives, and local or user-authored work. Report what was removed and what remains.
+**Run after level JSON items 42–44.** Recount the internal demo and benchmark maps and update the inventory. Trace CI, scripts, documentation, release routing, and manual test coverage. Remove only checked-in test maps whose coverage is obsolete or demonstrably duplicated; update references and verify the retained workflows. Keep unique benchmarks and fixtures, public maps, archives, and local or user-authored work. Report what was removed and what remains.
 
 ## Audio, HUD and environment work
 
