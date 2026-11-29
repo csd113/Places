@@ -28,10 +28,10 @@ pub fn validate_raw(raw: &Value) -> Result<(), String> {
     let _instances = instance_records(raw)?;
     let intent = read_intent(raw)?;
     if intent.version != 1 || intent.ignores.len() > MAX_IGNORES {
-        return Err("Unsupported or oversized editor placement intent metadata".into());
+        return Err(format!("{FIELD}: unsupported version or too many ignores"));
     }
     let mut keys = BTreeSet::new();
-    for entry in intent.ignores {
+    for (index, entry) in intent.ignores.into_iter().enumerate() {
         let unique: BTreeSet<_> = entry.instances.iter().collect();
         if !hash_valid(&entry.key)
             || !hash_valid(&entry.issue)
@@ -56,9 +56,9 @@ pub fn validate_raw(raw: &Value) -> Result<(), String> {
                 .all(|value| value.is_finite())
             || entry.min.iter().zip(entry.max).any(|(min, max)| *min > max)
         {
-            return Err(
-                "Malformed editor placement ignore; scene validation remains enforced".into(),
-            );
+            return Err(format!(
+                "{FIELD}.ignores[{index}]: malformed editor placement ignore; scene validation remains enforced"
+            ));
         }
     }
     Ok(())
@@ -73,7 +73,7 @@ pub fn read_intent(raw: &Value) -> Result<PlacementIntent, String> {
         },
         |value| {
             serde_json::from_value(value.clone())
-                .map_err(|error| format!("Invalid placement intent metadata: {error}"))
+                .map_err(|error| format!("{FIELD}: invalid placement intent metadata: {error}"))
         },
     )
 }
@@ -94,21 +94,23 @@ fn identity_valid(value: &str) -> bool {
 
 pub fn instance_records(raw: &Value) -> Result<BTreeMap<String, &Value>, String> {
     let mut instances = BTreeMap::new();
-    for values in raw
-        .as_object()
-        .ok_or("Scene must be an object")?
-        .values()
-        .filter_map(Value::as_array)
-    {
-        for record in values {
+    for (collection, array) in raw.as_object().ok_or("Scene must be an object")? {
+        let Some(records) = array.as_array() else {
+            continue;
+        };
+        for (index, record) in records.iter().enumerate() {
             if let Some(value) = record.get(INSTANCE) {
                 let id = value
                     .as_str()
                     .filter(|id| identity_valid(id))
-                    .ok_or("Invalid editor placement identity")?;
+                    .ok_or_else(|| {
+                        format!(
+                            "{collection}[{index}].{INSTANCE}: invalid editor placement identity"
+                        )
+                    })?;
                 if instances.insert(id.into(), record).is_some() {
                     return Err(format!(
-                        "Duplicate editor placement identity '{id}'; no ignore was applied"
+                        "{collection}[{index}].{INSTANCE}: duplicate editor placement identity '{id}'; no ignore was applied"
                     ));
                 }
             }
@@ -118,11 +120,12 @@ pub fn instance_records(raw: &Value) -> Result<BTreeMap<String, &Value>, String>
 }
 pub fn validate_drafts(raw: &Value) -> Result<(), String> {
     if let Some(volumes) = raw.get("volumes").and_then(Value::as_array) {
-        for volume in volumes {
+        for (index, volume) in volumes.iter().enumerate() {
             if let Some(policy) = volume.get("editor_trigger_policy") {
                 let binding: crate::engine::level::EventBindingDef =
-                    serde_json::from_value(policy.clone())
-                        .map_err(|error| format!("Invalid pending trigger policy: {error}"))?;
+                    serde_json::from_value(policy.clone()).map_err(|error| {
+                        format!("volumes[{index}].editor_trigger_policy: {error}")
+                    })?;
                 if !binding.cooldown_seconds.is_finite()
                     || binding.cooldown_seconds < 0.0_f32
                     || !matches!(
@@ -132,7 +135,9 @@ pub fn validate_drafts(raw: &Value) -> Result<(), String> {
                     )
                     || !binding.actions.is_empty()
                 {
-                    return Err("Pending trigger policy requires enter/exit, a nonnegative finite cooldown and no actions".into());
+                    return Err(format!(
+                        "volumes[{index}].editor_trigger_policy: pending trigger policy requires enter/exit, a nonnegative finite cooldown and no actions"
+                    ));
                 }
             }
         }

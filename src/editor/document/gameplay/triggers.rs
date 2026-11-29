@@ -133,5 +133,3 @@ pub(super) fn set_trigger_policy(
     }
     Ok(())
 }
-
-pub(super) use crate::engine::project::metadata::validate_drafts;

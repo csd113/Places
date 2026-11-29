@@ -133,31 +133,45 @@ impl ProjectFolder {
         let selected = self.manifest.level(id)?;
         let path = self.resolve(&selected.source)?;
         let bytes = read_bounded_file(&path, crate::engine::level::MAX_LEVEL_JSON_BYTES)?;
-        admit(&bytes)?;
-        let text =
-            std::str::from_utf8(&bytes).map_err(|error| format!("{}: {error}", path.display()))?;
-        super::check_editable_source(&bytes)?;
-        let raw: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        super::metadata::validate_raw(&raw)?;
-        super::metadata::validate_drafts(&raw)?;
-        let level =
-            LevelDef::from_json(text).map_err(|error| format!("{}: {error}", path.display()))?;
-        self.verify_game_mode(&level)?;
-        if !level.script_sources.is_empty() {
-            return Err("script_sources is compiler-owned".into());
-        }
-        crate::engine::loader::validate_level(&level)
-            .map_err(|error| format!("{}: {error}", path.display()))?;
-        for target in &level.transitions {
-            let _target = self.manifest.level(Some(target))?;
-        }
-        if level.id != selected.id {
-            return Err(format!(
-                "project level '{}' has source ID '{}'",
-                selected.id, level.id
-            ));
-        }
+        let validate = || {
+            admit(&bytes)?;
+            let (raw, level) = super::source::read_level_source(&bytes)?;
+            self.verify_game_mode(&level)?;
+            if !level.script_sources.is_empty() {
+                return Err("script_sources is compiler-owned".into());
+            }
+            for target in &level.transitions {
+                let _target = self
+                    .manifest
+                    .level(Some(target))
+                    .map_err(|error| format!("transitions: {error}"))?;
+            }
+            if level.id != selected.id {
+                return Err(format!(
+                    "project level '{}' has source ID '{}'",
+                    selected.id, level.id
+                ));
+            }
+            self.verify_flicker_scripts(&raw)?;
+            Ok(level)
+        };
+        let level = validate().map_err(|error: String| format!("{}: {error}", path.display()))?;
         Ok((path, bytes, level))
+    }
+
+    pub(crate) fn verify_flicker_scripts(&self, raw: &serde_json::Value) -> Result<(), String> {
+        for (index, path) in super::flicker::linked_scripts(raw) {
+            let verify = || {
+                let reference = ProjectPath::new(path.into())?;
+                reference.require_role("scripts", "luau")?;
+                drop(self.resolve(&reference)?);
+                Ok(())
+            };
+            verify().map_err(|error: String| {
+                format!("ceiling_lights[{index}].editor_flicker.script: {path:?}: {error}")
+            })?;
+        }
+        Ok(())
     }
 
     /// Snapshots only selected-level and shared declared scripts into semantics.
