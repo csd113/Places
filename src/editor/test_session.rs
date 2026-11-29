@@ -446,20 +446,20 @@ impl Session {
             self.game.entities_mut().notify_animation_complete(id, "");
         }
         // The native player shares this same attachment/visibility policy.
-        crate::game::install_flashlight(
-            renderer,
-            self.flashlight,
-            self.game.player_position,
-            self.game.player_yaw,
-            self.game.player_pitch,
-        );
         let world_delta = self.game.world_delta_seconds();
         let eye = self.game.player_position;
-        self.game
-            .entities_mut()
-            .update_light_observations(world_delta, eye, |id, point| {
-                renderer.flashlight_illumination(point.to_array(), Some(id))
-            });
+        crate::game::update_flashlight(
+            renderer,
+            self.flashlight,
+            eye,
+            self.game.player_yaw,
+            self.game.player_pitch,
+            |sample| {
+                self.game
+                    .entities_mut()
+                    .update_light_observations(world_delta, eye, sample);
+            },
+        );
     }
 
     fn update_audio(&mut self, audio: &mut AudioSystem, paused: bool) {
