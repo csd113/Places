@@ -209,6 +209,9 @@ outside that inventory.
 
 ### Editor, import and export
 
+- Keep light, trigger, and water references attached to the same objects after
+  supported deletions. Refuse edits that would break a known reference.
+
 - Reuse validated level data during editing and compilation without skipping
   final source checks. On the Mac, a measured four-map Static export using
   current member builds took 18% less time at the median, excluding bakes.
