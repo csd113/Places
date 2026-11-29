@@ -37,8 +37,9 @@ Unsupported rigs are refused with status/log diagnostics and retain animation.
 
 The shared world permits eight ragdolls and 128 total item/bone bodies. Each
 mannequin owns fifteen bodies and fourteen limited joints. Connected segments
-have no internal collision; other mannequins, props, world geometry, doors and
-the player proxy use normal contacts. Hands carry their finger descendants.
+have no internal collision. Other mannequins, props, world geometry and doors
+use normal contacts. Player locomotion neither pushes nor stops on a ragdoll.
+Deliberate strikes still move it. Hands carry their finger descendants.
 Pause, time scale and single-step use the existing physics clock.
 
 Export this project from the editor and play it in the native player for explicit

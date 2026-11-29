@@ -8,7 +8,7 @@ use rapier3d::prelude::{
 use serde::Serialize;
 
 use super::collision::{add, point, pose, quaternion, scaled, subtract, vector};
-use super::world::{ItemWorld, Runtime};
+use super::world::{ItemWorld, PLAYER_LOCOMOTION_GROUP, Runtime};
 use crate::engine::gltf::PropSkin;
 
 // Bits 0..6 remain reserved for ordinary scenery/items. One distinct bit per
@@ -584,9 +584,11 @@ impl ItemWorld {
             })
             .ok_or("ragdoll collision group budget exhausted")?;
         let membership = Group::from_bits_retain(1_u32.checked_shl(slot).unwrap_or(0));
+        // A controller-defined player step must not impart a solver impulse.
+        // Preserve all other physics contacts and explicit strike queries.
         let groups = InteractionGroups::new(
             membership,
-            Group::ALL & !membership,
+            Group::ALL & !(membership | PLAYER_LOCOMOTION_GROUP),
             InteractionTestMode::And,
         );
         let (rest_globals, bodies) =
