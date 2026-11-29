@@ -52,7 +52,15 @@ const MAX_SUBSTEPS: usize = 12;
 const MAX_FRAME_SECONDS: f32 = 0.1;
 const MAX_IMPACTS: usize = 32;
 const MAX_FIXED_PROP_SHAPES: usize = 1024;
-// Articulated ragdolls use bits 6 and above.
+// Articulated ragdolls use bits 6 and above. Give the prescribed player
+// proxy its own bit so walking contacts can be excluded without changing
+// scenery, prop or ragdoll-to-ragdoll contacts.
+pub(super) const PLAYER_LOCOMOTION_GROUP: Group = Group::GROUP_1;
+pub(super) const PLAYER_LOCOMOTION_GROUPS: InteractionGroups = InteractionGroups::new(
+    PLAYER_LOCOMOTION_GROUP,
+    Group::ALL,
+    InteractionTestMode::And,
+);
 const LOOSE_ITEM_GROUP: Group = Group::GROUP_5;
 const NPC_BODY_GROUP: Group = Group::GROUP_6;
 #[cfg(all(feature = "parallel-physics", not(target_arch = "wasm32")))]
@@ -561,7 +569,9 @@ impl ItemWorld {
             let (player, player_collider) = world.insert(
                 RigidBodyBuilder::kinematic_position_based()
                     .translation(Vector::new(0.0, -1000.0, 0.0)),
-                ColliderBuilder::cuboid(PLAYER_RADIUS, 0.9, PLAYER_RADIUS).friction(0.7),
+                ColliderBuilder::cuboid(PLAYER_RADIUS, 0.9, PLAYER_RADIUS)
+                    .friction(0.7)
+                    .collision_groups(PLAYER_LOCOMOTION_GROUPS),
             );
             let mut initialized = Runtime {
                 world,
