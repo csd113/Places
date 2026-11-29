@@ -22,11 +22,15 @@ fn player(active: bool) -> PlayerContext {
     }
 }
 
-fn world() -> Result<ItemWorld, String> {
-    let level = LevelDef::from_json(include_str!(
+fn native_fixture_level() -> Result<LevelDef, String> {
+    LevelDef::from_json(include_str!(
         "../../../tests/fixtures/native/item-physics.level.json"
     ))
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| error.to_string())
+}
+
+fn world() -> Result<ItemWorld, String> {
+    let level = native_fixture_level()?;
     Ok(ItemWorld::from_level(&level, &[]))
 }
 
@@ -259,8 +263,10 @@ fn table_cup_fixture(
     offset: Vec3,
     mixed_support: bool,
 ) -> Result<(ItemWorld, PlayerContext), String> {
-    let mut world = world()?;
-    // The native fixture already contributes its solid table to static collision.
+    let level = native_fixture_level()?;
+    // The item world consumes the prepared descriptors, not the level's prop
+    // list. Without these the cup falls to the floor before the hand moves.
+    let mut world = ItemWorld::from_level(&level, &level.collision_aabbs());
     let context = PlayerContext {
         eye: Vec3::new(0.0, 1.6, 0.2),
         feet: Vec3::new(0.0, 0.0, 0.2),
@@ -324,9 +330,10 @@ fn table_cup_fixture(
     )?;
     if mixed_support {
         // A separate real heavy/light stack must not destabilize the hand
-        // when it enables the strongest contact convergence profile.
-        spawn(&mut world, 3, 1.0, 0.1, Vec3::new(3.0, 0.102, 1.0))?;
-        spawn(&mut world, 4, 1_000.0, 0.2, Vec3::new(3.0, 0.404, 1.0))?;
+        // when it enables the strongest contact convergence profile. Keep
+        // the stack clear of the native fixture's partition at X=3.
+        spawn(&mut world, 3, 1.0, 0.1, Vec3::new(4.0, 0.102, 1.0))?;
+        spawn(&mut world, 4, 1_000.0, 0.2, Vec3::new(4.0, 0.404, 1.0))?;
     }
     for _ in 0_u8..60 {
         world.step(FIXED_STEP, context, &[]);
@@ -348,6 +355,10 @@ fn gentle_held_sphere_push_does_not_launch_a_light_table_cup() -> Result<(), Str
             let (mut world, mut context) = table_cup_fixture(offset, mixed_support)?;
             let mut peak = 0.0_f32;
             let initial_cup = body(&world, 2)?.pose.position;
+            assert!(
+                (0.748..0.758).contains(&initial_cup.y),
+                "the cup must be resting on the 0.75 m tabletop: {initial_cup:?}"
+            );
             for frame in 1_u8..=60 {
                 // One metre/second for five centimetres, then the player stops at
                 // the table. The sphere presses the cup toward its support.
