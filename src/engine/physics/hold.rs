@@ -13,8 +13,8 @@ use rapier3d::prelude::{
 };
 
 use super::collision::{
-    add, door_pose, point, pose, quaternion, query_filter, refresh_collider, scaled, subtract,
-    vector,
+    add, door_pose, point, pose, publish_query_collider, quaternion, query_filter, scaled,
+    subtract, vector,
 };
 use super::world::{ItemWorld, PlayerContext, Runtime};
 use super::{FIXED_STEP, HOLD_DISTANCE, PICKUP_REACH};
@@ -1076,10 +1076,7 @@ impl Runtime {
             });
             body_to_preview.set_position(candidate, false);
             body_to_preview.set_next_kinematic_position(candidate);
-            self.world
-                .bodies
-                .propagate_modified_body_positions_to_colliders(&mut self.world.colliders);
-            refresh_collider(&mut self.world, entry.collider);
+            publish_query_collider(&mut self.world, entry.collider);
         }
     }
 
@@ -1091,10 +1088,7 @@ impl Runtime {
         body.set_position(anchor.pose, false);
         body.set_next_kinematic_position(anchor.pose);
         let collider = entry.collider;
-        self.world
-            .bodies
-            .propagate_modified_body_positions_to_colliders(&mut self.world.colliders);
-        refresh_collider(&mut self.world, collider);
+        publish_query_collider(&mut self.world, collider);
         self.update_poses();
         Some(anchor.origin)
     }
@@ -1127,8 +1121,8 @@ impl Runtime {
             body.set_next_kinematic_position(anchor.pose);
             held.route = anchor.route;
             held.obstructed_seconds = anchor.obstructed_seconds;
+            publish_query_collider(&mut self.world, entry.collider);
             self.update_poses();
-            self.refresh_queries();
         }
     }
 
@@ -1178,8 +1172,8 @@ impl Runtime {
                     held_body.set_position(recovered, false);
                     held_body.set_next_kinematic_position(recovered);
                 }
+                publish_query_collider(&mut self.world, entry.collider);
                 self.update_poses();
-                self.refresh_queries();
                 return;
             }
         }
@@ -1197,6 +1191,7 @@ impl Runtime {
             self.swept_dynamic_carry(entry, start, routed_target, player.eye)
         };
         let body_handle = entry.body;
+        let collider = entry.collider;
         if let Some(current_held) = self.held.as_mut() {
             if !immediate {
                 current_held.jammed = jammed;
@@ -1233,8 +1228,8 @@ impl Runtime {
             held_body.set_next_kinematic_position(target);
         }
         if immediate {
+            publish_query_collider(&mut self.world, collider);
             self.update_poses();
-            self.refresh_queries();
         }
     }
 
