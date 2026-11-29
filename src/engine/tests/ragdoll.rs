@@ -148,6 +148,8 @@ fn ragdoll_contacts_settle_pause_step_and_remove_every_solver_handle() -> Result
     let mut published = vec![Mat4::IDENTITY; current.len()];
     assert!(world.write_ragdoll_pose("fall", &mut published));
     assert!(!world.write_ragdoll_pose("fall", &mut published));
+    walk_over_sleeping_ragdoll(&mut world, pelvis, &snapshot.world_positions)?;
+    assert!(!world.write_ragdoll_pose("fall", &mut published));
     wake_with_item(&mut world, pelvis)?;
     assert!(
         world.write_ragdoll_pose("fall", &mut published),
@@ -199,6 +201,40 @@ fn ragdoll_contacts_settle_pause_step_and_remove_every_solver_handle() -> Result
         !world.remove_ragdoll("fall"),
         "repeated removal is harmless"
     );
+    Ok(())
+}
+
+// A real fixed-step player proxy crosses the pelvis line. Neither controller
+// travel nor the sleeping solver island should change during the crossing.
+fn walk_over_sleeping_ragdoll(
+    world: &mut ItemWorld,
+    pelvis: Vec3,
+    rest: &[[f32; 3]],
+) -> Result<(), String> {
+    let walking = |step: u8| {
+        let x = f32::from(step).mul_add(1.0 / 30.0, pelvis.x - 2.0);
+        PlayerContext {
+            feet: Vec3::new(x, 0.0, pelvis.z),
+            eye: Vec3::new(x, 1.6, pelvis.z),
+            active: true,
+            ..player()
+        }
+    };
+    let mut previous = walking(0);
+    world.step(FIXED_STEP, previous, &[]);
+    for step in 1_u8..=120 {
+        let next = walking(step);
+        let (eye, fraction) = world.constrain_player_eye_from(previous, next);
+        assert!(eye.abs_diff_eq(next.eye, 0.0001) && fraction > 0.999);
+        world.step(FIXED_STEP, next, &[]);
+        let body = world.ragdoll_snapshots().pop().ok_or("ragdoll missing")?;
+        assert_eq!(body.sleeping, 15, "walking must not wake the ragdoll");
+        assert_eq!(
+            body.world_positions, rest,
+            "walking must not move the ragdoll"
+        );
+        previous = next;
+    }
     Ok(())
 }
 

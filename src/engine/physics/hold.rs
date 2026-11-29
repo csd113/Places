@@ -16,7 +16,7 @@ use super::collision::{
     add, door_pose, point, pose, publish_query_collider, quaternion, query_filter, scaled,
     subtract, vector,
 };
-use super::world::{ItemWorld, PlayerContext, Runtime};
+use super::world::{ItemWorld, PLAYER_LOCOMOTION_GROUPS, PlayerContext, Runtime};
 use super::{FIXED_STEP, HOLD_DISTANCE, PICKUP_REACH};
 use crate::engine::collision::DoorCollider;
 
@@ -509,6 +509,9 @@ impl ItemWorld {
                 options,
                 query_filter()
                     .exclude_rigid_body(runtime.player)
+                    // The held-item slide can also see unregistered colliders.
+                    // Match the player proxy's contacts there, not the held item's.
+                    .groups(PLAYER_LOCOMOTION_GROUPS)
                     .predicate(&blocking),
             )
         };
