@@ -844,3 +844,93 @@ fn exit_door_presets_are_live_atomic_and_survive_save_reopen() -> Result<(), Str
     );
     Ok(())
 }
+
+#[test]
+fn explicit_physics_placement_round_trips_independent_lock_and_pickup() -> Result<(), String> {
+    use crate::editor::document::physics_placement::{Options, defaults};
+    use crate::engine::physics::BodyMotion;
+
+    let fixture = Fixture::new()?;
+    let catalog = AssetCatalog::load_default();
+    // This ordinary model has no fitted profile. Locked placement must create a
+    // real fixed shape, not a fixed record skipped by both runtime builders.
+    let model = "core:chair";
+    let initial = defaults(&catalog, model)?;
+    assert_eq!(
+        initial,
+        Options {
+            locked: false,
+            allow_pickup: true,
+        }
+    );
+    let mut doc = Document::open(&fixture.0)?;
+    let existing = doc.level().props.len();
+    for locked in [false, true] {
+        for allow_pickup in [false, true] {
+            let _placed = doc.add_physics_prop(
+                [2.0, 0.0, 2.0],
+                model,
+                &catalog,
+                Options {
+                    locked,
+                    allow_pickup,
+                },
+            )?;
+        }
+    }
+    assert!(doc.undo());
+    assert_eq!(doc.level().props.len(), existing.saturating_add(3));
+    assert!(doc.redo());
+    let restricted = "janitor:janitor_cart";
+    let blocked = defaults(&catalog, restricted)?;
+    assert!(!blocked.locked && !blocked.allow_pickup);
+    assert!(
+        doc.add_physics_prop([2.0, 0.0, 2.0], restricted, &catalog, initial)
+            .is_err()
+    );
+    assert!(defaults(&catalog, "janitor:utility_sink").is_err());
+    let plain_id =
+        doc.add_with_catalog(ObjectKind::Prop, [2.0, 0.0, 2.0], Some(model), &catalog)?;
+    let ObjectId::Prop(plain) = plain_id else {
+        return Err("Expected an ordinary prop".into());
+    };
+    doc.save()?;
+
+    let reopened = Document::open(&fixture.0)?;
+    let static_prop = reopened
+        .level()
+        .props
+        .get(plain)
+        .ok_or("Missing static prop")?;
+    assert!(static_prop.physics.is_none());
+    let placed = reopened
+        .level()
+        .props
+        .get(existing..plain)
+        .ok_or("Missing new placements")?;
+    assert_eq!(placed.len(), 4);
+    for (slot, prop) in placed.iter().enumerate() {
+        let locked = slot >= 2;
+        let pickup = slot % 2 == 1;
+        let profile = prop
+            .physics
+            .as_ref()
+            .ok_or("Physics disabled on new prop")?;
+        assert_eq!(profile.motion == BodyMotion::Fixed, locked);
+        assert_eq!(profile.pickup, pickup && !locked);
+        assert_eq!(prop.has_fixed_physics_shape(), locked);
+        if locked {
+            assert!(prop.solid);
+            let saved = reopened
+                .raw()
+                .get("props")
+                .and_then(|props| props.get(existing.saturating_add(slot)))
+                .and_then(|record| record.get("editor_locked_pickup"))
+                .and_then(Value::as_bool);
+            assert_eq!(saved, Some(pickup));
+        } else {
+            assert!(prop.is_physics_movable());
+        }
+    }
+    Ok(())
+}

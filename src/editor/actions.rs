@@ -70,6 +70,11 @@ pub(super) enum Popup {
     },
     Geometry,
     Create,
+    PhysicsProp {
+        model: String,
+        options: super::document::physics_placement::Options,
+        pickup_available: bool,
+    },
     Gameplay {
         page: usize,
     },
@@ -184,7 +189,7 @@ impl Popup {
                 if matches!(self, Self::PlayOptions) {
                     190.0
                 } else if matches!(self, Self::Create) {
-                    160.0
+                    184.0
                 } else {
                     146.0
                 },
@@ -241,6 +246,11 @@ impl Popup {
                 preview: _,
             } => {}
             Self::Create => ui::create_popup(v, hits),
+            Self::PhysicsProp {
+                model,
+                options,
+                pickup_available,
+            } => ui::gameplay::physics_prop_popup(v, hits, model, *options, *pickup_available),
             Self::Gameplay { page } => ui::gameplay_popup(app, v, hits, *page),
             Self::GameplayActions => ui::action_popup(v, hits),
             Self::Components { page } => ui::components::draw(app, v, hits, *page),
@@ -670,6 +680,22 @@ impl App {
             Action::Help => self.popup = Some(Popup::Help),
             Action::Undo | Action::Redo => self.history_action(action == Action::Redo),
             Action::Add(kind) => self.add_safely(kind)?,
+            Action::OpenPhysicsProp => self.open_physics_prop()?,
+            Action::PlacePhysicsProp => self.place_physics_prop()?,
+            Action::TogglePhysicsPropLock | Action::TogglePhysicsPropPickup => {
+                if let Some(Popup::PhysicsProp {
+                    options,
+                    pickup_available,
+                    model: _,
+                }) = &mut self.popup
+                {
+                    if action == Action::TogglePhysicsPropLock {
+                        options.locked = !options.locked;
+                    } else if *pickup_available {
+                        options.allow_pickup = !options.allow_pickup;
+                    }
+                }
+            }
             Action::Delete | Action::Duplicate => {
                 self.selection_action(action == Action::Duplicate)?;
             }
@@ -693,6 +719,42 @@ impl App {
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    fn open_physics_prop(&mut self) -> Result<(), String> {
+        if self.document.is_none() {
+            return Err("Open a project first".into());
+        }
+        let options = super::document::physics_placement::defaults(&self.catalog, &self.prop)?;
+        self.popup = Some(Popup::PhysicsProp {
+            model: self.prop.clone(),
+            pickup_available: options.allow_pickup,
+            options,
+        });
+        Ok(())
+    }
+
+    fn place_physics_prop(&mut self) -> Result<(), String> {
+        let Some(Popup::PhysicsProp {
+            model,
+            options,
+            pickup_available: _,
+        }) = &self.popup
+        else {
+            return Err("Open the Physics Prop placement sheet first".into());
+        };
+        let mut position = self.viewport.target();
+        position[1] = 0.0;
+        if self.view.snap {
+            position = position.map(|value| (value / self.step).round() * self.step);
+        }
+        let document = self.document.as_mut().ok_or("Open a project first")?;
+        let placed = document.add_physics_prop(position, model, &self.catalog, *options)?;
+        self.selected = Some(placed);
+        self.popup = None;
+        self.status = "Added Physics Prop. Cmd/Ctrl Z to undo.".into();
+        self.changed();
+        Ok(())
     }
 
     fn add_safely(&mut self, kind: ObjectKind) -> Result<(), String> {
