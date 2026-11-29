@@ -269,11 +269,11 @@ impl FrameLoop<'_> {
             || self.console.is_open()
             || !self.window_focused
             || self.load_intent.is_some()
-            || self.game.noclip_enabled()
         {
             return;
         }
-        if let Some(key) = self.items.world.held() {
+        let noclip = self.game.noclip_enabled();
+        if !noclip && let Some(key) = self.items.world.held() {
             self.synchronize_physical_player();
             let blocker = self.items.world.first_unheld_body_hit(
                 self.game.player_position,
@@ -289,7 +289,6 @@ impl FrameLoop<'_> {
             );
             return;
         }
-        self.synchronize_physical_player();
         let eye = self.game.player_position;
         let view = self.game.view_direction();
         let world_target = self.game.interaction_target().and_then(|index| {
@@ -307,6 +306,11 @@ impl FrameLoop<'_> {
                 })
                 .map(|distance| (index, distance))
         });
+        if noclip && world_target.is_none() {
+            return;
+        }
+        // Loose props still occlude a switch in noclip, but aren't targets.
+        self.synchronize_physical_player();
         let body_target = self.items.world.first_body_hit(
             eye,
             view,
@@ -315,6 +319,9 @@ impl FrameLoop<'_> {
         if let Some((key, distance)) = body_target
             && world_target.is_none_or(|(_, entry)| distance < entry)
         {
+            if noclip {
+                return;
+            }
             if self.items.world.nearest_pickup(eye, view) == Some(key) {
                 self.items.target = Some(InteractionTarget::Item { key, distance });
             } else if self.items.world.nearest_activation(eye, view) == Some(key) {
