@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::{History, SaveProgress};
 use crate::engine::level::{LevelDef, MAX_LEVEL_JSON_BYTES};
 use crate::engine::project::{
-    MANIFEST_NAME, MAX_MANIFEST_BYTES, ProjectFolder, ProjectManifest, read_bounded_file,
+    MANIFEST_NAME, MAX_MANIFEST_BYTES, ProjectFolder, ProjectManifest, read_bounded_file, source,
 };
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -33,10 +33,8 @@ impl LevelDocument {
     ) -> Result<Self, String> {
         let (path, disk_bytes, level) = project
             .read_level_with_admission(id, |bytes| admit(super::source::opening_charge(bytes)?))?;
-        super::source::check_editable_source(&disk_bytes)?;
         let raw: Value = serde_json::from_slice(&disk_bytes)
             .map_err(|error| format!("{}: {error}", path.display()))?;
-        super::intent::validate_raw(&raw)?;
         // The typed view is read through ProjectFolder, but never serialized.
         let byte_count = disk_bytes.len();
         admit(
@@ -93,7 +91,11 @@ impl LevelDocument {
             ));
         }
         super::game_modes::verify_saved_copy(project, &self.saved)?;
-        drop(validate_raw(&self.raw, &self.level.id)?);
+        let validate = || {
+            drop(validate_raw(&self.raw, &self.level.id)?);
+            project.verify_flicker_scripts(&self.raw)
+        };
+        validate().map_err(|error| format!("{}: {error}", self.path.display()))?;
         Ok(())
     }
 
@@ -205,24 +207,18 @@ pub(super) fn validate_raw(raw: &Value, expected_id: &str) -> Result<(LevelDef, 
     #[cfg(test)]
     RAW_VALIDATION_CALLS.set(RAW_VALIDATION_CALLS.get().saturating_add(1));
     let mut timing = crate::engine::perf::loading::StageTimer::new("editor-validate");
-    super::intent::validate_raw(raw)?;
-    timing.step("intent");
     let bytes = serde_json::to_vec(raw).map_err(|error| format!("Level JSON: {error}"))?;
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_LEVEL_JSON_BYTES {
         return Err("Level source exceeds the engine source limit".into());
     }
     timing.step("serialize");
-    let level: LevelDef = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("Unsupported or invalid scene: {error}"))?;
+    let level = source::decode_level(&bytes)?;
     timing.step("deserialize");
-    crate::engine::loader::validate_level(&level)?;
-    timing.step("scene");
-    super::gameplay::validate_drafts(raw)?;
-    super::flicker::validate(raw, &level)?;
+    source::validate_level_source(raw, &level)?;
     if level.id != expected_id {
         return Err("The scene ID must match its project level ID".into());
     }
-    timing.step("drafts-flicker-id");
+    timing.step("scene-and-metadata");
     Ok((level, bytes.len()))
 }
 

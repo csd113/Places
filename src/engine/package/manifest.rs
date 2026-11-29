@@ -287,8 +287,7 @@ impl Manifest {
         validate_identity("id", &self.id, 128)?;
         validate_identity("package_id", &self.package_id, 128)?;
         validate_identity("places_version", &self.places_version, 128)?;
-        validate_identity("name", &self.name, 256)?;
-        validate_optional_identity("author", &self.author, 256)?;
+        validate_display_identity(&self.name, &self.author)?;
         for capability in &self.required_capabilities {
             if !KNOWN_CAPABILITIES.contains(&capability.as_str()) {
                 return Err(format!(
@@ -617,6 +616,12 @@ fn validate_probe_levels(face_edge: u32, levels: u32) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// The authored display identity is copied directly into the package header.
+pub(crate) fn validate_display_identity(name: &str, author: &str) -> Result<(), String> {
+    validate_identity("name", name, 256)?;
+    validate_optional_identity("author", author, 256)
 }
 
 /// A bounded, printable, optional identity string (an unnamed author is

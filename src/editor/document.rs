@@ -736,7 +736,6 @@ impl Document {
     }
 
     fn preflight(&self) -> Result<(), String> {
-        self.preflight_scripts()?;
         self.project.manifest().validate()?;
         if persistence::read_manifest(&self.project)? != self.manifest_bytes {
             return Err("Project manifest changed outside the editor; reopen before saving".into());
@@ -744,7 +743,9 @@ impl Document {
         for document in std::iter::once(&self.selected).chain(self.other_levels.values()) {
             document.preflight(&self.project)?;
         }
-        Ok(())
+        // Report missing linked modules at the scene field, even if their
+        // script buffers are also open. Keep both checks before publication.
+        self.preflight_scripts()
     }
 }
 

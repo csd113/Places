@@ -2,10 +2,12 @@
 //! discovery lives here. The player continues to load compiled map packages.
 
 mod assets;
+pub(crate) mod flicker;
 mod folder;
 mod json;
 pub(crate) mod metadata;
 mod path;
+pub(crate) mod source;
 
 use std::collections::BTreeSet;
 

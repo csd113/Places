@@ -203,7 +203,8 @@ fn recover_pending(document: &mut Document, path: &Path) -> Result<bool, String>
     }
 
     let member = &intent.member;
-    let level = standalone_level(source)?;
+    let level =
+        standalone_level(source).map_err(|error| format!("{}: {error}", member.source.as_str()))?;
     if member.id != level.id
         || member.source.as_str() != format!("levels/{}.json", level.id)
         || !member.scripts.is_empty()
@@ -283,9 +284,7 @@ fn verify_published(
 }
 
 pub(super) fn standalone_level(bytes: &[u8]) -> Result<LevelDef, String> {
-    super::source::check_editable_source(bytes)?;
-    let raw: serde_json::Value =
-        serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    let raw = crate::engine::project::source::read_raw_level_source(bytes)?;
     let id = raw
         .get("id")
         .and_then(serde_json::Value::as_str)
