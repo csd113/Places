@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 
-use super::History;
+use super::{History, SaveProgress};
 use crate::engine::level::{LevelDef, MAX_LEVEL_JSON_BYTES};
 use crate::engine::project::{
     MANIFEST_NAME, MAX_MANIFEST_BYTES, ProjectFolder, ProjectManifest, read_bounded_file,
@@ -97,7 +97,11 @@ impl LevelDocument {
         Ok(())
     }
 
-    pub(super) fn save(&mut self, project: &ProjectFolder) -> Result<(), String> {
+    pub(super) fn save(
+        &mut self,
+        project: &ProjectFolder,
+        progress: &mut SaveProgress,
+    ) -> Result<(), String> {
         if !self.is_dirty() {
             return Ok(());
         }
@@ -107,11 +111,15 @@ impl LevelDocument {
         if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_LEVEL_JSON_BYTES {
             return Err("Formatted level source exceeds the engine source limit".into());
         }
-        super::game_modes::publish_copy(project.root(), &self.level)?;
-        atomic_replace(&self.path, &bytes)?;
+        if let Some(path) = super::game_modes::publish_copy(project.root(), &self.level)? {
+            progress.new_mode_copies.push(path);
+        }
+        atomic_replace(&self.path, &bytes)
+            .map_err(|error| format!("Could not save level {}: {error}", self.path.display()))?;
         self.disk_bytes = bytes;
         self.saved = self.raw.clone();
         self.dirty = false;
+        progress.saved.push(self.path.clone());
         Ok(())
     }
 }
@@ -233,6 +241,13 @@ pub(super) fn write_unlisted_member(path: &Path, bytes: &[u8]) -> Result<(), Str
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    // Fail just one destination at the rename boundary, after staging real bytes.
+    pub(super) static FAIL_REPLACEMENT: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 pub(in crate::editor) fn atomic_replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = path.parent().ok_or("Source has no parent folder")?;
     let (temporary, mut file) = reserve_temporary(parent)?;
@@ -243,6 +258,14 @@ pub(in crate::editor) fn atomic_replace(path: &Path, bytes: &[u8]) -> Result<(),
             .permissions();
         fs::set_permissions(&temporary, permissions).map_err(|error| error.to_string())?;
         drop(file);
+        #[cfg(test)]
+        if FAIL_REPLACEMENT.with(|target| target.borrow().as_deref() == Some(path)) {
+            FAIL_REPLACEMENT.set(None);
+            return Err(format!(
+                "Injected atomic replacement failure for {}",
+                path.display()
+            ));
+        }
         fs::rename(&temporary, path)
             .map_err(|error| format!("Could not publish {} atomically: {error}", path.display()))
     })();

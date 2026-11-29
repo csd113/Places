@@ -32,7 +32,7 @@ mod source;
 mod templates;
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
@@ -58,6 +58,40 @@ pub struct Document {
     selected: LevelDocument,
     other_levels: BTreeMap<String, LevelDocument>,
     heap_budget: usize,
+}
+
+// Ordinary saves are a sequence of atomic file publications, not a transaction.
+#[derive(Default)]
+struct SaveProgress {
+    saved: Vec<PathBuf>,
+    new_mode_copies: Vec<PathBuf>,
+}
+
+impl SaveProgress {
+    fn report_failure(&self, root: &Path, error: String) -> String {
+        if self.saved.is_empty() && self.new_mode_copies.is_empty() {
+            return error;
+        }
+        #[expect(
+            clippy::unnecessary_debug_formatting,
+            reason = "Quoting and escaping path delimiters keeps the saved file list unambiguous"
+        )]
+        let list = |paths: &[PathBuf]| {
+            if paths.is_empty() {
+                return "none".into();
+            }
+            paths
+                .iter()
+                .map(|path| format!("{:?}", path.strip_prefix(root).unwrap_or(path)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        format!(
+            "Save incomplete. Saved files: {}. New game-mode sidecars: {}. {error}",
+            list(&self.saved),
+            list(&self.new_mode_copies)
+        )
+    }
 }
 
 const MAX_DOCUMENT_HEAP_CHARGE: usize = 256 * 1024 * 1024;
@@ -664,9 +698,7 @@ impl Document {
     /// # Errors
     /// Rejects validation failures, external changes, unsafe paths and I/O errors.
     pub fn save(&mut self) -> Result<(), String> {
-        self.preflight()?;
-        self.selected.save(&self.project)?;
-        self.save_scripts()
+        self.save_documents(false)
     }
 
     /// Saves every dirty visited level. All sources are preflighted before any
@@ -676,12 +708,25 @@ impl Document {
     /// # Errors
     /// Rejects validation failures, external changes, unsafe paths and I/O errors.
     pub fn save_all(&mut self) -> Result<(), String> {
+        self.save_documents(true)
+    }
+
+    fn save_documents(&mut self, all_levels: bool) -> Result<(), String> {
+        // Hold the same stable lock as membership and metadata writers across
+        // preflight and every publication. This coordinates Places editors only.
+        let _writer = member_publication::lock(self.root())?;
         self.preflight()?;
-        self.selected.save(&self.project)?;
-        for document in self.other_levels.values_mut() {
-            document.save(&self.project)?;
-        }
-        self.save_scripts()
+        let mut progress = SaveProgress::default();
+        let result = (|| {
+            self.selected.save(&self.project, &mut progress)?;
+            if all_levels {
+                for document in self.other_levels.values_mut() {
+                    document.save(&self.project, &mut progress)?;
+                }
+            }
+            self.save_scripts(&mut progress)
+        })();
+        result.map_err(|error| progress.report_failure(self.root(), error))
     }
 
     fn preflight(&self) -> Result<(), String> {
@@ -704,3 +749,7 @@ mod memory_tests;
 #[cfg(test)]
 #[path = "tests/script_publication.rs"]
 mod script_publication_tests;
+
+#[cfg(test)]
+#[path = "tests/save_publication.rs"]
+mod save_publication_tests;
