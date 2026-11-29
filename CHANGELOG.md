@@ -209,6 +209,10 @@ outside that inventory.
 
 ### Editor, import and export
 
+- Prevent simultaneous editor saves from overwriting newer edits. If Save All
+  stops partway through, show which files saved and keep unsaved edits available
+  for retry.
+
 - Improve Basic editor workflows with guided room and stair previews, clearer
   escalator, railing, door and fixture feedback, and separate prop browsing
   from model replacement.
