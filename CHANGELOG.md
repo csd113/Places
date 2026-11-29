@@ -121,6 +121,10 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Reuse the scene's cached bounds for moving props instead of calculating them
+  twice. The moving-prop Mac test avoided about 16 bounds transforms per frame
+  and reduced bounds CPU time from 3.02 to 2.34 µs per frame. Bounds and lighting
+  data matched; GPU uploads were unchanged and no FPS gain was demonstrated.
 - Check scripted actor visibility only when requested and reuse results within
   the original snapshot. On the tested Mac workloads, this saved 10.94 µs per
   frame with no actor reads and 5.98 µs with repeated reads, and cut rays from
