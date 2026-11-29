@@ -1,71 +1,67 @@
 //! Feltling adapter. Generic actions, generation-safe audio and checkpoints keep
 //! their existing owners; the creature never enters the predator sensing path.
 use super::{EntityHandle, EntityWorld, StateValue, WorldCommand};
+use crate::engine::collision::DoorCollider;
 use crate::engine::feltling::{Feltling, Record};
 
 impl EntityWorld {
-    pub(super) fn release_orphaned_prey(&mut self, ctx: &super::WorldContext<'_>) {
-        let bodies: Vec<_> = self.feltlings.iter().map(Feltling::collider).collect();
-        let guests: Vec<_> = self
-            .guests
-            .iter()
-            .flat_map(crate::engine::tall_guest::Guest::body_colliders)
-            .collect();
-        for (index, prey) in self.feltlings.iter_mut().enumerate() {
-            if let Some(owner) = prey.reserved_by.as_deref()
-                && !self.guests.iter().any(|guest| {
-                    guest.state.id == owner
-                        && guest.capture_target() == Some(prey.state.id.as_str())
+    pub(super) fn release_orphaned_prey(
+        &mut self,
+        ctx: &super::WorldContext<'_>,
+        leaves: &mut Vec<DoorCollider>,
+    ) {
+        let guests = &self.guests;
+        let orphan_pose = |prey: &Feltling| {
+            prey.release_pose.filter(|_| {
+                prey.reserved_by.as_deref().is_some_and(|owner| {
+                    !guests.iter().any(|guest| {
+                        guest.state.id == owner
+                            && guest.capture_target() == Some(prey.state.id.as_str())
+                    })
                 })
-                && let Some((position, yaw)) = prey.release_pose
-            {
-                let mut leaves = self
-                    .door_colliders
-                    .get(..self.guest_collider_start)
-                    .unwrap_or(&[])
-                    .to_vec();
-                leaves.extend_from_slice(&guests);
-                leaves.extend(
-                    bodies
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(other, body)| (other != index).then_some(*body).flatten()),
-                );
+            })
+        };
+        let Some(first) = self
+            .feltlings
+            .iter()
+            .position(|prey| orphan_pose(prey).is_some())
+        else {
+            return;
+        };
+        // Release checks all use the original poses, even when an earlier
+        // orphan releases successfully. Normal motion takes a fresh snapshot.
+        let bodies: Vec<_> = self.feltlings.iter().map(Feltling::collider).collect();
+        let base = leaves.len();
+        for (index, prey) in self.feltlings.iter_mut().enumerate().skip(first) {
+            if let Some((position, yaw)) = orphan_pose(prey) {
+                extend_other_feltlings(leaves, &bodies, index);
                 let _released =
-                    prey.release_at(position, yaw, ctx, &leaves, &self.item_obstacles.all);
+                    prey.release_at(position, yaw, ctx, leaves, &self.item_obstacles.all);
+                leaves.truncate(base);
             }
         }
     }
 
-    pub(super) fn tick_feltlings(&mut self, ctx: &super::WorldContext<'_>) {
-        if self.feltlings.is_empty() {
-            return;
-        }
-        let mut bodies: Vec<_> = self.feltlings.iter().map(Feltling::collider).collect();
-        let mut output = Vec::new();
+    pub(super) fn tick_feltlings(
+        &mut self,
+        ctx: &super::WorldContext<'_>,
+        leaves: &mut Vec<DoorCollider>,
+        bodies: &mut [Option<DoorCollider>],
+    ) {
+        let base = leaves.len();
+        let locomotion = &self.item_obstacles.locomotion;
+        let mut solids = Vec::with_capacity(locomotion.len().saturating_add(1));
+        solids.extend_from_slice(locomotion);
+        solids.push(player_bounds(ctx));
+        let mut output = Vec::with_capacity(self.feltlings.len());
         for (index, feltling) in self.feltlings.iter_mut().enumerate() {
-            let mut leaves = self
-                .door_colliders
-                .get(..self.guest_collider_start)
-                .unwrap_or(&[])
-                .to_vec();
-            leaves.extend(
-                self.guests
-                    .iter()
-                    .flat_map(crate::engine::tall_guest::Guest::body_colliders),
-            );
-            leaves.extend(
-                bodies
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(other, body)| (other != index).then_some(*body).flatten()),
-            );
-            let mut solids = self.item_obstacles.locomotion.clone();
-            solids.push(player_bounds(ctx));
-            feltling.tick(ctx, &self.doors, &leaves, &solids);
+            extend_other_feltlings(leaves, bodies, index);
+            feltling.tick(ctx, &self.doors, leaves, &solids);
+            // The next Feltling sees this actor's accepted motion.
             if let Some(body) = bodies.get_mut(index) {
                 *body = feltling.collider();
             }
+            leaves.truncate(base);
             output.push((
                 feltling.state.id.clone(),
                 feltling.state.position,
@@ -113,7 +109,7 @@ impl EntityWorld {
                 });
             }
         }
-        self.refresh_guest_colliders();
+        self.publish_guest_colliders(Some(bodies));
         self.sync_feltling_interactables();
     }
 
@@ -244,6 +240,19 @@ impl EntityWorld {
     pub fn feltling_diagnostics(&self) -> serde_json::Value {
         serde_json::Value::Array(self.feltlings.iter().map(Feltling::diagnostics).collect())
     }
+}
+
+fn extend_other_feltlings(
+    leaves: &mut Vec<DoorCollider>,
+    bodies: &[Option<DoorCollider>],
+    index: usize,
+) {
+    leaves.extend(
+        bodies
+            .iter()
+            .enumerate()
+            .filter_map(|(other, body)| (other != index).then_some(*body).flatten()),
+    );
 }
 
 fn player_bounds(ctx: &super::WorldContext<'_>) -> crate::engine::collision::WallAabb {

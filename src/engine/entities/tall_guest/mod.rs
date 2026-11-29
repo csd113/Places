@@ -2538,7 +2538,7 @@ impl Guest {
         self.posed_colliders().to_vec()
     }
 
-    fn posed_colliders(&self) -> &[DoorCollider] {
+    pub(super) fn posed_colliders(&self) -> &[DoorCollider] {
         if self.enabled() {
             self.body_clusters.colliders(&self.vertices)
         } else {
