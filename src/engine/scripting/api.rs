@@ -5,6 +5,7 @@ use mlua::{FromLuaMulti, Function, IntoLuaMulti, Lua, Scope, Table, Value};
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
 
 struct HostString(mlua::LuaString);
 impl mlua::FromLua for HostString {
@@ -164,6 +165,7 @@ pub(super) fn host<'scope>(
     points: &'scope BTreeSet<String>,
     groups: &'scope BTreeSet<String>,
     calls: &'scope Cell<usize>,
+    deferred_sight_ns: &'scope AtomicU64,
     completion: &'scope Cell<super::campaign::CampaignChange>,
     limit: usize,
 ) -> mlua::Result<Table> {
@@ -393,7 +395,10 @@ pub(super) fn host<'scope>(
             )?;
             result.set("illuminated", response.is_some_and(|r| r.active))?;
             result.set("intensity", response.map_or(0.0, |r| r.intensity))?;
-            result.set("player_visible", world.script_visible.contains(&handle))?;
+            result.set(
+                "player_visible",
+                world.script_player_visible(handle, deferred_sight_ns),
+            )?;
             let carry = world.components().carries.get(handle);
             result.set(
                 "carried_item",
