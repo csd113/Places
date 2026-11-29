@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 use super::{PackageReader, hash};
 use crate::engine::project::{MANIFEST_NAME, ProjectFolder, ProjectManifest, ProjectPath};
 
+mod snapshot;
+pub use snapshot::snapshot;
+pub(crate) use snapshot::{CapturedMembers, CapturedSources, SourceFiles};
+
 pub const INDEX: &str = "project.json";
 /// Revision 3 requires independent release and automatic Places target metadata.
 /// Superseded development packages must be explicitly recompiled.
@@ -578,71 +582,6 @@ pub fn decode_thumbnail(bytes: &[u8]) -> Result<crate::engine::materials::RawIma
         .finish()
         .map_err(|e| format!("Invalid thumbnail end: {e}"))?;
     Ok(crate::engine::materials::RawImage::new(width, height, rgba))
-}
-
-/// Validates and snapshots the complete declared editable file set without compiling.
-/// # Errors
-/// Returns confined source, script, transition or thumbnail errors.
-pub fn snapshot(
-    project: &ProjectFolder,
-    check: &impl Fn() -> Result<(), String>,
-) -> Result<BTreeMap<ProjectPath, Vec<u8>>, String> {
-    let mut files = BTreeMap::new();
-    let mut paths = BTreeSet::from([ProjectPath::new(MANIFEST_NAME.into())?]);
-    paths.extend(project.manifest().scripts.iter().cloned());
-    paths.extend(project.manifest().thumbnail.iter().cloned());
-    for record in &project.manifest().levels {
-        check()?;
-        let (_, bytes, mut level) = project.read_level(Some(&record.id))?;
-        crate::engine::project::check_editable_source(&bytes)?;
-        let _inserted = paths.insert(record.source.clone());
-        if level.game_mode.is_some() {
-            let _mode_inserted = paths
-                .insert(crate::engine::game_mode::GameMode::from_level(&level).project_path()?);
-        }
-        paths.extend(record.scripts.iter().cloned());
-        paths.extend(record.thumbnail.iter().cloned());
-        paths.extend(level.scripts.iter().cloned());
-        project.attach_scripts(&mut level)?;
-        crate::engine::scripting::check_level(&level)?;
-    }
-    if paths.len() > 1024
-        || paths
-            .iter()
-            .filter(|path| path.as_str().starts_with("scripts/"))
-            .count()
-            > 256
-    {
-        return Err("Project exceeds source/module file count limits".into());
-    }
-    let mut total = 0_u64;
-    let mut portable = BTreeSet::new();
-    for path in paths {
-        check()?;
-        if !portable.insert(path.as_str().to_ascii_lowercase()) {
-            return Err("Case-conflicting project source paths".into());
-        }
-        let bytes = crate::engine::project::read_bounded_file(
-            &project.resolve(&path)?,
-            source_limit(&path)?,
-        )?;
-        total = total.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
-        if total > MAX_SOURCE_BYTES {
-            return Err("Editable project sources exceed 64 MiB".into());
-        }
-        if path.as_str().starts_with("thumbnails/") {
-            validate_thumbnail(&bytes)?;
-        }
-        let _previous = files.insert(path, bytes);
-    }
-    let manifest_path = ProjectPath::new(MANIFEST_NAME.into())?;
-    let manifest_bytes = files
-        .get(&manifest_path)
-        .ok_or("Missing project manifest snapshot")?;
-    if ProjectManifest::from_json(manifest_bytes)? != *project.manifest() {
-        return Err("Project manifest changed during validation; reopen and retry".into());
-    }
-    Ok(files)
 }
 
 /// Recovers exact authored bytes into a newly reserved directory. Existing paths are refused.

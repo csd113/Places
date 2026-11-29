@@ -8,6 +8,7 @@ mod motion;
 pub(super) mod props;
 
 pub use entities::MAX_LIFETIME_SECONDS;
+pub use entities::{authored_audio_references, validate_installed_audio};
 pub use entities::{script_calls, validation_has_checkpoints};
 pub use geometry::point_buried_in_wall;
 
@@ -98,6 +99,14 @@ pub fn validate_level(level: &LevelDef) -> Result<(), String> {
     validate_geometry_budget(level)?;
     timing.step("geometry-budget");
     Ok(())
+}
+
+// Save already has a validated typed scene. Only the installed lookups
+// can become invalid without changing that scene.
+pub fn validate_live_level_assets(level: &LevelDef) -> Result<(), String> {
+    props::validate_installed_rigs(level)?;
+    entities::validate_installed_item_filters(level)?;
+    entities::validate_audio_references(level)
 }
 
 fn validate_general(level: &LevelDef) -> Result<(), String> {

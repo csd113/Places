@@ -45,7 +45,23 @@ pub(super) fn verify_selected_with_assets(
     capture_probes: bool,
 ) -> Result<VerifyReport, String> {
     let _asset_scope = assets.scope();
-    let snapshot = project::read_source(source, selected)?;
+    verify_snapshot(
+        source,
+        package,
+        assets,
+        capture_probes,
+        project::read_source(source, selected)?,
+    )
+}
+
+pub(super) fn verify_snapshot(
+    source: &Path,
+    package: &Path,
+    assets: &AssetInputs,
+    capture_probes: bool,
+    snapshot: project::SourceSnapshot,
+) -> Result<VerifyReport, String> {
+    let _asset_scope = assets.scope();
     let mut reader = open_package(package)?;
     package_project::select(&mut reader, Some(&snapshot.level.id))?;
     let manifest = world::read_manifest(&mut reader)?;
@@ -172,7 +188,7 @@ impl Verification<'_> {
             revision: 2,
             catalog_inputs: Some(self.assets.catalog_inputs(&level)?),
             compiler_code_sha256: Some(env!("PLACES_COMPILER_CODE_SHA256").into()),
-            source_sha256: hash::sha256_hex(&snapshot.identity),
+            source_sha256: snapshot.source_hash,
             catalog_sha256: self.assets.catalog_hash().into(),
             tool_sha256: compiler_tool_sha256()?.to_string(),
             capture_probes: self.capture_probes,

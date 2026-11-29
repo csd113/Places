@@ -600,10 +600,27 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                 capture_probes: true,
                 compact: matches!(options.storage_profile, StorageProfile::Compact),
             };
-            let plan = compiler::project::build_plan(&template)?;
+            compiler::project::check_output_directory(&template)?;
             let session = Session::start(options.progress)?;
-            for request in plan {
-                let result = compiler::build(&request);
+            let assets = compiler::AssetInputs::read(crate::engine::paths::assets()?)?;
+            let _asset_scope = assets.scope();
+            let captured =
+                compiler::publication::ProjectInputs::capture(&template.source, |_, _| true);
+            if session.interrupted() {
+                return Err(CliError::Interrupted);
+            }
+            let (inputs, mut members) = captured?;
+            for request in compiler::project::build_requests(&template, &inputs.folder) {
+                let result = inputs
+                    .member(request.project_level.as_deref(), &mut members)
+                    .and_then(|member| {
+                        compiler::build_captured_member(
+                            &request,
+                            &assets,
+                            member,
+                            compiler::CapturedOwner::Project(&inputs),
+                        )
+                    });
                 if session.interrupted() {
                     return Err(CliError::Interrupted);
                 }

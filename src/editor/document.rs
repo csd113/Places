@@ -45,7 +45,6 @@ use crate::engine::project::{
 pub use gameplay::GameplaySetting;
 pub use objects::{ObjectId, ObjectInfo, ObjectKind, Transform};
 
-use history::History;
 use persistence::LevelDocument;
 
 /// One open project, retaining an independent document/history for each visited
@@ -146,7 +145,7 @@ impl Document {
             let clean = self
                 .other_levels
                 .iter()
-                .find(|(_, document)| !document.is_dirty() && document.history.usage().0 == 0)
+                .find(|(_, document)| !document.is_dirty() && document.history().usage().0 == 0)
                 .map(|(id, _)| id.clone());
             let Some(id) = clean else {
                 return Err(document_memory_error());
@@ -220,7 +219,7 @@ impl Document {
 
     #[must_use]
     pub fn level_id(&self) -> &str {
-        &self.selected.level.id
+        &self.selected.level().id
     }
 
     pub fn level_ids(&self) -> impl Iterator<Item = &str> {
@@ -250,7 +249,7 @@ impl Document {
         let previous = std::mem::replace(&mut self.selected, next);
         drop(
             self.other_levels
-                .insert(previous.level.id.clone(), previous),
+                .insert(previous.level().id.clone(), previous),
         );
         Ok(())
     }
@@ -261,7 +260,7 @@ impl Document {
             .fold(
                 (0_usize, 0_usize, 0_usize),
                 |(documents, revisions, bytes), d| {
-                    let (count, size) = d.history.usage();
+                    let (count, size) = d.history().usage();
                     (
                         documents.saturating_add(1),
                         revisions.saturating_add(count),
@@ -274,12 +273,12 @@ impl Document {
 
     #[must_use]
     pub const fn level(&self) -> &LevelDef {
-        &self.selected.level
+        self.selected.level()
     }
 
     #[must_use]
     pub const fn raw(&self) -> &Value {
-        &self.selected.raw
+        self.selected.raw()
     }
 
     #[must_use]
@@ -305,7 +304,7 @@ impl Document {
     /// # Errors
     /// Rejects invalid resulting level data.
     pub fn set_crosshair(&mut self, enabled: bool) -> Result<(), String> {
-        let mut edited = self.selected.raw.clone();
+        let mut edited = self.raw().clone();
         let object = edited
             .as_object_mut()
             .ok_or("Level source must be an object")?;
@@ -352,7 +351,7 @@ impl Document {
         let mut edited = if let ObjectId::Wall(index) = id {
             wall_edit::edit_raw(self.raw(), self.level(), index, transform)?
         } else {
-            self.selected.raw.clone()
+            self.raw().clone()
         };
         if !matches!(id, ObjectId::Wall(_)) {
             objects::set_transform(&mut edited, self.level(), id, transform)?;
@@ -371,7 +370,7 @@ impl Document {
         position: [f32; 3],
         asset: Option<&str>,
     ) -> Result<ObjectId, String> {
-        let mut edited = self.selected.raw.clone();
+        let mut edited = self.raw().clone();
         let id = objects::add(&mut edited, self.level(), kind, position, asset)?;
         self.accept_edit(edited)?;
         Ok(id)
@@ -447,7 +446,7 @@ impl Document {
             }
             .validate(catalog, None)?;
         }
-        let mut edited = self.selected.raw.clone();
+        let mut edited = self.raw().clone();
         let id = objects::add(&mut edited, self.level(), kind, position, asset)?;
         if matches!(kind, ObjectKind::Prop | ObjectKind::Entity) {
             let entry = catalog.placeable(model).ok_or("Choose a built-in prop")?;
@@ -478,7 +477,7 @@ impl Document {
     /// # Errors
     /// Rejects stale selections, active instances or invalid duplicates.
     pub fn duplicate(&mut self, id: ObjectId) -> Result<ObjectId, String> {
-        let mut edited = self.selected.raw.clone();
+        let mut edited = self.raw().clone();
         let copy = objects::duplicate(&mut edited, self.level(), id)?;
         self.accept_edit(edited)?;
         Ok(copy)
@@ -531,14 +530,14 @@ impl Document {
             return Err("Select a prop to change its model".into());
         };
         objects::require_passive_prop(self.level(), index)?;
-        let mut edited = self.selected.raw.clone();
+        let mut edited = self.raw().clone();
         objects::pin_prop_ids(&mut edited, self.level())?;
         objects::set_string(&mut edited, id, "model", model)?;
         self.accept_edit(edited)
     }
 
     fn set_object_string(&mut self, id: ObjectId, key: &str, value: &str) -> Result<(), String> {
-        let mut edited = self.selected.raw.clone();
+        let mut edited = self.raw().clone();
         objects::set_string(&mut edited, id, key, value)?;
         self.accept_edit(edited)
     }
@@ -583,7 +582,7 @@ impl Document {
     }
     fn edit_charge(&self, edited: &Value) -> usize {
         history::value_heap_charge(edited)
-            .saturating_add(self.selected.byte_count.saturating_mul(2))
+            .saturating_add(self.selected.byte_count().saturating_mul(2))
     }
 
     fn prepare_edit(&mut self, edited: &Value) -> Result<(LevelDef, usize), String> {
@@ -604,18 +603,11 @@ impl Document {
 
     // Every fallible check precedes installation (and script-file publication).
     fn install_edit(&mut self, edited: Value, level: LevelDef, byte_count: usize) {
-        let mut timing = crate::engine::perf::loading::StageTimer::new("editor-edit-install");
-        let old = std::mem::replace(&mut self.selected.raw, edited);
-        self.selected.history.edit(old, self.selected.byte_count);
-        self.selected.byte_count = byte_count;
-        self.selected.level = level;
-        timing.step("history-install");
-        self.selected.update_view();
-        timing.step("dirty-enumerate");
+        self.selected.install_edit(edited, level, byte_count);
     }
 
     pub(super) fn accept_edit(&mut self, edited: Value) -> Result<(), String> {
-        if edited != self.selected.raw {
+        if &edited != self.raw() {
             let (level, byte_count) = self.prepare_edit(&edited)?;
             self.install_edit(edited, level, byte_count);
         }
@@ -624,12 +616,12 @@ impl Document {
 
     #[must_use]
     pub fn can_undo(&self) -> bool {
-        self.selected.history.can_undo()
+        self.selected.history().can_undo()
     }
 
     #[must_use]
     pub fn can_redo(&self) -> bool {
-        self.selected.history.can_redo()
+        self.selected.history().can_redo()
     }
 
     /// Restores one validated revision; no filesystem access is performed.
@@ -643,29 +635,7 @@ impl Document {
     }
 
     fn restore_history(&mut self, redo: bool) -> bool {
-        let mut timing = crate::engine::perf::loading::StageTimer::new("editor-history");
-        let Some(candidate) = self.selected.history.candidate(redo) else {
-            return false;
-        };
-        // Validate before moving either history cursor so even an unexpected
-        // validation failure cannot consume an undo/redo revision.
-        let Ok((level, _)) = persistence::validate_raw(candidate, self.level_id()) else {
-            return false;
-        };
-        timing.step("validation");
-        let Some(byte_count) =
-            self.selected
-                .history
-                .restore(redo, &mut self.selected.raw, self.selected.byte_count)
-        else {
-            return false;
-        };
-        timing.step("restore");
-        self.selected.level = level;
-        self.selected.update_view();
-        self.selected.byte_count = byte_count;
-        timing.step("dirty-enumerate-install");
-        true
+        self.selected.restore_history(redo)
     }
 
     #[must_use]
@@ -687,7 +657,7 @@ impl Document {
     /// Names the first absent or incompatible asset in a visited level.
     pub fn validate_assets(&self, catalog: &AssetCatalog) -> Result<(), String> {
         for document in std::iter::once(&self.selected).chain(self.other_levels.values()) {
-            validate_level_assets(&document.level, catalog)?;
+            validate_level_assets(document.level(), catalog)?;
         }
         Ok(())
     }

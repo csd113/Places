@@ -112,7 +112,7 @@ impl Document {
                 buffer
                     .heap_charge()
                     .saturating_add(super::history::value_heap_charge(&raw))
-                    .saturating_add(self.selected.byte_count.saturating_mul(2)),
+                    .saturating_add(self.selected.byte_count().saturating_mul(2)),
             )?;
             let (level, byte_count) = self.prepare_edit(&raw)?;
             // The existing atomic publisher cleans failed staging writes and

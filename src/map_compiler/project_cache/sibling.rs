@@ -1,6 +1,5 @@
 //! Verifies a Final Build snapshot before distribution can spool its records.
 use std::fs::File;
-use std::path::Path;
 
 use crate::engine::package::{PackageReader, archive, hash, manifest::Manifest, project, world};
 use crate::engine::project::{ProjectFolder, ProjectLevel};
@@ -17,7 +16,7 @@ pub(in crate::map_compiler) fn stage_current_sibling(
     request: &BuildRequest,
     folder: &ProjectFolder,
     member: &ProjectLevel,
-    source: &Path,
+    source: &compiler::project::SourceSnapshot,
     staging: &archive::OwnedStaging,
     assets: &AssetInputs,
 ) -> Result<Option<VerifiedSibling>, String> {
@@ -34,7 +33,7 @@ pub(in crate::map_compiler) fn stage_current_sibling(
         )?;
         progress::stage(format!("verifying Final Build sibling for {}", member.id));
         let mut reader = PackageReader::new(file).map_err(|error| error.to_string())?;
-        let warnings = verify_sibling(&mut reader, request, folder, member, source, assets)?;
+        let warnings = verify_sibling(&mut reader, request, folder, source.clone(), assets)?;
         Ok::<_, String>(VerifiedSibling { reader, warnings })
     })();
     progress::check_cancelled()?;
@@ -54,8 +53,7 @@ fn verify_sibling(
     reader: &mut PackageReader<File>,
     request: &BuildRequest,
     folder: &ProjectFolder,
-    member: &ProjectLevel,
-    source: &Path,
+    mut snapshot: compiler::project::SourceSnapshot,
     assets: &AssetInputs,
 ) -> Result<Vec<String>, String> {
     let _scope = crate::engine::resources::admission_scope();
@@ -64,7 +62,6 @@ fn verify_sibling(
         return Err("Expected an ordinary map package".into());
     }
     let manifest = compiler::read_manifest(reader)?;
-    let mut snapshot = compiler::project::read_source(source, Some(&member.id))?;
     verify_current_inputs(reader, request, &manifest, &mut snapshot, assets)?;
     let level = &snapshot.level;
     let semantics = crate::engine::canonical_json::canonical_json_bytes(level)?;
@@ -114,9 +111,9 @@ fn verify_current_inputs(
         return Err("Map identity, compiler target or requested variants differ".into());
     }
 
-    let source_hash = hash::sha256_hex(&snapshot.identity);
+    let source_hash = &snapshot.source_hash;
     let previous = compiler::read_build_inputs_from(reader, manifest)?;
-    if previous.source_sha256 != source_hash
+    if &previous.source_sha256 != source_hash
         || previous.capture_probes != request.capture_probes
         || previous.compact != request.compact
     {
@@ -127,12 +124,12 @@ fn verify_current_inputs(
     let mut warnings = Vec::new();
     let dependencies = compiler::collect_dependencies(level, assets, &mut warnings)?;
     compiler::validate_appearance_textures(level, catalog, assets.root())?;
-    let inputs = compiler::build_inputs(level, assets, &dependencies, &source_hash, request)?;
+    let inputs = compiler::build_inputs(level, assets, &dependencies, source_hash, request)?;
     if previous != inputs || manifest.dependencies != dependencies || !warnings.is_empty() {
         return Err("Compiler provenance or asset dependencies changed".into());
     }
     let fingerprint = compiler::fingerprint_with_build_inputs(
-        &compiler::fingerprint(&source_hash, &request.variants, &dependencies),
+        &compiler::fingerprint(source_hash, &request.variants, &dependencies),
         &inputs,
     );
     let lighting = compiler::lighting_stage_fingerprint(
