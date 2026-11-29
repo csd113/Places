@@ -1,4 +1,4 @@
-//! Serializes manifest mutations by cooperating Places editors.
+//! Serializes writes by cooperating Places editors and recovers interrupted membership edits.
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read as _, Seek as _, Write as _};
 use std::path::Path;
@@ -11,7 +11,7 @@ use crate::engine::project::{MAX_MANIFEST_BYTES, ProjectFolder, ProjectLevel, re
 
 pub(super) fn lock(root: &Path) -> Result<File, String> {
     if fs::canonicalize(root).map_err(|error| error.to_string())? != root {
-        return Err("Project root changed; reopen before editing membership".into());
+        return Err("Project root changed; reopen before writing".into());
     }
     // Keep the lock name stable across writers. Removing it on release would
     // let another process open a different object while a waiter still uses it.
@@ -237,7 +237,7 @@ fn recover_pending(document: &mut Document, path: &Path) -> Result<bool, String>
 
     if level.game_mode.is_some() {
         check_mode_path(&root, &level)?;
-        super::game_modes::publish_copy(&root, &level)?;
+        drop(super::game_modes::publish_copy(&root, &level)?);
     }
     if !source_exists {
         persistence::atomic_create_by_rename(&destination, &[source])?;

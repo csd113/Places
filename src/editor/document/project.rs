@@ -230,7 +230,7 @@ impl Document {
         member_publication::stage(&root, &self.manifest_bytes, &manifest_bytes, member, bytes)?;
         let publication = (|| {
             if let Some(level) = imported {
-                super::game_modes::publish_copy(&root, level)?;
+                drop(super::game_modes::publish_copy(&root, level)?);
                 persistence::atomic_create(&path, bytes)?;
             } else {
                 persistence::write_unlisted_member(&path, bytes)?;
