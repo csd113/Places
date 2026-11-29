@@ -38,9 +38,13 @@ pub(super) fn check(level: &LevelDef, report: &mut SafetyReport) {
             let path = catalog.get(&prop.model).model.ok_or("No installed model")?;
             let asset = assets.resolve(&path)?;
             let (min, max) = asset.model.bounds().ok_or("No model bounds")?;
+            let physics = catalog.assets().fitted_pickup_physics(
+                &prop.model,
+                prop.physics.as_ref().ok_or("No physics definition")?,
+            );
             world.spawn_authored_oriented(
                 key,
-                prop.physics.as_ref().ok_or("No physics definition")?,
+                &physics,
                 (Vec3::from_array(min), Vec3::from_array(max)),
                 position,
                 prop.orientation(),

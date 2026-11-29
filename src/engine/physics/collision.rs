@@ -509,3 +509,7 @@ pub(super) fn door_pose(door: &DoorCollider) -> Pose {
     );
     pose(center, Quat::from_rotation_y(-door.dir_z.atan2(door.dir_x)))
 }
+
+#[cfg(test)]
+#[path = "../tests/fitted_pickup_clearance.rs"]
+mod fitted_pickup_clearance;
