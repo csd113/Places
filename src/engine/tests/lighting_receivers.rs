@@ -3,7 +3,9 @@
 //! real shader clipping and cabin aperture behavior have native fixtures.
 use glam::Vec3;
 
-use super::{ContactShadow, contact_relevance, contact_shadow, select_contact_shadows};
+use super::{
+    ContactProjection, ContactShadow, contact_relevance, contact_shadow, select_contact_shadows,
+};
 use crate::engine::level::{LevelDef, LevelSurfaces};
 use crate::engine::lighting::transport::{TransportScene, TransportTriangle};
 use crate::engine::spatial::{Aabb, DepthRange, Frustum};
@@ -27,6 +29,7 @@ fn contact_receiver_plane_tracks_slope_and_own_storey() -> Result<(), String> {
             },
             &surfaces,
             [0.0, 1.0, 0.0],
+            ContactProjection::Midpoint,
         )
         .ok_or("missing contact")?;
         assert!(

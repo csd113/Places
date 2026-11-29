@@ -18,6 +18,14 @@ pub struct ContactShadow {
     pub receiver_plane: [f32; 4],
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::engine) enum ContactProjection {
+    /// A soft projection of the whole movable body.
+    Midpoint,
+    /// A ground contact, projected only across the gap below the posed base.
+    Base,
+}
+
 pub(in crate::engine) fn eligible_caster(
     visible: bool,
     mut alpha_modes: impl Iterator<Item = AlphaMode>,
@@ -28,18 +36,19 @@ pub(in crate::engine) fn eligible_caster(
 /// Evaluates contacts in caller order within the caller's fixed slot budget.
 #[must_use]
 pub(in crate::engine) fn rank_contact_shadows<const SLOTS: usize>(
-    subjects: impl Iterator<Item = (Aabb, Option<LightmapTexel>)>,
+    subjects: impl Iterator<Item = (Aabb, Option<LightmapTexel>, ContactProjection)>,
     surfaces: &LevelSurfaces<'_>,
     eye: Vec3,
     frustum: &Frustum,
     scene: Option<&TransportScene>,
 ) -> ([Option<ContactShadow>; SLOTS], usize) {
     let candidates = subjects
-        .filter_map(|(bounds, sample)| {
+        .filter_map(|(bounds, sample, projection)| {
             contact_shadow(
                 bounds,
                 surfaces,
                 sample.map_or([0.0, 1.0, 0.0], |texel| texel.direction),
+                projection,
             )
         })
         .filter_map(|shadow| {
@@ -56,6 +65,7 @@ fn contact_shadow(
     bounds: crate::engine::spatial::Aabb,
     surfaces: &crate::engine::level::LevelSurfaces<'_>,
     incoming: [f32; 3],
+    projection: ContactProjection,
 ) -> Option<ContactShadow> {
     let minimum = Vec3::from_array(bounds.min);
     let maximum = Vec3::from_array(bounds.max);
@@ -103,8 +113,15 @@ fn contact_shadow(
             .normalize_or(Vec3::Y)
         });
     let support = Vec3::new(centre.x, floor_y, centre.z);
+    // The prepared light moment can point sideways, even near planted feet.
+    // Projecting the torso height moves the entire soft contact off the feet.
+    // A raised base can still cast away from the source across its air gap.
+    let projection_y = match projection {
+        ContactProjection::Midpoint => centre.y,
+        ContactProjection::Base => minimum.y,
+    };
     Some(ContactShadow {
-        position_floor: [centre.x, centre.y, centre.z, floor_y],
+        position_floor: [centre.x, projection_y, centre.z, floor_y],
         half_height: [half.x, half.z, minimum.y, maximum.y],
         incoming: [direction.x, direction.y, direction.z, grounded],
         receiver_plane: [normal.x, normal.y, normal.z, -normal.dot(support)],
