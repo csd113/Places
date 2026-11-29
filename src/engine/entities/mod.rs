@@ -60,6 +60,7 @@ pub mod tall_guest;
 pub mod timers;
 pub mod volumes;
 
+pub(crate) use volumes::ResolvedTriggerBody;
 pub use volumes::TriggerItem;
 
 use glam::Vec3;
@@ -4497,15 +4498,42 @@ impl EntityWorld {
 
     /// Physical query transforms follow the solver, rather than stale placement
     /// coordinates. This reuses the bounded trigger snapshot and creates no poses.
-    pub fn observe_physical_items<'a>(&mut self, items: impl Iterator<Item = TriggerItem<'a>>) {
+    pub(crate) fn observe_physical_bodies<'a>(
+        &mut self,
+        bodies: impl Iterator<Item = ResolvedTriggerBody<'a>>,
+    ) {
+        self.observe_physical_snapshots(bodies.map(|body| (body.trigger_item(), Some(body.body))));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn observe_physical_items<'a>(
+        &mut self,
+        items: impl Iterator<Item = TriggerItem<'a>>,
+    ) {
+        self.observe_physical_snapshots(items.map(|item| (item, None)));
+    }
+
+    fn observe_physical_snapshots<'a>(
+        &mut self,
+        items: impl Iterator<
+            Item = (
+                TriggerItem<'a>,
+                Option<&'a crate::engine::physics::ItemTriggerBody>,
+            ),
+        >,
+    ) {
         let observing = self.scripts.has_enabled_modules() || !self.ai.is_empty();
+        let observe_releases = !self.guests.is_empty();
         self.script_physical.clear();
         self.ai_physical.clear();
-        for item in items {
+        for (item, snapshot) in items {
             if let Some(handle) = self.handle_of(item.instance)
                 && let Some(transform) = self.components.transforms.get_mut(handle)
             {
                 transform.position = item.to;
+                // Guest release and bounds belong to the same body snapshot.
+                // Join them here with the generation-checked handle already in hand.
+                let guest_body = if observe_releases { snapshot } else { None };
                 let _old = self.ai_physical.insert(
                     handle,
                     ai_runtime::PhysicalObservation {
@@ -4517,8 +4545,8 @@ impl EntityWorld {
                             .unwrap_or(item.to),
                         half: item.half_extents,
                         held: item.held,
-                        release: None,
-                        bounds: None,
+                        release: guest_body.and_then(|body| body.release),
+                        bounds: guest_body.map(|body| body.current_bounds),
                         sleeping: item.sleeping,
                     },
                 );
@@ -4526,25 +4554,6 @@ impl EntityWorld {
                     self.script_physical
                         .push((handle, item.up_y, item.held, item.sleeping));
                 }
-            }
-        }
-    }
-
-    /// Enrich the existing bounded physical cache without increasing the hot
-    /// trigger-volume snapshot size. Only the trusted echo scene consumes it.
-    pub fn observe_item_releases(&mut self, bodies: &[crate::engine::physics::ItemTriggerBody]) {
-        if self.guests.is_empty() {
-            return;
-        }
-        for body in bodies {
-            if let Some(item) = self
-                .ai_physical
-                .values_mut()
-                .find(|item| item.key == body.key)
-            {
-                item.release = body.release;
-                item.bounds = Some(body.current_bounds);
-                item.sleeping = body.sleeping;
             }
         }
     }

@@ -215,32 +215,21 @@ impl PreparedPhysics {
         self.trigger_bodies.clear();
         self.world
             .for_each_trigger_body(|body| self.trigger_bodies.push(body));
-        let occupants = self.trigger_bodies.iter().filter_map(|body| {
+        let bodies = self.trigger_bodies.iter().filter_map(|body| {
             // Prepared placements are in ascending source-index (key) order.
             let index = self
                 .authored
                 .binary_search_by_key(&body.key, |(key, _, _)| *key)
                 .ok()?;
             let (_, instance, asset) = self.authored.get(index)?;
-            Some(crate::engine::entities::TriggerItem {
-                key: body.key,
+            Some(crate::engine::entities::ResolvedTriggerBody {
+                body,
                 instance,
                 asset,
-                from: body.previous,
-                to: body.current,
-                half_extents: body.half_extents,
-                held: body.held,
-                sleeping: body.sleeping,
-                up_y: body.up_y,
-                path: Some(body.path()),
-                centre_path: Some(body.centre_path()),
-                path_times: Some(body.path_times()),
             })
         });
-        game.entities_mut()
-            .observe_physical_items(occupants.clone());
-        game.entities_mut()
-            .observe_item_releases(&self.trigger_bodies);
+        game.entities_mut().observe_physical_bodies(bodies.clone());
+        let occupants = bodies.map(crate::engine::entities::ResolvedTriggerBody::trigger_item);
         if seed {
             game.seed_volume_occupants_iter(occupants);
         } else {
