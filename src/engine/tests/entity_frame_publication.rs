@@ -73,7 +73,7 @@ fn combined_tick_publishes_final_creature_route_and_fade_state() -> Result<(), S
     let mut saw_still_pose_change = false;
     let mut saw_motion = false;
     for _ in 0_u8..10 {
-        let tick = world.tick_with_routes(&ctx, &routes);
+        let tick = world.tick_with_routes(&ctx, &routes, None);
         assert!(
             !tick.player_reset,
             "the unbound fixture should never request a reset"
@@ -164,7 +164,7 @@ fn waiting_frames_refresh_after_external_route_edit_and_lifetime_despawn() -> Re
             .any(|frame| frame.instance_id == "temporary" && frame.shadow_only),
         "the spawn initially owns a shadow-only frame",
     );
-    let tick = world.tick_with_routes(&ctx, &routes);
+    let tick = world.tick_with_routes(&ctx, &routes, None);
     assert_eq!(tick.despawned, 1);
     assert!(
         !world
@@ -173,7 +173,7 @@ fn waiting_frames_refresh_after_external_route_edit_and_lifetime_despawn() -> Re
             .any(|frame| frame.instance_id == "temporary"),
         "an expired spawn cannot retain its render flags",
     );
-    let cue_tick = world.tick_with_routes(&ctx, &routes);
+    let cue_tick = world.tick_with_routes(&ctx, &routes, None);
     assert!(
         cue_tick.frames_dirty
             && world
@@ -184,7 +184,7 @@ fn waiting_frames_refresh_after_external_route_edit_and_lifetime_despawn() -> Re
         "a transition at the same position must publish its new playback cue",
     );
     assert!(
-        !world.tick_with_routes(&ctx, &routes).frames_dirty,
+        !world.tick_with_routes(&ctx, &routes, None).frames_dirty,
         "a stable cue and disabled creature do not dirty the retained frames",
     );
     let pose = Vec3::new(4.0, 0.0, 3.0);

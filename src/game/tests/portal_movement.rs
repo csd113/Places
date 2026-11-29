@@ -780,9 +780,9 @@ fn trigger_sampling_follows_the_solved_wall_slide() -> Result<(), String> {
         CollisionWorld::from_level(&level),
     );
     game.set_app_state(AppState::Playing);
-    game.walls
-        .push(WallAabb::with_y(20.6, 0.0, 29.5, 1.0, 4.0, 3.0));
-    game.collision_index = crate::engine::collision::index::CollisionIndex::build(&game.walls);
+    let mut walls = game.walls().to_vec();
+    walls.push(WallAabb::with_y(20.6, 0.0, 29.5, 1.0, 4.0, 3.0));
+    game.set_walls(walls);
     game.set_feet_y(0.5);
     game.grounded = false;
     game.horizontal_velocity = Vec2::new(30.0, 33.0);
@@ -841,10 +841,9 @@ fn trigger_sampling_keeps_only_accepted_vertical_peaks() -> Result<(), String> {
         );
         game.set_app_state(AppState::Playing);
         if let Some(underside) = ceiling {
-            game.walls
-                .push(WallAabb::with_y(1.0, underside, 1.0, 2.0, 0.2, 2.0));
-            game.collision_index =
-                crate::engine::collision::index::CollisionIndex::build(&game.walls);
+            let mut walls = game.walls().to_vec();
+            walls.push(WallAabb::with_y(1.0, underside, 1.0, 2.0, 0.2, 2.0));
+            game.set_walls(walls);
         }
         game.set_feet_y(0.5);
         game.grounded = false;
@@ -1018,10 +1017,9 @@ fn side_only_prop_clip_keeps_the_apex_only_at_a_clear_footprint() -> Result<(), 
     for blocked_apex in [false, true] {
         let mut game = airborne_trigger_game(&level, Vec3::new(2.0, 0.5, 2.0));
         if blocked_apex {
-            game.walls
-                .push(WallAabb::with_y(0.7, 2.3002, 1.0, 1.14, 0.2, 2.0));
-            game.collision_index =
-                crate::engine::collision::index::CollisionIndex::build(&game.walls);
+            let mut walls = game.walls().to_vec();
+            walls.push(WallAabb::with_y(0.7, 2.3002, 1.0, 1.14, 0.2, 2.0));
+            game.set_walls(walls);
         }
         let mut items = ItemWorld::default();
         let half = Vec3::new(0.15, 0.2, 0.25);

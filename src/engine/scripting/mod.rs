@@ -22,6 +22,7 @@ pub use campaign::{CampaignProgress, SharedCampaign};
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -116,12 +117,32 @@ fn error(message: impl Into<String>) -> mlua::Error {
     mlua::Error::RuntimeError(message.into())
 }
 
+#[derive(Default)]
+struct ExecutionClock {
+    interrupts: AtomicUsize,
+    deferred_sight_ns: AtomicU64,
+}
+
+impl ExecutionClock {
+    fn deferred_sight_time(&self) -> Duration {
+        Duration::from_nanos(self.deferred_sight_ns.load(Ordering::Relaxed))
+    }
+}
+
 fn deadline(lua: &Lua, duration: Duration) {
-    let until = Instant::now().checked_add(duration);
-    let interrupts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    observed_deadline(lua, duration, Arc::default());
+}
+
+fn observed_deadline(lua: &Lua, duration: Duration, clock: Arc<ExecutionClock>) {
+    let started = Instant::now();
     lua.set_interrupt(move |_| {
-        let count = interrupts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if count >= 20_000 || until.is_none_or(|limit| Instant::now() >= limit) {
+        let count = clock.interrupts.fetch_add(1, Ordering::Relaxed);
+        if count >= 20_000
+            || started
+                .elapsed()
+                .saturating_sub(clock.deferred_sight_time())
+                >= duration
+        {
             return Err(error("Luau execution budget exhausted"));
         }
         Ok(VmState::Continue)
@@ -560,6 +581,9 @@ impl ScriptRuntime {
         let notices = Mutex::new(Vec::new());
         let completion = Cell::new(campaign::CampaignChange::None);
         let native_calls = Cell::new(0usize);
+        // The host-call count still bounds every actor read. Charge execution
+        // time as before: deferred pre-script geometry rays are engine work.
+        let clock = Arc::<ExecutionClock>::default();
         let remaining = MAX_ACTIONS
             .saturating_sub(self.actions)
             .min(MAX_ACTIONS_PER_CALL);
@@ -573,6 +597,7 @@ impl ScriptRuntime {
                 &self.points,
                 &self.groups,
                 &native_calls,
+                &clock.deferred_sight_ns,
                 &completion,
                 remaining,
             )?;
@@ -600,15 +625,17 @@ impl ScriptRuntime {
                 .map_or_else(|| module.exports.raw_get(handler), Ok)?;
             // Building the scoped capability/event tables is host setup, not
             // script execution. Its cost still counts against the frame total.
-            deadline(
+            observed_deadline(
                 &module.lua,
                 CALL_DEADLINE.min(FRAME_DEADLINE.saturating_sub(self.elapsed)),
+                Arc::clone(&clock),
             );
             function.call::<()>((host, event))
         });
         module.lua.remove_interrupt();
         let invocation_elapsed = started.elapsed();
-        self.elapsed = self.elapsed.saturating_add(invocation_elapsed);
+        let charged_elapsed = invocation_elapsed.saturating_sub(clock.deferred_sight_time());
+        self.elapsed = self.elapsed.saturating_add(charged_elapsed);
         trace_invocation(
             &module.path,
             handler,
@@ -629,10 +656,8 @@ impl ScriptRuntime {
                 return Vec::new();
             }
         }
-        if let Ok(messages) = notices.into_inner() {
-            for message in messages {
-                self.note(message);
-            }
+        for message in notices.into_inner().into_iter().flatten() {
+            self.note(message);
         }
         let actions = queue.into_inner().unwrap_or_default();
         self.actions = self.actions.saturating_add(actions.len());

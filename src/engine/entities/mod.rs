@@ -506,7 +506,7 @@ pub struct EntityWorld {
     pub(crate) campaign: crate::engine::scripting::SharedCampaign,
     pub(crate) campaign_level: String,
     pub(crate) script_physical: Vec<(EntityHandle, f32, bool, bool)>,
-    pub(crate) script_visible: std::collections::BTreeSet<EntityHandle>,
+    script_sight: crate::engine::ai::perception::ActorSight,
     generation: u64,
     store: EntityStore,
     names: EntityNames,
@@ -688,7 +688,7 @@ impl EntityWorld {
             campaign: crate::engine::scripting::SharedCampaign::default(),
             campaign_level: String::new(),
             script_physical: Vec::new(),
-            script_visible: std::collections::BTreeSet::new(),
+            script_sight: crate::engine::ai::perception::ActorSight::default(),
             generation: 0,
             store: EntityStore::new(),
             names: EntityNames::new(),
@@ -825,6 +825,7 @@ impl EntityWorld {
         self.scripts = crate::engine::scripting::ScriptRuntime::new(level);
         self.campaign_level.clone_from(&level.id);
         self.script_event = None;
+        self.script_sight.clear();
         self.store.clear();
         self.retired_guest_frames.clear();
         self.retired_feltling_frames.clear();
@@ -1141,7 +1142,7 @@ impl EntityWorld {
     }
 
     fn reset_carry_ownership(&mut self) {
-        self.script_visible.clear();
+        self.script_sight.clear();
         self.script_held_item = None;
         for (_, carry) in self.components.carries.iter_mut() {
             carry.item = None;
@@ -4489,6 +4490,14 @@ impl EntityWorld {
             })
     }
 
+    pub(crate) fn script_player_visible(
+        &self,
+        handle: EntityHandle,
+        deferred_ns: &std::sync::atomic::AtomicU64,
+    ) -> bool {
+        self.script_sight.visible(handle, Some(deferred_ns))
+    }
+
     pub(crate) fn script_event_context(&self) -> Option<(&str, &str, Option<&str>)> {
         self.script_event.as_ref().map(|event| {
             (
@@ -4690,7 +4699,7 @@ impl EntityWorld {
 
     /// Advances the whole runtime by one frame.
     pub fn tick(&mut self, ctx: &WorldContext<'_>) -> WorldTick {
-        self.tick_simulation(ctx, true)
+        self.tick_simulation(ctx, true, None)
     }
 
     /// The game advances routes and fades immediately after the entity tick.
@@ -4700,8 +4709,9 @@ impl EntityWorld {
         &mut self,
         ctx: &WorldContext<'_>,
         routes: &RouteWorld<'_>,
+        shared_walls: Option<&std::sync::Arc<Vec<WallAabb>>>,
     ) -> WorldTick {
-        let mut tick = self.tick_simulation(ctx, false);
+        let mut tick = self.tick_simulation(ctx, false, shared_walls);
         if !tick.player_reset {
             tick.frames_dirty = self.advance_routes_and_fades(
                 ctx.delta_seconds,
@@ -4723,37 +4733,28 @@ impl EntityWorld {
         }
     }
 
-    fn tick_simulation(&mut self, ctx: &WorldContext<'_>, publish: bool) -> WorldTick {
+    fn tick_simulation(
+        &mut self,
+        ctx: &WorldContext<'_>,
+        publish: bool,
+        shared_walls: Option<&std::sync::Arc<Vec<WallAabb>>>,
+    ) -> WorldTick {
         self.tick_health(ctx.delta_seconds);
         let mut tick = WorldTick::default();
         self.script_player = ctx.feet;
         if self.script_form.as_deref() != ctx.form_model {
             self.script_form = ctx.form_model.map(str::to_string);
         }
-        self.script_visible.clear();
-        // No host capability can observe visibility without an enabled VM.
+        // Capture before any script, movement or event can mutate this world.
+        self.script_sight.clear();
         if self.scripts.has_enabled_modules() && !self.ai.is_empty() {
-            // The observation boundary is one pre-script snapshot. Resolve hinged
-            // leaves once, rather than rebuilding/allocating them for every actor.
-            let script_leaves = self.doors.colliders();
-            for agent in self.ai.agents() {
-                let torso = Vec3::new(
-                    agent.position.x,
-                    agent.profile.height.mul_add(0.6, agent.position.y),
-                    agent.position.z,
-                );
-                if crate::engine::ai::perception::sight_clear_with_solids(
-                    ctx.index,
-                    ctx.walls,
-                    &script_leaves,
-                    &self.item_obstacles.all,
-                    ctx.eye,
-                    torso,
-                    false,
-                ) {
-                    let _added = self.script_visible.insert(agent.handle);
-                }
-            }
+            self.script_sight.capture(
+                ctx,
+                shared_walls,
+                self.ai.agents(),
+                &self.doors,
+                &self.item_obstacles.all,
+            );
         }
         self.spawns_this_tick = 0;
         self.scripts.begin_tick();
@@ -4876,6 +4877,7 @@ impl EntityWorld {
             )
             .collect();
         let stimuli: Vec<AiStimulus> = self.stimuli.iter().cloned().collect();
+        let player_sight = |handle| self.script_sight.visible(handle, None);
         let ai_ctx = AiTickContext {
             delta: ctx.delta_seconds,
             sim_time: self.sim_time,
@@ -4894,7 +4896,7 @@ impl EntityWorld {
             sight_obstacles: &self.item_obstacles.all,
             sight_obstacle_keys: &self.item_obstacles.keys,
             objects: &self.ai_objects,
-            player_visible: &self.script_visible.iter().copied().collect::<Vec<_>>(),
+            player_sight: Some(&player_sight),
             use_acks: &self.ai_use_acks,
         };
         let mut outcome = AiOutcome::default();

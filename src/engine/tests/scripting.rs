@@ -552,12 +552,16 @@ fn beam_reveal_clears_before_release_grace_and_restores_on_reset() -> Result<(),
     Ok(())
 }
 
+fn actor_sight_fixture() -> Result<LevelDef, String> {
+    LevelDef::from_json(r#"{"schema":"places-level","format_version":1,"id":"sight_fixture","name":"Sight fixture","spawn":{"x":3,"z":1},"rooms":[{"width":4,"depth":4}],"props":[{"id":"actor","model":"sheet-ghost","x":1,"z":1,"components":[{"component":"nav_agent","radius":0.3,"height":1.6,"speed_mps":1},{"component":"ai","behavior":"idler","sight_range":0.0},{"component":"state","name":"clear","value":true}]}]}"#).map_err(|e|e.to_string())
+}
+
 // Protect the exact host observation boundary used by scripted contact rules:
 // one thin wall blocks sight while a goal still uses the normal AI dispatcher.
 // Two metadata ticks, one actor, no navigation bake or external resources.
 #[test]
 fn script_actor_sight_uses_collision_and_navigation_keeps_its_goal() -> Result<(), String> {
-    let mut level = LevelDef::from_json(r#"{"schema":"places-level","format_version":1,"id":"sight_fixture","name":"Sight fixture","spawn":{"x":3,"z":1},"rooms":[{"width":4,"depth":4}],"props":[{"id":"actor","model":"sheet-ghost","x":1,"z":1,"components":[{"component":"nav_agent","radius":0.3,"height":1.6,"speed_mps":1},{"component":"ai","behavior":"idler"},{"component":"state","name":"clear","value":true}]}]}"#).map_err(|e|e.to_string())?;
+    let mut level = actor_sight_fixture()?;
     level.script_sources.push(ScriptSource { path: path()?, source: "return {update=function(api) local a=api.actor('actor'); local p=api.player(); api.set_state('actor','clear',a.player_visible); api.navigate('actor',p.x,p.y,p.z) end}".into() });
     let mut world = EntityWorld::from_level(&level);
     let walls = [crate::engine::collision::WallAabb::with_y(
@@ -617,36 +621,144 @@ fn script_actor_sight_uses_collision_and_navigation_keeps_its_goal() -> Result<(
             )),
         "removing the wall updates the next invocation's observation"
     );
-    // Extend this one-actor fixture across door changes and reset: batched
-    // leaves must retain pre-script timing and never survive into the next tick.
+    Ok(())
+}
+
+fn move_sight_door(world: &mut EntityWorld, ctx: &mut WorldContext<'_>, open: bool) {
+    use crate::engine::door::{DoorPhase, DoorRuntime};
+    let requested = if open {
+        world.doors_mut().request_open("leaf")
+    } else {
+        world.doors_mut().request_close("leaf")
+    };
+    assert!(requested);
+    ctx.delta_seconds = 0.25;
+    for _ in 0..8_u8 {
+        let _moved = world.update_doors(ctx);
+    }
+    let expected = if open {
+        DoorPhase::Open
+    } else {
+        DoorPhase::Closed
+    };
+    assert_eq!(world.doors().get(0).map(DoorRuntime::phase), Some(expected));
+    ctx.delta_seconds = 0.016;
+}
+
+fn observed_actor_sight(world: &EntityWorld) -> Option<bool> {
+    use crate::engine::entities::components::StateValue;
+    let actor = world.handle_of("actor")?;
+    let StateValue::Bool(visible) = world.components().states.get(actor)?.get("clear")? else {
+        return None;
+    };
+    Some(*visible)
+}
+
+// Reuse the small actor/door fixture to protect first reads made indirectly,
+// outside simulation, and Patrol with no Luau actor reader. The actual
+// native hinged collider advances, but a pending observation must not follow
+// that mutation until the next world tick.
+#[test]
+fn actor_sight_keeps_hints_linked_actions_and_patrol_on_the_pre_script_snapshot()
+-> Result<(), String> {
+    let mut level = actor_sight_fixture()?;
     level.doors.push(
         serde_json::from_str(
             r#"{"id":"leaf","x":2,"z":1.25,"rotation_degrees":90,"width":0.5,"height":2.5}"#,
         )
         .map_err(|problem| problem.to_string())?,
     );
-    let mut door_world = EntityWorld::from_level(&level);
-    for open in [false, true, false] {
-        if open {
-            let _opened = door_world.dispatch_on("leaf", &[ActionDef::Open { target: None }]);
-            context.delta_seconds = 0.25;
-            for _ in 0..8_u8 {
-                let _moved = door_world.update_doors(&context);
-            }
-        } else {
-            door_world.reset_runtime();
+    level.script_sources.push(ScriptSource {
+        path: path()?,
+        source: r#"local function read(api)
+                local first = api.actor("actor").player_visible
+                assert(first == api.actor("actor").player_visible)
+                api.set_state("actor", "clear", first)
+            end
+            return {update=function(api) api.player() end, hint=read, entered=read}"#
+            .into(),
+    });
+    let index = CollisionIndex::empty();
+    let floor = WalkableFloor::from_level(&level);
+    let feet = Vec3::new(3.0, 0.0, 1.0);
+    let mut context = WorldContext {
+        player_walk_speed: 3.75,
+        delta_seconds: 0.016,
+        feet_from: feet,
+        feet,
+        eye: Vec3::new(3.0, 1.6, 1.0),
+        body_height: 1.8,
+        body_half: crate::engine::collision::PLAYER_RADIUS,
+        form_model: None,
+        walls: &[],
+        index: &index,
+        floor: &floor,
+        nav: None,
+    };
+    let mut world = EntityWorld::from_level(&level);
+    let _closed = world.tick(&context);
+    move_sight_door(&mut world, &mut context, true);
+    assert!(!world.request_hint());
+    assert_eq!(
+        observed_actor_sight(&world),
+        Some(false),
+        "first hint read still sees the closed leaf"
+    );
+
+    let _open = world.tick(&context);
+    move_sight_door(&mut world, &mut context, false);
+    let _linked = invoke(&mut world)?;
+    assert_eq!(
+        observed_actor_sight(&world),
+        Some(true),
+        "first linked read sees the sampled open leaf"
+    );
+    assert!(!world.script_failed(), "{:?}", world.script_diagnostics());
+    world.reset_runtime();
+    assert!(invoke(&mut world)?.actions_run > 0);
+    assert_eq!(
+        observed_actor_sight(&world),
+        Some(false),
+        "reset drops the old open observation even before the first tick"
+    );
+    assert!(!world.script_failed(), "{:?}", world.script_diagnostics());
+
+    move_sight_door(&mut world, &mut context, true);
+    assert_sight_patrol(&mut world, &context)
+}
+
+fn assert_sight_patrol(world: &mut EntityWorld, context: &WorldContext<'_>) -> Result<(), String> {
+    use crate::engine::ai::authoring::{TaskDef, TaskRequest};
+
+    assert!(world.ai_mut().request_task(
+        "actor",
+        TaskRequest {
+            key: "sight_patrol".into(),
+            priority: 80,
+            definition: TaskDef::Patrol {
+                points: vec![[1.0, 0.0, 1.0], [1.0, 0.0, 2.0]],
+                speed: 1.0,
+                memory_seconds: 6.0,
+                track_player: true,
+                decision_seconds: 0.8,
+            },
         }
-        context.delta_seconds = 0.016;
-        let _observed = door_world.tick(&context);
-        assert!(
-            door_world
-                .handle_of("actor")
-                .and_then(|actor| door_world.components().states.get(actor))
-                .and_then(|state| state.get("clear"))
-                .is_some_and(|value| matches!(value, crate::engine::entities::components::StateValue::Bool(visible) if *visible == open)),
-            "script sight follows the current hinged leaf after open/reset: open={open}, door={:?}, diagnostics={:?}", door_world.doors().get(0).map(|leaf| (leaf.angle(), leaf.phase())), door_world.script_diagnostics()
-        );
-    }
+    ));
+    let _patrol = world.tick(context);
+    let actor = world.ai().agent("actor").ok_or("Missing actor")?;
+    assert!(
+        actor.contact.is_none(),
+        "staggered AI sight cannot account for tracking"
+    );
+    assert!(
+        actor
+            .controller
+            .runs
+            .iter()
+            .any(|run| run.progress.last_known == Some(context.feet)
+                && run.progress.status == "last_known_pursuit"),
+        "Patrol resolves the player ray even without an actor read"
+    );
     Ok(())
 }
 

@@ -126,7 +126,7 @@ impl Fixture {
             sight_obstacles: &self.obstacles,
             sight_obstacle_keys: &[],
             objects: &[],
-            player_visible: &[],
+            player_sight: None,
             use_acks: &[],
         }
     }
