@@ -1,5 +1,5 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::Write as _;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -97,20 +97,18 @@ impl LevelDocument {
         Ok(())
     }
 
+    pub(super) fn save_bytes(&self) -> Result<Vec<u8>, String> {
+        scene_bytes(&self.raw, true)
+            .map_err(|error| format!("Could not save level {}: {error}", self.path.display()))
+    }
+
     pub(super) fn save(
         &mut self,
         project: &ProjectFolder,
+        bytes: Vec<u8>,
         progress: &mut SaveProgress,
     ) -> Result<(), String> {
-        if !self.is_dirty() {
-            return Ok(());
-        }
         self.preflight(project)?;
-        let mut bytes = serde_json::to_vec_pretty(&self.raw).map_err(|error| error.to_string())?;
-        bytes.push(b'\n');
-        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_LEVEL_JSON_BYTES {
-            return Err("Formatted level source exceeds the engine source limit".into());
-        }
         if let Some(path) = super::game_modes::publish_copy(project.root(), &self.level)? {
             progress.new_mode_copies.push(path);
         }
@@ -122,6 +120,70 @@ impl LevelDocument {
         progress.saved.push(self.path.clone());
         Ok(())
     }
+}
+
+// Bound the formatting attempt itself: nested values can make pretty JSON
+// much larger than the compact form admitted by validate_raw.
+struct SceneBytes {
+    bytes: Vec<u8>,
+    limit: u64,
+}
+
+impl SceneBytes {
+    const fn new(limit: u64) -> Self {
+        Self {
+            bytes: Vec::new(),
+            limit,
+        }
+    }
+}
+
+impl io::Write for SceneBytes {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let size = self.bytes.len().saturating_add(bytes.len());
+        if u64::try_from(size).unwrap_or(u64::MAX) > self.limit {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn scene_bytes(raw: &Value, trailing_newline: bool) -> Result<Vec<u8>, String> {
+    let mut pretty =
+        SceneBytes::new(MAX_LEVEL_JSON_BYTES.saturating_sub(u64::from(trailing_newline)));
+    match serde_json::to_writer_pretty(&mut pretty, raw) {
+        Ok(()) => {
+            if trailing_newline {
+                pretty.bytes.push(b'\n');
+            }
+            return Ok(pretty.bytes);
+        }
+        Err(error) if error.io_error_kind() == Some(io::ErrorKind::FileTooLarge) => {}
+        Err(error) => return Err(format!("Level JSON: {error}")),
+    }
+
+    // Compact JSON has no trailing newline, so a valid scene whose compact
+    // representation is exactly at the limit can still be saved and reopened.
+    drop(pretty);
+    let mut compact = SceneBytes::new(MAX_LEVEL_JSON_BYTES);
+    serde_json::to_writer(&mut compact, raw).map_err(|error| {
+        if error.io_error_kind() == Some(io::ErrorKind::FileTooLarge) {
+            "Level source exceeds the engine source limit".into()
+        } else {
+            format!("Level JSON: {error}")
+        }
+    })?;
+    // The fallback may allow a fragmented scene that previously could not
+    // be published. Apply the same fresh-open admission before replacing it.
+    if super::source::opening_charge(&compact.bytes)? > super::MAX_DOCUMENT_HEAP_CHARGE {
+        return Err("Compact level source exceeds the editor's reopen memory budget".into());
+    }
+    Ok(compact.bytes)
 }
 
 pub(super) fn read_manifest(project: &ProjectFolder) -> Result<Vec<u8>, String> {
@@ -173,9 +235,7 @@ pub(super) fn create_project(path: &Path, id: &str, name: &str) -> Result<(), St
     });
     let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|error| error.to_string())?;
     drop(ProjectManifest::from_json(&manifest_bytes)?);
-    let scene = starter_scene(id, name);
-    drop(validate_raw(&scene, id)?);
-    let source_bytes = serde_json::to_vec_pretty(&scene).map_err(|error| error.to_string())?;
+    let source_bytes = starter_scene_bytes(id, name)?;
     fs::create_dir(path).map_err(|error| format!("New project {}: {error}", path.display()))?;
     let levels = path.join("levels");
     let source = levels.join(format!("{id}.json"));
@@ -204,6 +264,12 @@ pub(super) fn create_project(path: &Path, id: &str, name: &str) -> Result<(), St
         let _cleanup_root = fs::remove_dir(path);
     }
     result
+}
+
+pub(super) fn starter_scene_bytes(id: &str, name: &str) -> Result<Vec<u8>, String> {
+    let scene = starter_scene(id, name);
+    drop(validate_raw(&scene, id)?);
+    scene_bytes(&scene, false)
 }
 
 pub(super) fn starter_scene(id: &str, name: &str) -> Value {
