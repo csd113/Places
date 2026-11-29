@@ -391,6 +391,11 @@ turn it off for level-wide ambience. A cue's ambient/positional policy can be
 overridden per emitter. Triggers can start a configured emitter, including its
 loop policy. Sounds use the existing preloaded shared audio backend in Play.
 
+Under Assets → Props, choose **Physics Prop** to place a new rigid body.
+**Lock Object Physics** starts off and **Allow Physics Block Pickup** starts on
+for eligible models. Locking keeps the body fixed and non-pickup in play while
+saving the independent pickup choice. **Place chosen prop** is unchanged.
+
 A prop's `Physics` toggle opts only that placement into the shared rigid-body
 system. Pickup, mass and solidity remain contextual controls. Movable items load
 frozen and wake when interacted with or activated by a trigger; enabling physics

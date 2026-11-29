@@ -414,7 +414,7 @@ fn has_id(raw: &Value, id: &str) -> bool {
     }
 }
 
-fn unused_physics_group(level: &LevelDef) -> Result<String, String> {
+pub(super) fn unused_physics_group(level: &LevelDef) -> Result<String, String> {
     for index in 1_u32..=1_000_000 {
         let candidate = format!("editor_physics_{index}");
         if !level.props.iter().any(|prop| {
