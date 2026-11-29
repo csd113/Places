@@ -89,6 +89,11 @@ impl Document {
                 .checkpoint_name(id)
                 .map_or(Value::Null, |name| json!(name));
         }
+        if field.target == Target::Identity
+            && let Some(identity) = self.reference_identity(id)
+        {
+            return identity.into();
+        }
         let object = match field.target {
             Target::Map => Some(self.raw()),
             Target::Health => self.raw().get("health"),
