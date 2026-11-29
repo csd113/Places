@@ -209,6 +209,10 @@ outside that inventory.
 
 ### Editor, import and export
 
+- Reuse validated level data during editing and compilation without skipping
+  final source checks. On the Mac, a measured four-map Static export using
+  current member builds took 18% less time at the median, excluding bakes.
+
 - Use the same level JSON checks in the editor and compiler. Report the source
   file and field for invalid metadata, broken flicker links and other input errors
   before compilation starts.

@@ -16,15 +16,12 @@
 
 Audit baseline: [`b58a3a2f`](https://github.com/csd113/Places/commit/b58a3a2fd1d6d04e52c3ba3f98d411cbbac80f35). Keep v1 JSON and readable scene output by default. No bulk map rewrite, full Mall export, or full lighting bake.
 
-### 43. Remove repeat parsing and validation from editor and compiler paths
-Reuse validated scene data when opening and saving. Reuse validated source snapshots through compiler staging and per-member work without weakening final exact-byte checks, cancellation, or path safeguards. Measure before and after on small, medium, large, and multi-map sources, using static-only compiler runs. Check p50/p95 and peak memory, exact source recovery, and refusal to publish if inputs change.
-
 ### 44. Keep light, trigger, and water references stable across edits
 Normalize blank IDs consistently between the editor and runtime. Preserve existing ID references when an edit deletes or reorders entries, including positional water IDs where applicable. Keep array order and numeric precision intact. Verify targets still resolve to the same objects after supported edits, undo, and reopen.
 
 ## Internal test-map cleanup
 
-**Run after level JSON items 43–44.** Recount the internal demo and benchmark maps and update the inventory. Trace CI, scripts, documentation, release routing, and manual test coverage. Remove only checked-in test maps whose coverage is obsolete or demonstrably duplicated; update references and verify the retained workflows. Keep unique benchmarks and fixtures, public maps, archives, and local or user-authored work. Report what was removed and what remains.
+**Run after level JSON item 44.** Recount the internal demo and benchmark maps and update the inventory. Trace CI, scripts, documentation, release routing, and manual test coverage. Remove only checked-in test maps whose coverage is obsolete or demonstrably duplicated; update references and verify the retained workflows. Keep unique benchmarks and fixtures, public maps, archives, and local or user-authored work. Report what was removed and what remains.
 
 ## Audio, HUD and environment work
 
