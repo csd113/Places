@@ -8,15 +8,16 @@ use super::world::ItemPose;
 /// Frame start, twelve fixed solver intervals and a possible final carry pose.
 pub(super) const MAX_TRIGGER_PATH_POINTS: usize = 14;
 
-/// Frame-swept collision bounds for item trigger checks, without diagnostics or
-/// allocation. Fixed scenery and suspended recovery bodies are excluded.
+/// Current physics observation, independent of whether a trigger needs a sweep.
 #[derive(Debug, Clone, Copy)]
-pub struct ItemTriggerBody {
+pub struct ItemPhysicalBody {
     pub key: u64,
     pub release: Option<super::ReleaseIdentity>,
     pub current_bounds: crate::engine::collision::WallAabb,
-    pub previous: Vec3,
+    /// The published transform position (the rigid origin during a turn).
     pub current: Vec3,
+    /// Actual shape AABB centre, including for an off-centre rotating shape.
+    pub centre: Vec3,
     /// Fixed-orientation bodies retain their actual world AABB half extents.
     /// Turning bodies use the shape's enclosing sphere around its rigid origin,
     /// covering every intermediate orientation, including off-centre compounds.
@@ -25,6 +26,13 @@ pub struct ItemTriggerBody {
     /// True only for a sleeping dynamic solver body, never a dormant item.
     pub sleeping: bool,
     pub up_y: f32,
+}
+
+/// Frame-swept collision bounds for item trigger checks, without allocation.
+#[derive(Debug, Clone, Copy)]
+pub struct ItemTriggerBody {
+    pub physical: ItemPhysicalBody,
+    pub previous: Vec3,
     path: [Vec3; MAX_TRIGGER_PATH_POINTS],
     centre_path: [Vec3; MAX_TRIGGER_PATH_POINTS],
     times: [f64; MAX_TRIGGER_PATH_POINTS],
@@ -69,18 +77,42 @@ pub(super) struct TriggerPath {
 }
 
 impl TriggerPath {
-    pub fn new(initial: ItemPose, center: Vec3, shape: &rapier3d::prelude::SharedShape) -> Self {
-        let origin = add(initial.position, initial.rotation.mul_vec3(center));
-        let centre = point(shape.compute_aabb(&pose(origin, initial.rotation)).center());
-        Self {
-            origins: [origin; MAX_TRIGGER_PATH_POINTS],
-            centres: [centre; MAX_TRIGGER_PATH_POINTS],
-            times: [0.0; MAX_TRIGGER_PATH_POINTS],
-            len: 1,
+    pub fn new(
+        initial: ItemPose,
+        center: Vec3,
+        shape: &rapier3d::prelude::SharedShape,
+        capture: bool,
+    ) -> Self {
+        let mut path = Self {
+            origins: [Vec3::ZERO; MAX_TRIGGER_PATH_POINTS],
+            centres: [Vec3::ZERO; MAX_TRIGGER_PATH_POINTS],
+            times: [0.0_f64; MAX_TRIGGER_PATH_POINTS],
+            len: 0,
             rotation: initial.rotation,
             last: initial,
             rotated: false,
+        };
+        path.reset(initial, center, shape, capture);
+        path
+    }
+
+    pub fn reset(
+        &mut self,
+        initial: ItemPose,
+        center: Vec3,
+        shape: &rapier3d::prelude::SharedShape,
+        capture: bool,
+    ) {
+        self.rotation = initial.rotation;
+        self.rotated = false;
+        self.len = 0;
+        if capture {
+            self.record(initial, center, shape, 0.0);
         }
+    }
+
+    pub fn record_rotation(&mut self, rotation: Quat) {
+        self.rotated |= rotation != self.rotation;
     }
 
     pub fn record(
@@ -92,7 +124,7 @@ impl TriggerPath {
     ) {
         let index = usize::from(self.len);
         let previous = index.saturating_sub(1);
-        let (origin, centre) = if current == self.last {
+        let (origin, centre) = if self.len != 0 && current == self.last {
             let Some((&origin, &centre)) =
                 self.origins.get(previous).zip(self.centres.get(previous))
             else {
@@ -115,37 +147,64 @@ impl TriggerPath {
             *origin_slot = origin;
             *centre_slot = centre;
             *time_slot = f64::from(time);
-            self.rotated |= current.rotation != self.rotation;
+            self.record_rotation(current.rotation);
             self.len = self.len.saturating_add(1);
             self.last = current;
         }
     }
 
-    pub fn snapshot(
+    pub fn current_bounds(
         &self,
-        key: u64,
         current: ItemPose,
         center: Vec3,
         shape: &rapier3d::prelude::SharedShape,
         radius: f32,
-    ) -> ItemTriggerBody {
+    ) -> TriggerBounds {
         let origin = add(current.position, current.rotation.mul_vec3(center));
-        let centre = if current == self.last {
-            self.centres
-                .get(usize::from(self.len.saturating_sub(1)))
-                .copied()
-                .unwrap_or_else(|| {
-                    point(shape.compute_aabb(&pose(origin, current.rotation)).center())
-                })
-        } else {
-            point(shape.compute_aabb(&pose(origin, current.rotation)).center())
-        };
+        // The final core shape AABB serves both the physical observation and the
+        // unrotated swept envelope. Do not use Rapier's contact-skin bounds.
+        let bounds = shape.compute_aabb(&pose(origin, current.rotation));
+        let centre = point(bounds.center());
+        let rotated = self.rotated || current.rotation != self.rotation;
+        TriggerBounds {
+            origin,
+            centre,
+            offset: (!rotated).then(|| subtract(centre, origin)),
+            half_extents: if rotated {
+                Vec3::splat(radius)
+            } else {
+                point(bounds.half_extents())
+            },
+            current_bounds: crate::engine::collision::WallAabb::with_y(
+                bounds.mins.x,
+                bounds.mins.y,
+                bounds.mins.z,
+                bounds.maxs.x - bounds.mins.x,
+                bounds.maxs.y - bounds.mins.y,
+                bounds.maxs.z - bounds.mins.z,
+            ),
+        }
+    }
+
+    pub fn snapshot(
+        &self,
+        mut physical: ItemPhysicalBody,
+        bounds: TriggerBounds,
+    ) -> ItemTriggerBody {
+        let TriggerBounds {
+            origin,
+            centre,
+            offset: centre_offset,
+            half_extents: _,
+            current_bounds: _,
+        } = bounds;
         let mut path = self.origins;
         let mut centre_path = self.centres;
         let mut times = self.times;
         let mut path_len = self.len;
         let last_index = usize::from(path_len.saturating_sub(1));
-        if ((path_len > 1 && times.get(last_index).is_some_and(|time| *time < 1.0_f64))
+        if (path_len == 0
+            || (path_len > 1 && times.get(last_index).is_some_and(|time| *time < 1.0_f64))
             || path
                 .get(last_index)
                 .is_some_and(|previous| *previous != origin)
@@ -163,42 +222,49 @@ impl TriggerPath {
             }
             path_len = path_len.saturating_add(1);
         }
-        let rotated = self.rotated || current.rotation != self.rotation;
-        let half_extents = if rotated {
-            Vec3::splat(radius)
-        } else {
-            let bounds = shape.compute_aabb(&pose(origin, current.rotation));
-            let offset = subtract(point(bounds.center()), origin);
+        if let Some(offset) = centre_offset {
             for path_point in path.get_mut(..usize::from(path_len)).unwrap_or_default() {
                 *path_point = add(*path_point, offset);
             }
-            point(bounds.half_extents())
-        };
-        let bounds = shape.compute_aabb(&pose(origin, current.rotation));
+        }
+        let last = usize::from(path_len.saturating_sub(1));
+        physical.current = path.get(last).copied().unwrap_or(physical.current);
+        physical.centre = centre_path.get(last).copied().unwrap_or(physical.centre);
         ItemTriggerBody {
-            key,
-            release: None,
-            current_bounds: crate::engine::collision::WallAabb::with_y(
-                bounds.mins.x,
-                bounds.mins.y,
-                bounds.mins.z,
-                bounds.maxs.x - bounds.mins.x,
-                bounds.maxs.y - bounds.mins.y,
-                bounds.maxs.z - bounds.mins.z,
-            ),
-            previous: path.first().copied().unwrap_or(origin),
-            current: path
-                .get(usize::from(path_len.saturating_sub(1)))
-                .copied()
-                .unwrap_or(origin),
-            half_extents,
-            held: false,
-            sleeping: false,
-            up_y: current.rotation.mul_vec3(Vec3::Y).y,
+            previous: path.first().copied().unwrap_or(physical.current),
+            physical,
             path,
             centre_path,
             times,
             path_len,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TriggerBounds {
+    origin: Vec3,
+    centre: Vec3,
+    offset: Option<Vec3>,
+    half_extents: Vec3,
+    current_bounds: crate::engine::collision::WallAabb,
+}
+
+impl TriggerBounds {
+    pub fn physical(self, key: u64, rotation: Quat) -> ItemPhysicalBody {
+        ItemPhysicalBody {
+            key,
+            release: None,
+            current_bounds: self.current_bounds,
+            // Match the existing endpoint arithmetic, including its rounding.
+            current: self
+                .offset
+                .map_or(self.origin, |offset| add(self.origin, offset)),
+            centre: self.centre,
+            half_extents: self.half_extents,
+            held: false,
+            sleeping: false,
+            up_y: rotation.mul_vec3(Vec3::Y).y,
         }
     }
 }

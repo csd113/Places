@@ -717,25 +717,29 @@ impl FrameLoop<'_> {
         }
     }
 
+    fn sync_item_trigger_demand(&mut self) {
+        let instances = self
+            .items
+            .authored
+            .iter()
+            .map(|(_, instance, _)| instance.as_str())
+            .chain(self.console_runtime.physical_instances());
+        let capture = self.game.entities().needs_item_trigger_paths(instances);
+        self.items.world.set_capture_trigger_paths(capture);
+    }
+
     pub(super) fn update_item_triggers(&mut self, seed: bool) {
-        self.items.trigger_bodies.clear();
-        self.items
-            .world
-            .for_each_trigger_body(|body| self.items.trigger_bodies.push(body));
-        let bodies = resolved_trigger_bodies(
-            &self.items.trigger_bodies,
-            &self.items.authored,
-            &self.console_runtime,
-        );
-        self.game
-            .entities_mut()
-            .observe_physical_bodies(bodies.clone());
-        let actors = bodies.map(crate::engine::entities::ResolvedTriggerBody::trigger_item);
         if seed {
-            self.game.seed_volume_occupants_iter(actors);
-        } else {
-            self.game.update_volume_occupants_iter(actors);
+            self.sync_item_trigger_demand();
         }
+        let authored = &self.items.authored;
+        let session = &self.console_runtime;
+        self.game.publish_item_observations(
+            &self.items.world,
+            &mut self.items.trigger_bodies,
+            |key| item_identity(key, authored, session),
+            seed,
+        );
     }
 
     pub(crate) fn update_physical_items(&mut self) {
@@ -767,6 +771,7 @@ impl FrameLoop<'_> {
                 0.0
             },
         );
+        self.sync_item_trigger_demand();
         self.items.world.step_with_player_velocity(
             delta,
             context,
@@ -889,26 +894,19 @@ impl FrameLoop<'_> {
     }
 }
 
-fn resolved_trigger_bodies<'a>(
-    bodies: &'a [crate::engine::physics::ItemTriggerBody],
+fn item_identity<'a>(
+    key: u64,
     authored: &'a [(u64, String, String)],
     session: &'a crate::game::gameplay_runtime::Runtime,
-) -> impl Iterator<Item = crate::engine::entities::ResolvedTriggerBody<'a>> + Clone {
-    bodies.iter().filter_map(move |body| {
-        // Authored placements are installed in ascending key order. Removal
-        // retains that ordering; session placements have their own identities.
-        let (instance, asset) = authored
-            .binary_search_by_key(&body.key, |(key, _, _)| *key)
-            .ok()
-            .and_then(|index| authored.get(index))
-            .map(|(_, instance, asset)| (instance.as_str(), asset.as_str()))
-            .or_else(|| session.given_identity(body.key))?;
-        Some(crate::engine::entities::ResolvedTriggerBody {
-            body,
-            instance,
-            asset,
-        })
-    })
+) -> Option<(&'a str, &'a str)> {
+    // Authored placements are installed in ascending key order. Removal
+    // retains that ordering; session placements have their own identities.
+    authored
+        .binary_search_by_key(&key, |(body_key, _, _)| *body_key)
+        .ok()
+        .and_then(|index| authored.get(index))
+        .map(|(_, instance, asset)| (instance.as_str(), asset.as_str()))
+        .or_else(|| session.given_identity(key))
 }
 
 impl Items {
@@ -920,15 +918,15 @@ impl Items {
         drawable: crate::engine::render::DrawableSize,
     ) {
         let mut nearest = None;
-        self.world.for_each_trigger_body(|body| {
-            let centre = body.centre_path().last().copied().unwrap_or(body.current);
+        for body in self.world.physical_bodies() {
+            let centre = body.centre;
             let offset = Vec3::new(
                 centre.x - game.player_position.x,
                 centre.y - game.player_position.y,
                 centre.z - game.player_position.z,
             );
             if offset.length_squared() > 144.0 || offset.dot(game.view_direction()) < 0.0 {
-                return;
+                continue;
             }
             let rank = if body.held {
                 0.0
@@ -937,14 +935,15 @@ impl Items {
             };
             if nearest
                 .as_ref()
-                .is_none_or(|(previous, _, _)| rank < *previous)
+                .is_none_or(|(previous, _)| rank < *previous)
             {
-                nearest = Some((rank, body, centre));
+                nearest = Some((rank, body));
             }
-        });
-        let Some((_, body, centre)) = nearest else {
+        }
+        let Some((_, body)) = nearest else {
             return;
         };
+        let centre = body.centre;
         let Some((_, instance, asset)) = self.authored.iter().find(|(key, _, _)| *key == body.key)
         else {
             return;
@@ -972,15 +971,15 @@ impl Items {
             key: body.key,
             instance,
             asset,
-            from: body.previous,
+            from: body.current,
             to: body.current,
             half_extents: body.half_extents,
             held: body.held,
             sleeping: body.sleeping,
             up_y: body.up_y,
-            path: Some(body.path()),
-            centre_path: Some(body.centre_path()),
-            path_times: Some(body.path_times()),
+            path: None,
+            centre_path: Some(std::slice::from_ref(&centre)),
+            path_times: None,
         };
         for (id, min, max, accepted) in game
             .entities()

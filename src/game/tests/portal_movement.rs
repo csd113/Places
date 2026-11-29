@@ -941,15 +941,15 @@ fn mixed_player_and_item_traces_compete_by_crossing_time() -> Result<(), String>
     items.for_each_trigger_body(|body| snapshot = Some(body));
     let body = snapshot.ok_or("missing moved item")?;
     let item = TriggerItem {
-        key: body.key,
+        key: body.physical.key,
         instance: "item",
         asset: "fixture",
         from: body.previous,
-        to: body.current,
-        half_extents: body.half_extents,
-        held: body.held,
-        sleeping: body.sleeping,
-        up_y: body.up_y,
+        to: body.physical.current,
+        half_extents: body.physical.half_extents,
+        held: body.physical.held,
+        sleeping: body.physical.sleeping,
+        up_y: body.physical.up_y,
         path: Some(body.path()),
         centre_path: Some(body.centre_path()),
         path_times: Some(body.path_times()),
