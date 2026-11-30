@@ -19,6 +19,7 @@ pub(super) enum Pending {
 }
 
 pub(super) enum Popup {
+    Open,
     Workspace,
     Help,
     PlayOptions,
@@ -208,6 +209,7 @@ impl Popup {
         match self {
             Self::Workspace => ui::workspace_popup(app, v, hits),
             Self::Help => ui::dock::help(v, hits),
+            Self::Open => super::projects::draw_open(v, hits),
             Self::PlayOptions => super::play_here::draw(v, hits),
             Self::WallSigns => super::signs::draw(app, v, hits),
             Self::Layers => super::focus::draw(app, v, hits),
@@ -363,32 +365,30 @@ impl App {
     fn perform(&mut self, pending: Pending, window: &Window) {
         match pending {
             Pending::Close => self.closing = true,
-            Pending::New | Pending::Open => {
-                if self.dialog_open {
-                    return;
-                }
-                let new = matches!(pending, Pending::New);
-                let sender = self.dialog_sender.clone();
-                let start = self
-                    .document
-                    .as_ref()
-                    .map(|document| document.root().to_path_buf())
-                    .or_else(|| {
-                        paths::user()
-                            .ok()
-                            .map(super::super::engine::paths::UserPaths::projects)
-                    });
-                sdl3::dialog::show_open_folder_dialog(
-                    start,
-                    false,
-                    window,
-                    Box::new(move |result, _filter| {
-                        let _sent = sender.send((super::DialogPurpose::Project(new), result));
-                    }),
-                );
-                self.dialog_open = true;
-            }
+            Pending::Open => self.popup = Some(Popup::Open),
+            Pending::New => self.choose_project_folder(window, true),
         }
+    }
+
+    pub(super) fn choose_project_folder(&mut self, window: &Window, new: bool) {
+        if self.dialog_open {
+            return;
+        }
+        let sender = self.dialog_sender.clone();
+        let start = self
+            .document
+            .as_ref()
+            .map(|document| document.root().to_path_buf())
+            .or_else(|| paths::user().ok().map(paths::UserPaths::projects));
+        sdl3::dialog::show_open_folder_dialog(
+            start,
+            false,
+            window,
+            Box::new(move |result, _filter| {
+                let _sent = sender.send((super::DialogPurpose::Project(new), result));
+            }),
+        );
+        self.dialog_open = true;
     }
 
     pub(super) fn library(&self, materials: bool) -> std::rc::Rc<[String]> {

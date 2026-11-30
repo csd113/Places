@@ -141,6 +141,8 @@ pub(super) enum Action {
     IgnoredFindings,
     New,
     Open,
+    OpenProjectFolder,
+    OpenJson,
     Save,
     Undo,
     Redo,

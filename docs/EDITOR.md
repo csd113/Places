@@ -20,9 +20,19 @@ inside the editor. Keep `places-map-compiler` beside it for final builds and use
 All tools share installation/user-path resolution and preserve the launch
 directory. `--asset-root`, `PLACES_ASSET_ROOT`, `PLACES_COMPILER`, and
 `PLACES_GAME` support explicit installations. Compiler/game paths are independent.
-New chooses a parent folder and creates a unique child; Open chooses a project
-folder. The default is the user's `projects/` folder. `--new` requires a new path.
-The starter contains a six-metre room and a built-in light.
+New chooses a parent folder and creates a unique child. Open lets you choose an
+existing project folder or a standalone JSON map. To bake a loose map, choose
+**Open > Standalone JSON map** (or **Paste JSON path**), confirm a new project
+folder, then click **Final build**. It writes the `.placesmap` next to the
+project's level JSON, leaving the original JSON alone. Current
+`places-level` revision 1 files are copied unchanged. Legacy JSON with no
+`schema` and `format_version: 3` gets the current header in the imported copy.
+Other legacy versions are refused. If the map needs other maps or scripts, open
+its owning project instead. **Project > Import JSON map** adds a standalone
+source to the current project instead of creating one.
+
+The default destination is in the user's `projects/` folder. `--new` requires
+a new path. The starter contains a six-metre room and a built-in light.
 
 | Control | Action |
 | --- | --- |

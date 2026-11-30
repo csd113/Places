@@ -934,3 +934,51 @@ fn explicit_physics_placement_round_trips_independent_lock_and_pickup() -> Resul
     }
     Ok(())
 }
+
+// The standalone Open path has no existing project. Protect the known header
+// upgrade, byte-for-byte current imports and refusal before publication. The
+// tracked Test Room differs from its 0.11.0 source only in these header fields.
+#[test]
+fn open_standalone_json_wraps_only_supported_sources() -> Result<(), String> {
+    let fixture = Fixture::new()?;
+    let fs_error = |error: std::io::Error| error.to_string();
+    let current = include_bytes!("../../../tests/fixtures/levels/test_room.json");
+    let mut raw: Value = serde_json::from_slice(current).map_err(|error| error.to_string())?;
+    let source = fixture.0.join("external.json");
+    fs::write(&source, current).map_err(fs_error)?;
+    let current_target = fixture.0.join("current");
+    let (_, current_upgraded) = Document::open_json_copy(&source, &current_target)?;
+    assert!(!current_upgraded);
+    assert_eq!(
+        fs::read(current_target.join("levels/test_room.json")).map_err(fs_error)?,
+        current
+    );
+
+    let header = raw.as_object_mut().ok_or("Expected a level object")?;
+    drop(header.remove("schema"));
+    drop(header.insert("format_version".into(), 3_u32.into()));
+    write_json(&source, &raw)?;
+    let original = fs::read(&source).map_err(fs_error)?;
+    let converted = fixture.0.join("converted");
+    let (opened, upgraded) = Document::open_json_copy(&source, &converted)?;
+    assert!(upgraded);
+    let expected = serde_json::from_slice::<Value>(current).map_err(|error| error.to_string())?;
+    assert_eq!(opened.raw(), &expected);
+    assert_eq!(fs::read(&source).map_err(fs_error)?, original);
+    assert!(Document::open_json_copy(&source, &converted).is_err());
+    assert_eq!(Document::open(&converted)?.raw(), &expected);
+
+    let refused = fixture.0.join("refused");
+    for bytes in [
+        br#"{"format_version":2,"id":"too_old"}"#.as_slice(),
+        br#"{"schema":"alien","format_version":3,"id":"unknown"}"#,
+        br#"{"format_version":3,"id":"no_spawn","name":"Broken"}"#,
+        br#"{"format_version":3,"format_version":3}"#,
+    ] {
+        fs::write(&source, bytes).map_err(fs_error)?;
+        assert!(Document::open_json_copy(&source, &refused).is_err());
+        assert!(!refused.exists());
+        assert_eq!(fs::read(&source).map_err(fs_error)?, bytes);
+    }
+    Ok(())
+}
