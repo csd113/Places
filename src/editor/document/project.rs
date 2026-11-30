@@ -4,41 +4,140 @@ use crate::engine::project::{
     MANIFEST_NAME, ProjectFolder, ProjectLevel, ProjectManifest, ProjectPath,
 };
 use std::io::Write as _;
+use std::path::Path;
 
-impl Document {
-    /// Imports one standalone JSON map under its existing stable ID. Original
-    /// bytes, unknown fields and per-placement intent remain unchanged. The
-    /// source is declared only after complete validated, no-replace publication.
-    ///
-    /// # Errors
-    /// Refuses duplicate IDs/files, invalid source, undeclared destinations and
-    /// external script dependencies. A selection error can follow a successful commit.
-    pub fn import_level(&mut self, source: &std::path::Path) -> Result<String, String> {
-        let bytes = crate::engine::project::read_bounded_file(
-            source,
-            crate::engine::level::MAX_LEVEL_JSON_BYTES,
-        )?;
-        let level = member_publication::standalone_level(&bytes)
-            .map_err(|error| format!("{}: {error}", source.display()))?;
-        let id = &level.id;
-        let mut manifest = self.manifest().clone();
-        let target = ProjectPath::new(format!("levels/{id}.json"))?;
-        manifest.levels.push(ProjectLevel {
-            id: id.to_owned(),
-            source: target.clone(),
+use crate::engine::level::{LEVEL_FORMAT_VERSION, LEVEL_SCHEMA, LevelDef, MAX_LEVEL_JSON_BYTES};
+
+struct StandaloneImport {
+    bytes: Vec<u8>,
+    level: LevelDef,
+    upgraded: bool,
+}
+
+impl StandaloneImport {
+    fn read(path: &Path) -> Result<Self, String> {
+        let read = || {
+            let mut bytes = crate::engine::project::read_bounded_file(path, MAX_LEVEL_JSON_BYTES)?;
+            if super::source::opening_charge(&bytes)? > super::MAX_DOCUMENT_HEAP_CHARGE {
+                return Err(super::document_memory_error());
+            }
+            let mut raw = crate::engine::project::source::read_raw_level_source(&bytes)?;
+            let upgraded = if let Some(object) = raw.as_object_mut()
+                && !object.contains_key("schema")
+            {
+                // The October 2026 revision reset changed only this header in
+                // the format-3 authored sources. Do not guess earlier layouts.
+                if object
+                    .get("format_version")
+                    .and_then(serde_json::Value::as_u64)
+                    != Some(3)
+                    || object.contains_key("room")
+                {
+                    return Err("Unsupported legacy level header. Only standalone format 3 can be upgraded to places-level revision 1.".into());
+                }
+                drop(object.insert("schema".into(), LEVEL_SCHEMA.into()));
+                drop(object.insert("format_version".into(), LEVEL_FORMAT_VERSION.into()));
+                bytes = persistence::scene_bytes(&raw, true)?;
+                true
+            } else {
+                false
+            };
+            let level = member_publication::standalone_level(&bytes)?;
+            Ok(Self {
+                bytes,
+                level,
+                upgraded,
+            })
+        };
+        read().map_err(|error| format!("{}: {error}", path.display()))
+    }
+
+    fn member(&self) -> Result<ProjectLevel, String> {
+        let level = &self.level;
+        Ok(ProjectLevel {
+            id: level.id.clone(),
+            source: ProjectPath::new(format!("levels/{}.json", level.id))?,
             display_name: level.name.clone(),
             description: String::new(),
             thumbnail: None,
             scripts: Vec::new(),
-        });
+        })
+    }
+}
+
+impl Document {
+    /// Imports one standalone JSON map under its stable ID. Current authored
+    /// bytes are unchanged. A supported legacy header is upgraded in the copy.
+    ///
+    /// # Errors
+    /// Refuses duplicate IDs/files, invalid source, undeclared destinations and
+    /// external script dependencies. A selection error can follow a successful commit.
+    pub fn import_level(&mut self, source: &Path) -> Result<String, String> {
+        let imported = StandaloneImport::read(source)?;
+        let mut manifest = self.manifest().clone();
+        let member = imported.member()?;
+        let target = member.source.clone();
+        manifest.levels.push(member);
         manifest.validate()?;
-        for destination in &level.transitions {
+        for destination in &imported.level.transitions {
             let _declared = manifest.level(Some(destination))?;
         }
         self.save_all()?;
-        self.publish_member(&manifest, &target, &bytes, Some(&level))?;
-        self.select_published_level(id)?;
-        Ok(level.id)
+        self.publish_member(&manifest, &target, &imported.bytes, Some(&imported.level))?;
+        self.select_published_level(&imported.level.id)?;
+        Ok(imported.level.id)
+    }
+
+    pub(in crate::editor) fn open_json_copy(
+        source: &Path,
+        target: &Path,
+    ) -> Result<(Self, bool), String> {
+        let imported = StandaloneImport::read(source)?;
+        if !imported.level.transitions.is_empty() {
+            return Err("This map declares destinations in an owning project. Open that project folder or import into a project containing those maps.".into());
+        }
+        let level = &imported.level;
+        let member = imported.member()?;
+        let manifest = ProjectManifest {
+            schema: crate::engine::project::PROJECT_SCHEMA.into(),
+            project_format: crate::engine::project::PROJECT_FORMAT_VERSION,
+            package_version: level.package_version,
+            id: level.id.clone(),
+            name: level.name.clone(),
+            author: level.author.clone(),
+            description: String::new(),
+            thumbnail: None,
+            entry_level: level.id.clone(),
+            menu_entry_only: false,
+            levels: vec![member],
+            scripts: Vec::new(),
+        };
+        manifest.validate()?;
+        let manifest_bytes =
+            serde_json::to_vec_pretty(&manifest).map_err(|error| error.to_string())?;
+        let staging = crate::engine::package::archive::create_temporary_directory(target)?;
+        let result = (|| {
+            std::fs::create_dir(staging.join("levels")).map_err(|error| error.to_string())?;
+            persistence::atomic_create(
+                &staging.join(manifest.level(None)?.source.as_str()),
+                &imported.bytes,
+            )?;
+            drop(super::game_modes::publish_copy(&staging, level)?);
+            persistence::atomic_create(&staging.join(MANIFEST_NAME), &manifest_bytes)?;
+            drop(Self::open(&staging)?);
+            crate::engine::package::archive::rename_noreplace(&staging, target)
+                .map_err(|error| format!("Could not create project {}: {error}", target.display()))
+        })();
+        if let Err(error) = result {
+            return match std::fs::remove_dir_all(&staging) {
+                Ok(()) => Err(error),
+                Err(cleanup) => Err(format!(
+                    "{error}; could not clean staging {}: {cleanup}",
+                    staging.display()
+                )),
+            };
+        }
+        Self::open(target).map(|document| (document, imported.upgraded))
     }
 
     /// Updates explicit permitted destinations in the ordinary per-level history.

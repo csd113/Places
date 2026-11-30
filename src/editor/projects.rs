@@ -23,6 +23,8 @@ pub(super) enum Field {
     Export,
     Import,
     ImportJson,
+    OpenFilePath,
+    JsonDestination,
     Destination,
     Transitions,
 }
@@ -45,6 +47,8 @@ impl Field {
             | Self::Export
             | Self::Import
             | Self::ImportJson
+            | Self::OpenFilePath
+            | Self::JsonDestination
             | Self::Destination
             | Self::Transitions => Err("This project operation is not a metadata field".into()),
         }
@@ -70,6 +74,8 @@ impl Field {
             | Self::AddLevel
             | Self::Import
             | Self::ImportJson
+            | Self::OpenFilePath
+            | Self::JsonDestination
             | Self::Destination => String::new(),
         }
     }
@@ -85,10 +91,30 @@ impl Field {
             Self::AddLevel => "New level stable ID (lowercase letters, digits, _ or -)",
             Self::Export => "Export complete project to .placesmap",
             Self::Import => "Recover editable sources from project .placesmap",
-            Self::ImportJson => "Import standalone JSON map (keeps its stable ID and source bytes)",
+            Self::ImportJson => "Import standalone JSON into this project (keeps its stable ID)",
+            Self::OpenFilePath => "Standalone JSON map file path",
+            Self::JsonDestination => {
+                "Create a NEW project folder for this map (original untouched)"
+            }
             Self::Transitions => "Allowed destinations for this level (comma-separated stable IDs)",
             Self::Destination => "Recover into NEW folder (existing folders are refused)",
         }
+    }
+}
+
+pub(super) fn draw_open(v: &mut Vec<crate::engine::render::Vertex>, hits: &mut Vec<Hit>) {
+    ui::text(v, "OPEN EXISTING CONTENT", 140.0, 80.0, ui::INK, 60);
+    for (y, label, action) in [
+        (98.0, "Project folder", Action::OpenProjectFolder),
+        (118.0, "Standalone JSON map", Action::OpenJson),
+        (
+            138.0,
+            "Paste JSON path",
+            Action::ProjectField(Field::OpenFilePath),
+        ),
+        (181.0, "Cancel", Action::ClosePopup),
+    ] {
+        ui::popup_button(v, hits, [140.0, y, 240.0, 15.0], label, action);
     }
 }
 
@@ -427,6 +453,8 @@ impl App {
         window: &sdl3::video::Window,
     ) -> Result<bool, String> {
         match action {
+            Action::OpenProjectFolder => self.choose_project_folder(window, false),
+            Action::OpenJson => self.choose_json(window)?,
             Action::Thumbnail => {
                 self.refresh_thumbnail_preview();
                 self.popup = Some(Popup::Thumbnail);
@@ -516,6 +544,12 @@ impl App {
         };
         let field = *source_field;
         let value = source_value.clone();
+        if field == Field::OpenFilePath {
+            return self.choose_json_destination(PathBuf::from(value));
+        }
+        if field == Field::JsonDestination {
+            return self.open_json_copy(Path::new(&value));
+        }
         if field == Field::Import {
             let source = PathBuf::from(value);
             let index = crate::engine::package::project::inspect(&source)?
@@ -591,7 +625,7 @@ impl App {
                 self.popup = None;
                 return Ok(());
             }
-            Field::Import | Field::Destination => {
+            Field::Import | Field::Destination | Field::OpenFilePath | Field::JsonDestination => {
                 return Err("Invalid project operation state".into());
             }
         }
@@ -752,6 +786,66 @@ impl App {
                 self.status = format!("Image preview: {error}");
             }
         }
+    }
+
+    fn open_json_copy(&mut self, path: &Path) -> Result<(), String> {
+        let source = self
+            .json_import
+            .as_deref()
+            .ok_or("Choose a JSON map first")?;
+        let (document, upgraded) = crate::editor::Document::open_json_copy(source, path)?;
+        self.json_import = None;
+        self.install_document(document);
+        self.status = if upgraded {
+            format!(
+                "Opened legacy format 3 as a revision 1 project: {}",
+                path.display()
+            )
+        } else {
+            format!("Opened JSON map in a new project: {}", path.display())
+        };
+        Ok(())
+    }
+
+    fn choose_json(&mut self, window: &sdl3::video::Window) -> Result<(), String> {
+        if self.dialog_open {
+            return Ok(());
+        }
+        let sender = self.dialog_sender.clone();
+        sdl3::dialog::show_open_file_dialog(
+            &[sdl3::dialog::DialogFileFilter {
+                name: "Standalone JSON map",
+                pattern: "json",
+            }],
+            None::<&Path>,
+            false,
+            window,
+            Box::new(move |result, _filter| {
+                let _sent = sender.send((super::DialogPurpose::Json, result));
+            }),
+        )
+        .map_err(|error| format!("File picker: {error}"))?;
+        self.dialog_open = true;
+        Ok(())
+    }
+
+    pub(super) fn choose_json_destination(&mut self, source: PathBuf) -> Result<(), String> {
+        if source
+            .extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_none_or(|ext| !ext.eq_ignore_ascii_case("json"))
+        {
+            return Err("Choose a standalone .json map".into());
+        }
+        let parent = crate::engine::paths::user()?.projects();
+        let stem = source.file_stem().ok_or("Choose a named JSON map")?;
+        let destination = parent.join(format!("{}-project", stem.to_string_lossy()));
+        self.json_import = Some(source);
+        self.popup = Some(Popup::ProjectText {
+            field: Field::JsonDestination,
+            value: destination.display().to_string(),
+        });
+        Ok(())
     }
 
     fn choose_thumbnail(&mut self, window: &sdl3::video::Window) -> Result<(), String> {

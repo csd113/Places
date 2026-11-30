@@ -222,7 +222,7 @@ impl io::Write for SceneBytes {
     }
 }
 
-fn scene_bytes(raw: &Value, trailing_newline: bool) -> Result<Vec<u8>, String> {
+pub(super) fn scene_bytes(raw: &Value, trailing_newline: bool) -> Result<Vec<u8>, String> {
     let mut pretty =
         SceneBytes::new(MAX_LEVEL_JSON_BYTES.saturating_sub(u64::from(trailing_newline)));
     match serde_json::to_writer_pretty(&mut pretty, raw) {
