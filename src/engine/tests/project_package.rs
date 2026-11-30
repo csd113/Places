@@ -923,3 +923,57 @@ fn owned_staging_does_not_descend_into_an_unrecorded_directory() -> Result<(), S
     );
     Ok(())
 }
+
+// A source-bearing package targeting a verified older compiler is editable,
+// but neither player admission nor normal package validation is relaxed.
+#[test]
+fn editor_recovers_previous_target_without_admitting_it_to_player() -> Result<(), String> {
+    let mut fixture = fixture_with_menu_policy(true)?;
+    fixture.index.places_version = "0.13.1".into();
+    for member in &mut fixture.index.levels {
+        let previous = member
+            .records
+            .get("manifest.json")
+            .ok_or("Missing manifest")?
+            .clone();
+        let mut manifest: serde_json::Value = serde_json::from_slice(
+            fixture
+                .blobs
+                .get(&previous)
+                .ok_or("Missing manifest bytes")?,
+        )
+        .map_err(|error| error.to_string())?;
+        drop(
+            manifest
+                .as_object_mut()
+                .ok_or("Expected a manifest object")?
+                .insert(
+                    "places_version".into(),
+                    fixture.index.places_version.clone().into(),
+                ),
+        );
+        let manifest_bytes = serde_json::to_vec(&manifest).map_err(|error| error.to_string())?;
+        drop(member.records.insert(
+            "manifest.json".into(),
+            blob(&mut fixture.blobs, manifest_bytes),
+        ));
+        drop(fixture.blobs.remove(&previous));
+    }
+    let archive = fixture.write()?;
+    let original = hash::sha256_file(&archive)?;
+    assert!(world::open_level(&archive, "second").is_err());
+    assert!(project::validate(&archive, &|| Ok(())).is_err());
+
+    let recovered = fixture.root.join("opened");
+    let fingerprint = project::recover_for_editor(&archive, &recovered, &|| Ok(()))?;
+    assert_eq!(project::editor_package_index(&archive)?.1, fingerprint);
+    for (path, record) in &fixture.index.sources {
+        let bytes = fs::read(recovered.join(path.as_str())).map_err(|error| error.to_string())?;
+        assert_eq!(
+            &bytes,
+            fixture.blobs.get(record).ok_or("Missing source record")?
+        );
+    }
+    assert_eq!(hash::sha256_file(&archive)?, original);
+    Ok(())
+}

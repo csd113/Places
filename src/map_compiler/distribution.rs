@@ -34,14 +34,24 @@ pub(super) fn operation_report(request: &BuildRequest) -> BuildReport {
 /// # Errors
 /// Returns project/build errors, unsafe output conflicts or cancellation.
 pub fn export(request: &BuildRequest) -> Result<BuildReport, String> {
+    export_with_expectation(request, None)
+}
+
+pub(super) fn export_with_expectation(
+    request: &BuildRequest,
+    expected_index: Option<&str>,
+) -> Result<BuildReport, String> {
     crate::engine::paths::configure_assets(&request.asset_root)?;
     let scope = progress::BuildScope::start(&request.source, Some("project export"));
-    let result = export_inner(request);
+    let result = export_inner(request, expected_index);
     scope.finish(&result);
     result
 }
 
-fn export_inner(request: &BuildRequest) -> Result<BuildReport, String> {
+fn export_inner(
+    request: &BuildRequest,
+    expected_index: Option<&str>,
+) -> Result<BuildReport, String> {
     let started = std::time::Instant::now();
     let assets = AssetInputs::read(crate::engine::paths::assets()?)?;
     let _asset_scope = assets.scope();
@@ -51,7 +61,7 @@ fn export_inner(request: &BuildRequest) -> Result<BuildReport, String> {
         .project()
         .ok_or("Expected captured project sources")?;
     let folder = &inputs.folder;
-    check_destination(&request.out, &folder.manifest().id)?;
+    check_destination(&request.out, &folder.manifest().id, expected_index)?;
     publication_guard.check()?;
     let check_publication = || publication_guard.check_assets(&assets);
     if !request.force
@@ -59,7 +69,7 @@ fn export_inner(request: &BuildRequest) -> Result<BuildReport, String> {
         && project_is_current(request, inputs, &members, &assets)?
     {
         check_publication()?;
-        return current_project_report(request, started);
+        return current_project_report(request, started, expected_index);
     }
     let staging = archive::OwnedStaging::reserve(&request.out)?;
     let result = (|| {
@@ -156,8 +166,10 @@ fn capture_export(
 fn current_project_report(
     request: &BuildRequest,
     started: std::time::Instant,
+    expected_index: Option<&str>,
 ) -> Result<BuildReport, String> {
     let mut report = operation_report(request);
+    report.fingerprint = expected_index.unwrap_or_default().into();
     report.rebuilt = false;
     report.reuse_reason =
         "Complete project sources, level dependencies and all records verified".into();
@@ -278,9 +290,12 @@ fn project_is_current(
     assets: &AssetInputs,
 ) -> Result<bool, String> {
     let mut reader = super::open_package(&request.out)?;
-    let Some(index) = project::read_index(&mut reader)? else {
+    let Some(index) = project::read_index_metadata(&mut reader)? else {
         return Ok(false);
     };
+    if index.places_version != crate::engine::package::release::PLACES_VERSION {
+        return Ok(false);
+    }
     if index.project != *inputs.folder.manifest() || index.sources.len() != inputs.files.len() {
         return Ok(false);
     }
@@ -380,7 +395,19 @@ fn build_staged(
     Ok(report)
 }
 
-fn check_destination(output: &std::path::Path, id: &str) -> Result<(), String> {
+fn check_destination(
+    output: &std::path::Path,
+    id: &str,
+    expected_index: Option<&str>,
+) -> Result<(), String> {
+    if let Some(expected) = expected_index {
+        let (index, actual) = project::editor_package_index(output)
+            .map_err(|error| format!("Cannot update the opened package: {error}"))?;
+        if expected != actual || index.project.id != id {
+            return Err("The opened package changed outside the editor; original retained. Reopen it before updating.".into());
+        }
+        return Ok(());
+    }
     if output.extension().is_none_or(|e| e != "placesmap") {
         return Err("Project export requires a .placesmap output".into());
     }
@@ -474,6 +501,21 @@ pub fn recover(request: &BuildRequest) -> Result<BuildReport, String> {
     let scope = progress::BuildScope::start(&request.source, Some("source recovery"));
     let result = project::recover(&request.source, &request.out, &progress::check_cancelled)
         .map(|()| operation_report(request));
+    scope.finish(&result);
+    result
+}
+
+pub(super) fn recover_for_editor(request: &BuildRequest) -> Result<BuildReport, String> {
+    crate::engine::paths::configure_assets(&request.asset_root)?;
+    let scope = progress::BuildScope::start(&request.source, Some("source recovery"));
+    let result =
+        project::recover_for_editor(&request.source, &request.out, &progress::check_cancelled).map(
+            |fingerprint| {
+                let mut report = operation_report(request);
+                report.fingerprint = fingerprint;
+                report
+            },
+        );
     scope.finish(&result);
     result
 }
