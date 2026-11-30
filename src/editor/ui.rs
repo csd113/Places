@@ -142,7 +142,7 @@ pub(super) enum Action {
     New,
     Open,
     OpenProjectFolder,
-    OpenJson,
+    OpenMapFile,
     Save,
     Undo,
     Redo,

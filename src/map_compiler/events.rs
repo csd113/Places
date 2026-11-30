@@ -100,6 +100,7 @@ pub(super) fn build(
     request: &BuildRequest,
     operation: &str,
     compact: bool,
+    expected_index: Option<&str>,
 ) -> Result<BuildReport, Failure> {
     emit(&Event::Started {
         protocol: PROTOCOL,
@@ -136,7 +137,10 @@ pub(super) fn build(
         .map_err(|error| Failure::Failed(format!("could not start compiler control: {error}")))?;
     let result = std::thread::scope(|scope| {
         let build = scope.spawn(|| match operation {
-            "export-project" => super::distribution::export(request),
+            "export-project" => {
+                super::distribution::export_with_expectation(request, expected_index)
+            }
+            "open-project-package" => super::distribution::recover_for_editor(request),
             "check-project" => super::distribution::check(request),
             "import-project" => super::distribution::recover(request),
             "optimize-storage" if compact => super::storage::optimize_compact(request),

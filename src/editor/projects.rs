@@ -11,6 +11,8 @@ use super::{
     ui::{self, Action, Hit},
 };
 
+pub(super) use super::package_session::PackageSession;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Field {
     LevelTitle,
@@ -32,6 +34,8 @@ pub(super) enum Operation {
     Export,
     Import,
     Check,
+    OpenPackage(PackageSession),
+    UpdatePackage(Option<super::actions::Pending>),
 }
 
 impl Field {
@@ -92,7 +96,7 @@ impl Field {
             Self::Export => "Export complete project to .placesmap",
             Self::Import => "Recover editable sources from project .placesmap",
             Self::ImportJson => "Import standalone JSON into this project (keeps its stable ID)",
-            Self::OpenFilePath => "Standalone JSON map file path",
+            Self::OpenFilePath => "Standalone .json or source-bearing .placesmap file path",
             Self::JsonDestination => {
                 "Create a NEW project folder for this map (original untouched)"
             }
@@ -106,10 +110,10 @@ pub(super) fn draw_open(v: &mut Vec<crate::engine::render::Vertex>, hits: &mut V
     ui::text(v, "OPEN EXISTING CONTENT", 140.0, 80.0, ui::INK, 60);
     for (y, label, action) in [
         (98.0, "Project folder", Action::OpenProjectFolder),
-        (118.0, "Standalone JSON map", Action::OpenJson),
+        (118.0, "JSON map or .placesmap", Action::OpenMapFile),
         (
             138.0,
-            "Paste JSON path",
+            "Paste map file path",
             Action::ProjectField(Field::OpenFilePath),
         ),
         (181.0, "Cancel", Action::ClosePopup),
@@ -307,7 +311,7 @@ fn draw_project(app: &App, v: &mut Vec<crate::engine::render::Vertex>, hits: &mu
                 },
             );
         }
-        draw_level(doc, v, hits);
+        draw_level(doc, app.package_session.is_some(), v, hits);
     } else {
         ui::popup_button(
             v,
@@ -327,8 +331,20 @@ fn draw_project(app: &App, v: &mut Vec<crate::engine::render::Vertex>, hits: &mu
     );
 }
 
+const fn project_export_control(opened_package: bool) -> (&'static str, Action) {
+    if opened_package {
+        ("Update opened package", Action::Build)
+    } else {
+        (
+            "Export all levels + sources",
+            Action::ProjectField(Field::Export),
+        )
+    }
+}
+
 fn draw_level(
     doc: &super::document::Document,
+    opened_package: bool,
     v: &mut Vec<crate::engine::render::Vertex>,
     hits: &mut Vec<Hit>,
 ) {
@@ -384,11 +400,9 @@ fn draw_level(
         },
         Action::MapSaving,
     );
+    let (export_label, export_action) = project_export_control(opened_package);
     for (row, (label, action)) in [
-        (
-            "Export all levels + sources",
-            Action::ProjectField(Field::Export),
-        ),
+        (export_label, export_action),
         (
             "Recover editable project",
             Action::ProjectField(Field::Import),
@@ -454,7 +468,7 @@ impl App {
     ) -> Result<bool, String> {
         match action {
             Action::OpenProjectFolder => self.choose_project_folder(window, false),
-            Action::OpenJson => self.choose_json(window)?,
+            Action::OpenMapFile => self.choose_map_file(window)?,
             Action::Thumbnail => {
                 self.refresh_thumbnail_preview();
                 self.popup = Some(Popup::Thumbnail);
@@ -545,25 +559,13 @@ impl App {
         let field = *source_field;
         let value = source_value.clone();
         if field == Field::OpenFilePath {
-            return self.choose_json_destination(PathBuf::from(value));
+            return self.open_map_file(PathBuf::from(value));
         }
         if field == Field::JsonDestination {
             return self.open_json_copy(Path::new(&value));
         }
         if field == Field::Import {
-            let source = PathBuf::from(value);
-            let index = crate::engine::package::project::inspect(&source)?
-                .ok_or("Ordinary compiled maps have no editable project sources")?;
-            let destination = source
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join(format!("{}-recovered", index.project.id));
-            self.project_import = Some(source);
-            self.popup = Some(Popup::ProjectText {
-                field: Field::Destination,
-                value: destination.display().to_string(),
-            });
-            return Ok(());
+            return self.choose_recovery_destination(PathBuf::from(value));
         }
         if field == Field::Destination {
             if self
@@ -788,6 +790,21 @@ impl App {
         }
     }
 
+    fn choose_recovery_destination(&mut self, source: PathBuf) -> Result<(), String> {
+        let index = crate::engine::package::project::inspect(&source)?
+            .ok_or("Compiled single maps have no editable sources. Open the original JSON or project, or use a package exported with sources.")?;
+        let destination = source
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(format!("{}-recovered", index.project.id));
+        self.project_import = Some(source);
+        self.popup = Some(Popup::ProjectText {
+            field: Field::Destination,
+            value: destination.display().to_string(),
+        });
+        Ok(())
+    }
+
     fn open_json_copy(&mut self, path: &Path) -> Result<(), String> {
         let source = self
             .json_import
@@ -807,21 +824,21 @@ impl App {
         Ok(())
     }
 
-    fn choose_json(&mut self, window: &sdl3::video::Window) -> Result<(), String> {
+    fn choose_map_file(&mut self, window: &sdl3::video::Window) -> Result<(), String> {
         if self.dialog_open {
             return Ok(());
         }
         let sender = self.dialog_sender.clone();
         sdl3::dialog::show_open_file_dialog(
             &[sdl3::dialog::DialogFileFilter {
-                name: "Standalone JSON map",
-                pattern: "json",
+                name: "Places maps (JSON or .placesmap)",
+                pattern: "json;placesmap",
             }],
             None::<&Path>,
             false,
             window,
             Box::new(move |result, _filter| {
-                let _sent = sender.send((super::DialogPurpose::Json, result));
+                let _sent = sender.send((super::DialogPurpose::MapFile, result));
             }),
         )
         .map_err(|error| format!("File picker: {error}"))?;
@@ -829,14 +846,21 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn choose_json_destination(&mut self, source: PathBuf) -> Result<(), String> {
-        if source
+    pub(super) fn open_map_file(&mut self, source: PathBuf) -> Result<(), String> {
+        let extension = source
             .extension()
             .and_then(std::ffi::OsStr::to_str)
-            .is_none_or(|ext| !ext.eq_ignore_ascii_case("json"))
-        {
-            return Err("Choose a standalone .json map".into());
+            .unwrap_or_default();
+        if extension == "placesmap" {
+            return self.open_package(&source);
         }
+        if !extension.eq_ignore_ascii_case("json") {
+            return Err("Choose a standalone .json or source-bearing .placesmap file".into());
+        }
+        self.choose_json_destination(source)
+    }
+
+    fn choose_json_destination(&mut self, source: PathBuf) -> Result<(), String> {
         let parent = crate::engine::paths::user()?.projects();
         let stem = source.file_stem().ok_or("Choose a named JSON map")?;
         let destination = parent.join(format!("{}-project", stem.to_string_lossy()));

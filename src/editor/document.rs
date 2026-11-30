@@ -56,6 +56,7 @@ pub struct Document {
     scripts: BTreeMap<String, scripts::ScriptDocument>,
     manifest_bytes: Vec<u8>,
     recovery_notice: Option<String>,
+    pub(super) published_edits: bool,
     selected: LevelDocument,
     other_levels: BTreeMap<String, LevelDocument>,
     heap_budget: usize,
@@ -184,6 +185,7 @@ impl Document {
             scripts: BTreeMap::new(),
             manifest_bytes,
             recovery_notice: None,
+            published_edits: false,
             selected,
             other_levels: BTreeMap::new(),
             heap_budget,
@@ -702,9 +704,9 @@ impl Document {
         let published = prepared
             .into_iter()
             .try_for_each(|(document, bytes)| document.save(&self.project, bytes, &mut progress));
-        published
-            .and_then(|()| self.save_scripts(&mut progress))
-            .map_err(|error| progress.report_failure(self.root(), error))
+        let result = published.and_then(|()| self.save_scripts(&mut progress));
+        self.published_edits |= !progress.saved.is_empty();
+        result.map_err(|error| progress.report_failure(self.root(), error))
     }
 
     fn preflight(&self) -> Result<(), String> {

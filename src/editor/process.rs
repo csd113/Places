@@ -118,6 +118,16 @@ impl CompileJob {
         source: &Path,
         output: &Path,
     ) -> Result<Self, String> {
+        Self::project_operation(tools, operation, source, output, None)
+    }
+
+    pub(super) fn project_operation(
+        tools: &ToolPaths,
+        operation: &str,
+        source: &Path,
+        output: &Path,
+        expected_index: Option<&str>,
+    ) -> Result<Self, String> {
         let mut command = tool_command(&tools.compiler)?;
         let _configured = command
             .arg(operation)
@@ -132,6 +142,9 @@ impl CompileJob {
         if operation == "export-project" {
             let _variants = command.arg("--variants").arg("static,full");
         }
+        if let Some(expected) = expected_index {
+            let _check = command.arg("--expect-project-index").arg(expected);
+        }
         Ok(Self {
             process: CapturedChild::spawn(&mut command, StopPolicy::Cooperative, true)?,
             output: output.into(),
@@ -139,8 +152,11 @@ impl CompileJob {
             diagnostics: String::new(),
             finished: false,
             scope: match operation {
+                "export-project" if expected_index.is_some() => {
+                    "Update opened .placesmap / each level in turn"
+                }
                 "export-project" => "Complete project export / each level in turn",
-                "import-project" => "Complete project source recovery",
+                "import-project" | "open-project-package" => "Complete project source recovery",
                 "check-project" => "Complete project validation",
                 _ => "Compiler operation",
             }
