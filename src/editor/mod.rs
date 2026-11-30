@@ -64,6 +64,7 @@ use actions::Popup;
 
 enum DialogPurpose {
     Project(bool),
+    Json,
     Thumbnail,
 }
 type DialogResult = (DialogPurpose, Result<Vec<PathBuf>, DialogError>);
@@ -107,6 +108,7 @@ struct App {
     escalator: Option<escalators::Draft>,
     project_operation: Option<projects::Operation>,
     project_import: Option<PathBuf>,
+    json_import: Option<PathBuf>,
     sign_artwork: usize,
     selected: Option<ObjectId>,
     translation: Option<dragging::Translation>,
@@ -162,6 +164,11 @@ impl App {
     }
     fn load(&mut self, path: &Path) -> Result<(), String> {
         let document = Document::open_with_recovery(path)?;
+        self.install_document(document);
+        Ok(())
+    }
+
+    fn install_document(&mut self, document: Document) {
         if let Some(player) = self
             .play
             .as_mut()
@@ -211,7 +218,6 @@ impl App {
                 )
             },
         );
-        Ok(())
     }
 
     // Object indices and authoring drafts belong to one map identity. Layer
@@ -421,35 +427,26 @@ impl App {
     fn dialogs(&mut self) {
         while let Ok((purpose, selection)) = self.dialog_receiver.try_recv() {
             self.dialog_open = false;
-            if matches!(purpose, DialogPurpose::Thumbnail) {
-                let result = selection
-                    .map_err(|error| error.to_string())
-                    .and_then(|paths| {
-                        if let Some(path) = paths.first() {
-                            self.document
-                                .as_mut()
-                                .ok_or("Open a project first")?
-                                .attach_thumbnail(path)?;
-                            self.refresh_thumbnail_preview();
-                        }
-                        Ok(())
-                    });
-                self.report(result);
-                continue;
-            }
-            let new = matches!(purpose, DialogPurpose::Project(true));
             match selection {
                 Ok(paths) => {
                     if let Some(path) = paths.first() {
-                        let result = if new {
-                            self.create_project(&actions::new_project_path(path))
-                        } else {
-                            self.load(path)
+                        let result = match purpose {
+                            DialogPurpose::Project(true) => {
+                                self.create_project(&actions::new_project_path(path))
+                            }
+                            DialogPurpose::Project(false) => self.load(path),
+                            DialogPurpose::Json => self.choose_json_destination(path.clone()),
+                            DialogPurpose::Thumbnail => self
+                                .document
+                                .as_mut()
+                                .ok_or_else(|| "Open a project first".to_owned())
+                                .and_then(|document| document.attach_thumbnail(path))
+                                .map(|()| self.refresh_thumbnail_preview()),
                         };
                         self.report(result);
                     }
                 }
-                Err(error) => self.status = format!("File picker: {error}"),
+                Err(error) => self.report(Err(format!("File picker: {error}"))),
             }
         }
     }
@@ -584,6 +581,7 @@ fn create_app(
         escalator: None,
         project_operation: None,
         project_import: None,
+        json_import: None,
         sign_artwork: 0,
         selected: None,
         translation: None,
@@ -595,7 +593,7 @@ fn create_app(
         ui_return_focus: None,
         dock: ui::dock::State::default(),
         thumbnail_image: None,
-        status: "New: choose a parent folder. Open: choose an existing project folder.".into(),
+        status: "New creates a project. Open an existing project or a standalone JSON map.".into(),
         view: ViewOptions {
             grid: true,
             snap: true,
