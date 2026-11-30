@@ -263,7 +263,7 @@ fn parse_options(args: &[String]) -> Result<Options, CliError> {
             Some("--force") => {
                 index = index.saturating_add(1);
             }
-            Some("--out" | "--package") => {
+            Some("--out" | "--package" | "--expect-project-index") => {
                 if args.get(index.saturating_add(1)).is_none() {
                     return Err(CliError::Usage(format!(
                         "{} needs a value",
@@ -356,6 +356,7 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
         "--package",
         "--progress",
         "--level",
+        "--expect-project-index",
     ];
     let mut it = rest.iter();
     while let Some(arg) = it.next() {
@@ -377,6 +378,16 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
         }
     }
     let options = parse_options(&option_args)?;
+    let expected_index = option_value(&option_args, "--expect-project-index");
+    if let Some(value) = expected_index.as_deref()
+        && (command != "export-project"
+            || value.len() != 64
+            || !value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return Err(CliError::Usage(
+            "--expect-project-index requires export-project and an index SHA-256".into(),
+        ));
+    }
     if matches!(options.storage_profile, StorageProfile::Compact)
         && !matches!(command, "build" | "export-project" | "optimize-storage")
     {
@@ -387,7 +398,12 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
     if options.events
         && (!matches!(
             command,
-            "build" | "export-project" | "import-project" | "check-project" | "optimize-storage"
+            "build"
+                | "export-project"
+                | "import-project"
+                | "open-project-package"
+                | "check-project"
+                | "optimize-storage"
         ) || options.json)
     {
         return Err(CliError::Usage(
@@ -430,7 +446,11 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
             )?;
             Ok(())
         }
-        "build" | "export-project" | "import-project" | "optimize-storage" => {
+        "build"
+        | "export-project"
+        | "import-project"
+        | "open-project-package"
+        | "optimize-storage" => {
             if positional.len() != 1
                 || (command != "build" && option_value(&option_args, "--out").is_none())
             {
@@ -467,6 +487,7 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                     &request,
                     command,
                     matches!(options.storage_profile, StorageProfile::Compact),
+                    expected_index.as_deref(),
                 )
                 .map_err(|failure| match failure {
                     compiler::events::Failure::Failed(error) => CliError::Failure(error),
@@ -481,7 +502,11 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
             }
             let session = Session::start(options.progress)?;
             let result = match command {
-                "export-project" => compiler::distribution::export(&request),
+                "export-project" => compiler::distribution::export_with_expectation(
+                    &request,
+                    expected_index.as_deref(),
+                ),
+                "open-project-package" => compiler::distribution::recover_for_editor(&request),
                 "optimize-storage"
                     if matches!(options.storage_profile, StorageProfile::Compact) =>
                 {
@@ -549,12 +574,11 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                     capture_probes: false,
                     compact: false,
                 };
-                let report = compiler::events::build(&request, "check-project", false).map_err(
-                    |failure| match failure {
+                let report = compiler::events::build(&request, "check-project", false, None)
+                    .map_err(|failure| match failure {
                         compiler::events::Failure::Failed(error) => CliError::Failure(error),
                         compiler::events::Failure::Cancelled => CliError::Interrupted,
-                    },
-                )?;
+                    })?;
                 compiler::events::emit(&compiler::events::Event::Finished {
                     outcome: compiler::events::Outcome::Success,
                     report: Some(Box::new(report)),

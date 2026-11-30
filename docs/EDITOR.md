@@ -21,8 +21,9 @@ All tools share installation/user-path resolution and preserve the launch
 directory. `--asset-root`, `PLACES_ASSET_ROOT`, `PLACES_COMPILER`, and
 `PLACES_GAME` support explicit installations. Compiler/game paths are independent.
 New chooses a parent folder and creates a unique child. Open lets you choose an
-existing project folder or a standalone JSON map. To bake a loose map, choose
-**Open > Standalone JSON map** (or **Paste JSON path**), confirm a new project
+existing project folder, a standalone JSON map, or a source-bearing package.
+To bake a loose map, choose **Open > JSON map or .placesmap** (or
+**Paste map file path**), choose the JSON, confirm a new project
 folder, then click **Final build**. It writes the `.placesmap` next to the
 project's level JSON, leaving the original JSON alone. Current
 `places-level` revision 1 files are copied unchanged. Legacy JSON with no
@@ -30,6 +31,23 @@ project's level JSON, leaving the original JSON alone. Current
 Other legacy versions are refused. If the map needs other maps or scripts, open
 its owning project instead. **Project > Import JSON map** adds a standalone
 source to the current project instead of creating one.
+
+To update a `.placesmap`, choose it from the same **Open** menu. Complete
+projects made with **Export all levels + sources** open in a temporary editor
+workspace. Opening doesn't change the package. Make your edits, then click
+**Update package** or **Save** (Cmd/Ctrl S) to build and atomically replace it at
+the same path. No additional project folder or backup is kept after a normal
+close. A failed or cancelled build keeps the original package. If the file has
+changed outside the editor, reopen it before updating.
+
+The editor accepts complete project archives (project format 3, member format
+2) targeting this version or Places 0.13.1, when the embedded authoring sources
+pass current validation. Older prepared records are not made playable by
+opening them. An update rebuilds the package for this Places version.
+A single-map **Final build** package doesn't contain exact editable sources.
+Open its original JSON or project folder, or ask for a complete export with
+sources. The editor can't safely recreate authored placements, scripts, or
+assets from compiled records alone.
 
 The default destination is in the user's `projects/` folder. `--new` requires
 a new path. The starter contains a six-metre room and a built-in light.
