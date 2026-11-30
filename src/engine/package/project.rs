@@ -342,7 +342,14 @@ pub(super) fn validate_contents<R: Read + Seek>(
     check: &impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
     super::release::admit_places_version(&index.places_version)?;
-    validate_sources(reader, index, path, check)?;
+    validate_sources(reader, index, Some(path), check)?;
+    verify_records(reader, check)
+}
+
+fn verify_records<R: Read + Seek>(
+    reader: &mut PackageReader<R>,
+    check: &impl Fn() -> Result<(), String>,
+) -> Result<(), String> {
     // The namespace is unique even when many members share a prepared record.
     for name in reader.names().to_vec() {
         check()?;
@@ -358,10 +365,56 @@ pub(super) fn validate_contents<R: Read + Seek>(
     Ok(())
 }
 
+/// Editor-only admission. Older prepared bytes are never passed to the player.
+/// A format match alone is not a promise that newer authoring semantics work.
+fn editor_target(index: &ProjectPackage) -> Result<(), String> {
+    if index.places_version == "0.13.1" {
+        return Ok(());
+    }
+    super::release::admit_places_version(&index.places_version)
+}
+
+fn recovery_member<R: Read + Seek>(
+    reader: &mut PackageReader<R>,
+    index: &ProjectPackage,
+    id: &str,
+) -> Result<crate::engine::level::LevelDef, String> {
+    let member = index
+        .levels
+        .iter()
+        .find(|member| member.id == id)
+        .ok_or("Missing compiled project member")?;
+    let manifest_record = member
+        .records
+        .get("manifest.json")
+        .ok_or("Missing member manifest")?;
+    let names: Vec<_> = member.records.keys().cloned().collect();
+    let manifest = super::Manifest::from_json_metadata(
+        &reader.read_blob(manifest_record, super::MAX_MANIFEST_BYTES)?,
+        &names,
+    )?;
+    if manifest
+        .dependencies
+        .iter()
+        .any(|dependency| dependency.kind == super::DependencyKind::Embedded)
+    {
+        return Err(format!(
+            "Package member '{id}' uses embedded assets that are not in its editable project. Original package kept. Use the original project and asset files to rebake."
+        ));
+    }
+    let record = member
+        .records
+        .get("semantics.json")
+        .ok_or("Missing member semantics")?;
+    let semantics = reader.read_blob(record, super::MAX_SEMANTICS_BYTES)?;
+    let text = std::str::from_utf8(&semantics).map_err(|error| error.to_string())?;
+    super::semantics::parse(text)
+}
+
 fn validate_sources<R: Read + Seek>(
     reader: &mut PackageReader<R>,
     index: &ProjectPackage,
-    package_path: &Path,
+    package_path: Option<&Path>,
     check: &impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
     let mut files = BTreeMap::new();
@@ -443,8 +496,12 @@ fn validate_sources<R: Read + Seek>(
             }
         }
         crate::engine::scripting::check_level(&level)?;
-        let compiled = super::world::open_level(package_path, &record.id)?;
-        validate_runtime_rules(&compiled.level, &level)?;
+        let compiled = if let Some(path) = package_path {
+            super::world::open_level(path, &record.id)?.level
+        } else {
+            recovery_member(reader, index, &record.id)?
+        };
+        validate_runtime_rules(&compiled, &level)?;
     }
     if expected
         .iter()
@@ -593,6 +650,40 @@ pub fn recover(
     target: &Path,
     check: &impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
+    recover_inner(source, target, check, false).map(drop)
+}
+
+pub(crate) fn recover_for_editor(
+    source: &Path,
+    target: &Path,
+    check: &impl Fn() -> Result<(), String>,
+) -> Result<String, String> {
+    recover_inner(source, target, check, true)
+}
+
+/// A previously recovered editor package is identified by its validated index.
+/// The compiler independently guards the entire destination through publication.
+pub(crate) fn editor_package_index(path: &Path) -> Result<(ProjectPackage, String), String> {
+    let (mut reader, project_index) =
+        PackageReader::new_indexed(super::archive::open_file(path)?).map_err(|e| e.to_string())?;
+    let index = project_index.ok_or("The opened project package no longer exists at this path")?;
+    editor_target(&index)?;
+    Ok((index, index_fingerprint(&mut reader)?))
+}
+
+fn index_fingerprint<R: Read + Seek>(reader: &mut PackageReader<R>) -> Result<String, String> {
+    Ok(hash::sha256_hex(
+        &reader.read_entry(INDEX, super::MAX_MANIFEST_BYTES)?,
+    ))
+}
+
+fn recover_inner(
+    source: &Path,
+    target: &Path,
+    check: &impl Fn() -> Result<(), String>,
+    editor: bool,
+) -> Result<String, String> {
+    let _scope = crate::engine::resources::admission_scope();
     crate::engine::progress::stage("validating complete project archive");
     if target.try_exists().map_err(|e| e.to_string())? {
         return Err("Recovery destination already exists; choose a new folder".into());
@@ -603,11 +694,26 @@ pub fn recover(
         // path after validation could otherwise recover a replacement archive.
         let staged = temporary.join(".recovery-package");
         stage_package(source, &staged, check)?;
-        validate(&staged, check)?;
-        let mut reader =
-            PackageReader::new(super::archive::open_file(&staged)?).map_err(|e| e.to_string())?;
-        let index = read_index(&mut reader)?
-            .ok_or("This is a compiled single map; editable project sources are unavailable")?;
+        let (mut reader, project_index) =
+            PackageReader::new_indexed(super::archive::open_file(&staged)?)
+                .map_err(|error| error.to_string())?;
+        let Some(index) = project_index else {
+            if reader.contains("manifest.json") {
+                let names = reader.names().to_vec();
+                let manifest = reader.read_entry("manifest.json", super::MAX_MANIFEST_BYTES)?;
+                drop(super::Manifest::from_json_metadata(&manifest, &names)?);
+                return Err("This .placesmap is a compiled single map without editable sources. Open its original JSON or project folder, or use a package made with Export all levels + sources.".into());
+            }
+            return Err("Not a Places map package (missing project and map manifests)".into());
+        };
+        if editor {
+            editor_target(&index)?;
+            validate_sources(&mut reader, &index, None, check)?;
+            verify_records(&mut reader, check)?;
+        } else {
+            validate_contents(&mut reader, &index, &staged, check)?;
+        }
+        let fingerprint = index_fingerprint(&mut reader)?;
         crate::engine::progress::stage("recovering editable source files");
         let mut total = 0_u64;
         for (path, blob) in &index.sources {
@@ -646,7 +752,8 @@ pub fn recover(
         }
         crate::engine::progress::stage("publishing recovered source project");
         super::archive::rename_noreplace(&temporary, target)
-            .map_err(|error| format!("Could not publish recovered project: {error}"))
+            .map_err(|error| format!("Could not publish recovered project: {error}"))?;
+        Ok(fingerprint)
     })();
     if result.is_err() {
         fs::remove_dir_all(&temporary).map_err(|e| {

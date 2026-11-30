@@ -68,11 +68,7 @@ fn toolbar(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     let saved_start = v.len();
     text(
         v,
-        if app
-            .document
-            .as_ref()
-            .is_some_and(crate::editor::Document::is_dirty)
-        {
+        if app.has_unsaved_changes() {
             "Unsaved changes"
         } else {
             "Saved"
@@ -123,7 +119,17 @@ fn toolbar(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         ),
         (275.0, 83.0, "Test in editor", Action::Play, idle && open),
         (362.0, 43.0, "Here >", Action::PlayOptions, idle && open),
-        (410.0, 65.0, "Final build", Action::Build, idle && open),
+        (
+            410.0,
+            65.0,
+            if app.package_session.is_some() {
+                "Update package"
+            } else {
+                "Final build"
+            },
+            Action::Build,
+            idle && open,
+        ),
     ] {
         let first_vertex = v.len();
         let first_hit = hits.len();
@@ -136,6 +142,10 @@ fn toolbar(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
             );
         }
     }
+    draw_stop_button(app, v, hits);
+}
+
+fn draw_stop_button(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     if app.compile.is_some() || app.play.is_some() {
         button(
             v,

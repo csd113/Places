@@ -25,6 +25,7 @@ mod input;
 mod layout;
 mod lighting;
 mod navigation;
+mod package_session;
 mod performance;
 mod play_here;
 pub mod process;
@@ -64,7 +65,7 @@ use actions::Popup;
 
 enum DialogPurpose {
     Project(bool),
-    Json,
+    MapFile,
     Thumbnail,
 }
 type DialogResult = (DialogPurpose, Result<Vec<PathBuf>, DialogError>);
@@ -109,6 +110,7 @@ struct App {
     project_operation: Option<projects::Operation>,
     project_import: Option<PathBuf>,
     json_import: Option<PathBuf>,
+    package_session: Option<projects::PackageSession>,
     sign_artwork: usize,
     selected: Option<ObjectId>,
     translation: Option<dragging::Translation>,
@@ -169,6 +171,7 @@ impl App {
     }
 
     fn install_document(&mut self, document: Document) {
+        self.package_session = None;
         if let Some(player) = self
             .play
             .as_mut()
@@ -282,6 +285,12 @@ impl App {
 
     fn visible_status(&self) -> std::borrow::Cow<'_, str> {
         self.viewport.status_text(&self.status)
+    }
+
+    fn has_unsaved_changes(&self) -> bool {
+        self.document.as_ref().is_some_and(|doc| {
+            doc.is_dirty() || (self.package_session.is_some() && doc.published_edits)
+        })
     }
 
     fn save(&mut self) -> Result<(), String> {
@@ -413,11 +422,11 @@ impl App {
         presented
     }
 
-    fn poll_background(&mut self) {
+    fn poll_background(&mut self, window: &sdl3::video::Window) {
         if !self.runtime_active() {
             self.update_audio_preview();
         }
-        self.poll_jobs();
+        self.poll_jobs(window);
         self.poll_runtime();
         self.bakes.poll();
         self.poll_safety();
@@ -435,7 +444,7 @@ impl App {
                                 self.create_project(&actions::new_project_path(path))
                             }
                             DialogPurpose::Project(false) => self.load(path),
-                            DialogPurpose::Json => self.choose_json_destination(path.clone()),
+                            DialogPurpose::MapFile => self.open_map_file(path.clone()),
                             DialogPurpose::Thumbnail => self
                                 .document
                                 .as_mut()
@@ -582,6 +591,7 @@ fn create_app(
         project_operation: None,
         project_import: None,
         json_import: None,
+        package_session: None,
         sign_artwork: 0,
         selected: None,
         translation: None,
@@ -593,7 +603,7 @@ fn create_app(
         ui_return_focus: None,
         dock: ui::dock::State::default(),
         thumbnail_image: None,
-        status: "New creates a project. Open an existing project or a standalone JSON map.".into(),
+        status: "Open a project folder, JSON map, or .placesmap with editable sources.".into(),
         view: ViewOptions {
             grid: true,
             snap: true,
@@ -758,7 +768,7 @@ fn application(options: Options) -> Result<(), String> {
             app.viewport.cancel_navigation();
         }
         app.dialogs();
-        app.poll_background();
+        app.poll_background(&window);
         sync_test_pointer(&sdl, &window, app.runtime_active());
         app.update_window(&mut window, &video);
         app.viewport.sync_window(&window);

@@ -400,6 +400,7 @@ impl Document {
         self.check_manifest()?;
         persistence::atomic_replace(&self.root().join(MANIFEST_NAME), &bytes)?;
         self.project = candidate;
+        self.published_edits |= self.manifest_bytes != bytes;
         self.manifest_bytes = bytes;
         Ok(())
     }

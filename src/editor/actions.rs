@@ -342,6 +342,7 @@ impl App {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let document = Document::create(path, &id, &name)?;
         self.document = Some(document);
+        self.package_session = None;
         self.focus = super::focus::Focus::default();
         self.reset_map_selection();
         self.changed();
@@ -355,14 +356,14 @@ impl App {
         if self.compile.is_some() || self.play.is_some() {
             self.status =
                 "Cancel the build or stop play before switching projects or closing.".into();
-        } else if self.document.as_ref().is_some_and(Document::is_dirty) {
+        } else if self.has_unsaved_changes() {
             self.popup = Some(Popup::Unsaved(pending));
         } else {
             self.perform(pending, window);
         }
     }
 
-    fn perform(&mut self, pending: Pending, window: &Window) {
+    pub(super) fn perform(&mut self, pending: Pending, window: &Window) {
         match pending {
             Pending::Close => self.closing = true,
             Pending::Open => self.popup = Some(Popup::Open),
@@ -421,6 +422,9 @@ impl App {
     fn confirm_action(&mut self, action: Action, window: &Window) -> Result<(), String> {
         if let Some(Popup::Unsaved(pending)) = self.popup {
             if action == Action::ConfirmSave {
+                if self.package_session.is_some() {
+                    return self.update_package(Some(pending));
+                }
                 self.save()?;
             }
             self.popup = None;
@@ -674,7 +678,13 @@ impl App {
             Action::BakeCancel => self.bakes.invalidate(),
             Action::New => self.request(Pending::New, window),
             Action::Open => self.request(Pending::Open, window),
-            Action::Save => self.save()?,
+            Action::Save => {
+                if self.package_session.is_some() {
+                    self.update_package(None)?;
+                } else {
+                    self.save()?;
+                }
+            }
             Action::Capture => self.request_capture(),
             Action::Workspace => self.popup = Some(Popup::Workspace),
             Action::Help => self.popup = Some(Popup::Help),
@@ -818,7 +828,11 @@ impl App {
             Action::Build => {
                 self.pending_play = None;
                 self.play_floor_pick = false;
-                self.start_build(false)?;
+                if self.package_session.is_some() {
+                    self.update_package(None)?;
+                } else {
+                    self.start_build(false)?;
+                }
             }
             Action::Play => {
                 self.play_floor_pick = false;
@@ -1468,7 +1482,7 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn poll_jobs(&mut self) {
+    pub(super) fn poll_jobs(&mut self, window: &Window) {
         if let Some(job) = &mut self.compile {
             if job.cancelling() {
                 self.status = "Cancelling at a safe compiler boundary...".into();
@@ -1490,11 +1504,9 @@ impl App {
                 match outcome {
                     BuildOutcome::Succeeded(report) => {
                         if let Some(operation) = self.project_operation.take() {
-                            match operation {
-                                super::projects::Operation::Import => { let result = self.load(&output); self.report(result); },
-                                super::projects::Operation::Check => self.status = "Project validated. Version 1 is supported; no conversion needed; no files changed.".into(),
-                                super::projects::Operation::Export => self.status = format!("Exported complete project: {}", output.display()),
-                            }
+                            let result =
+                                self.finish_project_operation(operation, &output, &report, window);
+                            self.report(result);
                         } else {
                             self.status = format!(
                                 "Build succeeded: {} bytes. {}",
