@@ -124,6 +124,7 @@ pub const WORLD_SHADER_SRC: &str = concat!(
     include_str!("caustics.wgsl"),
     include_str!("../../lighting/caustics.wgsl"),
     include_str!("water_surface_nodes.wgsl"),
+    include_str!("refraction.wgsl"),
     include_str!("water.wgsl"),
     "\n",
     include_str!("../../lighting/water_optics.wgsl")
@@ -1726,7 +1727,8 @@ pub struct WgpuWorldGeometry {
     chunks: Vec<WorldChunk>,
     draws: Vec<WorldDraw>,
     pass_indices: WorldPassIndices,
-    water_surfaces: Vec<super::water::Surface>,
+    water_surfaces: Vec<super::refraction::Surface>,
+    glass_surfaces: Vec<super::refraction::Surface>,
     pub occluders: crate::engine::render::common::occlusion::Occluders,
     stats: WorldGeometryStats,
 }
@@ -1741,7 +1743,7 @@ pub(in crate::engine::render) struct WorldUpload {
     water_hints: Option<Vec<u16>>,
 }
 impl WorldUpload {
-    pub fn new(mesh: &LevelMesh, materials: &MaterialRenderState) -> Self {
+    pub fn new(mesh: &LevelMesh, materials: &MaterialRenderState, editor_cutaway: bool) -> Self {
         let (packer, draws) = pack_world_ranges(mesh, materials);
         crate::engine::perf::startup_mark("world geometry: pack");
 
@@ -1768,6 +1770,9 @@ impl WorldUpload {
                         range.key.kind,
                         SurfaceKind::Floor | SurfaceKind::Ceiling | SurfaceKind::Wall
                     ) && range_pass(range, materials) == BatchPass::Opaque
+                        // Editor cutaway can discard ceilings that would
+                        // otherwise prove coverage over visible windows.
+                        && !(editor_cutaway && range.key.kind == SurfaceKind::Ceiling)
                         // The active mirror is absent from its own capture.
                         // It cannot prove coverage shared with reflected views.
                         && !materials
@@ -1796,6 +1801,7 @@ impl WorldUpload {
             draws,
             pass_indices,
             water_surfaces: Vec::new(),
+            glass_surfaces: Vec::new(),
             occluders,
             stats,
         };
@@ -1853,8 +1859,21 @@ impl WorldUpload {
         self.world
             .water_surfaces
             .extend(super::water::surface_bounds(&self.vertices, &chunk.indices));
-        if !self.world.water_surfaces.is_empty() {
-            self.world.occluders.enable_water_quads();
+        if let Some(material) =
+            water_source.and_then(|(_, table)| super::refraction::glass_material(table))
+        {
+            self.world
+                .glass_surfaces
+                .extend(super::refraction::glass_surfaces(
+                    &self.vertices,
+                    &chunk.indices,
+                    &self.world.draws,
+                    self.cursor,
+                    material,
+                ));
+        }
+        if !self.world.water_surfaces.is_empty() || !self.world.glass_surfaces.is_empty() {
+            self.world.occluders.enable_refraction_quads();
         }
         let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("places-wgpu-world-vertices"),
@@ -1938,8 +1957,12 @@ impl WorldPassIndices {
 
 impl WgpuWorldGeometry {
     /// Transfer the exact uploaded water footprint to its presentation owner.
-    pub fn take_water_surfaces(&mut self) -> Vec<super::water::Surface> {
+    pub fn take_water_surfaces(&mut self) -> Vec<super::refraction::Surface> {
         std::mem::take(&mut self.water_surfaces)
+    }
+
+    pub fn take_glass_surfaces(&mut self) -> Vec<super::refraction::Surface> {
+        std::mem::take(&mut self.glass_surfaces)
     }
 
     /// Uploads the world draw set of one renderer-neutral static mesh.
@@ -1951,7 +1974,7 @@ impl WgpuWorldGeometry {
         mesh: &LevelMesh,
         materials: &MaterialRenderState,
     ) -> Self {
-        Self::upload_with_blacklight(device, queue, mesh, materials, None, None)
+        Self::upload_with_blacklight(device, queue, mesh, materials, None, None, false)
     }
 
     #[must_use]
@@ -1965,8 +1988,9 @@ impl WgpuWorldGeometry {
             &crate::engine::level::LevelDef,
             &crate::engine::materials::MaterialTable,
         )>,
+        editor_cutaway: bool,
     ) -> Self {
-        let mut upload = WorldUpload::new(mesh, materials);
+        let mut upload = WorldUpload::new(mesh, materials, editor_cutaway);
         while !upload.advance(device, queue, visibility, water_source) {}
         upload.finish()
     }
@@ -2693,6 +2717,29 @@ pub(super) fn specialized_instances() -> bool {
     })
 }
 
+fn world_fragment_constants(
+    format: wgpu::TextureFormat,
+    variant: WorldPipelineVariant,
+) -> [(&'static str, f64); 4] {
+    let [display] = super::surface::color_target_constants(format);
+    let architectural = matches!(variant.shader_kind, WorldShaderKind::Architecture);
+    // Opaque, cutout and shadow programs have no scene-read optics.
+    let blend = variant.blend.is_some() && format != DEPTH_FORMAT;
+    [
+        display,
+        ("editor_ceiling_gate", f64::from(u8::from(architectural))),
+        ("water_blend_pass", f64::from(u8::from(blend))),
+        (
+            "ribbed_glass_displacement_pixels",
+            if blend && architectural {
+                f64::from(super::refraction::GLASS_DISPLACEMENT)
+            } else {
+                0.0_f64
+            },
+        ),
+    ]
+}
+
 fn build_world_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
@@ -2722,26 +2769,7 @@ fn build_world_pipeline(
         write_mask: wgpu::ColorWrites::ALL,
     })];
     let targets = if shadow { &[][..] } else { &color_targets[..] };
-    // Keep water's scene-read optics out of opaque/cutout fragment programs.
-    // The existing six variants specialize the same module; no extra passes,
-    // pipelines or reflection captures are created.
-    let [display_constant] = super::surface::color_target_constants(format);
-    let fragment_constants = [
-        display_constant,
-        // Model materials never carry the editor-only ceiling flag. Omit its
-        // unreachable discard so opaque model shaders can write depth early.
-        (
-            "editor_ceiling_gate",
-            f64::from(u8::from(matches!(
-                variant.shader_kind,
-                WorldShaderKind::Architecture
-            ))),
-        ),
-        (
-            "water_blend_pass",
-            f64::from(u8::from(variant.blend.is_some() && !shadow)),
-        ),
-    ];
+    let fragment_constants = world_fragment_constants(format, variant);
     let instance_constants: [(&str, f64); 1] = [(
         "prop_kind",
         if specialized_instances() {
@@ -3257,9 +3285,9 @@ pub struct WorldPipeline {
     bind_group: wgpu::BindGroup,
     camera_buffer: wgpu::Buffer,
     water_buffer: wgpu::Buffer,
-    _water_fallback: super::water::Snapshot,
-    water_binding: Option<wgpu::BindGroup>,
-    water_views: Option<(wgpu::TextureView, wgpu::TextureView)>,
+    _refraction_fallback: super::refraction::Snapshot,
+    refraction_binding: Option<wgpu::BindGroup>,
+    refraction_views: Option<(wgpu::TextureView, wgpu::TextureView)>,
     /// The group-4 attached-light uniform, shared across this pipeline's draws.
     lights_buffer: wgpu::Buffer,
     /// The group-4 binding over `lights_buffer`.
@@ -3409,13 +3437,13 @@ impl WorldPipeline {
     fn from_programs(device: &wgpu::Device, programs: std::sync::Arc<WorldPrograms>) -> Self {
         let camera_buffer = Self::camera_buffer(device);
         let water_buffer = super::water::uniform_buffer(device);
-        let water_fallback = super::water::Snapshot::fallback(device);
+        let refraction_fallback = super::refraction::Snapshot::fallback(device);
         let bind_group = Self::camera_binding(
             device,
             &programs.camera_layout,
             &camera_buffer,
             &water_buffer,
-            &water_fallback,
+            &refraction_fallback,
         );
         // Zero-initialized capture buffers see no attached lights.
         let (lights_buffer, lights_bind_group, lights_sampler) =
@@ -3425,9 +3453,9 @@ impl WorldPipeline {
             bind_group,
             camera_buffer,
             water_buffer,
-            _water_fallback: water_fallback,
-            water_binding: None,
-            water_views: None,
+            _refraction_fallback: refraction_fallback,
+            refraction_binding: None,
+            refraction_views: None,
             lights_buffer,
             lights_bind_group,
             lights_sampler,
@@ -3511,10 +3539,10 @@ impl WorldPipeline {
         layout: &wgpu::BindGroupLayout,
         camera: &wgpu::Buffer,
         water: &wgpu::Buffer,
-        snapshot: &super::water::Snapshot,
+        snapshot: &super::refraction::Snapshot,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("places-world-water-camera"),
+            label: Some("places-world-refraction-camera"),
             layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -3538,8 +3566,12 @@ impl WorldPipeline {
     }
 
     /// Rebinds only on snapshot lifetime/size changes, never per object or frame.
-    pub fn bind_water(&mut self, device: &wgpu::Device, snapshot: Option<&super::water::Snapshot>) {
-        let unchanged = match (self.water_views.as_ref(), snapshot) {
+    pub fn bind_refraction(
+        &mut self,
+        device: &wgpu::Device,
+        snapshot: Option<&super::refraction::Snapshot>,
+    ) {
+        let unchanged = match (self.refraction_views.as_ref(), snapshot) {
             (None, None) => true,
             (Some((color, depth)), Some(image)) => {
                 *color == image.color_view && *depth == image.depth_view
@@ -3549,7 +3581,7 @@ impl WorldPipeline {
         if unchanged {
             return;
         }
-        self.water_binding = snapshot.map(|image| {
+        self.refraction_binding = snapshot.map(|image| {
             Self::camera_binding(
                 device,
                 &self.programs.camera_layout,
@@ -3558,21 +3590,26 @@ impl WorldPipeline {
                 image,
             )
         });
-        self.water_views =
+        self.refraction_views =
             snapshot.map(|image| (image.color_view.clone(), image.depth_view.clone()));
     }
 
     /// Opaque draws never bind the scene depth as an SRV. The shared view is
     /// selected only in the explicitly read-only transparency pass.
-    fn camera_binding_for(&self, water: bool) -> &wgpu::BindGroup {
-        if water {
-            self.water_binding.as_ref().unwrap_or(&self.bind_group)
+    fn camera_binding_for(&self, refraction: bool) -> &wgpu::BindGroup {
+        if refraction {
+            self.refraction_binding.as_ref().unwrap_or(&self.bind_group)
         } else {
             &self.bind_group
         }
     }
 
-    pub fn upload_water(&self, queue: &wgpu::Queue, uniform: &super::water::Uniform) {
+    /// A retained pipeline must not sample the fallback with the prior level's controls.
+    pub fn clear_refraction_controls(&self, queue: &wgpu::Queue) {
+        self.upload_refraction(queue, &super::water::Uniform::zeroed());
+    }
+
+    pub fn upload_refraction(&self, queue: &wgpu::Queue, uniform: &super::water::Uniform) {
         queue.write_buffer(&self.water_buffer, 0, bytemuck::bytes_of(uniform));
     }
 
@@ -3891,8 +3928,8 @@ pub struct WorldEncodeInputs<'a> {
     pub frame: &'a WorldFrame,
     /// Whether the CPU frustum test runs.
     pub cull: bool,
-    /// True only for the water transparency pass with a read-only depth attachment.
-    pub water: bool,
+    /// True only for the refraction transparency pass with a read-only depth attachment.
+    pub refraction: bool,
 }
 
 impl WorldPipeline {
@@ -3915,7 +3952,7 @@ impl WorldPipeline {
         totals
     }
 
-    /// Opaque/cutout phase, before the one shared water snapshot.
+    /// Opaque/cutout phase, before the one shared refraction snapshot.
     pub fn encode_opaque<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
@@ -4029,7 +4066,7 @@ impl WorldPipeline {
                         pass,
                         emission_only,
                         BatchPass::Translucent,
-                        inputs.water,
+                        inputs.refraction,
                     );
                     inputs
                         .characters
@@ -4248,7 +4285,7 @@ impl WorldPipeline {
         } else {
             pass.set_pipeline(self.pipeline_for(wanted));
         }
-        pass.set_bind_group(0, self.camera_binding_for(inputs.water), &[]);
+        pass.set_bind_group(0, self.camera_binding_for(inputs.refraction), &[]);
         pass.set_bind_group(4, &self.lights_bind_group, &[]);
         let object_range = selected.map_or_else(
             || 0..dynamic.object_count(),
@@ -4353,7 +4390,7 @@ impl WorldPipeline {
         wanted: BatchPass,
     ) -> WorldDrawTotals {
         let mut totals = WorldDrawTotals::default();
-        self.bind_character_state(pass, emission_only, wanted, inputs.water);
+        self.bind_character_state(pass, emission_only, wanted, inputs.refraction);
         for character in 0..characters.character_count() {
             totals.absorb(self.encode_character_submeshes(
                 pass,
@@ -4554,7 +4591,7 @@ impl WorldPipeline {
             return totals;
         };
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, self.camera_binding_for(inputs.water), &[]);
+        pass.set_bind_group(0, self.camera_binding_for(inputs.refraction), &[]);
         pass.set_bind_group(1, texture.bind_group(inputs.filtering), &[]);
         pass.set_bind_group(2, material.bind_group(inputs.filtering), &[]);
         pass.set_bind_group(3, &batch.binding, &[]);
@@ -4633,7 +4670,7 @@ impl WorldPipeline {
     ) -> WorldDrawTotals {
         let mut totals = WorldDrawTotals::default();
         let mut bound_pipeline: Option<(BatchPass, bool)> = None;
-        pass.set_bind_group(0, self.camera_binding_for(inputs.water), &[]);
+        pass.set_bind_group(0, self.camera_binding_for(inputs.refraction), &[]);
         pass.set_bind_group(3, inputs.environment, &[]);
         pass.set_bind_group(4, &self.lights_bind_group, &[]);
         let mut bound_chunk: Option<usize> = None;
@@ -4734,7 +4771,7 @@ impl WorldPipeline {
         } else {
             pass.set_pipeline(self.pipeline_for(pass_kind));
         }
-        pass.set_bind_group(0, self.camera_binding_for(inputs.water), &[]);
+        pass.set_bind_group(0, self.camera_binding_for(inputs.refraction), &[]);
         pass.set_bind_group(3, inputs.environment, &[]);
         pass.set_bind_group(4, &self.lights_bind_group, &[]);
         let mut bound_chunk: Option<usize> = None;

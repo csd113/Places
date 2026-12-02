@@ -82,6 +82,13 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool) -> Shaded {
         out.color = water.rgb;
         out.alpha = water.a;
     }
+    if (ribbed_glass_displacement_pixels > 0.0 && water_presentation.controls.x > 0.0
+        && (material.flags & MATERIAL_FLAG_RIBBED_GLASS) != 0u) {
+        let rib = in.world_position.y / 0.085;
+        let glass = ribbed_glass_composite(in, normals.geometric, view, out.color, alpha, rib, fwidth(rib));
+        out.color = glass.rgb;
+        out.alpha = glass.a;
+    }
     if (dot(camera.clip_plane, vec4<f32>(in.world_position, 1.0)) < 0.0) { discard; }
     if (editor_ceiling_hidden(in)) { discard; }
     return out;

@@ -3,13 +3,16 @@
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use wgpu::util::DeviceExt;
 
 use crate::engine::level::{LevelDef, WaterVolumes};
+#[cfg(test)]
 use crate::engine::render::DrawableSize;
 use crate::engine::render::common::dynamic::{DynamicId, WaterMotion};
 use crate::engine::spatial::Aabb;
+
+use super::refraction::Surface;
 
 pub const MAX_RIPPLES: usize = 8;
 const LIFETIME: f32 = 2.8;
@@ -86,64 +89,6 @@ pub struct Interactions {
     replaced: u64,
 }
 
-/// Conservative source box plus the actual installed triangle when available.
-#[derive(Clone, Copy)]
-pub struct Surface {
-    bounds: Aabb,
-    triangle: Option<[[f32; 3]; 3]>,
-}
-
-impl Surface {
-    pub const fn from_bounds(bounds: Aabb) -> Self {
-        Self {
-            bounds,
-            triangle: None,
-        }
-    }
-
-    #[expect(
-        clippy::arithmetic_side_effects,
-        reason = "Finite vector plane clipping uses floating-point arithmetic only"
-    )]
-    fn visible_bounds(self, frame: &super::world::WorldFrame) -> Option<Aabb> {
-        if !frame.visible(&self.bounds) {
-            return None;
-        }
-        if !frame.view_projection.is_finite() {
-            return Some(self.bounds);
-        }
-        let Some(triangle) = self.triangle else {
-            return Some(self.bounds);
-        };
-        let matrix = frame.view_projection.transpose();
-        let [x, y, z, w] = matrix.to_cols_array_2d().map(glam::Vec4::from_array);
-        let Some(clipped) = crate::engine::render::common::occlusion::clip_polygon(
-            &triangle.map(Vec3::from_array),
-            &[w + x, w - x, w + y, w - y, z, w - z],
-        ) else {
-            return Some(self.bounds);
-        };
-        let points = clipped.points();
-        if points.is_empty() || frame.occlusion.hides_polygon(points) {
-            return None;
-        }
-        // Preserve the established full-copy safety fallback when the source
-        // triangle crosses the eye/near plane, even after visibility clipping.
-        if triangle.iter().any(|point| {
-            frame
-                .view_projection
-                .mul_vec4(Vec3::from_array(*point).extend(1.0))
-                .w
-                <= 0.0001
-        }) {
-            return Some(self.bounds);
-        }
-        Some(points.iter().fold(Aabb::EMPTY, |bounds, point| {
-            bounds.expanded(point.to_array())
-        }))
-    }
-}
-
 /// Prepare only actual tagged water triangles at upload, never per frame.
 /// Any tagged corner conservatively retains the entire installed triangle.
 pub fn surface_bounds(vertices: &[super::world::WorldVertex], indices: &[u16]) -> Vec<Surface> {
@@ -160,14 +105,9 @@ pub fn surface_bounds(vertices: &[super::world::WorldVertex], indices: &[u16]) -
             if !corners.iter().any(|vertex| vertex.water_surface > 0.5) {
                 return None;
             }
-            let triangle = corners.map(|vertex| vertex.position);
-            let bounds = triangle
-                .iter()
-                .fold(Aabb::EMPTY, |bounds, point| bounds.expanded(*point));
-            Some(Surface {
-                bounds,
-                triangle: Some(triangle),
-            })
+            Some(Surface::from_triangle(
+                corners.map(|vertex| vertex.position),
+            ))
         })
         .collect()
 }
@@ -206,66 +146,20 @@ impl Interactions {
 
     /// Test prepared surface boxes, never the empty space between separate pools.
     /// Cache their visible union once for the copy; no geometry scan or allocation.
-    pub fn visible(&mut self, frame: &super::world::WorldFrame) -> bool {
-        self.visible_bounds = self
-            .surfaces
-            .iter()
-            .filter_map(|surface| surface.visible_bounds(frame))
-            .reduce(|left, right| left.union(&right));
-        self.visible_bounds.is_some()
+    pub fn visible_bounds(&mut self, frame: &super::world::WorldFrame) -> Option<Aabb> {
+        self.visible_bounds = super::refraction::visible_bounds(&self.surfaces, frame);
+        self.visible_bounds
     }
 
-    /// Copy only colour texels water can read. Resources remain full-size and
-    /// stable, avoiding allocation churn as the camera moves. Five pixels cover
-    /// the three-pixel distortion, bilinear footprint and projection rounding.
-    pub fn copy_region(&self, matrix: Mat4, size: DrawableSize) -> ([u32; 2], DrawableSize) {
-        let full = ([0, 0], size);
-        let Some(bounds) = self.visible_bounds else {
-            return full;
-        };
-        let mut minimum = [1.0_f32; 2];
-        let mut maximum = [0.0_f32; 2];
-        for x in [bounds.min[0], bounds.max[0]] {
-            for y in [bounds.min[1], bounds.max[1]] {
-                for z in [bounds.min[2], bounds.max[2]] {
-                    let clip = matrix.mul_vec4(glam::Vec4::new(x, y, z, 1.0));
-                    if !clip.is_finite() || clip.w <= 0.0001 {
-                        return full;
-                    }
-                    let uv = [
-                        (clip.x / clip.w).mul_add(0.5, 0.5),
-                        (clip.y / clip.w).mul_add(-0.5, 0.5),
-                    ];
-                    for ((low, high), value) in minimum.iter_mut().zip(&mut maximum).zip(uv) {
-                        *low = low.min(value);
-                        *high = high.max(value);
-                    }
-                }
-            }
-        }
-        // GPU texture dimensions fit exact f32 integers. Conversion back is
-        // bounded to the image before the external numeric conversion.
-        let dimensions = glam::UVec2::new(size.width, size.height).as_vec2();
-        let low = glam::Vec2::new(
-            minimum[0].mul_add(dimensions.x, -5.0),
-            minimum[1].mul_add(dimensions.y, -5.0),
-        )
-        .floor()
-        .clamp(glam::Vec2::ZERO, dimensions)
-        .as_uvec2();
-        let high = glam::Vec2::new(
-            maximum[0].mul_add(dimensions.x, 5.0),
-            maximum[1].mul_add(dimensions.y, 5.0),
-        )
-        .ceil()
-        .clamp(glam::Vec2::ZERO, dimensions)
-        .as_uvec2();
-        let extent = DrawableSize::new(high.x.saturating_sub(low.x), high.y.saturating_sub(low.y));
-        if extent.is_empty() {
-            full
-        } else {
-            ([low.x, low.y], extent)
-        }
+    #[cfg(test)]
+    fn visible(&mut self, frame: &super::world::WorldFrame) -> bool {
+        self.visible_bounds(frame).is_some()
+    }
+
+    #[cfg(test)]
+    fn copy_region(&self, matrix: Mat4, size: DrawableSize) -> super::refraction::CopyRegion {
+        super::refraction::scene_copy_region(matrix, size, self.visible_bounds, None)
+            .unwrap_or(([0, 0], size))
     }
 
     pub fn advance(
@@ -397,14 +291,14 @@ impl Interactions {
         self.emitted = self.emitted.saturating_add(1);
     }
 
-    pub fn uniform(&self, matrix: Mat4, seconds: f32, enabled: bool) -> Uniform {
+    pub fn uniform(&self, matrix: Mat4, seconds: f32, water: bool, glass_scale: Vec2) -> Uniform {
         let mut result = Uniform {
             inverse: matrix.inverse().to_cols_array_2d(),
             controls: [
-                seconds,
-                f32::from(u8::from(enabled)),
+                glass_scale.x,
+                f32::from(u8::from(water)),
                 f32::from(u16::try_from(self.ripples.len()).unwrap_or(0)),
-                0.0,
+                glass_scale.y,
             ],
             ripples: [PreparedRipple::zeroed(); MAX_RIPPLES],
         };
@@ -417,83 +311,6 @@ impl Interactions {
     #[cfg(feature = "visual-diagnostics")]
     pub fn diagnostics(&self) -> serde_json::Value {
         serde_json::json!({"surface_bounds": self.surfaces.iter().take(64).map(|surface| [surface.bounds.min, surface.bounds.max]).collect::<Vec<_>>(), "surface_count": self.surfaces.len(), "visible_bounds": self.visible_bounds.map(|bounds| [bounds.min, bounds.max]), "active":self.ripples.len(),"capacity":MAX_RIPPLES,"tracked":self.tracks.len(),"event_allocation":self.ripples.capacity(),"track_allocation":self.tracks.capacity(),"emitted":self.emitted,"replaced":self.replaced})
-    }
-}
-
-/// Reusable opaque colour plus the post chain's immutable depth view.
-/// Only the disabled fallback owns a tiny private depth texture.
-pub struct Snapshot {
-    pub color: wgpu::Texture,
-    _owned_depth: Option<wgpu::Texture>,
-    pub color_view: wgpu::TextureView,
-    pub depth_view: wgpu::TextureView,
-    pub size: DrawableSize,
-}
-
-impl Snapshot {
-    pub fn new(device: &wgpu::Device, size: DrawableSize, depth: &wgpu::TextureView) -> Self {
-        Self::create(device, size, Some(depth))
-    }
-
-    pub fn fallback(device: &wgpu::Device) -> Self {
-        Self::create(device, DrawableSize::new(1, 1), None)
-    }
-
-    fn create(
-        device: &wgpu::Device,
-        size: DrawableSize,
-        scene_depth: Option<&wgpu::TextureView>,
-    ) -> Self {
-        let make = |label, format| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width: size.width.max(1),
-                    height: size.height.max(1),
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-        };
-        let color = make(
-            "places-water-opaque-color",
-            super::postprocess::SCENE_FORMAT,
-        );
-        let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
-        let (owned_depth, depth_view) = scene_depth.map_or_else(
-            || {
-                let depth = make("places-water-disabled-depth", super::surface::DEPTH_FORMAT);
-                let view = depth.create_view(&wgpu::TextureViewDescriptor::default());
-                (Some(depth), view)
-            },
-            |view| (None, view.clone()),
-        );
-        Self {
-            color,
-            _owned_depth: owned_depth,
-            color_view,
-            depth_view,
-            size,
-        }
-    }
-    /// Post targets can be replaced at the same size. Compare handle identity,
-    /// not just dimensions, so old targets retire and sampling never goes stale.
-    pub fn set_depth(&mut self, depth: &wgpu::TextureView) {
-        if self.depth_view != *depth {
-            self.depth_view = depth.clone();
-        }
-    }
-
-    #[cfg(feature = "visual-diagnostics")]
-    pub fn bytes(&self) -> u64 {
-        u64::from(self.size.width)
-            .saturating_mul(u64::from(self.size.height))
-            .saturating_mul(8)
     }
 }
 

@@ -830,8 +830,11 @@ pub struct WgpuRenderer {
     environment_layout: wgpu::BindGroupLayout,
     caustics: super::caustics::Caustics,
     water_interactions: super::water::Interactions,
-    water_snapshot: Option<super::water::Snapshot>,
+    refraction_snapshot: Option<super::refraction::Snapshot>,
     water_active: bool,
+    glass_surfaces: Vec<super::refraction::Surface>,
+    glass_active: bool,
+    refraction_region: Option<super::refraction::CopyRegion>,
     /// The renderer-owned texture cache: layout, shared samplers, fallback and
     /// every uploaded texture. Renderer lifetime; pack entries are dropped per
     /// level.
@@ -1439,8 +1442,11 @@ impl WgpuRenderer {
             environment_layout,
             caustics,
             water_interactions: super::water::Interactions::default(),
-            water_snapshot: None,
+            refraction_snapshot: None,
             water_active: false,
+            glass_surfaces: Vec::new(),
+            glass_active: false,
+            refraction_region: None,
             textures,
             filtering: TextureFiltering::DEFAULT,
             prop_catalog: crate::engine::loader::PropCatalog::load_default(),
@@ -2176,7 +2182,7 @@ impl WgpuRenderer {
         let totals = shadow.pipeline.encode(
             &mut pass,
             super::world::WorldEncodeInputs {
-                water: false,
+                refraction: false,
                 geometry: world,
                 textures,
                 materials,
@@ -2652,11 +2658,7 @@ impl WgpuRenderer {
         self.lightmap_cpu = None;
         self.packaged_probes = None;
         self.water_interactions = super::water::Interactions::default();
-        self.water_snapshot = None;
-        self.water_active = false;
-        if let Some(pipeline) = self.scene_pipeline.as_mut() {
-            pipeline.bind_water(&self.device, None);
-        }
+        self.reset_refraction();
         self.installed_level = None;
         self.level_id = None;
         self.dynamic_lighting = None;
@@ -4462,6 +4464,7 @@ impl WgpuRenderer {
             pending.world_upload = Some(super::world::WorldUpload::new(
                 &pending.build.mesh,
                 &pending.materials,
+                self.editor_ui,
             ));
             return;
         }
@@ -4995,6 +4998,7 @@ impl WgpuRenderer {
                 &materials,
                 uv_visibility,
                 Some((&loaded.level, &loaded.materials)),
+                self.editor_ui,
             )
         });
         let world_textures = uploaded_textures.unwrap_or_else(|| {
@@ -5178,11 +5182,7 @@ impl WgpuRenderer {
             // level, so the installed definition is retained for them: a
             // runtime placement resolves its walkable floor exactly like a
             // placed prop's.
-            self.water_snapshot = None;
-            self.water_active = false;
-            if let Some(pipeline) = self.scene_pipeline.as_mut() {
-                pipeline.bind_water(&self.device, None);
-            }
+            self.reset_refraction();
             self.water_interactions.install(&loaded.level);
             self.dynamic
                 .enable_water_interactions(!loaded.level.water.is_empty());
@@ -5286,6 +5286,7 @@ impl WgpuRenderer {
         self.environment = Some(self.create_environment());
         self.water_interactions
             .install_surfaces(world.take_water_surfaces());
+        self.glass_surfaces = world.take_glass_surfaces();
         self.world = Some(world);
         self.world_props = Some(world_props);
         self.world_textures = Some(world_textures);
@@ -5377,6 +5378,7 @@ impl WgpuRenderer {
             &materials,
             visibility,
             Some((&loaded.level, &loaded.materials)),
+            self.editor_ui,
         );
         let textures = WorldTextures::resolve(
             &mut self.textures,
@@ -5998,7 +6000,7 @@ impl WgpuRenderer {
                 .encode(
                     pass,
                     super::world::WorldEncodeInputs {
-                        water: false,
+                        refraction: false,
                         geometry,
                         textures,
                         materials,
@@ -6420,7 +6422,7 @@ impl WgpuRenderer {
                 frame.eye,
             );
         }
-        self.prepare_water_frame(&frame);
+        self.prepare_refraction_frame(&frame, offscreen);
         self.last_frame = Some(frame);
         // A frame whose present was skipped (`PLACES_BENCH_NOSWAP`) must not
         // hold the swapchain: discard it before acquiring the next one.
@@ -6510,49 +6512,108 @@ impl WgpuRenderer {
         }
     }
 
-    fn prepare_water_frame(&mut self, frame: &super::world::WorldFrame) {
-        static OPTICS: OnceLock<bool> = OnceLock::new();
-        let visible = self.water_interactions.visible(frame);
-        let optics = *OPTICS.get_or_init(|| {
+    fn reset_refraction(&mut self) {
+        self.refraction_snapshot = None;
+        self.water_active = false;
+        self.glass_active = false;
+        self.glass_surfaces.clear();
+        let was_active = self.refraction_region.take().is_some();
+        if let Some(pipeline) = self.scene_pipeline.as_mut() {
+            pipeline.bind_refraction(&self.device, None);
+            if was_active {
+                pipeline.clear_refraction_controls(&self.queue);
+            }
+        }
+    }
+
+    #[cfg(feature = "visual-diagnostics")]
+    fn refraction_diagnostics(&self) -> serde_json::Value {
+        serde_json::json!({
+            "glass_active": self.glass_active,
+            "glass_triangles": self.glass_surfaces.len(),
+            "scene_copies": u8::from(self.refraction_region.is_some()),
+            "scene_copy": self.refraction_region.map(|([x, y], size)| [x, y, size.width, size.height]),
+        })
+    }
+
+    #[cfg(feature = "visual-diagnostics")]
+    fn water_diagnostics(&self) -> serde_json::Value {
+        serde_json::json!({
+            "active": self.water_active,
+            "snapshot_texel_bytes": self.refraction_snapshot.as_ref().map_or(0, super::refraction::Snapshot::bytes),
+            "interactions": self.water_interactions.diagnostics(),
+        })
+    }
+
+    fn prepare_refraction_frame(&mut self, frame: &super::world::WorldFrame, offscreen: bool) {
+        use super::refraction;
+        static WATER_OPTICS: OnceLock<bool> = OnceLock::new();
+        let optics = *WATER_OPTICS.get_or_init(|| {
             !(std::env::var("PLACES_BENCH").as_deref() == Ok("1")
                 && std::env::var("PLACES_BENCH_WATER_OPTICS").as_deref() == Ok("off"))
         });
-        let size = if self.quality == QualityLevel::Low || !optics {
-            None
-        } else if visible {
-            self.post.as_ref().and_then(PostProcess::scene_size)
+        let water_allowed = self.quality != QualityLevel::Low && optics;
+        let water_bounds = self
+            .water_interactions
+            .visible_bounds(frame)
+            .filter(|_| water_allowed);
+        let glass_bounds = refraction::visible_bounds(&self.glass_surfaces, frame);
+        let visible = water_bounds.is_some() || glass_bounds.is_some();
+        let targets = self
+            .post
+            .as_ref()
+            .and_then(|post| offscreen.then_some((post.scene_size()?, post.scene_depth_view()?)));
+        // Retain the allocation through camera turns. Drop water-only storage
+        // when the setting is disabled, and defer first allocation until use.
+        let size = if visible {
+            targets.map(|(dimensions, _)| dimensions)
+        } else if water_allowed || !self.glass_surfaces.is_empty() {
+            self.refraction_snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.size)
         } else {
-            self.water_snapshot.as_ref().map(|snapshot| snapshot.size)
+            None
         };
-        if self.water_snapshot.as_ref().map(|snapshot| snapshot.size) != size {
-            self.water_snapshot = size.and_then(|dimensions| {
-                self.post
-                    .as_ref()
-                    .and_then(PostProcess::scene_depth_view)
-                    .map(|depth| super::water::Snapshot::new(&self.device, dimensions, depth))
+        if self
+            .refraction_snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.size)
+            != size
+        {
+            self.refraction_snapshot = size.zip(targets).map(|(dimensions, (_, depth))| {
+                refraction::Snapshot::new(&self.device, dimensions, depth)
             });
         }
-        if let (Some(snapshot), Some(depth)) = (
-            self.water_snapshot.as_mut(),
-            self.post.as_ref().and_then(PostProcess::scene_depth_view),
-        ) {
+        if let (Some(snapshot), Some((_, depth))) = (self.refraction_snapshot.as_mut(), targets) {
             snapshot.set_depth(depth);
         }
+        let scene_size = targets.and(size);
+        let glass = glass_bounds.zip(scene_size).map(|(bounds, dimensions)| {
+            (
+                bounds,
+                refraction::glass_scene_scale(dimensions, self.drawable_size),
+            )
+        });
+        let region = scene_size.and_then(|dimensions| {
+            refraction::scene_copy_region(frame.view_projection, dimensions, water_bounds, glass)
+        });
+        let water_active = region.is_some() && water_bounds.is_some();
+        let glass_active = region.is_some() && glass.is_some();
         if let Some(pipeline) = self.scene_pipeline.as_mut() {
-            pipeline.bind_water(&self.device, self.water_snapshot.as_ref());
-        }
-        let active = visible && self.water_snapshot.is_some();
-        if visible || self.water_active {
-            let uniform = self.water_interactions.uniform(
-                frame.view_projection,
-                self.animation_seconds,
-                active,
-            );
-            if let Some(pipeline) = self.scene_pipeline.as_ref() {
-                pipeline.upload_water(&self.queue, &uniform);
+            pipeline.bind_refraction(&self.device, self.refraction_snapshot.as_ref());
+            if region.is_some() || self.refraction_region.is_some() {
+                let uniform = self.water_interactions.uniform(
+                    frame.view_projection,
+                    self.animation_seconds,
+                    water_active,
+                    glass.map_or(glam::Vec2::ZERO, |(_, scale)| scale),
+                );
+                pipeline.upload_refraction(&self.queue, &uniform);
             }
         }
-        self.water_active = active;
+        self.water_active = water_active;
+        self.glass_active = glass_active;
+        self.refraction_region = region;
     }
 
     /// Ensures the offscreen post targets match the drawable and level.
@@ -6668,16 +6729,19 @@ impl WgpuRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            let (scene_totals, pass_draws) =
-                self.encode_scene_body(&mut pass, frame, u8::from(self.water_active));
+            let (scene_totals, pass_draws) = self.encode_scene_body(
+                &mut pass,
+                frame,
+                u8::from(self.refraction_region.is_some()),
+            );
             totals = scene_totals;
             drop(pass);
             if let (Some(active_timer), Some(beginning_query)) = (scene_timer, checkpoint) {
                 active_timer.record_pass_draws(beginning_query, pass_draws);
             }
         }
-        let transparent = self.encode_water_transparency(encoder, frame, timer);
-        if self.water_active {
+        let transparent = self.encode_refraction_transparency(encoder, frame, timer);
+        if self.refraction_region.is_some() {
             totals.translucent_draws = transparent.translucent_draws;
         }
         totals.absorb(transparent);
@@ -6703,29 +6767,21 @@ impl WgpuRenderer {
         totals
     }
 
-    fn encode_water_transparency(
+    fn encode_refraction_transparency(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         frame: &super::world::WorldFrame,
         timer: Option<&GpuTimer>,
     ) -> WorldDrawTotals {
-        if !self.water_active {
-            return WorldDrawTotals::default();
-        }
-        let Some(post) = self.post.as_ref() else {
+        let (Some(region), Some(post)) = (self.refraction_region, self.post.as_ref()) else {
             return WorldDrawTotals::default();
         };
-        if let Some(snapshot) = self.water_snapshot.as_ref() {
-            post.snapshot_water(
-                encoder,
-                snapshot,
-                self.water_interactions
-                    .copy_region(frame.view_projection, snapshot.size),
-            );
+        if let Some(snapshot) = self.refraction_snapshot.as_ref() {
+            post.copy_opaque_scene(encoder, snapshot, region);
             if let (Some(scene), Some(depth)) = (post.scene_view(), post.scene_depth_view()) {
                 let checkpoint = timer.map(GpuTimer::pass_checkpoint);
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("places-water-transparency"),
+                    label: Some("places-refraction-transparency"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: scene,
                         depth_slice: None,
@@ -6741,7 +6797,7 @@ impl WgpuRenderer {
                         stencil_ops: None,
                     }),
                     timestamp_writes: timer
-                        .and_then(|value| value.pass_writes("water-transparency")),
+                        .and_then(|value| value.pass_writes("refraction-transparency")),
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
@@ -6784,7 +6840,7 @@ impl WgpuRenderer {
         pipeline.encode_emissive(
             pass,
             super::world::WorldEncodeInputs {
-                water: false,
+                refraction: false,
                 geometry: world,
                 textures,
                 materials,
@@ -6841,7 +6897,7 @@ impl WgpuRenderer {
             additional_draws = additional_draws.saturating_add(1);
         }
         let inputs = super::world::WorldEncodeInputs {
-            water: phase == 2,
+            refraction: phase == 2,
             geometry: world,
             textures,
             materials,
@@ -7085,7 +7141,7 @@ impl WgpuRenderer {
                 additional_draws = additional_draws.saturating_add(1);
             }
             let inputs = super::world::WorldEncodeInputs {
-                water: false,
+                refraction: false,
                 geometry: world,
                 textures,
                 materials,
@@ -7534,7 +7590,7 @@ impl WgpuRenderer {
                         sky_pipeline.encode_scene(&mut pass, sky, self.filtering);
                     }
                     let inputs = super::world::WorldEncodeInputs {
-                        water: false,
+                        refraction: false,
                         geometry: world,
                         textures,
                         materials,
@@ -7710,7 +7766,7 @@ impl WgpuRenderer {
                 sky_pipeline.encode_scene(&mut pass, sky, self.filtering);
             }
             let inputs = super::world::WorldEncodeInputs {
-                water: false,
+                refraction: false,
                 geometry: world,
                 textures,
                 materials: capture_materials,
@@ -8805,6 +8861,48 @@ impl WgpuRenderer {
             *peak = (*peak).max(live);
         }
         let (frame, peak) = (trace.frame, trace.peak);
+        let supports_memory_counters = self.adapter_info.backend != wgpu::Backend::Metal;
+        #[cfg(target_os = "macos")]
+        let metal_layer = self.metal_layer_diagnostics();
+        #[cfg(not(target_os = "macos"))]
+        let metal_layer: Option<serde_json::Value> = None;
+        let model_stats = self.prop_assets.stats();
+        let receipt = serde_json::json!({
+            "allocator": allocation_report_for_event(&self.device, event, frame),
+            "unix_time_us":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().and_then(|duration|u64::try_from(duration.as_micros()).ok()),
+            "event": event, "frame": frame, "level": self.level_id,
+            "backend": surface::native_backend_label(),
+            "live": Self::describe_gpu_counters(current, supports_memory_counters),
+            "observed_peak": Self::describe_gpu_counters(peak, supports_memory_counters),
+            "memory_scope": "HAL-reported bytes where supported; Metal HAL memory counters unavailable. Texel budgets below exclude driver overhead and are partial, not summed allocations; active/pending caches may share sheets.",
+            "model_cpu": {"geometry_and_skin_vertex_bytes":model_stats.geometry_and_skin_bytes,"encoded_glb_bytes":model_stats.encoded_input_bytes,"decoded_texture_bytes":model_stats.texture_bytes,"scope":"One shared model cache; decoded images overlap prop textures and are not added twice. Excludes animation metadata."},
+            "texture_cache": self.textures.diagnostic_retention(),
+            "runtime_item_sheet_holds": self.runtime_item_sheets.len(),
+            "pending_item_sheet_holds": self.prepared_install.as_ref().and_then(|pending|pending.item_sheets.as_ref()).map_or(0,Vec::len),
+            "pending_texture_cache": self.prepared_install.as_ref().map(|pending| pending.textures.diagnostic_retention()),
+            "post_attachment_texel_bytes": self.post.as_ref().map_or(0, PostProcess::diagnostic_attachment_bytes),
+            "refraction": self.refraction_diagnostics(),
+            "water": self.water_diagnostics(),
+            "atlas_texel_bytes": self.lightmaps.stats().resident_bytes,
+            "atlas_upload": self.lightmaps.stats(),
+            "prop_geometry": self.world_props.as_ref().map(|props| serde_json::json!({"vertex_bytes":props.stats().vertex_bytes,"index_bytes":props.stats().index_bytes,"independent_lighting_instance_bytes":props.stats().lighting_instance_bytes,"canonical_meshes":props.stats().canonical_meshes,"canonical_instances":props.stats().canonical_instances,"buffer_requested_bytes":props.geometry_buffer_bytes(),"layout":"canonical shape plus independent placement lighting; compatible automatic instances; individual fallback buffers"})),
+            "transparency_sort_scratch_bytes": {"scene":self.scene_pipeline.as_ref().map_or(0, WorldPipeline::transparency_scratch_bytes), "emission":self.emissive_pipeline.as_ref().map_or(0, WorldPipeline::transparency_scratch_bytes), "capture":self.capture_pipeline.as_ref().map_or(0, WorldPipeline::transparency_scratch_bytes)},
+            "dynamic_uv_receiver_samples": self.world_dynamic.as_ref().map(super::dynamic::WgpuDynamic::uv_receiver_samples), "character_geometry": self.world_characters.as_ref().map(|characters|serde_json::json!({"vertex_bytes":characters.stats().vertex_bytes,"index_bytes":characters.stats().index_bytes,"characters":characters.stats().characters,"shared_models":characters.stats().meshes,"transparency_cpu_bytes":characters.transparency_cpu_bytes(),"blend_batch_cpu_bytes":characters.blend_batch_cpu_bytes(),"blend_batch_gpu_bytes":characters.blend_batch_gpu_bytes(),"receiver_preparation":characters.receiver_preparation_diagnostics()})),
+            "drawable": [self.drawable_size.width, self.drawable_size.height],
+            "surface_present_mode": surface::present_mode_label(self.config.present_mode),
+            "surface_desired_frame_latency": self.config.desired_maximum_frame_latency,
+            "surface_format": format!("{:?}", self.config.format),
+            "metal_layer": metal_layer,
+            "window_native_focus": self.window.as_ref().map(Window::has_input_focus),
+            "window_native_flags": self.window.as_ref().map(|window| format!("{:?}", window.window_flags())),
+            "mip_cpu_worker_running":super::texture::is_preparing(),
+            "staging": self.prepared_install.is_some(), "fatal": self.fatal,
+        });
+        logging::info(format!("[gpu-resources] {receipt}"));
+    }
+
+    #[cfg(feature = "visual-diagnostics")]
+    fn describe_gpu_counters(values: [isize; 16], supported_memory: bool) -> serde_json::Value {
         let names = [
             "buffers",
             "textures",
@@ -8823,62 +8921,24 @@ impl WgpuRenderer {
             "buffer_bytes",
             "texture_bytes",
         ];
-        let describe = |values: [isize; 16]| {
-            serde_json::Value::Object(
-                names
-                    .into_iter()
-                    .zip(values)
-                    .map(|(name, value)| {
-                        let supported_memory = self.adapter_info.backend != wgpu::Backend::Metal;
-                        let encoded_value = if !supported_memory
-                            && matches!(
-                                name,
-                                "buffer_bytes" | "texture_bytes" | "memory_allocations"
-                            ) {
-                            serde_json::Value::Null
-                        } else {
-                            serde_json::json!(value)
-                        };
-                        (name.to_string(), encoded_value)
-                    })
-                    .collect(),
-            )
-        };
-        #[cfg(target_os = "macos")]
-        let metal_layer = self.metal_layer_diagnostics();
-        #[cfg(not(target_os = "macos"))]
-        let metal_layer: Option<serde_json::Value> = None;
-        let model_stats = self.prop_assets.stats();
-        let receipt = serde_json::json!({
-            "allocator": allocation_report_for_event(&self.device, event, frame),
-            "unix_time_us":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().and_then(|duration|u64::try_from(duration.as_micros()).ok()),
-            "event": event, "frame": frame, "level": self.level_id,
-            "backend": surface::native_backend_label(),
-            "live": describe(current), "observed_peak": describe(peak),
-            "memory_scope": "HAL-reported bytes where supported; Metal HAL memory counters unavailable. Texel budgets below exclude driver overhead and are partial, not summed allocations; active/pending caches may share sheets.",
-            "model_cpu": {"geometry_and_skin_vertex_bytes":model_stats.geometry_and_skin_bytes,"encoded_glb_bytes":model_stats.encoded_input_bytes,"decoded_texture_bytes":model_stats.texture_bytes,"scope":"One shared model cache; decoded images overlap prop textures and are not added twice. Excludes animation metadata."},
-            "texture_cache": self.textures.diagnostic_retention(),
-            "runtime_item_sheet_holds": self.runtime_item_sheets.len(),
-            "pending_item_sheet_holds": self.prepared_install.as_ref().and_then(|pending|pending.item_sheets.as_ref()).map_or(0,Vec::len),
-            "pending_texture_cache": self.prepared_install.as_ref().map(|pending| pending.textures.diagnostic_retention()),
-            "post_attachment_texel_bytes": self.post.as_ref().map_or(0, PostProcess::diagnostic_attachment_bytes),
-            "water": {"active":self.water_active,"snapshot_texel_bytes": self.water_snapshot.as_ref().map_or(0, super::water::Snapshot::bytes), "interactions": self.water_interactions.diagnostics()},
-            "atlas_texel_bytes": self.lightmaps.stats().resident_bytes,
-            "atlas_upload": self.lightmaps.stats(),
-            "prop_geometry": self.world_props.as_ref().map(|props| serde_json::json!({"vertex_bytes":props.stats().vertex_bytes,"index_bytes":props.stats().index_bytes,"independent_lighting_instance_bytes":props.stats().lighting_instance_bytes,"canonical_meshes":props.stats().canonical_meshes,"canonical_instances":props.stats().canonical_instances,"buffer_requested_bytes":props.geometry_buffer_bytes(),"layout":"canonical shape plus independent placement lighting; compatible automatic instances; individual fallback buffers"})),
-            "transparency_sort_scratch_bytes": {"scene":self.scene_pipeline.as_ref().map_or(0, WorldPipeline::transparency_scratch_bytes), "emission":self.emissive_pipeline.as_ref().map_or(0, WorldPipeline::transparency_scratch_bytes), "capture":self.capture_pipeline.as_ref().map_or(0, WorldPipeline::transparency_scratch_bytes)},
-            "dynamic_uv_receiver_samples": self.world_dynamic.as_ref().map(super::dynamic::WgpuDynamic::uv_receiver_samples), "character_geometry": self.world_characters.as_ref().map(|characters|serde_json::json!({"vertex_bytes":characters.stats().vertex_bytes,"index_bytes":characters.stats().index_bytes,"characters":characters.stats().characters,"shared_models":characters.stats().meshes,"transparency_cpu_bytes":characters.transparency_cpu_bytes(),"blend_batch_cpu_bytes":characters.blend_batch_cpu_bytes(),"blend_batch_gpu_bytes":characters.blend_batch_gpu_bytes(),"receiver_preparation":characters.receiver_preparation_diagnostics()})),
-            "drawable": [self.drawable_size.width, self.drawable_size.height],
-            "surface_present_mode": surface::present_mode_label(self.config.present_mode),
-            "surface_desired_frame_latency": self.config.desired_maximum_frame_latency,
-            "surface_format": format!("{:?}", self.config.format),
-            "metal_layer": metal_layer,
-            "window_native_focus": self.window.as_ref().map(Window::has_input_focus),
-            "window_native_flags": self.window.as_ref().map(|window| format!("{:?}", window.window_flags())),
-            "mip_cpu_worker_running":super::texture::is_preparing(),
-            "staging": self.prepared_install.is_some(), "fatal": self.fatal,
-        });
-        logging::info(format!("[gpu-resources] {receipt}"));
+        serde_json::Value::Object(
+            names
+                .into_iter()
+                .zip(values)
+                .map(|(name, value)| {
+                    let encoded_value = if !supported_memory
+                        && matches!(
+                            name,
+                            "buffer_bytes" | "texture_bytes" | "memory_allocations"
+                        ) {
+                        serde_json::Value::Null
+                    } else {
+                        serde_json::json!(value)
+                    };
+                    (name.to_string(), encoded_value)
+                })
+                .collect(),
+        )
     }
 
     #[cfg(all(feature = "visual-diagnostics", target_os = "macos"))]
@@ -9024,6 +9084,7 @@ impl WgpuRenderer {
             bank.geometry = Some(super::world::WorldUpload::new(
                 &bank.state.mesh,
                 &pending.materials,
+                self.editor_ui,
             ));
             return;
         }

@@ -1005,7 +1005,7 @@ fn prepare_world(
     let mut timer = crate::engine::perf::loading::StageTimer::new("prepare");
     let transport = crate::engine::render::prepare_runtime_transport(&loaded, &records.build);
     timer.step("runtime-visibility");
-    let geometry = crate::engine::render::PreparedGeometry::new(&loaded, &records.build)?;
+    let geometry = crate::engine::render::PreparedGeometry::new(&loaded, &records.build, false)?;
     timer.step("world-pack-occlusion");
     let caustics =
         crate::engine::render::PreparedCaustics::prepare(&loaded.level, &records.build.lighting);

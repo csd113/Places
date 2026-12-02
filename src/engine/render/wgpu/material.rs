@@ -54,11 +54,15 @@ pub const MATERIAL_FLAG_REFLECTION_ELIGIBLE: u32 = 1 << 2;
 /// Editor-only ceiling visibility; never serialized into a level or package.
 pub const MATERIAL_FLAG_EDITOR_CEILING: u32 = 1 << 3;
 
+/// Only the installed ribbed wall glass receives live scene refraction.
+pub const MATERIAL_FLAG_RIBBED_GLASS: u32 = 1 << 4;
+
 /// Every flag bit the material path defines. No other bit is written.
 pub const MATERIAL_FLAG_MASK: u32 = MATERIAL_FLAG_NORMAL_ENABLED
     | MATERIAL_FLAG_RESPONSE_ENABLED
     | MATERIAL_FLAG_REFLECTION_ELIGIBLE
-    | MATERIAL_FLAG_EDITOR_CEILING;
+    | MATERIAL_FLAG_EDITOR_CEILING
+    | MATERIAL_FLAG_RIBBED_GLASS;
 
 /// The per-material uniform, in the exact layout the WGSL `Material` struct
 /// declares.
@@ -696,6 +700,7 @@ impl WorldMaterials {
         let mut animations: Vec<
             Option<crate::engine::render::common::animation::EmissionAnimation>,
         > = Vec::with_capacity(keys.len());
+        let ribbed_glass = super::refraction::glass_material(inputs.table);
         for (key, kind, plane) in &keys {
             let resolved = resolve_surface_material(
                 key.surface_key(),
@@ -741,6 +746,9 @@ impl WorldMaterials {
             );
             if inputs.editor_cutaway && *kind == SurfaceKind::Ceiling {
                 uniform.flags |= MATERIAL_FLAG_EDITOR_CEILING;
+            }
+            if *kind == SurfaceKind::Wall && ribbed_glass == Some(key.material) {
+                uniform.flags |= MATERIAL_FLAG_RIBBED_GLASS;
             }
             if uniform.response_enabled() {
                 stats.response_materials = stats.response_materials.saturating_add(1);

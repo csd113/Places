@@ -1411,6 +1411,21 @@
       "description": "Unwashed window glazing: grimy alpha and a duller sheen than clean glass."
     },
     {
+      "id": "core:glass_window_ribbed_01",
+      "display_name": "Horizontally Ribbed Glass",
+      "asset_class": "environment",
+      "asset_type": "material",
+      "source": "definition",
+      "surface": "wall",
+      "texture": "core:tex_glass_tinted_01",
+      "tile_metres": 2.0,
+      "alpha_mode": "blend",
+      "opacity": 0.52,
+      "specular": 0.45,
+      "shine": 0.8,
+      "description": "Cool, translucent window glazing with closely spaced horizontal ribs that bend the view through the pane."
+    },
+    {
       "id": "core:glass_tinted_01",
       "display_name": "Tinted Glass",
       "asset_class": "environment",

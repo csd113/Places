@@ -177,6 +177,7 @@ struct ContactShadow {
 };
 
 const MATERIAL_FLAG_NORMAL_ENABLED: u32 = 1u;
+const MATERIAL_FLAG_RIBBED_GLASS: u32 = 16u;
 const MATERIAL_FLAG_RESPONSE_ENABLED: u32 = 2u;
 
 @group(4) @binding(7) var<storage,read> posed_ambient_values:array<vec4<f32>>;

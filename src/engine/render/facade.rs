@@ -41,7 +41,11 @@ impl PreparedGeometry {
     /// Packs immutable geometry and occlusion while the UI continues presenting.
     /// # Errors
     /// Refuses scratch allocation under pressure or a cancelled load.
-    pub fn new(loaded: &LoadedLevel, build: &super::LevelBuild) -> Result<Self, String> {
+    pub fn new(
+        loaded: &LoadedLevel,
+        build: &super::LevelBuild,
+        editor_cutaway: bool,
+    ) -> Result<Self, String> {
         let _reservation = crate::engine::resources::allocation(
             build
                 .mesh
@@ -62,11 +66,10 @@ impl PreparedGeometry {
                 .static_light_off
                 .as_ref()
                 .map(|state| super::wgpu::decals::DecalUpload::prepare(loaded, &state.mesh)),
-            upload: super::wgpu::world::WorldUpload::new(&build.mesh, &materials),
-            alternate: build
-                .static_light_off
-                .as_ref()
-                .map(|state| super::wgpu::world::WorldUpload::new(&state.mesh, &materials)),
+            upload: super::wgpu::world::WorldUpload::new(&build.mesh, &materials, editor_cutaway),
+            alternate: build.static_light_off.as_ref().map(|state| {
+                super::wgpu::world::WorldUpload::new(&state.mesh, &materials, editor_cutaway)
+            }),
         };
         crate::engine::resources::checkpoint()?;
         Ok(prepared)

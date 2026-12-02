@@ -717,11 +717,11 @@ impl PostProcess {
     }
 
     /// Copies the completed opaque stage once. The destination is never rendered into.
-    pub fn snapshot_water(
+    pub fn copy_opaque_scene(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        snapshot: &super::water::Snapshot,
-        region: ([u32; 2], DrawableSize),
+        snapshot: &super::refraction::Snapshot,
+        region: super::refraction::CopyRegion,
     ) {
         let Some(targets) = self.targets.as_ref() else {
             return;
