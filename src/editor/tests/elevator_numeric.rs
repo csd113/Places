@@ -24,6 +24,8 @@ fn draft(doc: &Document, record: Value) -> Draft {
         active: None,
         page: 0,
         preview: false,
+        frosting: None,
+        frost_drag: None,
         slice_z: false,
         environment_before: false,
         native_cursor: 0,

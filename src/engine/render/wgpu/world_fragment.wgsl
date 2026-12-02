@@ -70,13 +70,15 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool) -> Shaded {
     // sources multiply the independent unlit material factor instead.
     var lit = lit_linear(base_linear * material.albedo_tint.rgb, in.color.rgb, baked, material.emission_vertex)
         + lit_linear(base_linear * material.albedo_tint.rgb, in.caustics_albedo, attached + beam, material.emission_vertex);
-    let ribbed_glass = ribbed_glass_displacement_pixels > 0.0 && water_presentation.controls.x > 0.0
-        && (material.flags & MATERIAL_FLAG_RIBBED_GLASS) != 0u;
-    if (ribbed_glass) {
+    let ribbed = (material.flags & MATERIAL_FLAG_RIBBED_GLASS) != 0u;
+    let glass_optics = ribbed_glass_displacement_pixels > 0.0 && water_presentation.controls.x > 0.0
+        && (ribbed || material.glass_frosting > 0.0);
+    if (glass_optics) {
         // The milky veil follows the pane's incident light and shares its fog
         // and coverage. Transmission keeps the original straight-alpha weight.
         let diffuse_luma = dot(lit, vec3<f32>(0.2126, 0.7152, 0.0722));
-        lit += vec3<f32>(diffuse_luma * 0.18);
+        let veil = select(0.28 * material.glass_frosting, 0.18, material.glass_frosting < 0.0);
+        lit += vec3<f32>(diffuse_luma * veil);
     }
     let focused = lit_linear(base_linear * material.albedo_tint.rgb, in.caustics_albedo, modulation * movable_contact_visibility(in, normal), material.emission_vertex);
     let pigment = base_linear * material.uv_tint.rgb;
@@ -90,9 +92,9 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool) -> Shaded {
         out.color = water.rgb;
         out.alpha = water.a;
     }
-    if (ribbed_glass) {
+    if (glass_optics) {
         let rib = in.world_position.y / 0.085;
-        let glass = ribbed_glass_composite(in, normals.geometric, view, out.color, alpha, rib, fwidth(rib));
+        let glass = glass_composite(in, normals.geometric, view, out.color, alpha, ribbed, rib, fwidth(rib));
         out.color = glass.rgb;
         out.alpha = glass.a;
     }

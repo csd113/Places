@@ -141,6 +141,7 @@ impl App {
             || self.cinematic_event(event, window, hits)
             || self.stair_event(event)
             || self.drag_event(event, window)
+            || self.frosting_event(event, window, hits)
             || self.authoring_event(event)
             || self.project_text_event(event)
             || self.script_event(event, window)
@@ -305,6 +306,7 @@ impl App {
         }
         if (self.compile.is_some() || self.viewport.local_progress().is_some())
             && feedback_pointer(event, window, self.viewport.layout(), hits)
+            && !self.owns_frosting_release(event)
         {
             return;
         }

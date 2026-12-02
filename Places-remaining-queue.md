@@ -33,6 +33,17 @@ Add a selectable arched entrance for walk-through wall openings. Make the curved
 ### [GitHub #64: Improve lighting quality and smooth cast-shadow edges](https://github.com/csd113/Places/issues/64)
 Compare matched indoor scenes, reduce cast-edge stair-stepping and shimmer while preserving tight contact shadows and scene mood, and measure runtime cost.
 
+### 70. Time zombie attacks to contact and show hit reactions
+
+Give zombies an original, forceful smack animation. Deduct player hearts once, at the animation's contact frame and only when the player is in range and the strike connects. Handle frame skips and resets without duplicate or stale hits. Player hits trigger a readable visual flinch that leaves movement, navigation and the attack timeline intact. Verify a hit, a miss, cancel/reset, different frame rates and overlapping flinch and attack in the native game.
+
+### 71. Add an opt-in starter pistol and NPC pistol support
+
+- Create an original low-poly, first-person starter pistol inspired by Half-Life 2. In opted-in maps, use the existing per-map HUD settings to show loaded and reserve ammo directly above the hearts. Walking over a magazine prop adds reserve once. Fire one round per click with no cooldown or animation lockout, and handle rapid input across frame rates, dry fire and reload. A bullet hit deals one full heart of damage.
+- Cycle the slide on every shot. Keep recoil very slight and confined to the viewmodel. Use the bounded, non-pickable broken-glass debris lifecycle for one visible casing that lands per shot, including the last round. Dry fire produces no casing. Lock the slide back on empty until a quick reload inserts a new magazine from below; verify empty and tactical reloads, ammo counts and interrupts. Add console modes for off, infinite reserve with normal reloads, and infinite magazine with no round drain.
+- Spawn bullet-hole decals only on hits. Place wall decals on the struck face and attach entity decals to the entity's motion. Share a temporary development cap of 30 marks, evict the oldest on impact 31, leave marks alone on misses, and clear them on reset or transition. Add original or licensed audio at fire, dry click, magazine and slide events, casing ground contact, impact and pickup, with bounded rapid-fire voices and no duplicate cues.
+- Compatible humanoids can hold the pistol while idle and walking, and shoot when explicitly enabled. Give each enabled NPC an authorable list of NPC targets. An empty list leaves it with no targets. Obstructions and sight checks gate firing, and NPC cadence is independent of player input. Keep other NPCs and maps on their current behavior. In the native game, verify a robot shoots listed zombies, ignores unlisted NPCs and the player, and stops firing when sight is blocked. Also verify holding, navigation, reset and the player checks above.
+
 ## Closed experiment: editor automation API
 
 **Failed and closed.** The Windows shop-light preflight at GPT‑6.2 Sol High produced identical edits and one-step Undo/Redo, but the paired API used 684,406 whole-task tokens versus 308,293 for Desktop Computer Use. The optimized rerun measured the Desktop arm at 306,802 tokens. Its API attempt ended before pairing or editing and spent 422,346 tokens, so it did not yield a valid optimized pair. No formal cohort ran. The API and its planned follow-ups are retired; native editor workflows remain supported.

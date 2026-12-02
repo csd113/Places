@@ -1,14 +1,18 @@
 //! A single CPU-only check for the production copy planner. Glass needs a larger
 //! sampling margin than water, and both consumers must share one containing
 //! rectangle. No graphics device or map.
-use super::{glass_scene_scale, scene_copy_region};
+use super::{GlassBounds, GlassOptics, glass_scene_scale, scene_copy_region};
+use crate::engine::level::GlassFrosting;
+use crate::engine::render::{
+    LevelMesh, LevelMeshBatches, LevelMeshRange, SurfaceKey, SurfaceKind, Vertex,
+};
 use crate::engine::{render::DrawableSize, spatial::Aabb};
 use glam::Mat4;
 
 #[test]
 fn mixed_snapshot_contains_glass_filter_footprint_and_water_crop() {
     let drawable = DrawableSize::new(256, 256);
-    let glass = Aabb {
+    let pane_bounds = Aabb {
         min: [-0.75, -0.25, 0.5],
         max: [-0.5, 0.25, 0.5],
     };
@@ -17,6 +21,11 @@ fn mixed_snapshot_contains_glass_filter_footprint_and_water_crop() {
         max: [0.75, 0.125, 0.5],
     };
     let plan = |wet, pane| scene_copy_region(Mat4::IDENTITY, drawable, wet, pane);
+    let glass = GlassBounds {
+        bounds: pane_bounds,
+        sample_radius: GlassOptics::for_surface(Some(0), SurfaceKey::new(SurfaceKind::Wall, 0))
+            .sample_radius(),
+    };
     let native_scale = glass_scene_scale(drawable, drawable);
     let quarter_scale = glass_scene_scale(drawable, DrawableSize::new(1024, 1024));
     assert_eq!(plan(None, None), None);
@@ -37,4 +46,69 @@ fn mixed_snapshot_contains_glass_filter_footprint_and_water_crop() {
         plan(Some(water), Some((glass, native_scale))),
         Some(([16, 80], DrawableSize::new(213, 96))),
     );
+}
+
+/// A few synthetic triangles cover the binary boundary where identical presets
+/// could otherwise lose their distinct overrides or conflate zero with unset.
+#[test]
+fn compiled_glazing_keeps_frosting_per_pane_and_skips_unused_scene_reads() -> Result<(), String> {
+    use crate::engine::package::mesh::{read_mesh, write_mesh};
+    let bounds = Aabb::from_point([0.0; 3]);
+    let ordinary = SurfaceKey::new(SurfaceKind::Wall, 1);
+    let ribbed = SurfaceKey::new(SurfaceKind::Wall, 2);
+    let zero = Some(GlassFrosting::try_from(0)?);
+    let high = Some(GlassFrosting::try_from(100)?);
+    let keys = [
+        ordinary,
+        SurfaceKey {
+            frosting: zero,
+            ..ordinary
+        },
+        SurfaceKey {
+            frosting: high,
+            ..ordinary
+        },
+        ribbed,
+        SurfaceKey {
+            frosting: zero,
+            ..ribbed
+        },
+    ];
+    let mesh = LevelMesh {
+        ranges: keys
+            .iter()
+            .map(|&key| LevelMeshRange {
+                key,
+                vertices: vec![Vertex::UNLIT],
+                indices: vec![0; 3],
+                bounds,
+            })
+            .collect(),
+        batches: LevelMeshBatches::default(),
+        vertex_count: keys.len(),
+        index_count: keys.len().saturating_mul(3),
+    };
+    let decoded = read_mesh(&write_mesh(&mesh)?)?;
+    assert_eq!(decoded.ranges, mesh.ranges);
+    let radii: Vec<_> = decoded
+        .ranges
+        .iter()
+        .map(|range| {
+            GlassOptics::for_surface(Some(2), range.key)
+                .sample_radius()
+                .to_bits()
+        })
+        .collect();
+    assert_eq!(
+        radii,
+        [
+            0.0,
+            0.0,
+            super::MAX_GLASS_FROST_RADIUS,
+            super::GLASS_DISPLACEMENT + super::LEGACY_GLASS_FROST_RADIUS,
+            super::GLASS_DISPLACEMENT,
+        ]
+        .map(f32::to_bits)
+    );
+    Ok(())
 }
