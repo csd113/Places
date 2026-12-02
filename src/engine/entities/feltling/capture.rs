@@ -103,6 +103,12 @@ impl Feltling {
             .collect()
     }
 
+    pub(in crate::engine::entities) fn detach_for_ragdoll(&mut self) {
+        self.attachment = None;
+        self.reserved_by = None;
+        self.release_pose = None;
+    }
+
     /// Detach only at the already swept, grounded contact pose. No position or
     /// scale teleport: the current full root must coincide with that pose.
     pub(crate) fn release_contact(&mut self, position: Vec3, yaw: f32) -> bool {

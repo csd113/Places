@@ -217,7 +217,8 @@ impl Session {
             WorldCommand::SaveCheckpoint { name } => return Err(format!("Quick test requested checkpoint '{name}'. Persistent checkpoints require final package testing.")),
             WorldCommand::ResumeCheckpoint => return Err("Resuming saved checkpoints requires final package testing.".into()),
             WorldCommand::PlayerForm { model: _, scale: _ } => return Err("Player forms require final package testing.".into()),
-            WorldCommand::Ragdoll { target: _, enabled: _, velocity: _ } => return Err("Ragdoll ownership requires final package testing.".into()),
+            WorldCommand::Ragdoll { target: _, enabled: _, velocity: _ }
+            | WorldCommand::RetireRagdoll { target: _ } => return Err("Ragdoll ownership requires final package testing.".into()),
             WorldCommand::MannequinPins { group: _, enabled: _, target: _ } => return Err("Mannequin pin games require final package testing.".into()),
             WorldCommand::AiPickup { token, item } => self.physics.carry.request_pickup(&self.game, renderer, token, item)?,
             WorldCommand::AiPutdown { token, contact } => self.physics.carry.request_putdown(&self.game, renderer, token, contact.into())?,

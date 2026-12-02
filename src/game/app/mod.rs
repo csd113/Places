@@ -1593,12 +1593,18 @@ impl FrameLoop<'_> {
                 crate::engine::entities::WorldCommand::PlayerForm { model, scale } => {
                     self.apply_player_form(model, scale);
                 }
+                crate::engine::entities::WorldCommand::RetireRagdoll { target } => {
+                    self.renderer.cancel_ragdoll(&target, &mut self.items.world);
+                    let _hidden = self.renderer.set_character_visible(&target, false);
+                }
                 crate::engine::entities::WorldCommand::Ragdoll {
                     target,
                     enabled,
                     velocity,
                 } => {
-                    self.apply_ragdoll(&target, enabled, Vec3::from_array(velocity));
+                    if !enabled || self.game.entities().handle_of(&target).is_some() {
+                        self.apply_ragdoll(&target, enabled, Vec3::from_array(velocity));
+                    }
                 }
                 crate::engine::entities::WorldCommand::MannequinPins {
                     group,

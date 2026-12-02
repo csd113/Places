@@ -4,6 +4,7 @@ use super::{EntityWorld, WorldCommand};
 pub(super) struct ActorController {
     ai: Option<crate::engine::ai::AiAgent>,
     aim_size: Option<[f32; 3]>,
+    creature_enable_override: Option<bool>,
 }
 
 impl EntityWorld {
@@ -19,19 +20,25 @@ impl EntityWorld {
         }
         if let Some(handle) = self.handle_of(id)
             && let Some(transform) = self.components.transforms.get_mut(handle)
+            && transform.position != position
         {
             transform.position = position;
         }
-        if let Some(index) = self.interactables.index_of(id) {
+        if let Some(index) = self.interactables.index_of(id)
+            && self
+                .interactables
+                .get(index)
+                .is_some_and(|item| item.bounds != bounds)
+        {
             self.interactables.set_articulated_bounds(index, bounds);
         }
     }
 
     pub(super) fn queue_ragdoll_resets(&mut self) {
-        let ids: Vec<_> = self.physics_actors.keys().cloned().collect();
-        for target in ids {
+        for (id, controller) in &mut self.physics_actors {
+            controller.creature_enable_override = None;
             self.commands.push(WorldCommand::Ragdoll {
-                target,
+                target: id.clone(),
                 enabled: false,
                 velocity: [0.0; 3],
             });
@@ -128,20 +135,40 @@ impl EntityWorld {
             if self.physics_actors.contains_key(id) {
                 return;
             }
+            self.interrupt_ragdoll_creature(id, handle);
             let ai = self.ai.take_for_physics(id);
             let aim_size = self
                 .interactables
                 .index_of(id)
                 .and_then(|index| self.interactables.get(index))
                 .map(|item| item.size);
-            let _old = self
-                .physics_actors
-                .insert(id.to_string(), ActorController { ai, aim_size });
+            let _old = self.physics_actors.insert(
+                id.to_string(),
+                ActorController {
+                    ai,
+                    aim_size,
+                    creature_enable_override: None,
+                },
+            );
             self.moves.retain(|goal| goal.entity != handle);
             let _stopped = self.stop_sequence(id);
             self.animation_overrides.retain(|(target, _)| target != id);
             let _released = self.scripted_poses.remove(id);
         } else if let Some(controller) = self.physics_actors.remove(id) {
+            if let Some(guest) = self.guests.iter_mut().find(|actor| actor.state.id == id) {
+                guest.reset_to_spawn();
+                if let Some(enabled) = controller.creature_enable_override {
+                    let _disabled = guest.set_enabled(false);
+                    let _pending = enabled && guest.set_enabled(true);
+                }
+            }
+            if let Some(feltling) = self.feltlings.iter_mut().find(|actor| actor.state.id == id) {
+                feltling.reset_to_spawn();
+                if let Some(enabled) = controller.creature_enable_override {
+                    let _disabled = feltling.set_enabled(false);
+                    let _pending = enabled && feltling.set_enabled(true);
+                }
+            }
             if let Some(agent) = controller.ai {
                 self.ai.restore_from_physics(agent);
             }
@@ -176,6 +203,72 @@ impl EntityWorld {
         if !owned {
             self.rebuild_interactables_from_tables();
         }
+        self.refresh_guest_colliders();
         self.rebuild_entity_frames();
+    }
+
+    /// Specialized actors must be active before acquiring a native physics body.
+    #[must_use]
+    pub(crate) fn ragdoll_controller_ready(&self, id: &str) -> bool {
+        self.guests
+            .iter()
+            .find(|actor| actor.state.id == id)
+            .is_none_or(crate::engine::tall_guest::Guest::enabled)
+            && self
+                .feltlings
+                .iter()
+                .find(|actor| actor.state.id == id)
+                .is_none_or(crate::engine::feltling::Feltling::enabled)
+    }
+
+    pub(super) fn ragdoll_creature_toggled(&mut self, id: &str, enabled: bool) {
+        let Some(controller) = self.physics_actors.get_mut(id) else {
+            return;
+        };
+        controller.creature_enable_override = Some(enabled);
+        if !enabled {
+            self.commands.push(WorldCommand::Ragdoll {
+                target: id.to_string(),
+                enabled: false,
+                velocity: [0.0; 3],
+            });
+        }
+    }
+
+    fn interrupt_ragdoll_creature(&mut self, id: &str, handle: super::EntityHandle) {
+        let mut interrupted = self
+            .feltlings
+            .iter_mut()
+            .find(|actor| actor.state.id == id)
+            .is_some_and(|feltling| {
+                feltling.detach_for_ragdoll();
+                true
+            });
+        for guest in &mut self.guests {
+            if guest.state.id == id || guest.capture_target() == Some(id) {
+                guest.interrupt_capture_for_ragdoll();
+                interrupted |= guest.state.id == id;
+            }
+        }
+        if interrupted && let Some(entity) = self.stable_key(handle) {
+            self.commands.push(WorldCommand::StopSound { entity });
+        }
+    }
+
+    pub(super) fn ragdoll_visual_frame(
+        id: &str,
+        enabled: bool,
+    ) -> crate::engine::entity::EntityFrame {
+        crate::engine::entity::EntityFrame {
+            instance_id: id.to_string(),
+            transform: None,
+            rigid_transform: None,
+            head_target: None,
+            cue: None,
+            opacity: if enabled { 1.0 } else { 0.0 },
+            glow: None,
+            shadow_only: false,
+            balloon: None,
+        }
     }
 }

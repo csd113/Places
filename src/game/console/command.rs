@@ -45,9 +45,9 @@ pub const REGISTRY: &[CommandSpec] = &[
         kind: CommandKind::Ragdoll,
         name: "ragdoll",
         usage: "/ragdoll <instance-id> on|reset [vx vy vz]",
-        description: "Transfer a supported mannequin to articulated physics, or restore its authored behavior.",
+        description: "Transfer a character to articulated physics, or restore its authored behavior.",
         help: &[
-            "Optional on velocity is world metres/second, at most 15. Current animation motion is inherited. Eight ragdolls / 128 shared bodies maximum.",
+            "Optional on velocity is world metres/second, at most 15. Current animation motion is inherited. Up to 26 ragdolls within the shared body budget.",
             "Reset removes all segments/joints, restores the authored placement and restarts animation/AI. Reload also resets. No automatic stand-up.",
         ],
     },

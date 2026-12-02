@@ -41,7 +41,7 @@ pub const MAX_BODIES: usize = crate::engine::level::MAX_LEVEL_PHYSICS_PROPS;
 pub(crate) const MAX_BREAK_FRAGMENTS: usize = 20;
 /// Maximum number of item bodies, including transient fracture pieces.
 pub(crate) const MAX_ITEM_BODIES: usize = MAX_BODIES.saturating_add(MAX_BREAK_FRAGMENTS);
-/// Ordinary items plus the supported articulated skeletons (15 bones each).
+/// Ordinary items plus the articulated budget (26 mannequin equivalents).
 pub const MAX_SOLVER_BODIES: usize = MAX_BODIES + ragdoll::MAX_RAGDOLLS * 15;
 /// Maximum distance to the first physical surface of a pickable body.
 pub const PICKUP_REACH: f32 = 2.2;

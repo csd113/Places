@@ -163,6 +163,7 @@ fn reset_restores_authored_controllers_during_capture() -> Result<(), String> {
 
     check_live_release(&mut world, &ctx)?;
     assert_eq!(world.handle_of("prey"), Some(prey));
+    check_ragdoll_capture_interrupt(&mut world, &ctx)?;
     Ok(())
 }
 
@@ -242,6 +243,102 @@ fn check_live_release(world: &mut EntityWorld, ctx: &WorldContext<'_>) -> Result
             .feltling_diagnostics()
             .pointer("/0/reserved_by")
             .is_some_and(serde_json::Value::is_null)
+    );
+    Ok(())
+}
+
+// Reuse the already constructed capture fixture. The ragdoll handoff must
+// interrupt the specialized controller and its upright colliders as well as AI.
+fn check_ragdoll_capture_interrupt(
+    world: &mut EntityWorld,
+    ctx: &WorldContext<'_>,
+) -> Result<(), String> {
+    world.reset_runtime();
+    wait_for_latch(world, ctx)?;
+    let colliders_before = world.door_colliders().len();
+    world.set_ragdoll_owned("hunter", true);
+    assert!(
+        world.door_colliders().len() < colliders_before,
+        "a physical Tall Guest must retire its controller's colliders"
+    );
+    assert!(
+        world.guest_audio_epoch("hunter").is_none(),
+        "physical ownership must reject delayed controller audio"
+    );
+    let _released = world.tick(ctx);
+    assert!(
+        world
+            .guest_diagnostics()
+            .pointer("/0/capture")
+            .is_some_and(serde_json::Value::is_null),
+        "a physical Tall Guest must release its live capture"
+    );
+    assert!(
+        world
+            .feltling_diagnostics()
+            .pointer("/0/attachment")
+            .is_some_and(serde_json::Value::is_null),
+        "the interrupted Feltling must return through orphan recovery"
+    );
+    assert!(
+        world
+            .entity_frames()
+            .iter()
+            .any(|frame| frame.instance_id == "hunter" && frame.cue.is_none()),
+        "the physical actor must keep its visual frame without a controller pose"
+    );
+    world.set_ragdoll_owned("hunter", false);
+    assert!(
+        world.guest_audio_epoch("hunter").is_some(),
+        "a reset must restore the authored Tall Guest controller"
+    );
+    world.set_ragdoll_owned("hunter", true);
+    let _disabled = world.dispatch_on("hunter", &[ActionDef::Disable { target: None }]);
+    assert!(world.take_commands().iter().any(|command| matches!(
+        command, WorldCommand::Ragdoll { target, enabled: false, velocity: _ } if target == "hunter"
+    )), "disabling a ragdoll must remove its colliders");
+    world.set_ragdoll_owned("hunter", false);
+    assert!(
+        !world.ragdoll_controller_ready("hunter"),
+        "a disabled creature must remain disabled"
+    );
+    world.reset_runtime();
+    assert!(
+        world.ragdoll_controller_ready("hunter"),
+        "a world reset must restore the authored active creature"
+    );
+
+    world.set_ragdoll_owned("hunter", true);
+    let _toggled_in_one_wave = world.dispatch_on(
+        "hunter",
+        &[
+            ActionDef::Disable { target: None },
+            ActionDef::Enable { target: None },
+        ],
+    );
+    world.set_ragdoll_owned("hunter", false);
+    assert!(
+        !world.ragdoll_controller_ready("hunter"),
+        "re-enabling in the disable wave must still wait for collision clearance"
+    );
+    world.reset_runtime();
+
+    world.set_ragdoll_owned("hunter", true);
+    let _removed = world.dispatch_on(
+        "hunter",
+        &[ActionDef::DespawnEntity {
+            target: "hunter".into(),
+        }],
+    );
+    assert!(
+        world.handle_of("hunter").is_none(),
+        "the placed creature must despawn"
+    );
+    assert!(
+        world.take_commands().iter().any(|command| matches!(
+            command, WorldCommand::RetireRagdoll { target } if target == "hunter"
+        )),
+        "the despawn must retire the creature's native solver and render ownership"
     );
     Ok(())
 }

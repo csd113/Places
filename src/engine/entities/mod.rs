@@ -217,6 +217,9 @@ pub enum WorldCommand {
     ActivatePhysicsGroup {
         group: String,
     },
+    RetireRagdoll {
+        target: String,
+    },
     Ragdoll {
         target: String,
         enabled: bool,
@@ -1121,6 +1124,7 @@ impl EntityWorld {
                     | WorldCommand::AiPickup { token: _, item: _ }
                     | WorldCommand::HandoffItem { target: _ }
                     | WorldCommand::RetireHidden { target: _ }
+                    | WorldCommand::RetireRagdoll { target: _ }
                     | WorldCommand::SaveCheckpoint { name: _ }
                     | WorldCommand::ResumeCheckpoint
                     | WorldCommand::SetEffectEnabled {
@@ -2156,6 +2160,11 @@ impl EntityWorld {
         self.door_colliders.truncate(self.guest_collider_start);
         for guest in &self.guests {
             let start = self.door_colliders.len();
+            if self.physics_actors.contains_key(&guest.state.id) {
+                self.interactables
+                    .sync_body_range(&guest.state.id, start, start);
+                continue;
+            }
             self.door_colliders
                 .extend_from_slice(guest.posed_colliders());
             self.interactables
@@ -2170,9 +2179,13 @@ impl EntityWorld {
         }
         for (index, feltling) in self.feltlings.iter().enumerate() {
             let start = self.door_colliders.len();
-            let body = prey_bodies
-                .and_then(|bodies| bodies.get(index))
-                .map_or_else(|| feltling.collider(), |body| *body);
+            let body = if self.physics_actors.contains_key(&feltling.state.id) {
+                None
+            } else {
+                prey_bodies
+                    .and_then(|bodies| bodies.get(index))
+                    .map_or_else(|| feltling.collider(), |body| *body)
+            };
             self.door_colliders.extend(body);
             self.interactables.sync_body_range(
                 &feltling.state.id,
@@ -4316,6 +4329,10 @@ impl EntityWorld {
         }
         let id = self.id_of(handle).map(str::to_string);
         if self.retire_guest(handle) || self.retire_feltling(handle) {
+            if let Some(target) = id.filter(|candidate| self.physics_actors.contains_key(candidate))
+            {
+                self.commands.push(WorldCommand::RetireRagdoll { target });
+            }
             let removed = self.remove_entity_handle(handle);
             self.rebuild_entity_frames();
             return removed;
@@ -5051,14 +5068,12 @@ impl EntityWorld {
         let mut prey_bodies = Vec::new();
         if !self.feltlings.is_empty() {
             for guest in &self.guests {
-                leaves.extend_from_slice(guest.posed_colliders());
+                if !self.physics_actors.contains_key(&guest.state.id) {
+                    leaves.extend_from_slice(guest.posed_colliders());
+                }
             }
             self.release_orphaned_prey(ctx, &mut leaves);
-            prey_bodies.extend(
-                self.feltlings
-                    .iter()
-                    .map(crate::engine::feltling::Feltling::collider),
-            );
+            prey_bodies.extend(self.feltling_controller_bodies());
             self.tick_feltlings(ctx, &mut leaves, &mut prey_bodies);
             leaves.truncate(door_count);
         }
@@ -5104,6 +5119,9 @@ impl EntityWorld {
             .feltlings
             .iter()
             .map(|prey| {
+                if self.physics_actors.contains_key(&prey.state.id) {
+                    return None;
+                }
                 let handle = self.handle_of(&prey.state.id)?;
                 Some((self.stable_key(handle)?, handle))
             })
@@ -5129,11 +5147,16 @@ impl EntityWorld {
             let Some((guest, later)) = tail.split_first_mut() else {
                 break;
             };
+            if self.physics_actors.contains_key(&guest.state.id) {
+                continue;
+            }
             leaves.truncate(prey_end);
             // Keep original actor order, but borrow earlier actors' accepted
             // poses instead of copying every actor into a separate snapshot.
             for other in earlier.iter().chain(later.iter()) {
-                leaves.extend_from_slice(other.posed_colliders());
+                if !self.physics_actors.contains_key(&other.state.id) {
+                    leaves.extend_from_slice(other.posed_colliders());
+                }
             }
             if guest.capture.is_none() {
                 let scene = guest_sensing::PropScene {
@@ -5224,7 +5247,9 @@ impl EntityWorld {
     /// Physical evidence remains independent of audio-device admission.
     pub fn note_guest_impact(&mut self, impact: crate::engine::physics::ImpactEvent) {
         for guest in &mut self.guests {
-            guest.hear_impact(impact);
+            if !self.physics_actors.contains_key(&guest.state.id) {
+                guest.hear_impact(impact);
+            }
         }
     }
 
@@ -5411,13 +5436,19 @@ impl EntityWorld {
         let obstacles = &self.item_obstacles.all;
         let guests = &self.guests;
         let feltlings = &self.feltlings;
+        let physics_actors = &self.physics_actors;
+        let hits_creature = |candidate: &DoorCollider| {
+            guests.iter().any(|guest| {
+                !physics_actors.contains_key(&guest.state.id) && guest.door_intersects(candidate)
+            }) || feltlings
+                .iter()
+                .filter(|actor| !physics_actors.contains_key(&actor.state.id))
+                .filter_map(crate::engine::feltling::Feltling::collider)
+                .any(|occupancy| candidate.overlaps_leaf(&occupancy))
+        };
         let mut moved = self.doors.advance(ctx.delta_seconds, |_, candidate| {
             door_pose_hits_player(candidate, player, body, ctx.body_half)
-                || guests.iter().any(|guest| guest.door_intersects(candidate))
-                || feltlings
-                    .iter()
-                    .filter_map(crate::engine::feltling::Feltling::collider)
-                    .any(|occupancy| candidate.overlaps_leaf(&occupancy))
+                || hits_creature(candidate)
                 || door_pose_hits_static(index, walls, candidate)
                 || agents.iter().any(|agent| {
                     !matches!(agent.state, crate::engine::ai::AiState::Hidden)
@@ -5459,11 +5490,7 @@ impl EntityWorld {
             };
             if door.advance(ctx.delta_seconds, |candidate| {
                 door_pose_hits_player(candidate, player, body, ctx.body_half)
-                    || guests.iter().any(|guest| guest.door_intersects(candidate))
-                    || feltlings
-                        .iter()
-                        .filter_map(crate::engine::feltling::Feltling::collider)
-                        .any(|occupancy| candidate.overlaps_leaf(&occupancy))
+                    || hits_creature(candidate)
                     || walls.iter().any(|wall| door_pose_hits_box(candidate, wall))
                     || obstacles
                         .iter()
@@ -5883,15 +5910,17 @@ impl EntityWorld {
                 .find(|frame| frame.instance_id == id)
         };
         self.guests.iter().any(|guest| {
-            retained(&guest.state.id).is_none_or(|frame| {
-                !guest.matches_frame_pose(frame)
-                    || self.creature_visuals_changed(frame, guest.enabled(), true)
-            })
+            !self.physics_actors.contains_key(&guest.state.id)
+                && retained(&guest.state.id).is_none_or(|frame| {
+                    !guest.matches_frame_pose(frame)
+                        || self.creature_visuals_changed(frame, guest.enabled(), true)
+                })
         }) || self.feltlings.iter().any(|feltling| {
-            retained(&feltling.state.id).is_none_or(|frame| {
-                !feltling.matches_frame_pose(frame)
-                    || self.creature_visuals_changed(frame, feltling.enabled(), false)
-            })
+            !self.physics_actors.contains_key(&feltling.state.id)
+                && retained(&feltling.state.id).is_none_or(|frame| {
+                    !feltling.matches_frame_pose(frame)
+                        || self.creature_visuals_changed(frame, feltling.enabled(), false)
+                })
         })
     }
 
@@ -5916,8 +5945,12 @@ impl EntityWorld {
         for guest in &self.guests {
             self.entity_frames
                 .retain(|frame| frame.instance_id != guest.state.id);
-            let mut frame = guest.frame();
             let (opacity, glow) = self.frame_visuals(&guest.state.id);
+            let mut frame = if self.physics_actors.contains_key(&guest.state.id) {
+                Self::ragdoll_visual_frame(&guest.state.id, guest.enabled())
+            } else {
+                guest.frame()
+            };
             frame.opacity *= opacity;
             frame.glow = if guest.enabled() { glow } else { None };
             frame.shadow_only = guest.enabled() && self.frame_shadow_only(&guest.state.id);
@@ -5926,8 +5959,12 @@ impl EntityWorld {
         for feltling in &self.feltlings {
             self.entity_frames
                 .retain(|frame| frame.instance_id != feltling.state.id);
-            let mut frame = feltling.frame();
             let (opacity, glow) = self.frame_visuals(&feltling.state.id);
+            let mut frame = if self.physics_actors.contains_key(&feltling.state.id) {
+                Self::ragdoll_visual_frame(&feltling.state.id, feltling.enabled())
+            } else {
+                feltling.frame()
+            };
             frame.opacity *= opacity;
             frame.glow = if feltling.enabled() { glow } else { None };
             self.entity_frames.push(frame);
@@ -5988,7 +6025,9 @@ impl EntityWorld {
             .map(|agent| agent.instance_id.as_str())
             .collect();
         for (index, route) in self.routes.routes().iter().enumerate() {
-            if ai_owned.contains(&route.instance_id.as_str()) {
+            if ai_owned.contains(&route.instance_id.as_str())
+                || self.physics_actors.contains_key(&route.instance_id)
+            {
                 continue;
             }
             let Some(state) = self.route_states.get(index) else {

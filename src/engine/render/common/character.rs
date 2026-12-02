@@ -1188,6 +1188,26 @@ fn tinted_albedo(
         .collect()
 }
 
+enum RagdollState {
+    Unsupported,
+    Animated,
+    Physical(InfluenceBounds),
+}
+
+impl RagdollState {
+    fn for_asset(asset: &LoadedPropAsset) -> Self {
+        if crate::engine::physics::ragdoll::has_character_profile(&asset.model_path) {
+            Self::Animated
+        } else {
+            Self::Unsupported
+        }
+    }
+
+    const fn is_physical(&self) -> bool {
+        matches!(self, Self::Physical(_))
+    }
+}
+
 /// One character: a placement, shared model, animator and per-vertex albedo.
 /// A weighted vertex lies inside the union of its transformed joint endpoints.
 /// Retain bind-space influence boxes once, so physics never adds a second full
@@ -1291,8 +1311,7 @@ pub struct Character {
     /// Suspended runtime props retain resources without drawing or lighting.
     runtime_visible: bool,
     shadow_only: bool,
-    ragdoll_owned: bool,
-    ragdoll_bounds: Option<InfluenceBounds>,
+    ragdoll: RagdollState,
     authored_transform: Mat4,
     pose_history: Vec<Mat4>,
     pose_delta: f32,
@@ -1547,6 +1566,9 @@ impl Character {
 
     /// Composes the world pose independently of the local animated skeleton.
     fn set_oriented_pose(&mut self, position: Vec3, rotation: Quat) {
+        if self.ragdoll.is_physical() {
+            return;
+        }
         self.transform =
             Mat4::from_scale_rotation_translation(Vec3::splat(self.scale), rotation, position);
         self.world_bounds = character_bounds(self.bind_bounds, &self.transform);
@@ -1768,7 +1790,7 @@ impl CharacterScene {
         } else {
             &character.animator.node_globals
         };
-        world.start_ragdoll(
+        world.start_character_ragdoll(
             id,
             &crate::engine::physics::ragdoll::RagdollInput {
                 skin,
@@ -1778,13 +1800,13 @@ impl CharacterScene {
                 previous_placement: character.previous_transform,
                 delta: character.pose_delta,
             },
+            &character.asset,
             velocity,
         )?;
-        character.ragdoll_bounds = Some(InfluenceBounds::new(
+        character.ragdoll = RagdollState::Physical(InfluenceBounds::new(
             &character.asset.model,
             character.animator.deltas.len(),
         ));
-        character.ragdoll_owned = true;
         character.animator.cue_finished = false;
         Ok(())
     }
@@ -1817,8 +1839,7 @@ impl CharacterScene {
             .chain(self.runtime.iter_mut())
             .find(|character| character.instance_id() == Some(id))
         {
-            character.ragdoll_owned = false;
-            character.ragdoll_bounds = None;
+            character.ragdoll = RagdollState::for_asset(&character.asset);
         }
     }
 
@@ -1836,7 +1857,7 @@ impl CharacterScene {
         else {
             return false;
         };
-        if !character.ragdoll_owned {
+        if !character.ragdoll.is_physical() {
             return false;
         }
         let Some(animator) = CharacterAnimator::new_shared(&character.asset) else {
@@ -1849,8 +1870,7 @@ impl CharacterScene {
         // initial counter happens to equal the final physics counter.
         character.animator.revision = previous_revision.wrapping_add(1);
         character.transform = character.authored_transform;
-        character.ragdoll_owned = false;
-        character.ragdoll_bounds = None;
+        character.ragdoll = RagdollState::Animated;
         character.pose_history.clear();
         character.pose_delta = 0.0;
         character.world_bounds = character_bounds(character.bind_bounds, &character.transform);
@@ -1867,7 +1887,7 @@ impl CharacterScene {
             .characters
             .iter_mut()
             .chain(self.runtime.iter_mut())
-            .filter(|character| character.ragdoll_owned)
+            .filter(|character| character.ragdoll.is_physical())
         {
             let Some(id) = character.instance_id.as_deref() else {
                 continue;
@@ -1875,10 +1895,10 @@ impl CharacterScene {
             if world.write_ragdoll_pose(id, &mut character.animator.node_globals) {
                 character.animator.compute_deltas();
                 character.animator.revision = character.animator.revision.wrapping_add(1);
-                let bounds = character.ragdoll_bounds.as_ref().map_or_else(
-                    || character.posed_bounds(),
-                    |influences| influences.posed(&character.animator, character.transform),
-                );
+                let RagdollState::Physical(influences) = &character.ragdoll else {
+                    continue;
+                };
+                let bounds = influences.posed(&character.animator, character.transform);
                 character.world_bounds = bounds;
                 character.lighting_local_bounds =
                     transform_bounds(&bounds, &character.transform.inverse());
@@ -1982,9 +2002,8 @@ impl CharacterScene {
             std::mem::swap(&mut character.animator, &mut old.animator);
             character.transform = old.transform;
             character.world_bounds = old.world_bounds;
-            character.ragdoll_owned = old.ragdoll_owned;
-            character.ragdoll_bounds = old.ragdoll_bounds.take();
-            if character.ragdoll_owned {
+            std::mem::swap(&mut character.ragdoll, &mut old.ragdoll);
+            if character.ragdoll.is_physical() {
                 character.lighting_local_bounds = old.lighting_local_bounds;
                 character.lighting_local_centre = old.lighting_local_centre;
             }
@@ -2061,6 +2080,7 @@ impl CharacterScene {
             let lighting_local_bounds = bind_bounds;
             characters.push(Character {
                 blood_identity: next_blood_identity(),
+                ragdoll: RagdollState::for_asset(&asset),
                 asset,
                 texture,
                 transform,
@@ -2084,8 +2104,7 @@ impl CharacterScene {
                     .as_ref()
                     .map_or_else(Vec::new, |door| door.boxes.clone()),
                 balloon_color: None,
-                ragdoll_owned: false,
-                ragdoll_bounds: None,
+
                 authored_transform: transform,
                 pose_history: Vec::new(),
                 pose_delta: 0.0,
@@ -2209,6 +2228,7 @@ impl CharacterScene {
         let character = Character {
             blood_identity: next_blood_identity(),
             albedo: tinted_albedo(&asset, tint, self.real_self_shadows),
+            ragdoll: RagdollState::for_asset(&asset),
             asset,
             texture: None,
             transform,
@@ -2228,8 +2248,7 @@ impl CharacterScene {
             bind_bounds,
             contact_boxes: Vec::new(),
             balloon_color: None,
-            ragdoll_owned: false,
-            ragdoll_bounds: None,
+
             authored_transform: transform,
             pose_history: Vec::new(),
             pose_delta: 0.0,
@@ -2756,7 +2775,7 @@ impl CharacterScene {
                 let posed = character.posed_bounds();
                 serde_json::json!({"id":instance_id, "cue":cue, "revision":animator.revision,"pose_sockets":sockets,"native_pose_globals":(std::env::var_os("PLACES_BENCH").is_some() && std::env::var_os("PLACES_TALL_GUEST_DUMP_POSE").is_some()).then(||animator.named_globals().into_iter().map(|(name,matrix)|(name,character.transform.mul_mat4(&matrix))).collect::<Vec<_>>()),
                     "posed_bounds":{"min":posed.min,"max":posed.max},
-                    "ragdoll_owned":character.ragdoll_owned,
+                    "ragdoll_owned":character.ragdoll.is_physical(),
                     "lighting": {"ray_cache":character.static_rays.diagnostic_snapshot(),
                         "bounds_min":character.lighting_local_bounds.min,
                         "bounds_max":character.lighting_local_bounds.max,
@@ -2833,15 +2852,7 @@ impl CharacterScene {
         delta_seconds: f32,
         frames: &[EntityFrame],
     ) -> bool {
-        if !character.ragdoll_owned
-            && delta_seconds > 0.0
-            && character
-                .animator
-                .rig
-                .nodes
-                .iter()
-                .any(|node| node.name == "pelvis")
-        {
+        if matches!(character.ragdoll, RagdollState::Animated) && delta_seconds > 0.0 {
             character
                 .pose_history
                 .clone_from(&character.animator.node_globals);
@@ -2861,7 +2872,7 @@ impl CharacterScene {
             // Visibility/coverage never chooses the animation driver.
             character.set_opacity(entity_frame.opacity);
             character.shadow_only = entity_frame.shadow_only;
-            if character.ragdoll_owned {
+            if character.ragdoll.is_physical() {
                 return false;
             }
             Self::apply_frame_transform(character, entity_frame);
@@ -2902,7 +2913,7 @@ impl CharacterScene {
                 return changed;
             }
         }
-        if character.ragdoll_owned {
+        if character.ragdoll.is_physical() {
             return false;
         }
         if let Some(locomotion) = character.runtime_locomotion {

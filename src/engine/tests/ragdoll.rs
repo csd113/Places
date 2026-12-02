@@ -631,3 +631,212 @@ fn corpse_tool_contact_moves_bones_without_granting_pickup() -> Result<(), Strin
     );
     Ok(())
 }
+
+/// Walk the live catalog so a newly registered character is required to have
+/// a valid profile and can hand off a sampled clip without a pose discontinuity.
+#[test]
+fn registered_characters_enter_physics_from_live_pose() -> Result<(), String> {
+    use crate::engine::{assets::AssetCatalog, props::PropAssets};
+
+    let asset_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let catalog = AssetCatalog::load_from_path(&asset_path.join("catalog.json"))
+        .ok_or("cannot load the tracked character catalog")?;
+    let mut assets = PropAssets::with_root(asset_path);
+    for entry in catalog
+        .entries()
+        .into_iter()
+        .filter(|entry| entry.entity_type.as_deref() == Some("character"))
+    {
+        let path = entry
+            .model
+            .as_ref()
+            .ok_or_else(|| format!("{} has no character model", entry.id))?;
+        let asset = assets.resolve(path)?;
+        let mut animator = CharacterAnimator::new(&asset.model)
+            .ok_or_else(|| format!("{} has no animator", entry.id))?;
+        let first = asset
+            .model
+            .animations
+            .first()
+            .ok_or_else(|| format!("{} has no clip", entry.id))?;
+        assert!(
+            animator.clip_duration(&first.name).is_some(),
+            "{}",
+            entry.id
+        );
+        let _previous_sample = animator.sample_fraction(&first.name, 0.31);
+        let previous = globals(&asset.model, &animator)?;
+        let _live_sample = animator.sample_fraction(&first.name, 0.37);
+        let live = globals(&asset.model, &animator)?;
+        let skin = asset
+            .model
+            .skin
+            .as_ref()
+            .ok_or_else(|| format!("{} has no skin", entry.id))?;
+        let placement = Mat4::from_rotation_y(0.4);
+        let input = RagdollInput {
+            skin,
+            globals: &live,
+            previous: &previous,
+            placement,
+            previous_placement: placement,
+            delta: FIXED_STEP,
+        };
+        let mut world = ItemWorld::default();
+        world
+            .start_character_ragdoll(&entry.id, &input, &asset, Vec3::ZERO)
+            .map_err(|error| format!("{}: {error}", entry.id))?;
+        let snapshot = world.ragdoll_snapshots().pop().ok_or("no ragdoll")?;
+        assert!(snapshot.bodies > 1, "{}", entry.id);
+        assert_eq!(snapshot.bodies, snapshot.joints + 1, "{}", entry.id);
+        let mut pose = vec![Mat4::IDENTITY; live.len()];
+        assert!(world.write_ragdoll_pose(&entry.id, &mut pose));
+        assert!(
+            pose.iter()
+                .zip(&live)
+                .all(|(a, b)| a.abs_diff_eq(*b, 0.000_04)),
+            "{} snapped at the animation-to-physics boundary",
+            entry.id
+        );
+        assert!(world.remove_ragdoll(&entry.id));
+        assert!(!world.has_ragdoll(&entry.id));
+    }
+    Ok(())
+}
+
+/// Separated bodies in one room check heterogeneous contacts and sleeping
+/// without relying on a shipped map, the renderer or a many-actor benchmark.
+#[test]
+fn heterogeneous_ragdolls_settle_and_retire_together() -> Result<(), String> {
+    use crate::engine::props::PropAssets;
+    let asset_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let mut assets = PropAssets::with_root(asset_path);
+    let level = room()?;
+    let mut world = ItemWorld::from_level(&level, &level.collision_aabbs());
+    let cases = [
+        ("feltling", Vec3::new(-3.0, 0.4, -3.0)),
+        ("beach_fish", Vec3::new(0.0, 0.5, -3.0)),
+        ("tall_guest", Vec3::new(3.0, 0.08, -3.0)),
+        ("spooner-man", Vec3::new(-3.0, 0.4, 2.0)),
+        ("cockroach", Vec3::new(0.0, 0.2, 2.0)),
+        ("sheet-ghost", Vec3::new(3.0, 0.3, 2.0)),
+    ];
+    for (id, position) in cases {
+        let asset = assets.resolve(&format!("entities/{id}/model/{id}.glb"))?;
+        let animator = CharacterAnimator::new(&asset.model).ok_or("animator missing")?;
+        let live = globals(&asset.model, &animator)?;
+        let placement = Mat4::from_translation(position);
+        let input = RagdollInput {
+            skin: asset.model.skin.as_ref().ok_or("skin missing")?,
+            globals: &live,
+            previous: &live,
+            placement,
+            previous_placement: placement,
+            delta: FIXED_STEP,
+        };
+        world
+            .start_character_ragdoll(id, &input, &asset, Vec3::new(0.35, 0.0, 0.18))
+            .map_err(|error| format!("{id}: {error}"))?;
+    }
+    for _ in 0_u16..1800 {
+        world.step(FIXED_STEP, player(), &[]);
+    }
+    let snapshots = world.ragdoll_snapshots();
+    assert_eq!(
+        snapshots.len(),
+        cases.len(),
+        "all six actors should remain installed"
+    );
+    for snapshot in &snapshots {
+        assert_eq!(
+            snapshot.sleeping,
+            snapshot.bodies,
+            "{} still active after 15 simulated seconds (linear {}, angular {}, overlap {}, positions {:?})",
+            snapshot.id,
+            snapshot.max_speed_mps,
+            snapshot.max_angular_speed_rps,
+            snapshot.max_penetration_m,
+            snapshot.world_positions
+        );
+        assert!(
+            snapshot.max_anchor_error_m < 0.025,
+            "{} has detached anchors: {}",
+            snapshot.id,
+            snapshot.max_anchor_error_m
+        );
+        assert!(
+            snapshot
+                .world_positions
+                .iter()
+                .all(|part| part.get(1).is_some_and(|y| *y > -0.18)),
+            "{} fell through the floor",
+            snapshot.id
+        );
+        assert!(
+            world.remove_ragdoll(&snapshot.id),
+            "removal failed for {}",
+            snapshot.id
+        );
+    }
+    let resources = world.solver_resources();
+    for key in ["ragdolls", "joints", "bone_pose_caches"] {
+        assert_eq!(
+            resources.get(key).and_then(serde_json::Value::as_u64),
+            Some(0),
+            "ragdoll removal leaked {key}",
+        );
+    }
+    Ok(())
+}
+
+/// The narrow wings, tail and rat limbs used to oscillate on a flat floor.
+/// Use the real rigs and sampled clips, without other bodies or level content.
+#[test]
+fn small_ragdoll_appendages_settle_from_live_clips() -> Result<(), String> {
+    use crate::engine::props::PropAssets;
+
+    let asset_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let mut assets = PropAssets::with_root(asset_path);
+    let level = room()?;
+    let walls = level.collision_aabbs();
+    let placement = Mat4::from_translation(Vec3::new(0.0, 0.2, 0.0));
+    for (id, clip) in [
+        ("beach_seagull", "idle"),
+        ("beach_seagull", "fly"),
+        ("rat", "run"),
+        ("sheet-ghost-cat", "idle"),
+    ] {
+        let asset = assets.resolve(&format!("entities/{id}/model/{id}.glb"))?;
+        let mut animator = CharacterAnimator::new(&asset.model).ok_or("animator missing")?;
+        assert!(
+            animator.clip_duration(clip).is_some(),
+            "{id} is missing {clip}"
+        );
+        let _sampled = animator.sample_fraction(clip, 0.37);
+        let live = globals(&asset.model, &animator)?;
+        let input = RagdollInput {
+            skin: asset.model.skin.as_ref().ok_or("skin missing")?,
+            globals: &live,
+            previous: &live,
+            placement,
+            previous_placement: placement,
+            delta: FIXED_STEP,
+        };
+        let mut world = ItemWorld::from_level(&level, &walls);
+        world.start_character_ragdoll(id, &input, &asset, Vec3::new(0.35, 0.0, 0.18))?;
+        for _ in 0_u16..2400 {
+            world.step(FIXED_STEP, player(), &[]);
+        }
+        let snapshot = world.ragdoll_snapshots().pop().ok_or("missing ragdoll")?;
+        assert_eq!(
+            snapshot.sleeping, snapshot.bodies,
+            "{id}/{clip} kept moving at rest"
+        );
+        assert!(
+            snapshot.max_anchor_error_m < 0.012,
+            "{id}/{clip} did not retain its joint anchors: {}",
+            snapshot.max_anchor_error_m
+        );
+    }
+    Ok(())
+}

@@ -2,14 +2,20 @@
 
 use glam::{Mat4, Quat, Vec3};
 use rapier3d::prelude::{
-    ColliderBuilder, GenericJointBuilder, Group, InteractionGroups, InteractionTestMode,
-    JointAxesMask, JointAxis, RigidBodyBuilder, RigidBodyHandle, SpringCoefficients,
+    GenericJointBuilder, Group, InteractionGroups, InteractionTestMode, JointAxesMask, JointAxis,
+    RigidBodyBuilder, RigidBodyHandle,
 };
 use serde::Serialize;
+use std::ops::Mul;
 
 use super::collision::{add, point, pose, quaternion, scaled, subtract, vector};
 use super::world::{ItemWorld, PLAYER_LOCOMOTION_GROUP, Runtime};
 use crate::engine::gltf::PropSkin;
+
+#[path = "ragdoll_profile.rs"]
+mod profile;
+use profile::Profile;
+pub(crate) use profile::has_character_profile;
 
 // Bits 0..6 remain reserved for ordinary scenery/items. One distinct bit per
 // articulated body excludes self-collision while retaining corpse collisions.
@@ -26,212 +32,6 @@ pub struct RagdollInput<'a> {
     pub delta: f32,
 }
 
-struct Segment {
-    node: usize,
-    parent: Option<usize>,
-    radius: f32,
-    length: f32,
-    mass: f32,
-    limits: [f32; 3],
-}
-
-/// Explicit rig contract. Unknown skeletons are refused before any allocation.
-struct Profile {
-    segments: Vec<Segment>,
-    order: Vec<usize>,
-}
-
-type SegmentSpec = (&'static str, Option<&'static str>, f32, f32, f32, [f32; 3]);
-const SEGMENT_SPECS: [SegmentSpec; 15] = [
-    ("pelvis", None, 0.12, 0.20, 10.0, [0.4, 0.3, 0.3]),
-    (
-        "spine",
-        Some("pelvis"),
-        0.13,
-        0.42,
-        22.0,
-        [0.65, 0.45, 0.45],
-    ),
-    ("neck", Some("spine"), 0.095, 0.34, 5.0, [0.7, 0.8, 0.65]),
-    (
-        "upper_arm.L",
-        Some("spine"),
-        0.052,
-        0.264,
-        2.5,
-        [2.5, 1.3, 2.5],
-    ),
-    (
-        "forearm.L",
-        Some("upper_arm.L"),
-        0.044,
-        0.239,
-        1.5,
-        [2.5, 0.18, 0.18],
-    ),
-    (
-        "hand.L",
-        Some("forearm.L"),
-        0.035,
-        0.15,
-        0.5,
-        [0.8, 0.45, 0.5],
-    ),
-    (
-        "upper_arm.R",
-        Some("spine"),
-        0.052,
-        0.264,
-        2.5,
-        [2.5, 1.3, 2.5],
-    ),
-    (
-        "forearm.R",
-        Some("upper_arm.R"),
-        0.044,
-        0.239,
-        1.5,
-        [2.5, 0.18, 0.18],
-    ),
-    (
-        "hand.R",
-        Some("forearm.R"),
-        0.035,
-        0.15,
-        0.5,
-        [0.8, 0.45, 0.5],
-    ),
-    (
-        "thigh.L",
-        Some("pelvis"),
-        0.070,
-        0.385,
-        7.0,
-        [1.6, 0.6, 0.8],
-    ),
-    (
-        "shin.L",
-        Some("thigh.L"),
-        0.055,
-        0.398,
-        3.0,
-        [2.4, 0.08, 0.08],
-    ),
-    (
-        "foot.L",
-        Some("shin.L"),
-        0.045,
-        0.18,
-        1.0,
-        [0.65, 0.25, 0.3],
-    ),
-    (
-        "thigh.R",
-        Some("pelvis"),
-        0.070,
-        0.385,
-        7.0,
-        [1.6, 0.6, 0.8],
-    ),
-    (
-        "shin.R",
-        Some("thigh.R"),
-        0.055,
-        0.398,
-        3.0,
-        [2.4, 0.08, 0.08],
-    ),
-    (
-        "foot.R",
-        Some("shin.R"),
-        0.045,
-        0.18,
-        1.0,
-        [0.65, 0.25, 0.3],
-    ),
-];
-
-impl Profile {
-    fn mannequin(skin: &PropSkin) -> Result<Self, String> {
-        let mut segments: Vec<Segment> = Vec::new();
-        for (name, parent, radius, length, mass, limits) in SEGMENT_SPECS {
-            let matches: Vec<_> = skin
-                .nodes
-                .iter()
-                .enumerate()
-                .filter(|(_, node)| node.name == name)
-                .map(|(index, _)| index)
-                .collect();
-            let [node] = matches.as_slice() else {
-                return Err(format!("ragdoll requires a unique mannequin bone '{name}'"));
-            };
-            let profile_node = skin.nodes.get(*node).ok_or("missing profile node")?;
-            let reference_length = match name {
-                "spine" => Some(0.1212),
-                "neck" => Some(0.4195),
-                "upper_arm.L" | "upper_arm.R" => Some(0.4192),
-                "forearm.L" | "forearm.R" => Some(0.2636),
-                "hand.L" | "hand.R" => Some(0.2388),
-                "thigh.L" | "thigh.R" => Some(0.0984),
-                "shin.L" | "shin.R" => Some(0.3852),
-                "foot.L" | "foot.R" => Some(0.3981),
-                _ => None,
-            };
-            if reference_length.is_some_and(|reference| {
-                (Vec3::from_array(profile_node.translation).length() - reference).abs() > 0.015
-            }) {
-                return Err(format!("unsupported mannequin proportions at '{name}'"));
-            }
-            if !skin.joints.iter().any(|joint| usize::from(*joint) == *node) {
-                return Err(format!("ragdoll bone '{name}' is not a skin joint"));
-            }
-            let parent_slot = parent.and_then(|id| {
-                segments.iter().position(|segment| {
-                    skin.nodes
-                        .get(segment.node)
-                        .is_some_and(|joint| joint.name == id)
-                })
-            });
-            if let Some(slot) = parent_slot {
-                let expected = segments.get(slot).ok_or("missing ragdoll parent")?.node;
-                if skin
-                    .nodes
-                    .get(*node)
-                    .and_then(|joint| joint.parent)
-                    .map(usize::from)
-                    != Some(expected)
-                {
-                    return Err(format!("unsupported mannequin hierarchy at '{name}'"));
-                }
-            }
-            segments.push(Segment {
-                node: *node,
-                parent: parent_slot,
-                radius,
-                length,
-                mass,
-                limits,
-            });
-        }
-        let mut order = Vec::with_capacity(skin.nodes.len());
-        for _ in 0..skin.nodes.len() {
-            for (index, node) in skin.nodes.iter().enumerate() {
-                if !order.contains(&index)
-                    && node
-                        .parent
-                        .is_none_or(|parent| order.contains(&usize::from(parent)))
-                {
-                    order.push(index);
-                }
-            }
-        }
-        if order.len() != skin.nodes.len() {
-            return Err("cyclic ragdoll skeleton".into());
-        }
-        Ok(Self { segments, order })
-    }
-}
-
 pub(super) struct BoneBody {
     node: usize,
     pub body: RigidBodyHandle,
@@ -243,7 +43,9 @@ pub(super) struct BoneBody {
 pub(super) struct Ragdoll {
     pub bodies: Vec<BoneBody>,
     slot: u32,
-    parents: Vec<Option<u16>>,
+    parents: Vec<Option<usize>>,
+    moving: bool,
+    bounds: crate::engine::spatial::Aabb,
     locals: Vec<Mat4>,
     order: Vec<usize>,
     placement_inverse: Mat4,
@@ -270,6 +72,7 @@ fn validate_pose(input: &RagdollInput<'_>, velocity: Vec3) -> Result<Vec3, Strin
         || velocity.length() > 15.0
         || !input.placement.is_finite()
         || !input.previous_placement.is_finite()
+        || input.previous_placement.determinant() <= 1.0e-8
         || !input.delta.is_finite()
         || input.placement.w_axis.truncate().abs().max_element() > 100_000.0
         || input
@@ -295,8 +98,7 @@ fn validate_pose(input: &RagdollInput<'_>, velocity: Vec3) -> Result<Vec3, Strin
     {
         return Err("ragdoll profile requires an identity skinned mesh transform".into());
     }
-    // Reject scaled/sheared bone poses: dynamic rigid bodies cannot preserve them.
-    for matrix in input.globals {
+    for matrix in input.globals.iter().chain(input.previous) {
         let (bone_scale, bone_rotation, bone_position) = matrix.to_scale_rotation_translation();
         if !Mat4::from_scale_rotation_translation(bone_scale, bone_rotation, bone_position)
             .abs_diff_eq(*matrix, 0.001)
@@ -304,54 +106,66 @@ fn validate_pose(input: &RagdollInput<'_>, velocity: Vec3) -> Result<Vec3, Strin
         {
             return Err("ragdoll does not support sheared or out-of-range bones".into());
         }
-        if subtract(bone_scale, Vec3::ONE).abs().max_element() > 0.01 {
-            return Err("ragdoll does not support animated bone scaling".into());
-        }
     }
     Ok(scale)
 }
 
+struct BodyPose {
+    model: Mat4,
+    current: Mat4,
+    previous: Mat4,
+}
+
+fn displayed_bodies(input: &RagdollInput<'_>, profile: &Profile) -> Result<Vec<BodyPose>, String> {
+    profile
+        .segments
+        .iter()
+        .map(|segment| {
+            let global = input
+                .globals
+                .get(segment.node)
+                .ok_or("missing displayed bone")?;
+            let previous = input
+                .previous
+                .get(segment.node)
+                .ok_or("missing previous bone")?;
+            Ok(BodyPose {
+                model: *global,
+                current: input.placement.mul_mat4(global),
+                previous: input.previous_placement.mul_mat4(previous),
+            })
+        })
+        .collect()
+}
+
 fn install_bodies(
     runtime: &mut Runtime,
-    input: &RagdollInput<'_>,
+    delta: f32,
+    poses: &[BodyPose],
     profile: &Profile,
     scale: Vec3,
     groups: InteractionGroups,
     velocity: Vec3,
-) -> Result<(Vec<Mat4>, Vec<BoneBody>), String> {
-    let mut rest_globals = vec![Mat4::IDENTITY; input.skin.nodes.len()];
-    for index in &profile.order {
-        let node = input.skin.nodes.get(*index).ok_or("missing rest node")?;
-        let local = node.local_transform();
-        let global = node
-            .parent
-            .and_then(|parent| rest_globals.get(usize::from(parent)))
-            .map_or(local, |parent| parent.mul_mat4(&local));
-        if let Some(target) = rest_globals.get_mut(*index) {
-            *target = global;
-        }
-    }
+) -> Vec<BoneBody> {
     let mut bodies: Vec<BoneBody> = Vec::with_capacity(profile.segments.len());
-    for segment in &profile.segments {
-        let global = input
-            .globals
-            .get(segment.node)
-            .copied()
-            .ok_or("missing bone pose")?;
-        let world = input.placement.mul_mat4(&global);
+    let inverse_delta = if (0.000_01..=0.1).contains(&delta) {
+        delta.recip()
+    } else {
+        0.0
+    };
+    let contact_scale = (profile.contact_scale * scale.x).clamp(0.05, 1.0);
+    // Preserve the mannequin's established solver response. Fitted profiles
+    // can put several long limbs on a single pivot, especially the triped.
+    let (linear_drag, angular_drag) = if profile.mannequin {
+        (0.35, 2.0)
+    } else {
+        (0.85, 6.0)
+    };
+    for (segment, entry) in profile.segments.iter().zip(poses) {
+        let world = entry.current;
+        let previous = entry.previous;
         let (bone_scale, rotation, position) = world.to_scale_rotation_translation();
-        let previous = input.previous_placement.mul_mat4(
-            input
-                .previous
-                .get(segment.node)
-                .ok_or("missing previous bone")?,
-        );
         let (_, previous_rotation, previous_position) = previous.to_scale_rotation_translation();
-        let inverse_delta = if (0.000_01..=0.1).contains(&input.delta) {
-            input.delta.recip()
-        } else {
-            0.0
-        };
         let linear = add(
             scaled(subtract(position, previous_position), inverse_delta).clamp_length_max(5.0),
             velocity,
@@ -362,32 +176,21 @@ fn install_bodies(
                 .to_scaled_axis(),
             inverse_delta,
         );
-        let radius = segment.radius * scale.x;
-        let length = segment.length * scale.x;
-        let center = scaled(Vec3::Y, length * 0.5);
-        let name = input
-            .skin
-            .nodes
-            .get(segment.node)
-            .map_or("", |node| node.name.as_str());
-        let collider = match name {
-            "pelvis" => ColliderBuilder::cuboid(0.14 * scale.x, 0.085 * scale.x, 0.09 * scale.x)
-                .translation(vector(scaled(Vec3::Y, 0.075 * scale.x))),
-            "spine" => ColliderBuilder::cuboid(0.17 * scale.x, 0.20 * scale.x, 0.10 * scale.x)
-                .translation(vector(scaled(Vec3::Y, 0.23 * scale.x))),
-            _ => ColliderBuilder::capsule_y(length.mul_add(0.5, -radius).max(0.005), radius)
-                .translation(vector(center)),
+        let shape_scale = if profile.mannequin {
+            Vec3::splat(scale.x)
+        } else {
+            bone_scale
         };
+        let collider = segment.shape.collider(shape_scale);
         let (body, _) = runtime.world.insert(
             RigidBodyBuilder::dynamic()
                 .pose(pose(position, rotation))
                 .linvel(vector(linear))
                 .angvel(vector(angular.clamp_length_max(12.0)))
-                .linear_damping(0.35)
-                // Miniature distal capsules need proportional contact padding
-                // and stronger angular drag to dissipate pile corrections.
-                // Adult behavior and natural sleep thresholds remain unchanged.
-                .angular_damping(2.0 / scale.x.min(1.0))
+                .linear_damping(linear_drag)
+                // Tiny capsules need proportional padding and stronger
+                // angular drag to dissipate repeated contact corrections.
+                .angular_damping((angular_drag / contact_scale).min(12.0))
                 .ccd_enabled(true)
                 .additional_solver_iterations(8)
                 .can_sleep(true),
@@ -395,7 +198,7 @@ fn install_bodies(
                 .mass(segment.mass * scale.x.powi(3))
                 .friction(0.65)
                 .restitution(0.0)
-                .contact_skin(0.001 * scale.x.min(1.0))
+                .contact_skin(0.001 * contact_scale)
                 .collision_groups(groups),
         );
         if let Some(installed) = runtime.world.bodies.get_mut(body) {
@@ -413,92 +216,55 @@ fn install_bodies(
             scale: bone_scale,
         });
     }
-    Ok((rest_globals, bodies))
+    bodies
 }
 
 fn install_joints(
     runtime: &mut Runtime,
-    input: &RagdollInput<'_>,
     profile: &Profile,
     scale: Vec3,
-    rest_globals: &[Mat4],
+    poses: &[BodyPose],
     bodies: &[BoneBody],
-) -> Result<(), String> {
-    for (segment, child) in profile.segments.iter().zip(bodies) {
-        let Some(parent) = segment.parent.and_then(|index| bodies.get(index)) else {
+) {
+    for ((segment, child), child_pose) in profile.segments.iter().zip(bodies).zip(poses) {
+        let Some(parent_slot) = segment.parent else {
             continue;
         };
-        let parent_global = input
-            .globals
-            .get(parent.node)
-            .copied()
-            .ok_or("missing parent pose")?;
-        let child_global = input
-            .globals
-            .get(child.node)
-            .copied()
-            .ok_or("missing child pose")?;
-        // Rest orientation supplies anatomical axes; current anchors avoid an
-        // entry correction. An unusual authored pose expands only its violated
-        // angular bound, so a clip can never explode on handoff.
-        let anchor = parent_global.inverse().mul_mat4(&child_global);
-        let (_, current_rotation, frame_position) = anchor.to_scale_rotation_translation();
-        let rest_parent = rest_globals
-            .get(parent.node)
-            .copied()
-            .ok_or("missing parent rest")?;
-        let rest_child = rest_globals
-            .get(child.node)
-            .copied()
-            .ok_or("missing child rest")?;
-        let (_, frame_rotation, _) = rest_parent
-            .inverse()
-            .mul_mat4(&rest_child)
-            .to_scale_rotation_translation();
-        let relative = frame_rotation
-            .conjugate()
-            .mul_quat(current_rotation)
-            .to_scaled_axis();
-        let initial_angles = relative.to_array();
+        let (Some(parent), Some(parent_pose)) = (bodies.get(parent_slot), poses.get(parent_slot))
+        else {
+            continue;
+        };
+        // Use the displayed translations to avoid snapping on entry. Rest frames
+        // set anatomical axes. Only expand a limit when the entry pose already exceeds it.
+        let anchor = parent_pose.model.inverse().mul_mat4(&child_pose.model);
+        let (_, current_rotation, local_anchor) = anchor.to_scale_rotation_translation();
+        let anchor_scale = if profile.mannequin {
+            Vec3::splat(scale.x)
+        } else {
+            let (parent_scale, _, _) = parent_pose.model.to_scale_rotation_translation();
+            parent_scale.mul(scale)
+        };
+        let frame_position = local_anchor.mul(anchor_scale);
+        let frame_rotation = segment.rest_rotation;
+        let relative = frame_rotation.conjugate().mul_quat(current_rotation);
+        let initial_angles = relative.to_scaled_axis().to_array();
         let mut joint = GenericJointBuilder::new(JointAxesMask::LOCKED_SPHERICAL_AXES)
-            .local_frame1(pose(scaled(frame_position, scale.x), frame_rotation))
+            .local_frame1(pose(frame_position, frame_rotation))
             .local_frame2(pose(Vec3::ZERO, Quat::IDENTITY))
             .contacts_enabled(false)
-            // Damped joint compliance prevents hard angular-limit
-            // rows pumping tiny table-contact corrections back into the island.
-            // Opposing wall/floor contacts need overdamped feedback even on
-            // small distal bodies; sleep thresholds and real contacts stay intact.
-            .softness(SpringCoefficients::new(120.0, 4.0));
-        for (index, (axis, limit)) in [JointAxis::AngX, JointAxis::AngY, JointAxis::AngZ]
+            // Damped compliance stops limit rows feeding repeated contact corrections.
+            .softness(profile.joint_response);
+        for ((axis, [min, max]), angle) in [JointAxis::AngX, JointAxis::AngY, JointAxis::AngZ]
             .into_iter()
             .zip(segment.limits)
-            .enumerate()
+            .zip(initial_angles)
         {
-            let mut range = [-limit, limit];
-            if index == 0 {
-                let name = input
-                    .skin
-                    .nodes
-                    .get(child.node)
-                    .map_or("", |node| node.name.as_str());
-                if name.starts_with("shin.") {
-                    range = [-0.1, limit];
-                }
-                if name.starts_with("forearm.") {
-                    range = [-limit, 0.1];
-                }
-            }
-            let angle = initial_angles.get(index).copied().unwrap_or(0.0);
-            joint = joint.limits(
-                axis,
-                [range[0].min(angle - 0.05), range[1].max(angle + 0.05)],
-            );
+            joint = joint.limits(axis, [min.min(angle - 0.05), max.max(angle + 0.05)]);
         }
         let _joint = runtime
             .world
             .insert_impulse_joint(parent.body, child.body, joint);
     }
-    Ok(())
 }
 
 impl ItemWorld {
@@ -547,17 +313,36 @@ impl ItemWorld {
         Some(id)
     }
 
-    /// Validates the entire rig/pose/budget before creating any solver handle.
-    ///
-    /// # Errors
-    /// Unsupported rigs, invalid transforms, duplicate ids and exhausted budgets.
-    pub fn start_ragdoll(
+    #[cfg(test)]
+    pub(super) fn start_ragdoll(
         &mut self,
         id: &str,
         input: &RagdollInput<'_>,
         velocity: Vec3,
     ) -> Result<(), String> {
-        let profile = Profile::mannequin(input.skin)?;
+        self.install_ragdoll(id, input, Profile::mannequin(input.skin)?, velocity)
+    }
+
+    /// Validates the character profile, displayed pose and budget before creating handles.
+    /// # Errors
+    /// Unregistered or invalid rig, invalid pose, duplicate actor or exhausted budgets.
+    pub(crate) fn start_character_ragdoll(
+        &mut self,
+        id: &str,
+        input: &RagdollInput<'_>,
+        asset: &crate::engine::props::LoadedPropAsset,
+        velocity: Vec3,
+    ) -> Result<(), String> {
+        self.install_ragdoll(id, input, Profile::for_character(asset)?, velocity)
+    }
+
+    fn install_ragdoll(
+        &mut self,
+        id: &str,
+        input: &RagdollInput<'_>,
+        profile: Profile,
+        velocity: Vec3,
+    ) -> Result<(), String> {
         let scale = validate_pose(input, velocity)?;
         if self.runtime.as_ref().is_some_and(|runtime| {
             runtime.ragdolls.contains_key(id)
@@ -569,6 +354,17 @@ impl ItemWorld {
         }) {
             return Err("ragdoll already active or shared body/ragdoll budget exhausted".into());
         }
+        let poses = displayed_bodies(input, &profile)?;
+        let locals = profile
+            .parents
+            .iter()
+            .zip(input.globals)
+            .map(|(parent, &global)| {
+                parent
+                    .and_then(|index| input.globals.get(index))
+                    .map_or(global, |matrix| matrix.inverse().mul_mat4(&global))
+            })
+            .collect();
         #[cfg(all(feature = "parallel-physics", not(target_arch = "wasm32")))]
         let serial_solver_pool = crate::engine::runtime_work::serial_pool()?;
         let runtime = self.initialize(
@@ -591,28 +387,26 @@ impl ItemWorld {
             Group::ALL & !(membership | PLAYER_LOCOMOTION_GROUP),
             InteractionTestMode::And,
         );
-        let (rest_globals, bodies) =
-            install_bodies(runtime, input, &profile, scale, groups, velocity)?;
-        install_joints(runtime, input, &profile, scale, &rest_globals, &bodies)?;
-        let locals = input
-            .skin
-            .nodes
-            .iter()
-            .enumerate()
-            .map(|(index, node)| {
-                let global = input.globals.get(index).copied().unwrap_or(Mat4::IDENTITY);
-                node.parent
-                    .and_then(|parent| input.globals.get(usize::from(parent)))
-                    .map_or(global, |parent| parent.inverse().mul_mat4(&global))
-            })
-            .collect();
+        let bodies = install_bodies(
+            runtime,
+            input.delta,
+            &poses,
+            &profile,
+            scale,
+            groups,
+            velocity,
+        );
+        install_joints(runtime, &profile, scale, &poses, &bodies);
+        let bounds = body_bounds(&runtime.world, &bodies);
         let _previous = runtime.ragdolls.insert(
             id.to_string(),
             Ragdoll {
                 bodies,
                 slot,
                 locals,
-                parents: input.skin.nodes.iter().map(|node| node.parent).collect(),
+                parents: profile.parents,
+                moving: true,
+                bounds,
                 order: profile.order,
                 placement_inverse: input.placement.inverse(),
             },
@@ -678,42 +472,39 @@ impl ItemWorld {
         }
         let alpha = (self.accumulator / super::FIXED_STEP).clamp(0.0, 1.0);
         let mut changed = false;
-        for index in &ragdoll.order {
-            let global = if let Some(bone) = ragdoll.bodies.iter().find(|bone| bone.node == *index)
-            {
-                if bone.previous == bone.current {
-                    let global = ragdoll.placement_inverse.mul_mat4(&bone.current);
-                    if let Some(target) = output.get_mut(*index) {
-                        changed |= *target != global;
-                        *target = global;
-                    }
-                    continue;
-                }
+        // Physical nodes publish first so authored followers can also depend on
+        // bones outside their original GLB branch (e.g. the Tall Guest's feet).
+        for bone in &ragdoll.bodies {
+            let world = if bone.previous == bone.current {
+                bone.current
+            } else {
                 let (_, before_rotation, before_position) =
                     bone.previous.to_scale_rotation_translation();
                 let (_, rotation, position) = bone.current.to_scale_rotation_translation();
-                ragdoll
-                    .placement_inverse
-                    .mul_mat4(&Mat4::from_scale_rotation_translation(
-                        bone.scale,
-                        before_rotation.slerp(rotation, alpha),
-                        before_position.lerp(position, alpha),
-                    ))
-            } else {
-                let local = ragdoll
-                    .locals
-                    .get(*index)
-                    .copied()
-                    .unwrap_or(Mat4::IDENTITY);
-                ragdoll
-                    .parents
-                    .get(*index)
-                    .copied()
-                    .flatten()
-                    .and_then(|parent| output.get(usize::from(parent)))
-                    .map_or(local, |parent| parent.mul_mat4(&local))
+                Mat4::from_scale_rotation_translation(
+                    bone.scale,
+                    before_rotation.slerp(rotation, alpha),
+                    before_position.lerp(position, alpha),
+                )
             };
-            if let Some(target) = output.get_mut(*index) {
+            let global = ragdoll.placement_inverse.mul_mat4(&world);
+            if let Some(target) = output.get_mut(bone.node) {
+                changed |= *target != global;
+                *target = global;
+            }
+        }
+        for &index in &ragdoll.order {
+            let Some(&local) = ragdoll.locals.get(index) else {
+                continue;
+            };
+            let global = ragdoll
+                .parents
+                .get(index)
+                .copied()
+                .flatten()
+                .and_then(|parent| output.get(parent))
+                .map_or(local, |parent| parent.mul_mat4(&local));
+            if let Some(target) = output.get_mut(index) {
                 changed |= *target != global;
                 *target = global;
             }
@@ -728,17 +519,7 @@ impl ItemWorld {
         self.runtime.iter().flat_map(|runtime| {
             runtime.ragdolls.iter().filter_map(|(id, ragdoll)| {
                 let root = runtime.world.bodies.get(ragdoll.bodies.first()?.body)?;
-                let mut bounds = crate::engine::spatial::Aabb::EMPTY;
-                for bone in &ragdoll.bodies {
-                    let body = runtime.world.bodies.get(bone.body)?;
-                    for handle in body.colliders() {
-                        let collider = runtime.world.colliders.get(*handle)?;
-                        let aabb = collider.compute_aabb();
-                        bounds.expand(aabb.mins.to_array());
-                        bounds.expand(aabb.maxs.to_array());
-                    }
-                }
-                Some((id.as_str(), point(root.translation()), bounds))
+                Some((id.as_str(), point(root.translation()), ragdoll.bounds))
             })
         })
     }
@@ -848,17 +629,51 @@ impl Runtime {
 
     pub(super) fn update_ragdolls(&mut self, before_step: bool) {
         for ragdoll in self.ragdolls.values_mut() {
+            if before_step {
+                if ragdoll.moving {
+                    for bone in &mut ragdoll.bodies {
+                        bone.previous = bone.current;
+                    }
+                }
+                continue;
+            }
+            let mut moved = false;
             for bone in &mut ragdoll.bodies {
-                if before_step {
-                    bone.previous = bone.current;
-                } else if let Some(body) = self.world.bodies.get(bone.body) {
-                    bone.current = Mat4::from_scale_rotation_translation(
+                if let Some(body) = self.world.bodies.get(bone.body)
+                    && (ragdoll.moving || !body.is_sleeping())
+                {
+                    let current = Mat4::from_scale_rotation_translation(
                         bone.scale,
                         quaternion(*body.rotation()),
                         point(body.translation()),
                     );
+                    moved |= current != bone.current;
+                    bone.current = current;
+                }
+            }
+            ragdoll.moving = moved;
+            if moved {
+                ragdoll.bounds = body_bounds(&self.world, &ragdoll.bodies);
+            }
+        }
+    }
+}
+
+fn body_bounds(
+    world: &rapier3d::prelude::PhysicsWorld,
+    bodies: &[BoneBody],
+) -> crate::engine::spatial::Aabb {
+    let mut bounds = crate::engine::spatial::Aabb::EMPTY;
+    for bone in bodies {
+        if let Some(body) = world.bodies.get(bone.body) {
+            for handle in body.colliders() {
+                if let Some(collider) = world.colliders.get(*handle) {
+                    let aabb = collider.compute_aabb();
+                    bounds.expand(aabb.mins.to_array());
+                    bounds.expand(aabb.maxs.to_array());
                 }
             }
         }
     }
+    bounds
 }

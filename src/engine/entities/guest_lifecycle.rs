@@ -25,6 +25,9 @@ impl EntityWorld {
 
     #[must_use]
     pub fn guest_audio_epoch(&self, id: &str) -> Option<u64> {
+        if self.physics_actors.contains_key(id) {
+            return None;
+        }
         self.guests
             .iter()
             .find(|guest| guest.state.id == id && guest.enabled())
@@ -39,6 +42,9 @@ impl EntityWorld {
             return false;
         };
         let changed = guest.set_enabled(enabled);
+        if changed {
+            self.ragdoll_creature_toggled(id, enabled);
+        }
         if !enabled && let Some(entity) = key {
             self.commands.push(WorldCommand::StopSound { entity });
         }
