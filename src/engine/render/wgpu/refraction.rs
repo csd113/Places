@@ -9,6 +9,8 @@ use crate::engine::spatial::Aabb;
 use super::world::{WorldDraw, WorldFrame, WorldVertex};
 
 pub const GLASS_DISPLACEMENT: f32 = 12.0;
+pub const GLASS_FROST_RADIUS: f32 = 1.5;
+const GLASS_SAMPLE_RADIUS: f32 = GLASS_DISPLACEMENT + GLASS_FROST_RADIUS;
 // Water's three-pixel clamp uses the same filter and rounding margin.
 const WATER_PADDING: f32 = 5.0;
 pub type CopyRegion = ([u32; 2], DrawableSize);
@@ -168,8 +170,9 @@ pub fn scene_copy_region(
 ) -> Option<CopyRegion> {
     let water_region = water.map(|bounds| copy_region(matrix, size, bounds, WATER_PADDING));
     let glass_region = glass.map(|(bounds, scale)| {
-        // One texel for bilinear filtering and one for raster/projection rounding.
-        let padding = GLASS_DISPLACEMENT.mul_add(scale.max_element(), 2.0);
+        // Include the frost taps beyond maximum displacement, one texel for
+        // bilinear filtering, and one for raster/projection rounding.
+        let padding = GLASS_SAMPLE_RADIUS.mul_add(scale.max_element(), 2.0);
         copy_region(matrix, size, bounds, padding)
     });
     match (water_region, glass_region) {
