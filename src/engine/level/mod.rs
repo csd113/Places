@@ -4062,6 +4062,9 @@ impl WallDef {
     }
 }
 
+/// Installed material for the horizontally ribbed wall-window preset.
+pub const RIBBED_WINDOW_GLASS: &str = "core:glass_window_ribbed_01";
+
 /// A rectangular cutout through a wall's thickness: doorway, window, passage, vent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WallOpeningDef {

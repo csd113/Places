@@ -449,7 +449,7 @@ fn prepare_scene(
     };
     textures.begin_level();
     let geometry_started = std::time::Instant::now();
-    let geometry = crate::engine::render::PreparedGeometry::new(&loaded, &build)?;
+    let geometry = crate::engine::render::PreparedGeometry::new(&loaded, &build, true)?;
     let geometry_ms = geometry_started.elapsed().as_secs_f64() * 1_000.0_f64;
     let stats = assets.stats();
     #[cfg(feature = "visual-diagnostics")]

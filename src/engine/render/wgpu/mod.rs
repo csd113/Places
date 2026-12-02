@@ -81,6 +81,7 @@ pub mod prop_instances;
 pub mod props;
 mod readback;
 pub mod reflections;
+mod refraction;
 pub mod renderer;
 mod skinning;
 pub mod sky;
