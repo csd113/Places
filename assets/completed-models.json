@@ -2639,8 +2639,8 @@
     ]
   },
   "environments/christmas/props/tree_rainbow.glb": {
-    "sha256": "6be285ab07fa3ee98e696138726863ad385a048d4700bfa582079e4ecbc76793",
-    "triangles": 1452,
+    "sha256": "0d541dc9be7a981cc8516a39dccd4a46fa8c9f5b510424a5cf137a69825c3326",
+    "triangles": 1472,
     "texture_edge": 0,
     "identities": [
       "christmas:tree_rainbow"
@@ -2652,7 +2652,7 @@
     ],
     "bounds_max": [
       0.5440775,
-      1.845,
+      1.895,
       0.5102191
     ]
   },

@@ -945,7 +945,7 @@
   },
   "christmas:tree_rainbow": {
     "path": "editor/previews/0b087c99ba569bf7bd265ab8.png",
-    "sha256": "6be285ab07fa3ee98e696138726863ad385a048d4700bfa582079e4ecbc76793",
+    "sha256": "0d541dc9be7a981cc8516a39dccd4a46fa8c9f5b510424a5cf137a69825c3326",
     "source": "environments/christmas/props/tree_rainbow.glb"
   },
   "christmas:windup_music_box": {
