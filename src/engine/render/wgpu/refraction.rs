@@ -3,14 +3,47 @@ use glam::{Mat4, UVec2, Vec2, Vec3};
 
 use crate::engine::materials::MaterialTable;
 use crate::engine::render::DrawableSize;
-use crate::engine::render::common::{materials::BatchPass, mesh::SurfaceKind};
+use crate::engine::render::common::{
+    materials::BatchPass,
+    mesh::{SurfaceKey, SurfaceKind},
+};
 use crate::engine::spatial::Aabb;
 
 use super::world::{WorldDraw, WorldFrame, WorldVertex};
 
 pub const GLASS_DISPLACEMENT: f32 = 12.0;
-pub const GLASS_FROST_RADIUS: f32 = 1.5;
-const GLASS_SAMPLE_RADIUS: f32 = GLASS_DISPLACEMENT + GLASS_FROST_RADIUS;
+pub const LEGACY_GLASS_FROST_RADIUS: f32 = 1.5;
+pub const MAX_GLASS_FROST_RADIUS: f32 = 36.0;
+
+#[derive(Clone, Copy)]
+pub(super) struct GlassOptics {
+    pub ribbed: bool,
+    /// Matches the GPU record: negative is the legacy ribbed default.
+    pub frosting: f32,
+}
+
+impl GlassOptics {
+    pub(super) fn for_surface(ribbed_material: Option<u32>, key: SurfaceKey) -> Self {
+        let ribbed = key.kind == SurfaceKind::Wall && ribbed_material == Some(key.material);
+        Self {
+            ribbed,
+            frosting: key.frosting.map_or_else(
+                || if ribbed { -1.0 } else { 0.0 },
+                crate::engine::level::GlassFrosting::unit,
+            ),
+        }
+    }
+
+    fn sample_radius(self) -> f32 {
+        let bend = if self.ribbed { GLASS_DISPLACEMENT } else { 0.0 };
+        let spread = if self.frosting < 0.0 {
+            LEGACY_GLASS_FROST_RADIUS
+        } else {
+            self.frosting * MAX_GLASS_FROST_RADIUS
+        };
+        bend + spread
+    }
+}
 // Water's three-pixel clamp uses the same filter and rounding margin.
 const WATER_PADDING: f32 = 5.0;
 pub type CopyRegion = ([u32; 2], DrawableSize);
@@ -87,6 +120,33 @@ pub fn visible_bounds(surfaces: &[Surface], frame: &WorldFrame) -> Option<Aabb> 
         .iter()
         .filter_map(|surface| surface.visible_bounds(frame))
         .reduce(|left, right| left.union(&right))
+}
+
+#[derive(Clone, Copy)]
+pub struct GlassSurface {
+    surface: Surface,
+    sample_radius: f32,
+}
+
+#[derive(Clone, Copy)]
+pub struct GlassBounds {
+    bounds: Aabb,
+    sample_radius: f32,
+}
+
+pub fn visible_glass(surfaces: &[GlassSurface], frame: &WorldFrame) -> Option<GlassBounds> {
+    surfaces
+        .iter()
+        .filter_map(|glass| {
+            Some(GlassBounds {
+                bounds: glass.surface.visible_bounds(frame)?,
+                sample_radius: glass.sample_radius,
+            })
+        })
+        .reduce(|left, right| GlassBounds {
+            bounds: left.bounds.union(&right.bounds),
+            sample_radius: left.sample_radius.max(right.sample_radius),
+        })
 }
 
 fn copy_region(matrix: Mat4, size: DrawableSize, bounds: Aabb, padding: f32) -> CopyRegion {
@@ -166,14 +226,14 @@ pub fn scene_copy_region(
     matrix: Mat4,
     size: DrawableSize,
     water: Option<Aabb>,
-    glass: Option<(Aabb, Vec2)>,
+    glass: Option<(GlassBounds, Vec2)>,
 ) -> Option<CopyRegion> {
     let water_region = water.map(|bounds| copy_region(matrix, size, bounds, WATER_PADDING));
-    let glass_region = glass.map(|(bounds, scale)| {
+    let glass_region = glass.map(|(visible, scale)| {
         // Include the frost taps beyond maximum displacement, one texel for
         // bilinear filtering, and one for raster/projection rounding.
-        let padding = GLASS_SAMPLE_RADIUS.mul_add(scale.max_element(), 2.0);
-        copy_region(matrix, size, bounds, padding)
+        let padding = visible.sample_radius.mul_add(scale.max_element(), 2.0);
+        copy_region(matrix, size, visible.bounds, padding)
     });
     match (water_region, glass_region) {
         (Some(wet), Some(pane)) => Some(union_regions(wet, pane)),
@@ -190,17 +250,22 @@ pub fn glass_surfaces<'a>(
     indices: &'a [u16],
     draws: &'a [WorldDraw],
     chunk: usize,
-    material: u32,
-) -> impl Iterator<Item = Surface> + 'a {
+    ribbed_material: Option<u32>,
+) -> impl Iterator<Item = GlassSurface> + 'a {
+    // World packing appends placements in chunk order.
+    let first_draw = draws.partition_point(|draw| draw.chunk < chunk);
+    let past_draw = draws.partition_point(|draw| draw.chunk <= chunk);
     draws
+        .get(first_draw..past_draw)
+        .unwrap_or_default()
         .iter()
-        .filter(move |draw| {
-            draw.chunk == chunk
-                && draw.kind == SurfaceKind::Wall
-                && draw.pass == BatchPass::Translucent
-                && draw.material == material
+        .filter(|draw| draw.kind == SurfaceKind::Wall && draw.pass == BatchPass::Translucent)
+        .filter_map(move |draw| {
+            let radius =
+                GlassOptics::for_surface(ribbed_material, draw.surface_key()).sample_radius();
+            (radius > 0.0).then_some((draw, radius))
         })
-        .flat_map(move |draw| {
+        .flat_map(move |(draw, radius)| {
             let start = usize::try_from(draw.index_start).unwrap_or(usize::MAX);
             let end = start.saturating_add(usize::try_from(draw.index_count).unwrap_or(0));
             indices
@@ -209,14 +274,18 @@ pub fn glass_surfaces<'a>(
                 .as_chunks::<3>()
                 .0
                 .iter()
+                .map(move |triangle_indices| (triangle_indices, radius))
         })
-        .filter_map(move |&[a, b, c]| {
+        .filter_map(move |(&[a, b, c], radius)| {
             let triangle = [
                 vertices.get(usize::from(a))?.position,
                 vertices.get(usize::from(b))?.position,
                 vertices.get(usize::from(c))?.position,
             ];
-            Some(Surface::from_triangle(triangle))
+            Some(GlassSurface {
+                surface: Surface::from_triangle(triangle),
+                sample_radius: radius,
+            })
         })
 }
 

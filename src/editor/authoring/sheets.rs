@@ -3,12 +3,24 @@ pub(in crate::editor) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit
     if let Some(Popup::AuthoringForm(draft)) = &app.popup
         && draft.preview
     {
-        ui::rect(v, [122.0, 207.0, 348.0, 31.0], [0.075, 0.11, 0.14, 1.0]);
+        let top = if draft.tool == Tool::Glazing {
+            191.0
+        } else {
+            207.0
+        };
+        ui::rect(
+            v,
+            [122.0, top, 348.0, 238.0 - top],
+            [0.075, 0.11, 0.14, 1.0],
+        );
+        super::frosting::draw(app, draft, v, hits);
         let adjacent_room = draft.tool == Tool::Room && app.view.simple && !app.dock.advanced;
         ui::text(
             v,
             if adjacent_room {
                 "ADJACENT ROOM PREVIEW / nothing added yet"
+            } else if draft.tool == Tool::Glazing {
+                "GLAZING PREVIEW"
             } else {
                 "VALIDATED PREVIEW / source unchanged"
             },
@@ -82,10 +94,11 @@ fn draw_form(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>)
         ui::popup_button(
             v,
             hits,
-            [126.0, 196.0, 169.0, 15.0],
+            [126.0, 196.0, 121.0, 15.0],
             super::generators::RIBBED_GLAZING_NAME,
             Action::Author(Command::RibbedGlazing),
         );
+        super::frosting::draw(app, draft, v, hits);
     } else if draft.tool != Tool::Elevator {
         ui::text(v, form_hint(draft.tool), 126.0, 197.0, ui::INK, 90);
     }

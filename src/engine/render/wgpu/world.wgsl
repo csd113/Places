@@ -62,7 +62,8 @@ struct Material {
     // Independent UV response, linear pigment and albedo tints; 112 bytes, align 16.
     uv_response: f32,
     uv_mask_enabled: f32,
-    uv_tint: vec4<f32>,
+    uv_tint: vec3<f32>,
+    glass_frosting: f32,
     albedo_tint: vec4<f32>,
 };
 

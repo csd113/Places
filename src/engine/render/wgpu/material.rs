@@ -37,7 +37,7 @@ use crate::engine::quality::QualityLevel;
 use crate::engine::render::common::materials::{
     BatchPass, MaterialRenderState, ResolvedSurfaceMaterial, resolve_surface_material,
 };
-use crate::engine::render::common::mesh::{MaterialIndex, SurfaceKey, SurfaceKind, SurfaceShine};
+use crate::engine::render::common::mesh::{MaterialIndex, SurfaceKey, SurfaceKind};
 
 /// Bit 0 of [`MaterialUniform::flags`]: the material's normal map is bound and
 /// may be sampled.
@@ -82,7 +82,8 @@ pub const MATERIAL_FLAG_MASK: u32 = MATERIAL_FLAG_NORMAL_ENABLED
 /// offset 68  emission_scale         f32
 /// offset 72  uv_response            f32
 /// offset 76  uv_mask_enabled        f32
-/// offset 80  uv_tint                vec4<f32>
+/// offset 80  uv_tint                vec3<f32>
+/// offset 92  glass_frosting         f32
 /// offset 96  albedo_tint            vec4<f32>
 /// ----------------------------------------------------- 112 bytes, align 16
 /// ```
@@ -121,54 +122,16 @@ pub struct MaterialUniform {
     /// Ultraviolet response strength and optional numeric mask gate.
     pub uv_response: f32,
     pub uv_mask_enabled: f32,
-    /// Linear pigment tint. The fourth component pads the GPU record.
-    pub uv_tint: [f32; 4],
+    /// Linear pigment tint.
+    pub uv_tint: [f32; 3],
+    /// Diffusion strength in [0, 1]. Negative selects legacy ribbed diffusion.
+    pub glass_frosting: f32,
     /// Per-object linear albedo multiplier; static presets are already in vertices.
     pub albedo_tint: [f32; 4],
 }
 
 /// Bytes one material uniform occupies.
 pub const MATERIAL_UNIFORM_SIZE: u64 = super::buffer_element_bytes::<MaterialUniform>();
-
-/// The resolved material identity: what a GPU material is deduplicated by.
-///
-/// The surface kind decides which neutral resolver rules apply (a fixture
-/// luminous face and a wall can share a numeric material slot and must never
-/// collapse), the material index determines the albedo, response and alpha
-/// contracts, and the shine override changes the roughness and therefore the
-/// rendering state. All three together are the final identity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct MaterialKey {
-    /// The surface family the material is used by.
-    pub kind: SurfaceKind,
-    /// Index into the neutral material table (or the fixture-sheet list for a
-    /// `Light` batch).
-    pub material: MaterialIndex,
-    /// The surface's authored shine override, if any.
-    pub shine: Option<SurfaceShine>,
-}
-
-impl MaterialKey {
-    /// The key of one static draw's surface.
-    #[must_use]
-    pub const fn new(
-        kind: SurfaceKind,
-        material: MaterialIndex,
-        shine: Option<SurfaceShine>,
-    ) -> Self {
-        Self {
-            kind,
-            material,
-            shine,
-        }
-    }
-
-    /// The neutral surface key this material identity belongs to.
-    #[must_use]
-    pub const fn surface_key(self) -> SurfaceKey {
-        SurfaceKey::with_shine(self.kind, self.material, self.shine)
-    }
-}
 
 impl MaterialUniform {
     /// The same record with the reference's emission fields filled in.
@@ -195,7 +158,6 @@ impl MaterialUniform {
         // No other bit is ever written; the mask keeps a future bit from
         // leaking into the shader before it has a consumer.
         let shader_flags = flags & MATERIAL_FLAG_MASK;
-        let [pigment_red, pigment_green, pigment_blue] = state.fluorescence.tint;
         Self {
             specular: state.specular,
             roughness: state.roughness,
@@ -215,7 +177,8 @@ impl MaterialUniform {
             } else {
                 0.0
             },
-            uv_tint: [pigment_red, pigment_green, pigment_blue, 0.0],
+            uv_tint: state.fluorescence.tint,
+            glass_frosting: 0.0,
             albedo_tint: [1.0; 4],
         }
     }
@@ -574,7 +537,7 @@ pub struct WorldMaterials {
 
 /// One resolved material identity: the surface key, its family, and the mirror
 /// plane when the surface is planar-reflective.
-pub type MaterialIdentity = (MaterialKey, SurfaceKind, Option<usize>);
+pub type MaterialIdentity = (SurfaceKey, SurfaceKind, Option<usize>);
 
 /// The distinct material identities one draw set uses, in first-use order,
 /// together with each draw's slot into that list.
@@ -599,7 +562,7 @@ pub fn material_identities(
     let mut entries: Vec<MaterialIdentity> = Vec::new();
     let mut per_draw: Vec<usize> = Vec::with_capacity(draws.len());
     for draw in draws {
-        let key = MaterialKey::new(draw.kind, draw.material, draw.shine);
+        let key = draw.surface_key();
         let identity = (key, draw.kind, routing.plane_of_range(draw.range));
         let slot = seen.get(&identity).copied().unwrap_or_else(|| {
             entries.push(identity);
@@ -702,12 +665,8 @@ impl WorldMaterials {
         > = Vec::with_capacity(keys.len());
         let ribbed_glass = super::refraction::glass_material(inputs.table);
         for (key, kind, plane) in &keys {
-            let resolved = resolve_surface_material(
-                key.surface_key(),
-                inputs.materials,
-                inputs.table,
-                response_allowed,
-            );
+            let resolved =
+                resolve_surface_material(*key, inputs.materials, inputs.table, response_allowed);
             let normal = resolved.normal.and_then(|index| {
                 inputs
                     .table
@@ -747,9 +706,11 @@ impl WorldMaterials {
             if inputs.editor_cutaway && *kind == SurfaceKind::Ceiling {
                 uniform.flags |= MATERIAL_FLAG_EDITOR_CEILING;
             }
-            if *kind == SurfaceKind::Wall && ribbed_glass == Some(key.material) {
+            let optics = super::refraction::GlassOptics::for_surface(ribbed_glass, *key);
+            if optics.ribbed {
                 uniform.flags |= MATERIAL_FLAG_RIBBED_GLASS;
             }
+            uniform.glass_frosting = optics.frosting;
             if uniform.response_enabled() {
                 stats.response_materials = stats.response_materials.saturating_add(1);
             }
