@@ -373,6 +373,10 @@ pub struct PhysicsDef {
     pub angular_damping: f32,
     /// Whether the player can pick up this dynamic body.
     pub pickup: bool,
+    /// Keep the prop fixed at rest and allow movement only through NPC carry.
+    /// Overrides player pickup without changing the saved pickup choice.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub npc_only_movement: bool,
     /// Optional group restored atomically by an authored reset action.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reset_group: Option<String>,
@@ -392,6 +396,7 @@ impl Default for PhysicsDef {
             linear_damping: 0.1,
             angular_damping: 0.2,
             pickup: false,
+            npc_only_movement: false,
             reset_group: None,
             water: None,
         }
@@ -399,11 +404,23 @@ impl Default for PhysicsDef {
 }
 
 impl PhysicsDef {
+    /// Whether the profile permits player pickup.
+    #[must_use]
+    pub fn allows_player_pickup(&self) -> bool {
+        self.motion == BodyMotion::Dynamic && self.pickup && !self.npc_only_movement
+    }
+
+    /// Whether an NPC carry contract can reference this item.
+    #[must_use]
+    pub fn allows_npc_carry(&self) -> bool {
+        self.motion == BodyMotion::Dynamic && (self.pickup || self.npc_only_movement)
+    }
+
     /// Checks all authored coefficients and local shape dimensions.
     ///
     /// # Errors
     /// Returns a field-specific error for invalid coefficients, dimensions or
-    /// pickup on a body that is not dynamic.
+    /// pickup or NPC-only movement on a body that is not dynamic.
     pub fn validate(&self) -> Result<(), String> {
         for (name, value, minimum, maximum) in [
             ("mass_kg", self.mass_kg, 0.001, 1000.0),
@@ -420,6 +437,9 @@ impl PhysicsDef {
         }
         if self.pickup && self.motion != BodyMotion::Dynamic {
             return Err("physics pickup requires dynamic motion".to_string());
+        }
+        if self.npc_only_movement && self.motion != BodyMotion::Dynamic {
+            return Err("NPC-only movement requires an unlocked dynamic physics profile".into());
         }
         if let Some(water) = self.water {
             if self.motion != BodyMotion::Dynamic {

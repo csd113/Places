@@ -453,8 +453,8 @@ impl FrameLoop<'_> {
         self.game.entities_mut().observe_held_item(identity);
     }
 
-    fn handoff_reachable(&mut self, target: &str, key: u64, menu_pickup: bool) -> bool {
-        if menu_pickup {
+    fn handoff_reachable(&mut self, target: &str, key: u64, loose_pickup: bool) -> bool {
+        if loose_pickup {
             let Some(actor) = self
                 .game
                 .entity_frames()
@@ -570,12 +570,13 @@ impl FrameLoop<'_> {
         target: &str,
         item: &str,
         key: u64,
+        npc_only: bool,
     ) -> Option<(bool, Option<crate::engine::ai::controller::OperationToken>)> {
         let operation = self.items.carry.loose_operations.get(target).copied();
         if operation.is_some_and(|token| !self.game.entities().ai_pickup_valid(token, item)) {
             return None;
         }
-        let loose = (self.menu_world() && self.menu_active()) || operation.is_some();
+        let loose = npc_only || operation.is_some() || (self.menu_world() && self.menu_active());
         if loose && self.items.world.held() == Some(key) {
             return None;
         }
@@ -641,25 +642,36 @@ impl FrameLoop<'_> {
         else {
             return;
         };
-        let Some((menu_pickup, operation)) = self.loose_pickup_policy(target, &def.item, key)
+        let Some(reset) = self.carry_item_reset(&def.item) else {
+            return;
+        };
+        let Some((loose_pickup, operation)) =
+            self.loose_pickup_policy(target, &def.item, key, reset.definition.npc_only_movement)
         else {
             return;
         };
-        if !self.handoff_reachable(target, key, menu_pickup) {
+        if !self.handoff_reachable(target, key, loose_pickup) {
+            return;
+        }
+        if reset.definition.npc_only_movement
+            && operation.is_none()
+            && !self.grip_transform(target).is_some_and(|grip| {
+                self.items
+                    .world
+                    .item_visible_from(key, grip.transform_point3(Vec3::ZERO))
+            })
+        {
             return;
         }
         if !self.carry_assets_ready(target, &def, key) {
             return;
         }
-        let Some(reset) = self.carry_item_reset(&def.item) else {
-            return;
-        };
         let Some((authored_grip, local)) =
             self.carry_attachment_pose(target, key, &def, preserve_pose)
         else {
             return;
         };
-        let transferred = if menu_pickup {
+        let transferred = if loose_pickup {
             self.items.world.remove_movable(key)
         } else {
             self.items.world.transfer_held(key)

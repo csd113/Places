@@ -532,7 +532,10 @@ fn validate_carry_items(
             && !level.props.iter().zip(prop_ids).any(|(item, identity)| {
                 identity == &carry.item
                     && item.is_physics_movable()
-                    && item.physics.as_ref().is_some_and(|physics| physics.pickup)
+                    && item
+                        .physics
+                        .as_ref()
+                        .is_some_and(crate::engine::physics::PhysicsDef::allows_npc_carry)
             })
         {
             return Err(format!(
