@@ -22,12 +22,12 @@ fn mixed_snapshot_contains_glass_filter_footprint_and_water_crop() {
     assert_eq!(plan(None, None), None);
     assert_eq!(
         plan(None, Some((glass, native_scale))),
-        Some(([18, 82], DrawableSize::new(60, 92))),
+        Some(([16, 80], DrawableSize::new(64, 96))),
     );
     assert_eq!(
         plan(None, Some((glass, quarter_scale))),
-        Some(([27, 91], DrawableSize::new(42, 74))),
-        "12 display pixels need only three scene texels at quarter resolution",
+        Some(([26, 90], DrawableSize::new(44, 76))),
+        "the frost taps must fit beyond the 12-display-pixel bend at quarter resolution",
     );
     assert_eq!(
         plan(Some(water), None),
@@ -35,6 +35,6 @@ fn mixed_snapshot_contains_glass_filter_footprint_and_water_crop() {
     );
     assert_eq!(
         plan(Some(water), Some((glass, native_scale))),
-        Some(([18, 82], DrawableSize::new(211, 92))),
+        Some(([16, 80], DrawableSize::new(213, 96))),
     );
 }
