@@ -10,6 +10,7 @@ use serde_json::json;
 pub(in crate::editor) struct Options {
     pub locked: bool,
     pub allow_pickup: bool,
+    pub npc_only_movement: bool,
 }
 
 pub(in crate::editor) fn defaults(catalog: &AssetCatalog, model: &str) -> Result<Options, String> {
@@ -17,6 +18,7 @@ pub(in crate::editor) fn defaults(catalog: &AssetCatalog, model: &str) -> Result
     Ok(Options {
         locked: false,
         allow_pickup: profile.pickup,
+        npc_only_movement: false,
     })
 }
 
@@ -75,6 +77,10 @@ impl Document {
         if options.allow_pickup && !profile.pickup {
             return Err("This catalog model does not allow pickup".into());
         }
+        if options.locked && options.npc_only_movement {
+            return Err("Unlock object physics to enable NPC-only movement".into());
+        }
+        profile.npc_only_movement = options.npc_only_movement;
         let (min, max) = rigid_model_bounds(&mut PropAssets::load_default(), catalog, model)?;
         let (mut raw, id) =
             self.catalog_add_candidate(ObjectKind::Prop, position, Some(model), catalog)?;

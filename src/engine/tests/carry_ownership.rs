@@ -209,6 +209,214 @@ fn released_npc_item_keeps_original_reset_pose_and_single_key() -> Result<(), St
     Ok(())
 }
 
+// A protected prop and one ordinary rigid body exercise actual solver contact,
+// NPC transfer, checkpoint restore and reset in the same tiny in-memory room.
+// These few steps need no assets, rendering or map bake.
+#[test]
+fn npc_only_prop_blocks_motion_until_npc_transfer_and_stays_at_release() -> Result<(), String> {
+    use crate::engine::physics::{FIXED_STEP, ItemPose, PlayerContext};
+    use glam::Quat;
+
+    let level = LevelDef::from_json(r#"{"schema":"places-level","format_version":1,"id":"npc_item","name":"NPC item","spawn":{"x":2,"z":0},"rooms":[{"x":-3,"z":-3,"width":6,"depth":6,"height":4}]}"#).map_err(|error| error.to_string())?;
+    let mut world = ItemWorld::from_level(&level, &[]);
+    let mut fresh = ItemWorld::from_level(&level, &[]);
+    let ordinary = PhysicsDef {
+        motion: BodyMotion::Dynamic,
+        pickup: true,
+        shape: Some(ShapeDef::Cuboid {
+            half_extents: [0.25; 3],
+        }),
+        ..PhysicsDef::default()
+    };
+    let protected = PhysicsDef {
+        npc_only_movement: true,
+        reset_group: Some("parcel".into()),
+        ..ordinary.clone()
+    };
+    let bounds = (Vec3::splat(-0.25), Vec3::splat(0.25));
+    let start = ItemPose {
+        position: Vec3::new(0.0, 0.3, -1.0),
+        rotation: Quat::IDENTITY,
+    };
+    let away = PlayerContext {
+        half: crate::engine::collision::PLAYER_RADIUS,
+        eye: Vec3::new(2.0, 1.6, 0.0),
+        feet: Vec3::new(2.0, 0.0, 0.0),
+        height: 1.8,
+        view: Vec3::NEG_Z,
+        yaw: 0.0,
+        active: true,
+    };
+
+    world.spawn_authored(1, &protected, bounds, start.position, 0.0, 1.0)?;
+    verify_npc_item_player_contact(&mut world, start.position, away)?;
+
+    verify_npc_item_impact(&mut world, &ordinary, bounds, start.position, away)?;
+
+    assert!(
+        world.remove_movable(1),
+        "NPC transfer must remove the fixed solver body"
+    );
+    let released = ItemPose {
+        position: Vec3::new(-1.0, 1.1, 1.0),
+        rotation: Quat::from_rotation_y(0.4),
+    };
+    world.restore_transferred(1, &protected, bounds, start, released, 1.0)?;
+    for _ in 0_u8..20 {
+        world.step(FIXED_STEP, away, &[]);
+    }
+    let snapshot = world
+        .snapshots()
+        .into_iter()
+        .find(|body| body.key == 1)
+        .ok_or("missing released item")?;
+    assert_eq!(
+        snapshot.pose.position, released.position,
+        "gravity must not move the NPC's placed item"
+    );
+    assert!(
+        snapshot
+            .pose
+            .rotation
+            .abs_diff_eq(released.rotation, 1.0e-6),
+        "release must preserve orientation"
+    );
+    assert!(
+        snapshot.dormant,
+        "release must restore the fixed solver state"
+    );
+    assert!(
+        world
+            .physical_bodies()
+            .any(|body| body.key == 1 && body.sleeping)
+    );
+    let transitioned = world.npc_placed_pose(1).ok_or("Missing transition pose")?;
+
+    fresh.spawn_authored(1, &protected, bounds, start.position, 0.0, 1.0)?;
+    verify_npc_item_persistence(&mut world, &mut fresh, start.position, transitioned)
+}
+
+fn verify_npc_item_persistence(
+    world: &mut ItemWorld,
+    fresh: &mut ItemWorld,
+    start: Vec3,
+    transitioned: crate::engine::physics::ItemPose,
+) -> Result<(), String> {
+    let authored = [(1, "parcel".into(), "fixture".into())];
+    assert!(
+        world.remove(2),
+        "remove the control body before checkpointing"
+    );
+    let saved = world.checkpoint(&authored)?;
+    assert!(fresh.restore_npc_placed_pose(1, transitioned));
+    assert_eq!(fresh.body_center(1), Some(transitioned.position));
+    fresh.restore_checkpoint(&authored, &saved)?;
+    assert_eq!(
+        fresh.body_center(1),
+        Some(transitioned.position),
+        "restore must keep the released pose"
+    );
+    assert!(
+        !fresh.activate(1),
+        "restore must keep the movement restriction"
+    );
+    let reset = fresh.reset_group("parcel")?;
+    assert_eq!(reset.reset_count, 1);
+    assert_eq!(
+        fresh.body_center(1),
+        Some(start),
+        "group reset must keep the authored pose"
+    );
+    assert!(
+        fresh.body_is_dormant(1),
+        "group reset must preserve fixed behavior"
+    );
+    Ok(())
+}
+
+fn verify_npc_item_player_contact(
+    world: &mut ItemWorld,
+    position: Vec3,
+    away: crate::engine::physics::PlayerContext,
+) -> Result<(), String> {
+    use crate::engine::physics::{FIXED_STEP, PlayerContext};
+    let probe_eye = Vec3::new(0.0, 0.3, 0.0);
+    assert!(
+        !world.pickup(1, probe_eye, Vec3::NEG_Z, 0.0),
+        "player pickup must fail"
+    );
+    assert!(
+        world.nearest_activation(probe_eye, Vec3::NEG_Z).is_none(),
+        "Interact must not offer activation"
+    );
+    assert!(
+        !world.strike_body(1, Vec3::NEG_Z, position),
+        "player impulses must fail"
+    );
+    assert_eq!(
+        world.activate_group("parcel")?.activated_count,
+        0,
+        "remote activation must keep it fixed"
+    );
+
+    let player = PlayerContext {
+        eye: Vec3::new(0.0, 1.6, 0.0),
+        feet: Vec3::ZERO,
+        ..away
+    };
+    world.sync_context(player, &[]);
+    let blocked_eye = world.constrain_player_eye(PlayerContext {
+        eye: Vec3::new(0.0, 1.6, -1.2),
+        feet: Vec3::new(0.0, 0.0, -1.2),
+        ..player
+    });
+    assert!(blocked_eye.z > -0.75, "the fixed prop must stop the player");
+    world.step(
+        FIXED_STEP,
+        PlayerContext {
+            eye: blocked_eye,
+            feet: Vec3::new(0.0, 0.0, blocked_eye.z),
+            ..player
+        },
+        &[],
+    );
+    Ok(())
+}
+
+fn verify_npc_item_impact(
+    world: &mut ItemWorld,
+    ordinary: &PhysicsDef,
+    bounds: (Vec3, Vec3),
+    position: Vec3,
+    away: crate::engine::physics::PlayerContext,
+) -> Result<(), String> {
+    use crate::engine::physics::FIXED_STEP;
+    let ordinary_position = Vec3::new(0.0, 0.3, 0.5);
+    world.sync_context(away, &[]);
+    world.spawn(2, ordinary, bounds, ordinary_position, 0.0, 1.0)?;
+    assert_eq!(
+        world.nearest_pickup(Vec3::new(0.0, 0.3, 1.5), Vec3::NEG_Z),
+        Some(2),
+        "ordinary prop still admits pickup"
+    );
+    assert!(world.set_fixture_velocity(2, Vec3::new(0.0, 0.0, -5.0), Vec3::ZERO));
+    for _ in 0_u8..45 {
+        world.step(FIXED_STEP, away, &[]);
+    }
+    let impacting = world.body_center(2).ok_or("missing ordinary body")?;
+    assert!(
+        (-0.55..0.0).contains(&impacting.z),
+        "ordinary prop must travel and be stopped by contact, got {impacting:?}"
+    );
+    assert_eq!(
+        world.body_center(1),
+        Some(position),
+        "player and body contact must leave the anchor exact"
+    );
+
+    Ok(())
+}
+
 // Explicit actor poses previously disappeared behind the idle AI cue. One
 // asset-free actor protects pose ownership, completion, navigation and reset;
 // no nav bake or renderer is needed, and two ticks cost milliseconds.

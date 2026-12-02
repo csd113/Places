@@ -861,6 +861,7 @@ fn explicit_physics_placement_round_trips_independent_lock_and_pickup() -> Resul
         Options {
             locked: false,
             allow_pickup: true,
+            npc_only_movement: false,
         }
     );
     let mut doc = Document::open(&fixture.0)?;
@@ -874,6 +875,7 @@ fn explicit_physics_placement_round_trips_independent_lock_and_pickup() -> Resul
                 Options {
                     locked,
                     allow_pickup,
+                    npc_only_movement: false,
                 },
             )?;
         }

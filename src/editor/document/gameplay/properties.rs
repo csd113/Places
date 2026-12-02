@@ -77,7 +77,7 @@ impl Document {
                 .and_then(|v| v.get(0))
                 .or_else(|| object.get("editor_trigger_policy"))
                 .unwrap_or(&Value::Null)
-        } else if matches!(setting, GameplaySetting::Mass | GameplaySetting::Pickup) {
+        } else if setting.is_physics_profile() {
             object.get("physics").unwrap_or(&Value::Null)
         } else {
             object
@@ -136,6 +136,7 @@ impl Document {
                 | GameplaySetting::Playing
                 | GameplaySetting::Physics
                 | GameplaySetting::Pickup
+                | GameplaySetting::NpcOnlyMovement
                 | GameplaySetting::Solid
                 | GameplaySetting::ShadowOnly
                 | GameplaySetting::Bidirectional
@@ -317,12 +318,16 @@ impl Document {
             GameplaySetting::Once | GameplaySetting::Cooldown | GameplaySetting::ExitEvent
         ) {
             set_trigger_policy(&mut raw, id, setting, value)?;
-        } else if matches!(setting, GameplaySetting::Mass | GameplaySetting::Pickup) {
+        } else if setting.is_physics_profile() {
             let object = object_mut(&mut raw, id)?
                 .get_mut("physics")
                 .and_then(Value::as_object_mut)
                 .ok_or("Enable physics first")?;
-            drop(object.insert(setting.key().into(), value));
+            if setting == GameplaySetting::NpcOnlyMovement && value == json!(false) {
+                drop(object.remove(setting.key()));
+            } else {
+                drop(object.insert(setting.key().into(), value));
+            }
         } else if matches!(
             setting,
             GameplaySetting::EscalatorDirection | GameplaySetting::EscalatorInitialRunning
@@ -571,6 +576,7 @@ fn resolved_light_value(
             | GameplaySetting::Spatial
             | GameplaySetting::Physics
             | GameplaySetting::Pickup
+            | GameplaySetting::NpcOnlyMovement
             | GameplaySetting::Mass
             | GameplaySetting::Solid
             | GameplaySetting::ShadowOnly

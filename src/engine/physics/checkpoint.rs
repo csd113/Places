@@ -74,6 +74,27 @@ fn rotation(value: [f32; 4]) -> Result<Quat, String> {
     Ok(result.normalize())
 }
 
+fn validate_npc_resting_records(
+    runtime: &super::Runtime,
+    authored: &[(u64, String, String)],
+    records: &[(String, Item)],
+) -> Result<(), String> {
+    for (key, id, _) in authored {
+        let entry = runtime
+            .entries
+            .get(key)
+            .ok_or("Checkpoint body is missing")?;
+        if entry.npc_only_movement()
+            && records
+                .iter()
+                .any(|(name, item)| name == id && (!item.dormant || item.held_rotation.is_some()))
+        {
+            return Err("Checkpoint NPC-only prop must be fixed at rest".into());
+        }
+    }
+    Ok(())
+}
+
 fn validate_records(
     authored: &[(u64, String, String)],
     records: &[(String, Item)],
@@ -438,6 +459,7 @@ impl ItemWorld {
             .runtime
             .as_mut()
             .ok_or("Checkpoint physics world is missing")?;
+        validate_npc_resting_records(runtime, authored, records)?;
         if runtime
             .held
             .as_ref()

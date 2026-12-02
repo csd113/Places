@@ -107,6 +107,7 @@ pub(super) enum Action {
     OpenPhysicsProp,
     TogglePhysicsPropLock,
     TogglePhysicsPropPickup,
+    TogglePhysicsPropNpcOnly,
     PlacePhysicsProp,
     Gameplay,
     GameplayActions,

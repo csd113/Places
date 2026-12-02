@@ -692,17 +692,26 @@ impl App {
             Action::Add(kind) => self.add_safely(kind)?,
             Action::OpenPhysicsProp => self.open_physics_prop()?,
             Action::PlacePhysicsProp => self.place_physics_prop()?,
-            Action::TogglePhysicsPropLock | Action::TogglePhysicsPropPickup => {
+            Action::TogglePhysicsPropLock
+            | Action::TogglePhysicsPropPickup
+            | Action::TogglePhysicsPropNpcOnly => {
                 if let Some(Popup::PhysicsProp {
                     options,
                     pickup_available,
                     model: _,
                 }) = &mut self.popup
                 {
-                    if action == Action::TogglePhysicsPropLock {
-                        options.locked = !options.locked;
-                    } else if *pickup_available {
-                        options.allow_pickup = !options.allow_pickup;
+                    match action {
+                        Action::TogglePhysicsPropLock if !options.npc_only_movement => {
+                            options.locked = !options.locked;
+                        }
+                        Action::TogglePhysicsPropPickup if *pickup_available => {
+                            options.allow_pickup = !options.allow_pickup;
+                        }
+                        Action::TogglePhysicsPropNpcOnly if !options.locked => {
+                            options.npc_only_movement = !options.npc_only_movement;
+                        }
+                        _ => {}
                     }
                 }
             }

@@ -62,7 +62,7 @@ pub(super) const PLAYER_LOCOMOTION_GROUPS: InteractionGroups = InteractionGroups
     InteractionTestMode::And,
 );
 const LOOSE_ITEM_GROUP: Group = Group::GROUP_5;
-const NPC_BODY_GROUP: Group = Group::GROUP_6;
+pub(super) const NPC_BODY_GROUP: Group = Group::GROUP_6;
 #[cfg(all(feature = "parallel-physics", not(target_arch = "wasm32")))]
 const MIN_PARALLEL_SOLVER_BODIES: usize = 128;
 
@@ -270,12 +270,19 @@ enum ItemAdmission {
     BreakFragment,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ItemAccess {
+    Ordinary,
+    PlayerPickup,
+    NpcOnly,
+}
+
 pub(super) struct BodyEntry {
     admission: ItemAdmission,
     pub body: RigidBodyHandle,
     pub collider: ColliderHandle,
     pub motion: BodyMotion,
-    pub pickup: bool,
+    access: ItemAccess,
     pub authored: bool,
     pub dormant: bool,
     pub center: Vec3,
@@ -302,6 +309,29 @@ pub(super) struct BodyEntry {
 }
 
 impl BodyEntry {
+    pub(super) fn allows_player_pickup(&self) -> bool {
+        self.access == ItemAccess::PlayerPickup
+    }
+
+    pub(super) fn npc_only_movement(&self) -> bool {
+        self.access == ItemAccess::NpcOnly
+    }
+
+    pub(super) fn can_activate(&self) -> bool {
+        self.motion.is_movable() && !self.npc_only_movement()
+    }
+
+    pub(super) fn npc_placed_pose(&self) -> Option<ItemPose> {
+        let moved = self.dormant_pose.position != self.authored_pose.position
+            || self
+                .dormant_pose
+                .rotation
+                .dot(self.authored_pose.rotation)
+                .abs()
+                < 0.999_999;
+        (self.npc_only_movement() && moved).then_some(self.dormant_pose)
+    }
+
     fn reset_trigger_path(&mut self, capture: bool) {
         self.trigger_path
             .reset(self.current, self.center, &self.shape, capture);
@@ -687,33 +717,21 @@ impl ItemWorld {
         admission: ItemAdmission,
     ) -> Result<(), String> {
         def.validate()?;
-        let ItemPose {
-            position,
-            rotation: input_rotation,
-        } = input_pose;
-        let length = input_rotation.length_squared();
-        if !position.is_finite()
-            || !input_rotation.is_finite()
-            || !length.is_finite()
-            || length < 0.000_001
-            || position.abs().max_element() > 100_000.0
-        {
-            return Err(
-                "physics position and orientation must be finite and within world bounds".into(),
-            );
-        }
-        let rotation = input_rotation.normalize();
+        let initial = validated_item_pose(input_pose, 1.0e-6)
+            .ok_or("physics position and orientation must be finite and within world bounds")?;
+        let ItemPose { position, rotation } = initial;
         if let Some(runtime) = &self.runtime {
             runtime.validate_item_admission(key, admission)?;
         }
         let (shape, center, radius) = model_shape(def, bounds, scale)?;
         let physical_mass = mass_properties(&shape, def.mass_kg)?;
-        let water = (def.motion == BodyMotion::Dynamic && !self.water.is_empty())
+        let npc_only = def.npc_only_movement;
+        let water = (def.motion == BodyMotion::Dynamic && !npc_only && !self.water.is_empty())
             .then(|| WaterBody::new(&shape, def.water.unwrap_or_default(), scale, def.mass_kg))
             .transpose()?;
-        let initial = ItemPose { position, rotation };
         let builder = match def.motion {
             BodyMotion::Fixed => RigidBodyBuilder::fixed(),
+            BodyMotion::Dynamic if npc_only => RigidBodyBuilder::fixed(),
             BodyMotion::Dynamic => RigidBodyBuilder::dynamic(),
             BodyMotion::Kinematic => RigidBodyBuilder::kinematic_position_based(),
         }
@@ -762,9 +780,15 @@ impl ItemWorld {
                 body,
                 collider: collider_handle,
                 motion: def.motion,
-                pickup: admission == ItemAdmission::Ordinary && def.pickup,
+                access: if npc_only {
+                    ItemAccess::NpcOnly
+                } else if admission == ItemAdmission::Ordinary && def.allows_player_pickup() {
+                    ItemAccess::PlayerPickup
+                } else {
+                    ItemAccess::Ordinary
+                },
                 authored: false,
-                dormant: false,
+                dormant: npc_only,
                 center,
                 interpolation_center,
                 radius,
@@ -898,7 +922,6 @@ impl ItemWorld {
         if let Some(runtime) = self.runtime.as_mut() {
             if let Some(entry) = runtime.entries.get_mut(&key) {
                 entry.authored = true;
-                entry.dormant = entry.motion.is_movable();
             }
             runtime.restore_authored_body(key);
         }
@@ -1169,11 +1192,40 @@ impl ItemWorld {
             authored.rotation,
             scale,
         )?;
-        if !self.set_dynamic_pose(key, live) {
+        let restored = if definition.npc_only_movement {
+            self.restore_npc_placed_pose(key, live)
+        } else {
+            self.set_dynamic_pose(key, live)
+        };
+        if !restored {
             let _removed = self.remove(key);
             return Err("Cannot restore transferred item at its live pose".into());
         }
         Ok(())
+    }
+
+    /// Restores a released NPC-only prop in a returning level.
+    pub(crate) fn restore_npc_placed_pose(&mut self, key: u64, input: ItemPose) -> bool {
+        let Some(target) = validated_item_pose(input, 1.0e-10) else {
+            return false;
+        };
+        let Some(runtime) = self.runtime.as_mut() else {
+            return false;
+        };
+        if !runtime
+            .entries
+            .get(&key)
+            .is_some_and(BodyEntry::npc_only_movement)
+        {
+            return false;
+        }
+        runtime.restore_resting_pose(key, target);
+        runtime.refresh_queries();
+        true
+    }
+
+    pub(crate) fn npc_placed_pose(&self, key: u64) -> Option<ItemPose> {
+        self.runtime.as_ref()?.entries.get(&key)?.npc_placed_pose()
     }
 
     /// Prescribes a kinematic body's next model-origin pose. Dynamic and fixed
@@ -1220,16 +1272,10 @@ impl ItemWorld {
         self.set_dynamic_pose(key, target)
     }
 
-    fn set_dynamic_pose(&mut self, key: u64, target: ItemPose) -> bool {
-        let quaternion_length = target.rotation.length_squared();
-        if !target.position.is_finite()
-            || target.position.abs().max_element() > 100_000.0
-            || !target.rotation.is_finite()
-            || !quaternion_length.is_finite()
-            || quaternion_length < 1.0e-10
-        {
+    fn set_dynamic_pose(&mut self, key: u64, input: ItemPose) -> bool {
+        let Some(target) = validated_item_pose(input, 1.0e-10) else {
             return false;
-        }
+        };
         let Some(runtime) = self.runtime.as_mut() else {
             return false;
         };
@@ -1244,7 +1290,6 @@ impl ItemWorld {
         }
         let handle = entry.body;
         let center = entry.center;
-        let rotation = target.rotation.normalize();
         if !runtime.activate_key(key) {
             return false;
         }
@@ -1252,7 +1297,10 @@ impl ItemWorld {
             return false;
         };
         body.set_position(
-            pose(add(target.position, rotation.mul_vec3(center)), rotation),
+            pose(
+                add(target.position, target.rotation.mul_vec3(center)),
+                target.rotation,
+            ),
             true,
         );
         body.set_linvel(Vector::ZERO, true);
@@ -1848,13 +1896,14 @@ impl Runtime {
             kind: entry.originating_release,
         });
         physical.held = self.held.as_ref().is_some_and(|held| held.key == key);
-        physical.sleeping = entry.motion == BodyMotion::Dynamic
-            && !entry.dormant
-            && self
-                .world
-                .bodies
-                .get(entry.body)
-                .is_some_and(rapier3d::prelude::RigidBody::is_sleeping);
+        physical.sleeping = entry.npc_placed_pose().is_some()
+            || (entry.motion == BodyMotion::Dynamic
+                && !entry.dormant
+                && self
+                    .world
+                    .bodies
+                    .get(entry.body)
+                    .is_some_and(rapier3d::prelude::RigidBody::is_sleeping));
         physical
     }
 
@@ -2046,18 +2095,21 @@ impl Runtime {
     }
 
     pub(super) fn restore_authored_body(&mut self, key: u64) {
+        if let Some(entry) = self.entries.get(&key) {
+            self.restore_resting_pose(key, entry.authored_pose);
+        }
+    }
+
+    fn restore_resting_pose(&mut self, key: u64, rest: ItemPose) {
         let Some(entry) = self.entries.get_mut(&key) else {
             return;
         };
         let target = pose(
-            add(
-                entry.authored_pose.position,
-                entry.authored_pose.rotation.mul_vec3(entry.center),
-            ),
-            entry.authored_pose.rotation,
+            add(rest.position, rest.rotation.mul_vec3(entry.center)),
+            rest.rotation,
         );
-        entry.dormant = entry.authored && entry.motion.is_movable();
-        entry.recovery.reset(entry.authored_pose);
+        entry.dormant = entry.npc_only_movement() || (entry.authored && entry.motion.is_movable());
+        entry.recovery.reset(rest);
         if let Some(water) = entry.water.as_mut() {
             water.submerged_fraction = 0.0;
         }
@@ -2091,9 +2143,9 @@ impl Runtime {
         if !entry.dormant {
             self.world.wake_up(entry.body, true);
         }
-        entry.previous = entry.authored_pose;
-        entry.current = entry.authored_pose;
-        entry.dormant_pose = entry.authored_pose;
+        entry.previous = rest;
+        entry.current = rest;
+        entry.dormant_pose = rest;
         entry.solver_pose = None;
         entry.reset_trigger_path(self.capture_trigger_paths);
         entry.impact_motion = ImpactMotion::default();
@@ -2666,6 +2718,19 @@ fn impact_contact(
         })
         .max_by(|left, right| left.0.total_cmp(&right.0))
         .map(|(_, position, speed, normal)| (position, speed, normal))
+}
+
+fn validated_item_pose(input: ItemPose, minimum_squared_length: f32) -> Option<ItemPose> {
+    let length = input.rotation.length_squared();
+    (input.position.is_finite()
+        && input.position.abs().max_element() <= 100_000.0
+        && input.rotation.is_finite()
+        && length.is_finite()
+        && length >= minimum_squared_length)
+        .then(|| ItemPose {
+            position: input.position,
+            rotation: input.rotation.normalize(),
+        })
 }
 
 fn inherit_release(entries: &mut BTreeMap<u64, BodyEntry>, key: u64, keys: [Option<u64>; 2]) {

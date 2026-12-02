@@ -27,11 +27,6 @@ Finish the Mall stocking Feltling's pickup, walking carry, and placement first. 
 
 Eligibility requires a bipedal model with exactly two arms, two legs, and a head. The explicit creature exclusions still apply even if a rig meets the anatomy rule. Tall Guest, ghosts, cats, jumping pumpkins, fish, seagulls, crabs, rats, and cockroaches are excluded from this humanoid standard; retain their creature-specific motions. This does not change the separate ragdoll scope in item 63. The suggested reactions and floor get-up set is not a default requirement; do not remove existing specialized motions. Verify the roster, retargeting and actual motion playback, including hand-to-prop contact and seat height. Do not expose clips a rig cannot play or increase unconditional work for inactive actors. No Mall export or full bake for this check.
 
-### 67. Add an NPC-only movement option for physics props
-Add a per-placement editor option, **Only NPCs can move this prop**, for physics props. With it enabled, the prop remains solid and fixed against gravity, player pickup or pushes, and impacts from other objects. NPCs can still pick it up, carry it and place it through the existing interaction path. After placement or release, it stays fixed at the new position. Keep it distinct from the existing physics lock and player pickup controls, and leave it off by default so existing maps and props keep their behavior.
-
-Verify the option survives save and reopen and works in-game: a player and another physics prop cannot move it, an NPC can move and place it, and it stays fixed once the interaction ends. Check that an ordinary prop still behaves as before.
-
 ### 68. Add round Christmas gifts and a rainbow-lit Christmas tree
 Add round wrapped gift props in the Places style alongside the existing gift shapes. Add a Christmas tree with multicoloured bulbs that cast coloured light onto nearby walls, floors and props, not just glowing bulb textures. Reuse the existing Christmas assets and lighting system where practical; avoid an expensive independent light for every bulb if a smaller set of lights achieves the look. Verify the gifts and tree can be placed and saved in the editor, and demonstrate the coloured light spill in-game in a dim room. Use the Dot’s own Blender for model work at Sol 6.2 High; use Extra High for any code implementation.
 

@@ -130,7 +130,7 @@ pub fn eligible(prop: &PropDef) -> Option<Breakable> {
     if !prop
         .physics
         .as_ref()
-        .is_some_and(|p| p.pickup && p.motion == BodyMotion::Dynamic)
+        .is_some_and(PhysicsDef::allows_player_pickup)
     {
         return None;
     }

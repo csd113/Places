@@ -104,7 +104,7 @@ pub(in crate::editor) fn physics_prop_popup(
             options.locked,
             "Lock Object Physics",
             Action::TogglePhysicsPropLock,
-            true,
+            !options.npc_only_movement,
         ),
         (
             124.0,
@@ -112,6 +112,13 @@ pub(in crate::editor) fn physics_prop_popup(
             "Allow Physics Block Pickup",
             Action::TogglePhysicsPropPickup,
             pickup_available,
+        ),
+        (
+            141.0,
+            options.npc_only_movement,
+            "Only NPCs can move this prop",
+            Action::TogglePhysicsPropNpcOnly,
+            !options.locked,
         ),
     ] {
         let check = if checked { "[x]" } else { "[ ]" };
@@ -124,12 +131,14 @@ pub(in crate::editor) fn physics_prop_popup(
             enabled,
         );
     }
-    let hint = if pickup_available {
+    let hint = if options.npc_only_movement {
+        "Solid and fixed until an NPC carries it."
+    } else if pickup_available {
         "Locked objects stay fixed and cannot be picked up."
     } else {
-        "This catalog model does not allow pickup."
+        "This catalog model does not allow player pickup."
     };
-    text(vertices, hint, 140.0, 146.0, MUTED, 58);
+    text(vertices, hint, 140.0, 160.0, MUTED, 58);
     button(
         vertices,
         hits,
