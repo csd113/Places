@@ -59,56 +59,7 @@ fn draw_form(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>)
     } else if draft.tool == Tool::WallTrim && draft.page > 0 {
         draw_wall_selection(app, draft, v, hits);
     } else {
-        for (index, (field, value)) in draft
-            .fields
-            .iter()
-            .enumerate()
-            .skip(draft.page.saturating_mul(6))
-            .take(6)
-        {
-            let row = u16::try_from(index % 6).unwrap_or(0);
-            let y = f32::from(row).mul_add(18.0, 66.0);
-            let label = if draft.tool == Tool::Route {
-                field
-                    .path
-                    .split('/')
-                    .nth(2)
-                    .and_then(|part| part.parse::<usize>().ok())
-                    .map_or_else(
-                        || field.label.to_owned(),
-                        |step| format!("Step {} / {}", step.saturating_add(1), field.label),
-                    )
-            } else if super::creatures::native(draft.tool) && field.path.contains("/routes/")
-                || super::creatures::native(draft.tool) && field.path.contains("/tall_guest/")
-            {
-                format!(
-                    "{} {}",
-                    field
-                        .path
-                        .trim_start_matches('/')
-                        .replace("feltling/", "")
-                        .replace("tall_guest/", ""),
-                    field.label
-                )
-            } else {
-                field.label.to_owned()
-            };
-            ui::text(v, &label, 126.0, y + 3.0, ui::INK, 43);
-            ui::popup_button(
-                v,
-                hits,
-                [290.0, y, 166.0, 14.0],
-                &format!(
-                    "{}{value}",
-                    if draft.active == Some(index) {
-                        "> "
-                    } else {
-                        ""
-                    }
-                ),
-                Action::Author(Command::Field(index)),
-            );
-        }
+        draw_form_fields(draft, v, hits);
     }
     if draft.tool == Tool::Route && !draft.preview {
         for (x, label, kind) in [
@@ -127,6 +78,14 @@ fn draw_form(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>)
         }
     } else if super::creatures::native(draft.tool) {
         super::creatures::draw_actions(draft, v, hits);
+    } else if draft.tool == Tool::Glazing {
+        ui::popup_button(
+            v,
+            hits,
+            [126.0, 196.0, 169.0, 15.0],
+            super::generators::RIBBED_GLAZING_NAME,
+            Action::Author(Command::RibbedGlazing),
+        );
     } else if draft.tool != Tool::Elevator {
         ui::text(v, form_hint(draft.tool), 126.0, 197.0, ui::INK, 90);
     }
@@ -138,6 +97,68 @@ fn draw_form(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>)
         ui::popup_button(v, hits, [x, 218.0, 105.0, 13.0], label, action);
     }
     draw_form_navigation(app, draft, v, hits);
+}
+
+fn draw_form_fields(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+    for (index, (field, value)) in draft
+        .fields
+        .iter()
+        .enumerate()
+        .skip(draft.page.saturating_mul(6))
+        .take(6)
+    {
+        let row = u16::try_from(index % 6).unwrap_or(0);
+        let y = f32::from(row).mul_add(18.0, 66.0);
+        let label = if draft.tool == Tool::Route {
+            field
+                .path
+                .split('/')
+                .nth(2)
+                .and_then(|part| part.parse::<usize>().ok())
+                .map_or_else(
+                    || field.label.to_owned(),
+                    |step| format!("Step {} / {}", step.saturating_add(1), field.label),
+                )
+        } else if super::creatures::native(draft.tool) && field.path.contains("/routes/")
+            || super::creatures::native(draft.tool) && field.path.contains("/tall_guest/")
+        {
+            format!(
+                "{} {}",
+                field
+                    .path
+                    .trim_start_matches('/')
+                    .replace("feltling/", "")
+                    .replace("tall_guest/", ""),
+                field.label
+            )
+        } else {
+            field.label.to_owned()
+        };
+        let display_value = if draft.tool == Tool::Glazing
+            && draft.active != Some(index)
+            && field.path == "/glass"
+            && value == crate::engine::level::RIBBED_WINDOW_GLASS
+        {
+            super::generators::RIBBED_GLAZING_NAME
+        } else {
+            value
+        };
+        ui::text(v, &label, 126.0, y + 3.0, ui::INK, 43);
+        ui::popup_button(
+            v,
+            hits,
+            [290.0, y, 166.0, 14.0],
+            &format!(
+                "{}{display_value}",
+                if draft.active == Some(index) {
+                    "> "
+                } else {
+                    ""
+                }
+            ),
+            Action::Author(Command::Field(index)),
+        );
+    }
 }
 
 fn draw_form_navigation(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
@@ -424,8 +445,6 @@ fn form_hint(tool: Tool) -> &'static str {
         "Solid backing required. More > materials / optional trim."
     } else if tool == Tool::Surround {
         "Follows opening size. Delete removes surround only."
-    } else if tool == Tool::Glazing {
-        "Adds a solid glass lite. Keep it beside, not across, the entry."
     } else if tool == Tool::RailPath {
         "Corners use X,Z pairs; blank Y/rise follows the floor."
     } else {

@@ -7,53 +7,44 @@ override water_blend_pass: bool = false;
 struct WaterRipple { origin_bounds: vec4<f32>, profile: vec4<f32> };
 struct WaterPresentation {
     inverse_view_projection: mat4x4<f32>,
+    // Glass scene-to-drawable pixel ratio in x/w; water enable and ripple count in y/z.
     controls: vec4<f32>,
     ripples: array<WaterRipple, 8>,
 };
 @group(0) @binding(1) var<uniform> water_presentation: WaterPresentation;
-@group(0) @binding(2) var water_opaque_color: texture_2d<f32>;
-@group(0) @binding(3) var water_opaque_depth: texture_depth_2d;
-
-fn water_unproject(pixel: vec2<i32>, depth: f32) -> vec3<f32> {
-    let size = vec2<f32>(textureDimensions(water_opaque_depth));
-    let uv = (vec2<f32>(pixel) + 0.5) / size;
-    let point = water_presentation.inverse_view_projection * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
-    return point.xyz / point.w;
-}
-
 // Reject the complete bilinear footprint when a foreground silhouette or a
 // view-frame edge intrudes. The fallback is the original pixel, never clamped
 // foreground imagery dragged across water. Opaque depth stays immutable.
 fn water_safe_sample(pixel: vec2<i32>, offset: vec2<f32>, fragment_depth: f32, surface_y: f32, above: bool) -> vec3<f32> {
-    let size = vec2<i32>(textureDimensions(water_opaque_depth));
+    let size = vec2<i32>(textureDimensions(refraction_opaque_depth));
     let coordinate = vec2<f32>(pixel) + offset;
     let low = vec2<i32>(floor(coordinate));
-    if (any(low < vec2<i32>(1)) || any(low + vec2<i32>(2) >= size)) { return textureLoad(water_opaque_color, pixel, 0).rgb; }
+    if (any(low < vec2<i32>(1)) || any(low + vec2<i32>(2) >= size)) { return textureLoad(refraction_opaque_color, pixel, 0).rgb; }
     for (var corner = 0u; corner < 4u; corner += 1u) {
         let step = vec2<i32>(i32(corner & 1u), i32(corner >> 1u));
         let candidate = low + step;
-        let depth = textureLoad(water_opaque_depth, candidate, 0);
-        if (depth <= fragment_depth + 0.00002) { return textureLoad(water_opaque_color, pixel, 0).rgb; }
-        if (above && depth < 0.99999 && water_unproject(candidate, depth).y > surface_y + 0.005) { return textureLoad(water_opaque_color, pixel, 0).rgb; }
+        let depth = textureLoad(refraction_opaque_depth, candidate, 0);
+        if (depth <= fragment_depth + 0.00002) { return textureLoad(refraction_opaque_color, pixel, 0).rgb; }
+        if (above && depth < 0.99999 && refraction_unproject(candidate, depth).y > surface_y + 0.005) { return textureLoad(refraction_opaque_color, pixel, 0).rgb; }
     }
     // Reuse the renderer's immutable clamped-linear sampler. Guard every depth
     // texel first, then let fixed-function filtering do the same bilinear read.
-    return textureSampleLevel(water_opaque_color, reflection_sampler,
+    return textureSampleLevel(refraction_opaque_color, reflection_sampler,
         (coordinate + 0.5) / vec2<f32>(size), 0.0).rgb;
 }
 
 fn water_composite(in: VsOut, normal: vec3<f32>, view: vec3<f32>, scatter: vec3<f32>, reflection: vec3<f32>, alpha: f32, facing: f32, selected: u32) -> vec4<f32> {
     if (selected == 0u || alpha <= 0.0) { return vec4<f32>(scatter + reflection, alpha); }
     let node = caustics.nodes[selected - 1u];
-    let size = vec2<i32>(textureDimensions(water_opaque_depth));
+    let size = vec2<i32>(textureDimensions(refraction_opaque_depth));
     let pixel = clamp(vec2<i32>(in.clip.xy), vec2<i32>(0), size - vec2<i32>(1));
-    let depth = textureLoad(water_opaque_depth, pixel, 0);
+    let depth = textureLoad(refraction_opaque_depth, pixel, 0);
     let above = camera.position.y >= node.min.w;
     var thickness = min(distance(in.world_position, camera.position), 12.0);
     if (above) {
         thickness = min((node.min.w - node.min.y) / max(abs(view.y), 0.12), 12.0);
         if (depth < 0.99999 && depth > in.clip.z) {
-            let hit = water_unproject(pixel, depth);
+            let hit = refraction_unproject(pixel, depth);
             thickness = min(distance(hit, in.world_position), thickness);
         }
     }
@@ -69,7 +60,7 @@ fn water_composite(in: VsOut, normal: vec3<f32>, view: vec3<f32>, scatter: vec3<
     let background = water_safe_sample(pixel, offset, in.clip.z, node.min.w, above);
     let optics = water_body(background, scatter, thickness, node.params.w, node.params.z);
     let meniscus = 1.0 - 0.035 * (1.0 - smoothstep(0.025, 0.12, thickness));
-    let original = textureLoad(water_opaque_color, pixel, 0).rgb;
+    let original = textureLoad(refraction_opaque_color, pixel, 0).rgb;
     let composite = mix(original, optics.radiance * (vec3<f32>(1.0) - reflection_mix) * meniscus + reflection * contact, contact);
     // Compensated straight-alpha keeps already sorted transparent subjects
     // behind water contributing through its remaining transmission. With an

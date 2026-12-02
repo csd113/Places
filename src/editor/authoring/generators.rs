@@ -1,5 +1,5 @@
 //! Source forms for construction attachments; ordinary preview/history owns admission.
-use super::{App, Field, Kind, Tool, Value, flag, number, text};
+use super::{App, Draft, Field, Kind, Tool, Value, flag, number, text};
 use crate::editor::document::ObjectId;
 
 pub(super) fn fields(tool: Tool) -> Vec<Field> {
@@ -109,6 +109,23 @@ fn rail_path_fields() -> Vec<Field> {
         number("/rise", "Section rise / blank = follow floor", ""),
         text("/glass", "Glass infill / blank = open railing", ""),
     ]
+}
+
+pub(super) const RIBBED_GLAZING_NAME: &str = "Horizontally Ribbed Glass";
+
+pub(super) fn set_ribbed_glazing(draft: &mut Draft) {
+    if draft.tool != Tool::Glazing {
+        return;
+    }
+    for (field, value) in &mut draft.fields {
+        match field.path.as_ref() {
+            "/glass" => *value = crate::engine::level::RIBBED_WINDOW_GLASS.into(),
+            "/surround/material" => *value = "core:metal_brushed_01".into(),
+            _ => {}
+        }
+    }
+    draft.active = None;
+    draft.preview = false;
 }
 
 fn glazing_fields() -> Vec<Field> {

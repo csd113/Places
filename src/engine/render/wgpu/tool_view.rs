@@ -210,7 +210,7 @@ impl WgpuRenderer {
         pipeline.encode_view_tool(
             &mut pass,
             WorldEncodeInputs {
-                water: false,
+                refraction: false,
                 geometry: world,
                 textures,
                 materials,

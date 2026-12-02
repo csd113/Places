@@ -174,7 +174,7 @@ fn water_coverage_joins_exact_wall_seams_but_keeps_real_openings() -> Result<(),
                     ]
                 }),
         );
-        result.enable_water_quads();
+        result.enable_refraction_quads();
         result
     };
     let wet = [

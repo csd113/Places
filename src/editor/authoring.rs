@@ -22,6 +22,7 @@ pub(super) enum Command {
     Field(usize),
     Page(bool),
     ToggleWall(usize),
+    RibbedGlazing,
     Record(bool),
     New,
     Preview,
@@ -963,6 +964,11 @@ impl App {
                 }
             }
             Action::Author(Command::Field(index)) => self.select_authoring_field(index)?,
+            Action::Author(Command::RibbedGlazing) => {
+                if let Some(Popup::AuthoringForm(draft)) = self.popup.as_mut() {
+                    generators::set_ribbed_glazing(draft);
+                }
+            }
             Action::Author(Command::ToggleWall(index)) => {
                 if let Some(Popup::AuthoringForm(draft)) = &mut self.popup {
                     draft.toggle_wall(index);
