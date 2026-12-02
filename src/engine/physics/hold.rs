@@ -16,7 +16,7 @@ use super::collision::{
     add, door_pose, point, pose, publish_query_collider, quaternion, query_filter, scaled,
     subtract, vector,
 };
-use super::world::{ItemWorld, PLAYER_LOCOMOTION_GROUPS, PlayerContext, Runtime};
+use super::world::{ItemWorld, NPC_BODY_GROUP, PLAYER_LOCOMOTION_GROUPS, PlayerContext, Runtime};
 use super::{FIXED_STEP, HOLD_DISTANCE, PICKUP_REACH};
 use crate::engine::collision::DoorCollider;
 
@@ -633,6 +633,37 @@ impl ItemWorld {
         Some((runtime.key_for_collider(handle)?, distance))
     }
 
+    /// Checks an NPC grip-to-item sight line against the live physical world.
+    pub(crate) fn item_visible_from(&self, key: u64, from: Vec3) -> bool {
+        let Some(runtime) = self.runtime.as_ref() else {
+            return false;
+        };
+        let Some(center) = self.body_center(key) else {
+            return false;
+        };
+        let offset = subtract(center, from);
+        let Some(direction) = offset.try_normalize() else {
+            return from == center;
+        };
+        // The hand can start inside a character proxy. Architecture, doors
+        // and other loose items still obstruct the pickup.
+        let blocker = |handle, collider: &Collider| {
+            collider.is_enabled()
+                && collider.collision_groups().memberships != NPC_BODY_GROUP
+                && runtime.key_for_collider(handle) != Some(key)
+        };
+        let ray = Ray::new(vector(from), vector(direction));
+        runtime
+            .world
+            .cast_ray(
+                &ray,
+                offset.length(),
+                true,
+                query_filter().predicate(&blocker),
+            )
+            .is_none()
+    }
+
     /// The first physical ray hit, only when it is pickable and within reach.
     /// Static geometry and other bodies occlude items behind them.
     #[must_use]
@@ -651,7 +682,7 @@ impl ItemWorld {
         let key = runtime.key_for_collider(hit)?;
         let entry = runtime.entries.get(&key)?;
         let fits_reach = HOLD_DISTANCE.max(entry.radius + 0.45) + entry.radius <= PICKUP_REACH;
-        (entry.pickup && entry.motion == super::BodyMotion::Dynamic && fits_reach).then_some(key)
+        (entry.allows_player_pickup() && fits_reach).then_some(key)
     }
 
     /// An unobstructed dormant movable body that can be activated by Interact.
@@ -673,7 +704,7 @@ impl ItemWorld {
         )?;
         let key = runtime.key_for_collider(hit)?;
         let entry = runtime.entries.get(&key)?;
-        (entry.dormant && entry.motion.is_movable()).then_some(key)
+        (entry.dormant && entry.can_activate()).then_some(key)
     }
 
     /// A sustained collision refusal while the held body is away from its hand

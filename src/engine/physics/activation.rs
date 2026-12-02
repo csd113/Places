@@ -133,6 +133,7 @@ impl Runtime {
                 };
                 if entry.collider != candidate
                     || entry.motion != BodyMotion::Dynamic
+                    || entry.npc_only_movement()
                     || entry.recovery.suspended
                     || touching.get(..count).unwrap_or_default().contains(&key)
                 {
@@ -199,7 +200,7 @@ impl Runtime {
                 let entry = self.entries.get(&key)?;
                 if entry.collider != handle
                     || !entry.dormant
-                    || !entry.motion.is_movable()
+                    || !entry.can_activate()
                     || entry.recovery.suspended
                 {
                     return None;
@@ -236,7 +237,7 @@ impl Runtime {
         let Some(entry) = self.entries.get_mut(&key) else {
             return false;
         };
-        if !entry.motion.is_movable() || entry.recovery.suspended {
+        if !entry.can_activate() || entry.recovery.suspended {
             return false;
         }
         let Some(body) = self.world.bodies.get_mut(entry.body) else {
@@ -276,11 +277,9 @@ impl Runtime {
     /// Queue motion predicts possible impulse propagation; only Rapier
     /// applies the actual collision impulse, after every target is dynamic.
     pub(super) fn activate_impacts(&mut self) {
-        if !self
-            .entries
-            .values()
-            .any(|entry| entry.dormant && entry.motion == BodyMotion::Dynamic)
-        {
+        if !self.entries.values().any(|entry| {
+            entry.dormant && entry.motion == BodyMotion::Dynamic && !entry.npc_only_movement()
+        }) {
             return;
         }
         let mut sweeps = std::mem::take(&mut self.wake_sweeps);
@@ -361,6 +360,7 @@ impl Runtime {
         for (&key, entry) in &self.entries {
             if entry.motion == BodyMotion::Dynamic
                 && entry.dormant
+                && !entry.npc_only_movement()
                 && let Some(body) = self.world.bodies.get(entry.body)
                 && let Some(collider) = self.world.colliders.get(entry.collider)
             {

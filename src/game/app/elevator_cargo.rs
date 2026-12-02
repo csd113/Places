@@ -6,6 +6,7 @@ use crate::engine::{
 };
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 const MAX_TRAVELLERS: usize = 32;
 
@@ -13,6 +14,48 @@ const MAX_TRAVELLERS: usize = 32;
 #[serde(deny_unknown_fields)]
 pub struct Ledger {
     entries: Vec<Traveller>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    npc_residents: BTreeMap<String, ResidentProps>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResidentProps {
+    revision: String,
+    poses: BTreeMap<String, ResidentPose>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResidentPose {
+    position: [f32; 3],
+    rotation: [f32; 4],
+}
+
+impl ResidentProps {
+    fn validate(&self) -> Result<(), String> {
+        if self.poses.len() > crate::engine::level::MAX_LEVEL_PHYSICS_PROPS
+            || self.revision.len() != 64
+            || !self
+                .revision
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err("Invalid NPC prop placements for a saved level".into());
+        }
+        for (id, pose) in &self.poses {
+            let position = Vec3::from_array(pose.position);
+            let rotation = Quat::from_array(pose.rotation);
+            if !crate::engine::assets::is_valid_asset_id(id)
+                || !position.is_finite()
+                || position.abs().max_element() > 100_000.0
+                || !rotation.is_normalized()
+            {
+                return Err("Invalid saved NPC prop placement".into());
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -39,8 +82,17 @@ impl Traveller {
     }
 }
 
+fn stays_in_level(prop: &PropDef) -> bool {
+    prop.physics
+        .as_ref()
+        .is_some_and(|profile| profile.npc_only_movement)
+}
+
 fn portable_definition(prop: &PropDef) -> Result<(), String> {
     use crate::engine::level::ComponentDef;
+    if stays_in_level(prop) {
+        return Err("An NPC-only prop cannot travel as elevator cargo".into());
+    }
     if prop.solid || !prop.bindings.is_empty() || prop.float.is_some() || prop.animated_door.is_some()
         || !prop.lights.is_empty() || prop.switch_group.is_some() || prop.light_switch.is_some()
         || prop.components.iter().any(|c| !matches!(c,
@@ -112,6 +164,99 @@ fn refuse_unsupported_occupants(items: &Items, frame: &CabinFrame) -> Result<(),
 }
 
 impl Ledger {
+    fn remove_travellers_from_source(&self, level: &mut LevelDef) {
+        let ids = level.prop_instance_ids();
+        let has_departed_props = self
+            .entries
+            .iter()
+            .any(|record| record.origin_level == level.id);
+        level.props = std::mem::take(&mut level.props)
+            .into_iter()
+            .zip(ids)
+            .filter_map(|(mut prop, id)| {
+                if self.entries.iter().any(|record| {
+                    record.id == id || (record.origin_level == level.id && record.origin_id == id)
+                }) {
+                    return None;
+                }
+                // Removing a passenger must not renumber implicit identities
+                // used by the remaining residents and their saved placements.
+                if has_departed_props
+                    && crate::engine::level::authored_instance_id(prop.id.as_deref()).is_none()
+                {
+                    prop.id = Some(id);
+                }
+                Some(prop)
+            })
+            .collect();
+    }
+
+    fn remember_npc_residents(&mut self, level: &str, revision: &str, items: &Items) {
+        let poses: BTreeMap<_, _> = items
+            .authored
+            .iter()
+            .filter_map(|(key, id, _)| {
+                let pose = items.world.npc_placed_pose(*key)?;
+                Some((
+                    id.clone(),
+                    ResidentPose {
+                        position: pose.position.to_array(),
+                        rotation: pose.rotation.to_array(),
+                    },
+                ))
+            })
+            .collect();
+        if poses.is_empty() {
+            drop(self.npc_residents.remove(level));
+        } else {
+            drop(self.npc_residents.insert(
+                level.into(),
+                ResidentProps {
+                    revision: revision.into(),
+                    poses,
+                },
+            ));
+        }
+    }
+
+    pub(super) fn restore_npc_residents(
+        &self,
+        level: &str,
+        revision: &str,
+        items: &mut super::item_runtime::PreparedItems,
+    ) -> Result<(), String> {
+        let Some(residents) = self
+            .npc_residents
+            .get(level)
+            .filter(|resident| resident.revision == revision)
+        else {
+            return Ok(());
+        };
+        for (id, saved) in &residents.poses {
+            let key = items
+                .authored
+                .iter()
+                .find_map(|(key, name, _)| (name == id).then_some(*key))
+                .ok_or("NPC-only prop no longer exists in the returning level")?;
+            if !items.world.restore_npc_placed_pose(
+                key,
+                crate::engine::physics::ItemPose {
+                    position: Vec3::from_array(saved.position),
+                    rotation: Quat::from_array(saved.rotation),
+                },
+            ) {
+                return Err(format!(
+                    "Invalid NPC placement for '{id}' in the returning level"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn forget_npc_residents(&mut self, level: &str) {
+        drop(self.npc_residents.remove(level));
+    }
+
     pub fn validate_arrivals(
         &self,
         game: &crate::game::Game,
@@ -176,7 +321,7 @@ impl Ledger {
         Ok(())
     }
     pub fn has_host(&self, level: &str) -> bool {
-        self.entries.iter().any(|r| r.host == level)
+        self.entries.iter().any(|r| r.host == level) || self.npc_residents.contains_key(level)
     }
     pub(super) fn refresh(
         &mut self,
@@ -261,6 +406,9 @@ impl Ledger {
         let mut selected = Vec::new();
         let mut aliases = Vec::new();
         for (prop, id) in level.props.iter().zip(ids) {
+            if stays_in_level(prop) {
+                continue;
+            }
             let Some((min, max)) = body_bounds(game, items, &id) else {
                 continue;
             };
@@ -401,6 +549,13 @@ impl Visit {
         if self.ledger.entries.len() > MAX_TRAVELLERS {
             return Err("Too many transported entities".into());
         }
+        if self.ledger.npc_residents.len() > crate::engine::project::MAX_PROJECT_LEVELS {
+            return Err("Too many levels with saved NPC prop placements".into());
+        }
+        for (level, residents) in &self.ledger.npc_residents {
+            crate::engine::project::validate_id(level)?;
+            residents.validate()?;
+        }
         for record in &self.ledger.entries {
             portable_definition(&record.definition)?;
             if !catalog.contains(&record.definition.model) {
@@ -484,19 +639,7 @@ impl Visit {
             );
             record.state.remap_targets(&aliases);
         }
-        let ids = level.prop_instance_ids();
-        level.props = std::mem::take(&mut level.props)
-            .into_iter()
-            .zip(ids)
-            .filter_map(|(p, id)| {
-                (!self
-                    .ledger
-                    .entries
-                    .iter()
-                    .any(|r| r.id == id || (r.origin_level == level.id && r.origin_id == id)))
-                .then_some(p)
-            })
-            .collect();
+        self.ledger.remove_travellers_from_source(level);
         for record in self.ledger.entries.iter().filter(|r| r.host == level.id) {
             let mut prop = record.definition.clone();
             prop.id = Some(record.runtime_id().into());
@@ -666,6 +809,16 @@ impl FrameLoop<'_> {
                 )?);
             } else {
                 ledger.refresh(&loaded.level, self.game, &self.items)?;
+            }
+            if *path == loaded.entry.path
+                && source.level_id() != loaded.level.id
+                && let Some(revision) = &self.checkpoints.live_revision
+            {
+                ledger.remember_npc_residents(
+                    &loaded.level.id,
+                    revision.manifest_sha256(),
+                    &self.items,
+                );
             }
         }
         Ok(Visit { ledger, transfer })
