@@ -287,51 +287,7 @@ pub(super) fn validate_prop_lights(level: &LevelDef) -> Result<(), String> {
             .chain(level.props.iter().map(|prop| prop.lights.len())),
     )?;
     for (i, prop) in level.props.iter().enumerate() {
-        if prop.lights.len() > crate::engine::level::MAX_PROP_LIGHTS {
-            return Err(format!(
-                "Prop {i} declares {} attached lights; the limit is {}",
-                prop.lights.len(),
-                crate::engine::level::MAX_PROP_LIGHTS
-            ));
-        }
-        for (j, light) in prop.lights.iter().enumerate() {
-            if !light.offset.iter().all(|value| value.is_finite())
-                || !light.rotation_degrees.is_finite()
-            {
-                return Err(format!(
-                    "Prop {i} light {j} offset and rotation must be finite numbers"
-                ));
-            }
-            if let Some(intensity) = light.intensity
-                && !(intensity.is_finite() && intensity >= 0.0)
-            {
-                return Err(format!(
-                    "Prop {i} light {j} intensity must be a finite number that is not negative"
-                ));
-            }
-            if let Some(color) = light.color
-                && !color.is_valid()
-            {
-                return Err(format!(
-                    "Prop {i} light {j} colour channels must be finite numbers between 0 and {}",
-                    crate::engine::lighting::MAX_LIGHT_COLOR
-                ));
-            }
-            if let Some(range) = light.range
-                && !(range.is_finite() && range > 0.0)
-            {
-                return Err(format!(
-                    "Prop {i} light {j} range must be a positive finite number of metres"
-                ));
-            }
-            if !light.shape().is_valid() {
-                return Err(format!(
-                    "Prop {i} light {j} has malformed {} dimensions; every extent must be \
-                     finite, positive and within the engine caps",
-                    light.shape().name()
-                ));
-            }
-        }
+        crate::engine::level::LightDef::validate_attached(&prop.lights, format_args!("Prop {i}"))?;
     }
     Ok(())
 }

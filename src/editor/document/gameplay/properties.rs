@@ -417,8 +417,24 @@ impl Document {
                 );
                 return self.accept_edit(raw);
             }
-            ObjectId::Prop(_) => {
+            ObjectId::Prop(index) => {
                 let entry = catalog.placeable(asset).ok_or("Choose a built-in model")?;
+                let prop = self
+                    .level()
+                    .props
+                    .get(index)
+                    .ok_or("Prop no longer exists")?;
+                if prop.model != asset
+                    && (!entry.editor_placement_lights.is_empty()
+                        || (!prop.lights.is_empty()
+                            && catalog
+                                .placeable(&prop.model)
+                                .is_some_and(|old| !old.editor_placement_lights.is_empty())))
+                {
+                    return Err(
+                        "Place a new prop to change a model with catalog light sources".into(),
+                    );
+                }
                 if let Some(size) = entry.size {
                     drop(object_mut(&mut raw, id)?.insert("size".into(), json!(size)));
                 }
