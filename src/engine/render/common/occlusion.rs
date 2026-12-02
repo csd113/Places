@@ -11,7 +11,7 @@ use crate::engine::spatial::Aabb;
 
 const MAX_OCCLUDERS: usize = 512;
 const MAX_VIEW_OCCLUDERS: usize = 24;
-const MAX_WATER_OCCLUDERS: usize = 8;
+const MAX_REFRACTION_OCCLUDERS: usize = 8;
 const MARGIN: f32 = 0.01;
 
 #[derive(Clone, Copy, Debug)]
@@ -24,8 +24,8 @@ struct Triangle {
 #[derive(Default)]
 pub struct Occluders {
     triangles: Vec<Triangle>,
-    water_quads: Vec<[Vec3; 4]>,
-    water_enabled: bool,
+    refraction_quads: Vec<[Vec3; 4]>,
+    refraction_enabled: bool,
 }
 
 #[expect(
@@ -36,7 +36,7 @@ impl Occluders {
     /// The caller supplies only triangles that always write opaque depth.
     pub fn new(triangles: impl Iterator<Item = [[f32; 3]; 3]>) -> Self {
         let mut selected = Vec::new();
-        let mut water_quads = Vec::new();
+        let mut refraction_quads = Vec::new();
         let mut previous: Option<[Vec3; 3]> = None;
         for vertices in triangles {
             let points = vertices.map(Vec3::from_array);
@@ -53,9 +53,9 @@ impl Occluders {
             if let Some(before) = previous
                 && let Some(quad) = joined_quad(before, points)
             {
-                store_water_quad(&mut water_quads, quad);
-                if water_quads.len() == MAX_OCCLUDERS.saturating_mul(2) {
-                    water_quads.truncate(MAX_OCCLUDERS);
+                store_refraction_quad(&mut refraction_quads, quad);
+                if refraction_quads.len() == MAX_OCCLUDERS.saturating_mul(2) {
+                    refraction_quads.truncate(MAX_OCCLUDERS);
                 }
             }
             previous = Some(points);
@@ -71,15 +71,15 @@ impl Occluders {
         selected.truncate(MAX_OCCLUDERS);
         Self {
             triangles: selected,
-            water_quads,
-            water_enabled: false,
+            refraction_quads,
+            refraction_enabled: false,
         }
     }
 
-    /// Only installed water geometry enables the extra coverage proof. Normal
-    /// scene boxes continue to use exactly the original triangle policy.
-    pub const fn enable_water_quads(&mut self) {
-        self.water_enabled = true;
+    /// Only installed refractors enable the extra polygon coverage proof.
+    /// Ordinary scene boxes retain the triangle-only policy.
+    pub const fn enable_refraction_quads(&mut self) {
+        self.refraction_enabled = true;
     }
 
     /// Build fresh cones for this camera, including a mirrored camera. Exclude
@@ -166,20 +166,20 @@ impl Occluders {
                 *weight = score;
             }
         }
-        if self.water_enabled {
-            self.add_water_cones(&mut result, eye, matrix, clip_plane);
+        if self.refraction_enabled {
+            self.add_refraction_cones(&mut result, eye, matrix, clip_plane);
         }
         result
     }
-    fn add_water_cones(
+    fn add_refraction_cones(
         &self,
         result: &mut OcclusionView,
         eye: Vec3,
         matrix: Mat4,
         clip_plane: Vec4,
     ) {
-        let mut weights = [0.0_f32; MAX_WATER_OCCLUDERS];
-        for points in &self.water_quads {
+        let mut weights = [0.0_f32; MAX_REFRACTION_OCCLUDERS];
+        for points in &self.refraction_quads {
             if clip_plane != Vec4::ZERO
                 && points
                     .iter()
@@ -195,9 +195,9 @@ impl Occluders {
                 .cross(points[3] - points[0])
                 .length();
             let score = area / center.distance_squared(eye).max(0.01);
-            let target = if result.water_count < MAX_WATER_OCCLUDERS {
-                let next = result.water_count;
-                result.water_count = result.water_count.saturating_add(1);
+            let target = if result.refraction_count < MAX_REFRACTION_OCCLUDERS {
+                let next = result.refraction_count;
+                result.refraction_count = result.refraction_count.saturating_add(1);
                 next
             } else {
                 let Some((worst, value)) = weights
@@ -212,9 +212,10 @@ impl Occluders {
                 }
                 worst
             };
-            if let (Some(slot), Some(weight)) =
-                (result.water_cones.get_mut(target), weights.get_mut(target))
-            {
+            if let (Some(slot), Some(weight)) = (
+                result.refraction_cones.get_mut(target),
+                weights.get_mut(target),
+            ) {
                 *slot = planes;
                 *weight = score;
             }
@@ -323,7 +324,7 @@ fn joined_quad(first: [Vec3; 3], second: [Vec3; 3]) -> Option<[Vec3; 4]> {
 /// Remove artificial seams only where the exact union remains a rectangle.
 /// Exact corners and matching spans are required: even a tiny real gap, an
 /// L-shaped union or a different plane cannot be filled by this preparation.
-fn store_water_quad(quads: &mut Vec<[Vec3; 4]>, mut quad: [Vec3; 4]) {
+fn store_refraction_quad(quads: &mut Vec<[Vec3; 4]>, mut quad: [Vec3; 4]) {
     let mut index = 0;
     while let Some(other) = quads.get(index) {
         if let Some(joined) = joined_rectangles(quad, *other) {
@@ -453,16 +454,16 @@ fn quad_cone(points: [Vec3; 4], eye: Vec3, matrix: Mat4) -> Option<[Vec4; 6]> {
 pub struct OcclusionView {
     cones: [[Vec4; 4]; MAX_VIEW_OCCLUDERS],
     count: usize,
-    water_cones: [[Vec4; 6]; MAX_WATER_OCCLUDERS],
-    water_count: usize,
+    refraction_cones: [[Vec4; 6]; MAX_REFRACTION_OCCLUDERS],
+    refraction_count: usize,
 }
 
 impl OcclusionView {
     pub const EMPTY: Self = Self {
         cones: [[Vec4::ZERO; 4]; MAX_VIEW_OCCLUDERS],
         count: 0,
-        water_cones: [[Vec4::ZERO; 6]; MAX_WATER_OCCLUDERS],
-        water_count: 0,
+        refraction_cones: [[Vec4::ZERO; 6]; MAX_REFRACTION_OCCLUDERS],
+        refraction_count: 0,
     };
 
     /// A clipped water polygon can fit a blocker cone even when its original
@@ -488,8 +489,8 @@ impl OcclusionView {
             .iter()
             .any(|planes| covered(planes))
             || self
-                .water_cones
-                .get(..self.water_count)
+                .refraction_cones
+                .get(..self.refraction_count)
                 .unwrap_or_default()
                 .iter()
                 .any(|planes| covered(planes))
