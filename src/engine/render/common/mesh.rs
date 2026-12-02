@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 
 use super::LevelDef;
+use crate::engine::level::GlassFrosting;
 
 /// Authoring/build-time vertex: exact floats, easy to reason about and to audit.
 ///
@@ -311,19 +312,16 @@ impl SurfaceShine {
     }
 }
 
-/// A batch group: one surface family, the material index it binds, and any
-/// per-surface shine override.
-///
-/// Sorting is `(kind, material, shine)`, so every cell of one material stays
-/// adjacent in the drain order and a draw loop binds each texture once per
-/// group. Two surfaces of the same material with different authored shine are
-/// separate groups, which is exactly one material state change.
+/// A batch group for a surface family, material index, and instance overrides.
+/// Surfaces with different shine or frosting require separate material state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SurfaceKey {
     pub kind: SurfaceKind,
     pub material: MaterialIndex,
     /// Per-surface shine override; `None` keeps the material's default.
     pub shine: Option<SurfaceShine>,
+    /// Per-pane frost override. Only glazing emits this field.
+    pub frosting: Option<GlassFrosting>,
 }
 
 impl SurfaceKey {
@@ -334,6 +332,7 @@ impl SurfaceKey {
             kind,
             material,
             shine: None,
+            frosting: None,
         }
     }
 
@@ -348,17 +347,20 @@ impl SurfaceKey {
             kind,
             material,
             shine,
+            frosting: None,
         }
+    }
+
+    /// Adds an opening pane's frost override to its material key.
+    #[must_use]
+    pub const fn with_frosting(self, frosting: Option<GlassFrosting>) -> Self {
+        Self { frosting, ..self }
     }
 
     /// A key for a family that does not bind a level material.
     #[must_use]
     pub const fn bare(kind: SurfaceKind) -> Self {
-        Self {
-            kind,
-            material: MATERIAL_NONE,
-            shine: None,
-        }
+        Self::new(kind, MATERIAL_NONE)
     }
 
     /// True when this key binds a level material.

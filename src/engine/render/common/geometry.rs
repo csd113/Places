@@ -2143,7 +2143,7 @@ fn emit_glass_panes(
                 [p0, p1, p2, p3],
                 room,
             );
-            buckets.add_quads(key, scratch);
+            buckets.add_quads(key.with_frosting(opening.glass_frosting), scratch);
         }
     }
 }

@@ -17,6 +17,7 @@
 //!   kind        u8       0 floor, 1 ceiling, 2 wall, 3 light, 4 prop fallback, 5 decal
 //!   material    u32      level material index, or 0xFFFFFFFF for a bare family
 //!   shine       u8       0 = none, 1..=101 = Some(whole percent 0..=100)
+//!   frosting    u8       v2 only: 0 = none, 1..=101 = whole percent 0..=100
 //!   bounds_min  f32 x 3
 //!   bounds_max  f32 x 3
 //!   vertices    u32 count, then count x 81-byte vertex
@@ -36,6 +37,7 @@
 //!   caustics_albedo f32 x 3  (neutral factor before baked illumination)
 //! ```
 
+use crate::engine::level::GlassFrosting;
 use crate::engine::render::{
     BatchRange, LevelMesh, LevelMeshBatches, LevelMeshRange, MATERIAL_NONE, SurfaceKey,
     SurfaceKind, SurfaceShine, Vertex,
@@ -45,8 +47,9 @@ use crate::engine::spatial::Aabb;
 use super::binary::{Reader, Writer, finite3, finite4};
 use super::{MAX_MESH_INDICES, MAX_MESH_MATERIALS, MAX_MESH_RANGES, MAX_MESH_VERTICES};
 
-/// Current pre-release mesh record version; superseded layouts require recompilation.
-pub const MESH_RECORD_VERSION: u16 = 1;
+/// Current mesh record version. Version 1 remains readable for existing packages.
+pub const MESH_RECORD_VERSION: u16 = 2;
+const LEGACY_MESH_RECORD_VERSION: u16 = 1;
 
 /// Magic identifying a mesh record.
 pub const MESH_MAGIC: [u8; 4] = *b"PMW1";
@@ -64,7 +67,12 @@ pub fn write_mesh(mesh: &LevelMesh) -> Result<Vec<u8>, String> {
         .map_err(|error| format!("mesh has too many ranges: {error}"))?;
     let mut writer = Writer::with_capacity(mesh.ranges.len().saturating_mul(64));
     writer.bytes(&MESH_MAGIC);
-    writer.u16(MESH_RECORD_VERSION);
+    let has_frosting = mesh.ranges.iter().any(|range| range.key.frosting.is_some());
+    writer.u16(if has_frosting {
+        MESH_RECORD_VERSION
+    } else {
+        LEGACY_MESH_RECORD_VERSION
+    });
     writer.u32(ranges);
     let batches = mesh.batches;
     for range in [
@@ -85,7 +93,7 @@ pub fn write_mesh(mesh: &LevelMesh) -> Result<Vec<u8>, String> {
     writer.u32(vertex_count);
     writer.u32(index_count);
     for range in &mesh.ranges {
-        write_range(&mut writer, range)?;
+        write_range(&mut writer, range, has_frosting)?;
     }
     Ok(writer.into_bytes())
 }
@@ -100,7 +108,8 @@ pub fn read_mesh(bytes: &[u8]) -> Result<LevelMesh, String> {
         return Err("mesh record has the wrong magic".to_string());
     }
     let version = reader.u16()?;
-    if version != MESH_RECORD_VERSION {
+    let has_frosting = version == MESH_RECORD_VERSION;
+    if !has_frosting && version != LEGACY_MESH_RECORD_VERSION {
         return Err(format!(
             "mesh record version {version} is not supported (this build reads {MESH_RECORD_VERSION})"
         ));
@@ -126,9 +135,10 @@ pub fn read_mesh(bytes: &[u8]) -> Result<LevelMesh, String> {
     // Every range needs one vertex plus its fixed headers. Prove that these
     // bytes exist before an untrusted count reserves a large range vector.
     let vertex_width = 81_usize;
+    let range_header = if has_frosting { 39 } else { 38 };
     reader.require_items(
         range_count,
-        vertex_width.saturating_add(38),
+        vertex_width.saturating_add(range_header),
         "mesh range count",
     )?;
     let mut ranges = Vec::with_capacity(range_count);
@@ -139,6 +149,7 @@ pub fn read_mesh(bytes: &[u8]) -> Result<LevelMesh, String> {
             &mut reader,
             declared_vertices.saturating_sub(vertices),
             declared_indices.saturating_sub(indices),
+            has_frosting,
         )?;
         vertices = vertices.saturating_add(u64::try_from(range.vertices.len()).unwrap_or(u64::MAX));
         indices = indices.saturating_add(u64::try_from(range.indices.len()).unwrap_or(u64::MAX));
@@ -195,7 +206,11 @@ pub fn read_mesh(bytes: &[u8]) -> Result<LevelMesh, String> {
     })
 }
 
-fn write_range(writer: &mut Writer, range: &LevelMeshRange) -> Result<(), String> {
+fn write_range(
+    writer: &mut Writer,
+    range: &LevelMeshRange,
+    has_frosting: bool,
+) -> Result<(), String> {
     writer.u8(surface_kind_code(range.key.kind));
     writer.u32(range.key.material);
     match range.key.shine {
@@ -207,6 +222,13 @@ fn write_range(writer: &mut Writer, range: &LevelMeshRange) -> Result<(), String
                 .ok_or_else(|| "mesh shine is out of range".to_string())?;
             writer.u8(value);
         }
+    }
+    if has_frosting {
+        let code = range
+            .key
+            .frosting
+            .map_or(0, |frosting| frosting.percent().saturating_add(1));
+        writer.u8(code);
     }
     writer.f32_3(range.bounds.min);
     writer.f32_3(range.bounds.max);
@@ -224,6 +246,7 @@ fn read_range(
     reader: &mut Reader<'_>,
     declared_vertices: u64,
     declared_indices: u64,
+    has_frosting: bool,
 ) -> Result<LevelMeshRange, String> {
     let kind_code = reader.u8()?;
     let kind = surface_kind_from_code(kind_code)?;
@@ -246,6 +269,18 @@ fn read_range(
         }
         Some(SurfaceShine::from_percent(percent))
     };
+    let frosting = if has_frosting {
+        reader
+            .u8()?
+            .checked_sub(1)
+            .map(GlassFrosting::try_from)
+            .transpose()?
+    } else {
+        None
+    };
+    if frosting.is_some() && (kind != SurfaceKind::Wall || material == MATERIAL_NONE) {
+        return Err("Mesh frosting requires a wall material".into());
+    }
     let bounds_min = reader.f32_3()?;
     let bounds_max = reader.f32_3()?;
     if !finite3(bounds_min) || !finite3(bounds_max) {
@@ -284,7 +319,7 @@ fn read_range(
         return Err("mesh range index count is not a multiple of three".to_string());
     }
     Ok(LevelMeshRange {
-        key: SurfaceKey::with_shine(kind, material, shine),
+        key: SurfaceKey::with_shine(kind, material, shine).with_frosting(frosting),
         vertices,
         indices,
         bounds: Aabb {

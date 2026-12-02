@@ -2,6 +2,7 @@
 mod creatures;
 pub(super) mod decks;
 mod elevators;
+mod frosting;
 mod generators;
 mod sheets;
 use super::{
@@ -23,6 +24,8 @@ pub(super) enum Command {
     Page(bool),
     ToggleWall(usize),
     RibbedGlazing,
+    Frosting,
+    ResetFrosting,
     Record(bool),
     New,
     Preview,
@@ -469,6 +472,8 @@ pub(super) struct Draft {
     active: Option<usize>,
     page: usize,
     preview: bool,
+    frosting: Option<crate::engine::level::GlassFrosting>,
+    frost_drag: Option<frosting::Drag>,
     slice_z: bool,
     pub(super) environment_before: bool,
     expected: Value,
@@ -477,9 +482,8 @@ pub(super) struct Draft {
 impl Draft {
     fn new(app: &App, tool: Tool, requested: Option<usize>) -> Result<Self, String> {
         let doc = app.document.as_ref().ok_or("Open a project first")?;
-        let raw = doc.raw();
         let owner = generators::owner(app, tool)?;
-        let collection = generators::collection(raw, tool, owner);
+        let collection = generators::collection(doc.raw(), tool, owner);
         let index = form_index(app, tool, requested, collection)?;
         let mut original = if tool.singleton() {
             collection.filter(|value| !value.is_null())
@@ -515,10 +519,9 @@ impl Draft {
         if tool == Tool::Elevator && original.is_none() {
             original = Some(elevators::new_record(app));
         }
-        let definitions = form_fields(tool, original.as_ref());
         let original_light = original_light(original.as_ref());
         let mut fields = Vec::new();
-        for field in definitions {
+        for field in form_fields(tool, original.as_ref()) {
             let derived = if tool == Tool::Sun {
                 match field.path.as_ref() {
                     "/azimuth_degrees" => original_light
@@ -568,12 +571,14 @@ impl Draft {
             active: None,
             page: 0,
             preview: false,
+            frosting: frosting::initial(doc, tool, owner, index),
+            frost_drag: None,
             slice_z: false,
             environment_before: match &app.popup {
                 Some(Popup::AuthoringForm(existing)) => existing.environment_before,
                 _ => app.viewport.environment_preview(),
             },
-            expected: raw.clone(),
+            expected: doc.raw().clone(),
             original,
         })
     }
@@ -710,8 +715,15 @@ impl Draft {
                 drop(object.remove("visual"));
             }
         }
-        if self.tool == Tool::Glazing && record.get("glass").is_none() {
-            return Err("A glazed window needs an installed glass material".into());
+        if self.tool == Tool::Glazing {
+            if record.get("glass").is_none() {
+                return Err("A glazed window needs an installed glass material".into());
+            }
+            set_path(
+                &mut record,
+                frosting::PATH,
+                self.frosting.map(frosting::source_value),
+            )?;
         }
         if self.tool == Tool::Recess
             && record.pointer("/surround/width").is_none()
@@ -969,6 +981,7 @@ impl App {
                     generators::set_ribbed_glazing(draft);
                 }
             }
+            Action::Author(Command::ResetFrosting) => self.change_frosting(None)?,
             Action::Author(Command::ToggleWall(index)) => {
                 if let Some(Popup::AuthoringForm(draft)) = &mut self.popup {
                     draft.toggle_wall(index);
@@ -1004,7 +1017,9 @@ impl App {
                     self, draft.tool, None,
                 )?)));
             }
-            Action::Author(Command::Preview) => self.checked_authoring_form(false)?,
+            Action::Author(Command::Preview | Command::Frosting) => {
+                self.checked_authoring_form(false)?;
+            }
             Action::Author(Command::Apply) => self.checked_authoring_form(true)?,
             Action::Author(Command::RouteStep(kind)) => self.edit_authoring_route(kind)?,
             Action::Author(Command::Delete) => self.delete_authoring_record()?,

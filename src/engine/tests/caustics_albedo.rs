@@ -191,7 +191,7 @@ fn superseded_mesh_signature_is_rejected_and_neutral_rgb_rejects_nan() -> Result
     unsupported
         .get_mut(4..6)
         .ok_or("missing mesh version")?
-        .copy_from_slice(&2_u16.to_le_bytes());
+        .copy_from_slice(&3_u16.to_le_bytes());
     assert!(mesh::read_mesh(&unsupported).is_err());
     let mut invalid = mesh_encoded;
     invalid

@@ -832,7 +832,7 @@ pub struct WgpuRenderer {
     water_interactions: super::water::Interactions,
     refraction_snapshot: Option<super::refraction::Snapshot>,
     water_active: bool,
-    glass_surfaces: Vec<super::refraction::Surface>,
+    glass_surfaces: Vec<super::refraction::GlassSurface>,
     glass_active: bool,
     refraction_region: Option<super::refraction::CopyRegion>,
     /// The renderer-owned texture cache: layout, shared samplers, fallback and
@@ -6557,7 +6557,7 @@ impl WgpuRenderer {
             .water_interactions
             .visible_bounds(frame)
             .filter(|_| water_allowed);
-        let glass_bounds = refraction::visible_bounds(&self.glass_surfaces, frame);
+        let glass_bounds = refraction::visible_glass(&self.glass_surfaces, frame);
         let visible = water_bounds.is_some() || glass_bounds.is_some();
         let targets = self
             .post

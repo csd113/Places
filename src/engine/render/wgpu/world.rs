@@ -1586,6 +1586,8 @@ pub struct WorldDraw {
     /// material identity: two surfaces sharing a material with different shine
     /// resolve to different GPU materials.
     pub shine: Option<SurfaceShine>,
+    /// Per-pane diffusion override, copied from the prepared range.
+    pub frosting: Option<crate::engine::level::GlassFrosting>,
     /// Index of the renderer-neutral mesh range this draw came from.
     ///
     /// Keeps the range's reflection-plane identity available at material
@@ -1594,6 +1596,17 @@ pub struct WorldDraw {
     pub range: usize,
     /// The material-defined pass this range draws in.
     pub pass: BatchPass,
+}
+
+impl WorldDraw {
+    pub(super) const fn surface_key(&self) -> SurfaceKey {
+        SurfaceKey {
+            kind: self.kind,
+            material: self.material,
+            shine: self.shine,
+            frosting: self.frosting,
+        }
+    }
 }
 
 /// What one upload produced, as plain counters.
@@ -1713,6 +1726,7 @@ fn append_world_draws(
             kind: range.key.kind,
             material: range.key.material,
             shine: range.key.shine,
+            frosting: range.key.frosting,
             range: range_index,
             pass,
         });
@@ -1728,7 +1742,7 @@ pub struct WgpuWorldGeometry {
     draws: Vec<WorldDraw>,
     pass_indices: WorldPassIndices,
     water_surfaces: Vec<super::refraction::Surface>,
-    glass_surfaces: Vec<super::refraction::Surface>,
+    glass_surfaces: Vec<super::refraction::GlassSurface>,
     pub occluders: crate::engine::render::common::occlusion::Occluders,
     stats: WorldGeometryStats,
 }
@@ -1859,19 +1873,17 @@ impl WorldUpload {
         self.world
             .water_surfaces
             .extend(super::water::surface_bounds(&self.vertices, &chunk.indices));
-        if let Some(material) =
-            water_source.and_then(|(_, table)| super::refraction::glass_material(table))
-        {
-            self.world
-                .glass_surfaces
-                .extend(super::refraction::glass_surfaces(
-                    &self.vertices,
-                    &chunk.indices,
-                    &self.world.draws,
-                    self.cursor,
-                    material,
-                ));
-        }
+        let ribbed_material =
+            water_source.and_then(|(_, table)| super::refraction::glass_material(table));
+        self.world
+            .glass_surfaces
+            .extend(super::refraction::glass_surfaces(
+                &self.vertices,
+                &chunk.indices,
+                &self.world.draws,
+                self.cursor,
+                ribbed_material,
+            ));
         if !self.world.water_surfaces.is_empty() || !self.world.glass_surfaces.is_empty() {
             self.world.occluders.enable_refraction_quads();
         }
@@ -1961,7 +1973,7 @@ impl WgpuWorldGeometry {
         std::mem::take(&mut self.water_surfaces)
     }
 
-    pub fn take_glass_surfaces(&mut self) -> Vec<super::refraction::Surface> {
+    pub fn take_glass_surfaces(&mut self) -> Vec<super::refraction::GlassSurface> {
         std::mem::take(&mut self.glass_surfaces)
     }
 
@@ -2033,7 +2045,7 @@ pub fn resolve_base_texture<'a>(
     materials: &MaterialRenderState,
     table: &'a MaterialTable,
 ) -> Option<&'a ResolvedTexture> {
-    let key = SurfaceKey::with_shine(draw.kind, draw.material, draw.shine);
+    let key = draw.surface_key();
     resolve_surface_material(key, materials, table, true)
         .texture
         .and_then(|slot| {
@@ -2720,7 +2732,7 @@ pub(super) fn specialized_instances() -> bool {
 fn world_fragment_constants(
     format: wgpu::TextureFormat,
     variant: WorldPipelineVariant,
-) -> [(&'static str, f64); 5] {
+) -> [(&'static str, f64); 6] {
     let [display] = super::surface::color_target_constants(format);
     let architectural = matches!(variant.shader_kind, WorldShaderKind::Architecture);
     // Opaque, cutout and shadow programs have no scene-read optics.
@@ -2738,8 +2750,12 @@ fn world_fragment_constants(
             },
         ),
         (
-            "ribbed_glass_frost_radius_pixels",
-            f64::from(super::refraction::GLASS_FROST_RADIUS),
+            "legacy_glass_frost_radius_pixels",
+            f64::from(super::refraction::LEGACY_GLASS_FROST_RADIUS),
+        ),
+        (
+            "max_glass_frost_radius_pixels",
+            f64::from(super::refraction::MAX_GLASS_FROST_RADIUS),
         ),
     ]
 }

@@ -229,6 +229,10 @@ impl Hit {
         ]
     }
 
+    pub fn horizontal_fraction(&self, x: f32) -> f32 {
+        ((x - self.rect[0]) / self.rect[2]).clamp(0.0, 1.0)
+    }
+
     pub fn contains(&self, [x, y]: [f32; 2]) -> bool {
         let [left, top, width, height] = self.rect;
         x >= left && x < left + width && y >= top && y < top + height
@@ -331,6 +335,22 @@ pub(super) fn button(
             action,
         });
     }
+}
+
+pub(super) fn popup_slider(
+    vertices: &mut Vec<Vertex>,
+    hits: &mut Vec<Hit>,
+    bounds: [f32; 4],
+    fraction: f32,
+    action: Action,
+) {
+    let [x, y, width, height] = bounds;
+    popup_button(vertices, hits, bounds, "", action);
+    let center = height.mul_add(0.5, y);
+    let travel = width * fraction;
+    rect(vertices, [x, center - 0.7, width, 1.4], MUTED);
+    rect(vertices, [x, center - 0.7, travel, 1.4], ACCENT);
+    rounded_rect(vertices, [x + travel - 2.0, center - 4.0, 4.0, 8.0], INK);
 }
 
 fn rounded_rect(
