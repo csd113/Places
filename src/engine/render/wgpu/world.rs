@@ -2720,7 +2720,7 @@ pub(super) fn specialized_instances() -> bool {
 fn world_fragment_constants(
     format: wgpu::TextureFormat,
     variant: WorldPipelineVariant,
-) -> [(&'static str, f64); 4] {
+) -> [(&'static str, f64); 5] {
     let [display] = super::surface::color_target_constants(format);
     let architectural = matches!(variant.shader_kind, WorldShaderKind::Architecture);
     // Opaque, cutout and shadow programs have no scene-read optics.
@@ -2736,6 +2736,10 @@ fn world_fragment_constants(
             } else {
                 0.0_f64
             },
+        ),
+        (
+            "ribbed_glass_frost_radius_pixels",
+            f64::from(super::refraction::GLASS_FROST_RADIUS),
         ),
     ]
 }
