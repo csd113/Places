@@ -868,6 +868,16 @@
     "sha256": "4a6858d4c5717bd966b888f650e1b77b4a594bdbbddcf6e0665ecc82e40f299d",
     "source": "environments/christmas/props/parcel_flake.glb"
   },
+  "christmas:parcel_round_star": {
+    "path": "editor/previews/ae243c1f70eb3410fe698fd6.png",
+    "sha256": "b7abe5a79869d891e89aa5ade98a47ebf5e7b88a32588722fbbcfd7894e8781b",
+    "source": "environments/christmas/props/parcel_round_star.glb"
+  },
+  "christmas:parcel_round_sprig": {
+    "path": "editor/previews/a92b6c75285d97ca92d3fbce.png",
+    "sha256": "2d3c9d16f671ba551d89691b7a09ab84861767f45a9aef8056da25eb0054095f",
+    "source": "environments/christmas/props/parcel_round_sprig.glb"
+  },
   "christmas:parcel_sprig": {
     "path": "editor/previews/item34_parcel_sprig.png",
     "sha256": "45bf20ec8de055e5f8bd4680c7b5832d7f63fa1bdfce2c3ae14c2f1dc3567396",
@@ -932,6 +942,11 @@
     "path": "editor/previews/item34_toy_train.png",
     "sha256": "8dbc3cd1b63002ca4082b281f8c6cadb1d4a4cef3d80b75e6843951b185de2af",
     "source": "environments/christmas/props/toy_train.glb"
+  },
+  "christmas:tree_rainbow": {
+    "path": "editor/previews/0b087c99ba569bf7bd265ab8.png",
+    "sha256": "6be285ab07fa3ee98e696138726863ad385a048d4700bfa582079e4ecbc76793",
+    "source": "environments/christmas/props/tree_rainbow.glb"
   },
   "christmas:windup_music_box": {
     "path": "editor/previews/item39_windup_music_box.png",

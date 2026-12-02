@@ -29,6 +29,9 @@ fn placement_profile(catalog: &AssetCatalog, model: &str) -> Result<PhysicsDef, 
     if entry.asset_type.as_str() != AssetType::PROP || entry.source != AssetSource::File {
         return Err("A Physics Prop requires a file-backed rigid prop, not an entity".into());
     }
+    if !entry.editor_placement_lights.is_empty() {
+        return Err("Use ordinary placement for a prop with catalog light sources".into());
+    }
     if model == crate::engine::escalator::MODEL
         || model == crate::engine::electrical_panel::MODEL
         || crate::engine::animated_door::preset(model).is_some()

@@ -381,7 +381,7 @@ impl Document {
     }
 
     /// Adds a validated built-in asset and captures catalog collision dimensions,
-    /// solidity and any opted-in placement physics in the same undo step.
+    /// solidity, placement physics and attached lights in the same undo step.
     ///
     /// # Errors
     /// Rejects incompatible assets, missing prop dimensions or invalid edits.
@@ -461,6 +461,11 @@ impl Document {
             if let Some(profile) = &entry.editor_placement_physics {
                 let physics = serde_json::to_value(profile).map_err(|error| error.to_string())?;
                 drop(objects::object_mut(&mut edited, id)?.insert("physics".into(), physics));
+            }
+            if !entry.editor_placement_lights.is_empty() {
+                let lights = serde_json::to_value(&entry.editor_placement_lights)
+                    .map_err(|error| error.to_string())?;
+                drop(objects::object_mut(&mut edited, id)?.insert("lights".into(), lights));
             }
             objects::apply_mechanism_preset(&mut edited, id, model)?;
         }

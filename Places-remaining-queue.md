@@ -27,11 +27,11 @@ Finish the Mall stocking Feltling's pickup, walking carry, and placement first. 
 
 Eligibility requires a bipedal model with exactly two arms, two legs, and a head. The explicit creature exclusions still apply even if a rig meets the anatomy rule. Tall Guest, ghosts, cats, jumping pumpkins, fish, seagulls, crabs, rats, and cockroaches are excluded from this humanoid standard; retain their creature-specific motions. This does not change the separate ragdoll scope in item 63. The suggested reactions and floor get-up set is not a default requirement; do not remove existing specialized motions. Verify the roster, retargeting and actual motion playback, including hand-to-prop contact and seat height. Do not expose clips a rig cannot play or increase unconditional work for inactive actors. No Mall export or full bake for this check.
 
-### 68. Add round Christmas gifts and a rainbow-lit Christmas tree
-Add round wrapped gift props in the Places style alongside the existing gift shapes. Add a Christmas tree with multicoloured bulbs that cast coloured light onto nearby walls, floors and props, not just glowing bulb textures. Reuse the existing Christmas assets and lighting system where practical; avoid an expensive independent light for every bulb if a smaller set of lights achieves the look. Verify the gifts and tree can be placed and saved in the editor, and demonstrate the coloured light spill in-game in a dim room. Use the Dot’s own Blender for model work at Sol 6.2 High; use Extra High for any code implementation.
-
 ### 69. Add arched entrances to the level editor
 Add a selectable arched entrance for walk-through wall openings. Make the curved shape visible in the editor and ensure the compiled opening and collision match it, so players can walk through without hitting an invisible rectangular wall. Verify placement, save/reopen and traversal in a small editor-authored map. Leave existing rectangular entrances unchanged.
+
+### [GitHub #64: Improve lighting quality and smooth cast-shadow edges](https://github.com/csd113/Places/issues/64)
+Compare matched indoor scenes, reduce cast-edge stair-stepping and shimmer while preserving tight contact shadows and scene mood, and measure runtime cost.
 
 ## Closed experiment: editor automation API
 

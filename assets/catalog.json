@@ -13759,6 +13759,50 @@
       }
     },
     {
+      "id": "christmas:parcel_round_star",
+      "display_name": "Round Star Parcel",
+      "asset_class": "environment",
+      "theme": "christmas",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/christmas/props/parcel_round_star.glb",
+      "size": [
+        0.30233,
+        0.22931,
+        0.30233
+      ],
+      "color": "#a7293c",
+      "category": "Decorative",
+      "solid": false,
+      "description": "A round parcel with holiday star paper, a crossed ribbon, folded bow and tag.",
+      "authoring": {
+        "tool": "completed",
+        "source": "completed-models.json"
+      }
+    },
+    {
+      "id": "christmas:parcel_round_sprig",
+      "display_name": "Round Spruce Sprig Parcel",
+      "asset_class": "environment",
+      "theme": "christmas",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/christmas/props/parcel_round_sprig.glb",
+      "size": [
+        0.38529,
+        0.29156,
+        0.38529
+      ],
+      "color": "#214839",
+      "category": "Decorative",
+      "solid": false,
+      "description": "A round parcel with spruce-print paper, a crossed ribbon, folded bow and tag.",
+      "authoring": {
+        "tool": "completed",
+        "source": "completed-models.json"
+      }
+    },
+    {
       "id": "christmas:candy_cane",
       "display_name": "Peppermint Candy Cane",
       "asset_class": "environment",
@@ -13929,6 +13973,86 @@
       "category": "Lighting",
       "solid": false,
       "description": "Original Christmas C7 faceted bulbs with bottle-green sockets on a paired vintage-wire swag. Colored emissive lenses.",
+      "authoring": {
+        "tool": "completed",
+        "source": "completed-models.json"
+      }
+    },
+    {
+      "id": "christmas:tree_rainbow",
+      "display_name": "Rainbow-Lit Christmas Tree",
+      "asset_class": "environment",
+      "theme": "christmas",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/christmas/props/tree_rainbow.glb",
+      "size": [
+        1.07953,
+        1.845,
+        1.11632
+      ],
+      "color": "#214839",
+      "category": "Decorative",
+      "solid": false,
+      "description": "Faceted spruce wrapped with vintage C7 bulbs. Four attached lights cast red, blue, green and gold pools.",
+      "editor_placement_lights": [
+        {
+          "offset": [
+            -0.51463,
+            0.47195,
+            0.23673
+          ],
+          "color": [
+            1.0,
+            0.1,
+            0.08
+          ],
+          "intensity": 0.52,
+          "range": 1.65
+        },
+        {
+          "offset": [
+            0.49403,
+            0.61195,
+            0.27789
+          ],
+          "color": [
+            0.15,
+            0.38,
+            1.0
+          ],
+          "intensity": 0.56,
+          "range": 1.7
+        },
+        {
+          "offset": [
+            0.28939,
+            0.85195,
+            -0.40308
+          ],
+          "color": [
+            0.13,
+            1.0,
+            0.22
+          ],
+          "intensity": 0.44,
+          "range": 1.7
+        },
+        {
+          "offset": [
+            -0.30966,
+            0.71195,
+            -0.41288
+          ],
+          "color": [
+            1.0,
+            0.57,
+            0.1
+          ],
+          "intensity": 0.42,
+          "range": 1.6
+        }
+      ],
       "authoring": {
         "tool": "completed",
         "source": "completed-models.json"

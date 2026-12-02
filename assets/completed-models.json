@@ -2386,6 +2386,42 @@
       0.135
     ]
   },
+  "environments/christmas/props/parcel_round_sprig.glb": {
+    "sha256": "2d3c9d16f671ba551d89691b7a09ab84861767f45a9aef8056da25eb0054095f",
+    "triangles": 456,
+    "texture_edge": 256,
+    "identities": [
+      "christmas:parcel_round_sprig"
+    ],
+    "bounds_min": [
+      -0.192645,
+      0,
+      -0.192645
+    ],
+    "bounds_max": [
+      0.192645,
+      0.2915638,
+      0.192645
+    ]
+  },
+  "environments/christmas/props/parcel_round_star.glb": {
+    "sha256": "b7abe5a79869d891e89aa5ade98a47ebf5e7b88a32588722fbbcfd7894e8781b",
+    "triangles": 456,
+    "texture_edge": 256,
+    "identities": [
+      "christmas:parcel_round_star"
+    ],
+    "bounds_min": [
+      -0.151165,
+      0,
+      -0.151165
+    ],
+    "bounds_max": [
+      0.151165,
+      0.2293056,
+      0.151165
+    ]
+  },
   "environments/christmas/props/parcel_sprig.glb": {
     "sha256": "e8f7b280ed434e5339b664a3c03ccb54b6f7ddb70a86a6867b70ca3c17481941",
     "triangles": 404,
@@ -2600,6 +2636,24 @@
       0.135,
       0.1855,
       0.069
+    ]
+  },
+  "environments/christmas/props/tree_rainbow.glb": {
+    "sha256": "6be285ab07fa3ee98e696138726863ad385a048d4700bfa582079e4ecbc76793",
+    "triangles": 1452,
+    "texture_edge": 0,
+    "identities": [
+      "christmas:tree_rainbow"
+    ],
+    "bounds_min": [
+      -0.5354548,
+      0,
+      -0.6060964
+    ],
+    "bounds_max": [
+      0.5440775,
+      1.845,
+      0.5102191
     ]
   },
   "environments/christmas/props/wreath_hanging.glb": {
