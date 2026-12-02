@@ -6476,7 +6476,7 @@ pub enum LightShapeKind {
 /// offset in the prop's own local frame. Emission stays a separate property of
 /// the object's material; a light authored here is the only way a prop
 /// illuminates anything.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LightDef {
     /// Shape of the emitting surface; defaults to `point`.
     #[serde(default)]
@@ -6519,6 +6519,59 @@ pub struct LightDef {
 }
 
 impl LightDef {
+    /// Validate an authored attached-light set before placement or compilation.
+    pub(crate) fn validate_attached(
+        lights: &[Self],
+        owner: impl std::fmt::Display,
+    ) -> Result<(), String> {
+        if lights.len() > MAX_PROP_LIGHTS {
+            return Err(format!(
+                "{owner} declares {} attached lights; the limit is {}",
+                lights.len(),
+                MAX_PROP_LIGHTS
+            ));
+        }
+        for (j, light) in lights.iter().enumerate() {
+            if !light.offset.iter().all(|value| value.is_finite())
+                || !light.rotation_degrees.is_finite()
+            {
+                return Err(format!(
+                    "{owner} light {j} offset and rotation must be finite numbers"
+                ));
+            }
+            if let Some(intensity) = light.intensity
+                && !(intensity.is_finite() && intensity >= 0.0)
+            {
+                return Err(format!(
+                    "{owner} light {j} intensity must be a finite number that is not negative"
+                ));
+            }
+            if let Some(color) = light.color
+                && !color.is_valid()
+            {
+                return Err(format!(
+                    "{owner} light {j} colour channels must be finite numbers between 0 and {}",
+                    crate::engine::lighting::MAX_LIGHT_COLOR
+                ));
+            }
+            if let Some(range) = light.range
+                && !(range.is_finite() && range > 0.0)
+            {
+                return Err(format!(
+                    "{owner} light {j} range must be a positive finite number of metres"
+                ));
+            }
+            if !light.shape().is_valid() {
+                return Err(format!(
+                    "{owner} light {j} has malformed {} dimensions; every extent must be \
+                     finite, positive and within the engine caps",
+                    light.shape().name()
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// The engine-level shape this authored light describes.
     #[must_use]
     pub fn shape(&self) -> crate::engine::lighting::LightShape {

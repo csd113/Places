@@ -29,6 +29,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use crate::engine::level::LightDef;
 use crate::engine::materials::{
     MAX_EMISSION_COLOR, MAX_EMISSION_INTENSITY, MAX_NORMAL_STRENGTH, MAX_REFLECTION_STRENGTH,
     MAX_SPECULAR, ReflectionMode,
@@ -592,6 +593,8 @@ pub struct AssetEntry {
     pub physics: Option<crate::engine::physics::config::PhysicsDef>,
     /// Optional profile the editor writes when inserting a new placement.
     pub editor_placement_physics: Option<crate::engine::physics::config::PhysicsDef>,
+    /// Local light sources copied into each new editor placement.
+    pub(crate) editor_placement_lights: Box<[LightDef]>,
     previous_pickup_shape: Option<PreviousPickupShape>,
     /// Surface a material applies to (`wall`, `floor`, `ceiling`).
     pub surface: Option<String>,
@@ -952,6 +955,8 @@ struct CatalogEntryFile {
     #[serde(default)]
     editor_placement_physics: Option<crate::engine::physics::config::PhysicsDef>,
     #[serde(default)]
+    editor_placement_lights: Box<[LightDef]>,
+    #[serde(default)]
     surface: Option<String>,
     #[serde(default)]
     texture: Option<String>,
@@ -1057,6 +1062,32 @@ fn validate_ground_friction(
 }
 
 impl CatalogEntryFile {
+    fn validate_placement_lights(
+        &self,
+        id: &str,
+        asset_type: &AssetType,
+        source: AssetSource,
+    ) -> Result<(), String> {
+        if self.editor_placement_lights.is_empty() {
+            return Ok(());
+        }
+        if asset_type.as_str() != AssetType::PROP
+            || source != AssetSource::File
+            || self
+                .editor_placement_physics
+                .as_ref()
+                .is_some_and(|physics| physics.motion.is_movable())
+        {
+            return Err(format!(
+                "{id}: editor_placement_lights requires a fixed file-backed prop"
+            ));
+        }
+        LightDef::validate_attached(
+            &self.editor_placement_lights,
+            format_args!("{id} editor_placement_lights"),
+        )
+    }
+
     /// Converts one catalog entry; every entry declares its class and type.
     fn convert(&self) -> Result<AssetEntry, String> {
         let id = self.logical_id()?;
@@ -1074,6 +1105,7 @@ impl CatalogEntryFile {
         let tint = self.resolve_tint(&id, &asset_type)?;
         let source = self.resolve_source(&id, model.as_deref(), texture.as_deref())?;
         validate_ground_friction(&id, &asset_type, source, self.ground_friction)?;
+        self.validate_placement_lights(&id, &asset_type, source)?;
         let emission = self.resolve_emissive(&id, &asset_type, source)?;
         let response = self.resolve_response(&id, &asset_type, source)?;
         let uv_response_mask = self.resolve_fluorescence(&id, &asset_type, source)?;
@@ -1112,6 +1144,7 @@ impl CatalogEntryFile {
                 .or(self.editor_placement_physics.as_ref())
                 .cloned(),
             editor_placement_physics: self.editor_placement_physics.clone(),
+            editor_placement_lights: self.editor_placement_lights.clone(),
             previous_pickup_shape: None,
             surface: self
                 .surface
