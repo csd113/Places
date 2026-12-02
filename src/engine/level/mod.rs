@@ -4065,6 +4065,37 @@ impl WallDef {
 /// Installed material for the horizontally ribbed wall-window preset.
 pub const RIBBED_WINDOW_GLASS: &str = "core:glass_window_ribbed_01";
 
+/// Per-pane diffusion in whole percent, independent of the glazing material.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "u8")]
+pub struct GlassFrosting(u8);
+
+impl GlassFrosting {
+    pub const MAX: u8 = 100;
+
+    #[must_use]
+    pub const fn percent(self) -> u8 {
+        self.0
+    }
+
+    #[must_use]
+    pub fn unit(self) -> f32 {
+        f32::from(self.0) / f32::from(Self::MAX)
+    }
+}
+
+impl TryFrom<u8> for GlassFrosting {
+    type Error = &'static str;
+
+    fn try_from(percent: u8) -> Result<Self, Self::Error> {
+        if percent <= Self::MAX {
+            Ok(Self(percent))
+        } else {
+            Err("Glass frosting must be a whole percent from 0 to 100")
+        }
+    }
+}
+
 /// A rectangular cutout through a wall's thickness: doorway, window, passage, vent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WallOpeningDef {
@@ -4095,6 +4126,9 @@ pub struct WallOpeningDef {
     /// Per-surface shine override for [`Self::glass`]'s material.
     #[serde(default)]
     pub glass_shine: Option<f32>,
+    /// An unset value keeps the preset appearance. Explicit zero removes diffusion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glass_frosting: Option<GlassFrosting>,
     /// Whether the glazed opening physically blocks the player.
     ///
     /// Rendering and collision are independent: a `blend` glass draws
