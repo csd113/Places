@@ -468,6 +468,14 @@ impl Guest {
         self.state.base_posture = 0.0;
     }
 
+    /// A physics-owned guest stops driving the prey. The prey keeps its last
+    /// accepted pose and the ordinary orphan release checks its return space.
+    pub(in crate::engine::entities) fn interrupt_capture_for_ragdoll(&mut self) {
+        if self.capture.take().is_some() {
+            self.finish_capture();
+        }
+    }
+
     fn finish_capture(&mut self) {
         self.state.observation = None;
         self.state.pending.clear();

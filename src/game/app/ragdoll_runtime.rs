@@ -5,10 +5,13 @@ use glam::Vec3;
 impl FrameLoop<'_> {
     pub(super) fn apply_ragdoll(&mut self, id: &str, enabled: bool, velocity: Vec3) {
         if enabled {
-            if let Err(problem) = self
-                .renderer
-                .start_ragdoll(id, &mut self.items.world, velocity)
-            {
+            let entry = if self.game.entities().ragdoll_controller_ready(id) {
+                self.renderer
+                    .start_ragdoll(id, &mut self.items.world, velocity)
+            } else {
+                Err("character controller is disabled".into())
+            };
+            if let Err(problem) = entry {
                 self.ui_state.developer_diagnostic(
                     format!("Ragdoll refused for '{id}': {problem}"),
                     self.settings.developer_console,
@@ -30,7 +33,7 @@ impl FrameLoop<'_> {
             }
             let _visible = self.renderer.set_character_visible(id, true);
             self.game.entities_mut().set_ragdoll_owned(id, true);
-            crate::engine::logging::info(format!("[ragdoll] '{id}' active: 15 bodies / 14 joints"));
+            crate::engine::logging::info(format!("[ragdoll] '{id}' active"));
             self.trace_world("ragdoll_started");
         } else if self.renderer.reset_ragdoll(id, &mut self.items.world) {
             self.game.entities_mut().set_ragdoll_owned(id, false);

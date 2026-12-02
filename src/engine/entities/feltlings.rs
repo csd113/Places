@@ -30,7 +30,7 @@ impl EntityWorld {
         };
         // Release checks all use the original poses, even when an earlier
         // orphan releases successfully. Normal motion takes a fresh snapshot.
-        let bodies: Vec<_> = self.feltlings.iter().map(Feltling::collider).collect();
+        let bodies: Vec<_> = self.feltling_controller_bodies().collect();
         let base = leaves.len();
         for (index, prey) in self.feltlings.iter_mut().enumerate().skip(first) {
             if let Some((position, yaw)) = orphan_pose(prey) {
@@ -40,6 +40,16 @@ impl EntityWorld {
                 leaves.truncate(base);
             }
         }
+    }
+
+    pub(super) fn feltling_controller_bodies(&self) -> impl Iterator<Item = Option<DoorCollider>> {
+        self.feltlings.iter().map(|actor| {
+            if self.physics_actors.contains_key(&actor.state.id) {
+                None
+            } else {
+                actor.collider()
+            }
+        })
     }
 
     pub(super) fn tick_feltlings(
@@ -55,6 +65,9 @@ impl EntityWorld {
         solids.push(player_bounds(ctx));
         let mut output = Vec::with_capacity(self.feltlings.len());
         for (index, feltling) in self.feltlings.iter_mut().enumerate() {
+            if self.physics_actors.contains_key(&feltling.state.id) {
+                continue;
+            }
             extend_other_feltlings(leaves, bodies, index);
             feltling.tick(ctx, &self.doors, leaves, &solids);
             // The next Feltling sees this actor's accepted motion.
@@ -135,6 +148,9 @@ impl EntityWorld {
             return false;
         };
         let changed = feltling.set_enabled(enabled);
+        if changed {
+            self.ragdoll_creature_toggled(id, enabled);
+        }
         if !enabled && let Some(entity) = key {
             self.commands.push(WorldCommand::StopSound { entity });
         }
