@@ -39,6 +39,12 @@ Add a per-placement editor option, **Only NPCs can move this prop**, for physics
 
 Verify the option survives save and reopen and works in-game: a player and another physics prop cannot move it, an NPC can move and place it, and it stays fixed once the interaction ends. Check that an ordinary prop still behaves as before.
 
+### 68. Add round Christmas gifts and a rainbow-lit Christmas tree
+Add round wrapped gift props in the Places style alongside the existing gift shapes. Add a Christmas tree with multicoloured bulbs that cast coloured light onto nearby walls, floors and props, not just glowing bulb textures. Reuse the existing Christmas assets and lighting system where practical; avoid an expensive independent light for every bulb if a smaller set of lights achieves the look. Verify the gifts and tree can be placed and saved in the editor, and demonstrate the coloured light spill in-game in a dim room. Use the Dot’s own Blender for model work at Sol 6.2 High; use Extra High for any code implementation.
+
+### 69. Add arched entrances to the level editor
+Add a selectable arched entrance for walk-through wall openings. Make the curved shape visible in the editor and ensure the compiled opening and collision match it, so players can walk through without hitting an invisible rectangular wall. Verify placement, save/reopen and traversal in a small editor-authored map. Leave existing rectangular entrances unchanged.
+
 ## Closed experiment: editor automation API
 
 **Failed and closed.** The Windows shop-light preflight at GPT‑6.2 Sol High produced identical edits and one-step Undo/Redo, but the paired API used 684,406 whole-task tokens versus 308,293 for Desktop Computer Use. The optimized rerun measured the Desktop arm at 306,802 tokens. Its API attempt ended before pairing or editing and spent 422,346 tokens, so it did not yield a valid optimized pair. No formal cohort ran. The API and its planned follow-ups are retired; native editor workflows remain supported.
