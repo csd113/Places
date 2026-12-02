@@ -4729,6 +4729,9 @@ impl FrameLoop<'_> {
         } = pending;
         self.elevator_cargo = cargo;
         if !matches!(intent, LoadIntent::Graphics) {
+            // The installed bodies now own these poses. A lingering copy
+            // could undo a reset on a same-level reload.
+            self.elevator_cargo.forget_npc_residents(&loaded.level.id);
             self.console_runtime.reset_map_presentation();
             self.audio.clear_world();
             if self.elevator_arrival.is_none() {

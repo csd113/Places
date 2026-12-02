@@ -422,7 +422,12 @@ loop policy. Sounds use the existing preloaded shared audio backend in Play.
 Under Assets → Props, choose **Physics Prop** to place a new rigid body.
 **Lock Object Physics** starts off and **Allow Physics Block Pickup** starts on
 for eligible models. Locking keeps the body fixed and non-pickup in play while
-saving the independent pickup choice. **Place chosen prop** is unchanged.
+saving the independent pickup choice. **Only NPCs can move this prop** starts
+off and requires unlocked physics. It keeps the loose prop solid and fixed
+against gravity and impacts, and overrides the saved player pickup setting.
+An NPC can carry it and leave it fixed at the release pose. Resetting its physics
+group restores the authored pose. Change this option on an existing dynamic prop
+in its Gameplay properties. **Place chosen prop** is unchanged.
 
 A prop's `Physics` toggle opts only that placement into the shared rigid-body
 system. Pickup, mass and solidity remain contextual controls. Movable items load

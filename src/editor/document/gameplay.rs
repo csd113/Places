@@ -32,6 +32,7 @@ pub enum GameplaySetting {
     Spatial,
     Physics,
     Pickup,
+    NpcOnlyMovement,
     Mass,
     Solid,
     ShadowOnly,
@@ -56,6 +57,10 @@ pub enum GameplaySetting {
 }
 
 impl GameplaySetting {
+    pub(super) const fn is_physics_profile(self) -> bool {
+        matches!(self, Self::Mass | Self::Pickup | Self::NpcOnlyMovement)
+    }
+
     pub(super) const fn is_spawn_zone(self) -> bool {
         matches!(
             self,
@@ -82,6 +87,7 @@ impl GameplaySetting {
             Self::Spatial => "spatial",
             Self::Physics => "physics",
             Self::Pickup => "pickup",
+            Self::NpcOnlyMovement => "npc_only_movement",
             Self::Mass => "mass_kg",
             Self::Solid => "solid",
             Self::ShadowOnly => "shadow_only",

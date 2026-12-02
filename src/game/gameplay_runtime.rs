@@ -215,7 +215,7 @@ impl Runtime {
         let profile = context
             .renderer
             .rigid_runtime_model_physics(item.id)
-            .filter(|profile| profile.motion == BodyMotion::Dynamic && profile.pickup)
+            .filter(PhysicsDef::allows_player_pickup)
             .ok_or_else(|| format!("`{id}` has no valid movable pickup profile."))?;
         profile.validate()?;
         let info = context.renderer.runtime_model_info(item.id)?;

@@ -966,11 +966,14 @@ fn prepare_world(
     collision.world.validate_guest_capability()?;
     let mut physical_timer = crate::engine::perf::loading::StageTimer::new("prepare");
     let physical = if prepare_physical {
-        Some(super::item_runtime::PreparedItems::prepare(
-            &loaded,
-            &collision.walls,
-            assets,
-        )?)
+        let mut items =
+            super::item_runtime::PreparedItems::prepare(&loaded, &collision.walls, assets)?;
+        cargo.restore_npc_residents(
+            &loaded.level.id,
+            key.revision.manifest_sha256(),
+            &mut items,
+        )?;
+        Some(items)
     } else {
         None
     };
