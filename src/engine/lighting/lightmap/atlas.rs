@@ -477,8 +477,8 @@ impl ChartAllocator {
 
     /// Allocates a physical receiver chart at a bounded surface density.
     /// Large model surfaces use a coarser lighting LOD without changing the
-    /// geometry, transport visibility or directional reconstruction. Explicit
-    /// model requests are bounded to twice architecture's density; invalid
+    /// geometry, transport visibility or directional reconstruction. Wall
+    /// detail and model requests are bounded to twice the base density; invalid
     /// densities fail closed rather than creating one-texel receiver aliases.
     pub fn allocate_at_density(&mut self, patch: &LightmapPatch, density: f32) -> Option<Chart> {
         if self.failed {
