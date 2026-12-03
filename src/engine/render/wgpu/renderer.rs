@@ -850,6 +850,7 @@ pub struct WgpuRenderer {
     /// planar mirror both reverse winding), the reflection colour
     /// format.
     capture_pipeline: Option<WorldPipeline>,
+    compiler_probe_only: bool,
     /// The mirror plane selected for the last rendered frame, if any.
     active_plane: Option<usize>,
     capture_weather_active: bool,
@@ -1186,6 +1187,10 @@ impl WgpuRenderer {
         timer.step("instance-adapter-driver");
         let adapter_info = adapter.get_info();
         Self::check_native_backend(&adapter_info)?;
+        logging::info(format_args!(
+            "[compiler-capture-device] adapter={:?} backend={:?} vendor={:#06x} device={:#06x}",
+            adapter_info.name, adapter_info.backend, adapter_info.vendor, adapter_info.device
+        ));
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("places-wgpu-compiler"),
             required_limits: world_device_limits(&adapter.limits()),
@@ -1356,6 +1361,7 @@ impl WgpuRenderer {
             reflection_targets: ReflectionTargets::default(),
             packaged_probes: None,
             capture_pipeline: None,
+            compiler_probe_only: false,
             active_plane: None,
             capture_weather_active: false,
             active_probe: 0,
@@ -5121,7 +5127,7 @@ impl WgpuRenderer {
         // The decal pass runs inside the scene body, so its pipeline (and the
         // reflection-format one) must exist before any probe bake.
         mark("bindings");
-        self.ensure_world_pipeline();
+        self.ensure_probe_scene_pipelines();
         mark("pipelines");
         if let Some(decals) = uploaded_decals {
             self.bind_decal_caustics();
@@ -6937,6 +6943,64 @@ impl WgpuRenderer {
         ));
     }
 
+    pub(crate) const fn set_compiler_probe_only(&mut self, enabled: bool) {
+        self.compiler_probe_only = enabled;
+    }
+
+    fn ensure_probe_scene_pipelines(&mut self) {
+        if !self.compiler_probe_only {
+            self.ensure_world_pipeline();
+            return;
+        }
+        if self.capture_pipeline.is_some() {
+            return;
+        }
+        let mut timer = crate::engine::perf::loading::StageTimer::new("compiler-probe-pipelines");
+        let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let driver = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let shader = WorldPipeline::shader(&self.device);
+        let capture = WorldPipeline::with_state(
+            &self.device,
+            &shader,
+            super::reflections::REFLECTION_FORMAT,
+            self.textures.layout(),
+            &self.material_layout,
+            &self.environment_layout,
+            wgpu::FrontFace::Cw,
+            false,
+            true,
+        );
+        timer.step("world-capture");
+        let decals = DecalPipeline::from_programs(
+            &self.device,
+            super::decals::DecalPrograms::new(&self.device, super::reflections::REFLECTION_FORMAT),
+            &self.caustics,
+            &self.textures,
+        );
+        let sky = SkyPipeline::new(
+            &self.device,
+            super::reflections::REFLECTION_FORMAT,
+            super::reflections::REFLECTION_FORMAT,
+            self.textures.layout(),
+        );
+        let validation_error = pollster::block_on(validation.pop());
+        let driver_error = pollster::block_on(driver.pop());
+        let memory_error = pollster::block_on(memory.pop());
+        if let Some(error) = validation_error.or(driver_error).or(memory_error) {
+            logging::warn(format_args!(
+                "[rtx-bake-capture] using standard capture pipelines: {error}"
+            ));
+            self.compiler_probe_only = false;
+            self.ensure_world_pipeline();
+            return;
+        }
+        self.capture_pipeline = Some(capture);
+        self.decal_reflection_pipeline = Some(decals);
+        self.sky_pipeline = Some(sky);
+        timer.step("sky-and-decals");
+    }
+
     pub fn set_ui_images(&mut self, images: Vec<crate::engine::render::UiImage>) {
         self.ui_images = images.into_iter().take(24).collect();
     }
@@ -7184,10 +7248,17 @@ impl WgpuRenderer {
         if self.reflection_targets.probes().is_empty() || self.check_device_lost() {
             return;
         }
-        self.ensure_world_pipeline();
+        self.ensure_probe_scene_pipelines();
         self.ensure_character_blend_pipelines();
         if self.fatal.is_some() {
             return;
+        }
+        let trace_capture =
+            self.compiler_probe_only && std::env::var_os("PLACES_LOAD_TRACE").is_some();
+        let mut timer = crate::engine::perf::loading::StageTimer::new("compiler-probe-render");
+        if trace_capture {
+            profile_probe_queue(&self.device);
+            timer.step("drain-scene-upload");
         }
         // Transient weather belongs to the presented sightline, never a bake.
         self.clear_capture_weather();
@@ -7346,6 +7417,11 @@ impl WgpuRenderer {
             self.reflections_enabled,
             false,
         );
+        if trace_capture {
+            timer.step("encode-and-submit-faces");
+            profile_probe_queue(&self.device);
+            timer.step("drain-rendered-faces");
+        }
         logging::info(format!(
             "[wgpu] reflection probes: {} probe(s), {baked} face(s), face edge {}px",
             self.reflection_targets.probes().len(),
@@ -8277,6 +8353,19 @@ impl WgpuRenderer {
         self.bake_reflection_probes();
     }
 
+    pub(crate) fn read_back_prefiltered_probes(
+        &self,
+    ) -> Result<super::super::PrefilteredProbes, String> {
+        if self.fatal.is_some() || self.device_lost.get().is_some() {
+            return Err("the GPU device is unavailable for probe prefiltering".into());
+        }
+        super::probe_prefilter::prefilter(
+            &self.device,
+            &self.queue,
+            self.reflection_targets.probes(),
+        )
+    }
+
     /// Reads every resident probe cubemap back as RGBA16F faces.
     ///
     /// # Errors
@@ -8693,6 +8782,17 @@ impl WgpuRenderer {
             #[cfg(feature = "visual-diagnostics")]
             self.trace_gpu_resources("fatal");
         }
+    }
+}
+
+fn profile_probe_queue(device: &wgpu::Device) {
+    if let Err(error) = device.poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: Some(std::time::Duration::from_secs(30)),
+    }) {
+        logging::warn(format_args!(
+            "could not drain the reflection capture queue: {error}"
+        ));
     }
 }
 
