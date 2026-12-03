@@ -9,6 +9,13 @@ use glam::Vec3;
 
 use crate::engine::{collision::WallAabb, spatial::Aabb};
 
+pub(crate) const GRIP_ALIGNMENT_SECONDS: f32 = 0.35;
+
+pub(crate) fn grip_alignment_weight(elapsed: f32) -> f32 {
+    let fraction = (elapsed / GRIP_ALIGNMENT_SECONDS).clamp(0.0, 1.0);
+    fraction.powi(2) * fraction.mul_add(-2.0, 3.0)
+}
+
 /// True only when one rectangular opaque wall face hides the entire bound.
 ///
 /// `walls` must contain actual uncut opaque architecture, never collision-only

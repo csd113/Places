@@ -6,8 +6,14 @@ use std::collections::BTreeMap;
 use glam::{EulerRot, Mat4, Quat, Vec3};
 
 use super::FrameLoop;
+use crate::engine::entities::carry::{GRIP_ALIGNMENT_SECONDS, grip_alignment_weight};
 use crate::engine::{
-    collision::WallAabb, level::LevelDef, materials::MaterialTable, spatial::Aabb,
+    collision::WallAabb,
+    level::LevelDef,
+    materials::MaterialTable,
+    physics::{ItemPose, ItemWorld},
+    render::Renderer,
+    spatial::Aabb,
 };
 
 struct Attachment {
@@ -46,17 +52,30 @@ impl GripAlignment {
         }
     }
 
+    pub(crate) fn for_bells(start: Mat4, target: Mat4) -> Self {
+        // Match the strap direction selected by the reach. Preserve it during
+        // the lift instead of turning the bells end over end into the grip.
+        let aligned = if start.x_axis.dot(target.x_axis) < 0.0 {
+            target.mul_mat4(&Mat4::from_rotation_y(std::f32::consts::PI))
+        } else {
+            target
+        };
+        Self::new(start, aligned)
+    }
+
     pub(crate) fn advance(&mut self, delta: f32) -> Mat4 {
         if self.first_sample {
             self.first_sample = false;
             return self.start;
         }
-        self.elapsed = delta.max(0.0).mul_add(1.0, self.elapsed).min(0.35);
-        let fraction = (self.elapsed / 0.35).clamp(0.0, 1.0);
-        if fraction >= 1.0 {
+        self.elapsed = delta
+            .max(0.0)
+            .mul_add(1.0, self.elapsed)
+            .min(GRIP_ALIGNMENT_SECONDS);
+        if self.elapsed >= GRIP_ALIGNMENT_SECONDS {
             return self.target;
         }
-        let eased = fraction.powi(2) * fraction.mul_add(-2.0, 3.0);
+        let eased = grip_alignment_weight(self.elapsed);
         let (_, start_rotation, start_position) = self.start.to_scale_rotation_translation();
         let (_, target_rotation, target_position) = self.target.to_scale_rotation_translation();
         Mat4::from_rotation_translation(
@@ -114,12 +133,29 @@ struct RestoredCarry {
     pose: crate::engine::physics::ItemPose,
 }
 
+pub struct CarryPlacement<'a> {
+    pub(crate) actor: &'a str,
+    pub(crate) socket: &'a str,
+    pub(crate) grip: Mat4,
+    pub(crate) authored_position: Vec3,
+    pub(crate) original: &'a OwnedItemReset,
+}
+
+impl CarryPlacement<'_> {
+    fn pose(&self, renderer: &Renderer) -> Option<ItemPose> {
+        let socket = renderer.character_socket_transform(self.actor, self.socket)?;
+        let (_, rotation, position) = socket.mul_mat4(&self.grip).to_scale_rotation_translation();
+        Some(ItemPose { position, rotation })
+    }
+}
+
 /// A request follows the actual posed grip, rather than a wall-clock delay.
 pub struct ContactMotion {
     start: Vec3,
     previous: Vec3,
     expected: Option<Vec3>,
     tabletop: bool,
+    bell_window: Option<(f32, f32)>,
 }
 
 impl ContactMotion {
@@ -129,7 +165,105 @@ impl ContactMotion {
             previous: position,
             expected: None,
             tabletop: false,
+            bell_window: None,
         }
+    }
+
+    pub(crate) fn use_bell_window(&mut self, clip: &str) {
+        self.bell_window = match clip {
+            "pick_up_tabletop" | "set_down_tabletop" => Some((0.59, 0.85)),
+            "pick_up_floor" | "set_down_floor" => Some((0.72, 1.02)),
+            _ => None,
+        };
+    }
+
+    pub(crate) const fn uses_bell_window(&self) -> bool {
+        self.bell_window.is_some()
+    }
+
+    pub(crate) fn fit_pickup(
+        &self,
+        renderer: &mut crate::engine::render::Renderer,
+        actor: &str,
+        clip: &str,
+        loose: crate::engine::physics::ItemPose,
+        grip: Mat4,
+    ) -> bool {
+        if !self.uses_bell_window() {
+            return true;
+        }
+        let Some(weight) = self.bell_reach_weight(renderer, actor, clip) else {
+            return false;
+        };
+        let item = Mat4::from_rotation_translation(loose.rotation, loose.position);
+        renderer
+            .fit_feltling_bell_reach(actor, grip, item, weight)
+            .is_some_and(|error| error <= 0.02)
+    }
+
+    fn bell_reach_weight(&self, renderer: &Renderer, actor: &str, clip: &str) -> Option<f32> {
+        let (start, end) = self.bell_window?;
+        let time = renderer.character_clip_time(actor, clip)?;
+        let amount = ((time - start + 0.20) / 0.20).clamp(0.0, 1.0);
+        (amount > 0.0 && time <= end).then_some(amount.powi(2) * amount.mul_add(-2.0, 3.0))
+    }
+
+    pub(crate) fn update_placement(
+        &mut self,
+        renderer: &mut Renderer,
+        world: &ItemWorld,
+        placement: &CarryPlacement<'_>,
+        clip: &str,
+        delta: f32,
+    ) -> Option<(ItemPose, bool)> {
+        let authored = placement.pose(renderer)?;
+        let at_contact = self.at_frame_contact(
+            renderer,
+            placement.actor,
+            clip,
+            placement.authored_position,
+            delta,
+        );
+        if !self.uses_bell_window() {
+            return Some((authored, at_contact));
+        }
+        let Some(weight) = self.bell_reach_weight(renderer, placement.actor, clip) else {
+            return Some((authored, false));
+        };
+        let original = placement.original;
+        let Some(support) = world.transferred_support_pose(
+            &original.definition,
+            original.bounds,
+            original.scale,
+            authored,
+        ) else {
+            return Some((authored, false));
+        };
+        let target = Mat4::from_rotation_translation(support.rotation, support.position);
+        let fitted =
+            renderer.fit_feltling_bell_reach(placement.actor, placement.grip, target, weight);
+        let displayed = placement.pose(renderer)?;
+        let ready = at_contact
+            && fitted.is_some_and(|error| error <= 0.02)
+            && displayed.position.distance(support.position) <= 0.003;
+        Some((displayed, ready))
+    }
+
+    pub(crate) fn at_frame_contact(
+        &mut self,
+        renderer: &crate::engine::render::Renderer,
+        actor: &str,
+        clip: &str,
+        position: Vec3,
+        delta: f32,
+    ) -> bool {
+        let contact = self.at_contact(position, delta);
+        contact
+            && self.bell_window.is_none_or(|(start, end)| {
+                renderer
+                    .character_clip_time(actor, clip)
+                    .is_some_and(|time| (start..=end).contains(&time))
+            })
     }
 
     pub(crate) const fn expect_placement(&mut self, contact: Vec3, tabletop: bool) {
@@ -163,6 +297,28 @@ impl ContactMotion {
                 }
             })
     }
+}
+
+pub fn contact_clip<'a>(
+    game: &'a crate::game::Game,
+    renderer: &crate::engine::render::Renderer,
+    actor: &str,
+    prefix: &str,
+) -> Option<&'a str> {
+    game.entity_frames()
+        .iter()
+        .find(|frame| frame.instance_id == actor)
+        .and_then(|frame| frame.cue.as_ref())
+        .and_then(crate::engine::entity::PoseCue::clip_name)
+        .filter(|name| name.starts_with(prefix) && renderer.character_has_clip(actor, name))
+}
+
+pub fn authored_grip(def: &crate::engine::level::CarryDef) -> Mat4 {
+    let [x, y, z] = def.rotation_degrees.map(f32::to_radians);
+    Mat4::from_rotation_translation(
+        Quat::from_euler(EulerRot::XYZ, x, y, z),
+        Vec3::from_array(def.offset),
+    )
 }
 
 #[derive(Default)]
@@ -506,11 +662,7 @@ impl FrameLoop<'_> {
         let socket = self
             .renderer
             .character_socket_transform(target, &def.socket)?;
-        let [x, y, z] = def.rotation_degrees.map(f32::to_radians);
-        Some(socket.mul_mat4(&Mat4::from_rotation_translation(
-            Quat::from_euler(EulerRot::XYZ, x, y, z),
-            Vec3::from_array(def.offset),
-        )))
+        Some(socket.mul_mat4(&authored_grip(def)))
     }
 
     fn contact_clip(&self, target: &str, prefix: &str) -> bool {
@@ -534,6 +686,14 @@ impl FrameLoop<'_> {
         let Some(actor) = self.game.entities().id_of(token.owner).map(str::to_string) else {
             return;
         };
+        let Some(clip) = contact_clip(self.game, self.renderer, &actor, "pick_up_") else {
+            return;
+        };
+        let bell_clip = self
+            .game
+            .entities()
+            .ai_feltling_bells(token, item)
+            .then(|| clip.to_owned());
         let _previous = self
             .items
             .carry
@@ -546,6 +706,11 @@ impl FrameLoop<'_> {
             .loose_items
             .insert(actor.clone(), item.to_string());
         self.handoff_item(&actor);
+        if let Some(fitted_clip) = bell_clip
+            && let Some(motion) = self.items.carry.pending_pickups.get_mut(&actor)
+        {
+            motion.use_bell_window(&fitted_clip);
+        }
     }
     pub(super) fn handoff_item(&mut self, target: &str) {
         if self.items.carry.has_attachment(target) {
@@ -589,11 +754,7 @@ impl FrameLoop<'_> {
         def: &crate::engine::level::CarryDef,
         preserve_pose: bool,
     ) -> Option<(Mat4, Mat4)> {
-        let [x, y, z] = def.rotation_degrees.map(f32::to_radians);
-        let authored_grip = Mat4::from_rotation_translation(
-            Quat::from_euler(EulerRot::XYZ, x, y, z),
-            Vec3::from_array(def.offset),
-        );
+        let grip = authored_grip(def);
         let local = if preserve_pose {
             let socket = self
                 .renderer
@@ -612,9 +773,9 @@ impl FrameLoop<'_> {
                 pose.position,
             ))
         } else {
-            authored_grip
+            grip
         };
-        Some((authored_grip, local))
+        Some((grip, local))
     }
     fn handoff_item_now(&mut self, target: &str, preserve_pose: bool) {
         if self.items.carry.attachments.contains_key(target) {
@@ -681,6 +842,15 @@ impl FrameLoop<'_> {
         }
         let item = def.item;
         let socket = def.socket;
+        let fitted_bells = preserve_pose
+            && operation.is_some_and(|token| self.game.entities().ai_feltling_bells(token, &item));
+        let alignment = preserve_pose.then(|| {
+            if fitted_bells {
+                GripAlignment::for_bells(local, authored_grip)
+            } else {
+                GripAlignment::new(local, authored_grip)
+            }
+        });
         drop(self.items.carry.attachments.insert(
             target.to_string(),
             Attachment {
@@ -688,12 +858,7 @@ impl FrameLoop<'_> {
                 item: item.clone(),
                 socket,
                 local,
-                alignment: preserve_pose.then_some(GripAlignment {
-                    start: local,
-                    target: authored_grip,
-                    elapsed: 0.0,
-                    first_sample: true,
-                }),
+                alignment,
                 retirement_requested: false,
                 retired: false,
                 bounds: None,
@@ -708,6 +873,9 @@ impl FrameLoop<'_> {
         let _selected = self.items.carry.loose_items.remove(target);
         self.items.input.invalidate();
         self.items.target = None;
+        if fitted_bells {
+            self.renderer.begin_feltling_bell_lift(target);
+        }
         self.game.entities_mut().confirm_handoff(target, &item);
         self.trace_world("npc_item_handoff");
     }
@@ -723,6 +891,20 @@ impl FrameLoop<'_> {
         let Some(actor) = self.game.entities().id_of(token.owner).map(str::to_string) else {
             return;
         };
+        let Some(clip) = contact_clip(self.game, self.renderer, &actor, "set_down_") else {
+            return;
+        };
+        let bell_clip = self
+            .items
+            .carry
+            .attachments
+            .get(&actor)
+            .is_some_and(|attachment| {
+                self.game
+                    .entities()
+                    .ai_feltling_bells(token, &attachment.item)
+            })
+            .then(|| clip.to_owned());
         if self
             .items
             .carry
@@ -736,6 +918,9 @@ impl FrameLoop<'_> {
                     contact,
                     self.game.entities().ai_feltling_tabletop(token, contact.y),
                 );
+                if let Some(fitted_clip) = bell_clip {
+                    motion.use_bell_window(&fitted_clip);
+                }
             }
         }
     }
@@ -789,6 +974,11 @@ impl FrameLoop<'_> {
         }
         // Publish the restored solver center before the next AI tick can see
         // its new collider. The carried render origin can lie on its edge.
+        let _moved = self.renderer.set_runtime_model_pose(
+            attachment.key,
+            position.to_array(),
+            rotation.to_array(),
+        );
         let item = attachment.item.clone();
         let restored_center = self.items.world.body_center(attachment.key);
         drop(self.items.carry.attachments.remove(target));
@@ -886,6 +1076,11 @@ impl FrameLoop<'_> {
     pub(super) fn update_carry_contacts(&mut self, delta: f32) {
         self.update_ai_contacts();
         self.cancel_ai_carry_contacts();
+        self.update_pickup_contacts(delta);
+        self.update_putdown_contacts(delta);
+    }
+
+    fn update_pickup_contacts(&mut self, delta: f32) {
         let pickups: Vec<_> = self.items.carry.pending_pickups.keys().cloned().collect();
         for actor in pickups {
             if self.items.carry.loose_operations.contains_key(&actor) && !self.simulation_active() {
@@ -900,55 +1095,68 @@ impl FrameLoop<'_> {
             {
                 continue;
             }
-            if !self.contact_clip(&actor, "pick_up_") {
+            let Some(clip) = contact_clip(self.game, self.renderer, &actor, "pick_up_") else {
                 let _removed_request = self.items.carry.pending_pickups.remove(&actor);
                 continue;
-            }
-            let Some(grip) = self
-                .grip_transform(&actor)
-                .map(|m| m.transform_point3(Vec3::ZERO))
-            else {
-                continue;
             };
-            let ready = self
-                .items
-                .carry
-                .pending_pickups
-                .get_mut(&actor)
-                .is_some_and(|motion| motion.at_contact(grip, delta));
-            let item = self
+            let Some(carry) = self
                 .game
                 .entities()
                 .handle_of(&actor)
                 .and_then(|handle| self.game.entities().components().carries.get(handle))
-                .map(|carry| {
-                    self.items
-                        .carry
-                        .loose_items
-                        .get(&actor)
-                        .cloned()
-                        .unwrap_or_else(|| carry.def.item.clone())
+            else {
+                continue;
+            };
+            let item = self
+                .items
+                .carry
+                .loose_items
+                .get(&actor)
+                .unwrap_or(&carry.def.item);
+            let Some(key) = self
+                .items
+                .authored
+                .iter()
+                .find_map(|(key, name, _)| (name == item).then_some(*key))
+            else {
+                continue;
+            };
+            let Some(motion) = self.items.carry.pending_pickups.get_mut(&actor) else {
+                continue;
+            };
+            let local = authored_grip(&carry.def);
+            let fitted = self
+                .items
+                .world
+                .body_pose_velocity(key)
+                .is_some_and(|(pose, _)| {
+                    motion.fit_pickup(self.renderer, &actor, clip, pose, local)
                 });
-            let near = item
-                .and_then(|id| {
-                    self.items
-                        .authored
-                        .iter()
-                        .find(|(_, name, _)| *name == id)
-                        .map(|(key, _, _)| *key)
-                })
-                .and_then(|key| self.renderer.runtime_model_world_bounds(key))
+            let Some(socket) = self
+                .renderer
+                .character_socket_transform(&actor, &carry.def.socket)
+            else {
+                continue;
+            };
+            let grip = socket.mul_mat4(&local).transform_point3(Vec3::ZERO);
+            let ready = motion.at_frame_contact(self.renderer, &actor, clip, grip, delta);
+            let near = self
+                .renderer
+                .runtime_model_world_bounds(key)
                 .is_some_and(|bounds| {
                     let nearest =
                         grip.clamp(Vec3::from_array(bounds.min), Vec3::from_array(bounds.max));
                     grip.distance(nearest) <= 0.16
                 });
-            if ready && near {
+            if fitted && ready && near {
                 let _removed_request = self.items.carry.pending_pickups.remove(&actor);
                 self.handoff_item_now(&actor, true);
                 self.trace_world("npc_pickup_hand_contact");
             }
         }
+    }
+
+    fn update_putdown_contacts(&mut self, delta: f32) {
         let putdowns: Vec<_> = self.items.carry.pending_putdowns.keys().cloned().collect();
         for actor in putdowns {
             if let Some(token) = self
@@ -962,22 +1170,36 @@ impl FrameLoop<'_> {
             {
                 continue;
             }
-            if !self.contact_clip(&actor, "set_down_") {
+            let Some(clip) = contact_clip(self.game, self.renderer, &actor, "set_down_") else {
                 let _removed_request = self.items.carry.pending_putdowns.remove(&actor);
                 continue;
-            }
-            let Some(grip) = self
+            };
+            let Some(attachment) = self.items.carry.attachments.get(&actor) else {
+                continue;
+            };
+            let Some(authored_position) = self
                 .grip_transform(&actor)
-                .map(|m| m.transform_point3(Vec3::ZERO))
+                .map(|grip| grip.transform_point3(Vec3::ZERO))
             else {
                 continue;
+            };
+            let placement = CarryPlacement {
+                actor: &actor,
+                socket: &attachment.socket,
+                grip: attachment.local,
+                authored_position,
+                original: &attachment.reset,
             };
             if self
                 .items
                 .carry
                 .pending_putdowns
                 .get_mut(&actor)
-                .is_some_and(|motion| motion.at_contact(grip, delta))
+                .is_some_and(|motion| {
+                    motion
+                        .update_placement(self.renderer, &self.items.world, &placement, clip, delta)
+                        .is_some_and(|(_, ready)| ready)
+                })
             {
                 self.release_carried_item_now(&actor);
                 self.trace_world("npc_putdown_hand_contact");
