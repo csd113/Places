@@ -172,7 +172,7 @@ struct EntityDirectLight {
 
 struct ContactShadow {
     position_floor: vec4<f32>,
-    half_height: vec4<f32>,
+    radius_height: vec4<f32>,
     incoming: vec4<f32>,
     receiver_plane: vec4<f32>,
 };
