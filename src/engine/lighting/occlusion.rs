@@ -683,10 +683,29 @@ impl PropOcclusionCache {
                     PropDraw::Placeholder(size) => {
                         push_placeholder_occluder(prop, *size, surfaces, &mut result.boxes);
                     }
-                    PropDraw::Mesh(mesh) if mesh.casts_static_lighting => {
-                        let model = self.model_occlusion(&mesh.shadow_asset, grid_cell_m);
+                    PropDraw::Mesh(mesh) if mesh.body.casts_static_lighting => {
+                        let model = self.model_occlusion(&mesh.body.shadow_asset, grid_cell_m);
                         let base_y = surfaces.floor_y_at(prop.x, prop.z).unwrap_or(0.0);
-                        push_instance_occluders(&model.boxes, prop, base_y, &mut result.boxes);
+                        push_instance_occluders(
+                            &model.boxes,
+                            prop,
+                            base_y,
+                            None,
+                            &mut result.boxes,
+                        );
+                        if let Some(duct) = &mesh.duct
+                            && let Some(fit) = crate::engine::props::extractor_hood::duct(prop)
+                        {
+                            let duct_occlusion =
+                                self.model_occlusion(&duct.shadow_asset, grid_cell_m);
+                            push_instance_occluders(
+                                &duct_occlusion.boxes,
+                                prop,
+                                base_y,
+                                Some(fit.local_transform()),
+                                &mut result.boxes,
+                            );
+                        }
                     }
                     PropDraw::Hidden | PropDraw::Mesh(_) => {}
                 }
@@ -773,7 +792,7 @@ fn push_placeholder_occluder(
         return;
     }
     let base_y = surfaces.floor_y_at(prop.x, prop.z).unwrap_or(0.0);
-    push_instance_occluders(&local, prop, base_y, out);
+    push_instance_occluders(&local, prop, base_y, None, out);
 }
 
 // The process-wide cache the bake resolves prop occluders through.
@@ -905,6 +924,7 @@ fn push_instance_occluders(
     local: &[LocalBox],
     prop: &PropDef,
     base_y: f32,
+    local_fit: Option<glam::Mat4>,
     out: &mut Vec<OrientedBox>,
 ) {
     let yaw = prop.rotation_degrees.to_radians();
@@ -912,10 +932,19 @@ fn push_instance_occluders(
         if out.len() >= MAX_PROP_OCCLUSION_BOXES_PER_LEVEL {
             return;
         }
+        // The chimney fit is a positive axis-aligned scale and translation.
+        let LocalBox { min, max } = local_fit.map_or(*local_box, |fit| LocalBox {
+            min: fit
+                .transform_point3(glam::Vec3::from_array(local_box.min))
+                .to_array(),
+            max: fit
+                .transform_point3(glam::Vec3::from_array(local_box.max))
+                .to_array(),
+        });
         let local_centre = [
-            f32::midpoint(local_box.min[0], local_box.max[0]),
-            f32::midpoint(local_box.min[1], local_box.max[1]),
-            f32::midpoint(local_box.min[2], local_box.max[2]),
+            f32::midpoint(min[0], max[0]),
+            f32::midpoint(min[1], max[1]),
+            f32::midpoint(min[2], max[2]),
         ];
         let Some(centre) = instance_point(local_centre, prop, base_y) else {
             return;
@@ -926,12 +955,11 @@ fn push_instance_occluders(
                 span.rise / span.source_length,
             )
         });
-        let source_half_x = (local_box.max[0] - local_box.min[0]) * 0.5;
+        let source_half_x = (max[0] - min[0]) * 0.5;
         let half = [
             source_half_x * length_scale * prop.scale,
-            source_half_x.mul_add(shear.abs(), (local_box.max[1] - local_box.min[1]) * 0.5)
-                * prop.scale,
-            (local_box.max[2] - local_box.min[2]) * 0.5 * prop.scale,
+            source_half_x.mul_add(shear.abs(), (max[1] - min[1]) * 0.5) * prop.scale,
+            (max[2] - min[2]) * 0.5 * prop.scale,
         ];
         // The compact visibility format stores yaw-oriented boxes. Preserve
         // every tilted corner with a conservative world box; Full transport
@@ -943,9 +971,9 @@ fn push_instance_occluders(
         } else {
             let matrix = prop.placement_matrix(base_y);
             let mut bounds = crate::engine::spatial::Aabb::EMPTY;
-            for x in [local_box.min[0], local_box.max[0]] {
-                for y in [local_box.min[1], local_box.max[1]] {
-                    for z in [local_box.min[2], local_box.max[2]] {
+            for x in [min[0], max[0]] {
+                for y in [min[1], max[1]] {
+                    for z in [min[2], max[2]] {
                         bounds.expand(matrix.transform_point3(glam::Vec3::new(x, y, z)).to_array());
                     }
                 }

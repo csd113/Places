@@ -59,6 +59,24 @@ pub(in crate::editor) fn inspector(app: &App, vertices: &mut Vec<Vertex>, hits: 
             }
         }
         object_essentials(app, vertices, hits, id, &mut top);
+        if let ObjectId::Prop(index) = id
+            && let Some(duct) = document
+                .level()
+                .props
+                .get(index)
+                .and_then(crate::engine::props::extractor_hood::duct)
+        {
+            scalar(
+                app,
+                vertices,
+                hits,
+                super::super::actions::CHIMNEY_HEIGHT_FIELD,
+                top,
+                "Chimney",
+                duct.height(),
+            );
+            top += ROW;
+        }
     }
     row_button(
         vertices,

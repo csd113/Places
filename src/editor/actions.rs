@@ -1284,6 +1284,7 @@ impl App {
         match field {
             super::escalators::LENGTH_FIELD => "Escalator length including plates (m)",
             super::document::wall_edit::SPLIT_FIELD => "Wall split world coordinate (m)",
+            CHIMNEY_HEIGHT_FIELD => "Chimney top above hood underside (local m)",
             20..=23 => "Room edge displacement (m)",
             11 => "Pitch (degrees)",
             12 => "Roll (degrees)",
@@ -1310,6 +1311,10 @@ impl App {
     }
 
     pub(super) fn field(&self, field: usize) -> Result<f32, String> {
+        if field == CHIMNEY_HEIGHT_FIELD {
+            let (_, duct) = self.selected_hood()?;
+            return Ok(duct.height());
+        }
         if field == super::document::wall_edit::SPLIT_FIELD {
             let wall = self.selected_wall_for_split()?;
             let (x, z) = wall.length_origin();
@@ -1347,6 +1352,47 @@ impl App {
             _ => None,
         }
         .ok_or_else(|| "Unknown transform field".into())
+    }
+
+    fn selected_hood(
+        &self,
+    ) -> Result<
+        (
+            super::document::ObjectId,
+            crate::engine::props::extractor_hood::Duct,
+        ),
+        String,
+    > {
+        let Some(id @ super::document::ObjectId::Prop(index)) = self.selected else {
+            return Err("Select a Home Extractor Hood first".into());
+        };
+        let duct = self
+            .document
+            .as_ref()
+            .and_then(|doc| doc.level().props.get(index))
+            .and_then(crate::engine::props::extractor_hood::duct)
+            .ok_or("Select a Home Extractor Hood first")?;
+        Ok((id, duct))
+    }
+
+    fn set_chimney_height(&mut self, value: f32) -> Result<(), String> {
+        let (id, _) = self.selected_hood()?;
+        if !self.editable(id) {
+            return Err("Unlock and show the hood first".into());
+        }
+        let doc = self.document.as_ref().ok_or("Open a project first")?;
+        let expected = doc.raw().clone();
+        let mut candidate = expected.clone();
+        let object = super::document::objects::object_mut(&mut candidate, id)?;
+        drop(object.insert("chimney_height".into(), serde_json::Value::from(value)));
+        self.check_focused_edit(&candidate)?;
+        self.document
+            .as_mut()
+            .ok_or("Open a project first")?
+            .apply_authoring_edit(&expected, candidate)?;
+        self.changed();
+        self.status = "Chimney height updated. Cmd/Ctrl Z to undo.".into();
+        Ok(())
     }
 
     fn selected_wall_for_split(&self) -> Result<&crate::engine::level::WallDef, String> {
@@ -1406,6 +1452,9 @@ impl App {
         }
         if !value.is_finite() {
             return Err("Enter a finite number".into());
+        }
+        if field == CHIMNEY_HEIGHT_FIELD {
+            return self.set_chimney_height(value);
         }
         if field == super::escalators::LENGTH_FIELD {
             return self.set_escalator_length(value);
@@ -1590,6 +1639,8 @@ impl App {
         }
     }
 }
+
+pub(super) const CHIMNEY_HEIGHT_FIELD: usize = 26;
 
 fn draw_numeric_hint(v: &mut Vec<crate::engine::render::Vertex>) {
     ui::text(

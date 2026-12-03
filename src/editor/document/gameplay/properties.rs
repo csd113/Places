@@ -461,9 +461,7 @@ impl Document {
             {
                 return Err("Do not replace a live mechanism's model; place another preset".into());
             }
-            if asset != crate::engine::props::feltling_costume::FELTLING_ID {
-                drop(object.remove("feltling_costume"));
-            }
+            clear_model_specific_fields(object, asset);
             objects::apply_mechanism_preset(&mut raw, id, asset)?;
         }
         drop(object_mut(&mut raw, id)?.insert(key.into(), asset.into()));
@@ -475,6 +473,23 @@ impl Document {
         objects::pin_prop_ids(&mut raw, self.level())?;
         super::pin_gameplay_ids(&mut raw, self.level())?;
         Ok(raw)
+    }
+}
+
+fn clear_model_specific_fields(object: &mut serde_json::Map<String, Value>, model: &str) {
+    for (compatible, field) in [
+        (
+            crate::engine::props::feltling_costume::FELTLING_ID,
+            "feltling_costume",
+        ),
+        (
+            crate::engine::props::extractor_hood::MODEL,
+            "chimney_height",
+        ),
+    ] {
+        if model != compatible {
+            drop(object.remove(field));
+        }
     }
 }
 

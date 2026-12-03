@@ -6879,6 +6879,10 @@ pub struct PropDef {
     /// follow the line between the two ends. Origin remains at the midpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub span: Option<PropSpanDef>,
+    /// Height from a Home extractor hood's underside to its chimney top, in
+    /// model-local metres before the placement's ordinary uniform scale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chimney_height: Option<f32>,
     /// Catalog materials replacing selected numeric glTF material slots.
     /// Original fitted UVs are retained; unmentioned slots remain unchanged.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -7192,6 +7196,9 @@ impl PropDef {
                     );
                 }
             }
+        }
+        if let Some(duct) = crate::engine::props::extractor_hood::duct(self) {
+            bounds = bounds.union(&duct.bounds(transform));
         }
         bounds
     }
