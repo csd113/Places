@@ -165,10 +165,13 @@ impl EntityWorld {
             .ok_or(HealthError::MissingTarget)?;
         let change = state.apply(action, &self.health_settings)?;
         let _previous = self.components.health.insert(handle, state);
-        if let Some(accepted) = change
-            && let Some(id) = self.instance_id_of(handle).map(str::to_string)
-        {
-            self.record_health_change(HealthTarget::Entity { id }, accepted);
+        if let Some(accepted) = change {
+            if accepted.current_hp < accepted.previous_hp {
+                self.note_zombie_damage(handle, !state.is_dead());
+            }
+            if let Some(id) = self.instance_id_of(handle).map(str::to_string) {
+                self.record_health_change(HealthTarget::Entity { id }, accepted);
+            }
         }
         Ok(change)
     }

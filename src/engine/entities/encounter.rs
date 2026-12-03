@@ -12,6 +12,9 @@ use crate::engine::{
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
+pub(in crate::engine) mod zombie_motion;
+use zombie_motion::SMACK_CONTACT;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EncounterDef {
@@ -22,6 +25,7 @@ pub struct EncounterDef {
 }
 
 pub const MAX_COMPANIONS: u8 = 5;
+const ZOMBIE_FLINCH_SECONDS: f32 = 0.30;
 const fn one_companion() -> u8 {
     1
 }
@@ -67,6 +71,7 @@ struct Actor {
     target_robot: Option<String>,
     target_enemy: Option<String>,
     swing: Option<Swing>,
+    contact_this_tick: bool,
 }
 struct Swing {
     interval: f32,
@@ -80,6 +85,29 @@ struct AttackIntent {
     interval: f32,
     target: HealthTarget,
     hp: u16,
+    animation: MeleeAnimation,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MeleeAnimation {
+    Smack,
+    Crowbar,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct ZombieReaction {
+    hit_at: Option<f32>,
+}
+
+impl ZombieReaction {
+    fn progress(self, now: f32) -> Option<f32> {
+        let progress = (now - self.hit_at?) / ZOMBIE_FLINCH_SECONDS;
+        (0.0..1.0).contains(&progress).then_some(progress)
+    }
+}
+
+fn swing_progress(remaining: f32, interval: f32) -> f32 {
+    (1.0 - remaining / interval).clamp(0.0, 1.0)
 }
 pub(super) struct Encounter {
     definition: EncounterDef,
@@ -345,6 +373,10 @@ impl EntityWorld {
         // The encounter supplies the role, not the mannequin model or its skin.
         if authored.zone.is_some() {
             self.install_default_zombie_health(handle);
+            let _reaction = self
+                .components
+                .zombie_reactions
+                .insert(handle, ZombieReaction::default());
         }
         Ok(Actor {
             id: id.into(),
@@ -354,6 +386,7 @@ impl EntityWorld {
             target_robot: None,
             target_enemy: None,
             swing: None,
+            contact_this_tick: false,
         })
     }
     fn spawn_encounter_zombies(&mut self, encounter: &mut Encounter, delta: f32) {
@@ -404,6 +437,7 @@ impl EntityWorld {
     }
     fn combat_alive(&mut self, actor: &mut Actor, delta: f32) -> bool {
         actor.cooldown = (actor.cooldown - delta).max(0.0);
+        actor.contact_this_tick = false;
         if actor.dead {
             return false;
         }
@@ -465,6 +499,7 @@ impl EntityWorld {
                     interval: 1.0,
                     target,
                     hp: 1,
+                    animation: MeleeAnimation::Smack,
                 },
                 ctx,
             );
@@ -516,6 +551,7 @@ impl EntityWorld {
                         id: zombie.id.clone(),
                     },
                     hp: rules.damage_hp,
+                    animation: MeleeAnimation::Crowbar,
                 },
                 ctx,
             );
@@ -560,11 +596,16 @@ impl EntityWorld {
         intent: &AttackIntent,
         ctx: &WorldContext<'_>,
     ) {
-        if actor.cooldown <= 0.0 {
-            actor.swing = None;
-        }
         let distance = position.distance(intent.goal);
         let in_reach = distance <= intent.reach;
+        if actor.cooldown <= 0.0 {
+            // A skipped tick can cross both contact and recovery. Resolve the
+            // previous smack before replacing it, keeping the same cooldown.
+            if intent.animation == MeleeAnimation::Smack {
+                self.resolve_combat_contact(actor, position, intent, ctx, in_reach);
+            }
+            actor.swing = None;
+        }
         let can_engage = actor.swing.is_none()
             && in_reach
             && self.combat_sight_clear(ctx, position, intent.goal);
@@ -596,13 +637,31 @@ impl EntityWorld {
                 target: intent.target.clone(),
             });
         }
+        self.resolve_combat_contact(actor, position, intent, ctx, in_reach);
+    }
+
+    fn resolve_combat_contact(
+        &mut self,
+        actor: &mut Actor,
+        position: Vec3,
+        intent: &AttackIntent,
+        ctx: &WorldContext<'_>,
+        in_reach: bool,
+    ) {
         let Some(swing) = actor.swing.as_mut() else {
             return;
         };
-        if !swing.pending || actor.cooldown > swing.interval * 0.68 {
+        let reached_marker = match intent.animation {
+            MeleeAnimation::Smack => {
+                swing_progress(actor.cooldown, swing.interval) >= SMACK_CONTACT
+            }
+            MeleeAnimation::Crowbar => actor.cooldown <= swing.interval * 0.68,
+        };
+        if !swing.pending || !reached_marker {
             return;
         }
         swing.pending = false;
+        actor.contact_this_tick = true;
         // A single contact per swing, rechecked against the original target at contact time.
         if in_reach
             && swing.target == intent.target
@@ -625,15 +684,11 @@ impl EntityWorld {
     pub(super) fn encounter_pose(&self, id: &str, speed_mps: f32) -> Option<PoseCue> {
         let e = self.encounter.as_ref()?;
         let moving = speed_mps > 0.01;
-        if e.zombies.iter().any(|z| z.id == id && !z.dead) {
-            return Some(PoseCue::Gait {
-                name: if moving {
-                    "run_arms_forward"
-                } else {
-                    "pose_arms_forward"
-                }
-                .into(),
+        if let Some(zombie) = e.zombies.iter().find(|z| z.id == id && !z.dead) {
+            return Some(PoseCue::ZombieGait {
                 speed_mps,
+                swing_progress: zombie.smack_progress(),
+                flinch_progress: self.zombie_flinch_progress(id),
             });
         }
         let robot = e.robots.iter().find(|a| a.id == id && !a.dead)?;
@@ -650,8 +705,39 @@ impl EntityWorld {
         };
         Some(PoseCue::Action {
             name: "crowbar_swing".into(),
-            progress: (1.0 - robot.cooldown / swing.interval).clamp(0.0, 1.0),
+            progress: swing_progress(robot.cooldown, swing.interval),
         })
+    }
+
+    fn zombie_flinch_progress(&self, id: &str) -> Option<f32> {
+        self.components
+            .zombie_reactions
+            .get(self.handle_of(id)?)?
+            .progress(self.sim_time)
+    }
+
+    pub(super) fn note_zombie_damage(&mut self, handle: super::EntityHandle, alive: bool) {
+        let Some(reaction) = self.components.zombie_reactions.get_mut(handle) else {
+            return;
+        };
+        reaction.hit_at = alive.then_some(self.sim_time);
+        // Crowbar damage can arrive after the world tick published its frame.
+        // Update just this cue so the recoil can draw on that same frame.
+        let Some(id) = self.names.id_of(handle).map(super::EntityId::as_str) else {
+            return;
+        };
+        for frame in &mut self.entity_frames {
+            if frame.instance_id == id
+                && let Some(PoseCue::ZombieGait {
+                    speed_mps: _,
+                    swing_progress: _,
+                    flinch_progress,
+                }) = frame.cue.as_mut()
+            {
+                *flinch_progress = alive.then_some(0.0);
+                break;
+            }
+        }
     }
     #[must_use]
     pub fn companion_tool_id(&self, index: u8) -> Option<&str> {
@@ -673,10 +759,29 @@ impl EntityWorld {
     #[must_use]
     pub fn encounter_snapshot(&self) -> serde_json::Value {
         self.encounter.as_ref().map_or(serde_json::Value::Null,|e|serde_json::json!({
-            "started":e.started,"round":e.round,"failure":e.failure,"entities":self.store.len(),"components":self.components.len(),"bindings":self.bindings.len(),"live_spawns":self.live_spawns.len(),"ai_agents":self.ai.agents().len(),"dynamic_keys":self.dynamic_keys.len(),"zombies":e.zombies.iter().map(|z|serde_json::json!({"id":z.id,"dead":z.dead,"fast":z.fast,"targets_robot":z.target_robot.is_some(),"target_robot":z.target_robot})).collect::<Vec<_>>(),
+            "started":e.started,"round":e.round,"failure":e.failure,"entities":self.store.len(),"components":self.components.len(),"bindings":self.bindings.len(),"live_spawns":self.live_spawns.len(),"ai_agents":self.ai.agents().len(),"dynamic_keys":self.dynamic_keys.len(),"zombies":e.zombies.iter().map(|z|serde_json::json!({
+                "id":z.id,"dead":z.dead,"fast":z.fast,"targets_robot":z.target_robot.is_some(),"target_robot":z.target_robot,
+                "swing_progress":z.smack_progress(),"contact_this_tick":z.contact_this_tick,"flinch_progress":self.zombie_flinch_progress(&z.id)
+            })).collect::<Vec<_>>(),
             "robot":e.robots.first().map(|r|serde_json::json!({"id":r.id,"dead":r.dead,"swing_remaining":r.cooldown})),
             "robots":e.robots.iter().map(|r|serde_json::json!({"id":r.id,"dead":r.dead,"swing_remaining":r.cooldown})).collect::<Vec<_>>(),
             "zones":e.zones.iter().map(|z|serde_json::json!({"id":z.point,"spawned":z.spawned,"elapsed":z.elapsed})).collect::<Vec<_>>() }))
+    }
+}
+
+impl Actor {
+    fn smack_progress(&self) -> Option<f32> {
+        if self.dead {
+            None
+        } else if self.contact_this_tick {
+            // Display the actual contact key on the tick that checks damage,
+            // even when a coarse step would otherwise jump past that pose.
+            Some(SMACK_CONTACT)
+        } else {
+            self.swing
+                .as_ref()
+                .map(|swing| swing_progress(self.cooldown, swing.interval))
+        }
     }
 }
 

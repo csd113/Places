@@ -766,6 +766,8 @@ pub struct ComponentTables {
     pub health: ComponentTable<crate::engine::health::HealthState>,
     /// Initial health policy retained for explicit resets, never regeneration.
     pub(super) health_initial: ComponentTable<super::health::InitialHealth>,
+    /// Accepted damage cue for encounter zombies.
+    pub(super) zombie_reactions: ComponentTable<super::encounter::ZombieReaction>,
     /// World pose.
     pub transforms: ComponentTable<Transform>,
     /// What the entity draws.
@@ -821,6 +823,7 @@ impl ComponentTables {
         Self {
             health: ComponentTable::new(),
             health_initial: ComponentTable::new(),
+            zombie_reactions: ComponentTable::new(),
             transforms: ComponentTable::new(),
             renderables: ComponentTable::new(),
             colliders: ComponentTable::new(),
@@ -851,6 +854,7 @@ impl ComponentTables {
     pub fn clear(&mut self) {
         self.health.clear();
         self.health_initial.clear();
+        self.zombie_reactions.clear();
         self.transforms.clear();
         self.renderables.clear();
         self.colliders.clear();
@@ -882,6 +886,7 @@ impl ComponentTables {
         [
             self.health.len(),
             self.health_initial.len(),
+            self.zombie_reactions.len(),
             self.transforms.len(),
             self.renderables.len(),
             self.colliders.len(),
@@ -920,6 +925,7 @@ impl ComponentTables {
     pub fn remove_all(&mut self, handle: EntityHandle) {
         let _health = self.health.remove(handle);
         let _initial_health = self.health_initial.remove(handle);
+        let _reaction = self.zombie_reactions.remove(handle);
         let _removed_value = self.transforms.remove(handle);
         drop(self.renderables.remove(handle));
         let _removed_value_2 = self.colliders.remove(handle);
