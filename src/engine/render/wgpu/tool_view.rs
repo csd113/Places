@@ -2,6 +2,7 @@
 use super::super as gpu;
 use super::{DepthTarget, WgpuRenderer};
 use crate::engine::{
+    lighting::entity_receivers::{EntitySpatialLightingContext, entity_lighting},
     quality::QualityLevel,
     render::common::{
         dynamic::{DynamicId, DynamicScene},
@@ -95,17 +96,59 @@ impl WgpuRenderer {
             view.gpu = self.upload_tool_view(&view.scene, Some(view.gpu));
             view.tint = pose.arm_tint.map(f32::to_bits);
         }
-        let _lighting = view.scene.update_with_field(
-            0.0,
-            self.dynamic_lighting.as_ref(),
-            self.dynamic_field.as_deref(),
-        );
-        let environment = self.level_environment();
-        view.gpu
-            .sync_with_blacklight(&self.queue, &view.scene, &environment, None, None, None);
+        if pistol {
+            self.sync_pistol_view_lighting(&mut view, pose.eye.to_array());
+        } else {
+            let _arm_receiver =
+                view.scene
+                    .set_lighting_receiver(view.arm, Some(pose.eye.to_array()), None);
+            let _main_receiver =
+                view.scene
+                    .set_lighting_receiver(view.main, Some(pose.eye.to_array()), None);
+            let _lighting = view.scene.update_with_field(
+                0.0,
+                self.dynamic_lighting.as_ref(),
+                self.dynamic_field.as_deref(),
+            );
+            let environment = self.level_environment();
+            view.gpu
+                .sync_with_blacklight(&self.queue, &view.scene, &environment, None, None, None);
+        }
         view.visible = true;
         self.tool_view = Some(view);
         Ok(())
+    }
+
+    fn sync_pistol_view_lighting(&self, view: &mut ToolView, eye: [f32; 3]) {
+        let level_lighting = self.dynamic_lighting.as_ref();
+        let field = self.dynamic_field.as_deref();
+        let spatial = level_lighting.and_then(|lighting| {
+            EntitySpatialLightingContext::new(
+                lighting,
+                field,
+                self.dynamic_transport.as_deref(),
+                self.dynamic_visibility_error
+                    .is_none()
+                    .then_some(self.dynamic_visibility.as_entity_occluders()),
+            )
+            .sample_camera_receiver(eye)
+        });
+        let (centre, anchors) = spatial.as_ref().map_or_else(
+            || {
+                (
+                    level_lighting.map(|lighting| entity_lighting(lighting, field, eye)),
+                    None,
+                )
+            },
+            |(centre, anchors)| (Some(*centre), Some(anchors)),
+        );
+        let environment = self
+            .level_environment()
+            .with_contact_shadows(&[])
+            .with_entity_lighting(centre)
+            .with_spatial_lighting(anchors);
+        view.gpu
+            .sync_camera_owned(&self.queue, &view.scene, &environment);
     }
 
     fn create_tool_view(&mut self, tint: [f32; 3], pistol: bool) -> Result<ToolView, String> {
@@ -187,6 +230,28 @@ impl WgpuRenderer {
         {
             view.depth = Some((size, Self::create_depth(&self.device, size)));
         }
+    }
+
+    #[cfg(feature = "visual-diagnostics")]
+    pub(super) fn pistol_view_lighting_diagnostic(&self) -> Option<serde_json::Value> {
+        let view = self.tool_view.as_ref().filter(|view| view.visible)?;
+        let _moving_parts = view.pistol_parts?;
+        let arm = view.gpu.diagnostic_uniform(0)?;
+        let frame = view.gpu.diagnostic_uniform(1)?;
+        let slide = view.gpu.diagnostic_uniform(2)?;
+        let magazine = view.gpu.diagnostic_uniform(3)?;
+        let shared = [frame, slide, magazine].into_iter().all(|part| {
+            part.entity_irradiance.map(f32::to_bits) == arm.entity_irradiance.map(f32::to_bits)
+                && part.entity_anchors == arm.entity_anchors
+                && part.entity_direct == arm.entity_direct
+        });
+        Some(serde_json::json!({
+            "shared": shared,
+            "spatial": arm.entity_bounds_min[3] > 0.5,
+            "indirect": arm.entity_anchors[0].irradiance,
+            "centre_irradiance": arm.entity_irradiance,
+            "direct_strengths": arm.entity_direct.map(|source| source.color_strength[3]),
+        }))
     }
 
     pub(super) fn encode_tool_view(
@@ -271,5 +336,4 @@ fn set_piece_pose(scene: &mut DynamicScene, id: DynamicId, pose: ToolViewPose, o
         pose.grip.z + offset_world.z,
     );
     let _posed = scene.set_pose(id, position.to_array(), pose.rotation.to_array());
-    let _receiver = scene.set_lighting_receiver(id, Some(pose.eye.to_array()), None);
 }

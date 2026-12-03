@@ -8024,7 +8024,7 @@ impl WgpuRenderer {
                     "light_scale": value.light_scale, "lightmap_enabled": value.lightmap_enabled,
                     "page_count": value.lightmap_page_count, "switchable_word": value.lightmap_switchable,
                     "fog_density": value.fog_density, "fog_region_count": value.fog_region_count})),
-                "world": world, "props": props, "dynamic": dynamic, "characters": characters,
+                "world": world, "props": props, "dynamic": dynamic, "characters": characters, "pistol_view_lighting": self.pistol_view_lighting_diagnostic(),
                 "irradiance_field": self.dynamic_field.as_ref().map(|field| serde_json::json!({
                     "slots": field.probes.len(), "valid": field.probes.iter().filter(|p| p.is_valid()).count(),
                     "cell_m": field.cell_m, "dims": field.dims,

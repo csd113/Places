@@ -29,7 +29,7 @@ use crate::engine::lighting::caustics_field::receiver::CausticsReceiverCache;
 use crate::engine::lighting::ultraviolet::BlacklightReceiverCache;
 use crate::engine::materials::{MaterialEmission, TextureOrigin};
 use crate::engine::quality::{QualityLevel, TextureClass};
-use crate::engine::render::common::dynamic::{DynamicId, DynamicMesh, DynamicScene};
+use crate::engine::render::common::dynamic::{DynamicId, DynamicMesh, DynamicObject, DynamicScene};
 use crate::engine::render::common::materials::BatchPass;
 use crate::engine::spatial::Aabb;
 
@@ -89,6 +89,33 @@ struct DynamicObjectGpu {
     uv_reactive: bool,
     uv_receiver: BlacklightReceiverCache,
     caustics_receiver: CausticsReceiverCache,
+}
+
+impl DynamicObjectGpu {
+    fn sync_pose(
+        &mut self,
+        live: &DynamicObject,
+        environment: &EnvironmentUniform,
+    ) -> Option<EnvironmentUniform> {
+        self.visible = live.visible() && !self.diagnostic_hidden;
+        if !self.visible {
+            return None;
+        }
+        let transform = live.transform();
+        let previous = self.environment.uploaded_uniform();
+        if previous.model == transform.to_cols_array_2d() {
+            // Receiver lighting can change without any rigid motion.
+            Some(EnvironmentUniform {
+                model: previous.model,
+                normal_model: previous.normal_model,
+                ..*environment
+            })
+        } else {
+            self.world_bounds = live.world_bounds();
+            self.culling_reflected = super::world::culling_reflected(transform);
+            Some(environment.with_model(transform))
+        }
+    }
 }
 
 /// What one dynamic upload or frame did, as plain counters.
@@ -710,26 +737,10 @@ impl WgpuDynamic {
             let Some(live) = scene.objects().get(slot) else {
                 continue;
             };
-            object.visible = live.visible() && !object.diagnostic_hidden;
-            if !object.visible {
+            let Some(model_environment) = object.sync_pose(live, environment) else {
                 continue;
-            }
-            let transform = live.transform();
-            let previous = object.environment.uploaded_uniform();
-            let transform_changed = previous.model != transform.to_cols_array_2d();
-            let model_environment = if transform_changed {
-                // The live placement already computed these bounds with this model.
-                object.world_bounds = live.world_bounds();
-                object.culling_reflected = super::world::culling_reflected(transform);
-                environment.with_model(transform)
-            } else {
-                // Template and receiver lighting still refresh independently of pose.
-                EnvironmentUniform {
-                    model: previous.model,
-                    normal_model: previous.normal_model,
-                    ..*environment
-                }
             };
+            let transform = live.transform();
             let mut uniform = model_environment
                 .with_entity_lighting(live.entity_lighting())
                 .with_spatial_lighting(live.spatial_lighting());
@@ -763,6 +774,23 @@ impl WgpuDynamic {
             let _update_stats = object.environment.update(queue, &uniform);
         }
         self.sync_instance_groups(queue);
+        self.stats.draws = scene.draw_count();
+        self.stats.vertices = scene.vertex_count();
+    }
+
+    /// Applies one already-resolved receiver to a camera-owned, non-instanced
+    /// assembly. Its parts still own their transforms and material uniforms.
+    pub(super) fn sync_camera_owned(
+        &mut self,
+        queue: &wgpu::Queue,
+        scene: &DynamicScene,
+        environment: &EnvironmentUniform,
+    ) {
+        for (object, live) in self.objects.iter_mut().zip(scene.objects()) {
+            if let Some(uniform) = object.sync_pose(live, environment) {
+                let _update = object.environment.update(queue, &uniform);
+            }
+        }
         self.stats.draws = scene.draw_count();
         self.stats.vertices = scene.vertex_count();
     }

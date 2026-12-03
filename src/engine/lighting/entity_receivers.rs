@@ -620,6 +620,81 @@ impl<'a> EntitySpatialLightingContext<'a> {
         }
     }
 
+    /// A camera-owned mesh may visually cross a wall even while the player is
+    /// standing in valid air. Share the light at the eye across all of its
+    /// moving parts instead of probing at those presentation-only positions.
+    pub(in crate::engine) fn sample_camera_receiver(
+        &self,
+        eye: [f32; 3],
+    ) -> Option<(EntityLighting, EntitySpatialLighting)> {
+        let prepared = self.field?;
+        let sources = self.sources()?;
+        let visibility = EntityVisibility {
+            dynamic: self.dynamic,
+            receiver: None,
+        };
+        let cache = std::cell::RefCell::new(None);
+        let probe = sample_receiver_irradiance(prepared, self.lighting, visibility, &cache, eye)
+            .or_else(|| {
+                // A movable caster can hide every otherwise valid probe.
+                // That is shade, not an excuse to fall back to unoccluded light.
+                let _movable_blockers = self.dynamic?;
+                let static_visibility = EntityVisibility {
+                    dynamic: None,
+                    receiver: None,
+                };
+                sample_receiver_irradiance(prepared, self.lighting, static_visibility, &cache, eye)
+                    .map(|_| crate::engine::lighting::lightmap::LightmapTexel {
+                        irradiance: [0.0; 3],
+                        direction: [0.0; 3],
+                        axis: [0.5; 2],
+                    })
+            })?;
+        // Keep a trace of diffuse shape in deep shade without emitting light
+        // or masking the room's color, directional moment, or fixture changes.
+        let sample = crate::engine::lighting::lightmap::LightmapTexel {
+            irradiance: probe.irradiance.map(|channel| channel.mul_add(1.0, 0.015)),
+            ..probe
+        };
+        let [red, green, blue] = sample.irradiance;
+        let [x, y, z] = sample.direction;
+        let [ar, ag, ab] = self
+            .scene
+            .map_or([1.0; 3], |scene| scene.attenuation_at(eye));
+        let anchor = EntityLightingAnchor {
+            irradiance: [red, green, blue, 1.0],
+            moment: [x, y, z, 0.0],
+            visibility: spatial_anchor_visibility(
+                self.lighting,
+                &sources.ids,
+                self.scene,
+                &sources.direct,
+                eye,
+                visibility,
+                &cache,
+            ),
+            attenuation: [ar, ag, ab, 0.0],
+        };
+        let anchors = [anchor; ENTITY_LIGHTING_ANCHORS];
+        let mut direct = sources.direct;
+        disable_fully_occluded_entity_lights(&mut direct, &anchors);
+        Some((
+            EntityLighting {
+                prepared: Some(sample),
+                display: sample.irradiance,
+                source: EntityLightingSource::Prepared,
+            },
+            EntitySpatialLighting {
+                support_positions: [eye; ENTITY_LIGHTING_ANCHORS],
+                uses_surface_support: false,
+                bounds_min: [0.0, 0.0, 0.0, 1.0],
+                bounds_extent: [1.0, 1.0, 1.0, 0.0],
+                anchors,
+                direct,
+            },
+        ))
+    }
+
     fn sources(&self) -> Option<&EntitySpatialSources> {
         self.sources
             .get_or_init(|| {

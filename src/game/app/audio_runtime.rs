@@ -55,6 +55,14 @@ impl Audio {
         self.world.light_toggles(toggles);
     }
 
+    pub(super) fn play_pistol(
+        &mut self,
+        cue: crate::game::pistol::Cue,
+        position: Option<Vec3>,
+    ) -> bool {
+        self.world.play_pistol(&mut self.system, cue, position)
+    }
+
     pub(super) fn stop_authored(&mut self, source: SourceId) {
         self.world.stop_authored(&mut self.system, source);
     }
@@ -259,18 +267,20 @@ impl FrameLoop<'_> {
         }
         // Only live controls are visited, capped by the backend voice budget.
         // Routed entities publish their current transform through this seam.
+        let listener = self.listener_pose().0;
         self.audio.system.update_source_positions(|source| {
             self.audio
                 .world
-                .source_position(source)
+                .source_position(source, listener)
                 .or_else(|| source_position(source.0, self.game.entities(), &self.items))
         });
         self.update_guest_audio();
         let audio = &mut self.audio.system;
+        let world_audio = &mut self.audio.world;
         let entities = self.game.entities_mut();
-        self.items
-            .world
-            .drain_impact_audio(|impact, route| play_prop_impact(audio, entities, impact, route));
+        self.items.world.drain_impact_audio(|impact, route| {
+            play_prop_impact(audio, world_audio, entities, impact, route);
+        });
         self.audio.system.update_acoustic_doors(self.game.doors());
         self.audio
             .system
@@ -419,12 +429,17 @@ impl FrameLoop<'_> {
 
 fn play_prop_impact(
     audio: &mut AudioSystem,
+    world_audio: &mut WorldAudio,
     entities: &mut crate::engine::entities::EntityWorld,
     impact: crate::engine::physics::ImpactEvent,
     route: ImpactAudio,
 ) {
     if route == ImpactAudio::PistolCasing {
-        let _played = crate::game::pistol::Cue::Casing.play(audio, Some(impact.position));
+        let _played = world_audio.play_pistol(
+            audio,
+            crate::game::pistol::Cue::Casing,
+            Some(impact.position),
+        );
         return;
     }
     entities.note_guest_impact(impact);

@@ -18,8 +18,9 @@ impl Session {
             self.pistol_reset = self.game.reset_count();
             self.pistol.reset(renderer, &mut self.physics.world);
         }
+        let world_audio = &mut self.audio;
         self.pistol.collect(&mut self.game, renderer, |position| {
-            let _played = Cue::Pickup.play(audio, Some(position));
+            let _played = world_audio.play_pistol(audio, Cue::Pickup, Some(position));
         });
         let mut ordinary_click = false;
         while let Some(action) = self.tool_actions.pop_front() {
@@ -32,7 +33,7 @@ impl Session {
                 }
                 ToolInput::Reload => {
                     if self.physics.world.held().is_none() && self.game.begin_pistol_reload() {
-                        let _played = Cue::MagazineOut.play(audio, None);
+                        let _played = self.audio.play_pistol(audio, Cue::MagazineOut, None);
                     }
                 }
                 ToolInput::Click { held: _ }
@@ -49,10 +50,10 @@ impl Session {
         }
         let cues = self.game.advance_pistol();
         if cues.inserted {
-            let _played = Cue::MagazineIn.play(audio, None);
+            let _played = self.audio.play_pistol(audio, Cue::MagazineIn, None);
         }
         if cues.slide_released {
-            let _played = Cue::Slide.play(audio, None);
+            let _played = self.audio.play_pistol(audio, Cue::Slide, None);
         }
     }
 
@@ -67,14 +68,16 @@ impl Session {
         match shot.trigger {
             Trigger::Ignored => (),
             Trigger::Empty => {
-                let _played = Cue::Empty.play(audio, None);
+                let _played = self.audio.play_pistol(audio, Cue::Empty, None);
             }
             Trigger::Fired => {
-                let _played = Cue::Fire.play(audio, None);
+                let _played = self.audio.play_pistol(audio, Cue::Fire, None);
             }
         }
         if let Some(impact) = shot.impact {
-            let _played = Cue::Impact.play(audio, Some(impact.position));
+            let _played = self
+                .audio
+                .play_pistol(audio, Cue::Impact, Some(impact.position));
         }
     }
 
