@@ -1469,6 +1469,10 @@ fn validate_required_capabilities(level: &LevelDef, manifest: &Manifest) -> Resu
         ),
         (level.tools.crowbar, "player-tools-v1"),
         (
+            crate::engine::entities::npc_pistol::required(level),
+            crate::engine::rules::pistol::CAPABILITY,
+        ),
+        (
             level.requires_entity_health_rules(),
             "entity-health-rules-v1",
         ),

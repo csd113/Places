@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 AUDIO = ROOT / "assets/audio"
 
 RATE = 44_100
-MAX_DECODED_BYTES = 64 * 1024 * 1024
+MAX_DECODED_BYTES = (64 * 1024 + 256) * 1024
 
 
 def digest(data):

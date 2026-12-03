@@ -352,6 +352,7 @@ fn prepare(
 ) -> Result<PreparedPreview, String> {
     // The edit viewport has no item simulation. Draw movable props at their
     // authored pose in this private snapshot, outside local light bakes.
+    level.tools.pistol = false;
     if scope.is_none() {
         for prop in &mut level.props {
             if prop.is_physics_movable() {

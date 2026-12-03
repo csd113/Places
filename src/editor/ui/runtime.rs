@@ -190,10 +190,14 @@ fn health_overlay(app: &App, vertices: &mut Vec<Vertex>) {
     let Some((health, settings)) = app.viewport.runtime_health() else {
         return;
     };
+    let y_offset = app.viewport.layout().bottom_offset() - 28.0;
+    if let Some(ammo) = app.viewport.runtime_pistol_ammo() {
+        let (label, y) = crate::game::ui::pistol_ammo_label(ammo, &health, &settings);
+        text(vertices, &label, 12.0, y + y_offset, INK, 50);
+    }
     if !settings.shows_player_hud() {
         return;
     }
-    let y_offset = app.viewport.layout().bottom_offset() - 28.0;
     if health.max_hp() > 40 {
         text(
             vertices,

@@ -1573,7 +1573,9 @@ fn load_clips(
             let info = wav_info(&bytes, cue.spatial)?;
             let predicted = info.frames.saturating_mul(size_of::<kira::Frame>());
             if decoded_bytes.saturating_add(predicted) > MAX_DECODED_BYTES {
-                return Err("audio library exceeds 64 MiB decoded budget".to_owned());
+                return Err(format!(
+                    "audio library exceeds the {MAX_DECODED_BYTES}-byte decoded budget"
+                ));
             }
             let data = StaticSoundData::from_cursor(Cursor::new(bytes))
                 .map_err(|error| format!("{file}: {error}"))?;

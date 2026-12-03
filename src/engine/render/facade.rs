@@ -529,6 +529,53 @@ impl Renderer {
         });
     }
 
+    pub(crate) fn spawn_pistol_casing(
+        &mut self,
+        items: &mut crate::engine::physics::ItemWorld,
+        position: glam::Vec3,
+        velocity: glam::Vec3,
+    ) -> Option<u64> {
+        self.renderer.with_runtime_model_batch(|batch| {
+            items.with_fracture_queries_deferred(|world| {
+                let result = (|| {
+                    let retired = world.reserve_pistol_casing()?;
+                    let _removed = batch.despawn(&retired);
+                    let key = world
+                        .next_fragment_key()
+                        .ok_or("Casing reserve has no key")?;
+                    if !batch.spawn(
+                        key,
+                        crate::engine::rules::pistol::CASING_MODEL,
+                        position.to_array(),
+                        glam::Quat::IDENTITY.to_array(),
+                        1.0,
+                    ) {
+                        return Err("Casing renderer admission failed".into());
+                    }
+                    if let Err(problem) = world.spawn_pistol_fragment(key, position, velocity) {
+                        let _discarded = batch.despawn(&[key]);
+                        return Err(problem);
+                    }
+                    Ok(key)
+                })();
+                result.map_or_else(
+                    |problem: String| {
+                        crate::engine::logging::warn_once("pistol-casing", problem);
+                        None
+                    },
+                    Some,
+                )
+            })
+        })
+    }
+
+    pub(crate) fn clear_pistol_casings(&mut self, items: &mut crate::engine::physics::ItemWorld) {
+        let keys = items.with_fracture_queries_deferred(
+            crate::engine::physics::ItemWorld::retire_pistol_casings,
+        );
+        let _removed = self.despawn_runtime_models(&keys);
+    }
+
     /// Spawns the level's dynamic demonstration objects.
     pub fn set_dynamic_demo(&mut self, level: &LevelDef) -> usize {
         self.renderer.set_dynamic_demo(level)
@@ -1051,6 +1098,28 @@ impl Renderer {
     }
     pub fn clear_blood(&mut self) {
         self.renderer.clear_blood();
+    }
+    pub fn pistol_impact(
+        &mut self,
+        origin: glam::Vec3,
+        segment: glam::Vec3,
+        ignored: &str,
+        fallback_segment: impl FnOnce() -> glam::Vec3,
+    ) -> Option<super::ShotImpact> {
+        self.renderer
+            .pistol_impact(origin, segment, ignored, fallback_segment)
+    }
+    #[must_use]
+    pub fn pistol_static_entity(&self, impact: &super::ShotImpact) -> Option<&str> {
+        self.renderer.pistol_static_entity(impact)
+    }
+    #[must_use]
+    pub fn pistol_mark_count(&self) -> usize {
+        self.renderer.pistol_mark_count()
+    }
+    #[must_use]
+    pub fn pistol_diagnostics(&self) -> serde_json::Value {
+        self.renderer.pistol_diagnostics()
     }
     pub fn emit_blood(&mut self, request: super::BloodEmission) {
         self.renderer.emit_blood(request);

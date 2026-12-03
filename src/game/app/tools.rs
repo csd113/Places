@@ -1,6 +1,10 @@
 //! Native input and physics adapters over the shared map tool state.
 use super::{AppState, FrameLoop};
 use crate::game::input::{Control, pressed_control};
+use crate::{
+    engine::rules::pistol::Trigger,
+    game::pistol::{self, Cue, ToolInput},
+};
 
 impl FrameLoop<'_> {
     pub(super) fn handle_encounter_respawn(&mut self, event: &sdl3::event::Event) -> bool {
@@ -37,19 +41,88 @@ impl FrameLoop<'_> {
         }
     }
     pub(super) fn handle_tool_key(&mut self, event: &sdl3::event::Event) -> bool {
-        if crate::game::input::pressed_key(event).is_some_and(|key| key.name() == "1")
-            && self.window_focused
-            && !self.console.is_open()
-        {
-            return self.game.toggle_tool();
+        if !self.window_focused || self.console.is_open() {
+            return false;
         }
-        false
+        let Some(key) = crate::game::input::pressed_key(event) else {
+            return false;
+        };
+        if let Some(action) = pistol::tool_key(self.game, key) {
+            self.items.input.push_tool_key(action);
+            return true;
+        }
+        key == sdl3::keyboard::Keycode::_1 && self.game.toggle_tool()
     }
 
     pub(super) fn dispatch_tool_click(&mut self, allowed: bool) {
-        if !self.game.tool_equipped() || !self.items.input.take_tool_click(allowed) {
-            return;
+        let mut crowbar_claimed = false;
+        while let Some(action) = self.items.input.take_tool_action(allowed) {
+            match action {
+                ToolInput::ToggleCrowbar => {
+                    let _toggled = self.game.toggle_tool();
+                }
+                ToolInput::TogglePistol => {
+                    let _toggled = self.game.toggle_pistol();
+                }
+                ToolInput::Reload => {
+                    if self.items.world.held().is_none() && self.game.begin_pistol_reload() {
+                        self.pistol_sound(Cue::MagazineOut, None);
+                    }
+                }
+                ToolInput::Click { held: _ }
+                    if self.game.pistol_equipped() && self.items.world.held().is_none() =>
+                {
+                    self.dispatch_pistol_click();
+                }
+                ToolInput::Click { held: _ } if self.game.tool_equipped() => {
+                    if !crowbar_claimed {
+                        crowbar_claimed = true;
+                        self.dispatch_crowbar_click();
+                    }
+                }
+                ToolInput::Click { held } => self.items.input.record_world_click(held),
+            }
         }
+    }
+
+    fn dispatch_pistol_click(&mut self) {
+        let authored = &self.items.authored;
+        let runtime = &self.console_runtime;
+        let shot = pistol::player_click(self.game, &mut self.items.world, self.renderer, |key| {
+            authored
+                .iter()
+                .find(|(item, _, _)| *item == key)
+                .map(|(_, id, _)| id.clone())
+                .or_else(|| runtime.given_identity(key).map(|(id, _)| id.to_string()))
+        });
+        match shot.trigger {
+            Trigger::Ignored => (),
+            Trigger::Empty => self.pistol_sound(Cue::Empty, None),
+            Trigger::Fired => {
+                self.pistol_sound(Cue::Fire, None);
+                if let Some(impact) = &shot.impact {
+                    self.pistol_sound(Cue::Impact, Some(impact.position));
+                }
+            }
+        }
+        if self.trace.will_record("pistol_click") {
+            self.trace.record(
+                "pistol_click",
+                self.load_generation,
+                &serde_json::json!({
+                    "trigger": format!("{:?}", shot.trigger),
+                    "ammo": self.game.pistol_ammo(),
+                    "casing": shot.casing_key,
+                    "impact": shot.impact.as_ref().map(|hit| hit.position.to_array()),
+                    "entity": shot.impact.as_ref().and_then(|hit| hit.character.as_deref()),
+                    "marks": self.renderer.pistol_mark_count(),
+                })
+                .to_string(),
+            );
+        }
+    }
+
+    fn dispatch_crowbar_click(&mut self) {
         self.synchronize_physical_player();
         match crate::game::tools::begin_swing(self.game, &mut self.items.world) {
             Ok(true) => self.trace_world("tool_swing"),
@@ -58,6 +131,30 @@ impl FrameLoop<'_> {
                 self.console.write(problem);
                 self.trace_world("tool_drop_blocked");
             }
+        }
+    }
+
+    pub(super) fn pistol_sound(&mut self, cue: Cue, position: Option<glam::Vec3>) {
+        let played = cue.play(&mut self.audio.system, position);
+        if self.bench.enabled() {
+            self.trace.record(
+                "pistol_sound",
+                self.load_generation,
+                &serde_json::json!({ "cue":cue.id(), "played":played }).to_string(),
+            );
+        }
+    }
+
+    pub(super) fn advance_pistol(&mut self) {
+        if !self.simulation_active() || self.gameplay_controls_blocked() {
+            return;
+        }
+        let cues = self.game.advance_pistol();
+        if cues.inserted {
+            self.pistol_sound(Cue::MagazineIn, None);
+        }
+        if cues.slide_released {
+            self.pistol_sound(Cue::Slide, None);
         }
     }
 

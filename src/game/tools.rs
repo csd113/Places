@@ -6,15 +6,25 @@ use crate::engine::{
     health::{HealthAction, HealthTarget},
     physics::ItemWorld,
     render::Renderer,
+    rules::pistol::{AmmoMode, AmmoReadout, MagazineState},
     spatial::Aabb,
-    tools::ToolSettings,
+    tools::{ToolSettings, ToolViewKind},
 };
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum SelectedTool {
+    #[default]
+    Holstered,
+    Crowbar,
+    Pistol,
+}
 
 #[derive(Default)]
 pub(super) struct PlayerTools {
     serial: Option<(u64, u64)>,
     settings: ToolSettings,
-    equipped: bool,
+    selected: SelectedTool,
+    pub(super) pistol: MagazineState,
     progress: Option<f32>,
     contacted: bool,
     swings: u64,
@@ -31,7 +41,13 @@ impl Game {
         allowed: bool,
         drawable: crate::engine::render::DrawableSize,
     ) -> Option<crate::engine::tools::ToolViewPose> {
-        if !allowed || !self.tool_equipped() {
+        if !allowed {
+            return None;
+        }
+        if self.pistol_equipped() {
+            return super::pistol::view_pose(camera, colour, drawable, &self.tools.pistol);
+        }
+        if !self.tool_equipped() {
             return None;
         }
         let progress = self.tool_progress();
@@ -63,6 +79,7 @@ impl Game {
         );
         let offset = basis.mul_vec3(local);
         Some(crate::engine::tools::ToolViewPose {
+            kind: ToolViewKind::Crowbar,
             grip: Vec3::new(
                 camera.position.x + offset.x,
                 camera.position.y + offset.y,
@@ -83,19 +100,26 @@ impl Game {
         // Cancel a pending hit, retaining the full configured recovery clock.
         self.tools.contacted = true;
     }
-    fn reconcile_tools(&mut self) {
+    pub(super) fn reconcile_tools(&mut self) {
         let serial = (self.entities().generation(), self.reset_count());
         let settings = self.entities().tool_settings();
         if self.tools.serial != Some(serial) || self.tools.settings != settings {
             self.tools = PlayerTools {
                 serial: Some(serial),
                 settings,
-                equipped: settings.crowbar,
+                selected: if settings.pistol {
+                    SelectedTool::Pistol
+                } else if settings.crowbar {
+                    SelectedTool::Crowbar
+                } else {
+                    SelectedTool::Holstered
+                },
                 ..PlayerTools::default()
             };
         }
         if self.player_is_dead() {
             self.tools.progress = None;
+            self.tools.pistol.cancel_reload();
         }
     }
 
@@ -104,16 +128,65 @@ impl Game {
         if !self.tools.settings.crowbar || self.player_is_dead() {
             return false;
         }
-        self.tools.equipped = !self.tools.equipped;
-        if !self.tools.equipped {
-            self.cancel_tool_swing();
-        }
+        self.select_tool(SelectedTool::Crowbar);
         true
+    }
+
+    pub fn toggle_pistol(&mut self) -> bool {
+        self.reconcile_tools();
+        if !self.tools.settings.pistol || self.player_is_dead() {
+            return false;
+        }
+        self.select_tool(SelectedTool::Pistol);
+        true
+    }
+
+    fn select_tool(&mut self, selection: SelectedTool) {
+        self.tools.selected = if self.tools.selected == selection {
+            SelectedTool::Holstered
+        } else {
+            selection
+        };
+        self.cancel_tool_swing();
+        self.tools.pistol.cancel_reload();
+    }
+
+    pub fn pistol_equipped(&mut self) -> bool {
+        self.reconcile_tools();
+        self.tools.selected == SelectedTool::Pistol
+            && !self.player_is_dead()
+            && self.form_model().is_none()
+    }
+
+    pub fn pistol_ammo(&mut self) -> Option<AmmoReadout> {
+        self.reconcile_tools();
+        self.pistol_hud_ammo()
+    }
+
+    #[must_use]
+    pub fn pistol_hud_ammo(&self) -> Option<AmmoReadout> {
+        self.tools
+            .settings
+            .pistol
+            .then(|| self.tools.pistol.readout())
+    }
+
+    /// # Errors
+    /// The current map must grant the player a pistol.
+    pub fn set_pistol_ammo_mode(&mut self, mode: AmmoMode) -> Result<(), String> {
+        self.reconcile_tools();
+        if !self.tools.settings.pistol {
+            return Err("This map does not grant a pistol".into());
+        }
+        self.tools.pistol.set_mode(mode);
+        Ok(())
     }
 
     pub fn tool_equipped(&mut self) -> bool {
         self.reconcile_tools();
-        self.tools.equipped && !self.player_is_dead() && self.form_model().is_none()
+        self.tools.selected == SelectedTool::Crowbar
+            && !self.player_is_dead()
+            && self.form_model().is_none()
     }
 
     pub fn tool_ready(&mut self) -> bool {
@@ -160,7 +233,7 @@ impl Game {
 
     #[must_use]
     pub fn tool_snapshot(&self) -> serde_json::Value {
-        serde_json::json!({"inventory":self.tools.settings.crowbar,"equipped":self.tools.equipped,
+        serde_json::json!({"inventory":self.tools.settings.crowbar,"equipped":self.tools.selected == SelectedTool::Crowbar,
             "progress":self.tools.progress,"swings":self.tools.swings,"contacts":self.tools.contacts,
             "settings":self.tools.settings})
     }

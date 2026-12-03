@@ -42,6 +42,36 @@ pub fn append_player_health(
     }
 }
 
+pub fn append_pistol_ammo(
+    vertices: &mut Vec<Vertex>,
+    ammo: crate::engine::rules::pistol::AmmoReadout,
+    health: &HealthState,
+    settings: &HealthSettings,
+) {
+    let (text, y) = pistol_ammo_label(ammo, health, settings);
+    super::draw_text(vertices, &text, 12.0, y, 1.0, [0.96, 0.94, 0.88]);
+}
+
+pub fn pistol_ammo_label(
+    ammo: crate::engine::rules::pistol::AmmoReadout,
+    health: &HealthState,
+    settings: &HealthSettings,
+) -> (String, f32) {
+    use crate::engine::rules::pistol::AmmoMode;
+    let text = match ammo.mode {
+        AmmoMode::Off => format!("AMMO {} / {}", ammo.loaded, ammo.reserve),
+        AmmoMode::Reserve => format!("AMMO {} / INF", ammo.loaded),
+        AmmoMode::Magazine => format!("AMMO INF / {}", ammo.reserve),
+    };
+    let y = if settings.shows_player_hud() && health.max_hp() <= 40 {
+        let row = health.max_hp().saturating_sub(1) / 20;
+        f32::from(row).mul_add(-18.0, 224.0)
+    } else {
+        224.0
+    };
+    (text, y)
+}
+
 /// Lit-only status shared by native play and the editor's test viewport.
 #[must_use]
 pub fn flashlight_status(settings: &HealthSettings, lit: bool) -> Option<&'static str> {

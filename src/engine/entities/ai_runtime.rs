@@ -347,6 +347,17 @@ impl EntityWorld {
         &self,
         agent: &crate::engine::ai::AiAgent,
     ) -> crate::engine::entity::PoseCue {
+        if self.npc_has_pistol(&agent.instance_id) && !agent.authored_pose() {
+            return crate::engine::entity::PoseCue::Gait {
+                name: if agent.speed_mps > 0.01 {
+                    "pistol_walk"
+                } else {
+                    "pistol_idle"
+                }
+                .into(),
+                speed_mps: agent.speed_mps,
+            };
+        }
         if let Some(cue) = self.encounter_pose(&agent.instance_id, agent.speed_mps) {
             return cue;
         }

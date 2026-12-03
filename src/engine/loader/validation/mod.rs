@@ -117,6 +117,7 @@ fn validate_general(level: &LevelDef) -> Result<(), String> {
         mode.validate()?;
     }
     crate::engine::entities::encounter::validate(level)?;
+    crate::engine::entities::npc_pistol::validate(level)?;
     validate_acoustics(level)?;
     if level.transitions.len() > 256 {
         return Err("Too many level transition destinations".into());
