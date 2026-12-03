@@ -4027,9 +4027,9 @@
     ]
   },
   "environments/office/props/chair.glb": {
-    "sha256": "fc01d3981edd33b85799a970514dd2f1c458e819c3f3cb3764120bba13515d2b",
-    "triangles": 287,
-    "texture_edge": 512,
+    "sha256": "0529faac88d3cad9dace9235dfb61ef06833b54657ec14a548b06550be97b374",
+    "triangles": 292,
+    "texture_edge": 256,
     "identities": [
       "core:chair"
     ],
@@ -7183,7 +7183,7 @@
     ]
   },
   "environments/janitor_closet/models/wet_floor_sign.glb": {
-    "sha256": "e36e1dee53bd567fad01668574910a9d3f63f048d6223e0287ed8527bfb9fe6c",
+    "sha256": "da8408671e5497120a23b8e7ab417ef9b968292f70b33f776c2c550e22428ede",
     "triangles": 288,
     "texture_edge": 512,
     "identities": [
@@ -7192,12 +7192,12 @@
     "bounds_min": [
       -0.1525000035762787,
       2.9802322387695312e-08,
-      -0.17314493656158447
+      -0.17314499616622925
     ],
     "bounds_max": [
       0.1525000035762787,
       0.6104090213775635,
-      0.17314493656158447
+      0.17314499616622925
     ]
   },
   "shared/props/armchair.glb": {
