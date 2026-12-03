@@ -530,6 +530,8 @@ fn resolver_emission(
 pub struct WorldMaterials {
     entries: Vec<GpuMaterial>,
     per_draw: Vec<usize>,
+    /// Only these materials can change reflection mode after installation.
+    reflection_slots: Vec<usize>,
     /// Per entry: the emission animation that material authored, if any.
     animations: Vec<Option<crate::engine::render::common::animation::EmissionAnimation>>,
     stats: WorldMaterialStats,
@@ -660,6 +662,7 @@ impl WorldMaterials {
         let (keys, per_draw) = material_identities(draws, inputs.routing);
         let response_allowed = inputs.lighting.draws_surface_response();
         let mut entries: Vec<GpuMaterial> = Vec::with_capacity(keys.len());
+        let mut reflection_slots = Vec::new();
         let mut animations: Vec<
             Option<crate::engine::render::common::animation::EmissionAnimation>,
         > = Vec::with_capacity(keys.len());
@@ -715,7 +718,11 @@ impl WorldMaterials {
                 stats.response_materials = stats.response_materials.saturating_add(1);
             }
             if uniform.reflection_eligible() {
+                reflection_slots.push(entries.len());
                 stats.reflection_eligible = stats.reflection_eligible.saturating_add(1);
+            } else {
+                // Resolve the inactive mode before the first uniform write.
+                uniform.reflection_mode = 0;
             }
             if scaled_emission.is_emissive() {
                 stats.emission_materials = stats.emission_materials.saturating_add(1);
@@ -776,7 +783,7 @@ impl WorldMaterials {
             } else {
                 cache.fallback()
             };
-            entries.push(GpuMaterial::new(
+            let mut entry = GpuMaterial::new(
                 device,
                 queue,
                 layout,
@@ -788,31 +795,22 @@ impl WorldMaterials {
                     uv_clamped: false,
                 },
                 uniform,
-            ));
-            if let Some(entry) = entries.last_mut() {
-                // The authored mode is only live when the material is eligible
-                // (an active authored reflection with a non-zero weighted
-                // strength); the reference's `reflection_uniforms` returns zero
-                // otherwise, and a capture zeroes it for every material.
-                if !resolved.reflection_eligible() {
-                    entry.authored_reflection_mode = 0;
-                    entry.applied_reflection_mode = 0;
-                    entry.write_reflection_mode(queue, 0);
-                }
-                entry.reflection_plane = *plane;
-            }
+            );
+            entry.reflection_plane = *plane;
+            entries.push(entry);
             animations.push(animation);
         }
         stats.materials = entries.len();
         Self {
             entries,
             per_draw,
+            reflection_slots,
             animations,
             stats,
         }
     }
 
-    /// Applies one frame's reflection modes to every material.
+    /// Applies one frame's reflection modes to eligible materials.
     ///
     /// The reference computes `u_reflect_mode` per draw from the frame's active
     /// plane, the capture flag and whether a probe is resident; here it lives in
@@ -834,7 +832,10 @@ impl WorldMaterials {
         enabled: bool,
         capturing: bool,
     ) {
-        for entry in &mut self.entries {
+        for &slot in &self.reflection_slots {
+            let Some(entry) = self.entries.get_mut(slot) else {
+                continue;
+            };
             let desired = reflection_mode_for(
                 entry.authored_reflection_mode,
                 entry.reflection_plane,
