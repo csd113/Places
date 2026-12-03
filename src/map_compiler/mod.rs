@@ -211,6 +211,9 @@ fn record_phase(phases: &mut Vec<BuildPhase>, phase: impl Into<String>, started:
 pub struct VariantStats {
     /// `off`, `medium` or `full`.
     pub lightmap_quality: String,
+    /// Explicit experimental backend receipt; absent on ordinary or cache-hit bakes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rtx_bake: Option<crate::engine::lighting::transport::RtxBakeReport>,
     /// Static ranges.
     pub mesh_ranges: usize,
     /// Static vertices.
@@ -530,6 +533,7 @@ fn build_inner(
             variant.entries.navigation.clone_from(&navigation_name);
             variant_stats.push(VariantStats {
                 lightmap_quality: variant.lightmap_quality.clone(),
+                rtx_bake: None,
                 mesh_ranges: 0,
                 mesh_vertices: 0,
                 prop_batches: 0,
@@ -1658,8 +1662,14 @@ fn build_variant(
     let mut capture_colours = None;
     report_preparation(quality, &build);
     let mut lightmap_failure = None;
+    let mut rtx_bake = None;
     if let Some(fill) = prepared.fill {
-        match fill_lightmaps_cancellable(&fill, cancelled) {
+        let (outcome, receipt) = crate::engine::lighting::transport::rtx_bake::with_full_request(
+            quality == LightmapQuality::Full,
+            || fill_lightmaps_cancellable(&fill, cancelled),
+        );
+        rtx_bake = receipt;
+        match outcome {
             crate::engine::render::LightmapFillOutcome::Filled(product)
                 if product.lightmaps.pages.is_empty() =>
             {
@@ -1809,6 +1819,7 @@ fn build_variant(
 
     let stats = VariantStats {
         lightmap_quality: quality.name().to_string(),
+        rtx_bake,
         mesh_ranges: build.mesh.ranges.len(),
         mesh_vertices: build.mesh.vertex_count,
         prop_batches: build.batches.len(),

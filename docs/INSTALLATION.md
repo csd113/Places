@@ -434,6 +434,23 @@ Save validated authoring documents atomically, then invoke `places-map-compiler 
 discovery works without `--asset-root`. `BuildRequest.asset_root` should come from
 the same resolver. The default output still uses `project::output_path`.
 
+### Experimental Windows RTX Full bake
+
+On the experimental branch, launch the compiler with `PLACES_BAKE_`backend_used`` set to
+`rtx` to use the NVIDIA Vulkan ray-query device for supported opaque shadow
+rays in the base direct-light stencil. For a fresh comparison, use the same
+editor-saved project and `--variants full --force --json` with a new output and the same
+worker count for both backends. A cache hit runs no lightmap backend.
+
+The CPU is the default. The CPU certifies each hardware blocker,
+and handles misses, unsupported materials, fine-stencil refinement, other
+light layers, bounces and irradiance. An unsupported device or a failed batch
+retires the hardware path and recomputes the phase on the CPU. The separate
+DirectX 12 reflection capture and the exported package format are unchanged.
+The compiler's JSON includes `variant_stats[].rtx_bake` if the opt-in was
+active for a fresh Full bake. Check `backend_used`, the accepted
+blocker count, phase timings, and any fallback reason before interpreting a run.
+
 The [native editor guide](EDITOR.md), included with authoring installs, covers
 source editing and save/build/play.
 Its compiler/player paths can be overridden independently; editor play uses an
