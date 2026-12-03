@@ -2,7 +2,7 @@
 
 **Queue status.** Work on `0.14.0-dev`, on items Connor has approved. Sync to the current branch and check issue status before starting. This file tracks remaining work only; completed entries are preserved in Git history. Item numbers stay stable across cleanups. Keep deferred items deferred. Finding numbers refer to the internal review.
 
-Item 69 (arched entrances) was verified complete at `9e05fba0`. Item 62 is active and precedes lighting issue #64.
+Item 69 (arched entrances) was verified complete at `9e05fba0`. Item 62 (Feltling carry and shared humanoid motions) was completed before lighting issue #64. Santa’s expanded animation set is deferred. Santa retains the original `idle`, `walk`, and `wave` clips.
 
 ## Harness instructions
 
@@ -15,19 +15,6 @@ Item 69 (arched entrances) was verified complete at `9e05fba0`. Item 62 is activ
 ## Release blockers and compact checks
 
 ## Audio, HUD and environment work
-
-### 62. Give all humanoid NPCs the same default animation set
-Finish the Mall stocking Feltling's pickup, walking carry, and placement first. Use the Dot's cloud Blender for animation authoring. Keep the existing mannequin clips and their playback unchanged. Reuse compatible motions, retarget copies when required by another rig, and craft only missing motions. Bind real motions to each current humanoid rig and enforce the same inventory for future rigs:
-
-1. Relaxed idle, weight shift, look around, notice, and turn to face.
-2. Walk, jog, run, start, stop, turn in place, sidestep, and step back.
-3. Crouch down, crouch idle and walk, stand up, ascend and descend stairs, step over a low obstacle, land, and regain balance.
-4. Sit down, seated idle/look/talk, lean forward, and stand up.
-5. Reach and pick up from the floor or a surface; one- and two-handed idle and walking carry; place down, hand over, drop, and throw.
-6. Open and close doors, press buttons, pull levers, operate machines, lean on counters, and stock shelves.
-7. Wave, nod, shake head, point, beckon, shrug, and talk/listen with small gestures.
-
-Eligibility requires a bipedal model with exactly two arms, two legs, and a head. The explicit creature exclusions still apply even if a rig meets the anatomy rule. Tall Guest, ghosts, cats, jumping pumpkins, fish, seagulls, crabs, rats, and cockroaches are excluded from this humanoid standard; retain their creature-specific motions. This does not change the separate ragdoll scope in item 63. The suggested reactions and floor get-up set is not a default requirement; do not remove existing specialized motions. Verify the roster, retargeting and actual motion playback, including hand-to-prop contact and seat height. Do not expose clips a rig cannot play or increase unconditional work for inactive actors. No Mall export or full bake for this check.
 
 ### [GitHub #64: Improve lighting quality and smooth cast-shadow edges](https://github.com/csd113/Places/issues/64)
 Compare matched indoor scenes, reduce cast-edge stair-stepping and shimmer while preserving tight contact shadows and scene mood, and measure runtime cost.
