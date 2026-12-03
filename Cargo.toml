@@ -49,8 +49,9 @@ serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 # compiler and the player's package reader.
 sha2 = "0.11.1"
 # wgpu renderer: device, surface, world geometry and every later pass. Only
-# the native desktop backend of each target is compiled: Metal on macOS,
-# Vulkan on Linux, Direct3D 12 on Windows. The GLES, WebGPU and WebGL backends
+# the native desktop renderer uses Metal on macOS, Vulkan on Linux, and
+# Direct3D 12 on Windows. On Windows the opt-in offline lightmapper can open
+# a separate Vulkan ray-query device; this does not change rendering. The GLES, WebGPU and WebGL backends
 # stay off; `render::wgpu` never falls back to GL. `wgsl` is the shader
 # language the world, decal, post and UI pipelines use.
 wgpu = { version = "30.0.2", default-features = false, features = ["std", "wgsl"] }
@@ -87,7 +88,7 @@ wgpu = { version = "30.0.2", default-features = false, features = ["vulkan", "wg
 wgpu = { version = "30.0.2", default-features = false, features = ["metal", "wgsl"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-wgpu = { version = "30.0.2", default-features = false, features = ["dx12", "wgsl"] }
+wgpu = { version = "30.0.2", default-features = false, features = ["dx12", "vulkan", "wgsl"] }
 
 [lints.rust]
 warnings = "deny"

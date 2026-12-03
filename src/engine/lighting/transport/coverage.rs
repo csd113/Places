@@ -8,6 +8,9 @@ use super::{
     sub, texel_axis,
 };
 
+#[cfg(target_os = "windows")]
+mod rtx;
+
 type DirectSample = DirectLightingSample;
 
 pub(super) fn visibility_key(key: u64, index: usize, visible: u32) -> u64 {
@@ -279,13 +282,21 @@ pub(super) fn direct_pass(
         global,
         taps,
     };
-    let refined = super::parallel_map_init(
-        receivers.len(),
-        workers,
-        cancel,
-        || Vec::with_capacity(8),
-        |intervals, index| pass.refine(index, intervals),
-    )?;
+    #[cfg(target_os = "windows")]
+    let accelerated = rtx::solve(&pass, workers, cancel)?;
+    #[cfg(not(target_os = "windows"))]
+    let accelerated = None;
+    let refined = if let Some(result) = accelerated {
+        result
+    } else {
+        super::parallel_map_init(
+            receivers.len(),
+            workers,
+            cancel,
+            || Vec::with_capacity(8),
+            |intervals, index| pass.refine(index, intervals),
+        )?
+    };
     let rays = refined
         .iter()
         .fold(0_usize, |sum, sample| sum.saturating_add(sample.rays));
@@ -313,7 +324,7 @@ struct FootprintPass<'a> {
 }
 
 impl FootprintPass<'_> {
-    fn sample(
+    fn footprint_receiver(
         &self,
         domain: &Domain<'_>,
         receiver: &TransportReceiver,
@@ -321,7 +332,7 @@ impl FootprintPass<'_> {
         du: f32,
         dv: f32,
         intervals: &mut Vec<(f32, f32)>,
-    ) -> DirectSample {
+    ) -> TransportReceiver {
         let target = add(
             point,
             add(scale(domain.axes.0, du), scale(domain.axes.1, dv)),
@@ -353,14 +364,13 @@ impl FootprintPass<'_> {
         } else {
             geometric_normal
         };
-        let sample = TransportReceiver {
+        TransportReceiver {
             position,
             ray_origin,
             normal,
             attenuation: self.scene.attenuation_at(position),
             ..*receiver
-        };
-        evaluate(self.scene, &sample, self.emitters, self.global, self.taps)
+        }
     }
 
     fn stencil(
@@ -371,37 +381,27 @@ impl FootprintPass<'_> {
         axis: u16,
         intervals: &mut Vec<(f32, f32)>,
     ) -> (DirectSample, bool) {
-        let mut result = DirectSample::default();
-        let mut first_visibility = None;
-        let mut visibility_edge = false;
-        let weight = 1.0 / f32::from(axis.pow(2));
-        for sample_v in 0..axis {
-            for sample_u in 0..axis {
-                let du = ((f32::from(sample_u) + 0.5) / f32::from(axis) - 0.5) * domain.pitch;
-                let dv = ((f32::from(sample_v) + 0.5) / f32::from(axis) - 0.5) * domain.pitch;
-                let sample = self.sample(domain, receiver, point, du, dv, intervals);
-                if let Some(first) = first_visibility {
-                    visibility_edge |= first != sample.visibility;
-                } else {
-                    first_visibility = Some(sample.visibility);
-                }
-                result.rays = result.rays.saturating_add(sample.rays);
-                add_scaled(&mut result.light, &sample.light, weight);
-            }
-        }
-        (result, visibility_edge)
+        integrate_stencil(axis, |u, v| {
+            let sample = self.footprint_receiver(
+                domain,
+                receiver,
+                point,
+                stencil_offset(u, axis, domain.pitch),
+                stencil_offset(v, axis, domain.pitch),
+                intervals,
+            );
+            evaluate(self.scene, &sample, self.emitters, self.global, self.taps)
+        })
     }
 
-    fn refine(&self, index: usize, intervals: &mut Vec<(f32, f32)>) -> DirectSample {
-        let Some(receiver) = self.receivers.get(index) else {
-            return DirectSample::default();
-        };
+    fn footprint(&self, index: usize) -> Option<Footprint<'_>> {
+        let receiver = self.receivers.get(index)?;
         let domain_index = self
             .domains
             .partition_point(|domain| domain.first <= index)
             .saturating_sub(1);
         let Some(domain) = self.domains.get(domain_index) else {
-            return evaluate(self.scene, receiver, self.emitters, self.global, self.taps);
+            return Some(Footprint::Point(receiver));
         };
         let width = usize::try_from(domain.chart.width).unwrap_or(1).max(1);
         let height = usize::try_from(domain.chart.height).unwrap_or(1).max(1);
@@ -441,16 +441,48 @@ impl FootprintPass<'_> {
                     })
             })
         {
-            return DirectSample::default();
+            return None;
         }
-        let axis = if self.taps >= 3 { 4_u16 } else { 2_u16 };
-        // Equal centre/corner silhouettes do not prove uniform coverage:
-        // thin openings and model details can leave lit interior samples.
-        // Retain the complete bounded base stencil. Full refines only a real
-        // visibility difference found within that stencil, integrating the
-        // same physical footprint more accurately without changing density,
-        // filtering direct light or altering uniformly lit/shadowed interiors.
-        let (base, visibility_edge) = self.stencil(domain, receiver, point, axis, intervals);
+        Some(Footprint::Area {
+            domain,
+            receiver,
+            point,
+        })
+    }
+
+    const fn base_axis(&self) -> u16 {
+        if self.taps >= 3 { 4_u16 } else { 2_u16 }
+    }
+
+    fn refine(&self, index: usize, intervals: &mut Vec<(f32, f32)>) -> DirectSample {
+        match self.footprint(index) {
+            None => DirectSample::default(),
+            Some(Footprint::Point(receiver)) => {
+                evaluate(self.scene, receiver, self.emitters, self.global, self.taps)
+            }
+            Some(Footprint::Area {
+                domain,
+                receiver,
+                point,
+            }) => {
+                let (base, edge) =
+                    self.stencil(domain, receiver, point, self.base_axis(), intervals);
+                self.refine_area(domain, receiver, point, intervals, base, edge)
+            }
+        }
+    }
+
+    // The fixed base stencil is evaluated before this exact adaptive rule.
+    // GPU and CPU select the same fine stencil from the same visibility keys.
+    fn refine_area(
+        &self,
+        domain: &Domain<'_>,
+        receiver: &TransportReceiver,
+        point: [f32; 3],
+        intervals: &mut Vec<(f32, f32)>,
+        base: DirectSample,
+        visibility_edge: bool,
+    ) -> DirectSample {
         if self.taps >= 3 && visibility_edge {
             let (fine, _) = self.stencil(domain, receiver, point, 8, intervals);
             // Centred 4x4 and 8x8 quadrature positions are not nested. The
@@ -467,6 +499,43 @@ impl FootprintPass<'_> {
         }
         base
     }
+}
+
+#[derive(Clone, Copy)]
+enum Footprint<'a> {
+    Point(&'a TransportReceiver),
+    Area {
+        domain: &'a Domain<'a>,
+        receiver: &'a TransportReceiver,
+        point: [f32; 3],
+    },
+}
+
+fn stencil_offset(index: u16, axis: u16, pitch: f32) -> f32 {
+    ((f32::from(index) + 0.5) / f32::from(axis) - 0.5) * pitch
+}
+
+fn integrate_stencil(
+    axis: u16,
+    mut at: impl FnMut(u16, u16) -> DirectSample,
+) -> (DirectSample, bool) {
+    let mut result = DirectSample::default();
+    let mut first_visibility = None;
+    let mut visibility_edge = false;
+    let weight = 1.0 / f32::from(axis.pow(2));
+    for v in 0..axis {
+        for u in 0..axis {
+            let sample = at(u, v);
+            if let Some(first) = first_visibility {
+                visibility_edge |= first != sample.visibility;
+            } else {
+                first_visibility = Some(sample.visibility);
+            }
+            result.rays = result.rays.saturating_add(sample.rays);
+            add_scaled(&mut result.light, &sample.light, weight);
+        }
+    }
+    (result, visibility_edge)
 }
 
 /// Legacy chart-local extension retained for analytical callers. Production
