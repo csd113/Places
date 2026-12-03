@@ -6,15 +6,17 @@ mod candidates;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use glam::{Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 
 use super::{SafetyCategory, SafetyFinding, SafetyReport, SafetySeverity, bounds_center};
 use crate::editor::document::ObjectId;
-use crate::engine::level::{LevelDef, LevelSurfaces};
+use crate::engine::gltf::PropModel;
+use crate::engine::level::{LevelDef, LevelSurfaces, PropDef};
 use crate::engine::loader::PropCatalog;
 use crate::engine::materials::AlphaMode;
 use crate::engine::materials::MaterialTable;
 use crate::engine::props::PropAssets;
+use crate::engine::props::extractor_hood;
 use crate::engine::render::SurfaceKind;
 use crate::engine::spatial::Aabb;
 
@@ -105,41 +107,29 @@ pub(super) fn check(
             }
         };
         let matrix = prop.placement_matrix(surfaces.floor_y_at(prop.x, prop.z).unwrap_or(0.0));
-        for submesh in &asset.model.submeshes {
-            let first = usize::try_from(submesh.first_index).unwrap_or(usize::MAX);
-            let end =
-                first.saturating_add(usize::try_from(submesh.index_count).unwrap_or(usize::MAX));
-            let Some(indices) = asset.model.indices.get(first..end) else {
-                continue;
-            };
-            let alpha = prop
-                .material_overrides
-                .get(&submesh.material)
-                .and_then(|material| materials.entry_of(material))
-                .map_or(submesh.alpha.mode, |material| material.alpha.mode);
-            for &[ia, ib, ic] in indices.as_chunks::<3>().0 {
-                let point = |slot| {
-                    asset
-                        .model
-                        .vertices
-                        .get(usize::from(slot))
-                        .map(|vertex| matrix.transform_point3(Vec3::from_array(vertex.pos)))
-                };
-                let (Some(a), Some(b), Some(c)) = (point(ia), point(ib), point(ic)) else {
-                    continue;
-                };
-                if triangles.len() >= MAX_TRIANGLES {
+        let body = (&asset.model, matrix, Some(prop));
+        let duct = extractor_hood::duct(prop).and_then(|duct| {
+            match assets.resolve(extractor_hood::DUCT_PATH) {
+                Ok(stock) => Some((stock, duct.world_transform(matrix))),
+                Err(error) => {
                     incomplete(
                         report,
-                        "Triangle storage limit reached while preparing models; model triangle comparisons were not run.",
+                        &format!("Extractor hood chimney was not examined: {error}"),
                     );
-                    return;
+                    None
                 }
-                if let Some(triangle) =
-                    Triangle::new([a, b, c], Some(index), alpha, submesh.double_sided, false)
-                {
-                    triangles.push(triangle);
-                }
+            }
+        });
+        for piece in std::iter::once(body).chain(
+            duct.as_ref()
+                .map(|(stock, pose)| (&stock.model, *pose, None)),
+        ) {
+            if !append_model_triangles(piece, index, &materials, &mut triangles) {
+                incomplete(
+                    report,
+                    "Triangle storage limit reached while preparing models; model triangle comparisons were not run.",
+                );
+                return;
             }
         }
         if !prop.solid && definition.solid && prop.physics.is_none() {
@@ -168,6 +158,45 @@ pub(super) fn check(
         }
     }
     compare(&mut triangles, report);
+}
+
+fn append_model_triangles(
+    (model, matrix, overrides): (&PropModel, Mat4, Option<&PropDef>),
+    index: usize,
+    materials: &MaterialTable,
+    triangles: &mut Vec<Triangle>,
+) -> bool {
+    for submesh in &model.submeshes {
+        let first = usize::try_from(submesh.first_index).unwrap_or(usize::MAX);
+        let end = first.saturating_add(usize::try_from(submesh.index_count).unwrap_or(usize::MAX));
+        let Some(indices) = model.indices.get(first..end) else {
+            continue;
+        };
+        let alpha = overrides
+            .and_then(|prop| prop.material_overrides.get(&submesh.material))
+            .and_then(|material| materials.entry_of(material))
+            .map_or(submesh.alpha.mode, |material| material.alpha.mode);
+        for &[ia, ib, ic] in indices.as_chunks::<3>().0 {
+            let point = |slot| {
+                model
+                    .vertices
+                    .get(usize::from(slot))
+                    .map(|vertex| matrix.transform_point3(Vec3::from_array(vertex.pos)))
+            };
+            let (Some(a), Some(b), Some(c)) = (point(ia), point(ib), point(ic)) else {
+                continue;
+            };
+            if triangles.len() >= MAX_TRIANGLES {
+                return false;
+            }
+            if let Some(triangle) =
+                Triangle::new([a, b, c], Some(index), alpha, submesh.double_sided, false)
+            {
+                triangles.push(triangle);
+            }
+        }
+    }
+    true
 }
 
 fn architecture(

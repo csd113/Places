@@ -102,11 +102,7 @@ impl CatalogInputs {
             if !level.elevators.is_empty() {
                 pending.extend(crate::engine::elevator::MODEL_IDS.map(str::to_owned));
             }
-            if crate::engine::electrical_panel::present(level) {
-                pending.extend(
-                    crate::engine::electrical_panel::INTERNAL_MODELS.map(|(id, _)| id.to_owned()),
-                );
-            }
+            add_mechanism_entries(level, &mut pending);
         } else if let Some(sky) = &level.sky {
             let _added = pending.insert(sky.texture.trim().into());
         }
@@ -163,6 +159,16 @@ impl CatalogInputs {
         Ok(super::hash::sha256_hex(
             &crate::engine::canonical_json::canonical_json_bytes(self)?,
         ))
+    }
+}
+
+fn add_mechanism_entries(level: &LevelDef, pending: &mut BTreeSet<String>) {
+    use crate::engine::{electrical_panel, props::extractor_hood};
+    if electrical_panel::present(level) {
+        pending.extend(electrical_panel::INTERNAL_MODELS.map(|(id, _)| id.to_owned()));
+    }
+    if extractor_hood::present(level) {
+        let _added = pending.insert(extractor_hood::DUCT_ID.into());
     }
 }
 

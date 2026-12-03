@@ -420,6 +420,11 @@ yaw, pitch and roll preserve deliberate embedded or sideways scenery through
 save/build/play. Snapping never continuously pulls an edited placement back out
 of an intentional intersection.
 
+Place the **Home Extractor Hood** above the **Home Enamel Cooker** using X,
+Y local, Z and Yaw. Set **Chimney** in Properties to the distance from the hood
+underside to the ceiling at Scale 1. At other scales, divide that distance by
+Scale. The chimney adjustment leaves the canopy and duct width unchanged.
+
 Sound emitters have no runtime model. Choose an installed cue, gain, looping,
 play-on-load and enabled state. `Positional` uses the emitter's world position;
 turn it off for level-wide ambience. A cue's ambient/positional policy can be
