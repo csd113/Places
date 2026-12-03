@@ -384,6 +384,157 @@ fn damage_actor(world: &mut EntityWorld, id: &str, hp: u16) -> Result<(), String
         .map_err(|error| error.to_string())
 }
 
+fn add_test_zombie(world: &mut EntityWorld) -> Result<(), String> {
+    let actor = world.spawn_combat_actor("right", "test_zombie", false, None)?;
+    world
+        .encounter
+        .as_mut()
+        .ok_or("encounter missing")?
+        .zombies
+        .push(actor);
+    Ok(())
+}
+
+fn test_zombie_cue(world: &EntityWorld) -> Result<&PoseCue, String> {
+    world
+        .entity_frames()
+        .iter()
+        .find(|frame| frame.instance_id == "test_zombie")
+        .and_then(|frame| frame.cue.as_ref())
+        .ok_or_else(|| "published zombie cue missing".into())
+}
+
+fn player_smack_hits(world: &mut EntityWorld) -> usize {
+    world
+        .take_commands()
+        .iter()
+        .filter(|command| {
+            matches!(
+                command,
+                super::super::WorldCommand::PlayerHealth {
+                    action: HealthAction::Damage { hp: 1 }
+                }
+            )
+        })
+        .count()
+}
+
+// Protects the missed-contact regression when a step crosses both the marker
+// and recovery. Reuse a single in-memory actor and the real published cue and
+// health command; no renderer, assets, full map or real-time delay.
+#[test]
+fn zombie_contact_is_published_once_even_when_a_step_skips_recovery() -> Result<(), String> {
+    let definition = level()?;
+    for delta in [0.16, 1.1] {
+        let mut world = EntityWorld::from_level(&definition);
+        add_test_zombie(&mut world)?;
+        let player = Vec3::X * 1.8;
+        step(&mut world, 0.01, player);
+        assert_eq!(
+            player_smack_hits(&mut world),
+            0,
+            "admission starts the wind-up"
+        );
+        let mut contacts = 0_usize;
+        for _ in 0_u8..4 {
+            step(&mut world, delta, player);
+            let hits = player_smack_hits(&mut world);
+            if hits != 0 {
+                assert_eq!(hits, 1);
+                assert!(matches!(test_zombie_cue(&world)?, PoseCue::ZombieGait {
+                    speed_mps: _, swing_progress: Some(progress), flinch_progress: _
+                } if progress.to_bits() == SMACK_CONTACT.to_bits()));
+                contacts = contacts.saturating_add(hits);
+                break;
+            }
+        }
+        assert_eq!(contacts, 1, "a crossing hits even if the swing expired");
+        step(&mut world, 0.01, player);
+        assert_eq!(
+            player_smack_hits(&mut world),
+            0,
+            "the contact cannot repeat"
+        );
+
+        world.reset_runtime();
+        add_test_zombie(&mut world)?;
+        step(&mut world, 0.01, player);
+        assert_eq!(
+            player_smack_hits(&mut world),
+            0,
+            "reused identity has a fresh wind-up"
+        );
+        step(&mut world, 0.36, Vec3::X * 3.0);
+        assert!(matches!(test_zombie_cue(&world)?, PoseCue::ZombieGait {
+            speed_mps: _, swing_progress: Some(progress), flinch_progress: _
+        } if progress.to_bits() == SMACK_CONTACT.to_bits()));
+        assert_eq!(
+            player_smack_hits(&mut world),
+            0,
+            "range is evaluated at contact"
+        );
+        step(&mut world, 0.03, player);
+        assert_eq!(
+            player_smack_hits(&mut world),
+            0,
+            "returning cannot revive a missed swing"
+        );
+    }
+    Ok(())
+}
+
+// Protects the frame handoff when damage comes in after simulation has
+// published, and ensures the next smack still reaches its original contact.
+// One synthetic zombie and four ticks exercise both paths.
+#[test]
+fn accepted_zombie_damage_layers_over_chase_and_an_ongoing_swing() -> Result<(), String> {
+    let mut world = EntityWorld::from_level(&level()?);
+    add_test_zombie(&mut world)?;
+    let distant_player = Vec3::X * 3.0;
+    step(&mut world, 0.01, distant_player);
+    damage_actor(&mut world, "test_zombie", 1)?;
+    assert!(matches!(test_zombie_cue(&world)?, PoseCue::ZombieGait {
+        speed_mps: _, swing_progress: None, flinch_progress: Some(progress)
+    } if progress.to_bits() == 0.0_f32.to_bits()));
+    assert_eq!(
+        world
+            .ai
+            .agent("test_zombie")
+            .ok_or("missing zombie")?
+            .navigation_goal,
+        Some(distant_player)
+    );
+
+    let nearby_player = Vec3::X * 1.8;
+    step(&mut world, 0.01, nearby_player);
+    step(&mut world, 0.17, nearby_player);
+    let PoseCue::ZombieGait {
+        speed_mps: _,
+        swing_progress: before,
+        flinch_progress: _,
+    } = *test_zombie_cue(&world)?
+    else {
+        return Err("swing missing".into());
+    };
+    assert!(before.is_some());
+    assert_eq!(player_smack_hits(&mut world), 0);
+    damage_actor(&mut world, "test_zombie", 1)?;
+    assert!(matches!(test_zombie_cue(&world)?, PoseCue::ZombieGait {
+        speed_mps: _, swing_progress, flinch_progress: Some(progress)
+    } if *swing_progress == before && progress.to_bits() == 0.0_f32.to_bits()));
+
+    step(&mut world, 0.17, nearby_player);
+    assert_eq!(
+        player_smack_hits(&mut world),
+        1,
+        "flinch does not delay contact"
+    );
+    assert!(matches!(test_zombie_cue(&world)?, PoseCue::ZombieGait {
+        speed_mps: _, swing_progress: Some(swing), flinch_progress: Some(_)
+    } if swing.to_bits() == SMACK_CONTACT.to_bits()));
+    Ok(())
+}
+
 fn same_tick_duel(companion_damage: u16) -> Result<EntityWorld, String> {
     let mut world = EntityWorld::from_level(&level()?);
     let mut encounter = world.encounter.take().ok_or("encounter missing")?;
