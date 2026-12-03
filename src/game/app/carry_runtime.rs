@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use glam::{EulerRot, Mat4, Quat, Vec3};
 
 use super::FrameLoop;
-use crate::engine::entities::carry::{GRIP_ALIGNMENT_SECONDS, grip_alignment_weight};
+use crate::engine::entities::carry::{
+    GRIP_ALIGNMENT_SECONDS, floor_bell_grip_target, grip_alignment_weight,
+};
 use crate::engine::{
     collision::WallAabb,
     level::LevelDef,
@@ -195,7 +197,11 @@ impl ContactMotion {
         let Some(weight) = self.bell_reach_weight(renderer, actor, clip) else {
             return false;
         };
-        let item = Mat4::from_rotation_translation(loose.rotation, loose.position);
+        let item = if clip == "pick_up_floor" {
+            floor_bell_grip_target(loose)
+        } else {
+            Mat4::from_rotation_translation(loose.rotation, loose.position)
+        };
         renderer
             .fit_feltling_bell_reach(actor, grip, item, weight)
             .is_some_and(|error| error <= 0.02)

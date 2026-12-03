@@ -5158,6 +5158,10 @@ mod aim_tests;
 mod clip_selection_tests;
 
 #[cfg(test)]
+#[path = "../../tests/humanoid_motion_contract.rs"]
+mod humanoid_motion_contract_tests;
+
+#[cfg(test)]
 #[path = "../../tests/character_ownership.rs"]
 mod ownership_tests;
 
