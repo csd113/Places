@@ -10,6 +10,8 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use crate::engine::materials::AlphaMode;
+use crate::engine::runtime_work::RuntimeWork;
+use rayon::prelude::{IndexedParallelIterator, IntoParallelRefIterator, ParallelIterator};
 use wgpu::util::DeviceExt as _;
 
 use super::super::{
@@ -394,6 +396,7 @@ impl HardwareQueries {
         &self,
         scene: &TransportScene,
         inputs: &[Option<FiniteShadowRay>],
+        executor: &RuntimeWork,
         report: &mut RtxBakeReport,
         cancel: Option<&AtomicBool>,
     ) -> Result<Vec<bool>, String> {
@@ -410,16 +413,30 @@ impl HardwareQueries {
             }
             let candidates = self.dispatch(tile, report)?;
             let started = Instant::now();
-            for (ray, candidate) in tile.iter().zip(candidates) {
-                let certified = candidate != MISS
-                    && ray.is_some_and(|segment| self.proof.certifies(scene, segment, candidate));
-                if certified {
-                    report.certified_blockers = report.certified_blockers.saturating_add(1);
-                } else {
-                    report.query_cpu_fallbacks = report.query_cpu_fallbacks.saturating_add(1);
-                }
-                result.push(certified);
-            }
+            let certify = |(ray, candidate): (&Option<FiniteShadowRay>, u32)| {
+                candidate != MISS
+                    && ray.is_some_and(|segment| self.proof.certifies(scene, segment, candidate))
+            };
+            // Ordered indexed collection preserves the original GPU slot order.
+            // Reuse the pass's bounded CPU pool rather than starting new workers.
+            let certified: Vec<_> = if tile.len() >= 256
+                && let Some(pool) = executor.pool()
+            {
+                pool.install(|| {
+                    tile.par_iter()
+                        .zip(candidates.par_iter().copied())
+                        .map(certify)
+                        .collect()
+                })
+            } else {
+                tile.iter().zip(candidates).map(certify).collect()
+            };
+            let admitted = certified.iter().filter(|blocked| **blocked).count();
+            report.certified_blockers = report.certified_blockers.saturating_add(admitted);
+            report.query_cpu_fallbacks = report
+                .query_cpu_fallbacks
+                .saturating_add(tile.len().saturating_sub(admitted));
+            result.extend(certified);
             report.exact_resolve_ms += ms(started);
             report.query_rays = report.query_rays.saturating_add(tile.len());
             report.batches = report.batches.saturating_add(1);
