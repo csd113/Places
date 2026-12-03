@@ -1748,15 +1748,18 @@ impl DynamicScene {
             return false;
         }
         let probe = position.map(Vec3::from_array);
-        if object.lighting_probe != probe || object.lighting_bounds != bounds {
+        let probe_changed = object.lighting_probe != probe;
+        if probe_changed {
             object.lighting_probe = probe;
-            object.lighting_bounds = bounds;
             object.center_light_key = None;
+            object.probe_valid = false;
+        }
+        if probe_changed || object.lighting_bounds != bounds {
+            object.lighting_bounds = bounds;
             object.lighting_refresh_key = None;
             object.spatial_lighting = None;
             object.spatial_key = None;
-            object.probe_valid = false;
-            object.static_rays = super::light_transport::EntityStaticRayCache::default();
+            object.static_rays.invalidate_receiver_shape();
         }
         true
     }

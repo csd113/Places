@@ -2154,11 +2154,9 @@ impl EntityWorld {
                 .iter()
                 .flat_map(|door| door.colliders().iter().copied()),
         );
-        self.door_colliders.extend(
-            self.elevators
-                .iter()
-                .flat_map(crate::engine::elevator::Elevator::colliders),
-        );
+        for elevator in &self.elevators {
+            elevator.visit_colliders(|collider| self.door_colliders.push(collider));
+        }
         self.door_colliders.extend(
             self.fixed_mechanisms
                 .electrical_panels

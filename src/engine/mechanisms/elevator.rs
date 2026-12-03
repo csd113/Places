@@ -592,15 +592,7 @@ impl Elevator {
             .enumerate()
             .filter(|(_, stop)| stop.is_landing())
         {
-            self.visit_cabin_colliders(
-                stop.y,
-                if landing == self.at {
-                    self.opening
-                } else {
-                    0.0
-                },
-                &mut visit,
-            );
+            self.visit_cabin_colliders(stop.y, self.landing_opening(landing), &mut visit);
         }
         for (i, stop) in self
             .def
@@ -619,11 +611,7 @@ impl Elevator {
                 visit(self.box_collider_at(stop.y, [x0, -0.012, -0.105], [x1, 2.23, 0.025]));
             }
             visit(self.box_collider_at(stop.y, [-0.715, DOOR_HEIGHT, -0.15], [0.715, 2.29, 0.24]));
-            let opening = if i == self.at && self.phase != Phase::Moving {
-                self.opening
-            } else {
-                0.0
-            };
+            let opening = self.landing_opening(i);
             for side in [-1.0, 1.0] {
                 visit(self.leaf(stop.y, side, LANDING_DOOR_Z, opening));
             }
@@ -664,6 +652,22 @@ impl Elevator {
             max[1] - min[1],
         )
     }
+    pub(crate) const fn landing_opening(&self, landing: usize) -> f32 {
+        if landing == self.at && !matches!(self.phase, Phase::Moving) {
+            self.opening
+        } else {
+            0.0
+        }
+    }
+
+    pub(crate) const fn door_prompt(&self) -> &'static str {
+        match self.phase {
+            Phase::Closed | Phase::Closing => "Open doors",
+            Phase::Open | Phase::Opening => "Close doors",
+            Phase::Moving | Phase::Loading => "Doors locked during travel",
+        }
+    }
+
     #[must_use]
     pub fn controls(&self) -> Vec<Interactable> {
         let mut controls = Vec::new();
@@ -688,16 +692,11 @@ impl Elevator {
                 ));
             }
         }
-        let prompt = match self.phase {
-            Phase::Closed | Phase::Closing => "Open doors",
-            Phase::Open | Phase::Opening => "Close doors",
-            Phase::Moving | Phase::Loading => "Doors locked during travel",
-        };
         let mut doors = self.control(
             self.at,
             true,
             [0.94, self.y + door_button_height(usize::from(row)), 0.40],
-            prompt,
+            self.door_prompt(),
         );
         doors.id = format!("@elevator:{}:door", self.def.id);
         controls.push(doors);

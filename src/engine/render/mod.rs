@@ -24,7 +24,7 @@
 mod common;
 pub(crate) use common::canonical_props::share_canonical_props;
 #[cfg(test)]
-pub(crate) use common::elevators::{Part as ElevatorPart, parts as elevator_parts};
+pub(crate) use common::elevators::fixed_landings as elevator_landings;
 pub use common::prop_vertices::PropVertices;
 pub(crate) use common::props::override_material_textures as override_prop_textures;
 pub(crate) use common::props::{PropDraw, PropDraws, plan_prop_draws};
