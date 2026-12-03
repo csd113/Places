@@ -204,6 +204,23 @@
       "license": "MIT",
       "archive": "original",
       "recipe": "assets/references/audio/authoring/pistol.py"
+    },
+    {
+      "id": "places_christmas_motion_exports",
+      "title": "Places Christmas music box and sleigh bells WAV exports",
+      "archive": "git",
+      "repository": "https://github.com/csd113/Places",
+      "commit": "4cde64c318e7a8c2d74efadc039858313f7d9d84",
+      "notice": "The frozen source files are the WAVs first committed with Christmas shop motion audio."
+    },
+    {
+      "id": "places_glass_shatter_export",
+      "title": "Places glass shatter WAV export",
+      "archive": "git",
+      "repository": "https://github.com/csd113/Places",
+      "commit": "850f9b3ebc7b7919d0693cc2ce4eec9527645cab",
+      "rms_full_scale": 32767,
+      "notice": "The frozen source is the WAV first committed with breakable glass bottles. Mall integration ae9559590cd91fc6fcf7725191674c1eae3a2af6 retains the same blob."
     }
   ],
   "clips": [
@@ -778,6 +795,69 @@
       "source_file": "pistol_casing",
       "sample_rate": 22050,
       "expected_sha256": "8215ed60a895adc81f4b6d49af006214b0fddd88bbde21b1147c229c28a4bb19"
+    },
+    {
+      "file": "christmas_music_box_wind/01.wav",
+      "source": "places_christmas_motion_exports",
+      "source_file": "assets/audio/christmas_music_box_wind/01.wav",
+      "sample_rate": 16000,
+      "expected_sha256": "0b75cc7afb8ecb7ac8c689c8610c71ab6c12a2ada7ddc57055e6fb1ef69e4382"
+    },
+    {
+      "file": "christmas_music_box_run_down/01.wav",
+      "source": "places_christmas_motion_exports",
+      "source_file": "assets/audio/christmas_music_box_run_down/01.wav",
+      "sample_rate": 8000,
+      "expected_sha256": "9edce08173704c33d6b52ef55559a10eaed3b67d53d443ec22a8207abc9e8d3f"
+    },
+    {
+      "file": "christmas_sleigh_jingle_soft/01.wav",
+      "source": "places_christmas_motion_exports",
+      "source_file": "assets/audio/christmas_sleigh_jingle_soft/01.wav",
+      "sample_rate": 16000,
+      "expected_sha256": "38f2bd13f4fdab0fcf0f3df0354ab52b1d251d8655748566fa2450da2572a38a"
+    },
+    {
+      "file": "christmas_sleigh_jingle_soft/02.wav",
+      "source": "places_christmas_motion_exports",
+      "source_file": "assets/audio/christmas_sleigh_jingle_soft/02.wav",
+      "sample_rate": 16000,
+      "expected_sha256": "31b97781c27aaf5dace48583350b97cbb8a98e1a9aa472878bf8514a309f3db9"
+    },
+    {
+      "file": "christmas_sleigh_jingle_soft/03.wav",
+      "source": "places_christmas_motion_exports",
+      "source_file": "assets/audio/christmas_sleigh_jingle_soft/03.wav",
+      "sample_rate": 16000,
+      "expected_sha256": "03a3d69e4b9a9f59f6ef06f9a6c6aa43be493048775cf385b86889c40f7e9adf"
+    },
+    {
+      "file": "christmas_sleigh_jingle_firm/01.wav",
+      "source": "places_christmas_motion_exports",
+      "source_file": "assets/audio/christmas_sleigh_jingle_firm/01.wav",
+      "sample_rate": 16000,
+      "expected_sha256": "d8e53c725bf4fbc5fd353ca034c539346d739a8d7dbe942a4927e3be486b6977"
+    },
+    {
+      "file": "christmas_sleigh_jingle_firm/02.wav",
+      "source": "places_christmas_motion_exports",
+      "source_file": "assets/audio/christmas_sleigh_jingle_firm/02.wav",
+      "sample_rate": 16000,
+      "expected_sha256": "c7eb861b8c563a6ffe348abc5b79fad095d556424ffecac595005c029e064ee2"
+    },
+    {
+      "file": "christmas_sleigh_jingle_firm/03.wav",
+      "source": "places_christmas_motion_exports",
+      "source_file": "assets/audio/christmas_sleigh_jingle_firm/03.wav",
+      "sample_rate": 16000,
+      "expected_sha256": "e07ca409fbc70ebabfe623c31f8b6522553e2abb9e2f6e271ccceebaf0aa4478"
+    },
+    {
+      "file": "prop_glass_shatter/01.wav",
+      "source": "places_glass_shatter_export",
+      "source_file": "assets/audio/prop_glass_shatter/01.wav",
+      "sample_rate": 16000,
+      "expected_sha256": "702e5ea732892a1634607acc6aa5a6bd5cda38246aee4868bac67b6e447fec43"
     }
   ]
 }
