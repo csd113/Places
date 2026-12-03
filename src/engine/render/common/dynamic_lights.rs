@@ -6,7 +6,7 @@
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct ContactShadowUniform {
     pub position_floor: [f32; 4],
-    pub half_height: [f32; 4],
+    pub radius_height: [f32; 4],
     pub incoming: [f32; 4],
     pub receiver_plane: [f32; 4],
 }
@@ -14,7 +14,7 @@ pub struct ContactShadowUniform {
 impl ContactShadowUniform {
     pub const ZERO: Self = Self {
         position_floor: [0.0; 4],
-        half_height: [0.0; 4],
+        radius_height: [0.0; 4],
         incoming: [0.0; 4],
         receiver_plane: [0.0; 4],
     };
@@ -24,7 +24,7 @@ impl From<crate::engine::lighting::contact_shadows::ContactShadow> for ContactSh
     fn from(shadow: crate::engine::lighting::contact_shadows::ContactShadow) -> Self {
         Self {
             position_floor: shadow.position_floor,
-            half_height: shadow.half_height,
+            radius_height: shadow.radius_height,
             incoming: shadow.incoming,
             receiver_plane: shadow.receiver_plane,
         }
