@@ -2,14 +2,32 @@
 //! unrestricted point light through closed stock. This tiny CPU check covers
 //! rotated/elevated cars, their real eased seal and the packed GPU ABI; it has
 //! no assets, device, scene preparation or map bake.
+use crate::engine::lighting::elevator::{cabin_light, landing_light_probe};
 use crate::engine::{
     elevator::{Elevator, ElevatorDef, Phase, Stop},
-    render::{
-        common::elevators::cabin_lights,
-        wgpu::world::{DynamicLightsUniform, GpuDynamicLight},
-    },
+    render::wgpu::world::{DynamicLightsUniform, GpuDynamicLight},
 };
 use glam::Vec3;
+
+fn cabin_lights(
+    elevator: &Elevator,
+) -> Vec<crate::engine::lighting::attached_lights::DynamicLight> {
+    elevator
+        .def
+        .stops
+        .iter()
+        .enumerate()
+        .filter(|(_, stop)| stop.is_landing())
+        .map(|(index, stop)| {
+            cabin_light(
+                &elevator.def,
+                index,
+                stop.y,
+                elevator.landing_opening(index),
+            )
+        })
+        .collect()
+}
 
 #[test]
 fn cabin_light_keeps_the_interior_on_and_tracks_the_actual_seal() -> Result<(), String> {
@@ -83,8 +101,7 @@ fn cabin_light_keeps_the_interior_on_and_tracks_the_actual_seal() -> Result<(), 
     assert_eq!(std::mem::size_of::<GpuDynamicLight>(), 112);
     assert_eq!(std::mem::offset_of!(DynamicLightsUniform, lights), 16);
     assert_eq!(std::mem::offset_of!(DynamicLightsUniform, flashlight), 912);
-    let receiver =
-        crate::engine::lighting::elevator::landing_light_probe(&elevator, [7.0, 4.0, -3.0]);
+    let receiver = landing_light_probe(&elevator.def, 4.0);
     assert!(
         receiver.distance(definition.point(0.0, 5.1, -0.35)) < 0.0001,
         "A sealed ride must retain the fixed landing receiver"
@@ -121,9 +138,7 @@ fn assert_unselected_cabin_lighting(mut elevator: Elevator, receiver: Vec3) -> R
     assert!((lower.half_gap + 0.004).abs() < 0.00001);
     assert!((upper.half_gap - 0.3365).abs() < 0.00001);
     assert!(
-        crate::engine::lighting::elevator::landing_light_probe(&elevator, [7.0, 4.0, -3.0],)
-            .distance(receiver)
-            < 0.0001,
+        landing_light_probe(&elevator.def, 4.0).distance(receiver) < 0.0001,
         "Unselected fixed cabins retain their own real landing receiver"
     );
     Ok(())
@@ -250,5 +265,32 @@ fn receiver_triangle() -> crate::engine::gltf::PropModel {
         triangles: 1,
         materials: 1,
         ..PropModel::default()
+    }
+}
+
+/// Opening previously let the anchor outside the exposed steel into a jamb.
+/// This protects both sliding directions and the thin lip left at full travel.
+#[test]
+fn moving_door_light_anchors_stay_inside_the_jambs() {
+    use crate::engine::{
+        elevator::{DOOR_LEAF_WIDTH, door_leaf_x},
+        lighting::elevator::{JAMB_CLEAR_HALF_WIDTH, leaf_receiver_bounds},
+    };
+
+    for opening in [0.0, 0.18, 0.5, 1.0] {
+        for side in [-1.0, 1.0] {
+            let x = door_leaf_x(side, opening);
+            let bound = leaf_receiver_bounds(-0.01, 0.01, x);
+            let [low, _, _] = bound.min;
+            let [high, _, _] = bound.max;
+            assert!(
+                0.0 <= low
+                    && low < high
+                    && high <= DOOR_LEAF_WIDTH
+                    && x + low > -JAMB_CLEAR_HALF_WIDTH
+                    && x + high < JAMB_CLEAR_HALF_WIDTH,
+                "Samples must stay on exposed stock at {opening} opening on side {side}"
+            );
+        }
     }
 }

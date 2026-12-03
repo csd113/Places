@@ -1098,7 +1098,8 @@ impl GpuDynamicLight {
             // Both finished frame faces meet their wall planes: cabin Z=.36,
             // hall Z=0. The clear rebate is .688 m either side of the sill.
             result.enclosure_bounds = [WIDTH * 0.5, HEIGHT, DEPTH, 0.360];
-            result.enclosure_portal = [0.688, 0.012, DOOR_HEIGHT, 0.688];
+            let jamb = crate::engine::lighting::elevator::JAMB_CLEAR_HALF_WIDTH;
+            result.enclosure_portal = [jamb, 0.012, DOOR_HEIGHT, jamb];
             result.enclosure_doors = [
                 CABIN_DOOR_Z + LEAF_SURFACE_BACK,
                 CABIN_DOOR_Z + LEAF_SURFACE_FRONT,
@@ -1179,26 +1180,23 @@ pub struct DynamicLightsUniform {
 impl DynamicLightsUniform {
     /// Packs the shared light state once for all render targets.
     #[must_use]
-    pub fn with_flashlight(
-        lights: &DynamicLightSet,
+    pub fn with_flashlight<'a>(
+        lights: impl IntoIterator<Item = &'a crate::engine::render::common::DynamicLight>,
         flashlight: Option<crate::engine::render::common::Flashlight>,
     ) -> Self {
-        let mut uniform = Self::new(lights);
+        let mut uniform = Self::zeroed();
         uniform.flashlight = GpuFlashlight::new(flashlight);
+        for (slot, light) in uniform.lights.iter_mut().zip(lights) {
+            *slot = GpuDynamicLight::new(light);
+            uniform.count = uniform.count.saturating_add(1);
+        }
         uniform
     }
 
     /// Packs one frame's light set; every unused slot stays zero.
     #[must_use]
     pub fn new(lights: &DynamicLightSet) -> Self {
-        let mut uniform = Self::zeroed();
-        let live = lights.lights();
-        let count = live.len().min(MAX_DYNAMIC_LIGHTS);
-        uniform.count = u32::try_from(count).unwrap_or(u32::MAX);
-        for (slot, light) in uniform.lights.iter_mut().zip(live.iter()) {
-            *slot = GpuDynamicLight::new(light);
-        }
-        uniform
+        Self::with_flashlight(lights.lights(), None)
     }
 }
 
