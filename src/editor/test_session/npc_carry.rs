@@ -1,7 +1,7 @@
 //! Real actor loose-prop ownership in the private Quick Test world.
 use std::collections::BTreeMap;
 
-use glam::{EulerRot, Mat4, Quat, Vec3};
+use glam::{Mat4, Vec3};
 
 use crate::engine::{
     ai::{authoring::UsePoint, controller::OperationToken},
@@ -11,7 +11,9 @@ use crate::engine::{
 };
 use crate::game::{
     Game,
-    app::carry_runtime::{ContactMotion, GripAlignment, OwnedItemReset},
+    app::carry_runtime::{
+        CarryPlacement, ContactMotion, GripAlignment, OwnedItemReset, authored_grip, contact_clip,
+    },
 };
 
 struct Pickup {
@@ -39,30 +41,13 @@ pub(super) struct Carry {
     use_contacts: BTreeMap<OperationToken, UsePoint>,
 }
 
-fn grip(def: &CarryDef) -> Mat4 {
-    let [x, y, z] = def.rotation_degrees.map(f32::to_radians);
-    Mat4::from_rotation_translation(
-        Quat::from_euler(EulerRot::XYZ, x, y, z),
-        Vec3::from_array(def.offset),
-    )
-}
-
 fn point(renderer: &Renderer, actor: &str, def: &CarryDef) -> Option<Vec3> {
     Some(
         renderer
             .character_socket_transform(actor, &def.socket)?
-            .mul_mat4(&grip(def))
+            .mul_mat4(&authored_grip(def))
             .transform_point3(Vec3::ZERO),
     )
-}
-
-fn contact_clip(game: &Game, actor: &str, prefix: &str) -> bool {
-    game.entity_frames()
-        .iter()
-        .find(|frame| frame.instance_id == actor)
-        .and_then(|frame| frame.cue.as_ref())
-        .and_then(crate::engine::entity::PoseCue::clip_name)
-        .is_some_and(|name| name.starts_with(prefix))
 }
 
 impl Carry {
@@ -93,8 +78,12 @@ impl Carry {
                     .into(),
             );
         }
-        if !contact_clip(game, actor, "pick_up_")
-            || !renderer.character_has_clip(actor, &def.idle_clip)
+        let Some(clip) = contact_clip(game, renderer, actor, "pick_up_") else {
+            return Err(
+                "Quick Test pickup requires a playable contact clip on the actor rig.".into(),
+            );
+        };
+        if !renderer.character_has_clip(actor, &def.idle_clip)
             || !renderer.character_has_clip(actor, &def.walk_clip)
         {
             return Err(
@@ -105,13 +94,17 @@ impl Carry {
         let Some(pos) = point(renderer, actor, def) else {
             return Err("Quick Test pickup could not resolve its posed hand socket.".into());
         };
+        let mut motion = ContactMotion::new(pos);
+        if game.entities().ai_feltling_bells(token, &item) {
+            motion.use_bell_window(clip);
+        }
         let _previous = self.pickups.insert(
             actor.into(),
             Pickup {
                 token,
                 item,
                 def: def.clone(),
-                motion: ContactMotion::new(pos),
+                motion,
             },
         );
         Ok(())
@@ -130,15 +123,18 @@ impl Carry {
         let Some(held) = self.held.get_mut(actor).filter(|held| held.token == token) else {
             return Ok(());
         };
-        if !contact_clip(game, actor, "set_down_") {
+        let Some(clip) = contact_clip(game, renderer, actor, "set_down_") else {
             return Err("Quick Test set-down requires a posed contact clip.".into());
-        }
+        };
         if let Some(pos) = point(renderer, actor, &held.def) {
             let mut motion = ContactMotion::new(pos);
             motion.expect_placement(
                 contact,
                 game.entities().ai_feltling_tabletop(token, contact.y),
             );
+            if game.entities().ai_feltling_bells(token, &held.item) {
+                motion.use_bell_window(clip);
+            }
             held.putdown = Some(motion);
         }
         Ok(())
@@ -194,29 +190,45 @@ impl Carry {
             }
             let (_, rotation, position) =
                 socket.mul_mat4(&held.local).to_scale_rotation_translation();
-            let _moved =
-                renderer.set_runtime_model_pose(held.key, position.to_array(), rotation.to_array());
-            game.entities_mut()
-                .observe_carried_pose(&held.item, position);
+            let mut pose = ItemPose { position, rotation };
             let live = game.entities().ai().operation_valid(held.token);
+            let source = self.sources.get(&held.item).map(|(_, reset)| reset);
             let placing = game.entities().ai().operation_running(held.token)
-                && contact_clip(game, actor, "set_down_")
-                && held.putdown.as_mut().is_some_and(|motion| {
-                    let pos = socket
-                        .mul_mat4(&grip(&held.def))
-                        .transform_point3(Vec3::ZERO);
-                    motion.at_contact(pos, dt)
+                && contact_clip(game, renderer, actor, "set_down_").is_some_and(|clip| {
+                    let Some((motion, original)) = held.putdown.as_mut().zip(source) else {
+                        return false;
+                    };
+                    let placement = CarryPlacement {
+                        actor,
+                        socket: &held.def.socket,
+                        grip: held.local,
+                        authored_position: socket
+                            .mul_mat4(&authored_grip(&held.def))
+                            .transform_point3(Vec3::ZERO),
+                        original,
+                    };
+                    motion
+                        .update_placement(renderer, world, &placement, clip, dt)
+                        .is_some_and(|(displayed, ready)| {
+                            pose = displayed;
+                            ready
+                        })
                 });
+            let _moved = renderer.set_runtime_model_pose(
+                held.key,
+                pose.position.to_array(),
+                pose.rotation.to_array(),
+            );
+            game.entities_mut()
+                .observe_carried_pose(&held.item, pose.position);
             if (!live || placing)
-                && let Some((_, reset)) = self.sources.get(&held.item)
-                && reset
-                    .restore(world, held.key, Some(ItemPose { position, rotation }))
-                    .is_ok()
+                && let Some(reset) = source
+                && reset.restore(world, held.key, Some(pose)).is_ok()
             {
                 released.push(actor.clone());
                 crate::engine::logging::info(format_args!(
                     "[quick-test carry] physical release: {actor} {} {} {:?} contact={placing}",
-                    held.item, held.key, position,
+                    held.item, held.key, pose.position,
                 ));
             }
         }
@@ -234,11 +246,12 @@ impl Carry {
         &mut self,
         game: &mut Game,
         world: &mut ItemWorld,
-        renderer: &Renderer,
+        renderer: &mut Renderer,
         dt: f32,
     ) {
         self.pickups.retain(|actor, req| {
-            game.entities().ai().operation_valid(req.token) && contact_clip(game, actor, "pick_up_")
+            game.entities().ai().operation_valid(req.token)
+                && contact_clip(game, renderer, actor, "pick_up_").is_some()
         });
         let ready: Vec<_> = self
             .pickups
@@ -251,8 +264,13 @@ impl Carry {
                 if world.held() == Some(*key) {
                     return None;
                 }
+                let clip = contact_clip(game, renderer, actor, "pick_up_")?;
+                let (pose, _) = world.body_pose_velocity(*key)?;
+                let fitted =
+                    req.motion
+                        .fit_pickup(renderer, actor, clip, pose, authored_grip(&req.def));
                 let pos = point(renderer, actor, &req.def)?;
-                if !req.motion.at_contact(pos, dt) {
+                if !req.motion.at_frame_contact(renderer, actor, clip, pos, dt) || !fitted {
                     return None;
                 }
                 let bounds = renderer.runtime_model_world_bounds(*key)?;
@@ -291,7 +309,13 @@ impl Carry {
                 "[quick-test carry] physical pickup: {actor} {} {key} {:?}",
                 req.item, pose.position,
             ));
-            let alignment = Some(GripAlignment::new(local, grip(&req.def)));
+            let grip = authored_grip(&req.def);
+            let alignment = Some(if req.motion.uses_bell_window() {
+                renderer.begin_feltling_bell_lift(&actor);
+                GripAlignment::for_bells(local, grip)
+            } else {
+                GripAlignment::new(local, grip)
+            });
             drop(self.held.insert(
                 actor,
                 Held {

@@ -19,6 +19,12 @@ pub const MAX_TASKS: usize = 8;
 pub const MAX_OBJECTS: usize = 512;
 pub const MAX_OBJECT_REFERENCES: usize = 512;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FetchGrip {
+    Standard,
+    FittedBells,
+}
+
 /// Immutable observation copied at the existing perception cadence.
 #[derive(Debug, Clone)]
 pub struct AiObject {
@@ -27,6 +33,7 @@ pub struct AiObject {
     pub object_type: String,
     pub position: Vec3,
     pub physical_key: Option<u64>,
+    pub bell_axis: Option<(Vec3, Vec3)>,
     pub loose: bool,
     pub radius: f32,
     pub carried_by: Option<EntityHandle>,
@@ -70,6 +77,7 @@ pub struct Progress {
     /// Kept for this reservation while physical custody temporarily removes the body.
     item_body_key: Option<u64>,
     pub last_known: Option<Vec3>,
+    observed_bell_axis: Option<(Vec3, Vec3)>,
     pub lost_seconds: f32,
     pub next_observation: f32,
     pub scan_cursor: usize,
@@ -151,6 +159,13 @@ pub fn recover(def: &TaskDef, progress: &mut Progress) {
     }
 }
 impl Progress {
+    fn observe_item(&mut self, object: &AiObject, grip: FetchGrip) {
+        self.last_known = Some(object.position);
+        self.observed_radius = object.radius;
+        self.observed_bell_axis = object.bell_axis.filter(|_| grip == FetchGrip::FittedBells);
+        self.lost_seconds = 0.0;
+    }
+
     #[must_use]
     pub fn snapshot(&self) -> serde_json::Value {
         serde_json::json!({"status":self.status,"attempts":self.attempts,"phase":self.phase,"elapsed":self.elapsed,"stage_seconds":self.stage_seconds,"index":self.index,"item":self.item.map(|handle|[handle.index(),handle.generation()]),"last_known":self.last_known.map(|point|point.to_array()),"lost_seconds":self.lost_seconds,"child":self.child.as_ref().map(|child|child.snapshot())})
@@ -491,9 +506,7 @@ fn step(
                     let _old = reservations.insert(object.handle, token);
                     p.item = Some(object.handle);
                     p.item_body_key = object.physical_key;
-                    p.last_known = Some(object.position);
-                    p.observed_radius = object.radius;
-                    p.lost_seconds = 0.0;
+                    p.observe_item(object, agent.fetch_grip);
                     p.phase = 1;
                     p.stage_seconds = 0.0;
                 } else {
@@ -538,9 +551,7 @@ fn step(
                         agent.def.sight_range.max(0.1).min(*search_radius),
                         agent.def.sight_fov_degrees,
                     ) {
-                        p.last_known = Some(object.position);
-                        p.observed_radius = object.radius;
-                        p.lost_seconds = 0.0;
+                        p.observe_item(object, agent.fetch_grip);
                     }
                 }
                 let observed = p.last_known.unwrap_or(agent.position);
@@ -560,8 +571,20 @@ fn step(
                 )
                 .normalize_or_zero();
                 let approach_distance = (agent.profile.radius + p.observed_radius + 0.01).max(0.35);
-                let candidate =
-                    Vec3::new(observed.x, observed.y, observed.z) + flat * approach_distance;
+                let bell_approach = p.observed_bell_axis.map(|(origin, axis)| {
+                    if origin.y >= agent.position.y + 0.20 {
+                        // The short tabletop reach needs a closer standing
+                        // point, but the approach must stay on this side
+                        // of the shelf's collision.
+                        return origin + flat * (agent.profile.radius + 0.07);
+                    }
+                    // A loose strap can roll onto its side. Approach across
+                    // its length in the floor plane regardless of the roll.
+                    let broad_side = Vec3::Y.cross(axis).try_normalize().unwrap_or(flat);
+                    let outward = broad_side * flat.dot(broad_side).signum();
+                    origin + outward * (agent.profile.radius + 0.026)
+                });
+                let candidate = bell_approach.unwrap_or(observed + flat * approach_distance);
                 let target = ctx
                     .nav
                     .and_then(|nav| {

@@ -2,6 +2,8 @@
 
 **Queue status.** Work on `0.14.0-dev`, on items Connor has approved. Sync to the current branch and check issue status before starting. This file tracks remaining work only; completed entries are preserved in Git history. Item numbers stay stable across cleanups. Keep deferred items deferred. Finding numbers refer to the internal review.
 
+Item 69 (arched entrances) was verified complete at `9e05fba0`. Item 62 is active and precedes lighting issue #64.
+
 ## Harness instructions
 
 1. **Use GPT-6.2 Sol High for model and animation work and Extra High for code implementation.** For mixed items, split asset authoring and code implementation into phases using their respective settings. Keep independent reviews on Medium. Use a fresh Codex context for each item, with its scope, dependencies, known evidence and acceptance checks. Hand over narrow diffs and exact paths. Keep one source writer at a time and one canonical checkout per machine. Use independent agents only where work does not overlap.
@@ -27,9 +29,6 @@ Finish the Mall stocking Feltling's pickup, walking carry, and placement first. 
 
 Eligibility requires a bipedal model with exactly two arms, two legs, and a head. The explicit creature exclusions still apply even if a rig meets the anatomy rule. Tall Guest, ghosts, cats, jumping pumpkins, fish, seagulls, crabs, rats, and cockroaches are excluded from this humanoid standard; retain their creature-specific motions. This does not change the separate ragdoll scope in item 63. The suggested reactions and floor get-up set is not a default requirement; do not remove existing specialized motions. Verify the roster, retargeting and actual motion playback, including hand-to-prop contact and seat height. Do not expose clips a rig cannot play or increase unconditional work for inactive actors. No Mall export or full bake for this check.
 
-### 69. Add arched entrances to the level editor
-Add a selectable arched entrance for walk-through wall openings. Make the curved shape visible in the editor and ensure the compiled opening and collision match it, so players can walk through without hitting an invisible rectangular wall. Verify placement, save/reopen and traversal in a small editor-authored map. Leave existing rectangular entrances unchanged.
-
 ### [GitHub #64: Improve lighting quality and smooth cast-shadow edges](https://github.com/csd113/Places/issues/64)
 Compare matched indoor scenes, reduce cast-edge stair-stepping and shimmer while preserving tight contact shadows and scene mood, and measure runtime cost.
 
@@ -43,6 +42,10 @@ Give zombies an original, forceful smack animation. Deduct player hearts once, a
 - Cycle the slide on every shot. Keep recoil very slight and confined to the viewmodel. Use the bounded, non-pickable broken-glass debris lifecycle for one visible casing that lands per shot, including the last round. Dry fire produces no casing. Lock the slide back on empty until a quick reload inserts a new magazine from below; verify empty and tactical reloads, ammo counts and interrupts. Add console modes for off, infinite reserve with normal reloads, and infinite magazine with no round drain.
 - Spawn bullet-hole decals only on hits. Place wall decals on the struck face and attach entity decals to the entity's motion. Share a temporary development cap of 30 marks, evict the oldest on impact 31, leave marks alone on misses, and clear them on reset or transition. Add original or licensed audio at fire, dry click, magazine and slide events, casing ground contact, impact and pickup, with bounded rapid-fire voices and no duplicate cues.
 - Compatible humanoids can hold the pistol while idle and walking, and shoot when explicitly enabled. Give each enabled NPC an authorable list of NPC targets. An empty list leaves it with no targets. Obstructions and sight checks gate firing, and NPC cadence is independent of player input. Keep other NPCs and maps on their current behavior. In the native game, verify a robot shoots listed zombies, ignores unlisted NPCs and the player, and stops firing when sight is blocked. Also verify holding, navigation, reset and the player checks above.
+
+### 72. Add an adjustable-chimney range hood to Home
+
+Add a Home range hood with an editor-adjustable chimney height. Verify that the hood fits above the range and that the chimney reaches the ceiling at the authored height after saving and reopening the map. Scope is limited to the hood and chimney geometry and their placement controls.
 
 ## Closed experiment: editor automation API
 

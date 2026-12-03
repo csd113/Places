@@ -3686,14 +3686,31 @@ impl WgpuRenderer {
     /// Verifies authored attachment clips before changing physical ownership.
     #[must_use]
     pub fn character_has_clip(&self, id: &str, clip: &str) -> bool {
-        self.characters.character(id).is_some_and(|character| {
-            character
-                .asset()
-                .model
-                .animations
-                .iter()
-                .any(|animation| animation.name == clip)
-        })
+        self.characters
+            .character(id)
+            .is_some_and(|character| character.animator().clip_index(clip).is_some())
+    }
+
+    pub fn character_clip_time(&self, id: &str, clip: &str) -> Option<f32> {
+        self.characters
+            .character(id)?
+            .animator()
+            .active_clip_time(clip)
+    }
+
+    pub fn fit_feltling_bell_reach(
+        &mut self,
+        id: &str,
+        grip: glam::Mat4,
+        item: glam::Mat4,
+        weight: f32,
+    ) -> Option<f32> {
+        self.characters
+            .fit_feltling_bell_reach(id, grip, item, weight)
+    }
+
+    pub fn begin_feltling_bell_lift(&mut self, id: &str) {
+        self.characters.begin_feltling_bell_lift(id);
     }
 
     /// Exact posed bounds for whole-model visibility guards.

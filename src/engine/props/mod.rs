@@ -17,6 +17,9 @@
 pub(crate) mod catalog;
 pub(crate) mod feltling_carry;
 pub(crate) mod feltling_costume;
+mod humanoid_motion;
+pub(crate) use humanoid_motion::aliases as motion_aliases;
+pub(crate) use humanoid_motion::paths as motion_dependencies;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -322,15 +325,14 @@ impl PropAssets {
             .filter(|dependency| dependency.kind == crate::engine::package::DependencyKind::Model)
             .map(|dependency| (dependency.path.clone(), dependency.sha256.clone()))
             .collect();
+        let changed = |path: &str| self.model_identities.get(path) != identities.get(path);
         self.character_textures.clear();
         self.elf_feltling = None;
         self.models.retain(|path, cached| {
             cached.is_ok()
-                && self.model_identities.get(path).is_some_and(|previous| {
-                    identities
-                        .get(path)
-                        .is_some_and(|current| current == previous)
-                })
+                && identities.contains_key(path)
+                && !changed(path)
+                && !motion_dependencies(path).any(changed)
         });
         self.inputs.retain(|path, _| {
             self.model_identities.get(path).is_some_and(|previous| {
@@ -483,7 +485,17 @@ impl PropAssets {
         }
         if model_path == feltling_carry::BASE_MODEL {
             // Preserve the reviewed capture/costume rig and append only validated clips.
-            self.append_feltling_carry(&mut model)?;
+            if let Some(carry_bytes) = self.motion_input(feltling_carry::CLIP_MODEL)? {
+                feltling_carry::append(&mut model, &carry_bytes)?;
+            }
+        }
+        for supplement in humanoid_motion::supplements(model_path) {
+            if let Some(supplement_bytes) = self.motion_input(supplement.path)? {
+                supplement.append(&mut model, &supplement_bytes)?;
+            }
+        }
+        if model_path == feltling_carry::BASE_MODEL {
+            feltling_carry::ensure_neutral_stand(&mut model);
         }
         for image in &mut model.textures {
             self.intern_texture(image);
@@ -494,22 +506,23 @@ impl PropAssets {
         }))
     }
 
-    fn append_feltling_carry(&self, model: &mut PropModel) -> Result<(), String> {
-        let path = feltling_carry::CLIP_MODEL;
+    fn motion_input(&self, path: &str) -> Result<Option<Arc<[u8]>>, String> {
         if let Some(reads) = crate::engine::assets::reads::current() {
             reads.capture_validation_model(path)?;
         }
-        let bytes = match self.inputs.get(path) {
-            Some(input) => input.clone()?,
-            None => match self.read_input(path) {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    crate::engine::logging::warn_once("feltling-carry-assets", error);
-                    return Ok(());
-                }
-            },
-        };
-        feltling_carry::append(model, &bytes)
+        let input = self
+            .inputs
+            .get(path)
+            .cloned()
+            .unwrap_or_else(|| self.read_input(path));
+        match input {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if self.model_identities.get(path).is_none_or(String::is_empty) => {
+                crate::engine::logging::warn_once(format!("motion-supplement:{path}"), error);
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn intern_texture(&mut self, image: &mut Arc<crate::engine::materials::RawImage>) {
