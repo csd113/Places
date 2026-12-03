@@ -64,7 +64,7 @@ use super::surface::{
     present_mode_label,
 };
 use super::texture::{TextureCache, TextureFiltering};
-use super::ui::{UiRenderer, UiTiming};
+use super::ui::UiRenderer;
 use super::world::{
     DynamicLightsUniform, EnvironmentUniform, WgpuWorldGeometry, WorldDrawTotals, WorldPipeline,
     WorldTextures, environment_bind_group_layout, prepare_world_frame,
@@ -7332,6 +7332,11 @@ impl WgpuRenderer {
         let surface = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("places-wgpu-presented"),
+            });
         if !ui_vertices.is_empty() {
             self.ensure_ui_pipeline(PRESENTED_FORMAT);
             if self.fatal.is_some() {
@@ -7339,24 +7344,21 @@ impl WgpuRenderer {
             }
             let presented_drawable = self.presented_drawable();
             if let Some(ui) = self.ui.as_mut() {
-                let _draw_stats = ui.render(
+                let _draw_stats = ui.encode(
                     &self.device,
                     &self.queue,
-                    &presented,
+                    &mut encoder,
+                    (&presented, presented_drawable),
                     ui_vertices,
-                    presented_drawable,
-                    Some(UiTiming::Continue(&mut self.gpu_timer)),
+                    Some(&self.gpu_timer),
                 );
             }
         }
         let Some(post) = self.post.as_ref() else {
             return;
         };
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("places-wgpu-presented"),
-            });
+        // The HUD and copy target different attachments, but the GPU can
+        // execute both passes in order within one submission.
         post.encode_present_to(&mut encoder, &surface, Some(&self.gpu_timer));
         let _submission = self.queue.submit([encoder.finish()]);
         self.gpu_timer.finish_frame_submitted(&self.queue);
@@ -7407,7 +7409,7 @@ impl WgpuRenderer {
             &view,
             ui_vertices,
             self.drawable_size,
-            Some(UiTiming::Finish(&mut self.gpu_timer)),
+            Some(&mut self.gpu_timer),
         );
     }
 

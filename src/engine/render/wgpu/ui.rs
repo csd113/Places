@@ -33,20 +33,6 @@ use crate::engine::render::common::view::{DrawableSize, dimension_f32};
 #[path = "../../tests/menu_edges.rs"]
 mod tests;
 
-/// Whether this UI pass is followed by a surface copy or completes the frame.
-pub enum UiTiming<'a> {
-    Continue(&'a mut GpuTimer),
-    Finish(&'a mut GpuTimer),
-}
-
-impl UiTiming<'_> {
-    fn pass_writes(&self) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
-        match self {
-            Self::Continue(timer) | Self::Finish(timer) => timer.pass_writes("ui"),
-        }
-    }
-}
-
 /// The UI shader, from the file next to this module.
 pub const UI_SHADER_SRC: &str = include_str!("ui.wgsl");
 
@@ -267,11 +253,39 @@ impl UiRenderer {
         target: &wgpu::TextureView,
         vertices: &[Vertex],
         drawable: DrawableSize,
-        timing: Option<UiTiming<'_>>,
+        timing: Option<&mut GpuTimer>,
     ) -> UiStats {
         if !ui_is_drawable(drawable, vertices.len()) {
             return UiStats::default();
         }
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("places-wgpu-ui"),
+        });
+        let stats = self.encode(
+            device,
+            queue,
+            &mut encoder,
+            (target, drawable),
+            vertices,
+            timing.as_deref(),
+        );
+        let _submission = queue.submit([encoder.finish()]);
+        if let Some(timer) = timing {
+            timer.finish_frame_submitted(queue);
+        }
+        stats
+    }
+
+    /// Blends into the supplied attachment before any following passes in the encoder.
+    pub(super) fn encode(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        (target, drawable): (&wgpu::TextureView, DrawableSize),
+        vertices: &[Vertex],
+        timer: Option<&GpuTimer>,
+    ) -> UiStats {
         if self.camera_drawable != drawable {
             let uniform = CameraUniform::new(ui_view_projection(drawable), Vec3::ZERO);
             queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -293,9 +307,6 @@ impl UiRenderer {
         }
 
         let count = u32::try_from(vertices.len()).unwrap_or(u32::MAX);
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("places-wgpu-ui"),
-        });
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("places-wgpu-ui"),
@@ -310,7 +321,7 @@ impl UiRenderer {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: timing.as_ref().and_then(UiTiming::pass_writes),
+                timestamp_writes: timer.and_then(|value| value.pass_writes("ui")),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -338,11 +349,6 @@ impl UiRenderer {
                 pass.draw(first..first.saturating_add(6), 0..1);
             }
         }
-        let _submission = queue.submit([encoder.finish()]);
-        if let Some(UiTiming::Finish(timer)) = timing {
-            timer.finish_frame_submitted(queue);
-        }
-
         UiStats {
             draw_calls: 1_usize.saturating_add(self.pictures.len()),
             visible_vertices: self.scratch.len(),

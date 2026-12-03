@@ -17,7 +17,15 @@ Item 69 (arched entrances) was verified complete at `9e05fba0`. Item 62 (Feltlin
 ## Audio, HUD and environment work
 
 ### [GitHub #64: Improve lighting quality and smooth cast-shadow edges](https://github.com/csd113/Places/issues/64)
-Compare matched indoor scenes, reduce cast-edge stair-stepping and shimmer while preserving tight contact shadows and scene mood, and measure runtime cost.
+**Completed.** The final flashlight edge fix was verified at `4ac55501`, and GitHub #64 was closed as completed.
+
+### In-game performance passes
+
+Run these passes in order, then continue with items 70, 71 and 72. Measure live gameplay with matched native routes and settings, verify any fixes, and run an independent Sol 6.2 Medium review of each final diff.
+
+1. Audit and fix renderer performance. **Completed.** The HUD and final surface copy share one submission.
+2. Audit and fix runtime lighting performance.
+3. Audit and fix materials performance.
 
 ### 70. Time zombie attacks to contact and show hit reactions
 
@@ -44,7 +52,7 @@ Add a Home range hood with an editor-adjustable chimney height. Verify that the 
 **Research only.** Verify the exact Rust 1.100 stability and platform/toolchain requirements for the never type (`!`), allocator-aware collections (`Allocator`, `Vec`, `Box`), and the proposed `core::mem::DropGuard` helper against official release notes and API stability attributes. Check the latest Places toolchain pin and only recommend APIs actually usable on it. Identify concrete call sites, compare existing patterns, and explain what to adopt, defer, or skip. Favor simplification for impossible branches and cleanup paths. For custom allocation, identify measured allocation pressure and assess ownership, failure behavior, portability, and maintenance before recommending a prototype. Do not refactor, change the Rust pin, add dependencies or start a rollout from this review.
 
 ### 30. [GitHub #15: Multiplayer and in-session text chat](https://github.com/csd113/Places/issues/15)
-**Deferred until the runtime FPS passes (queue items 45–61) are done.** Leave GitHub #15 open. The first multiplayer demos use the saved Mall project as the test map. Finish and validate the Mall in the editor now, but keep it unexported and do not run a full Mall light bake. This entry does not start multiplayer work. Define a bounded join/host/leave and reconnect flow, synchronize movement and visible players, choose and document the shared interactions and world state, and add in-session text chat. Validate two players together and cleanup/reconnect under latency or disconnection. Do not broaden into unrelated engine or account work.
+**Deferred.** The in-game performance passes above take priority. Leave GitHub #15 open. The first multiplayer demos use the saved Mall project as the test map. Finish and validate the Mall in the editor now, but keep it unexported and do not run a full Mall light bake. This entry does not start multiplayer work. Define a bounded join/host/leave and reconnect flow, synchronize movement and visible players, choose and document the shared interactions and world state, and add in-session text chat. Validate two players together and cleanup/reconnect under latency or disconnection. Do not broaden into unrelated engine or account work.
 
 ## Documentation and standalone showcase
 
