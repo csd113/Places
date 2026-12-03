@@ -163,7 +163,7 @@ fn resolve_internal(
                 along >= opening.offset - 0.15 && along <= opening.end() + 0.15
             });
         if let Some((_, opening)) = existing {
-            if !opening.is_door()
+            if !opening.accepts_door_leaf()
                 || !opening.reaches_floor()
                 || opening.glass.is_some()
                 || opening.surround.is_some()

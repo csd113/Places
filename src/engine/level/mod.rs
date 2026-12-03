@@ -6,6 +6,9 @@ pub use ground::GroundSurfaces;
 mod balloon;
 pub use balloon::{BalloonColor, BalloonDef};
 pub mod environment;
+mod opening_shape;
+pub use opening_shape::OpeningShape;
+use opening_shape::{OpeningBand, band_clearance};
 mod runtime_collision;
 pub use runtime_collision::{
     Ladder, Ladders, WalkableCeiling, WalkableFloor, WaterSample, WaterVolume, WaterVolumes,
@@ -2744,7 +2747,7 @@ impl LevelDef {
             // example) still frames the leaf; a window or a high vent does not.
             let leaf_base = def.base_y(self);
             let filled = wall.openings.iter().any(|opening| {
-                if !opening.is_door() {
+                if !opening.accepts_door_leaf() {
                     return false;
                 }
                 if opening.bottom(wall.y) > leaf_base + 1e-3 {
@@ -3974,7 +3977,7 @@ pub struct WallDef {
     /// none.
     #[serde(default)]
     pub face_shine: HashMap<String, f32>,
-    /// Rectangular cutouts (doors, windows, passages, vents) through this wall.
+    /// Cutouts (doors, windows, passages, vents) through this wall.
     #[serde(default)]
     pub openings: Vec<WallOpeningDef>,
 }
@@ -4096,9 +4099,11 @@ impl TryFrom<u8> for GlassFrosting {
     }
 }
 
-/// A rectangular cutout through a wall's thickness: doorway, window, passage, vent.
+/// A cutout through a wall's thickness: doorway, window, passage, vent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WallOpeningDef {
+    #[serde(default, skip_serializing_if = "OpeningShape::is_rectangle")]
+    pub shape: OpeningShape,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recess: Option<construction::RecessDef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4141,11 +4146,31 @@ pub struct WallOpeningDef {
     pub solid: bool,
 }
 
+pub(crate) const MIN_WALL_ARCH_WIDTH: f32 = 1.2;
+
 fn default_opening_kind() -> String {
     "door".into()
 }
 
 impl WallOpeningDef {
+    /// Rectangular leaves and elevator fronts require a flat opening.
+    #[must_use]
+    pub fn accepts_door_leaf(&self) -> bool {
+        self.is_door() && self.shape == OpeningShape::Rectangle
+    }
+
+    /// Clear height above the sill at a wall offset. The arch uses narrow
+    /// columns so the visible wall and its box-based collision and occlusion
+    /// share the same contour.
+    #[must_use]
+    pub fn clearance_at(&self, offset: f32) -> f32 {
+        band_clearance(
+            &self.shape.bands(self.offset, self.width, self.height),
+            offset,
+        )
+        .unwrap_or(self.height)
+    }
+
     /// Absolute Y of the opening's bottom edge for a wall based at `base_y`.
     #[must_use]
     pub fn bottom(&self, base_y: f32) -> f32 {
@@ -5874,6 +5899,19 @@ fn wall_slice_base(wall_y: f32, length: f32, breaks: &[f32], top_at: &impl Fn(f3
         .fold(wall_y, |low, at| low.min(top_at(at)))
 }
 
+struct ResolvedWallOpening {
+    cut: WallSlice,
+    bands: Vec<OpeningBand>,
+}
+
+impl ResolvedWallOpening {
+    fn top_at(&self, at: f32) -> f32 {
+        band_clearance(&self.bands, at).map_or(self.cut.top, |clearance| {
+            self.cut.top.min(self.cut.bottom + clearance)
+        })
+    }
+}
+
 /// Shared decomposition with an optional exact maximum from a span's roof owner.
 fn wall_solid_slices_with_span_maximum(
     wall: &WallDef,
@@ -5886,10 +5924,18 @@ fn wall_solid_slices_with_span_maximum(
         return Vec::new();
     }
 
+    // A rigid arch wall has no roof edge to follow. Inserting roof breakpoints
+    // would only risk creating slivers where those points meet the jambs.
+    let roof_breaks =
+        if wall.height.is_some() && wall.openings.iter().any(|opening| opening.shape.is_arch()) {
+            &[]
+        } else {
+            breaks
+        };
     // Top of the wall at a length offset: an explicitly authored height is
     // constant, an omitted one follows the room's ceiling profile.
     let top_at = |offset| wall_top_at(wall, || clear_ceiling_at(offset));
-    let base = wall_slice_base(wall.y, length, breaks, &top_at);
+    let base = wall_slice_base(wall.y, length, roof_breaks, &top_at);
     if !base.is_finite() {
         return Vec::new();
     }
@@ -5900,7 +5946,14 @@ fn wall_solid_slices_with_span_maximum(
     let openings: Vec<_> = wall
         .openings
         .iter()
-        .filter_map(|opening| clamp_wall_opening(opening, length, base, &top_at))
+        .filter_map(|opening| {
+            Some(ResolvedWallOpening {
+                cut: clamp_wall_opening(opening, length, base, &top_at)?,
+                bands: opening
+                    .shape
+                    .bands(opening.offset, opening.width, opening.height),
+            })
+        })
         .collect();
 
     // Split the wall's length at every opening boundary and profile break.
@@ -5908,16 +5961,24 @@ fn wall_solid_slices_with_span_maximum(
         openings
             .len()
             .saturating_mul(2)
-            .saturating_add(breaks.len())
+            .saturating_add(roof_breaks.len())
             .saturating_add(2),
     );
     cuts.push(0.0);
     cuts.push(length);
     for opening in &openings {
-        cuts.push(opening.start);
-        cuts.push(opening.end);
+        let cut = opening.cut;
+        cuts.push(cut.start);
+        // Keep nearby roof breakpoints in place of arch cuts to avoid thin
+        // columns below the wall face emitter's coincidence tolerance.
+        cuts.extend(opening.bands.iter().map(|band| band.end).filter(|&at| {
+            at > cut.start
+                && at < cut.end
+                && !roof_breaks.iter().any(|&roof| (roof - at).abs() <= 1e-3)
+        }));
+        cuts.push(cut.end);
     }
-    for at in breaks {
+    for at in roof_breaks {
         if at.is_finite() && *at > WALL_SLICE_EPS && *at < length - WALL_SLICE_EPS {
             cuts.push(*at);
         }
@@ -5934,7 +5995,9 @@ fn wall_solid_slices_with_span_maximum(
 ///
 /// Malformed entries (non-finite, zero-sized, outside the wall or the ceiling)
 /// are dropped; every surviving opening is returned with `start`/`end` inside
-/// `[0, length]` and `bottom`/`top` inside the wall's own vertical range.
+/// `[0, length]`. Rectangles retain the historical endpoint ceiling clamp;
+/// arch bands are clipped against their own wall spans so a low spring point
+/// cannot reduce the clearance at a higher roof ridge.
 fn clamp_wall_opening(
     opening: &WallOpeningDef,
     length: f32,
@@ -5955,7 +6018,7 @@ fn clamp_wall_opening(
     if end <= start + WALL_SLICE_EPS {
         return None;
     }
-    // The higher end bounds the cut over the entire opening. Consumers
+    // For rectangular cuts the higher end bounds the entire opening. Consumers
     // sampling one point can further clip it to the wall top at that point.
     let local_ceiling = top_at(start).max(top_at(end));
     if !local_ceiling.is_finite() {
@@ -5964,8 +6027,12 @@ fn clamp_wall_opening(
     let low = base.min(local_ceiling);
     let sill = opening.sill.max(0.0);
     let bottom = (base + sill).clamp(low, local_ceiling);
-    let top = (base + sill + opening.height).clamp(low, local_ceiling);
-    (top > bottom + WALL_SLICE_EPS).then_some(WallSlice {
+    let authored_top = base + sill + opening.height;
+    let top = match opening.shape {
+        OpeningShape::Rectangle => authored_top.clamp(low, local_ceiling),
+        OpeningShape::Arch | OpeningShape::FloorArch => authored_top,
+    };
+    (top.is_finite() && top > bottom + WALL_SLICE_EPS).then_some(WallSlice {
         start,
         end,
         bottom,
@@ -5980,7 +6047,7 @@ fn clamp_wall_opening(
 /// produce separate slices exactly as the historical implementation did.
 fn solid_wall_slices(
     cuts: &[f32],
-    openings: &[WallSlice],
+    openings: &[ResolvedWallOpening],
     base: f32,
     top_at: &impl Fn(f32) -> f32,
     span_maximum: &impl Fn(f32, f32) -> Option<f32>,
@@ -6006,8 +6073,16 @@ fn solid_wall_slices(
         }
         let mut holes: Vec<(f32, f32)> = openings
             .iter()
-            .filter(|o| o.start <= start + WALL_SLICE_EPS && o.end + WALL_SLICE_EPS >= end)
-            .map(|o| (o.bottom, o.top))
+            .filter(|opening| {
+                opening.cut.start <= start + WALL_SLICE_EPS
+                    && opening.cut.end + WALL_SLICE_EPS >= end
+            })
+            .map(|opening| {
+                (
+                    opening.cut.bottom,
+                    opening.top_at(f32::midpoint(start, end)),
+                )
+            })
             .collect();
         holes.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
 
@@ -9927,11 +10002,15 @@ impl<'a> LevelSurfaces<'a> {
                 return None;
             }
             let mut slice = clamp_wall_opening(opening, length, base, &top_at)?;
-            let local_top = top_at(f32::midpoint(slice.start, slice.end));
+            let centre = f32::midpoint(slice.start, slice.end);
+            let local_top = top_at(centre);
             if !local_top.is_finite() {
                 return None;
             }
             slice.top = slice.top.min(local_top);
+            if opening.shape.is_arch() {
+                slice.top = slice.top.min(slice.bottom + opening.clearance_at(centre));
+            }
             (slice.top > slice.bottom + WALL_SLICE_EPS).then_some((opening, slice))
         })
     }

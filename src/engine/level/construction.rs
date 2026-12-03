@@ -1,7 +1,7 @@
 //! Deterministic construction attachments, shared by rendering, collision and Safety.
 use super::{
-    ArchitectureBox, GuardrailDef, LevelDef, LevelSurfaces, MaterialRef, RoomDef, WallAxis,
-    WallDef, WallOpeningDef,
+    ArchitectureBox, GuardrailDef, LevelDef, LevelSurfaces, MaterialRef, OpeningShape, RoomDef,
+    WallAxis, WallDef, WallOpeningDef,
 };
 use crate::engine::collision::{CROUCH_HEIGHT, PLAYER_HEIGHT, PLAYER_RADIUS};
 use serde::{Deserialize, Serialize};
@@ -45,7 +45,9 @@ pub struct TunnelDef {
     pub width: f32,
     pub clearance: f32,
     pub thickness: f32,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "OpeningShape::is_rectangle")]
+    pub shape: OpeningShape,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<String>,
 }
 
@@ -200,9 +202,15 @@ fn recess_pieces<'a>(
 }
 
 impl TunnelDef {
+    pub(crate) fn axis(&self) -> WallAxis {
+        let dx = (self.end[0] - self.start[0]).abs();
+        let dz = (self.end[1] - self.start[1]).abs();
+        WallAxis::of(dx, dz)
+    }
+
     pub fn bounds(&self, room: &RoomDef) -> ArchitectureBox {
         let half = self.width * 0.5;
-        let along_x = (self.end[0] - self.start[0]).abs() >= (self.end[1] - self.start[1]).abs();
+        let along_x = self.axis() == WallAxis::X;
         let (x0, x1, z0, z1) = if along_x {
             (
                 self.start[0].min(self.end[0]),
@@ -228,7 +236,8 @@ impl TunnelDef {
         let [x0, y0, z0] = envelope.min;
         let [x1, y1, z1] = envelope.max;
         let t = self.thickness;
-        let sides = if (self.end[0] - self.start[0]).abs() >= (self.end[1] - self.start[1]).abs() {
+        let along_x = self.axis() == WallAxis::X;
+        let sides = if along_x {
             [
                 ([x0, y0, z0 - t], [x1, y1 + t, z0]),
                 ([x0, y0, z1], [x1, y1 + t, z1 + t]),
@@ -239,15 +248,32 @@ impl TunnelDef {
                 ([x1, y0, z0], [x1 + t, y1 + t, z1]),
             ]
         };
-        sides
-            .into_iter()
-            .chain([([x0, y1, z0], [x1, y1 + t, z1])])
-            .filter_map(|(a, b)| ArchitectureBox::from_corners(a, b))
-            .map(|bounds| Piece {
-                bounds,
-                material: material(self.material.as_ref()),
-            })
-            .collect()
+        let material = material(self.material.as_ref());
+        let piece =
+            |(a, b)| ArchitectureBox::from_corners(a, b).map(|bounds| Piece { bounds, material });
+        let mut shell: Vec<_> = sides.into_iter().filter_map(piece).collect();
+        if self.shape.is_arch() {
+            // Extrude the complete arch profile between the two mouths.
+            let origin = if along_x { z0 } else { x0 };
+            shell.extend(
+                self.shape
+                    .bands(0.0, self.width, self.clearance)
+                    .into_iter()
+                    .filter_map(|band| {
+                        let bottom = y0 + band.clearance;
+                        let start = origin + band.start;
+                        let end = origin + band.end;
+                        piece(if along_x {
+                            ([x0, bottom, start], [x1, y1 + t, end])
+                        } else {
+                            ([start, bottom, z0], [end, y1 + t, z1])
+                        })
+                    }),
+            );
+        } else if let Some(roof) = piece(([x0, y1, z0], [x1, y1 + t, z1])) {
+            shell.push(roof);
+        }
+        shell
     }
 }
 
@@ -718,7 +744,7 @@ pub fn validate(level: &LevelDef) -> Result<(), String> {
     validate_rails(level)?;
     for (i, room) in level.rooms.iter().enumerate() {
         if room.tunnels.len() > 16 {
-            return Err("A room supports at most 16 crouch tunnels".into());
+            return Err("A room supports at most 16 tunnels and passages".into());
         }
         for (j, tunnel) in room.tunnels.iter().enumerate() {
             validate_tunnel(level, room, tunnel).map_err(|e| {
@@ -804,20 +830,7 @@ fn overlaps(a: ArchitectureBox, b: ArchitectureBox) -> bool {
 }
 
 fn validate_tunnel(level: &LevelDef, room: &RoomDef, tunnel: &TunnelDef) -> Result<(), String> {
-    if tunnel
-        .start
-        .iter()
-        .chain(&tunnel.end)
-        .chain([&tunnel.width, &tunnel.clearance, &tunnel.thickness])
-        .any(|v| !v.is_finite())
-        || !(0.9..=3.0).contains(&tunnel.width)
-        || !(CROUCH_HEIGHT + 0.05..=PLAYER_HEIGHT - 0.2).contains(&tunnel.clearance)
-        || !(0.05..=0.3).contains(&tunnel.thickness)
-    {
-        return Err(
-            "use width 0.9..3 m, crouch clearance 0.95..1.60 m and shell 0.05..0.30 m".into(),
-        );
-    }
+    validate_tunnel_profile(tunnel)?;
     let dx = (tunnel.end[0] - tunnel.start[0]).abs();
     let dz = (tunnel.end[1] - tunnel.start[1]).abs();
     if dx.min(dz) > 0.0001 || !(1.0..=30.0).contains(&dx.max(dz)) {
@@ -838,7 +851,12 @@ fn validate_tunnel(level: &LevelDef, room: &RoomDef, tunnel: &TunnelDef) -> Resu
     envelope.max[0] += if dx > dz { landing } else { tunnel.thickness };
     envelope.min[2] -= if dx > dz { tunnel.thickness } else { landing };
     envelope.max[2] += if dx > dz { tunnel.thickness } else { landing };
-    envelope.max[1] = room.floor_y + PLAYER_HEIGHT + 0.05;
+    let height = if tunnel.shape.is_arch() {
+        (tunnel.clearance + tunnel.thickness).max(PLAYER_HEIGHT + 0.05)
+    } else {
+        PLAYER_HEIGHT + 0.05
+    };
+    envelope.max[1] = room.floor_y + height;
     if envelope.min[0] < room.x
         || envelope.max[0] > room.x + room.width
         || envelope.min[2] < room.z
@@ -865,6 +883,35 @@ fn validate_tunnel(level: &LevelDef, room: &RoomDef, tunnel: &TunnelDef) -> Resu
         }
     }
     tunnel_obstacles(level, tunnel, envelope)
+}
+
+fn validate_tunnel_profile(tunnel: &TunnelDef) -> Result<(), String> {
+    if tunnel
+        .start
+        .iter()
+        .chain(&tunnel.end)
+        .any(|v| !v.is_finite())
+        || !(0.05..=0.3).contains(&tunnel.thickness)
+    {
+        return Err("use finite mouth coordinates and shell thickness 0.05..0.30 m".into());
+    }
+    if tunnel.shape.is_arch() {
+        if !(1.8..=3.0).contains(&tunnel.width) || !(2.0..=3.0).contains(&tunnel.clearance) {
+            return Err("use an arch width 1.8..3 m and crown height 2..3 m".into());
+        }
+        let edge = tunnel.width.mul_add(0.5, PLAYER_RADIUS + 0.025);
+        let bands = tunnel.shape.bands(0.0, tunnel.width, tunnel.clearance);
+        if super::band_clearance(&bands, edge).is_none_or(|height| height < PLAYER_HEIGHT + 0.025) {
+            return Err("widen or raise the arch to leave standing clearance at the centre".into());
+        }
+    } else if !(0.9..=3.0).contains(&tunnel.width)
+        || !(CROUCH_HEIGHT + 0.05..=PLAYER_HEIGHT - 0.2).contains(&tunnel.clearance)
+    {
+        return Err(
+            "use width 0.9..3 m, crouch clearance 0.95..1.60 m and shell 0.05..0.30 m".into(),
+        );
+    }
+    Ok(())
 }
 
 fn rect_overlaps(bounds: (f32, f32, f32, f32), envelope: ArchitectureBox) -> bool {

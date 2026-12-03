@@ -1393,6 +1393,23 @@ pub(super) fn validate_walls(level: &LevelDef) -> Result<(), String> {
                     "Wall {i} opening {j} must have a positive width and height"
                 ));
             }
+            if opening.shape.is_arch() {
+                if opening.width < crate::engine::level::MIN_WALL_ARCH_WIDTH {
+                    return Err(format!(
+                        "Wall {i} opening {j}: an arch needs at least 1.20 m of width"
+                    ));
+                }
+                if !opening.is_door()
+                    || opening.sill > 0.0
+                    || opening.glass.is_some()
+                    || opening.solid
+                    || opening.surround.is_some()
+                {
+                    return Err(format!(
+                        "Wall {i} opening {j}: an arch must be a floor-level passage without glazing or a surround"
+                    ));
+                }
+            }
             if opening.sill < 0.0 {
                 return Err(format!(
                     "Wall {i} opening {j} cannot have a negative sill height"
