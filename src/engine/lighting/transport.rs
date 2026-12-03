@@ -203,7 +203,7 @@ pub fn solver_fingerprint() -> u64 {
 }
 
 /// Current pre-release solver revision; superseded layouts require recompilation.
-pub const SOLVER_REVISION: u64 = 12;
+pub const SOLVER_REVISION: u64 = 13;
 
 /// Largest worker count the solver will start.
 pub const MAX_TRANSPORT_WORKERS: usize = 12;
@@ -418,15 +418,7 @@ impl EmitterShape {
         let tap_count = usize::from(taps.clamp(1, 3));
         match *self {
             Self::Point => visit([0.0; 3]),
-            Self::Rect { u, v } => {
-                for i in 0..tap_count {
-                    for j in 0..tap_count {
-                        let a = rectangle_tap_offset(i, tap_count);
-                        let b = rectangle_tap_offset(j, tap_count);
-                        visit(add(scale(u, a), scale(v, b)));
-                    }
-                }
-            }
+            Self::Rect { u, v } => for_each_rect_sample(u, v, tap_count, visit),
             Self::Line {
                 direction,
                 half_length,
@@ -436,6 +428,35 @@ impl EmitterShape {
                     visit(scale(direction, half_length * a));
                 }
             }
+        }
+    }
+}
+
+fn for_each_rect_sample(u: [f32; 3], v: [f32; 3], axis: usize, mut visit: impl FnMut([f32; 3])) {
+    for i in 0..axis {
+        for j in 0..axis {
+            let a = rectangle_tap_offset(i, axis);
+            let b = rectangle_tap_offset(j, axis);
+            visit(add(scale(u, a), scale(v, b)));
+        }
+    }
+}
+
+const COARSE_RECT_AXIS: u8 = 3;
+const COARSE_RECT_COUNT: usize = 9;
+const FINE_RECT_AXIS: usize = 6;
+
+#[derive(Clone, Copy)]
+enum DirectEmitterTaps {
+    Standard(u8),
+    FullSurface,
+}
+
+impl DirectEmitterTaps {
+    const fn axis(self) -> u8 {
+        match self {
+            Self::Standard(axis) => axis,
+            Self::FullSurface => COARSE_RECT_AXIS,
         }
     }
 }
@@ -489,10 +510,11 @@ pub struct TransportEmitter {
     pub switchable: Option<usize>,
 }
 
-/// Solve-local immutable quadrature, retaining the reference tap order and
-/// arithmetic. At most 14 points per emitter (1 + 4 + 9) are stored once.
+/// Solve-local immutable quadrature, with the dense rectangle stencil shared
+/// by every Full surface receiver that needs it.
 struct PreparedEmitter {
     samples: [Vec<[f32; 3]>; 3],
+    fine_rect_samples: Vec<[f32; 3]>,
     horizontal_extents: (f32, f32),
     reach: f32,
     reach_squared: f32,
@@ -502,7 +524,17 @@ struct PreparedEmitter {
 impl PreparedEmitter {
     fn new(emitter: &TransportEmitter) -> Self {
         let reach = emitter.range + emitter.shape.bounding_radius();
+        let fine_rect_samples = if let EmitterShape::Rect { u, v } = emitter.shape {
+            let mut points = Vec::with_capacity(FINE_RECT_AXIS.pow(2));
+            for_each_rect_sample(u, v, FINE_RECT_AXIS, |offset| {
+                points.push(add(emitter.position, offset));
+            });
+            points
+        } else {
+            Vec::new()
+        };
         Self {
+            fine_rect_samples,
             samples: std::array::from_fn(|index| {
                 let taps = u8::try_from(index.saturating_add(1)).unwrap_or(3);
                 emitter
@@ -782,21 +814,47 @@ impl TransportEmitter {
         ray_origin: [f32; 3],
         normal: Option<[f32; 3]>,
         attenuation: [f32; 3],
-        taps: u8,
+        taps: DirectEmitterTaps,
     ) -> (u64, usize) {
-        let Some((samples, strength)) = self.direct_support(prepared, point, taps) else {
+        let Some((samples, strength)) = self.direct_support(prepared, point, taps.axis()) else {
             return (0, 0);
         };
-        let sample_count = samples.len();
-        let count = f32::from(u8::try_from(sample_count).unwrap_or(1).max(1));
         if !strength.is_finite() {
             accumulator.surface_light = [f32::NAN; 3];
             return (0, 0);
         }
+        let mut fine: &[[f32; 3]] = &[];
+        let coarse_transmission = if matches!(taps, DirectEmitterTaps::FullSurface)
+            && !prepared.fine_rect_samples.is_empty()
+        {
+            let transmissions: [f32; COARSE_RECT_COUNT] = std::array::from_fn(|index| {
+                samples
+                    .get(index)
+                    .map_or(0.0, |&sample| scene.transmittance(ray_origin, sample))
+            });
+            let [first, rest @ ..] = transmissions;
+            if rest.iter().any(|value| value.to_bits() != first.to_bits()) {
+                // Retain every coarse ray so a narrow opening seen by that
+                // stencil cannot disappear when the denser lattice is added.
+                fine = &prepared.fine_rect_samples;
+            }
+            Some(transmissions)
+        } else {
+            None
+        };
+        let sample_count = samples.len().saturating_add(fine.len());
+        let count = f32::from(u8::try_from(sample_count).unwrap_or(1).max(1));
         let mut signature = 0_u64;
-        for (index, sample) in samples.iter().copied().enumerate() {
-            let throughput = scene.transmittance(ray_origin, sample);
-            signature = coverage::visibility_key(signature, index, throughput.to_bits());
+        for (index, sample) in samples.iter().chain(fine).copied().enumerate() {
+            let throughput = coarse_transmission
+                .as_ref()
+                .and_then(|transmissions| transmissions.get(index))
+                .copied()
+                .unwrap_or_else(|| scene.transmittance(ray_origin, sample));
+            // The original source taps still drive receiver-stencil refinement.
+            if index < samples.len() {
+                signature = coverage::visibility_key(signature, index, throughput.to_bits());
+            }
             if throughput <= 0.0 {
                 continue;
             }
@@ -2013,7 +2071,11 @@ impl TransportScene {
                 receiver.ray_origin,
                 Some(receiver.normal),
                 receiver.attenuation,
-                taps,
+                if taps == COARSE_RECT_AXIS {
+                    DirectEmitterTaps::FullSurface
+                } else {
+                    DirectEmitterTaps::Standard(taps)
+                },
             );
             result.visibility =
                 coverage::visibility_key(result.visibility, *index, 0) ^ signature.rotate_left(7);
@@ -3595,7 +3657,7 @@ impl TransportScene {
                     receiver.ray_origin,
                     Some(receiver.normal),
                     receiver.attenuation,
-                    taps,
+                    DirectEmitterTaps::Standard(taps),
                 );
             }
         }
@@ -4296,7 +4358,7 @@ fn accumulate_probe_emitters(
             position,
             None,
             attenuation,
-            taps,
+            DirectEmitterTaps::Standard(taps),
         );
         if audit
             && accumulator
@@ -4331,7 +4393,7 @@ fn selected_probe_direct(
                 position,
                 None,
                 attenuation,
-                taps,
+                DirectEmitterTaps::Standard(taps),
             );
         }
     }
@@ -4362,7 +4424,7 @@ fn initial_probe_contributions(
                         position,
                         None,
                         attenuation,
-                        taps,
+                        DirectEmitterTaps::Standard(taps),
                     );
                 }
             }
