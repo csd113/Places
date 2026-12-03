@@ -14,7 +14,11 @@ use super::{
 const TILE_RECEIVERS: usize = 128;
 const MAX_EMITTERS: usize = 24;
 
-type Segment = ([f32; 3], [f32; 3]);
+struct Segment {
+    from: [f32; 3],
+    to: [f32; 3],
+    prepared: Option<FiniteShadowRay>,
+}
 
 #[derive(Default)]
 struct Entry<'a> {
@@ -102,14 +106,9 @@ fn solve_batches(
         let mut rays = Vec::new();
         for entry in &mut entries {
             entry.first = rays.len();
-            rays.extend(
-                entry
-                    .segments
-                    .iter()
-                    .map(|(a, b)| FiniteShadowRay::between(*a, *b)),
-            );
+            rays.extend(entry.segments.iter().map(|segment| segment.prepared));
         }
-        let decisions = device.trace(pass.scene, &rays, report, cancel)?;
+        let decisions = device.trace(pass.scene, &rays, &executor, report, cancel)?;
         if decisions.len() != rays.len() {
             return Err("incomplete hardware shadow batch".into());
         }
@@ -165,7 +164,11 @@ impl Entry<'_> {
         for sample in &self.samples {
             pass.scene
                 .for_local_shadow_segments(sample, pass.emitters, pass.taps, |a, b| {
-                    self.segments.push((a, b));
+                    self.segments.push(Segment {
+                        from: a,
+                        to: b,
+                        prepared: FiniteShadowRay::between(a, b),
+                    });
                 });
         }
     }
@@ -190,11 +193,11 @@ impl Entry<'_> {
                 return DirectSample::default();
             };
             let mut throughput = |a, b| {
-                let Some((&(origin, endpoint), &blocker)) = ordered.next() else {
+                let Some((segment, &blocker)) = ordered.next() else {
                     consistent = false;
                     return pass.scene.transmittance(a, b);
                 };
-                if !same_point(origin, a) || !same_point(endpoint, b) {
+                if !same_point(segment.from, a) || !same_point(segment.to, b) {
                     consistent = false;
                     return pass.scene.transmittance(a, b);
                 }
