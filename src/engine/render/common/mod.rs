@@ -379,7 +379,7 @@ struct WallFaceStrip<'a, Y: Fn(f32) -> f32, S: Fn(f32, f32) -> [f32; 3]> {
     /// World end of the face along the length axis.
     l1: f32,
     /// World Y of the face's bottom edge.
-    bottom: f32,
+    bottom: [f32; 2],
     /// The face's top edge at a length offset.
     top_at: Y,
     /// Parent wall's texture origin, independent of opening fragments.
@@ -453,10 +453,15 @@ impl<Y: Fn(f32) -> f32, S: Fn(f32, f32) -> [f32; 3]> WallFaceStrip<'_, Y, S> {
             let at =
                 self.l0 + (self.l1 - self.l0) * count_to_f32(boundary) / count_to_f32(segments);
             let top = (self.top_at)(at);
+            let fraction = count_to_f32(boundary) / count_to_f32(segments);
+            let bottom = (self.bottom[1] - self.bottom[0])
+                .mul_add(fraction, self.bottom[0])
+                .min(top);
             boundaries.push((
                 at,
                 top,
-                self.color(at, self.bottom, (self.shade_at)(at, self.bottom), face_room),
+                bottom,
+                self.color(at, bottom, (self.shade_at)(at, bottom), face_room),
                 self.color(at, top, (self.shade_at)(at, top), face_room),
             ));
         }
@@ -474,54 +479,28 @@ impl<Y: Fn(f32) -> f32, S: Fn(f32, f32) -> [f32; 3]> WallFaceStrip<'_, Y, S> {
             .lightmap
             .map_or(f32::INFINITY, |lightmap| lightmap.max_span_m);
         for (start, end) in merge_light_runs(&boundaries, segments, max_span_m) {
+            let (first_index, second_index) = if self.reversed {
+                (end, start)
+            } else {
+                (start, end)
+            };
             let (
-                Some(&(at_start, top_start, bottom_start, top_color_start)),
-                Some(&(at_end, top_end, bottom_end, top_color_end)),
-            ) = (boundaries.get(start), boundaries.get(end))
+                Some(&(first_at, first_top, first_y, first_bottom_color, first_top_color)),
+                Some(&(second_at, second_top, second_y, second_bottom_color, second_top_color)),
+            ) = (boundaries.get(first_index), boundaries.get(second_index))
             else {
                 continue;
             };
-            // Walk the strip from `start` to `end`, or the other way round when
-            // the wall is reversed, so the quad keeps one consistent winding.
-            let (
-                first_at,
-                first_top,
-                first_bottom,
-                first_top_color,
-                second_at,
-                second_top,
-                second_bottom,
-                second_top_color,
-            ) = if self.reversed {
-                (
-                    at_end,
-                    top_end,
-                    bottom_end,
-                    top_color_end,
-                    at_start,
-                    top_start,
-                    bottom_start,
-                    top_color_start,
-                )
-            } else {
-                (
-                    at_start,
-                    top_start,
-                    bottom_start,
-                    top_color_start,
-                    at_end,
-                    top_end,
-                    bottom_end,
-                    top_color_end,
-                )
-            };
+            if first_top <= first_y && second_top <= second_y {
+                continue;
+            }
             // Wound so the face's front side is the room the `normal` direction
             // points into (the outward side of the wall).
             let corners = [
                 self.point(first_at, first_top),
                 self.point(second_at, second_top),
-                self.point(second_at, self.bottom),
-                self.point(first_at, self.bottom),
+                self.point(second_at, second_y),
+                self.point(first_at, first_y),
             ];
             let first = vertices.len();
             add_quad(
@@ -539,13 +518,13 @@ impl<Y: Fn(f32) -> f32, S: Fn(f32, f32) -> [f32; 3]> WallFaceStrip<'_, Y, S> {
                     ),
                     (
                         corners[2],
-                        second_bottom,
-                        self.uv(uv_v_ref, second_at, self.bottom),
+                        second_bottom_color,
+                        self.uv(uv_v_ref, second_at, second_y),
                     ),
                     (
                         corners[3],
-                        first_bottom,
-                        self.uv(uv_v_ref, first_at, self.bottom),
+                        first_bottom_color,
+                        self.uv(uv_v_ref, first_at, first_y),
                     ),
                 ],
             );
@@ -574,7 +553,7 @@ fn add_wall_length_face<'a>(
     l1: f32,
     face: f32,
     normal: f32,
-    bottom: f32,
+    bottom: [f32; 2],
     top_at: impl Fn(f32) -> f32,
     uv_v_ref: f32,
     shade_at: impl Fn(f32, f32) -> [f32; 3],
@@ -609,7 +588,7 @@ fn add_wall_length_face<'a>(
 
 /// One boundary sample of a wall length face: length offset, top edge and the
 /// shaded colours of the bottom and top edge there.
-type WallBoundary = (f32, f32, [f32; 3], [f32; 3]);
+type WallBoundary = (f32, f32, f32, [f32; 3], [f32; 3]);
 
 /// Merges adjacent boundary samples whose colours and top edge are flat.
 ///
@@ -631,17 +610,18 @@ fn merge_light_runs(
     let matches_run =
         |reference: &WallBoundary, candidate: &WallBoundary| {
             (candidate.0 - reference.0).abs() <= max_span_m
-                && reference.2.iter().zip(&candidate.2).all(
-                    |(reference_channel, candidate_channel)| {
-                        (candidate_channel - reference_channel).abs() <= LIGHT_GRID_MERGE_EPS
-                    },
-                )
                 && reference.3.iter().zip(&candidate.3).all(
                     |(reference_channel, candidate_channel)| {
                         (candidate_channel - reference_channel).abs() <= LIGHT_GRID_MERGE_EPS
                     },
                 )
+                && reference.4.iter().zip(&candidate.4).all(
+                    |(reference_channel, candidate_channel)| {
+                        (candidate_channel - reference_channel).abs() <= LIGHT_GRID_MERGE_EPS
+                    },
+                )
                 && (candidate.1 - reference.1).abs() <= HEIGHT_MERGE_EPS
+                && (candidate.2 - reference.2).abs() <= HEIGHT_MERGE_EPS
         };
     let mut runs = Vec::new();
     let mut start = 0;
@@ -681,7 +661,7 @@ fn merge_light_runs(
 const WALL_COINCIDENCE_EPS: f32 = 1e-3;
 
 /// Current pre-release geometry revision; superseded layouts require recompilation.
-pub const GEOMETRY_REVISION: u32 = 13;
+pub const GEOMETRY_REVISION: u32 = 14;
 
 /// One material run of a coalesced wall group: a rectangle in the group's own
 /// (length, height) space over which the visible material is constant.
@@ -782,7 +762,7 @@ impl WallUnit<'_> {
     /// already resolved by [`coalesce_wall_group`].
     fn slices(&self, surfaces: &LevelSurfaces<'_>) -> Vec<WallSlice> {
         match self {
-            Self::Plain { wall, index: _ } => surfaces.wall_solid_slices(wall),
+            Self::Plain { wall, index: _ } => surfaces.wall_mesh_slices(wall),
             Self::Coalesced {
                 slices,
                 members: _,
@@ -981,6 +961,7 @@ struct MemberSolid {
     end: f32,
     bottom: f32,
     top: f32,
+    sloped_bottom: Option<[f32; 2]>,
 }
 
 /// The resolved wall emission plan for one level build.
@@ -1008,7 +989,7 @@ pub(in crate::engine::render) fn wall_layout<'a>(
         .zip(&slabs)
         .enumerate()
         .map(|(index, (wall, slab_option))| {
-            if !connect_sections {
+            if !connect_sections || wall.openings.iter().any(|opening| opening.shape.is_arch()) {
                 return None;
             }
             let slab = slab_option.as_ref()?;
@@ -1522,7 +1503,7 @@ fn coalesce_wall_group<'a>(
     let host_index = *group.first()?;
     let host = walls.get(host_index)?;
 
-    let solids = group_member_solids(group, walls, surfaces);
+    let solids = group_member_solids(group, slabs, walls, surfaces);
 
     let (mut slices, mut runs) = group_solid_cells(&solids, lo, hi, walls, materials, default_wall);
     // Folding neighbouring cells is what keeps an ordinary group down to one
@@ -1589,6 +1570,7 @@ fn coalesce_wall_group<'a>(
 /// Every member's solid patches, in world length coordinates.
 fn group_member_solids(
     group: &[usize],
+    slabs: &[Option<WallSlab>],
     walls: &[WallDef],
     surfaces: &LevelSurfaces<'_>,
 ) -> Vec<MemberSolid> {
@@ -1602,7 +1584,11 @@ fn group_member_solids(
             WallAxis::X => origin_x,
             WallAxis::Z => origin_z,
         };
-        let slices = surfaces.wall_solid_slices(wall);
+        let slices = if isolated_arch_openings(wall, origin, *index, group, slabs) {
+            surfaces.wall_mesh_slices(wall)
+        } else {
+            surfaces.wall_solid_slices(wall)
+        };
         for slice in slices {
             solids.push(MemberSolid {
                 index: *index,
@@ -1610,10 +1596,93 @@ fn group_member_solids(
                 end: origin + slice.end,
                 bottom: slice.bottom,
                 top: slice.top,
+                sloped_bottom: slice.sloped_bottom,
             });
         }
     }
     solids
+}
+
+/// An overlay elsewhere on the same wall must not force its clear arch into
+/// the box representation used for overlapping material and collision cells.
+fn isolated_arch_openings(
+    wall: &WallDef,
+    origin: f32,
+    index: usize,
+    group: &[usize],
+    slabs: &[Option<WallSlab>],
+) -> bool {
+    let mut arches = wall
+        .openings
+        .iter()
+        .filter(|opening| opening.shape.is_arch())
+        .peekable();
+    arches.peek().is_some()
+        && arches.all(|opening| {
+            let start = origin + opening.offset;
+            let end = origin + opening.end();
+            group
+                .iter()
+                .copied()
+                .filter(|&other| other != index)
+                .filter_map(|other| slabs.get(other).copied().flatten())
+                .all(|other| {
+                    other.length.1 <= start + WALL_COINCIDENCE_EPS
+                        || other.length.0 >= end - WALL_COINCIDENCE_EPS
+                })
+        })
+}
+
+fn append_isolated_arch_cells(
+    covering: &[&MemberSolid],
+    span: [f32; 2],
+    origin: f32,
+    walls: &[WallDef],
+    materials: &MaterialLookup<'_>,
+    default_wall: MaterialRef<'_>,
+    result: (&mut Vec<WallSlice>, &mut Vec<WallMaterialRun>),
+) -> bool {
+    let Some(first) = covering.first() else {
+        return false;
+    };
+    if !covering.iter().any(|solid| solid.sloped_bottom.is_some())
+        || covering.iter().any(|solid| solid.index != first.index)
+    {
+        return false;
+    }
+    let Some(wall) = walls.get(first.index) else {
+        return false;
+    };
+    let (faces, body) = wall_material_keys(wall, default_wall, materials);
+    let [start, end] = span.map(|point| point - origin);
+    let (slices, runs) = result;
+    for solid in covering {
+        let edge = solid.sloped_bottom.map(|ys| {
+            span.map(|at| {
+                (ys[1] - ys[0]).mul_add(
+                    ((at - solid.start) / (solid.end - solid.start)).clamp(0.0, 1.0),
+                    ys[0],
+                )
+            })
+        });
+        let bottom = edge.map_or(solid.bottom, |ys| ys[0].min(ys[1]));
+        slices.push(WallSlice {
+            start,
+            end,
+            bottom,
+            top: solid.top,
+            sloped_bottom: edge,
+        });
+        runs.push(WallMaterialRun {
+            start,
+            end,
+            bottom,
+            top: solid.top,
+            faces,
+            body,
+        });
+    }
+    true
 }
 
 /// Partitions a group's union into `(length, height)` cells, each carrying the
@@ -1653,7 +1722,17 @@ fn group_solid_cells(
                     && solid.end >= end - WALL_COINCIDENCE_EPS
             })
             .collect();
-        if covering.is_empty() {
+        if covering.is_empty()
+            || append_isolated_arch_cells(
+                &covering,
+                [start, end],
+                lo,
+                walls,
+                materials,
+                default_wall,
+                (&mut slices, &mut runs),
+            )
+        {
             continue;
         }
         let mut y_cuts: Vec<f32> = Vec::new();
@@ -1687,6 +1766,7 @@ fn group_solid_cells(
                 end: end - lo,
                 bottom,
                 top,
+                sloped_bottom: None,
             });
             runs.push(WallMaterialRun {
                 start: start - lo,
@@ -1729,6 +1809,9 @@ fn merge_cells(slices: &mut Vec<WallSlice>, runs: &mut Vec<WallMaterialRun>, ver
     for (slice, run) in slices.drain(..).zip(runs.drain(..)) {
         let flat = |a: f32, b: f32| (a - b).abs() <= WALL_COINCIDENCE_EPS;
         let adjacent = merged_slices.last().is_some_and(|last| {
+            if last.sloped_bottom.is_some() || slice.sloped_bottom.is_some() {
+                return false;
+            }
             if vertical {
                 flat(last.start, slice.start)
                     && flat(last.end, slice.end)

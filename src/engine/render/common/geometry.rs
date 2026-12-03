@@ -6,6 +6,8 @@
 
 use std::cell::RefCell;
 
+use super::architecture::{ArchitectureFace, emit_face};
+
 use super::{
     DECAL_EXTERNAL_BASE, GridLightmap, LIGHT_FACE_PROBE_M, LevelDef, LevelLighting, LevelMesh,
     LevelSurfaces, LightmapEmit, LitSurface, MaterialIndex, MaterialLookup, MaterialSlot,
@@ -762,6 +764,47 @@ struct WallFace {
     name: &'static str,
 }
 
+const fn wall_faces(axis: WallAxis, low: f32, high: f32) -> [WallFace; 2] {
+    match axis {
+        WallAxis::X => [
+            WallFace {
+                position: low,
+                normal: -1.0,
+                mult: WALL_FACE_NORTH_MULT,
+                reversed: false,
+                flip_u: true,
+                name: "north",
+            },
+            WallFace {
+                position: high,
+                normal: 1.0,
+                mult: WALL_FACE_SOUTH_MULT,
+                reversed: true,
+                flip_u: false,
+                name: "south",
+            },
+        ],
+        WallAxis::Z => [
+            WallFace {
+                position: low,
+                normal: -1.0,
+                mult: WALL_FACE_WEST_MULT,
+                reversed: true,
+                flip_u: true,
+                name: "west",
+            },
+            WallFace {
+                position: high,
+                normal: 1.0,
+                mult: WALL_FACE_EAST_MULT,
+                reversed: false,
+                flip_u: false,
+                name: "east",
+            },
+        ],
+    }
+}
+
 /// One length-face strip to emit: the face's span, material and direction shade.
 #[derive(Clone, Copy)]
 struct WallLengthFace {
@@ -770,7 +813,7 @@ struct WallLengthFace {
     normal: f32,
     l0: f32,
     l1: f32,
-    bottom: f32,
+    bottom: [f32; 2],
     shade: f32,
     reversed: bool,
     flip_u: bool,
@@ -778,7 +821,7 @@ struct WallLengthFace {
 
 impl WallLengthFace {
     /// Resolves one length-face strip's material and orientation.
-    const fn new(key: SurfaceKey, face: WallFace, l0: f32, l1: f32, bottom: f32) -> Self {
+    const fn new(key: SurfaceKey, face: WallFace, l0: f32, l1: f32, bottom: [f32; 2]) -> Self {
         Self {
             key,
             face: face.position,
@@ -790,6 +833,13 @@ impl WallLengthFace {
             reversed: face.reversed,
             flip_u: face.flip_u,
         }
+    }
+
+    fn bottom_at(self, at: f32) -> f32 {
+        (self.bottom[1] - self.bottom[0]).mul_add(
+            ((at - self.l0) / (self.l1 - self.l0)).clamp(0.0, 1.0),
+            self.bottom[0],
+        )
     }
 }
 
@@ -806,7 +856,7 @@ fn emit_wall_slice(
         WallAxis::X => (state.origin_x + slice.start, state.origin_x + slice.end),
         WallAxis::Z => (state.origin_z + slice.start, state.origin_z + slice.end),
     };
-    let slice_bottom = slice.bottom;
+    let slice_bottom = slice.sloped_bottom.unwrap_or([slice.bottom; 2]);
     let slice_top = slice.top;
     // A wall without an authored height is bounded by the ceiling: its visible
     // top is the slice's top clipped to the ceiling directly above, so a wall
@@ -826,44 +876,7 @@ fn emit_wall_slice(
     // west/east for Z-axis walls. Each face is a strip of quads so the baked
     // lighting varies along the wall. `flip_u` makes each face read unmirrored
     // from the side its normal points into.
-    let faces: [WallFace; 2] = match state.axis {
-        WallAxis::X => [
-            WallFace {
-                position: state.t0,
-                normal: -1.0,
-                mult: WALL_FACE_NORTH_MULT,
-                reversed: false,
-                flip_u: true,
-                name: "north",
-            },
-            WallFace {
-                position: state.t1,
-                normal: 1.0,
-                mult: WALL_FACE_SOUTH_MULT,
-                reversed: true,
-                flip_u: false,
-                name: "south",
-            },
-        ],
-        WallAxis::Z => [
-            WallFace {
-                position: state.t0,
-                normal: -1.0,
-                mult: WALL_FACE_WEST_MULT,
-                reversed: true,
-                flip_u: true,
-                name: "west",
-            },
-            WallFace {
-                position: state.t1,
-                normal: 1.0,
-                mult: WALL_FACE_EAST_MULT,
-                reversed: false,
-                flip_u: false,
-                name: "east",
-            },
-        ],
-    };
+    let faces = wall_faces(state.axis, state.t0, state.t1);
     for (face_index, face) in faces.into_iter().enumerate() {
         let uv_v_ref = wall_texture_v_reference(context, state, face.position, owner_offset);
         let visible_top = |at| {
@@ -916,6 +929,16 @@ fn emit_wall_slice(
     }
 
     emit_wall_caps(context, buckets, scratch, state, slice, cursor);
+    if slice.sloped_bottom.is_some() {
+        emit_wall_arch_soffit(
+            context,
+            buckets,
+            scratch,
+            state,
+            slice,
+            (cursor, follows_ceiling),
+        );
+    }
 }
 
 /// Openings and material fragments retain their parent wall's texture origin.
@@ -958,23 +981,27 @@ fn emit_wall_length_face(
         // it; only one that reaches into the half-space seen by the viewer can.
         let probe = strip.normal.mul_add(WALL_COINCIDENCE_EPS * 2.0, strip.face);
         let top = top_at(strip.l0).max(top_at(strip.l1));
+        let bottom_y = strip.bottom[0].min(strip.bottom[1]);
         let covered: Vec<_> = cross_section_covered(context.coverages, axis, probe, &state.members)
             .into_iter()
             .filter(|(_, _, bottom, ceiling)| {
-                *bottom <= strip.bottom + WALL_COINCIDENCE_EPS
-                    && *ceiling >= top - WALL_COINCIDENCE_EPS
+                *bottom <= bottom_y + WALL_COINCIDENCE_EPS && *ceiling >= top - WALL_COINCIDENCE_EPS
             })
             .collect();
-        subtract_rectangles((strip.l0, strip.l1, strip.bottom, top), &covered)
+        subtract_rectangles((strip.l0, strip.l1, bottom_y, top), &covered)
             .into_iter()
             .map(|(lo, hi, _, _)| (lo, hi))
             .collect()
     } else {
         vec![(strip.l0, strip.l1)]
     };
-    for (start, end) in intervals {
+    for (left, right) in intervals {
+        let Some((start, end)) = clip_face_span(left, right, |at| top_at(at) - strip.bottom_at(at))
+        else {
+            continue;
+        };
         let mid = f32::midpoint(start, end);
-        let y = f32::midpoint(strip.bottom, top_at(mid));
+        let y = f32::midpoint(strip.bottom_at(mid), top_at(mid));
         let side = strip.normal.mul_add(LIGHT_FACE_PROBE_M, strip.face);
         let (x, z) = match state.axis {
             WallAxis::X => (mid, side),
@@ -993,7 +1020,7 @@ fn emit_wall_length_face(
             end,
             strip.face,
             strip.normal,
-            strip.bottom,
+            [strip.bottom_at(start), strip.bottom_at(end)],
             &top_at,
             uv_v_ref,
             |at, sample_y| wall_material_shade(context, state, strip, at, sample_y),
@@ -1007,6 +1034,19 @@ fn emit_wall_length_face(
         );
     }
     flush_wall_run(buckets, scratch, cursor, strip.key);
+}
+
+/// Keep the part of a linear span with positive height, inserting the exact
+/// meeting point when a curved lintel facet intersects a ceiling profile.
+fn clip_face_span(start: f32, end: f32, height: impl Fn(f32) -> f32) -> Option<(f32, f32)> {
+    let first = height(start);
+    let last = height(end);
+    match (first > 0.0, last > 0.0) {
+        (true, true) => Some((start, end)),
+        (false, false) => None,
+        (true, false) => Some((start, (end - start).mul_add(first / (first - last), start))),
+        (false, true) => Some(((end - start).mul_add(first / (first - last), start), end)),
+    }
 }
 
 /// A linear wall span selects its roof at the span's midpoint. Its boundary
@@ -1244,7 +1284,7 @@ fn emit_wall_caps(
 
     // The underside is visible wherever it is above the floor the player
     // actually stands on (raised walls, door and window headers).
-    if slice.bottom > floor_along(slice_mid) + 1e-3 {
+    if slice.sloped_bottom.is_none() && slice.bottom > floor_along(slice_mid) + 1e-3 {
         let mut covered = self_covered(slice.bottom, false);
         covered.extend(floor_covered(slice.bottom));
         covered.extend(earlier_wall_covered(slice.bottom, false));
@@ -1252,6 +1292,138 @@ fn emit_wall_caps(
             let section = (false, rect);
             emit_wall_slice_cap(context, buckets, scratch, state, slice, cursor, section);
         }
+    }
+}
+
+fn emit_wall_arch_soffit(
+    context: &EmitContext<'_, '_>,
+    buckets: &mut SpatialBuckets<SurfaceKey>,
+    scratch: &mut Vec<Vertex>,
+    state: &WallState<'_>,
+    slice: &WallSlice,
+    (cursor, follows_ceiling): (&mut usize, bool),
+) {
+    if state.wall.height.is_some() {
+        emit_wall_slice_cap(
+            context,
+            buckets,
+            scratch,
+            state,
+            slice,
+            cursor,
+            (false, (slice.start, slice.end, state.t0, state.t1)),
+        );
+        return;
+    }
+    let owner = f32::midpoint(slice.start, slice.end);
+    let ridge = context
+        .surfaces
+        .wall_ceiling_room(state.wall, owner)
+        .filter(|room| room.ceiling.ridge_axis() == Some(state.axis))
+        .and_then(RoomDef::ridge_across)
+        .filter(|at| (state.t0..state.t1).contains(at));
+    let mut across = vec![state.t0, state.t1];
+    if let Some(across_ridge) = ridge {
+        across.insert(1, across_ridge);
+    }
+    let origin = match state.axis {
+        WallAxis::X => state.origin_x,
+        WallAxis::Z => state.origin_z,
+    };
+    let along = [origin + slice.start, origin + slice.end];
+    let heights = [slice.bottom_at(slice.start), slice.bottom_at(slice.end)];
+    let clearance = |point: [f32; 3]| {
+        let (at, side) = match state.axis {
+            WallAxis::X => (point[0], point[2]),
+            WallAxis::Z => (point[2], point[0]),
+        };
+        let ceiling = wall_face_ceiling(context, state, at, side, owner);
+        let top = if follows_ceiling {
+            ceiling
+        } else {
+            ceiling.min(slice.top)
+        };
+        top - point[1]
+    };
+    for pair in across.windows(2) {
+        let &[lo, hi] = pair else {
+            continue;
+        };
+        let points = wall_cap_points(state.axis, false, along, [lo, hi], heights);
+        if points.iter().copied().all(|point| clearance(point) >= 0.0) {
+            emit_wall_slice_cap(
+                context,
+                buckets,
+                scratch,
+                state,
+                slice,
+                cursor,
+                (false, (slice.start, slice.end, lo, hi)),
+            );
+        } else {
+            emit_clipped_soffit(context, buckets, state.wall_key, points, clearance);
+        }
+    }
+}
+
+fn emit_clipped_soffit(
+    context: &EmitContext<'_, '_>,
+    buckets: &mut SpatialBuckets<SurfaceKey>,
+    key: SurfaceKey,
+    points: [[f32; 3]; 4],
+    clearance: impl Fn([f32; 3]) -> f32,
+) {
+    let [first, second, third, last] = points;
+    let mut polygon = Vec::new();
+    for (start, end) in [
+        (last, first),
+        (first, second),
+        (second, third),
+        (third, last),
+    ] {
+        let start_clearance = clearance(start);
+        let end_clearance = clearance(end);
+        if (start_clearance >= 0.0) != (end_clearance >= 0.0) {
+            let fraction = start_clearance / (start_clearance - end_clearance);
+            let [x, y, z] = start;
+            let [end_x, end_y, end_z] = end;
+            polygon.push([
+                (end_x - x).mul_add(fraction, x),
+                (end_y - y).mul_add(fraction, y),
+                (end_z - z).mul_add(fraction, z),
+            ]);
+        }
+        if end_clearance >= 0.0 {
+            polygon.push(end);
+        }
+    }
+    let Some((&corner, others)) = polygon.split_first() else {
+        return;
+    };
+    let normal = quad_normal(points);
+    let tile = context.materials.tile_metres(key);
+    let mut scratch = Vec::new();
+    for pair in others.windows(2) {
+        let &[b, c] = pair else {
+            continue;
+        };
+        let corners = [corner, b, c, c];
+        let uv = corners.map(|point| tiled_uv(point[0], point[2], tile));
+        emit_face(
+            context,
+            buckets,
+            &mut scratch,
+            ArchitectureFace {
+                points: corners,
+                uv,
+                top: [false; 4],
+                normal,
+                vertical: false,
+                up: false,
+                key,
+                kind: PatchKind::Wall,
+            },
+        );
     }
 }
 
@@ -1297,7 +1469,11 @@ fn emit_wall_slice_cap(
     cursor: &mut usize,
     (up, rect): (bool, (f32, f32, f32, f32)),
 ) {
-    let y = if up { slice.top } else { slice.bottom };
+    let y = if up {
+        slice.top
+    } else {
+        slice.bottom_at(f32::midpoint(slice.start, slice.end))
+    };
     let key = state
         .unit
         .run_at(f32::midpoint(slice.start, slice.end), y)
@@ -1325,32 +1501,12 @@ fn emit_wall_slice_cap(
             WallAxis::X => (state.origin_x + a0, state.origin_x + a1),
             WallAxis::Z => (state.origin_z + a0, state.origin_z + a1),
         };
-        let points = match (state.axis, up) {
-            (WallAxis::X, true) => [
-                [along0, y, b1],
-                [along1, y, b1],
-                [along1, y, b0],
-                [along0, y, b0],
-            ],
-            (WallAxis::X, false) => [
-                [along0, y, b0],
-                [along1, y, b0],
-                [along1, y, b1],
-                [along0, y, b1],
-            ],
-            (WallAxis::Z, true) => [
-                [b0, y, along0],
-                [b0, y, along1],
-                [b1, y, along1],
-                [b1, y, along0],
-            ],
-            (WallAxis::Z, false) => [
-                [b1, y, along0],
-                [b1, y, along1],
-                [b0, y, along1],
-                [b0, y, along0],
-            ],
+        let [y0, y1] = if up {
+            [slice.top; 2]
+        } else {
+            [slice.bottom_at(a0), slice.bottom_at(a1)]
         };
+        let points = wall_cap_points(state.axis, up, [along0, along1], [b0, b1], [y0, y1]);
         let base_color = scaled_wall_color(context.materials, key, mult, grad);
         let lightmapped = context.vertex_colors_are_material_only();
         let colors = if lightmapped {
@@ -1401,6 +1557,41 @@ fn emit_wall_slice_cap(
             vertex.caustics_albedo = base_color;
         }
         flush_wall_run(buckets, scratch, cursor, key);
+    }
+}
+
+const fn wall_cap_points(
+    axis: WallAxis,
+    up: bool,
+    [along0, along1]: [f32; 2],
+    [b0, b1]: [f32; 2],
+    [y0, y1]: [f32; 2],
+) -> [[f32; 3]; 4] {
+    match (axis, up) {
+        (WallAxis::X, true) => [
+            [along0, y0, b1],
+            [along1, y1, b1],
+            [along1, y1, b0],
+            [along0, y0, b0],
+        ],
+        (WallAxis::X, false) => [
+            [along0, y0, b0],
+            [along1, y1, b0],
+            [along1, y1, b1],
+            [along0, y0, b1],
+        ],
+        (WallAxis::Z, true) => [
+            [b0, y0, along0],
+            [b0, y1, along1],
+            [b1, y1, along1],
+            [b1, y0, along0],
+        ],
+        (WallAxis::Z, false) => [
+            [b1, y0, along0],
+            [b1, y1, along1],
+            [b0, y1, along1],
+            [b0, y0, along0],
+        ],
     }
 }
 
@@ -1521,13 +1712,13 @@ fn emit_wall_cross_sections(
             .slices
             .iter()
             .filter(|s| (s.end - position).abs() <= 1e-3)
-            .map(|s| (s.bottom, top_at_boundary(s)))
+            .map(|s| (s.bottom_at(position), top_at_boundary(s)))
             .collect();
         let right: Vec<(f32, f32)> = state
             .slices
             .iter()
             .filter(|s| (s.start - position).abs() <= 1e-3)
-            .map(|s| (s.bottom, top_at_boundary(s)))
+            .map(|s| (s.bottom_at(position), top_at_boundary(s)))
             .collect();
         let boundary = WallBoundary {
             position,
