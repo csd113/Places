@@ -335,6 +335,18 @@ pub(crate) fn validate_semantics_for_project(
         }
     }
     crate::engine::loader::validate_level(level)?;
+    if crate::engine::props::extractor_hood::present(level) {
+        use crate::engine::props::extractor_hood::{BODY_PATH, DUCT_PATH};
+        for path in [BODY_PATH, DUCT_PATH] {
+            if !manifest.dependencies.iter().any(|asset| {
+                asset.kind == super::manifest::DependencyKind::Model && asset.path == path
+            }) {
+                return Err(format!(
+                    "Extractor hood package is missing model dependency '{path}'"
+                ));
+            }
+        }
+    }
     if crate::engine::electrical_panel::present(level) {
         for path in crate::engine::electrical_panel::asset_paths() {
             if !manifest.dependencies.iter().any(|asset| {
