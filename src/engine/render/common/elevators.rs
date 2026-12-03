@@ -1,110 +1,166 @@
 //! Authored passenger-lift meshes. Gameplay remains the only transform owner.
+use super::dynamic::{DynamicId, DynamicScene, SpawnOrientation};
 use crate::engine::elevator::{
-    CABIN_DOOR_Z, DOOR_BUTTON_GLYPH, Elevator, ElevatorDef, LANDING_DOOR_Z, MODEL_IDS, Phase, Stop,
-    door_button_height, door_leaf_x,
+    CABIN_DOOR_Z, DOOR_BUTTON_GLYPH, DOOR_LEAF_SEAL, Elevator, ElevatorDef, LANDING_DOOR_Z,
+    MODEL_IDS, Stop, door_button_height, door_leaf_x,
 };
 use crate::engine::gltf::{PropModel, PropSubmesh, PropVertex};
-pub use crate::engine::lighting::elevator::cabin_lights;
+use crate::engine::lighting::attached_lights::DynamicLight;
+use crate::engine::lighting::elevator::{cabin_light, landing_light_probe, leaf_receiver_bounds};
+use crate::engine::lighting::transport::TransportScene;
 use crate::engine::loader::PropCatalog;
 use crate::engine::materials::{MaterialAlpha, MaterialEmission, MaterialResponse};
 use crate::engine::props::PropAssets;
+use glam::{Quat, Vec3};
+
+#[cfg(test)]
+#[path = "../../tests/elevator_indicator.rs"]
+mod tests;
 
 /// Main rendered steel skin; collision intentionally retains wider stock.
 /// The concealed centre seal projects to +.014 without covering the panel.
 pub const LEAF_SURFACE_FRONT: f32 = -0.010;
 pub const LEAF_SURFACE_BACK: f32 = 0.010;
 
+// Fits only the brass housing and lens in the existing frame asset. The
+// cabinet's own fascia is the backing if the landing has no wall here.
+const INDICATOR_BACK: f32 = -0.130;
+const INDICATOR_TOP: f32 = 2.57;
+const FASCIA_FRONT: f32 = 0.020;
+const FASCIA_TOP: f32 = 2.55;
+// Keep the back face just inside the opaque support to avoid a coplanar draw.
+const MOUNT_INSET: f32 = 0.001;
+
 #[derive(Clone, Copy)]
-pub enum Part {
-    Cabin(usize),
-    Frame,
-    Leaf,
+struct IndicatorMount {
+    y_shift: f32,
+    depth: f32,
 }
 
-/// Select the manufactured assembly's actual adjacent receiver, not a tint.
-pub fn set_landing_receiver(
-    scene: &mut super::dynamic::DynamicScene,
-    id: super::dynamic::DynamicId,
-    elevator: &Elevator,
-    part: Part,
-    position: [f32; 3],
-) -> bool {
-    let bounds = matches!(part, Part::Leaf).then(|| {
-        crate::engine::lighting::elevator::leaf_receiver_bounds(
-            LEAF_SURFACE_FRONT,
-            LEAF_SURFACE_BACK,
-        )
-    });
-    scene.set_lighting_receiver(
-        id,
-        Some(crate::engine::lighting::elevator::landing_light_probe(elevator, position).into()),
-        bounds,
-    )
-}
-pub struct Models {
-    pub cabins: Vec<PropModel>,
-    pub frame: PropModel,
-    pub leaf: PropModel,
-}
-impl Models {
-    #[must_use]
-    pub fn model(&self, part: Part, _landing: usize) -> Option<&PropModel> {
-        match part {
-            Part::Cabin(index) => self.cabins.get(index),
-            Part::Frame => Some(&self.frame),
-            Part::Leaf => Some(&self.leaf),
+impl IndicatorMount {
+    fn fit(elevator: &ElevatorDef, floor: f32, scene: Option<&TransportScene>) -> Self {
+        scene
+            .and_then(|transport| Self::wall_depth(elevator, floor, transport))
+            .map_or(
+                Self {
+                    y_shift: FASCIA_TOP - INDICATOR_TOP,
+                    depth: FASCIA_FRONT,
+                },
+                |depth| Self {
+                    y_shift: 0.0,
+                    depth,
+                },
+            )
+    }
+
+    fn wall_depth(elevator: &ElevatorDef, floor: f32, scene: &TransportScene) -> Option<f32> {
+        // Search in the same clear landing air used by the light receiver.
+        // The support must cover the footprint above the door, including at
+        // rotated landings and the shaped facade saved by editor placement.
+        const SEARCH_START: f32 = -0.35;
+        let (sin, cos) = elevator.rotation_degrees.to_radians().sin_cos();
+        let inward = Vec3::new(sin, 0.0, cos);
+        let mut nearest = FASCIA_FRONT;
+        let mut furthest = SEARCH_START;
+        for (x, y) in [(-0.10, 2.415), (0.10, 2.415), (-0.10, 2.565), (0.10, 2.565)] {
+            let origin = elevator.point(x, floor + y, SEARCH_START);
+            let (distance, index) = scene.intersect(origin.into(), inward.into())?;
+            let hit = scene.hit_triangle(index)?;
+            if Vec3::from(hit.normal).dot(inward) > -0.99 {
+                return None;
+            }
+            let depth = elevator
+                .local(inward.mul_add(Vec3::splat(distance), origin))
+                .z;
+            if depth > FASCIA_FRONT + MOUNT_INSET {
+                return None;
+            }
+            nearest = nearest.min(depth);
+            furthest = furthest.max(depth);
+        }
+        (furthest - nearest <= MOUNT_INSET).then_some(furthest)
+    }
+
+    fn apply(self, frame: &mut PropModel) {
+        let depth_shift = self.depth + MOUNT_INSET - INDICATOR_BACK;
+        for vertex in &mut frame.vertices {
+            let [x, y, z] = vertex.pos;
+            if x.abs() <= 0.11 && (2.40..=2.58).contains(&y) && z < 0.0 {
+                vertex.pos = [x, y + self.y_shift, z + depth_shift];
+            }
         }
     }
-}
-/// Resolve through the normal bounded GLB cache; package identities cover all parts.
-/// # Errors
-/// Refuses missing/malformed assets or an inconsistent shared fitted atlas.
-pub fn models(
-    catalog: &PropCatalog,
-    assets: &mut PropAssets,
-    elevator: &ElevatorDef,
-) -> Result<Models, String> {
-    let mut resolved = Vec::new();
-    for id in MODEL_IDS {
-        let path = catalog
-            .assets()
-            .get(id)
-            .and_then(|entry| entry.model.as_deref())
-            .ok_or_else(|| format!("Elevator model {id} is absent from the catalog"))?;
-        resolved.push(assets.resolve(path)?);
+
+    const fn identity(self) -> [u32; 2] {
+        [self.y_shift.to_bits(), self.depth.to_bits()]
     }
-    let cabin = resolved
-        .first()
-        .ok_or("Missing elevator cabin")?
-        .model
-        .clone();
-    let frame = resolved
-        .get(1)
-        .ok_or("Missing elevator frame")?
-        .model
-        .clone();
-    let leaf = resolved
-        .get(2)
-        .ok_or("Missing elevator leaf")?
-        .model
-        .clone();
-    let button = &resolved.get(3).ok_or("Missing elevator button")?.model;
-    Ok(Models {
-        cabins: (0..elevator.stops.len())
-            .map(|current| {
-                attach_buttons(
-                    cabin.clone(),
-                    button,
-                    &elevator.stops,
-                    current,
-                    elevator.disabled_basement,
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?,
-        frame,
-        leaf,
-    })
 }
+
+struct Models {
+    cabins: Vec<Option<PropModel>>,
+    frames: Vec<([u32; 2], PropModel)>,
+    frame_slots: Vec<Option<usize>>,
+    leaf: PropModel,
+}
+
+impl Models {
+    fn load(
+        catalog: &PropCatalog,
+        assets: &mut PropAssets,
+        elevator: &ElevatorDef,
+        scene: Option<&TransportScene>,
+    ) -> Result<Self, String> {
+        let mut resolved = Vec::with_capacity(MODEL_IDS.len());
+        for id in MODEL_IDS {
+            let path = catalog
+                .assets()
+                .get(id)
+                .and_then(|entry| entry.model.as_deref())
+                .ok_or_else(|| format!("Elevator model {id} is absent from the catalog"))?;
+            resolved.push(assets.resolve(path)?);
+        }
+        let [cabin, frame, leaf, button] = resolved.as_slice() else {
+            return Err("Missing manufactured elevator part".into());
+        };
+        let mut cabins = Vec::with_capacity(elevator.stops.len());
+        let mut frames: Vec<([u32; 2], PropModel)> = Vec::new();
+        let mut frame_slots = Vec::with_capacity(elevator.stops.len());
+        for (landing, stop) in elevator.stops.iter().enumerate() {
+            if !stop.is_landing() {
+                cabins.push(None);
+                frame_slots.push(None);
+                continue;
+            }
+            cabins.push(Some(attach_buttons(
+                cabin.model.clone(),
+                &button.model,
+                &elevator.stops,
+                landing,
+                elevator.disabled_basement,
+            )?));
+            let mount = IndicatorMount::fit(elevator, stop.y, scene);
+            let key = mount.identity();
+            let frame_slot = frames
+                .iter()
+                .position(|(identity, _)| *identity == key)
+                .unwrap_or_else(|| {
+                    let index = frames.len();
+                    let mut model = frame.model.clone();
+                    mount.apply(&mut model);
+                    frames.push((key, model));
+                    index
+                });
+            frame_slots.push(Some(frame_slot));
+        }
+        Ok(Self {
+            cabins,
+            frames,
+            frame_slots,
+            leaf: leaf.model.clone(),
+        })
+    }
+}
+
 fn attach_buttons(
     mut cabin: PropModel,
     button: &PropModel,
@@ -278,39 +334,253 @@ fn add_basement_letters(cabin: &mut PropModel, offset_y: f32) -> Result<(), Stri
     });
     Ok(())
 }
-#[must_use]
-pub fn parts(e: &Elevator) -> Vec<(Part, [f32; 3])> {
-    let mut parts = Vec::new();
-    let leaves = |y, z, progress: f32| {
-        [
-            (
-                Part::Leaf,
-                e.def.point(door_leaf_x(-1.0, progress), y, z).into(),
-            ),
-            (
-                Part::Leaf,
-                e.def.point(door_leaf_x(1.0, progress), y, z).into(),
-            ),
-        ]
-    };
-    for (i, stop) in e
-        .def
-        .stops
+/// Cabins and frames are placed at every authored landing for the whole ride.
+pub fn fixed_landings(def: &ElevatorDef) -> impl Iterator<Item = (usize, &Stop, Vec3)> {
+    def.stops
         .iter()
         .enumerate()
-        .filter(|(_, s)| s.is_landing())
-    {
-        parts.push((Part::Cabin(i), e.def.point(0.0, stop.y, 0.0).into()));
-        parts.push((Part::Frame, e.def.point(0.0, stop.y, 0.0).into()));
-        let open = if i == e.at && e.phase != Phase::Moving {
-            e.opening
-        } else {
-            0.0
-        };
-        parts.extend(leaves(stop.y, CABIN_DOOR_Z, open));
-        parts.extend(leaves(stop.y, LANDING_DOOR_Z, open));
+        .filter(|(_, stop)| stop.is_landing())
+        .map(|(index, stop)| (index, stop, def.point(0.0, stop.y, 0.0)))
+}
+
+const LEAVES: [(f32, f32); 4] = [
+    (-1.0, CABIN_DOOR_Z),
+    (1.0, CABIN_DOOR_Z),
+    (-1.0, LANDING_DOOR_Z),
+    (1.0, LANDING_DOOR_Z),
+];
+
+struct LandingDraw {
+    lift: usize,
+    stop: usize,
+    height: f32,
+    base: [f32; 3],
+    probe: [f32; 3],
+    opening: f32,
+    meshes: [Option<usize>; 6],
+    objects: [Option<DynamicId>; 6],
+    light: Option<DynamicLight>,
+}
+
+impl LandingDraw {
+    fn positions(&self, def: &ElevatorDef) -> [[f32; 3]; 6] {
+        let [first, second, third, fourth] = self.leaf_positions(def);
+        [self.base, self.base, first, second, third, fourth]
     }
-    parts
+
+    fn leaf_positions(&self, def: &ElevatorDef) -> [[f32; 3]; 4] {
+        LEAVES.map(|(side, z)| {
+            def.point(door_leaf_x(side, self.opening), self.height, z)
+                .into()
+        })
+    }
+
+    fn receiver_bounds(&self) -> [Option<crate::engine::spatial::Aabb>; 6] {
+        let bounds = |side| {
+            Some(leaf_receiver_bounds(
+                LEAF_SURFACE_FRONT,
+                LEAF_SURFACE_BACK,
+                door_leaf_x(side, self.opening),
+            ))
+        };
+        let left = bounds(-1.0);
+        let right = bounds(1.0);
+        [None, None, left, right, left, right]
+    }
+
+    fn sync_opening(&mut self, scene: &mut DynamicScene, elevator: &Elevator) {
+        let opening = elevator.landing_opening(self.stop);
+        if opening.to_bits() == self.opening.to_bits() {
+            return;
+        }
+        self.opening = opening;
+        if let Some(enclosure) = self
+            .light
+            .as_mut()
+            .and_then(|light| light.enclosure.as_mut())
+        {
+            enclosure.half_gap = door_leaf_x(1.0, opening) - DOOR_LEAF_SEAL;
+        }
+        for ((object, bounds), position) in self
+            .objects
+            .iter()
+            .zip(self.receiver_bounds())
+            .skip(2)
+            .zip(self.leaf_positions(&elevator.def))
+        {
+            if let Some(id) = object {
+                let _updated = scene.set_transform(*id, position, 0.0, 1.0);
+                let _receiver = scene.set_lighting_receiver(*id, Some(self.probe), bounds);
+            }
+        }
+    }
+
+    fn spawn_missing(&mut self, scene: &mut DynamicScene, def: &ElevatorDef) -> bool {
+        let orientation = SpawnOrientation {
+            base_rotation: Quat::from_rotation_y(def.rotation_degrees.to_radians()),
+            spin_axis: [0.0, 1.0, 0.0],
+        };
+        let positions = self.positions(def);
+        let receivers = self.receiver_bounds();
+        let mut spawned = false;
+        for (((id, registered), position), bounds) in self
+            .objects
+            .iter_mut()
+            .zip(self.meshes)
+            .zip(positions)
+            .zip(receivers)
+        {
+            if id.is_none()
+                && let Some(mesh) = registered
+                && let Some(new) = scene.spawn_registered(mesh, position, orientation, 0.0, 1.0)
+            {
+                let _set = scene.set_lighting_receiver(new, Some(self.probe), bounds);
+                *id = Some(new);
+                spawned = true;
+            }
+        }
+        spawned
+    }
+
+    fn has_unspawned_parts(&self) -> bool {
+        self.objects
+            .iter()
+            .zip(self.meshes)
+            .any(|(id, mesh)| id.is_none() && mesh.is_some())
+    }
+}
+
+fn register(scene: &mut DynamicScene, key: &str, model: &PropModel) -> Option<usize> {
+    let alphas = model
+        .submeshes
+        .iter()
+        .map(|part| part.alpha)
+        .collect::<Vec<_>>();
+    scene.register_model(key, model, model.textures.clone(), &alphas)
+}
+
+/// Models are installed with the level. Dynamic handles belong to the current
+/// scene and are recreated only after an explicit scene wipe or lost capacity.
+#[derive(Default)]
+pub(in crate::engine::render) struct Draws {
+    models: Vec<Option<Models>>,
+    landings: Vec<LandingDraw>,
+    initialized: bool,
+    retry_revision: Option<u64>,
+}
+
+impl Draws {
+    pub(in crate::engine::render) fn prepare(
+        &mut self,
+        catalog: &PropCatalog,
+        assets: &mut PropAssets,
+        level: &crate::engine::level::LevelDef,
+        scene: Option<&TransportScene>,
+    ) {
+        self.clear_instances();
+        self.models = level
+            .elevators
+            .iter()
+            .map(|def| {
+                Models::load(catalog, assets, def, scene)
+                    .map_err(|error| {
+                        crate::engine::logging::warn(format!("[elevators] {}: {error}", def.id));
+                    })
+                    .ok()
+            })
+            .collect();
+    }
+
+    pub(in crate::engine::render) fn clear_instances(&mut self) {
+        self.landings.clear();
+        self.initialized = false;
+        self.retry_revision = None;
+    }
+
+    fn initialize(&mut self, scene: &mut DynamicScene, elevators: &[Elevator]) {
+        for (lift, (elevator, prepared)) in elevators.iter().zip(&self.models).enumerate() {
+            let Some(models) = prepared else {
+                continue;
+            };
+            let leaf = register(scene, &format!("elevator:{lift}:leaf"), &models.leaf);
+            let frames: Vec<_> = models
+                .frames
+                .iter()
+                .enumerate()
+                .map(|(index, (_, model))| {
+                    register(scene, &format!("elevator:{lift}:frame:{index}"), model)
+                })
+                .collect();
+            for (stop, landing, base) in fixed_landings(&elevator.def) {
+                let Some(cabin_model) = models.cabins.get(stop).and_then(Option::as_ref) else {
+                    continue;
+                };
+                let frame = models
+                    .frame_slots
+                    .get(stop)
+                    .copied()
+                    .flatten()
+                    .and_then(|slot| frames.get(slot).copied().flatten());
+                let cabin = register(scene, &format!("elevator:{lift}:cabin:{stop}"), cabin_model);
+                let opening = elevator.landing_opening(stop);
+                let light = cabin_light(&elevator.def, stop, landing.y, opening);
+                self.landings.push(LandingDraw {
+                    lift,
+                    stop,
+                    height: landing.y,
+                    base: base.into(),
+                    probe: landing_light_probe(&elevator.def, landing.y).into(),
+                    opening,
+                    meshes: [cabin, frame, leaf, leaf, leaf, leaf],
+                    objects: [None; 6],
+                    light: light.is_well_formed().then_some(light),
+                });
+            }
+        }
+        self.initialized = true;
+    }
+
+    pub(in crate::engine::render) fn sync(
+        &mut self,
+        scene: &mut DynamicScene,
+        elevators: &[Elevator],
+    ) -> bool {
+        if elevators.len() != self.models.len() {
+            return false;
+        }
+        let initialize = !self.initialized;
+        if initialize {
+            self.initialize(scene, elevators);
+        }
+        let try_spawn = initialize
+            || self
+                .retry_revision
+                .is_some_and(|revision| revision != scene.revision());
+        let mut spawned = false;
+        for landing in &mut self.landings {
+            let Some(elevator) = elevators.get(landing.lift) else {
+                continue;
+            };
+            landing.sync_opening(scene, elevator);
+            if try_spawn && landing.has_unspawned_parts() {
+                spawned |= landing.spawn_missing(scene, &elevator.def);
+            }
+        }
+        if try_spawn {
+            self.retry_revision = self
+                .landings
+                .iter()
+                .any(LandingDraw::has_unspawned_parts)
+                .then(|| scene.revision());
+        }
+        spawned
+    }
+
+    pub(in crate::engine::render) fn lights(&self) -> impl Iterator<Item = &DynamicLight> {
+        self.landings
+            .iter()
+            .filter_map(|landing| landing.light.as_ref())
+    }
 }
 
 fn panel_symbol(label: &str, index: usize) -> u16 {

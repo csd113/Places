@@ -247,12 +247,8 @@ fn floor_ride_carries_real_controller_without_escape_recovery() -> Result<(), St
             // Protect the reported rising floor: real render parts stay fixed on
             // every ride tick, and the rider changes landing in one sealed step.
             // This extends the existing tiny replay; no assets or bake are added.
-            let cabins: Vec<_> = crate::engine::render::elevator_parts(lift(&game)?)
-                .into_iter()
-                .filter_map(|(part, position)| {
-                    matches!(part, crate::engine::render::ElevatorPart::Cabin(_))
-                        .then_some(position[1])
-                })
+            let cabins: Vec<_> = crate::engine::render::elevator_landings(&lift(&game)?.def)
+                .map(|(_, _, position)| position.y)
                 .collect();
             assert_eq!(
                 cabins,
@@ -426,7 +422,23 @@ fn level_button_requires_cabin_and_emits_once_after_door_closure() -> Result<(),
         game.entities_mut().take_commands().is_empty(),
         "a held request cannot reload repeatedly"
     );
+    // Recovery happens outside the tick that ordinarily republishes prompts.
+    let shows_prompt = |current: &Game, prompt: &str| {
+        current
+            .interactables()
+            .items()
+            .iter()
+            .any(|control| control.id == "@elevator:lift:door" && control.prompt == prompt)
+    };
+    assert!(
+        shows_prompt(&game, "Doors locked during travel"),
+        "A loading cabin must advertise its locked control"
+    );
     game.entities_mut().recover_elevators();
+    assert!(
+        shows_prompt(&game, "Close doors"),
+        "The old cabin must immediately offer its door toggle when it reopens"
+    );
     settle(&mut game, 100);
     assert_eq!(
         lift(&game)?.phase,

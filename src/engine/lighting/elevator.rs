@@ -1,6 +1,6 @@
 //! Light sources and sampling for the manufactured elevator assembly.
 
-use crate::engine::elevator::{Elevator, door_leaf_x};
+use crate::engine::elevator::{DOOR_HEIGHT, DOOR_LEAF_SEAL, ElevatorDef, door_leaf_x};
 use glam::Vec3;
 
 /// Analytic visibility of the manufactured opaque shell and paired door tracks.
@@ -31,52 +31,52 @@ impl LightEnclosure {
 /// from clear hall air instead. Each fixed cabin samples its own landing even
 /// while passengers are using another cabin in the same authored group.
 #[must_use]
-pub fn landing_light_probe(e: &Elevator, position: [f32; 3]) -> Vec3 {
-    let local = e.def.local(Vec3::from_array(position));
-    e.def.point(
-        0.0,
-        crate::engine::elevator::DOOR_HEIGHT.mul_add(0.5, local.y),
-        -0.35,
-    )
+pub fn landing_light_probe(def: &ElevatorDef, height: f32) -> Vec3 {
+    def.point(0.0, DOOR_HEIGHT.mul_add(0.5, height), -0.35)
 }
 
-pub fn leaf_receiver_bounds(leaf_front: f32, leaf_back: f32) -> crate::engine::spatial::Aabb {
-    // Concealed leaf overlaps lie inside the sill/header and cannot be used
-    // as light receivers for the entire exposed panel. This is a sampling
-    // subset only; drawing, culling and occluding geometry retain full stock.
+/// Both authored outer jambs leave this much of the opening clear on either side.
+pub const JAMB_CLEAR_HALF_WIDTH: f32 = 0.688;
+
+pub fn leaf_receiver_bounds(
+    leaf_front: f32,
+    leaf_back: f32,
+    local_x: f32,
+) -> crate::engine::spatial::Aabb {
+    use crate::engine::elevator::DOOR_LEAF_WIDTH;
+
+    // Anchor visibility is interpolated across the leaf. If an anchor slides
+    // into the pocket, its complete loss of direct light shades the exposed
+    // steel all at once. Keep the sample on the visible stock between the
+    // jambs. The entire posed model still draws and casts shadows.
+    let left = (-JAMB_CLEAR_HALF_WIDTH - local_x).clamp(0.0, DOOR_LEAF_WIDTH);
+    let right = (JAMB_CLEAR_HALF_WIDTH - local_x).clamp(0.0, DOOR_LEAF_WIDTH);
+    let inset = ((right - left) * 0.25).min(0.02);
     crate::engine::spatial::Aabb {
-        min: [0.02, 0.03, leaf_front + 0.001],
-        max: [
-            crate::engine::elevator::DOOR_LEAF_WIDTH - 0.02,
-            crate::engine::elevator::DOOR_HEIGHT - 0.03,
-            leaf_back - 0.001,
-        ],
+        min: [left + inset, 0.03, leaf_front + 0.001],
+        max: [right - inset, DOOR_HEIGHT - 0.03, leaf_back - 0.001],
     }
 }
 
 /// Every authored landing owns a fixed cabin practical as well as fixed geometry.
 #[must_use]
-pub fn cabin_lights(e: &Elevator) -> Vec<super::attached_lights::DynamicLight> {
-    e.def
-        .stops
-        .iter()
-        .enumerate()
-        .filter(|(_, stop)| stop.is_landing())
-        .map(|(index, stop)| {
-            let opening = if index == e.at { e.opening } else { 0.0 };
-            super::attached_lights::DynamicLight {
-                key: format!("elevator:{}:{index}", e.def.id),
-                position: e.def.point(0.0, stop.y + 2.30, 1.20),
-                color: [1.0, 0.69, 0.38],
-                intensity: 2.0,
-                radius: 3.2,
-                enclosure: Some(LightEnclosure {
-                    origin: e.def.point(0.0, stop.y, 0.0),
-                    rotation_degrees: e.def.rotation_degrees,
-                    half_gap: door_leaf_x(1.0, opening) - crate::engine::elevator::DOOR_LEAF_SEAL,
-                    landing_doors: true,
-                }),
-            }
-        })
-        .collect()
+pub fn cabin_light(
+    def: &ElevatorDef,
+    index: usize,
+    height: f32,
+    opening: f32,
+) -> super::attached_lights::DynamicLight {
+    super::attached_lights::DynamicLight {
+        key: format!("elevator:{}:{index}", def.id),
+        position: def.point(0.0, height + 2.30, 1.20),
+        color: [1.0, 0.69, 0.38],
+        intensity: 2.0,
+        radius: 3.2,
+        enclosure: Some(LightEnclosure {
+            origin: def.point(0.0, height, 0.0),
+            rotation_degrees: def.rotation_degrees,
+            half_gap: door_leaf_x(1.0, opening) - DOOR_LEAF_SEAL,
+            landing_doors: true,
+        }),
+    }
 }

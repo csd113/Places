@@ -80,9 +80,11 @@ impl EntityWorld {
         self.finish_local_elevator_departure(source, None);
     }
     pub fn recover_elevators(&mut self) {
+        let mut reopened = false;
         for elevator in &mut self.elevators {
             if elevator.phase == Phase::Loading {
                 elevator.reopen();
+                reopened = true;
             }
         }
         self.local_elevator_departure = None;
@@ -93,6 +95,9 @@ impl EntityWorld {
             )
         });
         self.rebuild_door_colliders();
+        if reopened {
+            self.sync_elevator_controls();
+        }
     }
     /// # Errors
     /// Arrival must name a lift carried by the destination package.
@@ -173,9 +178,17 @@ impl EntityWorld {
         if self.elevators.is_empty() {
             return;
         }
-        let mut changed = false;
+        let aperture = |elevator: &Elevator| {
+            let opening = elevator.landing_opening(elevator.at);
+            (opening > 0.0).then_some((elevator.at, opening.to_bits()))
+        };
+        let controls =
+            |elevator: &Elevator| (elevator.at, elevator.y.to_bits(), elevator.door_prompt());
+        let mut moved = false;
+        let mut controls_changed = false;
         for elevator in &mut self.elevators {
-            let before = (elevator.y, elevator.opening, elevator.at, elevator.phase);
+            let before_aperture = aperture(elevator);
+            let before_controls = controls(elevator);
             let step = elevator.advance(ctx.delta_seconds, ctx.feet, |leaf| {
                 door_pose_hits_player(leaf, ctx.feet, ctx.body_height, ctx.body_half)
                     || self
@@ -192,10 +205,6 @@ impl EntityWorld {
                             )
                     })
             });
-            changed |= (elevator.y - before.0).abs() > f32::EPSILON
-                || (elevator.opening - before.1).abs() > f32::EPSILON
-                || elevator.at != before.2
-                || elevator.phase != before.3;
             if let Some(sound) = step.sound {
                 let source_y = if elevator.settled() {
                     elevator
@@ -225,14 +234,17 @@ impl EntityWorld {
                         LevelTransition::Elevator(departure),
                     ) {
                         elevator.reopen();
-                        changed = true;
                     }
                 }
                 None => {}
             }
+            moved |= before_aperture != aperture(elevator);
+            controls_changed |= before_controls != controls(elevator);
         }
-        if changed {
+        if moved {
             self.rebuild_door_colliders();
+        }
+        if controls_changed {
             self.sync_elevator_controls();
         }
     }
