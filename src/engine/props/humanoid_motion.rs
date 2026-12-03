@@ -11,6 +11,22 @@ enum Group {
     Gestures,
     Travel,
     Interaction,
+    Pistol,
+}
+
+pub(super) const fn pistol_supplement(model_path: &str) -> Option<Supplement> {
+    if matches!(
+        model_path.as_bytes(),
+        b"entities/mannequin/model/mannequin.glb"
+    ) {
+        Some(Supplement {
+            path: crate::engine::rules::pistol::NPC_MOTION,
+            group: Group::Pistol,
+            model: MANNEQUIN,
+        })
+    } else {
+        None
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -235,6 +251,7 @@ impl Supplement {
                 if feltling { SEAT_TRANSITIONS } else { &[] },
                 &[],
             ],
+            Group::Pistol => [&["pistol_idle", "pistol_walk"], &[], &[], &[], &[]],
         }
     }
 
@@ -280,6 +297,8 @@ impl Supplement {
                     | "carry_walk_one_hand"
                     | "carry_idle_two_hands"
                     | "carry_walk_two_hands"
+                    | "pistol_idle"
+                    | "pistol_walk"
             );
             if matches!(self.group, Group::Travel) {
                 clip.reference_speed_mps = match clip.name.as_str() {

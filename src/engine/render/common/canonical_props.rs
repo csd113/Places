@@ -62,7 +62,11 @@ pub fn share_canonical_props(
     let surfaces = LevelSurfaces::new(level);
     let mut placements: HashMap<String, Vec<CanonicalPlacement>> = HashMap::new();
     for prop in &level.props {
-        if prop.shadow_only || prop.float.is_some() || prop.is_physics_movable() {
+        if prop.shadow_only
+            || prop.float.is_some()
+            || prop.is_physics_movable()
+            || crate::engine::rules::pistol::is_pickup(level, prop)
+        {
             continue;
         }
         let Some(path) = catalog.get(&prop.model).model else {

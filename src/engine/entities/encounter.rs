@@ -535,7 +535,8 @@ impl EntityWorld {
                     };
                     score(a, *pa).total_cmp(&score(b, *pb))
                 })
-            });
+            })
+            .filter(|_| !self.npc_has_pistol(&robot.id));
         if let Some((zombie, goal)) = target {
             robot.target_enemy = Some(zombie.id.clone());
             let rules = self.tool_settings;
@@ -691,7 +692,10 @@ impl EntityWorld {
                 flinch_progress: self.zombie_flinch_progress(id),
             });
         }
-        let robot = e.robots.iter().find(|a| a.id == id && !a.dead)?;
+        let robot = e
+            .robots
+            .iter()
+            .find(|a| a.id == id && !a.dead && !self.npc_has_pistol(id))?;
         let Some(swing) = robot.swing.as_ref() else {
             return Some(PoseCue::Gait {
                 name: if moving {
@@ -745,7 +749,7 @@ impl EntityWorld {
             .as_ref()?
             .robots
             .get(usize::from(index))
-            .filter(|r| !r.dead)
+            .filter(|r| !r.dead && !self.npc_has_pistol(&r.id))
             .map(|r| r.id.as_str())
     }
     #[must_use]

@@ -830,6 +830,9 @@ fn build_inner(
     if level.tools.crowbar {
         required.push("player-tools-v1".into());
     }
+    if crate::engine::entities::npc_pistol::required(&level) {
+        required.push(crate::engine::rules::pistol::CAPABILITY.into());
+    }
     if level.requires_entity_health_rules() {
         required.push("entity-health-rules-v1".into());
     }
@@ -2125,16 +2128,7 @@ fn collect_dependencies(
     {
         add(DependencyKind::Model, &path)?;
     }
-    if !level.elevators.is_empty() {
-        for id in crate::engine::elevator::MODEL_IDS {
-            let path = catalog
-                .assets()
-                .get(id)
-                .and_then(|entry| entry.model.as_deref())
-                .ok_or_else(|| format!("Missing elevator model {id}"))?;
-            add(DependencyKind::Model, path)?;
-        }
-    }
+    collect_fixed_runtime_dependencies(level, catalog, assets.root(), &mut add)?;
     if crate::engine::electrical_panel::present(level) {
         let mut models = crate::engine::props::PropAssets::with_root(assets.root());
         for path in crate::engine::electrical_panel::asset_paths() {
@@ -2210,6 +2204,85 @@ fn collect_dependencies(
         )?;
     }
     Ok(identities.into_values().flatten().collect())
+}
+
+fn collect_fixed_runtime_dependencies(
+    level: &LevelDef,
+    catalog: &crate::engine::loader::PropCatalog,
+    root: &std::path::Path,
+    add: &mut impl FnMut(DependencyKind, &str) -> Result<(), String>,
+) -> Result<(), String> {
+    use crate::engine::{entities::npc_pistol, rules::pistol};
+    for id in level
+        .elevators
+        .first()
+        .into_iter()
+        .flat_map(|_| crate::engine::elevator::MODEL_IDS)
+    {
+        let path = catalog
+            .assets()
+            .get(id)
+            .and_then(|entry| entry.model.as_deref())
+            .ok_or_else(|| format!("Missing elevator model {id}"))?;
+        add(DependencyKind::Model, path)?;
+    }
+    if !npc_pistol::required(level) {
+        return Ok(());
+    }
+    let mut assets = crate::engine::props::PropAssets::with_root(root);
+    let player_models = level
+        .tools
+        .pistol
+        .then_some(pistol::PLAYER_MODELS)
+        .into_iter()
+        .flatten();
+    let npc_models = npc_pistol::used(level)
+        .then_some(pistol::NPC_MODEL)
+        .into_iter();
+    for path in std::iter::once(pistol::CASING_MODEL)
+        .chain(player_models)
+        .chain(npc_models)
+    {
+        add(DependencyKind::Model, path)?;
+        let model = assets.resolve(path)?;
+        if model.model.bounds().is_none() || model.model.is_animatable() {
+            return Err(format!(
+                "Starter pistol part {path} requires a rigid drawable mesh"
+            ));
+        }
+    }
+    if npc_pistol::used(level) {
+        add(DependencyKind::Model, pistol::NPC_MOTION)?;
+        let model = assets.resolve("entities/mannequin/model/mannequin.glb")?;
+        if !["pistol_idle", "pistol_walk"].into_iter().all(|clip| {
+            model
+                .model
+                .animations
+                .iter()
+                .any(|animation| animation.name == clip)
+        }) {
+            return Err(
+                "Mannequin pistol animation supplement is missing its idle or walk clip".into(),
+            );
+        }
+    }
+    add(DependencyKind::Texture, pistol::IMPACT_TEXTURE)?;
+    let image = crate::engine::materials::load_png_relative(root, pistol::IMPACT_TEXTURE)?;
+    if image.width != 128
+        || image.height != 128
+        || !image
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|[_, _, _, alpha]| *alpha == 0)
+    {
+        return Err(
+            "Starter pistol impact sheet needs 128 × 128 pixels with a transparent background"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 const fn dependency_kind_name(kind: DependencyKind) -> &'static str {

@@ -268,6 +268,7 @@ pub struct ResetReport {
 enum ItemAdmission {
     Ordinary,
     BreakFragment,
+    PistolCasing,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -367,6 +368,7 @@ pub(super) struct Runtime {
     impacts: VecDeque<QueuedImpact>,
     breakables: BTreeMap<u64, prop_fracture::BreakableBody>,
     next_break_fragment: u64,
+    pistol_casings: VecDeque<(u64, bool)>,
     retired_break_parts: Vec<u64>,
     impact_budget: ImpactBudget,
     contact_onsets: ContactOnsets,
@@ -629,6 +631,7 @@ impl ItemWorld {
                 impacts: VecDeque::with_capacity(MAX_IMPACTS),
                 breakables: BTreeMap::new(),
                 next_break_fragment: prop_fracture::first_fragment_key(),
+                pistol_casings: VecDeque::new(),
                 retired_break_parts: Vec::new(),
                 impact_budget: ImpactBudget::default(),
                 contact_onsets: ContactOnsets::default(),
@@ -811,10 +814,10 @@ impl ItemWorld {
                 water,
             },
         );
-        if admission == ItemAdmission::BreakFragment {
-            runtime.request_fracture_query_refresh();
-        } else {
+        if admission == ItemAdmission::Ordinary {
             runtime.refresh_queries();
+        } else {
+            runtime.request_fracture_query_refresh();
         }
         Ok(())
     }
@@ -1084,6 +1087,8 @@ impl ItemWorld {
         };
         if entry.admission == ItemAdmission::BreakFragment {
             runtime.break_fragment_count = runtime.break_fragment_count.saturating_sub(1);
+        } else if entry.admission == ItemAdmission::PistolCasing {
+            runtime.pistol_casings.retain(|(casing, _)| *casing != key);
         }
         let _removed = runtime.world.remove_body(entry.body);
         runtime.contact_onsets.remove_collider(entry.collider);
@@ -2454,6 +2459,15 @@ impl Runtime {
                     )
                 });
             }
+            if prop_fracture::queue_casing_contact(
+                &mut self.pistol_casings,
+                &mut self.impacts,
+                keys,
+                contact,
+                &self.world.colliders,
+            ) {
+                continue;
+            }
             if !self
                 .contact_onsets
                 .observe(contact.collider1, contact.collider2, impulse)
@@ -2475,20 +2489,7 @@ impl Runtime {
                 speed,
                 impulse,
             );
-            let active_key = keys
-                .into_iter()
-                .flatten()
-                .filter_map(|key| {
-                    let entry = self.entries.get(&key)?;
-                    (entry.motion == BodyMotion::Dynamic
-                        && !entry.dormant
-                        && !entry.recovery.suspended
-                        && self.held.as_ref().is_none_or(|held| held.key != key))
-                    .then_some((key, entry.impact_motion.at(position).length_squared()))
-                })
-                .max_by(|left, right| left.1.total_cmp(&right.1))
-                .map(|(key, _)| key);
-            let Some(key) = active_key else {
+            let Some(key) = self.active_impact_key(keys, position) else {
                 continue;
             };
             let cooldown = keys
@@ -2531,6 +2532,21 @@ impl Runtime {
             self.impacts.push_back(queued);
         }
         self.contact_onsets.finish_step();
+    }
+
+    fn active_impact_key(&self, keys: [Option<u64>; 2], position: Vec3) -> Option<u64> {
+        keys.into_iter()
+            .flatten()
+            .filter_map(|key| {
+                let entry = self.entries.get(&key)?;
+                (entry.motion == BodyMotion::Dynamic
+                    && !entry.dormant
+                    && !entry.recovery.suspended
+                    && self.held.as_ref().is_none_or(|held| held.key != key))
+                .then_some((key, entry.impact_motion.at(position).length_squared()))
+            })
+            .max_by(|left, right| left.1.total_cmp(&right.1))
+            .map(|(key, _)| key)
     }
 
     fn queued_contact_impact(
@@ -2673,7 +2689,11 @@ impl Runtime {
         }
         match admission {
             ItemAdmission::Ordinary
-                if self.entries.len().saturating_sub(self.break_fragment_count) >= MAX_BODIES
+                if self
+                    .entries
+                    .len()
+                    .saturating_sub(self.transient_item_count())
+                    >= MAX_BODIES
                     || self.ordinary_solver_body_count() >= super::MAX_SOLVER_BODIES =>
             {
                 Err(format!("physics body limit reached ({MAX_BODIES})"))
@@ -2683,13 +2703,25 @@ impl Runtime {
             {
                 Err("break fragment reserve exhausted".into())
             }
-            ItemAdmission::Ordinary | ItemAdmission::BreakFragment => Ok(()),
+            ItemAdmission::PistolCasing
+                if self.pistol_casings.len() >= super::MAX_PISTOL_CASINGS =>
+            {
+                Err("pistol casing reserve exhausted".into())
+            }
+            ItemAdmission::Ordinary
+            | ItemAdmission::BreakFragment
+            | ItemAdmission::PistolCasing => Ok(()),
         }
+    }
+
+    fn transient_item_count(&self) -> usize {
+        self.break_fragment_count
+            .saturating_add(self.pistol_casings.len())
     }
 
     pub(super) fn ordinary_solver_body_count(&self) -> usize {
         self.owned_body_count()
-            .saturating_sub(self.break_fragment_count)
+            .saturating_sub(self.transient_item_count())
     }
 }
 

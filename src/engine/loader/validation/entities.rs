@@ -993,7 +993,8 @@ fn validate_component_value<'a>(
                 ));
             }
         }
-        ComponentDef::State { name: _, value: _ }
+        ComponentDef::NpcPistol(_)
+        | ComponentDef::State { name: _, value: _ }
         | ComponentDef::Steam { enabled: _ }
         | ComponentDef::Water { enabled: _ }
         | ComponentDef::NavObstacle {

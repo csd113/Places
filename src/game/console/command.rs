@@ -1,5 +1,6 @@
 //! Closed console vocabulary translated into reusable typed gameplay requests.
 
+use crate::engine::rules::pistol::AmmoMode;
 use crate::game::gameplay_actions::{
     GameplayAction, PhysicsAction, RemovalScope, RepresentationAction,
 };
@@ -7,6 +8,7 @@ use crate::game::gameplay_actions::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandKind {
     Health,
+    PistolAmmo,
     Help,
     Clear,
     Crosshair,
@@ -31,6 +33,15 @@ pub struct CommandSpec {
 }
 
 pub const REGISTRY: &[CommandSpec] = &[
+    CommandSpec {
+        kind: CommandKind::PistolAmmo,
+        name: "pistol-ammo",
+        usage: "/pistol-ammo off|reserve|magazine",
+        description: "Set development ammo for the current map's starter pistol.",
+        help: &[
+            "Reserve still requires reloads. Magazine keeps the pistol loaded. Off uses the actual loaded and reserve rounds.",
+        ],
+    },
     CommandSpec {
         kind: CommandKind::Health,
         name: "health",
@@ -175,6 +186,7 @@ pub const REGISTRY: &[CommandSpec] = &[
 pub enum Command {
     Help(Option<CommandKind>),
     Clear,
+    PistolAmmo(AmmoMode),
     Crosshair(bool),
     GiveList,
     BecomeList,
@@ -218,6 +230,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
     }
     let action = match (spec.kind, args) {
         (CommandKind::Health, arguments) => return health_command(arguments).map(Command::Action),
+        (CommandKind::PistolAmmo, arguments) => return pistol_ammo_command(arguments),
         (CommandKind::Help, []) => return Ok(Command::Help(None)),
         (CommandKind::Help, [requested_name]) => {
             return spec_for(requested_name)
@@ -299,6 +312,16 @@ pub fn parse(line: &str) -> Result<Command, String> {
             spec.usage, spec.name
         )
     })
+}
+
+fn pistol_ammo_command(arguments: &[&str]) -> Result<Command, String> {
+    let mode = match arguments {
+        ["off"] => AmmoMode::Off,
+        ["reserve"] => AmmoMode::Reserve,
+        ["magazine"] => AmmoMode::Magazine,
+        _ => return Err("Usage: /pistol-ammo off|reserve|magazine".into()),
+    };
+    Ok(Command::PistolAmmo(mode))
 }
 
 fn ragdoll_command(arguments: &[&str]) -> Result<GameplayAction, String> {

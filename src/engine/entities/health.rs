@@ -1,7 +1,8 @@
 //! Shared health adapters; component entries retain generation-safe ownership.
 use super::{EntityHandle, EntityWorld, WorldCommand};
 use crate::engine::health::{
-    HealthAction, HealthChange, HealthError, HealthEvent, HealthSettings, HealthState, HealthTarget,
+    DamageTiming, HealthAction, HealthChange, HealthError, HealthEvent, HealthSettings,
+    HealthState, HealthTarget,
 };
 use crate::engine::level::{ComponentDef, LevelDef};
 
@@ -156,6 +157,28 @@ impl EntityWorld {
         handle: EntityHandle,
         action: HealthAction,
     ) -> Result<Option<HealthChange>, HealthError> {
+        self.apply_entity_health_with_timing(handle, action, DamageTiming::AuthoredCooldown)
+    }
+
+    pub(crate) fn apply_pistol_hit(
+        &mut self,
+        handle: EntityHandle,
+    ) -> Result<Option<HealthChange>, HealthError> {
+        self.apply_entity_health_with_timing(
+            handle,
+            HealthAction::Damage {
+                hp: crate::engine::rules::pistol::DAMAGE_HP,
+            },
+            DamageTiming::Immediate,
+        )
+    }
+
+    fn apply_entity_health_with_timing(
+        &mut self,
+        handle: EntityHandle,
+        action: HealthAction,
+        timing: DamageTiming,
+    ) -> Result<Option<HealthChange>, HealthError> {
         if self.health_handle_is_immortal(handle) {
             self.health_settings.validate_action(action)?;
             return Ok(None);
@@ -163,7 +186,7 @@ impl EntityWorld {
         let mut state = self
             .health_for_handle(handle)
             .ok_or(HealthError::MissingTarget)?;
-        let change = state.apply(action, &self.health_settings)?;
+        let change = state.apply_with_timing(action, &self.health_settings, timing)?;
         let _previous = self.components.health.insert(handle, state);
         if let Some(accepted) = change {
             if accepted.current_hp < accepted.previous_hp {

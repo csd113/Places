@@ -188,6 +188,21 @@ pub(super) fn spawn_sheet(
             property(app, vertices, hits, row, right, label, setting);
         }
     }
+    if template.is_some_and(|definition| {
+        matches!(
+            definition.model.as_str(),
+            "mannequin" | "core:mannequin_black"
+        )
+    }) {
+        button(
+            vertices,
+            hits,
+            [140.0, 179.0, 117.0, 11.0],
+            "Template NPC pistol >",
+            Action::Components(20),
+            true,
+        );
+    }
 }
 
 pub(super) fn door_sheet(

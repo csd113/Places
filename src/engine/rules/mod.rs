@@ -2,4 +2,5 @@
 
 pub mod game_mode;
 pub mod health;
+pub mod pistol;
 pub mod tools;

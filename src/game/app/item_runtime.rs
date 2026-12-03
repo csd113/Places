@@ -55,6 +55,7 @@ pub struct Items {
     simulation_delta: Option<f32>,
     trace_bodies: bool,
     pub(super) carry: super::carry_runtime::CarryRuntime,
+    pub(super) pistol: crate::game::pistol::Scene,
 }
 
 /// Prepared on the single loading worker. Cancellation drops this entire new
@@ -168,6 +169,7 @@ impl Items {
             release_blocked: false,
             simulation_delta: diagnostic_delta(),
             carry: super::carry_runtime::CarryRuntime::default(),
+            pistol: crate::game::pistol::Scene::default(),
             trace_bodies: std::env::var("PLACES_BENCH").as_deref() == Ok("1")
                 && std::env::var("PLACES_PHYSICS_TRACE").as_deref() == Ok("1"),
         }
@@ -204,6 +206,7 @@ impl FrameLoop<'_> {
         self.items.miniatures = None;
         self.items.trigger_bodies = Vec::new();
         self.items.carry = super::carry_runtime::CarryRuntime::default();
+        self.items.pistol = crate::game::pistol::Scene::default();
         self.items.input.invalidate();
         self.items.target = None;
         self.items.release_blocked = false;
@@ -610,6 +613,25 @@ impl FrameLoop<'_> {
             && !self.console.is_open()
             && self.load_intent.is_none()
             && !self.game.noclip_enabled();
+        if allowed && !self.game.player_is_dead() {
+            let audio = &mut self.audio.system;
+            let trace = &mut self.trace;
+            self.items
+                .pistol
+                .collect(self.game, self.renderer, |position| {
+                    let played = crate::game::pistol::Cue::Pickup.play(audio, Some(position));
+                    if trace.will_record("pistol_pickup") {
+                        trace.record(
+                            "pistol_pickup",
+                            self.load_generation,
+                            &serde_json::json!({
+                                "position":position.to_array(), "sound_played":played,
+                            })
+                            .to_string(),
+                        );
+                    }
+                });
+        }
         self.dispatch_tool_click(allowed && !self.game.player_is_dead());
         let raw_click = self.items.input.take_world_click(allowed);
         let elevator_target = self.items.target.is_some_and(|target| match target {
@@ -714,6 +736,7 @@ impl FrameLoop<'_> {
         self.items.release_blocked = false;
         self.items.input = crate::game::app::item_input::CarryInput::default();
         self.restore_carry_visibility(level);
+        self.items.pistol.install(level, self.renderer);
         let render_spawns: Vec<_> = prepared
             .spawns
             .iter()

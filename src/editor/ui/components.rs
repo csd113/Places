@@ -32,7 +32,11 @@ pub(in crate::editor) fn draw(
         12 => source(app, vertices, hits, offset),
         17 | 18 => super::super::game_modes::draw(app, vertices, hits, page),
         _ => {
-            let object = doc.component_object(id);
+            let object = if section == 20 {
+                doc.pistol_component_object(id)
+            } else {
+                doc.component_object(id)
+            };
             let list = match section {
                 5 => fields::lighting(matches!(id, ObjectId::Light(_))),
                 6 => fields::physics(),
@@ -45,6 +49,7 @@ pub(in crate::editor) fn draw(
                 15 => fields::entity_health(),
                 16 => fields::tools(),
                 19 => fields::mode(),
+                20 => fields::npc_pistol(),
                 _ => Vec::new(),
             };
             let visible_fields: Vec<_> = list
@@ -71,6 +76,7 @@ pub(in crate::editor) fn draw(
                 })
                 .collect();
             form(app, vertices, hits, &visible_fields, section, offset);
+            pistol_navigation(vertices, hits, section, id, object);
             health_navigation(app, vertices, hits, section);
             if section == 6 && matches!(id, ObjectId::Prop(_)) {
                 button(
@@ -101,6 +107,35 @@ pub(in crate::editor) fn draw(
         "Close",
         Action::ClosePopup,
         true,
+    );
+}
+
+fn pistol_navigation(
+    vertices: &mut Vec<Vertex>,
+    hits: &mut Vec<Hit>,
+    section: usize,
+    id: ObjectId,
+    object: Option<&Value>,
+) {
+    if section != 20 {
+        return;
+    }
+    let present = has_component(object, "npc_pistol");
+    button(
+        vertices,
+        hits,
+        [263.0, 83.0, 117.0, 10.0],
+        if present {
+            "Remove pistol"
+        } else {
+            "Give pistol"
+        },
+        if present {
+            Action::ComponentRemove("npc_pistol")
+        } else {
+            Action::ComponentAdd("npc_pistol")
+        },
+        matches!(id, ObjectId::Prop(_) | ObjectId::SpawnPoint(_)),
     );
 }
 
@@ -222,6 +257,7 @@ const fn section_title(section: usize) -> &'static str {
         17 => "GAME MODES",
         18 => "SAVED GAME MODES",
         19 => "MODE NAME AND MOVEMENT",
+        20 => "NPC PISTOL",
         11 => "CHOOSE STATE CONDITION",
         12 => "ATTACHED SOURCE",
         13 => "NPC ITEM HANDOFF",
@@ -255,6 +291,7 @@ fn hub(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         ("Game Modes", 17),
         ("NPC item handoff", 13),
         ("Entity health", 15),
+        ("NPC pistol", 20),
     ]
     .into_iter()
     .enumerate()
@@ -278,7 +315,7 @@ fn hub(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
                             matches!(app.selected, Some(ObjectId::Prop(_) | ObjectId::Door(_)))
                         }
                         5 => matches!(app.selected, Some(ObjectId::Prop(_) | ObjectId::Light(_))),
-                        6 | 7 | 13 | 15 => matches!(app.selected, Some(ObjectId::Prop(_))),
+                        6 | 7 | 13 | 15 | 20 => matches!(app.selected, Some(ObjectId::Prop(_))),
                         _ => true,
                     }),
         );
@@ -537,6 +574,7 @@ pub(in crate::editor) fn draw_text(
         v,
         match field.kind {
             Kind::Vector => "Three numbers in brackets: [x, y, z]",
+            Kind::InstanceIds => "Enter quoted NPC IDs in brackets. [] selects nobody.",
             Kind::State => "true / false / integer / decimal / quoted text",
             Kind::Text if field.target == Target::Map && field.key == "name" => {
                 "Shown in Pause. Set the Explore title in Project."

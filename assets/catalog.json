@@ -64,6 +64,19 @@
   ],
   "assets": [
     {
+      "id": "core:starter_pistol_magazine",
+      "display_name": "Starter Pistol Magazine",
+      "asset_class": "core",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "shared/tools/starter_pistol_magazine.glb",
+      "size": [0.06, 0.043, 0.14],
+      "color": "#9a443d",
+      "category": "Gameplay",
+      "solid": false,
+      "description": "Walking over this magazine adds reserve ammo on maps that grant the starter pistol."
+    },
+    {
       "id": "core:couch",
       "display_name": "Couch",
       "asset_class": "environment",

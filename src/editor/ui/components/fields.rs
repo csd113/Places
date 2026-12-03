@@ -513,6 +513,13 @@ pub(super) fn tools() -> Vec<F> {
         F::new(T::Tools, "crowbar", "Give player crowbar", K::Bool, "false"),
         F::new(
             T::Tools,
+            "pistol",
+            "Give player starter pistol",
+            K::Bool,
+            "false",
+        ),
+        F::new(
+            T::Tools,
             "damage_hp",
             "Crowbar damage (HP)",
             K::WholeNumber,
@@ -531,6 +538,20 @@ pub(super) fn tools() -> Vec<F> {
             "Crowbar swings / second",
             K::Number,
             "1.8",
+        ),
+    ]
+}
+
+pub(super) fn npc_pistol() -> Vec<F> {
+    let owner = T::Component("npc_pistol");
+    vec![
+        F::new(owner, "enabled", "Enable NPC firing", K::Bool, "false"),
+        F::new(
+            owner,
+            "targets",
+            "Target NPC instance IDs",
+            K::InstanceIds,
+            "[]",
         ),
     ]
 }

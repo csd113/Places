@@ -296,7 +296,8 @@ impl EntityRoutes {
                     | crate::engine::level::ComponentDef::Fade(_)
                     | crate::engine::level::ComponentDef::Glow(_)
                     | crate::engine::level::ComponentDef::Balloon(_)
-                    | crate::engine::level::ComponentDef::Carry(_) => None,
+                    | crate::engine::level::ComponentDef::Carry(_)
+                    | crate::engine::level::ComponentDef::NpcPistol(_) => None,
                 });
             let (radius, body_height, step_height) = body.unwrap_or_else(|| {
                 (

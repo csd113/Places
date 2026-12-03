@@ -5,7 +5,14 @@ pub const CROWBAR_MODEL: &str = "shared/tools/crowbar.glb";
 pub const TOOL_ARM_MODEL: &str = "shared/tools/right_arm.glb";
 
 #[derive(Clone, Copy)]
+pub enum ToolViewKind {
+    Crowbar,
+    Pistol { slide_back: f32, magazine_down: f32 },
+}
+
+#[derive(Clone, Copy)]
 pub struct ToolViewPose {
+    pub kind: ToolViewKind,
     pub grip: glam::Vec3,
     pub rotation: glam::Quat,
     pub eye: glam::Vec3,
@@ -16,6 +23,8 @@ pub struct ToolViewPose {
 #[serde(default, deny_unknown_fields)]
 pub struct ToolSettings {
     pub crowbar: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pistol: bool,
     pub damage_hp: u16,
     pub reach_m: f32,
     pub swings_per_second: f32,
@@ -25,6 +34,7 @@ impl Default for ToolSettings {
     fn default() -> Self {
         Self {
             crowbar: false,
+            pistol: false,
             damage_hp: 2,
             reach_m: 1.75,
             swings_per_second: 1.8,

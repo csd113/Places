@@ -7,7 +7,8 @@ use crate::engine::{
         dynamic::{DynamicId, DynamicScene},
         view::DrawableSize,
     },
-    tools::{CROWBAR_MODEL, TOOL_ARM_MODEL, ToolViewPose},
+    rules::pistol,
+    tools::{CROWBAR_MODEL, TOOL_ARM_MODEL, ToolViewKind, ToolViewPose},
 };
 use gpu::{
     dynamic::{DynamicUploadContext, WgpuDynamic},
@@ -16,7 +17,9 @@ use gpu::{
 
 pub(super) struct ToolView {
     scene: DynamicScene,
-    ids: [DynamicId; 2],
+    arm: DynamicId,
+    main: DynamicId,
+    pistol_parts: Option<[DynamicId; 2]>,
     gpu: WgpuDynamic,
     quality: QualityLevel,
     tint: [u32; 3],
@@ -50,24 +53,45 @@ impl WgpuRenderer {
         {
             return Err("Invalid first-person tool pose".into());
         }
-        let mut view = match self
-            .tool_view
-            .take()
-            .filter(|view| view.quality == self.quality)
+        let pistol = matches!(
+            pose.kind,
+            ToolViewKind::Pistol {
+                slide_back: _,
+                magazine_down: _
+            }
+        );
+        let mut view =
+            match self.tool_view.take().filter(|view| {
+                view.quality == self.quality && view.pistol_parts.is_some() == pistol
+            }) {
+                Some(view) => view,
+                None => self.create_tool_view(pose.arm_tint, pistol)?,
+            };
+        set_piece_pose(&mut view.scene, view.arm, pose, glam::Vec3::ZERO);
+        set_piece_pose(&mut view.scene, view.main, pose, glam::Vec3::ZERO);
+        if let (
+            Some([slide, magazine]),
+            ToolViewKind::Pistol {
+                slide_back,
+                magazine_down,
+            },
+        ) = (view.pistol_parts, pose.kind)
         {
-            Some(view) => view,
-            None => self.create_tool_view(pose.arm_tint)?,
-        };
-        for id in view.ids {
-            let _posed = view
-                .scene
-                .set_pose(id, pose.grip.to_array(), pose.rotation.to_array());
-            let _receiver = view
-                .scene
-                .set_lighting_receiver(id, Some(pose.eye.to_array()), None);
+            set_piece_pose(
+                &mut view.scene,
+                slide,
+                pose,
+                glam::Vec3::new(0.0, 0.0, slide_back),
+            );
+            set_piece_pose(
+                &mut view.scene,
+                magazine,
+                pose,
+                glam::Vec3::new(0.0, -magazine_down, 0.0),
+            );
         }
         if view.tint != pose.arm_tint.map(f32::to_bits) {
-            let _tinted = view.scene.set_albedo_tint(view.ids[0], pose.arm_tint);
+            let _tinted = view.scene.set_albedo_tint(view.arm, pose.arm_tint);
             view.gpu = self.upload_tool_view(&view.scene, Some(view.gpu));
             view.tint = pose.arm_tint.map(f32::to_bits);
         }
@@ -84,21 +108,32 @@ impl WgpuRenderer {
         Ok(())
     }
 
-    fn create_tool_view(&mut self, tint: [f32; 3]) -> Result<ToolView, String> {
+    fn create_tool_view(&mut self, tint: [f32; 3], pistol: bool) -> Result<ToolView, String> {
         let mut scene = DynamicScene::new();
-        let arm = self.prop_assets.resolve(TOOL_ARM_MODEL)?;
-        let bar = self.prop_assets.resolve(CROWBAR_MODEL)?;
-        let arm_id = scene
-            .spawn(&arm, [0.0; 3], 0.0, 1.0, 0.0)
-            .ok_or("First-person arm has no drawable mesh")?;
-        let bar_id = scene
-            .spawn(&bar, [0.0; 3], 0.0, 1.0, 0.0)
-            .ok_or("Crowbar has no drawable mesh")?;
-        let _tinted = scene.set_albedo_tint(arm_id, tint);
+        let mut load = |path| {
+            let asset = self.prop_assets.resolve(path)?;
+            scene
+                .spawn(&asset, [0.0; 3], 0.0, 1.0, 0.0)
+                .ok_or_else(|| format!("First-person part {path} has no drawable mesh"))
+        };
+        let arm = load(if pistol {
+            pistol::ARM_MODEL
+        } else {
+            TOOL_ARM_MODEL
+        })?;
+        let main = load(if pistol { pistol::MODEL } else { CROWBAR_MODEL })?;
+        let pistol_parts = if pistol {
+            Some([load(pistol::SLIDE_MODEL)?, load(pistol::INSERT_MODEL)?])
+        } else {
+            None
+        };
+        let _tinted = scene.set_albedo_tint(arm, tint);
         let gpu = self.upload_tool_view(&scene, None);
         Ok(ToolView {
             scene,
-            ids: [arm_id, bar_id],
+            arm,
+            main,
+            pistol_parts,
             gpu,
             quality: self.quality,
             tint: tint.map(f32::to_bits),
@@ -226,4 +261,15 @@ impl WgpuRenderer {
             &view.gpu,
         )
     }
+}
+
+fn set_piece_pose(scene: &mut DynamicScene, id: DynamicId, pose: ToolViewPose, offset: glam::Vec3) {
+    let offset_world = pose.rotation.mul_vec3(offset);
+    let position = glam::Vec3::new(
+        pose.grip.x + offset_world.x,
+        pose.grip.y + offset_world.y,
+        pose.grip.z + offset_world.z,
+    );
+    let _posed = scene.set_pose(id, position.to_array(), pose.rotation.to_array());
+    let _receiver = scene.set_lighting_receiver(id, Some(pose.eye.to_array()), None);
 }

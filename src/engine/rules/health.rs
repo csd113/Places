@@ -122,6 +122,12 @@ pub enum HealthAction {
     Heal { hp: u16 },
     HealthKit { hp: u16 },
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DamageTiming {
+    AuthoredCooldown,
+    Immediate,
+}
 impl HealthAction {
     /// # Errors
     /// Rejects zero-amount actions.
@@ -249,11 +255,21 @@ impl HealthState {
         action: HealthAction,
         settings: &HealthSettings,
     ) -> Result<Option<HealthChange>, HealthError> {
+        self.apply_with_timing(action, settings, DamageTiming::AuthoredCooldown)
+    }
+
+    pub(crate) fn apply_with_timing(
+        &mut self,
+        action: HealthAction,
+        settings: &HealthSettings,
+        timing: DamageTiming,
+    ) -> Result<Option<HealthChange>, HealthError> {
         settings.validate_action(action)?;
         if self.is_dead() {
             return Ok(None);
         }
         if matches!(action, HealthAction::Damage { hp: _ })
+            && timing == DamageTiming::AuthoredCooldown
             && settings.damage_cooldown_seconds > 0.0
             && self.damage_cooldown_remaining > 0.0_f64
         {
@@ -262,7 +278,9 @@ impl HealthState {
         let previous = self.current_hp;
         match action {
             HealthAction::Damage { hp } => {
-                self.damage_cooldown_remaining = f64::from(settings.damage_cooldown_seconds);
+                if timing == DamageTiming::AuthoredCooldown {
+                    self.damage_cooldown_remaining = f64::from(settings.damage_cooldown_seconds);
+                }
                 self.current_hp = self.current_hp.saturating_sub(hp);
                 self.since_damage = 0.0_f64;
                 self.regeneration_fraction = 0.0_f64;

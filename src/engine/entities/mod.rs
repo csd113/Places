@@ -47,6 +47,7 @@ mod guest_sensing;
 mod health;
 pub mod id;
 mod light_power;
+pub mod npc_pistol;
 pub mod passengers;
 mod posed_actor_reset;
 mod ragdoll;
@@ -169,6 +170,13 @@ impl LevelTransition {
 /// One renderer/audio command produced by the world.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WorldCommand {
+    /// Presentation for the one committed simulation shot.
+    NpcPistolShot {
+        source: String,
+        target: String,
+        origin: Vec3,
+        aim: Vec3,
+    },
     /// Apply to the application-owned player state.
     PlayerHealth {
         action: crate::engine::health::HealthAction,
@@ -1030,6 +1038,7 @@ impl EntityWorld {
         self.stimuli.clear();
         self.sim_time = 0.0;
         self.reset_ai_controllers();
+        self.reset_npc_pistols();
         self.reset_carry_ownership();
         for (_, response) in self.components.light_responses.iter_mut() {
             response.active = false;
@@ -1805,6 +1814,13 @@ impl EntityWorld {
                             retired: false,
                         },
                     ));
+                }
+                ComponentDef::NpcPistol(pistol_def) => {
+                    drop(
+                        self.components
+                            .pistols
+                            .insert(handle, npc_pistol::State::new(pistol_def.clone())),
+                    );
                 }
                 ComponentDef::LightResponse(response_def) => {
                     let _previous_response = self.components.light_responses.insert(
@@ -4806,6 +4822,7 @@ impl EntityWorld {
                 return tick;
             }
             tick.frames_dirty |= self.tick_encounter(ctx);
+            self.tick_npc_pistols(ctx);
             self.tick_ai(ctx, &mut tick);
             self.tick_creatures(ctx);
             let transforms: Vec<_> = self

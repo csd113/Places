@@ -194,6 +194,14 @@
       "archive": "original",
       "recipe": "assets/references/audio/authoring/tonal.py; seeded offline single-pitch synthesis and circular room processing; no recordings; explicit per-file runtime rates",
       "masters": "assets/references/audio/tonal_ambient/"
+    },
+    {
+      "id": "places_original_pistol_0140",
+      "title": "Places starter pistol feedback",
+      "author": "Places contributors",
+      "license": "MIT",
+      "archive": "original",
+      "recipe": "assets/references/audio/authoring/pistol.py"
     }
   ],
   "files": [
@@ -1230,6 +1238,94 @@
       "sha256": "f75873cb0321c8037e5c6cdcc60704b5c17aa3a3fd8318e769dfe1c2464903cc",
       "frames": 256000,
       "sample_rate": 16000,
+      "channels": 1,
+      "sample_bits": 16
+    },
+    {
+      "file": "pistol/fire.wav",
+      "source": "places_original_pistol_0140",
+      "source_file": "pistol_fire",
+      "source_file_sha256": "c05b6cc91e1b30511b3739ef197eeb74fec8f15da6c0c4705b7ec0a30d605f55",
+      "sha256": "c05b6cc91e1b30511b3739ef197eeb74fec8f15da6c0c4705b7ec0a30d605f55",
+      "frames": 2955,
+      "sample_rate": 22050,
+      "channels": 1,
+      "sample_bits": 16
+    },
+    {
+      "file": "pistol/empty.wav",
+      "source": "places_original_pistol_0140",
+      "source_file": "pistol_empty",
+      "source_file_sha256": "d6376ac33e2a9cdf4e7b29a4bf69ca188320e3191a349f8a57d99d36b5c4439c",
+      "sha256": "d6376ac33e2a9cdf4e7b29a4bf69ca188320e3191a349f8a57d99d36b5c4439c",
+      "frames": 1235,
+      "sample_rate": 22050,
+      "channels": 1,
+      "sample_bits": 16
+    },
+    {
+      "file": "pistol/magazine_out.wav",
+      "source": "places_original_pistol_0140",
+      "source_file": "pistol_magazine_out",
+      "source_file_sha256": "8d6f3940f4f5908a9b00c6017ebeff9b2fa107331551198a1358ff4698e43b1d",
+      "sha256": "8d6f3940f4f5908a9b00c6017ebeff9b2fa107331551198a1358ff4698e43b1d",
+      "frames": 2227,
+      "sample_rate": 22050,
+      "channels": 1,
+      "sample_bits": 16
+    },
+    {
+      "file": "pistol/magazine_in.wav",
+      "source": "places_original_pistol_0140",
+      "source_file": "pistol_magazine_in",
+      "source_file_sha256": "550871f6a23b4eb8d9d5bdfe8827c676f21cc7c425b740881070f5cabc808ddd",
+      "sha256": "550871f6a23b4eb8d9d5bdfe8827c676f21cc7c425b740881070f5cabc808ddd",
+      "frames": 2051,
+      "sample_rate": 22050,
+      "channels": 1,
+      "sample_bits": 16
+    },
+    {
+      "file": "pistol/slide.wav",
+      "source": "places_original_pistol_0140",
+      "source_file": "pistol_slide",
+      "source_file_sha256": "5f95402869ec3baae73adf90238309fb322d67529163faa2e6084f1c809f62b0",
+      "sha256": "5f95402869ec3baae73adf90238309fb322d67529163faa2e6084f1c809f62b0",
+      "frames": 2205,
+      "sample_rate": 22050,
+      "channels": 1,
+      "sample_bits": 16
+    },
+    {
+      "file": "pistol/impact.wav",
+      "source": "places_original_pistol_0140",
+      "source_file": "pistol_impact",
+      "source_file_sha256": "77cc661ce08ce3be012b0b539950c1756a5d5a61cdcce6fd5ea34a303762d258",
+      "sha256": "77cc661ce08ce3be012b0b539950c1756a5d5a61cdcce6fd5ea34a303762d258",
+      "frames": 2624,
+      "sample_rate": 22050,
+      "channels": 1,
+      "sample_bits": 16
+    },
+    {
+      "file": "pistol/pickup.wav",
+      "source": "places_original_pistol_0140",
+      "source_file": "pistol_pickup",
+      "source_file_sha256": "a45c324cefd3cbe76cef1eebc28f6a018b1620932cb447f3260c76b7d94ca1af",
+      "sha256": "a45c324cefd3cbe76cef1eebc28f6a018b1620932cb447f3260c76b7d94ca1af",
+      "frames": 3374,
+      "sample_rate": 22050,
+      "channels": 1,
+      "sample_bits": 16
+    },
+    {
+      "file": "pistol/casing.wav",
+      "source": "places_original_pistol_0140",
+      "source_file": "pistol_casing",
+      "source_file_sha256": "8215ed60a895adc81f4b6d49af006214b0fddd88bbde21b1147c229c28a4bb19",
+      "sha256": "8215ed60a895adc81f4b6d49af006214b0fddd88bbde21b1147c229c28a4bb19",
+      "frames": 2844,
+      "sample_rate": 22050,
       "channels": 1,
       "sample_bits": 16
     }

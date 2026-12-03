@@ -275,6 +275,38 @@ fn blocking_player_item(runtime: &Runtime, handle: ColliderHandle, key: u64, fro
 }
 
 impl ItemWorld {
+    /// Conservative architecture and door cutoff when a map exceeds the
+    /// presentation ray index. Item and character surfaces are still queried
+    /// against their live geometry.
+    pub(crate) fn pistol_architecture_reach(
+        &mut self,
+        origin: Vec3,
+        direction: Vec3,
+        reach: f32,
+    ) -> f32 {
+        #[cfg(all(feature = "parallel-physics", not(target_arch = "wasm32")))]
+        let Ok(serial_solver_pool) = crate::engine::runtime_work::serial_pool() else {
+            return 0.0;
+        };
+        let runtime = self.initialize(
+            #[cfg(all(feature = "parallel-physics", not(target_arch = "wasm32")))]
+            serial_solver_pool,
+        );
+        let static_surface = |handle, collider: &Collider| {
+            collider.is_enabled()
+                && collider.collision_groups().memberships != NPC_BODY_GROUP
+                && runtime.key_for_collider(handle).is_none()
+        };
+        let filter = query_filter()
+            .exclude_collider(runtime.player_collider)
+            .predicate(&static_surface);
+        let ray = Ray::new(vector(origin), vector(direction));
+        runtime
+            .world
+            .cast_ray(&ray, reach, true, filter)
+            .map_or(reach, |(_, distance)| distance)
+    }
+
     /// A tool contact applies the existing throw-strength mass curve at the
     /// contact point. It neither picks up the body nor changes inventory.
     pub fn strike_body(&mut self, key: u64, direction: Vec3, contact: Vec3) -> bool {

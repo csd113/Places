@@ -653,7 +653,7 @@ pub struct WgpuBlood {
     vertices: Vec<EffectVertex>,
 }
 impl WgpuBlood {
-    pub fn new(device: &wgpu::Device, cache: &TextureCache) -> Self {
+    pub fn new(device: &wgpu::Device, texture: Arc<GpuTexture>) -> Self {
         Self {
             buffer: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("places-blood-geometry"),
@@ -663,7 +663,7 @@ impl WgpuBlood {
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
-            texture: cache.fallback(),
+            texture,
             vertices: Vec::with_capacity(crate::engine::render::common::blood::MAX_VERTICES),
         }
     }
@@ -676,6 +676,19 @@ impl WgpuBlood {
         eye: glam::Vec3,
     ) {
         scene.vertices(characters, dynamic, eye, &mut self.vertices);
+        self.write_queue(queue);
+    }
+    pub fn sync_pistol(
+        &mut self,
+        queue: &wgpu::Queue,
+        scene: &mut crate::engine::render::common::blood::BloodScene,
+        characters: &crate::engine::render::common::character::CharacterScene,
+        dynamic: &crate::engine::render::common::dynamic::DynamicScene,
+    ) {
+        scene.pistol_vertices(characters, dynamic, &mut self.vertices);
+        self.write_queue(queue);
+    }
+    fn write_queue(&self, queue: &wgpu::Queue) {
         if !self.vertices.is_empty() {
             queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&self.vertices));
         }
