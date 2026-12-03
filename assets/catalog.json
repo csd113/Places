@@ -2406,7 +2406,7 @@
       "theme": "home",
       "asset_type": "prop",
       "source": "file",
-      "model": "environments/home/props/wall_switch.glb",
+      "model": "environments/home/props/wall_switch_house.glb",
       "size": [
         0.086,
         0.12,
@@ -12479,7 +12479,7 @@
       "asset_class": "environment",
       "asset_type": "prop",
       "source": "file",
-      "model": "environments/backrooms/props/fluorescent_surface.glb",
+      "model": "environments/backrooms/props/fluorescent_surface_passive.glb",
       "size": [
         1.2,
         0.1085,
@@ -12494,6 +12494,31 @@
         "source": "completed-models.json"
       },
       "description": "Passive fixture model, without emitted light. Use Add Light for a functional light and the existing circuit controls; do not overlap two housings.",
+      "tags": [
+        "utility-kit"
+      ]
+    },
+    {
+      "id": "backrooms:fluorescent_surface_active_housing",
+      "display_name": "Fluorescent Surface (Active Fixture Housing)",
+      "asset_class": "environment",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/backrooms/props/fluorescent_surface.glb",
+      "size": [
+        1.2,
+        0.1085,
+        0.6
+      ],
+      "color": "#c0c3ad",
+      "category": "Fixtures",
+      "solid": false,
+      "theme": "backrooms",
+      "authoring": {
+        "tool": "completed",
+        "source": "completed-models.json"
+      },
+      "description": "Original housing and diffuser used by the functional fluorescent fixture. Place one through Add Light to use the circuit controls.",
       "tags": [
         "utility-kit"
       ]
