@@ -1,6 +1,8 @@
 //! Wall edits preserve world-space attachments and commit as one transaction.
 use super::{Document, ObjectId, Transform, objects, persistence};
-use crate::engine::level::{LevelDef, LevelSurfaces, WallAxis, WallDef, WallOpeningDef};
+use crate::engine::level::{
+    LevelDef, LevelSurfaces, OpeningShape, WallAxis, WallDef, WallOpeningDef,
+};
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -88,6 +90,13 @@ fn conflict(level: &LevelDef, wall: &WallDef, skip: Option<usize>) -> Result<(),
 pub(in crate::editor) enum DoorwayTarget {
     WallFace(f32),
     Aperture { index: usize, offset: f32 },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::editor) enum DoorwayPlacement {
+    Rectangular,
+    Arched(OpeningShape),
+    WithLeaf,
 }
 
 /// Reuses the native numeric field sheet with an exact world coordinate.
@@ -281,7 +290,7 @@ impl Document {
         &self,
         index: usize,
         target: DoorwayTarget,
-        door: bool,
+        placement: DoorwayPlacement,
     ) -> Result<(Value, ObjectId), String> {
         let wall = self
             .level()
@@ -303,6 +312,14 @@ impl Document {
         {
             return Err("This opening contains glazing. Remove or reconfigure its pane before fitting a door.".into());
         }
+        if placement == DoorwayPlacement::WithLeaf
+            && wall
+                .openings
+                .iter()
+                .any(|opening| contains_offset(opening) && opening.shape.is_arch())
+        {
+            return Err("Choose a rectangular doorway to fit a door leaf.".into());
+        }
         let can_fit = |opening: &WallOpeningDef| opening.reaches_floor() && opening.is_door();
         let existing = match target {
             DoorwayTarget::WallFace(_) => wall
@@ -317,14 +334,18 @@ impl Document {
                 .get(aperture_index)
                 .filter(|opening| contains_offset(opening) && can_fit(opening)),
         };
-        if existing.is_some() && !door {
-            return Err(
+        if let Some(opening) = existing
+            && placement != DoorwayPlacement::WithLeaf
+        {
+            return Err(if opening.shape.is_arch() {
+                "This wall already has an arched opening here. Choose a clear part of the wall."
+            } else {
                 "This wall already has a doorway here. Choose Add Door to fit a functional leaf."
-                    .into(),
-            );
+            }
+            .into());
         }
         let opening = if let Some(o) = existing {
-            (o.offset, o.width, o.height)
+            [o.offset, o.width, o.height]
         } else {
             if matches!(
                 target,
@@ -335,41 +356,80 @@ impl Document {
             ) {
                 return Err("Choose a floor-level door or passage, or a clear wall face".into());
             }
-            let height = wall.height.unwrap_or_else(|| {
-                LevelSurfaces::new(self.level()).clear_ceiling_height_along(wall, at)
-            });
-            if wall.length() < 1.2 || height < 2.25 {
-                return Err("A doorway needs a wall at least 1.20m long and 2.25m high".into());
-            }
-            let offset = (at - 0.5).clamp(0.1, wall.length() - 1.1);
-            if wall
-                .openings
-                .iter()
-                .any(|o| offset < o.end() + 0.05 && offset + 1.0 > o.offset - 0.05)
-            {
-                return Err(
-                    "Doorway conflicts with another opening. Choose a clear part of the wall."
-                        .into(),
-                );
-            }
-            let r = objects::object_mut(&mut raw, ObjectId::Wall(index))?;
-            let entries = r
-                .entry("openings")
-                .or_insert_with(|| json!([]))
-                .as_array_mut()
-                .ok_or("Invalid openings")?;
-            entries
-                .push(json!({"kind":"door","offset":offset,"width":1.0_f32,"height":2.2_f32,"sill":0.0_f32}));
-            (offset, 1.0, 2.2)
+            append_doorway(
+                &mut raw,
+                self.level(),
+                wall,
+                ObjectId::Wall(index),
+                at,
+                placement,
+            )?
         };
-        let id = if door {
-            fit_door(&mut raw, self.level(), wall, opening.into())?
+        let id = if placement == DoorwayPlacement::WithLeaf {
+            fit_door(&mut raw, self.level(), wall, opening)?
         } else {
             ObjectId::Wall(index)
         };
         let _validated = persistence::validate_raw(&raw, self.level_id())?;
         Ok((raw, id))
     }
+}
+
+fn append_doorway(
+    raw: &mut Value,
+    level: &LevelDef,
+    wall: &WallDef,
+    id: ObjectId,
+    at: f32,
+    placement: DoorwayPlacement,
+) -> Result<[f32; 3], String> {
+    let height = wall
+        .height
+        .unwrap_or_else(|| LevelSurfaces::new(level).clear_ceiling_height_along(wall, at));
+    let shape = match placement {
+        DoorwayPlacement::Arched(shape) => shape,
+        DoorwayPlacement::Rectangular | DoorwayPlacement::WithLeaf => OpeningShape::Rectangle,
+    };
+    let (width, min_length): (f32, f32) = match shape {
+        OpeningShape::FloorArch => (2.4, 2.6),
+        OpeningShape::Arch => (1.6, 1.8),
+        OpeningShape::Rectangle => (1.0, 1.2),
+    };
+    if wall.length() < min_length || height < 2.25 {
+        return Err(format!(
+            "This opening needs a wall at least {min_length:.2}m long and 2.25m high"
+        ));
+    }
+    let offset = width
+        .mul_add(-0.5, at)
+        .clamp(0.1, (wall.length() - (width + 0.1)).max(0.1));
+    if wall
+        .openings
+        .iter()
+        .any(|o| offset < o.end() + 0.05 && offset + width > o.offset - 0.05)
+    {
+        return Err(
+            "Doorway conflicts with another opening. Choose a clear part of the wall.".into(),
+        );
+    }
+    let r = objects::object_mut(raw, id)?;
+    let entries = r
+        .entry("openings")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or("Invalid openings")?;
+    let mut opening =
+        json!({"kind":"door","offset":offset,"width":width,"height":2.2_f32,"sill":0.0_f32});
+    if shape.is_arch() {
+        drop(
+            opening
+                .as_object_mut()
+                .ok_or("Invalid opening record")?
+                .insert("shape".into(), json!(shape)),
+        );
+    }
+    entries.push(opening);
+    Ok([offset, width, 2.2])
 }
 
 fn move_fittings(

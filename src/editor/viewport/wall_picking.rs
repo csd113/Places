@@ -116,7 +116,7 @@ fn wall_hit(
     // the pointer offset could move it out of the opening or into another one.
     let index = wall.openings.iter().position(|opening| {
         (opening.offset..=opening.end()).contains(&offset)
-            && (opening.sill..=opening.sill + opening.height).contains(&height)
+            && (opening.sill..=opening.sill + opening.clearance_at(offset)).contains(&height)
     })?;
     Some((DoorwayTarget::Aperture { index, offset }, distance))
 }

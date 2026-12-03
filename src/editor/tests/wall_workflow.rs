@@ -4,7 +4,7 @@
 //! selection of the wrong source record after hiding a layer or isolating a room.
 use super::super::document::{
     Document, ObjectId,
-    wall_edit::{DoorwayTarget, WallSide},
+    wall_edit::{DoorwayPlacement, DoorwayTarget, WallSide},
 };
 use serde_json::json;
 
@@ -35,7 +35,8 @@ fn wall_split_preserves_fittings_finishes_and_history() -> Result<(), String> {
 fn verify_wall_split(doc: &mut Document, root: &std::path::Path) -> Result<(), String> {
     let (initial, _) = doc.wall_segment_candidate([2.0, 0.0, 0.5], [2.0, 0.0, 5.5])?;
     apply(doc, initial)?;
-    let (with_door, _) = doc.doorway_candidate(0, DoorwayTarget::WallFace(3.5), true)?;
+    let (with_door, _) =
+        doc.doorway_candidate(0, DoorwayTarget::WallFace(3.5), DoorwayPlacement::WithLeaf)?;
     apply(doc, with_door)?;
     assert!(doc.set_wall_side_material(0, WallSide::West, Some("mall:ivory_panel_01"))?);
     assert!(doc.set_wall_side_material(0, WallSide::East, Some("maintenance:concrete_wall_01"))?);
@@ -82,7 +83,8 @@ fn workflow(doc: &mut Document, root: &std::path::Path) -> Result<(), String> {
         "placement preview cannot enter source or history"
     );
     apply(doc, wall_source)?;
-    let (door_source, _) = doc.doorway_candidate(0, DoorwayTarget::WallFace(2.0), true)?;
+    let (door_source, _) =
+        doc.doorway_candidate(0, DoorwayTarget::WallFace(2.0), DoorwayPlacement::WithLeaf)?;
     apply(doc, door_source)?;
     let mut trim_source = doc.raw().clone();
     let trim_wall = trim_source

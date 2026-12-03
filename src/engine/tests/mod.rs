@@ -1,4 +1,5 @@
 mod animated_door;
+mod arched_openings;
 mod archive_budget;
 mod attached_light_yaw;
 mod authored_physics_removal;

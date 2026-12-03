@@ -1,11 +1,14 @@
 //! Direct viewport tools: previews are private; each click commits one edit.
 use super::{
     App,
-    document::{ObjectId, ObjectKind, Transform, wall_edit::DoorwayTarget},
+    document::{
+        ObjectId, ObjectKind, Transform,
+        wall_edit::{DoorwayPlacement, DoorwayTarget},
+    },
     ui::{self, Action, Hit},
 };
 use crate::engine::{
-    level::LevelSurfaces,
+    level::{LevelSurfaces, OpeningShape},
     render::{DrawableSize, Vertex},
 };
 use glam::Vec3;
@@ -22,6 +25,8 @@ pub(super) enum Tool {
     RailPath,
     Wall,
     Doorway,
+    ArchedOpening(OpeningShape),
+    ArchedPassage(OpeningShape),
     Door,
     Light,
     WallSign,
@@ -33,6 +38,10 @@ impl Tool {
             Self::Tunnel => "Click two mouth centres on one floor. Preview; Esc cancels.",
             Self::RailPath => "Click the floor to draft a path. Apply to place it.",
             Self::Wall => "Click start, then end. Walls snap to X/Z. Esc cancels.",
+            Self::ArchedOpening(_) => "Click a wall to make an arched opening. Esc cancels.",
+            Self::ArchedPassage(_) => {
+                "Click the two mouths of the passage on one room floor. Esc cancels."
+            }
             Self::Doorway => "Click a wall: makes an opening only. Esc cancels.",
             Self::Door => "Click a wall or doorway: fits an interactive door. Esc cancels.",
             Self::WallSign => "Click a wall face to place the sign. Escape cancels.",
@@ -41,6 +50,13 @@ impl Tool {
             }
             Self::Light => "Click a room floor: light mounts to its ceiling. Esc cancels.",
         }
+    }
+
+    const fn takes_endpoints(self) -> bool {
+        matches!(
+            self,
+            Self::Wall | Self::Tunnel | Self::ArchedPassage(_) | Self::RailPath
+        )
     }
 }
 pub(super) struct Placement {
@@ -84,7 +100,14 @@ impl Placement {
                 offset: _,
             } => target,
         };
-        doc.doorway_candidate(index, snapped, self.tool == Tool::Door)
+        let placement = if self.tool == Tool::Door {
+            DoorwayPlacement::WithLeaf
+        } else if let Tool::ArchedOpening(shape) = self.tool {
+            DoorwayPlacement::Arched(shape)
+        } else {
+            DoorwayPlacement::Rectangular
+        };
+        doc.doorway_candidate(index, snapped, placement)
     }
 }
 pub(super) struct WallDrag {
@@ -184,7 +207,11 @@ impl App {
         if self.placement.as_ref().is_some_and(|p| {
             matches!(
                 p.tool,
-                Tool::Door | Tool::Doorway | Tool::WallSign | Tool::ElectricalPanel
+                Tool::Door
+                    | Tool::Doorway
+                    | Tool::ArchedOpening(_)
+                    | Tool::WallSign
+                    | Tool::ElectricalPanel
             )
         }) {
             return Some(self.viewport.target());
@@ -250,7 +277,7 @@ impl App {
             return;
         };
         let (tool, start_point) = (placement.tool, placement.start);
-        if matches!(tool, Tool::Wall | Tool::Tunnel | Tool::RailPath) && start_point.is_none() {
+        if tool.takes_endpoints() && start_point.is_none() {
             self.viewport.highlight(
                 Some(crate::engine::spatial::Aabb {
                     min: [at[0] - 0.1, at[1], at[2] - 0.1],
@@ -262,27 +289,11 @@ impl App {
         }
         let start = start_point.unwrap_or(at);
         let result = match tool {
-            Tool::Tunnel | Tool::RailPath => {
-                let mut end = at;
-                if tool == Tool::Tunnel {
-                    if (end[0] - start[0]).abs() >= (end[2] - start[2]).abs() {
-                        end[2] = start[2];
-                    } else {
-                        end[0] = start[0];
-                    }
-                }
-                placement.end = Some(end);
-                if tool == Tool::Tunnel {
-                    tunnel_candidate(doc, start, end)
-                } else {
-                    let points = self
-                        .placement
-                        .as_ref()
-                        .map_or_else(Vec::new, |p| p.points.clone());
-                    super::railings::candidate(doc, start, &points, end)
-                }
+            Tool::RailPath => {
+                placement.end = Some(at);
+                super::railings::candidate(doc, start, &placement.points, at)
             }
-            Tool::Wall => {
+            Tool::Wall | Tool::Tunnel | Tool::ArchedPassage(_) => {
                 let mut end = at;
                 if (end[0] - start[0]).abs() >= (end[2] - start[2]).abs() {
                     end[2] = start[2];
@@ -290,9 +301,18 @@ impl App {
                     end[0] = start[0];
                 }
                 placement.end = Some(end);
-                doc.wall_segment_candidate(start, end)
+                if tool == Tool::Wall {
+                    doc.wall_segment_candidate(start, end)
+                } else {
+                    let shape = if let Tool::ArchedPassage(shape) = tool {
+                        shape
+                    } else {
+                        OpeningShape::Rectangle
+                    };
+                    tunnel_candidate(doc, start, end, shape)
+                }
             }
-            Tool::Doorway | Tool::Door => placement.wall_candidate(
+            Tool::Doorway | Tool::ArchedOpening(_) | Tool::Door => placement.wall_candidate(
                 doc,
                 &self.viewport,
                 point,
@@ -523,7 +543,7 @@ impl App {
     }
     fn begin_placement_point(&mut self, at: [f32; 3]) -> bool {
         if let Some(p) = &mut self.placement
-            && matches!(p.tool, Tool::Wall | Tool::Tunnel | Tool::RailPath)
+            && p.tool.takes_endpoints()
             && p.start.is_none()
         {
             p.start = Some(at);
@@ -736,9 +756,13 @@ fn placement_preview_message(
             "Click to add a draft point. Apply path places it; Esc discards the draft.".into()
         }
         Tool::ElectricalPanel => super::electrical_panel::preview_message(level, id).into(),
-        Tool::Door | Tool::Doorway | Tool::Tunnel | Tool::Light | Tool::WallSign => {
-            "Preview ready. Click to place; Esc cancels.".into()
-        }
+        Tool::Door
+        | Tool::Doorway
+        | Tool::ArchedOpening(_)
+        | Tool::Tunnel
+        | Tool::ArchedPassage(_)
+        | Tool::Light
+        | Tool::WallSign => "Preview ready. Click to place; Esc cancels.".into(),
     }
 }
 
@@ -746,6 +770,7 @@ fn tunnel_candidate(
     doc: &super::Document,
     start: [f32; 3],
     end: [f32; 3],
+    shape: OpeningShape,
 ) -> Result<(serde_json::Value, ObjectId), String> {
     let (index, room) = doc
         .level()
@@ -768,7 +793,21 @@ fn tunnel_candidate(
         .and_then(|v| v.get_mut(index))
         .ok_or("Missing carrier")?;
     let tunnels = super::document::record_array_mut(parent, "tunnels")?;
-    tunnels.push(serde_json::json!({"start":[start[0]-room.x,start[2]-room.z],"end":[end[0]-room.x,end[2]-room.z],"width":1.1_f32,"clearance":1.05_f32,"thickness":0.1_f32}));
+    let (width, clearance): (f32, f32) = if shape.is_arch() {
+        (2.4, 2.35)
+    } else {
+        (1.1, 1.05)
+    };
+    let tunnel = crate::engine::level::construction::TunnelDef {
+        start: [start[0] - room.x, start[2] - room.z],
+        end: [end[0] - room.x, end[2] - room.z],
+        width,
+        clearance,
+        thickness: 0.1,
+        shape,
+        material: None,
+    };
+    tunnels.push(serde_json::to_value(tunnel).map_err(|error| error.to_string())?);
     drop(doc.validate_candidate(&raw)?);
     Ok((raw, ObjectId::Room(index)))
 }

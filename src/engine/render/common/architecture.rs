@@ -28,9 +28,9 @@
 
 use super::geometry::{EmitContext, WALL_BOTTOM_GRADIENT, WALL_TOP_GRADIENT};
 use super::{
-    GridLightmap, LitSurface, MaterialSlot, SMOOTH_NORMAL, SurfaceKey, Vertex, WALL_FACE_EAST_MULT,
-    WALL_FACE_NORTH_MULT, WALL_FACE_SOUTH_MULT, WALL_FACE_WEST_MULT, add_quad,
-    emit_lit_surface_grid, lit_surface_grid, shade, tiled_uv,
+    GridLightmap, LitSurface, MaterialSlot, SMOOTH_NORMAL, SurfaceKey, Vertex,
+    WALL_COINCIDENCE_EPS, WALL_FACE_EAST_MULT, WALL_FACE_NORTH_MULT, WALL_FACE_SOUTH_MULT,
+    WALL_FACE_WEST_MULT, add_quad, emit_lit_surface_grid, lit_surface_grid, shade, tiled_uv,
 };
 use crate::engine::level::construction::{RailBand, RailGeometry, rail_neighbors, rail_runs};
 use crate::engine::level::{
@@ -128,27 +128,115 @@ pub fn emit_architecture(
             }
         }
     }
-    for piece in crate::engine::level::construction::pieces(context.level) {
-        let key = wall_key(context, piece.material);
-        let keys = BoxKeys {
-            faces: key,
-            ends: key,
-            cap: Some(key),
-            bottom: Some(key),
-        };
-        emit_box(
-            context,
-            buckets,
-            scratch,
-            (piece.bounds.min, piece.bounds.max),
-            keys,
-        );
-    }
+    emit_construction(context, buckets, scratch);
     for strip in &context.level.thresholds {
         emit_threshold(context, buckets, scratch, strip);
     }
     for (index, board) in context.level.baseboards.iter().enumerate() {
         emit_baseboard(context, buckets, scratch, index, board);
+    }
+}
+
+fn emit_construction(
+    context: &EmitContext<'_, '_>,
+    buckets: &mut SpatialBuckets<SurfaceKey>,
+    scratch: &mut Vec<Vertex>,
+) {
+    let walls = context
+        .level
+        .walls
+        .iter()
+        .flat_map(crate::engine::level::construction::wall_pieces);
+    let tunnels = context.level.rooms.iter().flat_map(|room| {
+        room.tunnels
+            .iter()
+            .filter(|tunnel| !tunnel.shape.is_arch())
+            .flat_map(|tunnel| tunnel.pieces(room))
+    });
+    for piece in walls.chain(tunnels) {
+        let key = wall_key(context, piece.material);
+        emit_box(
+            context,
+            buckets,
+            scratch,
+            (piece.bounds.min, piece.bounds.max),
+            BoxKeys {
+                faces: key,
+                ends: key,
+                cap: Some(key),
+                bottom: Some(key),
+            },
+        );
+    }
+    for room in &context.level.rooms {
+        for tunnel in room.tunnels.iter().filter(|tunnel| tunnel.shape.is_arch()) {
+            emit_arched_passage(context, buckets, scratch, room, tunnel);
+        }
+    }
+}
+
+fn emit_arched_passage(
+    context: &EmitContext<'_, '_>,
+    buckets: &mut SpatialBuckets<SurfaceKey>,
+    scratch: &mut Vec<Vertex>,
+    room: &crate::engine::level::RoomDef,
+    tunnel: &crate::engine::level::construction::TunnelDef,
+) {
+    let axis = tunnel.axis();
+    let across = |point: [f32; 3]| match axis {
+        WallAxis::X => point[2],
+        WallAxis::Z => point[0],
+    };
+    let mut columns = tunnel.pieces(room);
+    columns.sort_by(|left, right| across(left.bounds.min).total_cmp(&across(right.bounds.min)));
+    let (Some(first), Some(last)) = (columns.first(), columns.last()) else {
+        return;
+    };
+    let key = wall_key(context, first.material);
+    let [x0, _, z0] = first.bounds.min;
+    let [x1, top, z1] = last.bounds.max;
+    if (top - room.eave_y()).abs() > WALL_COINCIDENCE_EPS {
+        emit_horizontal(
+            context,
+            buckets,
+            scratch,
+            key,
+            PatchKind::Wall,
+            HorizontalRect {
+                axis: WallAxis::X,
+                span: (x0, x1),
+                across: (z0, z1),
+                y: top,
+            },
+            context.materials.tile_metres(key),
+        );
+    }
+    for (index, piece) in columns.iter().enumerate() {
+        // A shared side is visible only below the neighbour's underside.
+        let previous = index
+            .checked_sub(1)
+            .and_then(|i| columns.get(i))
+            .map_or(top, |p| p.bounds.min[1]);
+        let next = columns
+            .get(index.saturating_add(1))
+            .map_or(top, |p| p.bounds.min[1]);
+        let tops = match axis {
+            WallAxis::X => [top, top, next, previous],
+            WallAxis::Z => [next, previous, top, top],
+        };
+        emit_box_with_reveals(
+            context,
+            buckets,
+            scratch,
+            (piece.bounds.min, piece.bounds.max),
+            BoxKeys {
+                faces: key,
+                ends: key,
+                cap: None,
+                bottom: (piece.bounds.min[1] > room.floor_y).then_some(key),
+            },
+            tops,
+        );
     }
 }
 
@@ -1422,6 +1510,17 @@ fn emit_box(
     bounds: ([f32; 3], [f32; 3]),
     keys: BoxKeys,
 ) {
+    emit_box_with_reveals(context, buckets, scratch, bounds, keys, [bounds.1[1]; 4]);
+}
+
+fn emit_box_with_reveals(
+    context: &EmitContext<'_, '_>,
+    buckets: &mut SpatialBuckets<SurfaceKey>,
+    scratch: &mut Vec<Vertex>,
+    bounds: ([f32; 3], [f32; 3]),
+    keys: BoxKeys,
+    vertical_face_tops: [f32; 4],
+) {
     let (min, max) = bounds;
     let (x0, y0, z0) = <(f32, f32, f32)>::from(min);
     let (x1, y1, z1) = <(f32, f32, f32)>::from(max);
@@ -1453,7 +1552,13 @@ fn emit_box(
             keys.faces,
         ),
     ];
-    for (points, normal, key) in verticals {
+    for ((mut points, normal, key), limit) in verticals.into_iter().zip(vertical_face_tops) {
+        if limit <= y0 {
+            continue;
+        }
+        let [_, _, third, fourth] = &mut points;
+        third[1] = limit;
+        fourth[1] = limit;
         let face_tile = context.materials.tile_metres(key);
         let uv: [[f32; 2]; 4] = points.map(|point| match normal {
             [1.0 | -1.0, 0.0, 0.0] => tiled_uv(point[2], y1 - point[1], face_tile),

@@ -249,44 +249,34 @@ fn primary_tools(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     match app.dock.tab {
         Tab::Build => {
             text(v, "GEOMETRY", 5.0, 51.0, MUTED, 23);
-            for (y, label, action) in [
-                (59.0, "Room", Action::Add(ObjectKind::Room)),
-                (73.0, "Wall", Action::Place(Tool::Wall)),
-                (87.0, "Door", Action::Place(Tool::Door)),
-                (101.0, "Stairs >", Action::StairWizard),
-                (115.0, "Doorway opening", Action::Place(Tool::Doorway)),
+            for (bounds, label, action) in [
                 (
-                    129.0,
+                    [5.0, 59.0, 45.0, 11.0],
+                    "Room",
+                    Action::Add(ObjectKind::Room),
+                ),
+                ([5.0, 73.0, 94.0, 11.0], "Wall", Action::Place(Tool::Wall)),
+                ([5.0, 87.0, 45.0, 11.0], "Door", Action::Place(Tool::Door)),
+                ([5.0, 101.0, 45.0, 11.0], "Stairs >", Action::StairWizard),
+                (
+                    [5.0, 115.0, 94.0, 11.0],
+                    "Doorway opening",
+                    Action::Place(Tool::Doorway),
+                ),
+                (
+                    [5.0, 129.0, 94.0, 11.0],
                     "Add escalator",
                     Action::Escalator(crate::editor::escalators::Command::Connect),
                 ),
+                (
+                    [54.0, 59.0, 45.0, 11.0],
+                    "Elevator",
+                    Action::Elevator(crate::editor::elevators::Command::Place),
+                ),
+                ([54.0, 87.0, 45.0, 11.0], "Arches >", Action::Arches),
             ] {
-                button(
-                    v,
-                    hits,
-                    [
-                        5.0,
-                        y,
-                        if matches!(action, Action::Add(ObjectKind::Room) | Action::StairWizard) {
-                            45.0
-                        } else {
-                            94.0
-                        },
-                        11.0,
-                    ],
-                    label,
-                    action,
-                    open,
-                );
+                button(v, hits, bounds, label, action, open);
             }
-            button(
-                v,
-                hits,
-                [54.0, 59.0, 45.0, 11.0],
-                "Elevator",
-                Action::Elevator(crate::editor::elevators::Command::Place),
-                open,
-            );
             crate::editor::escalators::draw_options(app, v, hits);
             button(
                 v,

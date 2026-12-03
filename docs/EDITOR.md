@@ -250,6 +250,12 @@ Move / exact size remain available for precise edits.
 interactive leaf into an existing doorway, or creates the opening and leaf as one
 undo step. Point at the intended wall face; the preview shows the result before
 the click. **Add Light** places a ceiling fixture above the clicked room floor.
+Open **Arches** in Build and choose a wall opening **with straight sides** or
+**from floor**. Both have a crown 2.20 m above the wall base. The first is
+1.60 m wide and the floor-start arch is 2.40 m wide with zero straight-side
+height. Point at a clear wall face and click when the preview is in place.
+Use **Doorway opening** for a rectangular passage or **Door** to fit a leaf.
+
 Escape or focus loss cancels a placement/drag. Use the Add action again to repeat.
 
 Wall edits retain automatic trim, carry nearby leaves, wall lights and decals,
@@ -965,14 +971,21 @@ in Play. This tool does not generate a structural support system below a fence.
 
 **Connect crouch tunnel** takes two mouth centres on one room floor and snaps
 the route to X or Z, displaying a private shell before the second click applies
-it. **Edit crouch tunnels** adjusts the selected room's saved passages. Default
+it. **Edit passages** adjusts the selected room's saved passages. Default
 clearance is 1.05 m, width 1.1 m and shell thickness 0.1 m. The actual player is
 0.9 m crouched and 1.8 m standing; permitted clearance is 0.95–1.60 m. Both mouths
 need 0.9 m standing landings. The room supplies the passage floor. Sources store
 room-local endpoints, so moving the carrier carries the shell; invalid resizing
 refuses. Deleting a carrier or generator removes its derived geometry.
 
-Tunnels currently support straight, level X/Z routes 1–30 m long, inside one
+For a walk-through hallway, open **Arches** in Build and choose **Full passage
+with straight sides** or **Full passage from floor**. Click the two mouth
+centres to set its length. The same arch runs the whole way between the
+mouths, and the room supplies the floor. Both start 2.40 m wide with a 2.35 m
+crown. Select the carrier room and use **Edit passages** to adjust the
+endpoints, width, height, shell and material.
+
+Passages and tunnels support straight, level X/Z routes 1–30 m long, inside one
 flat room. Angled/bent/vertical connections, automatic wall cuts, ramps, stairs,
 floor regions and unsupported landings refuse with feedback. Existing walls,
 props, authored door poses and other tunnels are checked before admission.

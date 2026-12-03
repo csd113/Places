@@ -263,7 +263,38 @@ fn construction_review(level: &LevelDef, report: &mut SafetyReport) {
                 bounds.max[1],
                 f32::midpoint(bounds.min[2], bounds.max[2]),
             ];
-            report.findings.push(SafetyFinding { check:"crouch-tunnel-clearance",category:SafetyCategory::Collision,severity:SafetySeverity::Info,title:format!("Crouch tunnel: {:.2} m headroom, {:.2} m width",tunnel.clearance,tunnel.width),risk:"Generator checks the shell, floor and both standing landings. Play-test both directions and release Crouch inside to verify standing refusal; dynamic motion remains runtime validation.".into(),position,bounds:Aabb{min:bounds.min,max:bounds.max},objects:vec![ObjectId::Room(i)],surfaces:Vec::new(),fix:None,placement_ignore:None });
+            let (check, label, risk) = if tunnel.shape.is_arch() {
+                (
+                    "arched-passage-clearance",
+                    "Arched passage",
+                    "Play-test the standing path through both mouths and along the sloping sides.",
+                )
+            } else {
+                (
+                    "crouch-tunnel-clearance",
+                    "Crouch tunnel",
+                    "Generator checks the shell, floor and both standing landings. Play-test both directions and release Crouch inside to verify standing refusal; dynamic motion remains runtime validation.",
+                )
+            };
+            report.findings.push(SafetyFinding {
+                check,
+                category: SafetyCategory::Collision,
+                severity: SafetySeverity::Info,
+                title: format!(
+                    "{label}: {:.2} m headroom, {:.2} m width",
+                    tunnel.clearance, tunnel.width
+                ),
+                risk: risk.into(),
+                position,
+                bounds: Aabb {
+                    min: bounds.min,
+                    max: bounds.max,
+                },
+                objects: vec![ObjectId::Room(i)],
+                surfaces: Vec::new(),
+                fix: None,
+                placement_ignore: None,
+            });
         }
     }
 }
