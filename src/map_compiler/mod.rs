@@ -670,8 +670,11 @@ fn build_inner(
                         "[compiler-progress] capturing {}",
                         quality.name()
                     ));
-                    variant.entries.probes =
-                        capture_context.capture_variant(&assets, *quality, build, &mut blobs)?;
+                    let gpu_post = stats.rtx_bake.as_ref().is_some_and(
+                        crate::engine::lighting::transport::RtxBakeReport::used_full_gpu,
+                    );
+                    variant.entries.probes = capture_context
+                        .capture_variant(&assets, *quality, build, &mut blobs, gpu_post)?;
                     record_phase(
                         &mut phases,
                         format!("capture_{}", quality.name()),
@@ -1291,6 +1294,7 @@ impl CaptureContext {
         quality: LightmapQuality,
         build: crate::engine::render::LevelBuild,
         blobs: &mut BlobMap,
+        gpu_post: bool,
     ) -> Result<Vec<ProbePayload>, String> {
         let probe_points = crate::engine::render::routing_from_mesh(
             &build.mesh,
@@ -1302,6 +1306,7 @@ impl CaptureContext {
         if probe_points.is_empty() {
             return Ok(Vec::new());
         }
+        let mut timer = crate::engine::perf::loading::StageTimer::new("compiler-probe-capture");
         if self.renderer.is_none() {
             progress::stage("initializing reflection capture device");
             self.renderer = Some(crate::engine::render::Renderer::new_headless(
@@ -1312,6 +1317,8 @@ impl CaptureContext {
             .renderer
             .as_mut()
             .ok_or("capture device is unavailable")?;
+        timer.step("device");
+        renderer.set_compiler_probe_only(gpu_post);
         renderer.set_quality(QualityLevel::High);
         progress::stage("uploading prepared reflection scene");
         renderer.set_lightmap_quality(quality);
@@ -1327,25 +1334,66 @@ impl CaptureContext {
             progress::check_cancelled()?;
             // Upload phases advance one bounded step per call.
         }
-        let mut payloads = Vec::with_capacity(2);
+        timer.step("upload-and-render-full");
         progress::check_cancelled()?;
-        progress::stage("rendering and reading Full reflection faces");
-        let full = renderer.read_back_probe_faces()?;
-        profile_readback("full_readback", &full);
-        payloads.push(probe_payload(&full, &probe_points, blobs)?);
-        // Encoding owns its output; no Full face is read by the Medium capture.
-        drop(full);
+        let full = encode_probe_capture(renderer, &probe_points, blobs, gpu_post, "full")?;
+        timer.step("prefilter-readback-encode-full");
         renderer.reprepare_reflection_probes(ReflectionQuality::Medium);
+        timer.step("render-medium");
         progress::check_cancelled()?;
-        progress::stage("rendering and reading Medium reflection faces");
-        let medium = renderer.read_back_probe_faces()?;
-        profile_readback("medium_readback", &medium);
-        payloads.push(probe_payload(&medium, &probe_points, blobs)?);
-        drop(medium);
+        let medium = encode_probe_capture(renderer, &probe_points, blobs, gpu_post, "medium")?;
+        timer.step("prefilter-readback-encode-medium");
         // Keep the device, but release this variant before the next CPU solve.
         renderer.unload_level();
-        Ok(payloads)
+        Ok(vec![full, medium])
     }
+}
+
+fn encode_probe_capture(
+    renderer: &mut crate::engine::render::Renderer,
+    points: &[[f32; 3]],
+    blobs: &mut BlobMap,
+    gpu_post: bool,
+    quality: &str,
+) -> Result<ProbePayload, String> {
+    progress::stage("prefiltering and reading reflection faces");
+    if gpu_post {
+        match renderer.read_back_prefiltered_probes() {
+            Ok(filtered) => {
+                let count = filtered.chains.len();
+                crate::engine::logging::info(format_args!(
+                    "[rtx-bake-capture] quality={quality} gpu_prefiltered_probes={count} readback_batches=1"
+                ));
+                return probe_payload(
+                    filtered.face_edge,
+                    count,
+                    filtered.chains.into_iter().map(Ok),
+                    points,
+                    blobs,
+                );
+            }
+            Err(error) => crate::engine::logging::warn(format_args!(
+                "[rtx-bake-capture] quality={quality} cpu_prefilter_fallback={error}"
+            )),
+        }
+    }
+    let raw = renderer.read_back_probe_faces()?;
+    profile_readback(quality, &raw);
+    let edge = raw
+        .first()
+        .ok_or("probe capture produced no probes")?
+        .face_size;
+    if raw.iter().any(|probe| probe.face_size != edge) {
+        return Err("probe capture mixed face sizes".into());
+    }
+    probe_payload(
+        edge,
+        raw.len(),
+        raw.iter()
+            .map(crate::engine::render::ProbeFaceReadback::packaged_mips),
+        points,
+        blobs,
+    )
 }
 
 fn profile_readback(stage: &str, probes: &[crate::engine::render::ProbeFaceReadback]) {
@@ -1380,40 +1428,31 @@ fn profile_blobs(stage: &str, blobs: &BlobMap) {
 /// chain the player uploads verbatim; the filter is deterministic, so two
 /// builds of the same capture package identical bytes.
 fn probe_payload(
-    probes: &[crate::engine::render::ProbeFaceReadback],
+    face_edge: u32,
+    count: usize,
+    chains: impl Iterator<Item = Result<Vec<[Vec<u8>; 6]>, String>>,
     points: &[[f32; 3]],
     blobs: &mut BlobMap,
 ) -> Result<ProbePayload, String> {
-    let Some(first) = probes.first() else {
-        return Err("probe capture produced no probes".to_string());
-    };
-    if probes.len() != points.len() {
+    if count != points.len() {
         return Err(format!(
-            "probe capture produced {} probe(s) for {} routing point(s)",
-            probes.len(),
+            "probe capture produced {count} probe(s) for {} routing point(s)",
             points.len()
         ));
     }
-    let face_edge = first.face_size;
     let levels = crate::engine::render::ProbeFaceReadback::packaged_mip_levels(face_edge);
     if face_edge == 0
-        || u32::try_from(probes.len()).unwrap_or(u32::MAX)
+        || count == 0
+        || u32::try_from(count).unwrap_or(u32::MAX)
             > u32::try_from(crate::engine::package::MAX_PROBES).unwrap_or(u32::MAX)
     {
-        return Err(format!("probe capture produced {} probes", probes.len()));
+        return Err(format!("probe capture produced {count} probes"));
     }
-    let mut cubemaps = Vec::with_capacity(probes.len());
-    let work = progress::Work::start(
-        "prefiltering and encoding reflection probes",
-        probes.len(),
-        "probes",
-    );
-    for probe in probes {
+    let mut cubemaps = Vec::with_capacity(count);
+    let work = progress::Work::start("encoding reflection probes", count, "probes");
+    for mip_chain in chains {
         progress::check_cancelled()?;
-        if probe.face_size != face_edge {
-            return Err("probe capture mixed face sizes".to_string());
-        }
-        let chain = probe.packaged_mips()?;
+        let chain = mip_chain?;
         cubemaps.push(insert_blob(
             blobs,
             crate::engine::package::ktx2::write_rgba16f_cube_with_mips(face_edge, &chain)?,
@@ -1439,7 +1478,7 @@ fn probe_payload(
     Ok(ProbePayload {
         face_edge,
         levels,
-        count: u32::try_from(probes.len())
+        count: u32::try_from(count)
             .map_err(|error| format!("probe count is too large: {error}"))?,
         cubemaps,
         positions: positions_name,
