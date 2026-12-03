@@ -1,0 +1,423 @@
+//! Single-player input and presentation adapters for the starter pistol.
+use super::{Game, player_colour::PlayerColour};
+use crate::engine::{
+    physics::ItemWorld,
+    render::{DrawableSize, RenderCamera, Renderer},
+    rules::pistol::{self, MagazineState, ReloadCues, Trigger},
+    tools::{ToolViewKind, ToolViewPose},
+};
+use glam::{Mat3, Quat, Vec3};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolInput {
+    Click { held: Option<u64> },
+    ToggleCrowbar,
+    TogglePistol,
+    Reload,
+}
+
+pub const fn tool_key(game: &Game, key: sdl3::keyboard::Keycode) -> Option<ToolInput> {
+    use sdl3::keyboard::Keycode;
+    let settings = game.entities().tool_settings();
+    if !settings.pistol {
+        return None;
+    }
+    if matches!(key, Keycode::_1) && settings.crowbar {
+        Some(ToolInput::ToggleCrowbar)
+    } else if matches!(key, Keycode::_2) {
+        Some(ToolInput::TogglePistol)
+    } else if matches!(key, Keycode::R) {
+        Some(ToolInput::Reload)
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cue {
+    Fire,
+    Empty,
+    MagazineOut,
+    MagazineIn,
+    Slide,
+    Impact,
+    Pickup,
+    Casing,
+}
+
+impl Cue {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Fire => "pistol_fire",
+            Self::Empty => "pistol_empty",
+            Self::MagazineOut => "pistol_magazine_out",
+            Self::MagazineIn => "pistol_magazine_in",
+            Self::Slide => "pistol_slide",
+            Self::Impact => "pistol_impact",
+            Self::Pickup => "pistol_pickup",
+            Self::Casing => "pistol_casing",
+        }
+    }
+
+    pub(crate) fn play(
+        self,
+        audio: &mut crate::engine::audio::AudioSystem,
+        position: Option<Vec3>,
+    ) -> bool {
+        use crate::engine::audio::{AudioBus, PlayRequest, SourceId, TimeDomain};
+        let (offset, slots) = match self {
+            Self::Fire => (0, 3),
+            Self::Empty => (3, 1),
+            Self::MagazineOut => (4, 1),
+            Self::MagazineIn => (5, 1),
+            Self::Slide => (6, 1),
+            Self::Impact => (7, 2),
+            Self::Pickup => (9, 1),
+            Self::Casing => (10, 2),
+        };
+        let cue = self.id();
+        let sources = (0..slots).map(|slot| {
+            SourceId(
+                u64::MAX
+                    .saturating_sub(400)
+                    .saturating_sub(offset)
+                    .saturating_sub(slot),
+            )
+        });
+        let Some(source) = sources
+            .into_iter()
+            .find(|source| !audio.source_playing(*source, cue))
+        else {
+            return false;
+        };
+        audio.play(
+            cue,
+            PlayRequest {
+                source: Some(source),
+                position,
+                spatial: Some(position.is_some()),
+                time_domain: TimeDomain::World,
+                bus: AudioBus::Effects,
+                ..PlayRequest::default()
+            },
+        )
+    }
+}
+
+impl Game {
+    pub(crate) fn begin_pistol_reload(&mut self) -> bool {
+        self.pistol_equipped() && self.tools.pistol.begin_reload()
+    }
+
+    pub(crate) fn advance_pistol(&mut self) -> ReloadCues {
+        self.reconcile_tools();
+        if self.form_model().is_some() {
+            self.tools.pistol.cancel_reload();
+        }
+        self.tools.pistol.advance(self.sim_delta_seconds())
+    }
+
+    pub(crate) fn collect_pistol_magazine(&mut self) -> bool {
+        self.reconcile_tools();
+        self.entities().tool_settings().pistol && self.tools.pistol.add_magazine()
+    }
+}
+
+pub struct Discharge {
+    pub trigger: Trigger,
+    pub impact: Option<crate::engine::render::ShotImpact>,
+    pub casing_key: Option<u64>,
+}
+
+const PICKUP_KEY: u64 = u64::MAX - 11_000;
+const HELD_PISTOL_KEY: u64 = u64::MAX - (1_u64 << 32);
+
+struct Pickup {
+    key: u64,
+    position: Vec3,
+    rotation: Quat,
+    scale: f32,
+    available: bool,
+}
+
+#[derive(Default)]
+pub struct Scene {
+    pickups: Vec<Pickup>,
+    held_models: Vec<u64>,
+}
+
+impl Scene {
+    pub(crate) fn install(
+        &mut self,
+        level: &crate::engine::level::LevelDef,
+        renderer: &mut Renderer,
+    ) {
+        let surfaces = crate::engine::level::LevelSurfaces::new(level);
+        self.pickups = level
+            .props
+            .iter()
+            .filter(|prop| pistol::is_pickup(level, prop))
+            .take(pistol::MAX_PICKUPS)
+            .zip(0..)
+            .map(|(prop, index)| {
+                let pose =
+                    prop.placement_matrix(surfaces.floor_y_at(prop.x, prop.z).unwrap_or(0.0));
+                let key = PICKUP_KEY.saturating_sub(index);
+                let (scale, rotation, position) = pose.to_scale_rotation_translation();
+                let available = renderer.spawn_runtime_model(
+                    key,
+                    pistol::MAGAZINE_MODEL,
+                    position.to_array(),
+                    0.0,
+                    scale.x,
+                ) && renderer.set_runtime_model_pose(
+                    key,
+                    position.to_array(),
+                    rotation.to_array(),
+                );
+                if !available {
+                    crate::engine::logging::warn_once(
+                        "pistol-pickup",
+                        "Unable to draw a starter pistol magazine",
+                    );
+                }
+                Pickup {
+                    key,
+                    position,
+                    rotation,
+                    scale: scale.x,
+                    available,
+                }
+            })
+            .collect();
+        self.held_models.clear();
+    }
+
+    pub(crate) fn reset(&mut self, renderer: &mut Renderer, world: &mut ItemWorld) {
+        renderer.clear_blood();
+        renderer.clear_pistol_casings(world);
+        for item in &mut self.pickups {
+            if renderer.runtime_model_world_bounds(item.key).is_none() {
+                let _spawned = renderer.spawn_runtime_model(
+                    item.key,
+                    pistol::MAGAZINE_MODEL,
+                    item.position.to_array(),
+                    0.0,
+                    item.scale,
+                );
+            }
+            item.available = renderer.set_runtime_model_pose(
+                item.key,
+                item.position.to_array(),
+                item.rotation.to_array(),
+            ) && renderer.set_runtime_model_visible(item.key, true);
+        }
+    }
+
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "Finite authored positions and the current player contact capsule."
+    )]
+    pub(crate) fn collect(
+        &mut self,
+        game: &mut Game,
+        renderer: &mut Renderer,
+        mut cue: impl FnMut(Vec3),
+    ) {
+        let feet = Vec3::new(
+            game.player_position.x,
+            game.feet_y(),
+            game.player_position.z,
+        );
+        for item in &mut self.pickups {
+            let offset = item.position - feet;
+            if item.available
+                && offset.y.abs() <= 0.35
+                && offset.x.hypot(offset.z) < 0.42
+                && game.collect_pistol_magazine()
+            {
+                item.available = false;
+                let _visible = renderer.set_runtime_model_visible(item.key, false);
+                cue(item.position);
+            }
+        }
+    }
+
+    pub(crate) fn sync_npcs(
+        &mut self,
+        world: &crate::engine::entities::EntityWorld,
+        renderer: &mut Renderer,
+    ) {
+        let mut live = Vec::new();
+        for (handle, id) in world
+            .npc_pistol_holders()
+            .take(crate::engine::entities::npc_pistol::MAX_HOLDERS)
+        {
+            let Some(hand) = renderer.character_socket_transform(id, "hand.R") else {
+                continue;
+            };
+            let grip = hand
+                .mul_mat4(&glam::Mat4::from_translation(Vec3::new(0.0, 0.061, 0.0)))
+                .mul_mat4(&glam::Mat4::from_quat(Quat::from_rotation_z(
+                    -std::f32::consts::FRAC_PI_2,
+                )));
+            let (scale, rotation, position) = grip.to_scale_rotation_translation();
+            let key = HELD_PISTOL_KEY.saturating_sub(u64::from(handle.index()));
+            if renderer.runtime_model_world_bounds(key).is_none() {
+                let _spawned = renderer.spawn_runtime_model(
+                    key,
+                    pistol::NPC_MODEL,
+                    position.to_array(),
+                    0.0,
+                    scale.x,
+                );
+            }
+            if renderer.set_runtime_model_pose(key, position.to_array(), rotation.to_array()) {
+                live.push(key);
+            }
+        }
+        for key in self.held_models.drain(..).filter(|key| !live.contains(key)) {
+            let _removed = renderer.despawn_runtime_model(key);
+        }
+        self.held_models = live;
+    }
+}
+
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "Live NPC firing positions and bounded cosmetic offsets."
+)]
+pub fn npc_shot(
+    renderer: &mut Renderer,
+    world: &mut ItemWorld,
+    source: &str,
+    origin: Vec3,
+    aim: Vec3,
+    mut emit: impl FnMut(Cue, Option<Vec3>),
+) {
+    let direction = aim - origin;
+    let unit = direction.normalize_or(Vec3::NEG_Z);
+    let side = unit.cross(Vec3::Y).normalize_or(Vec3::X);
+    let _casing = renderer.spawn_pistol_casing(
+        world,
+        origin + unit * 0.24 + side * 0.23,
+        side * 1.45 + Vec3::Y * 0.55,
+    );
+    emit(Cue::Fire, Some(origin));
+    let segment = direction + unit * 0.60;
+    if let Some(impact) = renderer.pistol_impact(origin, segment, source, || {
+        unit * world.pistol_architecture_reach(origin, unit, segment.length())
+    }) {
+        emit(Cue::Impact, Some(impact.position));
+    }
+}
+
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "Finite player camera vectors and bounded cosmetic offsets."
+)]
+pub fn player_click(
+    game: &mut Game,
+    world: &mut ItemWorld,
+    renderer: &mut Renderer,
+    item_identity: impl FnOnce(u64) -> Option<String>,
+) -> Discharge {
+    let trigger = if game.pistol_equipped() && world.held().is_none() {
+        game.tools.pistol.pull_trigger()
+    } else {
+        Trigger::Ignored
+    };
+    let mut discharge = Discharge {
+        trigger,
+        impact: None,
+        casing_key: None,
+    };
+    if trigger != Trigger::Fired {
+        return discharge;
+    }
+    let eye = game.view_position();
+    let direction = game.view_direction().normalize_or(Vec3::NEG_Z);
+    let segment = direction * pistol::SHOT_RANGE;
+    discharge.impact =
+        renderer.pistol_impact(eye, segment, super::player_model::PLAYER_MODEL_ID, || {
+            direction * world.pistol_architecture_reach(eye, direction, pistol::SHOT_RANGE)
+        });
+    if game.health_settings().enabled
+        && let Some(impact) = discharge.impact.as_ref()
+    {
+        let item = impact.item_key.and_then(item_identity);
+        if let Some(handle) = impact
+            .character
+            .as_deref()
+            .or_else(|| renderer.pistol_static_entity(impact))
+            .or(item.as_deref())
+            .and_then(|id| game.entities().handle_of(id))
+        {
+            let _health = game.entities_mut().apply_pistol_hit(handle);
+        }
+    }
+    let side = direction.cross(Vec3::Y).normalize_or(Vec3::X);
+    let ejection = eye + side * 0.18 - Vec3::Y * 0.13 + direction * 0.18;
+    discharge.casing_key =
+        renderer.spawn_pistol_casing(world, ejection, side * 1.45 + Vec3::Y * 0.55);
+    discharge
+}
+
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "Camera-local offsets and visual cycle fractions are bounded."
+)]
+pub(super) fn view_pose(
+    camera: RenderCamera,
+    colour: PlayerColour,
+    drawable: DrawableSize,
+    state: &MagazineState,
+) -> Option<ToolViewPose> {
+    let forward = Vec3::new(
+        camera.yaw.sin() * camera.pitch.cos(),
+        camera.pitch.sin(),
+        -camera.yaw.cos() * camera.pitch.cos(),
+    );
+    let right = forward.cross(camera.up).try_normalize()?;
+    let up = right.cross(forward).normalize_or(Vec3::Y);
+    let basis = Quat::from_mat3(&Mat3::from_cols(right, up, -forward));
+    let fov = crate::engine::render::vertical_fov_for_aspect(
+        camera.vertical_fov_degrees,
+        drawable.aspect_ratio(),
+    );
+    let floor = -0.42 * (fov.to_radians() * 0.5).tan();
+    let cycle = state.cycle_progress();
+    let recoil = (1.0_f32 - cycle).powi(3);
+    let reload = state.reload_progress().unwrap_or(0.0);
+    let lowered = (reload / 0.25).min(1.0) * ((1.0 - reload) / 0.28).min(1.0);
+    let magazine_down = if reload <= 0.36 {
+        (reload / 0.36) * 0.22
+    } else {
+        (1.0 - ((reload - 0.36) / 0.433_103_45).clamp(0.0, 1.0)) * 0.22
+    };
+    let slide_back = if state.readout().loaded == 0 {
+        0.039
+    } else {
+        ((1.0 - cycle) * 0.039).max(0.0)
+    };
+    let local = Vec3::new(
+        0.133,
+        lowered.mul_add(-0.03, floor + 0.055),
+        recoil.mul_add(0.006, -0.42),
+    );
+    Some(ToolViewPose {
+        kind: ToolViewKind::Pistol {
+            slide_back,
+            magazine_down,
+        },
+        grip: camera.position + basis.mul_vec3(local),
+        rotation: basis.mul_quat(Quat::from_euler(
+            glam::EulerRot::XYZ,
+            lowered.mul_add(-0.26, recoil * 0.036),
+            -0.11,
+            lowered.mul_add(0.23, -0.035),
+        )),
+        eye: camera.position,
+        arm_tint: colour.linear_rgb(),
+    })
+}

@@ -5,7 +5,7 @@ use std::path::{Component, Path};
 use serde::Deserialize;
 
 const MAX_CATALOG_BYTES: u64 = 262_144;
-pub(super) const MAX_CUES: usize = 64;
+pub(super) const MAX_CUES: usize = 72;
 pub(super) const MAX_FILES: usize = 128;
 pub(super) const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -119,7 +119,9 @@ impl AudioCatalog {
         }
         let catalog: Self = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
         if catalog.format_version != 1 || catalog.cues.len() > MAX_CUES {
-            return Err("audio catalog requires format_version 1 and at most 64 cues".to_owned());
+            return Err(format!(
+                "audio catalog requires format_version 1 and at most {MAX_CUES} cues"
+            ));
         }
         let mut files = 0_usize;
         for (index, cue) in catalog.cues.iter().enumerate() {

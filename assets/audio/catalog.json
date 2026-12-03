@@ -740,6 +740,102 @@
       "spatial": true,
       "min_distance": 1,
       "max_distance": 24
+    },
+    {
+      "id": "pistol_fire",
+      "files": [
+        "pistol/fire.wav"
+      ],
+      "gain": 0.58,
+      "looping": false,
+      "spatial": true,
+      "min_distance": 1.0,
+      "max_distance": 24.0,
+      "rms_amplitude": 0.09741274686247192
+    },
+    {
+      "id": "pistol_empty",
+      "files": [
+        "pistol/empty.wav"
+      ],
+      "gain": 0.42,
+      "looping": false,
+      "spatial": true,
+      "min_distance": 1.0,
+      "max_distance": 24.0,
+      "rms_amplitude": 0.11709495258771903
+    },
+    {
+      "id": "pistol_magazine_out",
+      "files": [
+        "pistol/magazine_out.wav"
+      ],
+      "gain": 0.45,
+      "looping": false,
+      "spatial": true,
+      "min_distance": 1.0,
+      "max_distance": 24.0,
+      "rms_amplitude": 0.15547320137565518
+    },
+    {
+      "id": "pistol_magazine_in",
+      "files": [
+        "pistol/magazine_in.wav"
+      ],
+      "gain": 0.47,
+      "looping": false,
+      "spatial": true,
+      "min_distance": 1.0,
+      "max_distance": 24.0,
+      "rms_amplitude": 0.11935829951018845
+    },
+    {
+      "id": "pistol_slide",
+      "files": [
+        "pistol/slide.wav"
+      ],
+      "gain": 0.44,
+      "looping": false,
+      "spatial": true,
+      "min_distance": 1.0,
+      "max_distance": 24.0,
+      "rms_amplitude": 0.13438042735456812
+    },
+    {
+      "id": "pistol_impact",
+      "files": [
+        "pistol/impact.wav"
+      ],
+      "gain": 0.42,
+      "looping": false,
+      "spatial": true,
+      "min_distance": 1.0,
+      "max_distance": 24.0,
+      "rms_amplitude": 0.11817122842414436
+    },
+    {
+      "id": "pistol_pickup",
+      "files": [
+        "pistol/pickup.wav"
+      ],
+      "gain": 0.36,
+      "looping": false,
+      "spatial": true,
+      "min_distance": 1.0,
+      "max_distance": 24.0,
+      "rms_amplitude": 0.176681018782993
+    },
+    {
+      "id": "pistol_casing",
+      "files": [
+        "pistol/casing.wav"
+      ],
+      "gain": 0.39,
+      "looping": false,
+      "spatial": true,
+      "min_distance": 1.0,
+      "max_distance": 24.0,
+      "rms_amplitude": 0.13299461053376202
     }
   ]
 }

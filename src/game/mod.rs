@@ -15,6 +15,7 @@ mod health;
 pub mod input;
 pub mod perf_overlay;
 pub mod pickup_catalog;
+pub(crate) mod pistol;
 pub mod player_colour;
 pub mod player_model;
 pub mod player_shape;

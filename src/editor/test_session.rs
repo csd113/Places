@@ -36,7 +36,9 @@ pub(super) struct Session {
     warning: String,
     status: String,
     speech: speech::Speech,
-    throw_requested: bool,
+    tool_actions: std::collections::VecDeque<crate::game::pistol::ToolInput>,
+    pistol: crate::game::pistol::Scene,
+    pistol_reset: u64,
     attack_down: bool,
     flashlight: bool,
     interactions: u64,
@@ -74,6 +76,10 @@ impl Session {
 
     pub(super) fn flashlight_status(&self) -> Option<&'static str> {
         crate::game::ui::flashlight_status(self.game.health_settings(), self.flashlight)
+    }
+
+    pub(super) fn pistol_ammo(&self) -> Option<crate::engine::rules::pistol::AmmoReadout> {
+        self.game.pistol_hud_ammo()
     }
 
     pub fn new(
@@ -123,7 +129,9 @@ impl Session {
             warning: prepared.warning,
             status: "Testing the current unsaved scene.".into(),
             speech: speech::Speech::default(),
-            throw_requested: false,
+            tool_actions: std::collections::VecDeque::new(),
+            pistol: crate::game::pistol::Scene::default(),
+            pistol_reset: 0,
             attack_down: false,
             flashlight: false,
             interactions: 0,
@@ -134,6 +142,8 @@ impl Session {
             cinematic_token: None,
             effective_camera: None,
         };
+        session.pistol.install(&prepared.level, renderer);
+        let _ammo = session.game.pistol_ammo();
         session.audio.light_toggles(&session.game.light_states());
         session.physics.update_triggers(&mut session.game, true);
         session.apply_commands(renderer, audio)?;
@@ -188,7 +198,7 @@ impl Session {
         }
         if self.gameplay_controls_blocked() {
             self.input.clear_gameplay_inputs();
-            self.throw_requested = false;
+            self.tool_actions.clear();
             return;
         }
 
@@ -210,7 +220,12 @@ impl Session {
                 y: _,
             }
         ) {
-            self.throw_requested |= !self.attack_down;
+            if !self.attack_down {
+                self.tool_actions
+                    .push_back(crate::game::pistol::ToolInput::Click {
+                        held: self.physics.world.held(),
+                    });
+            }
             self.attack_down = true;
         }
     }
@@ -267,7 +282,7 @@ impl Session {
         if self.pause_for_message(audio) {
             return Ok(());
         }
-        self.dispatch_mouse_actions();
+        self.dispatch_mouse_actions(renderer, audio);
         self.audio.update_elevator_ride(&self.game, true, audio);
         for (position, cue) in self.game.entities_mut().take_elevator_sounds() {
             let _played = audio.play(
@@ -335,7 +350,7 @@ impl Session {
     fn enqueue_message(&mut self, title: String, lines: &[String], completed: bool) {
         if self.speech.show(title, lines, completed) {
             self.input.clear_gameplay_inputs();
-            self.throw_requested = false;
+            self.tool_actions.clear();
             self.game.reset_timing();
         }
     }
@@ -380,7 +395,7 @@ impl Session {
             self.speech.dismiss_hint();
         }
         self.input.clear_gameplay_inputs();
-        self.throw_requested = false;
+        self.tool_actions.clear();
         self.game.reset_timing();
         true
     }
@@ -390,7 +405,7 @@ impl Session {
             return false;
         }
         self.input.clear_gameplay_inputs();
-        self.throw_requested = false;
+        self.tool_actions.clear();
         self.game.reset_timing();
         self.audio.reset_movement();
         self.update_audio(audio, true);
@@ -436,6 +451,7 @@ impl Session {
         if let Err(error) = crate::game::companion_tool::sync(self.game.entities(), renderer) {
             self.warning = error;
         }
+        self.pistol.sync_npcs(self.game.entities(), renderer);
         self.physics
             .carry
             .update(&mut self.game, &mut self.physics.world, renderer, delta);
@@ -518,7 +534,7 @@ impl Session {
         if self.cinematic_token != token {
             self.cinematic_token = token;
             self.input.clear_gameplay_inputs();
-            self.throw_requested = false;
+            self.tool_actions.clear();
             self.audio.reset_movement();
             let _changed = self.game.reconcile_cinematic_control();
         }
@@ -651,7 +667,7 @@ impl Session {
         self.game.entities_mut().cancel_cinematic();
         self.effective_camera = None;
         self.input.clear_gameplay_inputs();
-        self.throw_requested = false;
+        self.tool_actions.clear();
         self.speech.clear();
         audio.clear_world();
         self.audio = crate::game::audio::WorldAudio::default();

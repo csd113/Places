@@ -39,8 +39,12 @@ pub const FIXED_STEP: f32 = 1.0 / 120.0;
 pub const MAX_BODIES: usize = crate::engine::level::MAX_LEVEL_PHYSICS_PROPS;
 /// Shared transient reserve for bottle, gingerbread house and snow globe fragments.
 pub(crate) const MAX_BREAK_FRAGMENTS: usize = 20;
-/// Maximum number of item bodies, including transient fracture pieces.
-pub(crate) const MAX_ITEM_BODIES: usize = MAX_BODIES.saturating_add(MAX_BREAK_FRAGMENTS);
+/// Independent pool for cosmetic casings, so either effect can fill its reserve.
+pub(crate) const MAX_PISTOL_CASINGS: usize = 24;
+/// Maximum number of item bodies, including transient debris.
+pub(crate) const MAX_ITEM_BODIES: usize = MAX_BODIES
+    .saturating_add(MAX_BREAK_FRAGMENTS)
+    .saturating_add(MAX_PISTOL_CASINGS);
 /// Ordinary items plus the articulated budget (26 mannequin equivalents).
 pub const MAX_SOLVER_BODIES: usize = MAX_BODIES + ragdoll::MAX_RAGDOLLS * 15;
 /// Maximum distance to the first physical surface of a pickable body.

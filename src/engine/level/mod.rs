@@ -1803,6 +1803,8 @@ pub enum ComponentDef {
     Glow(GlowDef),
     /// A single explicitly requested physical item attached to a posed hand.
     Carry(CarryDef),
+    /// Hold a starter pistol and optionally engage explicit NPC instances.
+    NpcPistol(crate::engine::entities::npc_pistol::Definition),
     /// One gently moving balloon with a fixed anchor and a curved string.
     Balloon(BalloonDef),
 }
@@ -2378,6 +2380,7 @@ impl ComponentDef {
             Self::Glow(_) => "glow",
             Self::Balloon(_) => "balloon",
             Self::Carry(_) => "carry",
+            Self::NpcPistol(_) => "npc_pistol",
         }
     }
 }

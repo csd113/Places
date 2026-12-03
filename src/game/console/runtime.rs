@@ -47,6 +47,10 @@ impl Runtime {
                 console.clear();
                 Ok(())
             }
+            Ok(Command::PistolAmmo(mode)) => context
+                .game
+                .set_pistol_ammo_mode(mode)
+                .map(|()| console.write(format!("Pistol infinite ammo: {mode:?}"))),
             Ok(Command::GiveList) => {
                 console.write(format!(
                     "{} curated pickup items (physics enabled). Scroll for all IDs:",

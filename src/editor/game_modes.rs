@@ -145,7 +145,7 @@ impl App {
                 mode.tools = crate::engine::tools::ToolSettings::default();
                 doc.apply_game_mode(&mode)?;
                 self.changed();
-                self.status = "New walking mode: health off, no crowbar, 3.75 m/s. Undo restores the previous rules.".into();
+                self.status = "New walking mode: health off, no tools, 3.75 m/s. Undo restores the previous rules.".into();
             }
             _ => return Ok(false),
         }
@@ -173,7 +173,7 @@ pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>, p
     for (row, (label, action)) in [
         ("Name and movement speed >", Action::Components(19)),
         ("Health, recovery and display >", Action::Components(14)),
-        ("Crowbar >", Action::Components(16)),
+        ("Tools >", Action::Components(16)),
         ("Choose saved preset >", Action::Components(18)),
         (
             if app.mode_presets.iter().any(|preset| {

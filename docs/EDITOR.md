@@ -1418,8 +1418,8 @@ health or changes an old map.
    and maximum HP, regeneration, health kits and hearts. The next page contains
    regeneration rate, delay and hit protection. Health remains off until enabled;
    a hidden display alone does not disable health. One HP is half a heart.
-4. **Crowbar** controls availability, damage, reach and swing speed. Granting it
-   does not enable health.
+4. **Tools** grants the crowbar or starter pistol. It also controls crowbar
+   damage, reach and swing speed. Set health under **Health, recovery and display**.
 5. **Save as named preset** stores these settings in your personal mode library.
    **Choose saved preset** copies one to the current map. **Update named preset**
    replaces the library version with the same name; existing maps are unaffected.
@@ -1438,3 +1438,20 @@ Personal presets live in the Places user-data `game_modes/` folder (up to 128).
 This first version has no dedicated mode import/export UI, mode-specific Luau
 rules, arbitrary modifiers, or zombie waves. Existing general map scripts remain
 available separately; they are not included in these presets.
+
+### Starter pistol
+
+Open **Project > Map settings > Tools** and enable **Give player starter pistol**.
+The player starts with 10 loaded and 10 reserve rounds. Place **Starter Pistol
+Magazine** from the prop catalog to add 10 reserve rounds on contact. The ammo
+readout appears above the health display. In Play or Quick Test, click to fire,
+press **R** to reload, and press **2** to holster or draw the pistol. **1**
+selects the crowbar when the map grants one. The developer console supports
+`/pistol-ammo off|reserve|magazine` for the current run.
+
+For a navigating mannequin, open **Capabilities > NPC pistol** and choose
+**Give pistol**. For a spawned mannequin, select its spawn point and open
+**Object settings > Template NPC pistol** to edit the shared template. Enable
+firing and enter explicit NPC instance IDs, such as `["hall_guard"]`. An empty
+list gives the actor a hold pose with no firing targets. The NPC fires only at
+listed living NPCs with a clear line of sight.

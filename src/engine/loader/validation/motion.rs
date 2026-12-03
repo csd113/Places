@@ -288,7 +288,8 @@ pub(super) fn validate_routes(level: &LevelDef, geometry: &Geometry<'_>) -> Resu
                 | ComponentDef::Balloon(_)
                 | ComponentDef::Ai(_)
                 | ComponentDef::LightResponse(_)
-                | ComponentDef::Carry(_) => None,
+                | ComponentDef::Carry(_)
+                | ComponentDef::NpcPistol(_) => None,
             })
             .unwrap_or_else(|| {
                 (

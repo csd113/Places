@@ -814,6 +814,7 @@ pub struct ComponentTables {
     pub balloons: ComponentTable<crate::engine::level::BalloonDef>,
     /// Authored single-item handoff ownership.
     pub carries: ComponentTable<Carry>,
+    pub(super) pistols: ComponentTable<super::npc_pistol::State>,
 }
 
 impl ComponentTables {
@@ -847,6 +848,7 @@ impl ComponentTables {
             glows: ComponentTable::new(),
             balloons: ComponentTable::new(),
             carries: ComponentTable::new(),
+            pistols: ComponentTable::new(),
         }
     }
 
@@ -878,6 +880,7 @@ impl ComponentTables {
         self.glows.clear();
         self.balloons.clear();
         self.carries.clear();
+        self.pistols.clear();
     }
 
     /// Total entries across every table, for the diagnostics summary.
@@ -949,5 +952,6 @@ impl ComponentTables {
         drop(self.glows.remove(handle));
         let _removed_balloon = self.balloons.remove(handle);
         drop(self.carries.remove(handle));
+        drop(self.pistols.remove(handle));
     }
 }

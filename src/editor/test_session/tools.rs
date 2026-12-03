@@ -1,15 +1,87 @@
 //! Embedded testing shares inventory, swing timing and contact resolution.
 use super::Session;
-use crate::engine::render::Renderer;
-use sdl3::{event::Event, mouse::MouseButton};
+use crate::engine::{audio::AudioSystem, render::Renderer, rules::pistol::Trigger};
+use crate::game::pistol::{self, Cue, ToolInput};
+use sdl3::{event::Event, keyboard::Keycode, mouse::MouseButton};
 
 impl Session {
-    pub(super) fn dispatch_mouse_actions(&mut self) {
-        self.dispatch_tool_mouse();
-        if std::mem::take(&mut self.throw_requested)
-            && !self.gameplay_controls_blocked()
-            && self.physics.world.held().is_some()
-        {
+    pub(super) fn dispatch_mouse_actions(
+        &mut self,
+        renderer: &mut Renderer,
+        audio: &mut AudioSystem,
+    ) {
+        if self.gameplay_controls_blocked() {
+            self.tool_actions.clear();
+            return;
+        }
+        if self.pistol_reset != self.game.reset_count() {
+            self.pistol_reset = self.game.reset_count();
+            self.pistol.reset(renderer, &mut self.physics.world);
+        }
+        self.pistol.collect(&mut self.game, renderer, |position| {
+            let _played = Cue::Pickup.play(audio, Some(position));
+        });
+        let mut ordinary_click = false;
+        while let Some(action) = self.tool_actions.pop_front() {
+            match action {
+                ToolInput::ToggleCrowbar => {
+                    let _toggled = self.game.toggle_tool();
+                }
+                ToolInput::TogglePistol => {
+                    let _toggled = self.game.toggle_pistol();
+                }
+                ToolInput::Reload => {
+                    if self.physics.world.held().is_none() && self.game.begin_pistol_reload() {
+                        let _played = Cue::MagazineOut.play(audio, None);
+                    }
+                }
+                ToolInput::Click { held: _ }
+                    if self.game.pistol_equipped() && self.physics.world.held().is_none() =>
+                {
+                    self.dispatch_pistol_mouse(renderer, audio);
+                }
+                ToolInput::Click { held: _ } if !ordinary_click => {
+                    ordinary_click = true;
+                    self.dispatch_ordinary_mouse();
+                }
+                ToolInput::Click { held: _ } => (),
+            }
+        }
+        let cues = self.game.advance_pistol();
+        if cues.inserted {
+            let _played = Cue::MagazineIn.play(audio, None);
+        }
+        if cues.slide_released {
+            let _played = Cue::Slide.play(audio, None);
+        }
+    }
+
+    fn dispatch_pistol_mouse(&mut self, renderer: &mut Renderer, audio: &mut AudioSystem) {
+        let authored = &self.physics.authored;
+        let shot = pistol::player_click(&mut self.game, &mut self.physics.world, renderer, |key| {
+            authored
+                .iter()
+                .find(|(item, _, _)| *item == key)
+                .map(|(_, id, _)| id.clone())
+        });
+        match shot.trigger {
+            Trigger::Ignored => (),
+            Trigger::Empty => {
+                let _played = Cue::Empty.play(audio, None);
+            }
+            Trigger::Fired => {
+                let _played = Cue::Fire.play(audio, None);
+            }
+        }
+        if let Some(impact) = shot.impact {
+            let _played = Cue::Impact.play(audio, Some(impact.position));
+        }
+    }
+
+    fn dispatch_ordinary_mouse(&mut self) {
+        if self.game.tool_equipped() {
+            self.dispatch_tool_mouse();
+        } else if self.physics.world.held().is_some() {
             self.status = if self.game.throw_carried_item(&mut self.physics.world) {
                 "Threw held item".into()
             } else {
@@ -43,24 +115,24 @@ impl Session {
         ) {
             self.attack_down = false;
         }
-        if !self.gameplay_controls_blocked()
-            && crate::game::input::pressed_key(event).is_some_and(|key| key.name() == "1")
-        {
-            return self.game.toggle_tool();
+        if self.gameplay_controls_blocked() {
+            return false;
         }
-        false
+        let Some(key) = crate::game::input::pressed_key(event) else {
+            return false;
+        };
+        if let Some(action) = pistol::tool_key(&self.game, key) {
+            self.tool_actions.push_back(action);
+            return true;
+        }
+        key == Keycode::_1 && self.game.toggle_tool()
     }
 
     pub(super) fn dispatch_tool_mouse(&mut self) {
-        if self.gameplay_controls_blocked() || !self.game.tool_equipped() {
-            return;
-        }
-        if std::mem::take(&mut self.throw_requested) {
-            match crate::game::tools::begin_swing(&mut self.game, &mut self.physics.world) {
-                Ok(true) => self.status = "Crowbar swing".into(),
-                Ok(false) => {}
-                Err(problem) => self.status = problem,
-            }
+        match crate::game::tools::begin_swing(&mut self.game, &mut self.physics.world) {
+            Ok(true) => self.status = "Crowbar swing".into(),
+            Ok(false) => {}
+            Err(problem) => self.status = problem,
         }
     }
 

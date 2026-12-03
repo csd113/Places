@@ -65,6 +65,11 @@ pub(super) fn parse(field: Field, text: &str) -> Result<Value, String> {
             Err("Level name cannot be blank".into())
         }
         Kind::Text => Ok(text.into()),
+        Kind::InstanceIds => {
+            let ids: Vec<String> = serde_json::from_str(text)
+                .map_err(|_error| "Enter a list of quoted NPC IDs in brackets")?;
+            serde_json::to_value(ids).map_err(|error| error.to_string())
+        }
         Kind::WholeNumber => text
             .parse::<u16>()
             .map(Value::from)

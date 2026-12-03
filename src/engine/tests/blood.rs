@@ -4,6 +4,72 @@
 use super::*;
 
 #[test]
+fn pistol_impact_ring_evicts_only_after_a_qualifying_hit() -> Result<(), String> {
+    let triangle = crate::engine::lighting::transport::TransportTriangle::new(
+        [-4.0, 0.0, -4.0],
+        [0.0, 0.0, 4.0],
+        [4.0, 0.0, -4.0],
+        [1.0; 3],
+    )
+    .ok_or("Invalid tiny floor")?;
+    let world = TransportScene::new(vec![triangle], vec![]).ok_or("Invalid tiny scene")?;
+    let characters = CharacterScene::new();
+    let dynamic = DynamicScene::new();
+    let frame = || SurfaceFrame {
+        characters: &characters,
+        dynamic: &dynamic,
+        world: Some(&world),
+    };
+    let mut scene = BloodScene::default();
+    for index in 0_u16..30 {
+        let origin = Vec3::new(f32::from(index) * 0.01, 1.0, 0.0);
+        assert!(
+            scene
+                .pistol_impact(frame(), origin, Vec3::NEG_Y * 2.0, "")
+                .is_some(),
+            "Every ray above the receiver marks a hit"
+        );
+    }
+    let first = |marks: &BloodScene| {
+        marks
+            .pistol_marks
+            .front()
+            .map(|entry| entry.mark.polygon.clone())
+    };
+    let oldest = first(&scene);
+    assert!(
+        scene.pistol_impact(frame(), Vec3::Y, Vec3::Y, "").is_none(),
+        "A ray away from the surface is a miss"
+    );
+    assert_eq!(first(&scene), oldest, "A miss leaves the oldest intact");
+    assert!(
+        scene
+            .pistol_impact(frame(), Vec3::Y, Vec3::NEG_Y * 2.0, "")
+            .is_some(),
+        "Hit 31 lands"
+    );
+    assert_eq!(
+        scene.pistol_mark_count(),
+        30,
+        "The cap counts decals, not triangles"
+    );
+    assert_ne!(first(&scene), oldest, "Only the oldest impact was retired");
+    scene.set_enabled(false);
+    assert_eq!(
+        scene.pistol_mark_count(),
+        30,
+        "Independent cosmetic preference leaves shot marks"
+    );
+    scene.clear();
+    assert_eq!(
+        scene.pistol_mark_count(),
+        0,
+        "World reset clears shot marks"
+    );
+    Ok(())
+}
+
+#[test]
 fn clipped_marks_and_swept_segments_stay_on_the_hit_triangle() -> Result<(), String> {
     let points = [Vec3::ZERO, Vec3::X, Vec3::Z];
     let polygon = clip_mark(points, Vec3::new(0.01, 0.0, 0.01), Vec3::Y, 0.12);

@@ -33,7 +33,9 @@ impl BottleFall {
 }
 
 use crate::engine::level::PropDef;
-use crate::engine::physics::{BodyMotion, ImpactRelease, MAX_BREAK_FRAGMENTS, PhysicsDef};
+use crate::engine::physics::{
+    BodyMotion, ImpactRelease, MAX_BREAK_FRAGMENTS, MAX_PISTOL_CASINGS, PhysicsDef,
+};
 
 use super::{BodyEntry, ItemAdmission, ItemPose, ItemWorld};
 
@@ -42,6 +44,10 @@ const SPRUCE: &str = "christmas:snow_globe_spruce";
 const VILLAGE: &str = "christmas:snow_globe_village";
 const AUTHORED_ITEM_KEY_BASE: u64 = 1_u64 << 63;
 const FRAGMENT_BASE: u64 = 3_u64 << 62;
+
+#[cfg(test)]
+#[path = "../../tests/pistol_casing.rs"]
+mod pistol_casing_tests;
 const MIN_SPEED: f32 = 2.3;
 const MIN_IMPULSE: f32 = 0.06;
 
@@ -354,6 +360,69 @@ impl ItemWorld {
         (!runtime.entries.contains_key(&key)).then_some(key)
     }
 
+    pub(crate) fn reserve_pistol_casing(&mut self) -> Result<Vec<u64>, String> {
+        #[cfg(all(feature = "parallel-physics", not(target_arch = "wasm32")))]
+        let serial_solver_pool = crate::engine::runtime_work::serial_pool()?;
+        let runtime = self.initialize(
+            #[cfg(all(feature = "parallel-physics", not(target_arch = "wasm32")))]
+            serial_solver_pool,
+        );
+        if runtime.pistol_casings.len() >= MAX_PISTOL_CASINGS
+            && let Some((oldest, _)) = runtime.pistol_casings.pop_front()
+        {
+            let _removed = self.remove(oldest);
+            return Ok(vec![oldest]);
+        }
+        Ok(Vec::new())
+    }
+
+    pub(crate) fn spawn_pistol_fragment(
+        &mut self,
+        key: u64,
+        position: Vec3,
+        velocity: Vec3,
+    ) -> Result<(), String> {
+        let half = Vec3::new(0.008, 0.014, 0.008);
+        let settings = PhysicsDef {
+            motion: BodyMotion::Dynamic,
+            mass_kg: 0.018,
+            friction: 0.64,
+            restitution: 0.28,
+            pickup: false,
+            ..PhysicsDef::default()
+        };
+        self.spawn_with_admission(
+            key,
+            &settings,
+            (Vec3::new(-0.008, -0.014, -0.008), half),
+            ItemPose {
+                position,
+                rotation: glam::Quat::IDENTITY,
+            },
+            1.0,
+            ItemAdmission::PistolCasing,
+        )?;
+        if self.set_fixture_velocity(key, velocity, Vec3::new(3.0, 6.0, 8.0))
+            && let Some(runtime) = self.runtime.as_mut()
+        {
+            runtime.pistol_casings.push_back((key, false));
+            return Ok(());
+        }
+        let _removed = self.remove(key);
+        Err("Casing failed velocity setup".into())
+    }
+
+    pub(crate) fn retire_pistol_casings(&mut self) -> Vec<u64> {
+        let mut retired = Vec::new();
+        if let Some(runtime) = self.runtime.as_mut() {
+            retired.extend(runtime.pistol_casings.drain(..).map(|(key, _)| key));
+        }
+        for key in &retired {
+            let _removed = self.remove(*key);
+        }
+        retired
+    }
+
     #[expect(
         clippy::arithmetic_side_effects,
         reason = "Shard offsets, masses and emission velocities derive from bounded reviewed assets."
@@ -463,7 +532,10 @@ impl ItemWorld {
     /// The shared fracture update admits, retires and rolls back using
     /// handles and registries, never spatial queries. Publish once on exit
     /// so the next gameplay query sees only committed surviving shards.
-    pub(crate) fn with_fracture_queries_deferred(&mut self, update: impl FnOnce(&mut Self)) {
+    pub(crate) fn with_fracture_queries_deferred<T>(
+        &mut self,
+        update: impl FnOnce(&mut Self) -> T,
+    ) -> T {
         if let Some(runtime) = self.runtime.as_mut() {
             debug_assert!(
                 runtime.pending_fracture_queries.is_none(),
@@ -471,12 +543,13 @@ impl ItemWorld {
             );
             runtime.pending_fracture_queries = Some(false);
         }
-        update(self);
+        let result = update(self);
         if let Some(runtime) = self.runtime.as_mut()
             && runtime.pending_fracture_queries.take() == Some(true)
         {
             runtime.refresh_queries();
         }
+        result
     }
 
     pub(crate) fn drain_fragment_retirements(&mut self) -> Vec<u64> {
@@ -586,3 +659,60 @@ const VILLAGE_PARTS: [Panel; 5] = [
 #[cfg(test)]
 #[path = "../../tests/bottle_fractures.rs"]
 mod tests;
+
+pub(super) fn queue_casing_contact(
+    casings: &mut std::collections::VecDeque<(u64, bool)>,
+    impacts: &mut std::collections::VecDeque<super::QueuedImpact>,
+    keys: [Option<u64>; 2],
+    contact: &rapier3d::prelude::ContactPair,
+    colliders: &rapier3d::prelude::ColliderSet,
+) -> bool {
+    let Some((key, sounded)) = casings
+        .iter_mut()
+        .find(|(key, _)| keys.contains(&Some(*key)))
+    else {
+        return false;
+    };
+    // The tiny casing can complete its first collision in a CCD substep. The
+    // settled supporting manifold still provides a reliable, once-only cue.
+    let is_first = keys.first().copied().flatten() == Some(*key);
+    let support = contact.manifolds().iter().any(|manifold| {
+        let toward_floor = if is_first {
+            -manifold.data.normal.y
+        } else {
+            manifold.data.normal.y
+        };
+        toward_floor > 0.6 && !manifold.data.solver_contacts.is_empty()
+    });
+    if *sounded || !support {
+        return true;
+    }
+    let handle = if is_first {
+        contact.collider1
+    } else {
+        contact.collider2
+    };
+    if let Some(collider) = colliders.get(handle) {
+        *sounded = true;
+        if impacts.len() == super::MAX_IMPACTS {
+            let _old = impacts.pop_front();
+        }
+        impacts.push_back(super::QueuedImpact {
+            event: super::ImpactEvent {
+                key: *key,
+                release: ImpactRelease::Natural,
+                causal_source: *key,
+                incident: 0,
+                other_key: None,
+                position: super::point(collider.translation()),
+                impulse: contact.total_impulse_magnitude(),
+                speed: 0.0,
+                strength: 0.35,
+                surface: super::SurfaceMaterial::Metal,
+            },
+            audio: super::ImpactAudio::PistolCasing,
+            bottle_breaks: [None, None],
+        });
+    }
+    true
+}

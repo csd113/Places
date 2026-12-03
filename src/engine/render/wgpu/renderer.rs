@@ -1034,6 +1034,8 @@ pub struct WgpuRenderer {
     effects: EffectScene,
     blood: crate::engine::render::common::blood::BloodScene,
     blood_gpu: Option<super::effects::WgpuBlood>,
+    pistol_gpu: Option<super::effects::WgpuBlood>,
+    pistol_static_targets: Vec<crate::engine::render::common::blood::StaticPistolTarget>,
     blood_delta: f32,
     blood_surfaces: Option<Arc<crate::engine::lighting::transport::TransportScene>>,
     /// The GPU side of the effect scene: buffers sized to the level budget and
@@ -1523,6 +1525,8 @@ impl WgpuRenderer {
             effects: EffectScene::new(),
             blood: crate::engine::render::common::blood::BloodScene::default(),
             blood_gpu: None,
+            pistol_gpu: None,
+            pistol_static_targets: Vec::new(),
             blood_delta: 0.0,
             blood_surfaces: None,
             world_effects: None,
@@ -1778,11 +1782,17 @@ impl WgpuRenderer {
     pub fn clear_blood(&mut self) {
         self.blood.clear();
         self.blood_gpu = None;
+        self.pistol_gpu = None;
         self.blood_surfaces = None;
     }
     pub fn emit_blood(&mut self, request: crate::engine::render::common::blood::BloodEmission) {
         self.blood.emit(request);
-        if self.blood.has_pending() && self.blood_surfaces.is_none() {
+        if self.blood.has_pending() {
+            self.ensure_impact_surfaces();
+        }
+    }
+    fn ensure_impact_surfaces(&mut self) {
+        if self.blood_surfaces.is_none() {
             if let (Some(level), Some(build), Some(materials)) = (
                 &self.installed_level,
                 &self.retained_build,
@@ -1798,11 +1808,74 @@ impl WgpuRenderer {
             }
             if self.blood_surfaces.is_none() {
                 logging::warn_once(
-                    "blood-surfaces",
-                    "[blood] Static surface index unavailable within the triangle budget",
+                    "impact-surfaces",
+                    "Static impact surface index unavailable within the triangle budget",
                 );
             }
         }
+    }
+    pub fn pistol_impact(
+        &mut self,
+        origin: glam::Vec3,
+        segment: glam::Vec3,
+        ignored: &str,
+        fallback_segment: impl FnOnce() -> glam::Vec3,
+    ) -> Option<crate::engine::render::ShotImpact> {
+        let world = self.dynamic_transport.as_deref();
+        let ray = world.map_or_else(fallback_segment, |_| segment);
+        let mut impact = self.blood.pistol_impact(
+            crate::engine::render::common::blood::SurfaceFrame {
+                characters: &self.characters,
+                dynamic: &self.dynamic,
+                world,
+            },
+            origin,
+            ray,
+            ignored,
+        )?;
+        impact.item_key = impact.dynamic.and_then(|id| {
+            self.runtime_objects
+                .iter()
+                .find_map(|(&key, object)| (object.id == id).then_some(key))
+        });
+        Some(impact)
+    }
+
+    pub fn pistol_static_entity(&self, impact: &crate::engine::render::ShotImpact) -> Option<&str> {
+        crate::engine::render::common::blood::StaticPistolTarget::at_impact(
+            &self.pistol_static_targets,
+            impact.world_triangle?,
+        )
+    }
+    #[must_use]
+    pub fn pistol_mark_count(&self) -> usize {
+        self.blood.pistol_mark_count()
+    }
+    #[must_use]
+    pub fn pistol_diagnostics(&self) -> serde_json::Value {
+        self.blood
+            .pistol_diagnostics(&self.characters, &self.dynamic)
+    }
+
+    fn create_pistol_decal_gpu(&mut self) -> Result<super::effects::WgpuBlood, String> {
+        use crate::engine::materials::{ResolvedTexture, TextureOrigin, load_png_relative};
+        let relative = crate::engine::rules::pistol::IMPACT_TEXTURE;
+        let root = crate::engine::assets::resolve_asset_root().ok_or("Asset root unavailable")?;
+        let image = load_png_relative(&root, relative)?;
+        let texture = ResolvedTexture {
+            key: relative.to_string(),
+            origin: TextureOrigin::Catalog,
+            class: crate::engine::quality::TextureClass::DecalSheet,
+            image: Arc::new(image),
+        };
+        let (_, loaded) = self.textures.get_or_upload(
+            &self.device,
+            &self.queue,
+            &texture,
+            super::texture::TextureSemantic::BaseColorDisplay,
+            self.quality,
+        );
+        Ok(super::effects::WgpuBlood::new(&self.device, loaded))
     }
     #[must_use]
     pub fn blood_diagnostics(&self) -> serde_json::Value {
@@ -2352,18 +2425,19 @@ impl WgpuRenderer {
 
     /// Publishes the final live set before the frame advances. The closure
     /// can validate and roll back each individual edit before this upload.
-    pub(in crate::engine::render) fn with_runtime_model_batch(
+    pub(in crate::engine::render) fn with_runtime_model_batch<T>(
         &mut self,
-        update: impl FnOnce(&mut RuntimeModelBatch<'_>),
-    ) {
+        update: impl FnOnce(&mut RuntimeModelBatch<'_>) -> T,
+    ) -> T {
         let mut batch = RuntimeModelBatch {
             renderer: self,
             membership_changed: false,
         };
-        update(&mut batch);
+        let result = update(&mut batch);
         if batch.membership_changed {
             batch.renderer.upload_dynamic();
         }
+        result
     }
 
     /// Spawns an authored prop through the shared runtime model cache.
@@ -2658,6 +2732,7 @@ impl WgpuRenderer {
         self.sky = None;
         self.environment = None;
         self.retained_build = None;
+        self.pistol_static_targets.clear();
         self.lightmap_cpu = None;
         self.packaged_probes = None;
         self.water_interactions = super::water::Interactions::default();
@@ -5188,6 +5263,12 @@ impl WgpuRenderer {
         // including when its id matches the previous version.
         if level_changed {
             self.clear_blood();
+            self.pistol_static_targets =
+                crate::engine::render::common::blood::StaticPistolTarget::from_level(
+                    &loaded.level,
+                    &self.prop_catalog,
+                    &mut self.prop_assets,
+                );
             self.dynamic.clear_all();
             self.dynamic_visibility =
                 crate::engine::render::common::dynamic_visibility::DynamicVisibility::new();
@@ -6431,7 +6512,10 @@ impl WgpuRenderer {
             self.blood_surfaces.as_deref(),
         );
         if self.blood_gpu.is_none() && self.blood.has_geometry() {
-            self.blood_gpu = Some(super::effects::WgpuBlood::new(&self.device, &self.textures));
+            self.blood_gpu = Some(super::effects::WgpuBlood::new(
+                &self.device,
+                self.textures.fallback(),
+            ));
         }
         if let Some(gpu) = self.blood_gpu.as_mut() {
             gpu.sync(
@@ -6440,6 +6524,20 @@ impl WgpuRenderer {
                 &self.characters,
                 &self.dynamic,
                 frame.eye,
+            );
+        }
+        if self.pistol_gpu.is_none() && self.blood.pistol_mark_count() > 0 {
+            match self.create_pistol_decal_gpu() {
+                Ok(gpu) => self.pistol_gpu = Some(gpu),
+                Err(problem) => logging::warn_once("pistol-impact-sheet", problem),
+            }
+        }
+        if let Some(gpu) = self.pistol_gpu.as_mut() {
+            gpu.sync_pistol(
+                &self.queue,
+                &mut self.blood,
+                &self.characters,
+                &self.dynamic,
             );
         }
         self.prepare_refraction_frame(&frame, offscreen);
@@ -7031,13 +7129,17 @@ impl WgpuRenderer {
         if self.visual_diagnostic_active() {
             return;
         }
-        if let (Some(blood), Some(blood_pipeline)) = (self.blood_gpu.as_ref(), pipeline) {
-            blood.encode(pass, blood_pipeline, self.filtering);
-            if blood.vertex_count() > 0 {
+        if let Some(effect_pipeline) = pipeline {
+            for marks in [self.blood_gpu.as_ref(), self.pistol_gpu.as_ref()]
+                .into_iter()
+                .flatten()
+                .filter(|marks| marks.vertex_count() > 0)
+            {
+                marks.encode(pass, effect_pipeline, self.filtering);
                 totals.draw_calls = totals.draw_calls.saturating_add(1);
-                totals.effect_geometry.record(blood.vertex_count(), 1, true);
+                totals.effect_geometry.record(marks.vertex_count(), 1, true);
                 totals.visible_vertices =
-                    totals.visible_vertices.saturating_add(blood.vertex_count());
+                    totals.visible_vertices.saturating_add(marks.vertex_count());
             }
         }
         let (Some(effects), Some(effects_pipeline)) = (self.world_effects.as_ref(), pipeline)

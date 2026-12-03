@@ -423,6 +423,10 @@ fn play_prop_impact(
     impact: crate::engine::physics::ImpactEvent,
     route: ImpactAudio,
 ) {
+    if route == ImpactAudio::PistolCasing {
+        let _played = crate::game::pistol::Cue::Casing.play(audio, Some(impact.position));
+        return;
+    }
     entities.note_guest_impact(impact);
     if route == ImpactAudio::ReplacedByShatter {
         // The committed shatter supplies its own playback/perception event.
