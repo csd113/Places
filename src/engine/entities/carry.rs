@@ -5,15 +5,31 @@
 //! bound. Eight corners prove coverage of the convex bound, unlike torso rays
 //! or a finite surface-sampling grid which can miss an exposed finger/prop.
 
-use glam::Vec3;
+use glam::{Mat4, Quat, Vec3};
 
-use crate::engine::{collision::WallAabb, spatial::Aabb};
+use crate::engine::{collision::WallAabb, physics::ItemPose, spatial::Aabb};
 
 pub(crate) const GRIP_ALIGNMENT_SECONDS: f32 = 0.35;
 
 pub(crate) fn grip_alignment_weight(elapsed: f32) -> f32 {
     let fraction = (elapsed / GRIP_ALIGNMENT_SECONDS).clamp(0.0, 1.0);
     fraction.powi(2) * fraction.mul_add(-2.0, 3.0)
+}
+
+/// When the bell rolls past its side, the underside of the strap faces up.
+/// At the fitted Mall scale the leather spans about 8 to 13 mm above the
+/// model origin. Turn the grip about the length of that strip, keeping the
+/// hands on the leather while the loose body retains its measured pose.
+pub(crate) fn floor_bell_grip_target(loose: ItemPose) -> Mat4 {
+    let actual = Mat4::from_rotation_translation(loose.rotation, loose.position);
+    if loose.rotation.mul_vec3(Vec3::Y).y >= 0.0 {
+        return actual;
+    }
+    let underside = Mat4::from_rotation_translation(
+        Quat::from_xyzw(1.0, 0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0205, 0.0),
+    );
+    actual.mul_mat4(&underside)
 }
 
 /// True only when one rectangular opaque wall face hides the entire bound.

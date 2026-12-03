@@ -117,7 +117,7 @@ fn feltling_relaxed_idle_is_selected_at_start_and_after_walk() -> Result<(), Str
 // the planted feet. Sample only one contact pose, with no rendering or map.
 #[test]
 fn feltling_floor_pickup_fits_a_turned_bell_with_planted_feet() -> Result<(), String> {
-    use glam::{EulerRot, Mat4, Quat, Vec3};
+    use glam::{Mat4, Quat, Vec3};
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
     let mut assets = crate::engine::props::PropAssets::with_root(root);
     let asset = assets.resolve(crate::engine::props::feltling_carry::BASE_MODEL)?;
@@ -127,11 +127,7 @@ fn feltling_floor_pickup_fits_a_turned_bell_with_planted_feet() -> Result<(), St
         "floor contact clip plays"
     );
     let before = animator.named_globals();
-    let [x, y, z] = [-123.296_78_f32, -2.966_585_9, -12.500_658].map(f32::to_radians);
-    let grip = Mat4::from_rotation_translation(
-        Quat::from_euler(EulerRot::XYZ, x, y, z),
-        Vec3::new(0.074_187_92, 0.090_644_33, 0.015_757_358),
-    );
+    let grip = stocking_grip();
     let (_, upright, _) = animator
         .node_global("hand.R")
         .ok_or("missing right hand")?
@@ -185,6 +181,77 @@ fn feltling_floor_pickup_fits_a_turned_bell_with_planted_feet() -> Result<(), St
         lifted.distance(contact) < 0.015,
         "ownership transfer and the first held frame keep the bell continuous"
     );
+    Ok(())
+}
+
+fn stocking_grip() -> glam::Mat4 {
+    use glam::{EulerRot, Mat4, Quat, Vec3};
+    let [x, y, z] = [-123.296_78_f32, -2.966_585_9, -12.500_658].map(f32::to_radians);
+    Mat4::from_rotation_translation(
+        Quat::from_euler(EulerRot::XYZ, x, y, z),
+        Vec3::new(0.074_187_92, 0.090_644_33, 0.015_757_358),
+    )
+}
+
+// The recorded Mall roll points the old grip under the floor. Two CPU samples
+// of the stock rig check that the exposed leather restores the two-wrist fit.
+#[test]
+fn feltling_floor_pickup_reaches_the_underside_of_a_rolled_strap() -> Result<(), String> {
+    use crate::engine::{entities::carry::floor_bell_grip_target, physics::ItemPose};
+    use glam::{Mat4, Quat, Vec3};
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let mut assets = crate::engine::props::PropAssets::with_root(root);
+    let asset = assets.resolve(crate::engine::props::feltling_carry::BASE_MODEL)?;
+    let sample = || {
+        let mut animator =
+            super::CharacterAnimator::new(&asset.model).ok_or("missing Feltling rig")?;
+        if !animator.sample_fraction("pick_up_floor", 0.5) {
+            return Err("missing floor contact sample");
+        }
+        Ok(animator)
+    };
+
+    let loose = ItemPose {
+        position: Vec3::new(-6.914_682_4, 3.521_715_4, 21.654_627),
+        rotation: Quat::from_xyzw(0.764_094, -0.239_621, 0.427_433, 0.419_574).normalize(),
+    };
+    let feet = Vec3::new(-7.13, 3.5, 21.735);
+    let toward = loose.position - feet;
+    let actor =
+        Mat4::from_rotation_translation(Quat::from_rotation_y(toward.x.atan2(toward.z)), feet)
+            .inverse();
+    let original = actor.mul_mat4(&Mat4::from_rotation_translation(
+        loose.rotation,
+        loose.position,
+    ));
+    let grip = stocking_grip();
+    assert!(
+        sample()?
+            .fit_feltling_bell_reach(grip, original, 1.0)
+            .is_some_and(|error| error > 0.02),
+        "the recorded roll makes the upright grip unreachable"
+    );
+    let mut animator = sample()?;
+    let right_foot = animator.node_global("foot.R");
+    let left_foot = animator.node_global("foot.L");
+    let target = actor.mul_mat4(&floor_bell_grip_target(loose));
+    assert!(
+        animator
+            .fit_feltling_bell_reach(grip, target, 1.0)
+            .is_some_and(|error| error < 0.002),
+        "the exposed underside must admit both wrists"
+    );
+    assert_eq!(animator.node_global("foot.R"), right_foot);
+    assert_eq!(animator.node_global("foot.L"), left_foot);
+    for hand in ["hand.R", "hand.L"] {
+        let wrist_height = animator
+            .node_global(hand)
+            .ok_or("missing fitted wrist")?
+            .w_axis
+            .y;
+        assert!(wrist_height > 0.0, "{hand} stays above the floor");
+    }
     Ok(())
 }
 

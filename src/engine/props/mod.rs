@@ -20,6 +20,8 @@ pub(crate) mod feltling_costume;
 mod humanoid_motion;
 pub(crate) use humanoid_motion::aliases as motion_aliases;
 pub(crate) use humanoid_motion::paths as motion_dependencies;
+#[cfg(test)]
+pub(crate) use humanoid_motion::required_clips as required_humanoid_clips;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
