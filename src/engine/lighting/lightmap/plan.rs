@@ -28,7 +28,7 @@
 
 use super::{
     Chart, ChartAllocator, LightmapConfig, LightmapFailure, LightmapPage, LightmapPatch, PatchKind,
-    PatchRejection, corners_coincident,
+    PatchRejection, corners_coincident, wall_detail,
 };
 use crate::engine::render::{LIGHTMAP_NONE, Vertex};
 
@@ -176,6 +176,7 @@ pub struct LightmapPlan {
     charts: Vec<(LightmapPatch, Chart)>,
     /// Physical sampling density, independent of rounded chart dimensions.
     sample_densities: Vec<f32>,
+    detailed_walls: Vec<usize>,
     failure: Option<LightmapFailure>,
     /// Invisible sliver quads left vertex-lit (see [`Self::slivers_skipped`]).
     slivers_skipped: usize,
@@ -191,6 +192,7 @@ impl LightmapPlan {
             config,
             charts: Vec::new(),
             sample_densities: Vec::new(),
+            detailed_walls: Vec::new(),
             failure: if config.max_pages == 0 {
                 Some(LightmapFailure::InvalidConfig)
             } else {
@@ -199,6 +201,11 @@ impl LightmapPlan {
             slivers_skipped: 0,
             preview_scope: None,
         }
+    }
+
+    pub(crate) fn with_detailed_walls(mut self, detailed_walls: Vec<usize>) -> Self {
+        self.detailed_walls = detailed_walls;
+        self
     }
 
     /// Number of invisible sliver quads this plan left vertex-lit.
@@ -324,7 +331,16 @@ impl LightmapPlan {
         if !self.includes_preview_patch(&patch) {
             return false;
         }
-        let Some(chart) = self.allocator.allocate(&patch) else {
+        let density = if self
+            .detailed_walls
+            .binary_search(&self.charts.len())
+            .is_ok()
+        {
+            self.config.texels_per_metre * wall_detail::DENSITY_FACTOR
+        } else {
+            self.config.texels_per_metre
+        };
+        let Some(chart) = self.allocator.allocate_at_density(&patch, density) else {
             // `allocate` only fails on the page budget (see `ChartAllocator`).
             self.fail(LightmapFailure::PageOverflow);
             return false;
@@ -359,7 +375,7 @@ impl LightmapPlan {
             vertex.lightmap_page = page;
         }
         self.charts.push((patch, chart));
-        self.sample_densities.push(self.config.texels_per_metre);
+        self.sample_densities.push(density);
         true
     }
 

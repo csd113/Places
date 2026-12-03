@@ -800,18 +800,21 @@ fn prepare_level_geometry_scoped(
         |bounds| LightmapPlan::new(options.config).with_preview_scope(bounds),
     );
     let surfaces_started = std::time::Instant::now();
-    let mesh = build_mesh_for_options(
-        level,
-        catalog,
-        &fallbacks,
-        &lighting,
-        materials,
-        Some(&mut plan),
-        &batches,
-    );
+    let make_mesh = |layout: &mut LightmapPlan| {
+        build_mesh_for_options(
+            level,
+            catalog,
+            &fallbacks,
+            &lighting,
+            materials,
+            Some(layout),
+            &batches,
+        )
+    };
+    let mut mesh = make_mesh(&mut plan);
     let surfaces_millis = elapsed_millis(surfaces_started);
     let receivers_started = std::time::Instant::now();
-    let receivers = build_prop_batches(
+    let mut receivers = build_prop_batches(
         level,
         catalog,
         assets,
@@ -820,6 +823,40 @@ fn prepare_level_geometry_scoped(
         &draws,
         (PropLightingMode::Lightmap(&mut plan), None),
     );
+    if options.solve.taps_per_axis >= 3 && preview_scope.is_none() && !plan.failed() {
+        let detailed_walls = wall_shadows(
+            level,
+            &mesh,
+            &receivers,
+            materials,
+            &lighting,
+            &plan,
+            options.config,
+        );
+        if !detailed_walls.is_empty() {
+            let detailed_count = detailed_walls.len();
+            let mut refined_plan =
+                LightmapPlan::new(options.config).with_detailed_walls(detailed_walls);
+            let refined_mesh = make_mesh(&mut refined_plan);
+            let refined_receivers = build_prop_batches(
+                level,
+                catalog,
+                assets,
+                &lighting,
+                materials,
+                &draws,
+                (PropLightingMode::Lightmap(&mut refined_plan), None),
+            );
+            if !refined_plan.failed() && refined_plan.page_count() <= plan.page_count() {
+                crate::engine::logging::info(format_args!(
+                    "[lightmaps] increased receiver density on {detailed_count} wall charts"
+                ));
+                mesh = refined_mesh;
+                plan = refined_plan;
+                receivers = refined_receivers;
+            }
+        }
+    }
     if !plan.failed() {
         batches = receivers;
     }
@@ -910,6 +947,35 @@ fn prepare_level_geometry_scoped(
     }
 
     Ok(PreparedLightmapBuild { build, fill })
+}
+
+fn wall_shadows(
+    level: &LevelDef,
+    mesh: &LevelMesh,
+    batches: &[PropMeshBatch],
+    materials: &MaterialTable,
+    lighting: &LevelLighting,
+    plan: &LightmapPlan,
+    config: LightmapConfig,
+) -> Vec<usize> {
+    use crate::engine::lighting::transport::EmitterShape;
+    let emitters = crate::engine::lighting::switchable::prepare_emitters(level, lighting).sources;
+    if !emitters
+        .iter()
+        .any(|emitter| matches!(emitter.shape, EmitterShape::Rect { u: _, v: _ }))
+    {
+        return Vec::new();
+    }
+    let Some(scene) = super::light_transport::build_surface_scene(level, mesh, batches, materials)
+    else {
+        return Vec::new();
+    };
+    crate::engine::lighting::lightmap::wall_detail::charts_with_shadow_edges(
+        &scene,
+        &emitters,
+        plan.charts(),
+        config,
+    )
 }
 
 /// Source/settings identity for a transient atlas cache and compiler metadata.

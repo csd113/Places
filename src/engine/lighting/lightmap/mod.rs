@@ -40,6 +40,7 @@ mod atlas;
 mod cache;
 mod plan;
 mod prop_charts;
+pub(crate) mod wall_detail;
 
 pub use atlas::{
     ChartAllocator, LightmapAtlas, LightmapPage, page_png_bytes, read_page_texel, write_page_png,
@@ -790,12 +791,11 @@ impl LightmapConfig {
         }
     }
 
-    /// Bound explicit receiver resolution without changing architectural
-    /// allocation. Models may request twice the architectural density; large
-    /// opaque surfaces and cutouts still select their established coarser rates.
+    /// Wall detail and model receivers may request twice the base density.
+    /// Large opaque props and cutouts still select their established coarser rates.
     fn bounded_surface_density(&self, kind: PatchKind, requested: f32) -> Option<f32> {
         let maximum = self.texels_per_metre
-            * if matches!(kind, PatchKind::Prop) {
+            * if matches!(kind, PatchKind::Prop | PatchKind::Wall) {
                 2.0
             } else {
                 1.0
