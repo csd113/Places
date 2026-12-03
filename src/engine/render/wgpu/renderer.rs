@@ -2091,6 +2091,7 @@ impl WgpuRenderer {
         let Some(light) = self.flashlight else {
             return;
         };
+        let edge = super::flashlight::shadow_edge(self.quality, self.drawable_size.height);
         if self.flashlight_shadow.is_none() {
             let pipeline = self.flashlight_pipeline.take().unwrap_or_else(|| {
                 WorldPipeline::shadow(
@@ -2104,11 +2105,13 @@ impl WgpuRenderer {
                 &self.device,
                 pipeline,
                 light,
+                edge,
             ));
         }
         let Some(shadow) = self.flashlight_shadow.as_mut() else {
             return;
         };
+        shadow.ensure_edge(&self.device, edge);
         shadow.frame = super::flashlight::flashlight_frame(light);
         shadow
             .pipeline
@@ -2116,15 +2119,15 @@ impl WgpuRenderer {
     }
 
     fn bind_lighting_visibility(&mut self) {
-        let view = self
+        let (view, shadow_edge) = self
             .flashlight_shadow
             .as_ref()
-            .map_or(&self.static_visibility.fallback_depth, |shadow| {
-                &shadow.view
+            .map_or((&self.static_visibility.fallback_depth, 0), |shadow| {
+                (&shadow.view, shadow.edge)
             });
         let key = (
             self.entity_lighting_revision,
-            self.flashlight_shadow.is_some(),
+            shadow_edge,
             self.static_visibility.posed.generation,
         );
         for pipeline in [
@@ -7998,6 +8001,7 @@ impl WgpuRenderer {
                 "quality": self.installed_quality.name(), "lightmaps": self.installed_lightmaps.name(),
                 "filtering": self.filtering.name(), "reflection_enabled": self.reflections_enabled,
                 "lightmaps_resident": self.lightmaps_resident,
+                "flashlight_shadow_edge": self.flashlight_shadow.as_ref().map(|shadow| shadow.edge),
                 "atlas": {"pages": atlas.pages, "page_edge": atlas.page_edge,
                     "charts": atlas.charts, "chart_texels": atlas.chart_texels,
                     "bytes": atlas.resident_bytes, "format": "Rgba16Float irradiance+signed moment"},
