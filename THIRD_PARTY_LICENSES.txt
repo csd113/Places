@@ -3,6 +3,18 @@ Collected 2026-09-20; upstream texts are preserved verbatim.
 See docs/dependency-licenses.md and THIRD_PARTY_NOTICES.md for scope and gaps.
 
 ========================================================================
+Places visual asset — USP Match by LazyDuchess
+Author: https://sketchfab.com/LazyDuchess
+Source: https://sketchfab.com/3d-models/usp-match-f5596f3c83f04642b7ee917593c6df52
+License: Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+
+Places adapted the artwork for its existing first-person and NPC grip and
+animation, reduced the mesh and albedo resolution, and used the renderer's
+scalar material finish. The adapted model and albedo are under
+assets/shared/tools/.
+
+========================================================================
 Text ID: 861399f8c21c042b
 Sources:
 adler2 2.0.1/LICENSE-0BSD
