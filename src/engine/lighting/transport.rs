@@ -3115,6 +3115,26 @@ impl TransportScene {
         if apply_fill {
             self.audit_indirect(charts, receivers, &indirect, taps);
         }
+        #[cfg(target_os = "windows")]
+        if let Some((filtered, resident, filter_ms, fill_ms)) =
+            rtx_bake::transport::post::process(&rtx_bake::transport::post::PostInput {
+                scene: self,
+                charts,
+                receivers,
+                indirect: &indirect,
+                direct,
+                workers,
+                apply_fill,
+                cancel,
+            })
+        {
+            let solved = assemble_solved_charts(charts, receivers, &filtered)?;
+            rtx_bake::transport::post::retain(&solved, resident);
+            crate::engine::logging::info(format_args!(
+                "[transport-timing] base={apply_fill} taps={taps} bounces={bounces} receivers_ms={receiver_ms:.3} direct_visibility_ms={direct_ms:.3} indirect_ms={bounce_ms:.3} probes_ms={probe_ms:.3} filter_ms={filter_ms:.3} fill_ms={fill_ms:.3}"
+            ));
+            return Ok(solved);
+        }
         crate::engine::progress::stage("filtering indirect light");
         let mut filtered = filter::filter_accumulators(
             self, charts, receivers, &indirect, direct, workers, cancel,
@@ -3175,6 +3195,37 @@ impl TransportScene {
         apply_fill: bool,
         cancel: Option<&AtomicBool>,
     ) -> Result<(Vec<Accumulator>, usize, usize), LightmapFailure> {
+        #[cfg(target_os = "windows")]
+        if let Some(mut report) = rtx_bake::request().filter(|report| report.full_transport) {
+            let input = rtx_bake::transport::DiffuseInput {
+                scene: self,
+                receivers,
+                emitters,
+                cache,
+                direct: &accumulators,
+                options,
+                global: apply_fill,
+                cancel,
+            };
+            match rtx_bake::transport::diffuse(&input, &mut report) {
+                Ok((combined, stats)) => {
+                    let rays = stats.receiver_rays;
+                    report.diffuse.push(stats);
+                    rtx_bake::record(report);
+                    return Ok((combined, rays, cache.occupied_cells()));
+                }
+                Err(reason) => {
+                    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                        return Err(LightmapFailure::FillSize);
+                    }
+                    crate::engine::logging::warn(format_args!(
+                        "[bake-rtx] diffuse transport is using CPU: {reason}"
+                    ));
+                    report.diffuse_fallbacks.push(reason);
+                    rtx_bake::record(report);
+                }
+            }
+        }
         let mut bounce_count = 0usize;
         let cache_cells = cache.occupied_cells();
         // Gather reads only the exact surface integral; directional moments stay
@@ -4068,15 +4119,26 @@ fn accumulate_surface_energy(surface_light: &mut [f32; 3], weight: [f32; 3], cos
 /// the compact directional response for normal maps. Compression alone is not
 /// an energy integral: a uniform hemisphere reconstructed 50% too brightly.
 fn compress_surface(accumulator: &Accumulator, normal: [f32; 3]) -> LightmapTexel {
+    compress_surface_with_floor(accumulator, normal, 0.0)
+}
+
+fn compress_surface_with_floor(
+    accumulator: &Accumulator,
+    normal: [f32; 3],
+    relative_floor: f32,
+) -> LightmapTexel {
     let mut texel = compress(accumulator);
     let reconstructed: f32 = texel.light_at(normal).iter().sum();
     let target: f32 = accumulator.surface_light.iter().sum();
-    if reconstructed <= 0.0 {
+    let mean: f32 = texel.irradiance.iter().sum();
+    // If cancellation leaves less than one stored half-float step of the
+    // unscaled mean, the fitted moment is not resolvable in the saved atlas.
+    // Keep the cosine integral without amplifying it at other normals.
+    if reconstructed <= 0.0 || (relative_floor > 0.0 && reconstructed <= mean * relative_floor) {
         texel.irradiance = accumulator.surface_light;
         texel.direction = [0.0; 3];
         return texel;
     }
-    let mean: f32 = texel.irradiance.iter().sum();
     texel.irradiance = accumulator
         .surface_light
         .map(|value| value * mean / reconstructed);
@@ -4239,16 +4301,15 @@ fn bake_probe_field(
         taps,
         base,
     };
-    let baked = parallel_map(count, workers, cancel, |index| {
-        bake_probe(scene, &lighting, lattice.position(index), index, audit)
-    })?;
+    let (baked, recovered_on_gpu) =
+        solve_probe_lighting(scene, &lighting, lattice, workers, cancel, audit)?;
     let (mut baked_charts, remainder): (Vec<_>, Vec<_>) = baked
         .into_iter()
         .map(|(probe, attenuation, local, diagnostic)| ((probe, attenuation), (local, diagnostic)))
         .unzip();
     let (local_probes, diagnostics): (Vec<_>, Vec<_>) = remainder.into_iter().unzip();
     // Use the same local support field and continuous response as the atlas.
-    if base {
+    if base && !recovered_on_gpu {
         scene.apply_probe_fill(&mut baked_charts);
     }
     if baked_charts
@@ -4284,6 +4345,62 @@ fn bake_probe_field(
         crate::engine::logging::warn(format_args!("[probe-diagnostics] {error}"));
     }
     Ok(field)
+}
+
+type BakedProbe = (
+    ProbeSample,
+    [f32; 3],
+    LightmapTexel,
+    Option<probe_audit::ProbeAudit>,
+);
+
+fn solve_probe_lighting(
+    scene: &TransportScene,
+    lighting: &ProbeLighting<'_>,
+    lattice: ProbeLattice,
+    workers: usize,
+    cancel: Option<&AtomicBool>,
+    audit: bool,
+) -> Result<(Vec<BakedProbe>, bool), LightmapFailure> {
+    #[cfg(target_os = "windows")]
+    if !audit && let Some(field) = bake_rtx_probes(scene, lighting, lattice, cancel)? {
+        return Ok((field, true));
+    }
+    parallel_map(lattice.count(), workers, cancel, |index| {
+        bake_probe(scene, lighting, lattice.position(index), index, audit)
+    })
+    .map(|field| (field, false))
+}
+
+#[cfg(target_os = "windows")]
+fn bake_rtx_probes(
+    scene: &TransportScene,
+    lighting: &ProbeLighting<'_>,
+    lattice: ProbeLattice,
+    cancel: Option<&AtomicBool>,
+) -> Result<Option<Vec<BakedProbe>>, LightmapFailure> {
+    let Some(mut report) = rtx_bake::request().filter(|report| report.full_transport) else {
+        return Ok(None);
+    };
+    let result =
+        match rtx_bake::transport::probes::solve(scene, lighting, lattice, cancel, &mut report) {
+            Ok((field, stats)) => {
+                report.probes.push(stats);
+                Some(field)
+            }
+            Err(reason) => {
+                if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                    return Err(LightmapFailure::FillSize);
+                }
+                crate::engine::logging::warn(format_args!(
+                    "[bake-rtx] probes are using CPU: {reason}"
+                ));
+                report.probe_fallbacks.push(reason);
+                None
+            }
+        };
+    rtx_bake::record(report);
+    Ok(result)
 }
 
 fn append_switchable_probe_field(

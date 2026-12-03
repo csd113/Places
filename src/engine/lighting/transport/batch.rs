@@ -222,6 +222,18 @@ impl TransportScene {
         }
         let receivers = &prepared.receivers;
         let cache = prepared.cache(self, charts);
+        #[cfg(target_os = "windows")]
+        if super::rtx_bake::full_transport_requested() {
+            return self.bounce_pair_rtx(
+                (receivers, cache),
+                emitters,
+                combined,
+                options,
+                active,
+                apply_fill,
+                cancel,
+            );
+        }
         let mut previous = combined.each_ref().map(|layer| {
             layer
                 .iter()
@@ -300,6 +312,42 @@ impl TransportScene {
             "[transport-work] shared_layers=2 logical_gather_samples={logical_samples} geometric_gather_samples={geometric_samples}"
         ));
         Ok((combined, logical_samples, cache.occupied_cells()))
+    }
+
+    #[cfg(target_os = "windows")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Independent light layers share receiver geometry and explicit solve budget, cancellation and source ownership."
+    )]
+    fn bounce_pair_rtx(
+        &self,
+        (receivers, cache): (&[TransportReceiver], &RadianceCache),
+        emitters: [&[usize]; 2],
+        mut combined: [Vec<Accumulator>; 2],
+        options: SolveOptions,
+        active: [bool; 2],
+        apply_fill: bool,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<([Vec<Accumulator>; 2], usize, usize), LightmapFailure> {
+        let mut rays = 0_usize;
+        for (channel, ((layer, emitter), enabled)) in
+            combined.iter_mut().zip(emitters).zip(active).enumerate()
+        {
+            if enabled {
+                let (solved, count, _) = self.bounce_orders(
+                    receivers,
+                    emitter,
+                    cache,
+                    std::mem::take(layer),
+                    options,
+                    channel == 0 && apply_fill,
+                    cancel,
+                )?;
+                *layer = solved;
+                rays = rays.saturating_add(count);
+            }
+        }
+        Ok((combined, rays, cache.occupied_cells()))
     }
 
     #[expect(

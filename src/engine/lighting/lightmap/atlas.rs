@@ -895,27 +895,17 @@ impl LightmapAtlas {
         solution: &TransportSolution,
         cancel: Option<&AtomicBool>,
     ) -> Result<(Self, Vec<SwitchableLightmaps>), LightmapFailure> {
-        let base = Self::assemble_pages(
-            config,
-            page_count,
-            charts,
-            solution.charts.iter().map(|chart| chart.texels.as_slice()),
-            cancel,
-        )?;
+        let base =
+            Self::assemble_solved_layer(config, page_count, charts, &solution.charts, cancel)?;
         if !solution.switchable.is_empty() {
             crate::engine::progress::stage("assembling switchable lightmap atlases");
         }
         check_fill_cancelled(cancel)?;
         let mut switchable = Vec::with_capacity(solution.switchable.len());
         for (light_index, solved_charts) in &solution.switchable {
-            let pages = Self::assemble_pages(
-                config,
-                page_count,
-                charts,
-                solved_charts.iter().map(|chart| chart.texels.as_slice()),
-                cancel,
-            )?
-            .into_pages();
+            let pages =
+                Self::assemble_solved_layer(config, page_count, charts, solved_charts, cancel)?
+                    .into_pages();
             switchable.push(SwitchableLightmaps {
                 light_index: *light_index,
                 pages,
@@ -923,6 +913,28 @@ impl LightmapAtlas {
         }
         check_fill_cancelled(cancel)?;
         Ok((base, switchable))
+    }
+
+    fn assemble_solved_layer(
+        config: &LightmapConfig,
+        page_count: usize,
+        charts: &[(LightmapPatch, Chart)],
+        solved: &[crate::engine::lighting::transport::SolvedChart],
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Self, LightmapFailure> {
+        #[cfg(target_os = "windows")]
+        if let Some(pages) = crate::engine::lighting::transport::rtx_bake::assemble_resident_atlas(
+            config, page_count, charts, solved, cancel,
+        ) {
+            return Ok(Self { pages });
+        }
+        Self::assemble_pages(
+            config,
+            page_count,
+            charts,
+            solved.iter().map(|chart| chart.texels.as_slice()),
+            cancel,
+        )
     }
 
     fn assemble_pages<'a>(

@@ -1,6 +1,5 @@
-//! Hardware traversal returns only a candidate primitive ID. A GPU miss is
-//! never treated as a light leak certificate. CPU predicates remain exact,
-//! including the historical leaf eligibility and every traversal ancestor.
+//! Hardware traversal returns a primitive ID or miss. The checked mode
+//! certifies opaque candidates using the reference triangle and BVH predicates.
 
 use std::sync::{
     Arc,
@@ -15,12 +14,13 @@ use rayon::prelude::{IndexedParallelIterator, IntoParallelRefIterator, ParallelI
 use wgpu::util::DeviceExt as _;
 
 use super::super::{
-    FiniteShadowRay, PreparedRay, RAY_EPS_M, TransportScene, ray_slab_entry, safe_inverse,
+    BvhNode, FiniteShadowRay, PreparedRay, RAY_EPS_M, TransportScene, ray_slab_entry, safe_inverse,
     slab_entry,
 };
-use super::RtxBakeReport;
+use super::{RayDecision, RtxBakeReport};
 
 const TRIANGLE_LIMIT: usize = 131_072;
+const MAX_LIGHTING_BUFFER: u64 = 512 << 20;
 const TILE_RAYS: u32 = 65_536;
 const MISS: u32 = u32::MAX;
 const WAIT: Duration = Duration::from_secs(8);
@@ -44,19 +44,42 @@ impl From<FiniteShadowRay> for PackedRay {
     }
 }
 
-struct ProofIndex {
+pub(super) struct ProofIndex {
     prim_slots: Vec<usize>,
     leaf_by_slot: Vec<usize>,
     parents: Vec<usize>,
+    material_leaves: Vec<BvhNode>,
 }
 
 impl ProofIndex {
+    pub(super) fn transport_geometry(
+        scene: &TransportScene,
+    ) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
+        let (proof, vertices) = Self::build(scene)?;
+        if !proof.material_leaves.is_empty() {
+            return Err("Full RTX transport requires opaque shadow casting geometry".into());
+        }
+        let surfaces = proof
+            .prim_slots
+            .iter()
+            .map(|&slot| {
+                scene
+                    .ray_triangles
+                    .get(slot)
+                    .map(|triangle| triangle.surface)
+                    .ok_or_else(|| "RTX primitive has no transport surface".to_owned())
+            })
+            .collect::<Result<_, _>>()?;
+        Ok((vertices, surfaces))
+    }
+
     fn build(scene: &TransportScene) -> Result<(Self, Vec<[f32; 3]>), String> {
         if scene.ray_triangles.len() > TRIANGLE_LIMIT {
             return Err("scene exceeds the experimental RTX triangle budget".into());
         }
         let mut verts = Vec::new();
         let mut prim_slots = Vec::new();
+        let mut material_slots = Vec::new();
         for (slot, tri) in scene.ray_triangles.iter().enumerate() {
             let alpha = usize::try_from(tri.surface)
                 .ok()
@@ -65,6 +88,10 @@ impl ProofIndex {
             if !tri.transmissive && alpha.is_none_or(|s| s.alpha.mode == AlphaMode::Opaque) {
                 prim_slots.push(slot);
                 verts.extend_from_slice(&tri.corners);
+            } else if !tri.transmissive {
+                // CPU visibility ignores transmissive triangles. Alpha-tested
+                // and blended triangles still affect direct shadow throughput.
+                material_slots.push(slot);
             }
         }
         if prim_slots.is_empty() {
@@ -87,14 +114,42 @@ impl ProofIndex {
                     .fill(node_index);
             }
         }
+        let mut material_nodes = material_slots
+            .iter()
+            .filter_map(|&slot| leaf_by_slot.get(slot).copied())
+            .collect::<Vec<_>>();
+        material_nodes.sort_unstable();
+        material_nodes.dedup();
+        let material_leaves = material_nodes
+            .into_iter()
+            .map(|node| {
+                scene
+                    .ray_nodes
+                    .get(node)
+                    .copied()
+                    .ok_or("missing material leaf")
+            })
+            .collect::<Result<_, _>>()?;
         Ok((
             Self {
                 prim_slots,
                 leaf_by_slot,
                 parents,
+                material_leaves,
             },
             verts,
         ))
+    }
+
+    fn needs_material_fallback(&self, ray: FiniteShadowRay) -> bool {
+        if self.material_leaves.is_empty() {
+            return false;
+        }
+        let inverse = ray.direction.map(safe_inverse);
+        let parallel = ray.direction.map(|value| value == 0.0);
+        self.material_leaves
+            .iter()
+            .any(|node| ray_slab_entry(node, ray.origin, inverse, ray.limit, parallel).is_some())
     }
 
     fn certifies(&self, scene: &TransportScene, ray: FiniteShadowRay, primitive: u32) -> bool {
@@ -155,7 +210,7 @@ fn ms(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1_000.0
 }
 
-fn wait(device: &wgpu::Device, submission: wgpu::SubmissionIndex) -> Result<(), String> {
+pub(super) fn wait(device: &wgpu::Device, submission: wgpu::SubmissionIndex) -> Result<(), String> {
     let _status = device
         .poll(wgpu::PollType::Wait {
             submission_index: Some(submission),
@@ -165,7 +220,7 @@ fn wait(device: &wgpu::Device, submission: wgpu::SubmissionIndex) -> Result<(), 
     Ok(())
 }
 
-fn storage(
+pub(super) fn storage(
     device: &wgpu::Device,
     size: u64,
     label: &'static str,
@@ -186,8 +241,9 @@ type DeviceParts = (
     Arc<AtomicBool>,
 );
 
-fn open(report: &mut RtxBakeReport) -> Result<DeviceParts, String> {
-    let start = Instant::now();
+pub(super) fn open_device(
+    report: &mut RtxBakeReport,
+) -> Result<(wgpu::Device, wgpu::Queue, Arc<AtomicBool>), String> {
     if std::env::var("PLACES_BAKE_RTX_TEST_FAILURE").as_deref() == Ok("setup") {
         return Err("injected RTX setup failure".into());
     }
@@ -211,11 +267,19 @@ fn open(report: &mut RtxBakeReport) -> Result<DeviceParts, String> {
         "{} / {:?} / {:#06x}:{:#06x} / {} {} / EXPERIMENTAL_RAY_QUERY",
         info.name, info.backend, info.vendor, info.device, info.driver, info.driver_info
     ));
+    let supported = adapter.limits();
+    let mut limits =
+        wgpu::Limits::default().using_minimum_supported_acceleration_structure_values();
+    // A dense Full map can exceed the WebGPU defaults for its filter taps or
+    // packed atlas. Still bound each allocation even on larger adapters.
+    limits.max_buffer_size = supported.max_buffer_size.min(MAX_LIGHTING_BUFFER);
+    limits.max_storage_buffer_binding_size = supported
+        .max_storage_buffer_binding_size
+        .min(limits.max_buffer_size);
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("Places offline RTX lightmap visibility"),
         required_features: wgpu::Features::EXPERIMENTAL_RAY_QUERY,
-        required_limits:
-            wgpu::Limits::default().using_minimum_supported_acceleration_structure_values(),
+        required_limits: limits,
         // SAFETY: this opt-in path exclusively uses wgpu's validated ray query
         // and safe acceleration-structure APIs. No raw driver handles,
         // unchecked modules or user-provided shader code cross this boundary.
@@ -233,6 +297,12 @@ fn open(report: &mut RtxBakeReport) -> Result<DeviceParts, String> {
     device.set_device_lost_callback(move |_reason, _message| {
         lost.store(true, Ordering::Relaxed);
     });
+    Ok((device, queue, failed))
+}
+
+fn open(report: &mut RtxBakeReport) -> Result<DeviceParts, String> {
+    let start = Instant::now();
+    let (device, queue, failed) = open_device(report)?;
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let shader = device.create_shader_module(wgpu::include_wgsl!("ray_query.wgsl"));
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -253,7 +323,7 @@ fn open(report: &mut RtxBakeReport) -> Result<DeviceParts, String> {
     Ok((device, queue, pipeline, failed))
 }
 
-fn build_as(
+pub(super) fn build_as(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     vertices: &[[f32; 3]],
@@ -312,6 +382,10 @@ fn build_as(
 }
 
 impl HardwareQueries {
+    pub(in super::super) fn needs_material_fallback(&self, ray: FiniteShadowRay) -> bool {
+        self.proof.needs_material_fallback(ray)
+    }
+
     pub(in super::super) fn new(
         scene: &TransportScene,
         report: &mut RtxBakeReport,
@@ -399,7 +473,7 @@ impl HardwareQueries {
         executor: &RuntimeWork,
         report: &mut RtxBakeReport,
         cancel: Option<&AtomicBool>,
-    ) -> Result<Vec<bool>, String> {
+    ) -> Result<Vec<RayDecision>, String> {
         let mut result = Vec::with_capacity(inputs.len());
         for tile in inputs.chunks(usize::try_from(TILE_RAYS).unwrap_or(65_536)) {
             if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
@@ -413,9 +487,52 @@ impl HardwareQueries {
             }
             let candidates = self.dispatch(tile, report)?;
             let started = Instant::now();
-            let certify = |(ray, candidate): (&Option<FiniteShadowRay>, u32)| {
-                candidate != MISS
-                    && ray.is_some_and(|segment| self.proof.certifies(scene, segment, candidate))
+            if candidates.len() != tile.len() {
+                return Err("incomplete hardware primitive readback".into());
+            }
+            let mut hits = 0_usize;
+            let mut misses = 0_usize;
+            for (ray, &candidate) in tile.iter().zip(&candidates) {
+                if candidate == MISS {
+                    if ray.is_some() {
+                        misses = misses.saturating_add(1);
+                    }
+                } else if ray.is_none()
+                    || usize::try_from(candidate)
+                        .map_or(true, |id| id >= self.proof.prim_slots.len())
+                {
+                    return Err("invalid primitive ID from hardware ray query".into());
+                } else {
+                    hits = hits.saturating_add(1);
+                }
+            }
+            report.gpu_hits = report.gpu_hits.saturating_add(hits);
+            report.gpu_misses = report.gpu_misses.saturating_add(misses);
+            report.gpu_traced_rays = report
+                .gpu_traced_rays
+                .saturating_add(hits.saturating_add(misses));
+            report.query_rays = report.query_rays.saturating_add(tile.len());
+            report.batches = report.batches.saturating_add(1);
+            if report.unchecked {
+                result.extend(tile.iter().zip(candidates).map(|(ray, candidate)| {
+                    if ray.is_none() {
+                        RayDecision::Cpu
+                    } else if candidate == MISS {
+                        RayDecision::Visible
+                    } else {
+                        RayDecision::Blocked
+                    }
+                }));
+                report.accepted_gpu_hits = report.accepted_gpu_hits.saturating_add(hits);
+                report.accepted_gpu_misses = report.accepted_gpu_misses.saturating_add(misses);
+                continue;
+            }
+            let certify = |(ray, candidate): (&Option<FiniteShadowRay>, u32)| match ray {
+                Some(_) if candidate == MISS => RayDecision::CheckMissOnCpu,
+                Some(segment) if self.proof.certifies(scene, *segment, candidate) => {
+                    RayDecision::Blocked
+                }
+                Some(_) | None => RayDecision::Cpu,
             };
             // Ordered indexed collection preserves the original GPU slot order.
             // Reuse the pass's bounded CPU pool rather than starting new workers.
@@ -431,15 +548,16 @@ impl HardwareQueries {
             } else {
                 tile.iter().zip(candidates).map(certify).collect()
             };
-            let admitted = certified.iter().filter(|blocked| **blocked).count();
+            let admitted = certified
+                .iter()
+                .filter(|decision| matches!(decision, RayDecision::Blocked))
+                .count();
             report.certified_blockers = report.certified_blockers.saturating_add(admitted);
-            report.query_cpu_fallbacks = report
-                .query_cpu_fallbacks
-                .saturating_add(tile.len().saturating_sub(admitted));
+            report.accepted_gpu_hits = report.accepted_gpu_hits.saturating_add(admitted);
+            report.cpu_certificate_rays = report.cpu_certificate_rays.saturating_add(hits);
+            report.duplicate_cpu_rays = report.duplicate_cpu_rays.saturating_add(hits);
             result.extend(certified);
             report.exact_resolve_ms += ms(started);
-            report.query_rays = report.query_rays.saturating_add(tile.len());
-            report.batches = report.batches.saturating_add(1);
         }
         Ok(result)
     }
