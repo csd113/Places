@@ -165,6 +165,7 @@ impl PreparedPhysics {
         seconds: f32,
         renderer: &mut Renderer,
         audio: &mut AudioSystem,
+        world_audio: &mut crate::game::audio::WorldAudio,
     ) {
         self.world.sync_water(&game.water);
         self.world.sync_escalators(
@@ -200,7 +201,11 @@ impl PreparedPhysics {
             ImpactAudio::ReplacedByShatter => witness.replaced = witness.replaced.saturating_add(1),
             ImpactAudio::Surface => {}
             ImpactAudio::PistolCasing => {
-                let _played = crate::game::pistol::Cue::Casing.play(audio, Some(impact.position));
+                let _played = world_audio.play_pistol(
+                    audio,
+                    crate::game::pistol::Cue::Casing,
+                    Some(impact.position),
+                );
             }
         });
         for recovery in self.world.take_recoveries() {

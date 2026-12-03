@@ -751,7 +751,7 @@
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.09741274686247192
+      "rms_amplitude": 0.07561934264604235
     },
     {
       "id": "pistol_empty",
@@ -763,7 +763,7 @@
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.11709495258771903
+      "rms_amplitude": 0.03576430259749601
     },
     {
       "id": "pistol_magazine_out",
@@ -775,7 +775,7 @@
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.15547320137565518
+      "rms_amplitude": 0.0672666980226198
     },
     {
       "id": "pistol_magazine_in",
@@ -787,7 +787,7 @@
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.11935829951018845
+      "rms_amplitude": 0.0663507039997464
     },
     {
       "id": "pistol_slide",
@@ -799,7 +799,7 @@
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.13438042735456812
+      "rms_amplitude": 0.062309086237236876
     },
     {
       "id": "pistol_impact",
@@ -811,7 +811,7 @@
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.11817122842414436
+      "rms_amplitude": 0.0429349605454073
     },
     {
       "id": "pistol_pickup",
@@ -823,7 +823,7 @@
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.176681018782993
+      "rms_amplitude": 0.062021253758491504
     },
     {
       "id": "pistol_casing",
@@ -835,7 +835,7 @@
       "spatial": true,
       "min_distance": 1.0,
       "max_distance": 24.0,
-      "rms_amplitude": 0.13299461053376202
+      "rms_amplitude": 0.02422957112524489
     }
   ]
 }

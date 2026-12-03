@@ -72,6 +72,7 @@ pub struct WorldAudio {
     pools: Vec<crate::engine::level::WaterVolumeDef>,
     ducts: Vec<DuctSource>,
     environment: [EnvironmentLoop; 4],
+    pistol: super::pistol::PistolAudio,
 }
 
 struct DoorState {
@@ -109,6 +110,15 @@ impl PlayerFootstep {
 }
 
 impl WorldAudio {
+    pub fn play_pistol(
+        &mut self,
+        system: &mut AudioSystem,
+        cue: super::pistol::Cue,
+        position: Option<Vec3>,
+    ) -> bool {
+        self.pistol.play(system, cue, position)
+    }
+
     /// A short in-car motor cue follows the sealed ride, never idle door closure.
     pub fn update_elevator_ride(&mut self, game: &Game, active: bool, system: &mut AudioSystem) {
         let feet = Vec3::new(
@@ -400,7 +410,10 @@ impl WorldAudio {
         }
     }
 
-    pub fn source_position(&self, source: SourceId) -> Option<Vec3> {
+    pub fn source_position(&self, source: SourceId, listener: Vec3) -> Option<Vec3> {
+        if let Some(origin) = self.pistol.position(source, listener) {
+            return Some(origin);
+        }
         if source == ELEVATOR_RIDE_SOURCE {
             return self.elevator_ride.as_ref().map(|(_, position)| *position);
         }

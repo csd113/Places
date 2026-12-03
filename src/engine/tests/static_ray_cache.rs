@@ -1,8 +1,8 @@
 //! Essential cache regression: exact directed/kinded rays, bounded overflow and
 //! resource revisions must never reuse a stale visibility result. Two thousand
 //! scalar entries cost under 256 KiB, without assets, a map bake or GPU work.
-use super::{EntityStaticRayCache, static_ray};
-use crate::engine::spatial::Aabb;
+use super::{EntityStaticRayCache, MovableOccluders, static_ray};
+use crate::engine::{entity::DynamicId, spatial::Aabb};
 use std::cell::{Cell, RefCell};
 
 #[test]
@@ -210,6 +210,125 @@ fn receiver_corner_field() -> crate::engine::lighting::probes::ProbeField {
         }),
         switchable_indirect: Vec::new(),
     }
+}
+
+struct OpaqueCameraProbeBlocker;
+
+impl MovableOccluders for OpaqueCameraProbeBlocker {
+    fn revision(&self) -> u64 {
+        1
+    }
+    fn changed_regions_since(&self, _revision: u64) -> Option<&[Aabb]> {
+        None
+    }
+    fn transmittance(&self, _from: [f32; 3], _to: [f32; 3], _id: Option<DynamicId>) -> f32 {
+        0.0
+    }
+}
+
+// Regression for camera-owned parts borrowing their lighting from different
+// mesh bounds. Two adjacent synthetic probes and one switched practical
+// isolate location, live energy, and real shade without a GPU or map bake.
+#[test]
+fn camera_owned_receiver_follows_eye_and_switch_without_losing_shade() -> Result<(), String> {
+    use super::EntitySpatialLightingContext;
+    use crate::engine::{
+        level::LevelDef,
+        lighting::{
+            LevelLighting,
+            lightmap::LightmapTexel,
+            probes::ProbeSwitchableField,
+            transport::{TransportEmitter, TransportScene},
+        },
+    };
+    let level = LevelDef::from_json(
+        r#"{"schema":"places-level","format_version":1,
+        "id":"player_probe","name":"Player probe","spawn":{"x":0,"z":0},
+        "rooms":[{"x":-2,"z":-2,"width":4,"depth":4,"height":3}],
+        "ceiling_lights":[{"id":"lamp","fixture":"core:pool_light_round",
+        "x":0,"z":0,"y":2.5,"switchable":true}]}"#,
+    )
+    .map_err(|error| error.to_string())?;
+    let mut lighting = LevelLighting::bake(&level);
+    let fixture = lighting
+        .lights()
+        .first()
+        .ok_or("missing compiled fixture")?;
+    let source = TransportEmitter::from_baked(fixture, Some(0));
+    let transport = TransportScene::new(Vec::new(), vec![source]).ok_or("invalid test scene")?;
+    let mut field = receiver_corner_field();
+    for (probe, rgb) in field
+        .probes
+        .iter_mut()
+        .zip([[0.02, 0.05, 0.12], [0.52, 0.27, 0.14]])
+    {
+        probe.irradiance = rgb;
+    }
+    field.switchable_indirect.push(ProbeSwitchableField {
+        light_index: 0,
+        probes: vec![
+            LightmapTexel {
+                irradiance: [0.22, 0.08, 0.05],
+                ..LightmapTexel::default()
+            };
+            8
+        ],
+    });
+    let [dim_eye, bright_eye] = [[-0.5, 1.0, -0.5], [0.5, 1.0, -0.5]];
+    let sample = |current: &LevelLighting, eye, caster: Option<&dyn MovableOccluders>| {
+        EntitySpatialLightingContext::new(current, Some(&field), Some(&transport), caster)
+            .sample_camera_receiver(eye)
+            .map(|(_, spatial)| spatial)
+            .ok_or_else(|| "missing eye receiver".to_owned())
+    };
+    let lit = sample(&lighting, dim_eye, None)?;
+    assert!(
+        lit.anchors.iter().all(|anchor| anchor == &lit.anchors[0]),
+        "every part must share the same camera sample"
+    );
+    assert!(
+        lit.direct.iter().any(|light| light.color_strength[3] > 0.0),
+        "the fixture must illuminate the camera receiver"
+    );
+    assert!(lighting.set_light_enabled(0, false), "switch off failed");
+    let dim = sample(&lighting, dim_eye, None)?;
+    let bright = sample(&lighting, bright_eye, None)?;
+    assert!(
+        lit.anchors[0].irradiance[0] - dim.anchors[0].irradiance[0] > 0.2,
+        "switching must remove the prepared bounce"
+    );
+    assert!(
+        bright.anchors[0].irradiance[0] - dim.anchors[0].irradiance[0] > 0.4,
+        "a brighter room position must lift the entire viewmodel"
+    );
+    assert!(
+        dim.anchors[0].irradiance[2] > dim.anchors[0].irradiance[0],
+        "the dark receiver must retain the cooler baked color"
+    );
+    assert!(
+        dim.direct
+            .iter()
+            .all(|light| light.color_strength[3] <= 0.0),
+        "the same direct source must switch off"
+    );
+
+    assert!(
+        lighting.set_light_enabled(0, true),
+        "fixture should switch back on"
+    );
+    let occluded = sample(&lighting, dim_eye, Some(&OpaqueCameraProbeBlocker))?;
+    assert!(
+        occluded.anchors[0].irradiance[0] < 0.02,
+        "occlusion must not recover ambient"
+    );
+    assert!(
+        occluded
+            .direct
+            .iter()
+            .all(|light| light.color_strength[3] <= 0.0),
+        "the blocked practical must not leak"
+    );
+    Ok(())
 }
 
 // Protects the doorway blackout: an empty box corner inside a jamb must not

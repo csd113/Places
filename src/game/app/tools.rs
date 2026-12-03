@@ -135,7 +135,7 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn pistol_sound(&mut self, cue: Cue, position: Option<glam::Vec3>) {
-        let played = cue.play(&mut self.audio.system, position);
+        let played = self.audio.play_pistol(cue, position);
         if self.bench.enabled() {
             self.trace.record(
                 "pistol_sound",

@@ -199,11 +199,11 @@
     },
     {
       "id": "places_original_pistol_0140",
-      "title": "Places starter pistol feedback",
+      "title": "Original Places sidearm foley",
       "author": "Places contributors",
       "license": "MIT",
       "archive": "original",
-      "recipe": "assets/references/audio/authoring/pistol.py"
+      "recipe": "assets/references/audio/authoring/pistol.py; deterministic offline filtered-noise and short contact-resonance score; no recordings or runtime synthesis"
     },
     {
       "id": "places_christmas_motion_exports",
@@ -745,56 +745,56 @@
       "source": "places_original_pistol_0140",
       "source_file": "pistol_fire",
       "sample_rate": 22050,
-      "expected_sha256": "c05b6cc91e1b30511b3739ef197eeb74fec8f15da6c0c4705b7ec0a30d605f55"
+      "expected_sha256": "7d796617a21f82df73d451da4363c2b057c244cd2e0121211972ce435a201a73"
     },
     {
       "file": "pistol/empty.wav",
       "source": "places_original_pistol_0140",
       "source_file": "pistol_empty",
       "sample_rate": 22050,
-      "expected_sha256": "d6376ac33e2a9cdf4e7b29a4bf69ca188320e3191a349f8a57d99d36b5c4439c"
+      "expected_sha256": "94d1f7b6448a6bc8363ef928adae9ba6e15767dad6f2285e28f60a6e4f2a5724"
     },
     {
       "file": "pistol/magazine_out.wav",
       "source": "places_original_pistol_0140",
       "source_file": "pistol_magazine_out",
       "sample_rate": 22050,
-      "expected_sha256": "8d6f3940f4f5908a9b00c6017ebeff9b2fa107331551198a1358ff4698e43b1d"
+      "expected_sha256": "0ea3f7809f9f60d3d502a656474921fb37fb1dfb99ad18f2325f5c9a26822e34"
     },
     {
       "file": "pistol/magazine_in.wav",
       "source": "places_original_pistol_0140",
       "source_file": "pistol_magazine_in",
       "sample_rate": 22050,
-      "expected_sha256": "550871f6a23b4eb8d9d5bdfe8827c676f21cc7c425b740881070f5cabc808ddd"
+      "expected_sha256": "d189e1968f51836710bb35bfcb32f50584113df8cb96f8ad229964573bb2aeec"
     },
     {
       "file": "pistol/slide.wav",
       "source": "places_original_pistol_0140",
       "source_file": "pistol_slide",
       "sample_rate": 22050,
-      "expected_sha256": "5f95402869ec3baae73adf90238309fb322d67529163faa2e6084f1c809f62b0"
+      "expected_sha256": "25955e309671ac2934b9d08af7537ef28d315b9bc1417267109aca9123ab3e79"
     },
     {
       "file": "pistol/impact.wav",
       "source": "places_original_pistol_0140",
       "source_file": "pistol_impact",
       "sample_rate": 22050,
-      "expected_sha256": "77cc661ce08ce3be012b0b539950c1756a5d5a61cdcce6fd5ea34a303762d258"
+      "expected_sha256": "a941190d342b86858ae6d1354f3a3ddcf46684c7d1570f35c3fefeda64639778"
     },
     {
       "file": "pistol/pickup.wav",
       "source": "places_original_pistol_0140",
       "source_file": "pistol_pickup",
       "sample_rate": 22050,
-      "expected_sha256": "a45c324cefd3cbe76cef1eebc28f6a018b1620932cb447f3260c76b7d94ca1af"
+      "expected_sha256": "ea6d48bf0f47f1542a931d193436f91288df51a688ab955e10d9f4919b68045c"
     },
     {
       "file": "pistol/casing.wav",
       "source": "places_original_pistol_0140",
       "source_file": "pistol_casing",
       "sample_rate": 22050,
-      "expected_sha256": "8215ed60a895adc81f4b6d49af006214b0fddd88bbde21b1147c229c28a4bb19"
+      "expected_sha256": "6ed77dd0caacac99cecbea513c5be6913bdf130ddbb3ec88b7e6638a6a22d945"
     },
     {
       "file": "christmas_music_box_wind/01.wav",
