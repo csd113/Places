@@ -47,7 +47,7 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool) -> Shaded {
     // is additive and never modifies `surface_light`, so every lightmap and
     // baked-occlusion result survives; with no attached lights it is exactly
     // zero. No baked energy is clipped before material evaluation.
-    let beam = flashlight_term(normal, in.world_position);
+    let beam = flashlight_term(normal, normals.receiver, in.world_position);
     let receiver_normal = select(vec3<f32>(0.0), normals.geometric, front_facing);
     let selected = caustic_volume(in.world_position, receiver_normal);
     let modulation = caustic_modulation(in.world_position, selected, dpdx(in.world_position.xz * 0.45), dpdy(in.world_position.xz * 0.45), beam, caustic_receiver_light(in, selected));

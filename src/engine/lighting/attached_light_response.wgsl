@@ -41,7 +41,7 @@ fn dynamic_light_term(normal: vec3<f32>, world_position: vec3<f32>) -> vec3<f32>
     return sum;
 }
 
-fn flashlight_term(normal: vec3<f32>, world_position: vec3<f32>) -> vec3<f32> {
+fn flashlight_term(normal: vec3<f32>, receiver_normal: vec3<f32>, world_position: vec3<f32>) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     let beam = dynamic_lights.flashlight;
     if (beam.outer_enabled.y > 0.5) {
@@ -56,7 +56,7 @@ fn flashlight_term(normal: vec3<f32>, world_position: vec3<f32>) -> vec3<f32> {
                 let relative = distance / beam.position_range.w;
                 let window = max(1.0 - relative * relative * relative * relative, 0.0);
                 let falloff = window * window / (1.0 + distance * distance);
-                let visibility = flashlight_visibility(world_position, normal, direction);
+                let visibility = flashlight_visibility(world_position, receiver_normal, direction);
                 sum += beam.color_strength.rgb * beam.color_strength.w * cone * falloff * ndl * visibility;
             }
         }
