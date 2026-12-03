@@ -3729,7 +3729,7 @@ impl WgpuRenderer {
         self.characters
             .character(id)
             .filter(|character| character.is_visible())
-            .map(crate::engine::render::common::character::Character::posed_bounds)
+            .map(crate::engine::render::common::character::Character::strike_bounds)
     }
 
     /// Current actual rigid prop bounds, including authored scale and orientation.

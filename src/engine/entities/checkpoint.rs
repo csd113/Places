@@ -637,6 +637,11 @@ fn validate_pose(cue: &crate::engine::entity::PoseCue) -> Result<(), String> {
         PoseCue::Walk { speed_mps } | PoseCue::Gait { name: _, speed_mps } => {
             number(*speed_mps, 1000.0)
         }
+        PoseCue::ZombieGait {
+            speed_mps: _,
+            swing_progress: _,
+            flinch_progress: _,
+        } => Err("Encounter poses cannot be restored from checkpoints".into()),
         PoseCue::Scrub { name: _, target } => unit(*target),
         PoseCue::Sample { name: _, progress } | PoseCue::Action { name: _, progress } => {
             unit(*progress)

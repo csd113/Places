@@ -60,6 +60,7 @@ use super::mesh::LIGHTMAP_NONE;
 use super::props::{prop_instance_matrix, transform_bounds};
 use super::{DynamicLight, DynamicLightSet};
 use crate::engine::entities::balloon::{BalloonPose, STRING_NODE_NAMES};
+use crate::engine::entities::encounter::zombie_motion;
 use crate::engine::entity::GlowCue;
 use crate::engine::gltf::{AnimationInterpolation, PropAnimation, PropNode, PropSkin};
 use crate::engine::level::LevelSurfaces;
@@ -1517,9 +1518,18 @@ impl Character {
         self.posed_bounds_pair().1
     }
 
+    /// Crowbar targeting uses the same locomotion pose during a smack or flinch.
+    pub(in crate::engine::render) fn strike_bounds(&self) -> Aabb {
+        self.bounds_for_skin(&self.animator.deltas).1
+    }
+
     /// Collect both spaces in the existing skin walk so spatial light anchors
     /// follow compressed articulated poses instead of an upright bind box.
     fn posed_bounds_pair(&self) -> (Aabb, Aabb) {
+        self.bounds_for_skin(self.animator.draw_deltas())
+    }
+
+    fn bounds_for_skin(&self, deltas: &[Mat4]) -> (Aabb, Aabb) {
         let mut local_bounds = Aabb::EMPTY;
         let mut bounds = Aabb::EMPTY;
         for (index, vertex) in self.asset.model.vertices.iter().enumerate() {
@@ -1537,7 +1547,8 @@ impl Character {
                 .get(index)
                 .copied()
                 .unwrap_or([0.0; 4]);
-            let local = self.animator.skin_position(joints, weights, vertex.pos);
+            let local =
+                CharacterAnimator::skin_position_with_deltas(deltas, joints, weights, vertex.pos);
             local_bounds.expand(local);
             bounds.expand(
                 self.transform
@@ -1848,6 +1859,7 @@ impl CharacterScene {
             &character.asset.model,
             character.animator.deltas.len(),
         ));
+        let _cleared = character.animator.clear_zombie_motion();
         character.animator.cue_finished = false;
         Ok(())
     }
@@ -2923,7 +2935,10 @@ impl CharacterScene {
             if let Some(cue) = entity_frame.cue.as_ref() {
                 let base_changed = character.animator.update_cued(animation_delta, cue);
                 let posed = Self::apply_conversation_gaze(character, entity_frame.head_target);
-                let changed = base_changed || posed;
+                let drawn = character
+                    .animator
+                    .set_zombie_motion(cue, base_changed || posed);
+                let changed = base_changed || posed || drawn;
                 if changed
                     && matches!(
                         cue,
@@ -2957,7 +2972,8 @@ impl CharacterScene {
         if character.ragdoll.is_physical() {
             return false;
         }
-        if let Some(locomotion) = character.runtime_locomotion {
+        let cleared = character.animator.clear_zombie_motion();
+        let changed = if let Some(locomotion) = character.runtime_locomotion {
             if character.animator.is_rigid() {
                 character
                     .animator
@@ -2978,7 +2994,8 @@ impl CharacterScene {
                 animation_delta,
                 actor_locomotion(displacement, animation_delta),
             )
-        }
+        };
+        changed || cleared
     }
 }
 
@@ -3267,6 +3284,8 @@ pub struct CharacterAnimator {
     deltas: Vec<Mat4>,
     // Rigidly weighted vertices share this exact inverse transpose per posed joint.
     normal_deltas: Vec<Option<Mat4>>,
+    /// A draw-only palette. The gait still supplies strike bounds and physics.
+    zombie_draw_pose: Option<Box<ZombieDrawPose>>,
     /// Crossfade scratch per node, only allocated for a rig with clips.
     clip_a: Vec<LocalTrs>,
     clip_b: Vec<LocalTrs>,
@@ -3274,6 +3293,41 @@ pub struct CharacterAnimator {
     morph_a: Vec<f32>,
     morph_b: Vec<f32>,
     revision: u64,
+}
+
+struct ZombieDrawPose {
+    joints: [usize; zombie_motion::JOINTS.len()],
+    rotations: Option<[Quat; zombie_motion::JOINTS.len()]>,
+    locals: Vec<LocalTrs>,
+    globals: Vec<Mat4>,
+    deltas: Vec<Mat4>,
+    normal_deltas: Vec<Option<Mat4>>,
+}
+
+impl ZombieDrawPose {
+    fn new(rig: &Rig, locals: &[LocalTrs]) -> Option<Self> {
+        let mut joints = [0; zombie_motion::JOINTS.len()];
+        for (slot, name) in joints.iter_mut().zip(zombie_motion::JOINTS) {
+            let mut matches = rig
+                .nodes
+                .iter()
+                .enumerate()
+                .filter(|(_, node)| node.name == name);
+            let (index, _) = matches.next()?;
+            if matches.next().is_some() {
+                return None;
+            }
+            *slot = index;
+        }
+        Some(Self {
+            joints,
+            rotations: None,
+            locals: locals.to_vec(),
+            globals: rig.rest_global.clone(),
+            deltas: vec![Mat4::IDENTITY; rig.joint_nodes.len()],
+            normal_deltas: vec![None; rig.joint_nodes.len()],
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -3404,6 +3458,10 @@ fn cue_blend_step(cue: &PoseCue, step: f32) -> f32 {
         PoseCue::Gait {
             name: _,
             speed_mps: _
+        } | PoseCue::ZombieGait {
+            speed_mps: _,
+            swing_progress: _,
+            flinch_progress: _
         } | PoseCue::Action {
             name: _,
             progress: _
@@ -3431,6 +3489,11 @@ fn scrub_target_for(cue: &PoseCue, duration: f32) -> Option<f32> {
         | PoseCue::Gait {
             name: _,
             speed_mps: _,
+        }
+        | PoseCue::ZombieGait {
+            speed_mps: _,
+            swing_progress: _,
+            flinch_progress: _,
         }
         | PoseCue::Action {
             name: _,
@@ -3608,6 +3671,7 @@ impl CharacterAnimator {
             node_globals,
             normal_deltas: vec![Some(Mat4::IDENTITY); deltas.len()],
             deltas,
+            zombie_draw_pose: None,
             clip_a,
             clip_b,
             morph_a: vec![0.0; morph_count],
@@ -3835,19 +3899,79 @@ impl CharacterAnimator {
         self.rig.joint_nodes.len()
     }
 
-    /// One joint slot's current skinning delta, for tests.
+    /// One joint slot's current draw delta, including any visual overlay.
     #[must_use]
     pub fn joint_delta(&self, slot: usize) -> Option<Mat4> {
-        self.deltas.get(slot).copied()
+        self.draw_deltas().get(slot).copied()
+    }
+
+    fn active_zombie_draw_pose(&self) -> Option<&ZombieDrawPose> {
+        self.zombie_draw_pose
+            .as_deref()
+            .filter(|pose| pose.rotations.is_some())
+    }
+
+    fn draw_deltas(&self) -> &[Mat4] {
+        self.active_zombie_draw_pose()
+            .map_or(self.deltas.as_slice(), |pose| pose.deltas.as_slice())
+    }
+
+    fn clear_zombie_motion(&mut self) -> bool {
+        let cleared = self
+            .zombie_draw_pose
+            .as_mut()
+            .is_some_and(|pose| pose.rotations.take().is_some());
+        if cleared {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        cleared
+    }
+
+    fn set_zombie_motion(&mut self, cue: &PoseCue, base_changed: bool) -> bool {
+        let PoseCue::ZombieGait {
+            speed_mps: _,
+            swing_progress,
+            flinch_progress,
+        } = cue
+        else {
+            return self.clear_zombie_motion();
+        };
+        let Some(rotations) = zombie_motion::joint_rotations(*swing_progress, *flinch_progress)
+        else {
+            return self.clear_zombie_motion();
+        };
+        if self.zombie_draw_pose.is_none() {
+            self.zombie_draw_pose = ZombieDrawPose::new(&self.rig, &self.pose).map(Box::new);
+        }
+        let Some(draw) = self.zombie_draw_pose.as_mut() else {
+            return false;
+        };
+        if !base_changed && draw.rotations == Some(rotations) {
+            return false;
+        }
+        draw.locals.copy_from_slice(&self.pose);
+        for (joint, rotation) in draw.joints.into_iter().zip(rotations) {
+            if let Some(local) = draw.locals.get_mut(joint) {
+                local.rotation = rotation.mul_quat(local.rotation);
+            }
+        }
+        Self::compose_pose(&self.rig, &draw.locals, &mut draw.globals);
+        Self::compute_skin_deltas(
+            &self.rig,
+            &draw.globals,
+            &mut draw.deltas,
+            &mut draw.normal_deltas,
+        );
+        draw.rotations = Some(rotations);
+        self.revision = self.revision.wrapping_add(1);
+        true
     }
 
     /// A named node's current model-space global transform, or `None`.
     ///
-    /// The lookup is case-insensitive over the rig's node names. The global is
-    /// the composed local hierarchy of the current pose — the same value
-    /// [`Self::joint_delta`] derives from — so an attached light reads the pose
-    /// that is on screen. Before the first pose pass the globals hold the
-    /// model's rest (bind) hierarchy, never the identity.
+    /// The lookup is case-insensitive over the rig's node names. These globals
+    /// describe the base pose used by gameplay sockets and physical handoff.
+    /// Before the first pose pass they hold the model's rest (bind) hierarchy.
     #[must_use]
     pub fn node_global(&self, name: &str) -> Option<Mat4> {
         let index = self
@@ -4331,10 +4455,19 @@ impl CharacterAnimator {
     ///
     /// The weights are renormalised defensively; a vertex with no weight (a
     /// rigid primitive inside a rigged document) keeps its bind position.
-    #[expect(clippy::arithmetic_side_effects, reason = "f32 blend: finite inputs")] // f32 blend: finite inputs
     #[must_use]
     pub fn skin_position(
         &self,
+        joints: [u16; 4],
+        weights: [f32; 4],
+        position: [f32; 3],
+    ) -> [f32; 3] {
+        Self::skin_position_with_deltas(self.draw_deltas(), joints, weights, position)
+    }
+
+    #[expect(clippy::arithmetic_side_effects, reason = "f32 blend: finite inputs")]
+    fn skin_position_with_deltas(
+        deltas: &[Mat4],
         joints: [u16; 4],
         weights: [f32; 4],
         position: [f32; 3],
@@ -4346,7 +4479,7 @@ impl CharacterAnimator {
             if *weight <= 0.0 {
                 continue;
             }
-            let Some(delta) = self.deltas.get(usize::from(*slot)) else {
+            let Some(delta) = deltas.get(usize::from(*slot)) else {
                 continue;
             };
             blended += delta.transform_point3(point) * *weight;
@@ -4365,10 +4498,14 @@ impl CharacterAnimator {
     /// orthogonality under joint rotation and non-uniform scale.
     #[must_use]
     pub fn skin_normal(&self, joints: [u16; 4], weights: [f32; 4], normal: [f32; 3]) -> [f32; 3] {
+        let normal_deltas = self
+            .active_zombie_draw_pose()
+            .map_or(self.normal_deltas.as_slice(), |pose| {
+                pose.normal_deltas.as_slice()
+            });
         if weights.map(f32::to_bits) == [1.0_f32.to_bits(), 0, 0, 0]
-            && let Some(inverse) = self
-                .normal_deltas
-                .get(usize::from(joints.first().copied().unwrap_or(0)))
+            && let Some(inverse) =
+                normal_deltas.get(usize::from(joints.first().copied().unwrap_or(0)))
         {
             return SkinNormalTransform::Weighted(*inverse).apply(normal);
         }
@@ -4376,11 +4513,12 @@ impl CharacterAnimator {
     }
 
     fn skin_normal_transform(&self, joints: [u16; 4], weights: [f32; 4]) -> SkinNormalTransform {
+        let deltas = self.draw_deltas();
         let mut blended = Mat4::ZERO;
         let mut total = 0.0_f32;
         for (slot, weight) in joints.iter().zip(weights.iter()) {
             if *weight > 0.0
-                && let Some(delta) = self.deltas.get(usize::from(*slot))
+                && let Some(delta) = deltas.get(usize::from(*slot))
             {
                 // Matrix products are finite floating-point pose arithmetic.
                 #[expect(
@@ -4709,6 +4847,11 @@ impl CharacterAnimator {
                 (self.clip_index(name).unwrap_or(0), *once, *paused, 1.0)
             }
             PoseCue::Gait { name, speed_mps } => self.resolve_gait(name, *speed_mps),
+            PoseCue::ZombieGait {
+                speed_mps,
+                swing_progress: _,
+                flinch_progress: _,
+            } => self.resolve_gait(cue.clip_name().unwrap_or_default(), *speed_mps),
             // A scrub cue never advances on its own: `update_cued` eases its
             // time toward the authored fraction instead.
             PoseCue::Scrub { name, target: _ } => {
@@ -4923,26 +5066,32 @@ impl CharacterAnimator {
     /// Composes every node's local pose into a global transform, parents
     /// first.
     fn compose_globals(&mut self) {
+        Self::compose_pose(&self.rig, &self.pose, &mut self.node_globals);
+    }
+
+    fn compose_pose(rig: &Rig, pose: &[LocalTrs], node_globals: &mut [Mat4]) {
         // `glam` matrix multiplication is per-element f32 arithmetic with no
         // overflow or panic path; clippy cannot see that through the operator.
 
-        for node in &self.rig.order {
+        for node in &rig.order {
             let index = usize::from(*node);
-            let local = self
-                .pose
+            let local = pose
                 .get(index)
                 .copied()
                 .map_or(Mat4::IDENTITY, LocalTrs::matrix);
-            let global = match self.rig.parent.get(index).copied().flatten() {
-                Some(parent) => self
-                    .node_globals
-                    .get(usize::from(parent))
-                    .copied()
-                    .unwrap_or(Mat4::IDENTITY)
-                    .mul_mat4(&local),
-                None => local,
-            };
-            if let Some(slot) = self.node_globals.get_mut(index) {
+            let global = rig
+                .parent
+                .get(index)
+                .copied()
+                .flatten()
+                .map_or(local, |parent| {
+                    node_globals
+                        .get(usize::from(parent))
+                        .copied()
+                        .unwrap_or(Mat4::IDENTITY)
+                        .mul_mat4(&local)
+                });
+            if let Some(slot) = node_globals.get_mut(index) {
                 *slot = global;
             }
         }
@@ -4950,41 +5099,44 @@ impl CharacterAnimator {
 
     /// Computes each joint slot's model-space delta from the composed pose.
     fn compute_deltas(&mut self) {
-        let (mesh_rest, mesh_current, invertible) = match self.rig.mesh_node {
-            Some(node) => {
-                let index = usize::from(node);
-                let rest = self
-                    .rig
-                    .rest_global
-                    .get(index)
-                    .copied()
-                    .unwrap_or(Mat4::IDENTITY);
-                let current = self
-                    .node_globals
-                    .get(index)
-                    .copied()
-                    .unwrap_or(Mat4::IDENTITY);
-                let determinant = current.determinant();
-                (
-                    rest,
-                    current,
-                    determinant.is_finite() && determinant.abs() > 1.0e-12,
-                )
-            }
-            None => (Mat4::IDENTITY, Mat4::IDENTITY, true),
-        };
+        Self::compute_skin_deltas(
+            &self.rig,
+            &self.node_globals,
+            &mut self.deltas,
+            &mut self.normal_deltas,
+        );
+    }
+
+    fn compute_skin_deltas(
+        rig: &Rig,
+        node_globals: &[Mat4],
+        deltas: &mut [Mat4],
+        normal_deltas: &mut [Option<Mat4>],
+    ) {
+        let (mesh_rest, mesh_current, invertible) =
+            rig.mesh_node
+                .map_or((Mat4::IDENTITY, Mat4::IDENTITY, true), |node| {
+                    let index = usize::from(node);
+                    let rest = rig
+                        .rest_global
+                        .get(index)
+                        .copied()
+                        .unwrap_or(Mat4::IDENTITY);
+                    let current = node_globals.get(index).copied().unwrap_or(Mat4::IDENTITY);
+                    let determinant = current.determinant();
+                    (
+                        rest,
+                        current,
+                        determinant.is_finite() && determinant.abs() > 1.0e-12,
+                    )
+                });
         let mesh_current_inverse = mesh_current.inverse();
-        for slot in 0..self.rig.joint_nodes.len() {
-            let Some(node) = self.rig.joint_nodes.get(slot).copied() else {
-                continue;
-            };
-            let current = self
-                .node_globals
+        for (slot, &node) in rig.joint_nodes.iter().enumerate() {
+            let current = node_globals
                 .get(usize::from(node))
                 .copied()
                 .unwrap_or(Mat4::IDENTITY);
-            let rest_inverse = self
-                .rig
+            let rest_inverse = rig
                 .joint_rest_inverse
                 .get(slot)
                 .copied()
@@ -4997,10 +5149,10 @@ impl CharacterAnimator {
             } else {
                 Mat4::IDENTITY
             };
-            if let Some(delta_slot) = self.deltas.get_mut(slot) {
+            if let Some(delta_slot) = deltas.get_mut(slot) {
                 *delta_slot = delta;
             }
-            if let Some(normal_slot) = self.normal_deltas.get_mut(slot) {
+            if let Some(normal_slot) = normal_deltas.get_mut(slot) {
                 *normal_slot = super::normal::inverse_transpose(delta);
             }
         }
