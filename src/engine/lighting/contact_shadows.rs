@@ -1,6 +1,6 @@
 //! Movable contact-shadow admission and floor-footprint ranking.
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 use super::lightmap::LightmapTexel;
 use super::transport::TransportScene;
@@ -13,7 +13,7 @@ use crate::engine::spatial::{Aabb, Frustum};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ContactShadow {
     pub position_floor: [f32; 4],
-    pub half_height: [f32; 4],
+    pub radius_height: [f32; 4],
     pub incoming: [f32; 4],
     pub receiver_plane: [f32; 4],
 }
@@ -24,6 +24,8 @@ pub(in crate::engine) enum ContactProjection {
     Midpoint,
     /// A ground contact, projected only across the gap below the posed base.
     Base,
+    /// A tight footprint for small floor debris, fading close to its support.
+    Compact,
 }
 
 pub(in crate::engine) fn eligible_caster(
@@ -98,7 +100,9 @@ fn contact_shadow(
     } else {
         Vec3::Y
     };
-    let grounded = (1.0 - (minimum.y - floor_y).max(0.0) / 0.5).clamp(0.0, 1.0);
+    let compact = matches!(projection, ContactProjection::Compact);
+    let max_gap = if compact { 0.08 } else { 0.5 };
+    let grounded = (1.0 - (minimum.y - floor_y).max(0.0) / max_gap).clamp(0.0, 1.0);
     if grounded <= 0.0 {
         return None;
     }
@@ -118,11 +122,20 @@ fn contact_shadow(
     // A raised base can still cast away from the source across its air gap.
     let projection_y = match projection {
         ContactProjection::Midpoint => centre.y,
-        ContactProjection::Base => minimum.y,
+        ContactProjection::Base | ContactProjection::Compact => minimum.y,
     };
+    let height = (projection_y - floor_y).max(0.0);
+    let (minimum_radius, base_padding, spread) = if compact {
+        (0.004, 0.006, 0.05)
+    } else {
+        (0.05, 0.08, 0.15)
+    };
+    let padding = height.mul_add(spread, base_padding);
+    let radius_x = half.x.max(minimum_radius) + padding;
+    let radius_z = half.z.max(minimum_radius) + padding;
     Some(ContactShadow {
         position_floor: [centre.x, projection_y, centre.z, floor_y],
-        half_height: [half.x, half.z, minimum.y, maximum.y],
+        radius_height: [radius_x, radius_z, minimum.y, maximum.y],
         incoming: [direction.x, direction.y, direction.z, grounded],
         receiver_plane: [normal.x, normal.y, normal.z, -normal.dot(support)],
     })
@@ -151,9 +164,7 @@ fn contact_relevance(
     let height = (centre.y - support.y).max(0.0);
     let direction = Vec3::from_array(shadow.incoming[..3].try_into().ok()?);
     let projection = -direction * height / direction.y.max(0.35);
-    let radius = glam::Vec2::new(shadow.half_height[0], shadow.half_height[1])
-        .max(glam::Vec2::splat(0.05))
-        + glam::Vec2::splat(height.mul_add(0.15, 0.08));
+    let radius = Vec2::new(shadow.radius_height[0], shadow.radius_height[1]);
     let on_plane = |x: f32, z: f32| {
         let y = -(normal
             .x
@@ -226,12 +237,12 @@ fn contact_order(a: &(ContactShadow, f32), b: &(ContactShadow, f32)) -> std::cmp
     a.1.total_cmp(&b.1).then_with(|| {
         a.0.position_floor
             .iter()
-            .chain(&a.0.half_height)
+            .chain(&a.0.radius_height)
             .chain(&a.0.incoming)
             .zip(
                 b.0.position_floor
                     .iter()
-                    .chain(&b.0.half_height)
+                    .chain(&b.0.radius_height)
                     .chain(&b.0.incoming),
             )
             .map(|(left, right)| left.total_cmp(right))
