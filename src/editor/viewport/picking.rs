@@ -1,11 +1,12 @@
 //! Object identities attached to shared scene bounds and actual model triangles.
 
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 
 use crate::editor::document::ObjectId;
 use crate::engine::level::{LevelDef, LevelSurfaces, WallAxis, wall_solid_slices_profiled};
 use crate::engine::loader::PropCatalog;
 use crate::engine::props::PropAssets;
+use crate::engine::props::extractor_hood;
 use crate::engine::spatial::Aabb;
 
 #[path = "terrain_picking.rs"]
@@ -117,27 +118,18 @@ pub(super) fn objects(
             .and_then(|path| assets.resolve_placement(path, prop).ok());
         if let Some(asset) = model {
             let mut bounds = Aabb::EMPTY;
-            let triangles = asset
-                .model
-                .indices
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .filter_map(|[a, b, c]| {
-                    let transform = |vertex_index| {
-                        asset
-                            .model
-                            .vertices
-                            .get(usize::from(vertex_index))
-                            .map(|vertex| matrix.transform_point3(Vec3::from_array(vertex.pos)))
-                    };
-                    let triangle = [transform(*a)?, transform(*b)?, transform(*c)?];
-                    for position in triangle {
-                        bounds.expand(position.to_array());
-                    }
-                    Some(triangle)
-                })
-                .collect();
+            let mut triangles = Vec::new();
+            append_prop_triangles(&asset.model, matrix, &mut bounds, &mut triangles);
+            if let Some(duct) = extractor_hood::duct(prop)
+                && let Ok(stock) = assets.resolve(extractor_hood::DUCT_PATH)
+            {
+                append_prop_triangles(
+                    &stock.model,
+                    duct.world_transform(matrix),
+                    &mut bounds,
+                    &mut triangles,
+                );
+            }
             result.push(PickObject {
                 id: ObjectId::Prop(index),
                 bounds,
@@ -156,6 +148,34 @@ pub(super) fn objects(
     decal_objects(level, &mut result);
     gameplay_objects(level, catalog, assets, lighting, &mut result);
     result
+}
+
+fn append_prop_triangles(
+    model: &crate::engine::gltf::PropModel,
+    matrix: Mat4,
+    bounds: &mut Aabb,
+    triangles: &mut Vec<[Vec3; 3]>,
+) {
+    triangles.extend(
+        model
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter_map(|[a, b, c]| {
+                let transform = |index| {
+                    model
+                        .vertices
+                        .get(usize::from(index))
+                        .map(|vertex| matrix.transform_point3(Vec3::from_array(vertex.pos)))
+                };
+                let triangle = [transform(*a)?, transform(*b)?, transform(*c)?];
+                for position in triangle {
+                    bounds.expand(position.to_array());
+                }
+                Some(triangle)
+            }),
+    );
 }
 
 fn decal_objects(level: &LevelDef, result: &mut Vec<PickObject>) {

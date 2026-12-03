@@ -6105,6 +6105,40 @@
       }
     },
     {
+      "id": "home:extractor_hood",
+      "display_name": "Home Extractor Hood",
+      "asset_class": "environment",
+      "theme": "home",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/home/props/extractor_hood.glb",
+      "size": [
+        0.6,
+        0.43,
+        0.46
+      ],
+      "color": "#d7c9ae",
+      "category": "Furniture",
+      "solid": false,
+      "description": "Cream-enamel range hood for the Home Enamel Cooker. Adjust its chimney height in Properties."
+    },
+    {
+      "id": "home:extractor_hood_duct",
+      "display_name": "Home Extractor Hood Chimney",
+      "asset_class": "environment",
+      "theme": "home",
+      "asset_type": "mechanism",
+      "source": "file",
+      "model": "environments/home/props/extractor_hood_duct.glb",
+      "size": [
+        0.185,
+        1.0,
+        0.152
+      ],
+      "solid": false,
+      "description": "Internal chimney stock of the Home Extractor Hood."
+    },
+    {
       "id": "home:tex_backsplash_01",
       "display_name": "Home Ceramic Backsplash Texture",
       "asset_class": "environment",

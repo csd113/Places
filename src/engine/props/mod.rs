@@ -15,6 +15,7 @@
 //! draws normally and gets one developer warning naming the budget it breaks.
 
 pub(crate) mod catalog;
+pub(crate) mod extractor_hood;
 pub(crate) mod feltling_carry;
 pub(crate) mod feltling_costume;
 mod humanoid_motion;

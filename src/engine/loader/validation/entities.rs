@@ -2354,8 +2354,14 @@ pub(super) fn validate_spawns(level: &LevelDef, index: &LevelIndex<'_>) -> Resul
     for (i, template) in level.spawn_templates.iter().enumerate() {
         let id = template.id.trim();
         let context = format!("Spawn template {i} (`{id}`)");
-        if template.model.trim().is_empty() {
+        let model = template.model.trim();
+        if model.is_empty() {
             return Err(format!("{context} must reference a non-empty model id"));
+        }
+        if model == crate::engine::props::extractor_hood::MODEL {
+            return Err(format!(
+                "{context}: the Home Extractor Hood requires a static prop placement"
+            ));
         }
         if !template.scale.is_finite() || template.scale <= 0.0 {
             return Err(format!("{context} scale must be a finite positive number"));

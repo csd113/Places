@@ -187,6 +187,19 @@ impl BatchBuilder {
         builder
     }
 
+    fn for_duct(
+        asset: &crate::engine::props::LoadedPropAsset,
+        casts_static_lighting: bool,
+    ) -> Self {
+        let mut builder = Self::new(
+            &asset.model_path,
+            &asset.model,
+            asset.model.textures.clone(),
+        );
+        builder.casts_static_lighting = casts_static_lighting;
+        builder
+    }
+
     /// Append one fixed placement through its resolved lighting route.
     fn push_resolved_instance(
         &mut self,
@@ -550,11 +563,17 @@ use crate::engine::spatial::CellKey;
 type PropVariantKey = (String, std::collections::BTreeMap<u16, String>, Option<u32>);
 type PropVariantCache =
     std::collections::HashMap<PropVariantKey, Arc<crate::engine::props::LoadedPropAsset>>;
+type PropBatchKey = (PropVariantKey, CellKey, Option<u32>, bool);
 
 pub enum PropDraw {
     Hidden,
     Placeholder([f32; 3]),
-    Mesh(AdmittedProp),
+    Mesh(AdmittedPropAssembly),
+}
+
+pub struct AdmittedPropAssembly {
+    pub body: AdmittedProp,
+    pub duct: Option<Box<AdmittedProp>>,
 }
 
 pub struct AdmittedProp {
@@ -628,15 +647,36 @@ pub fn plan_prop_draws(
             let mesh_lightmapped = StaticPropReceiver::select(&asset.model, &bounds, lightmapped)
                 == StaticPropReceiver::Chart;
             let vertex_count = instance_vertex_count(&asset.model, mesh_lightmapped);
-            let casts_static_lighting = !claimed.contains(&source.model_path);
+            let hood_duct = crate::engine::props::extractor_hood::duct(prop);
+            let casts_static_lighting =
+                !claimed.contains(&source.model_path) && (hood_duct.is_none() || prop.occludes);
             // A resolved path reserves a model slot even when an individual
             // mesh exceeds a fresh batch's 16-bit address space.
             let _new_entry = models.insert(source.model_path.clone());
             if vertex_count > crate::engine::spatial::MAX_INDEX_VERTICES {
                 return PropDraw::Placeholder(entry.size);
             }
-            vertices = vertices.saturating_add(vertex_count);
-            PropDraw::Mesh(AdmittedProp {
+            let mut assembly_vertices = vertices.saturating_add(vertex_count);
+            let duct = if let Some(fit) = hood_duct {
+                let Some(mut draw) = admit_duct(
+                    fit,
+                    transform,
+                    assets,
+                    (assembly_vertices, &models),
+                    lightmapped,
+                ) else {
+                    return PropDraw::Placeholder(entry.size);
+                };
+                draw.casts_static_lighting = casts_static_lighting;
+                assembly_vertices = assembly_vertices
+                    .saturating_add(instance_vertex_count(&draw.asset.model, draw.lightmapped));
+                let _new_duct = models.insert(draw.asset.model_path.clone());
+                Some(Box::new(draw))
+            } else {
+                None
+            };
+            vertices = assembly_vertices;
+            let body = AdmittedProp {
                 // Material overrides preserve triangles. Share derived
                 // coarse boxes across all variants of the decoded source.
                 shadow_asset: source,
@@ -646,7 +686,8 @@ pub fn plan_prop_draws(
                 transform,
                 bounds,
                 lightmapped: mesh_lightmapped,
-            })
+            };
+            PropDraw::Mesh(AdmittedPropAssembly { body, duct })
         })
         .collect();
     PropDraws {
@@ -655,6 +696,48 @@ pub fn plan_prop_draws(
         models,
         lightmapped,
     }
+}
+
+fn admit_duct(
+    duct: crate::engine::props::extractor_hood::Duct,
+    body_transform: glam::Mat4,
+    assets: &mut crate::engine::props::PropAssets,
+    (vertices, models): (usize, &HashSet<String>),
+    lightmapped: bool,
+) -> Option<AdmittedProp> {
+    use crate::engine::level::{MAX_LEVEL_PROP_MODELS, MAX_LEVEL_PROP_VERTICES};
+    use crate::engine::props::extractor_hood::DUCT_PATH;
+
+    if !models.contains(DUCT_PATH) && models.len() >= MAX_LEVEL_PROP_MODELS {
+        return None;
+    }
+    let asset = assets
+        .resolve(DUCT_PATH)
+        .map_err(|error| assets.report_failure(DUCT_PATH, &error))
+        .ok()?;
+    let transform = duct.world_transform(body_transform);
+    let bounds = duct.bounds(body_transform);
+    let mesh_lightmapped =
+        StaticPropReceiver::select(&asset.model, &bounds, lightmapped) == StaticPropReceiver::Chart;
+    let count = instance_vertex_count(&asset.model, mesh_lightmapped);
+    if count > crate::engine::spatial::MAX_INDEX_VERTICES
+        || vertices.saturating_add(count) > MAX_LEVEL_PROP_VERTICES
+    {
+        return None;
+    }
+    Some(AdmittedProp {
+        shadow_asset: Arc::clone(&asset),
+        asset,
+        casts_static_lighting: true,
+        variant_key: (
+            DUCT_PATH.to_owned(),
+            std::collections::BTreeMap::new(),
+            None,
+        ),
+        transform,
+        bounds,
+        lightmapped: mesh_lightmapped,
+    })
 }
 
 /// Batches the admitted real meshes for the requested lighting pass.
@@ -674,12 +757,22 @@ pub(super) fn build_prop_batches(
     let (mut plan, defer_static_lighting, neutral) = mode.into_options();
     let grid = spatial_cell_grid(level);
     let mut builders: Vec<PlannedBatch> = Vec::new();
-    let mut index_by_batch: HashMap<(PropVariantKey, CellKey, Option<u32>), usize> = HashMap::new();
+    let mut index_by_batch: HashMap<PropBatchKey, usize> = HashMap::new();
 
-    for (prop_index, (prop, placement)) in level.props.iter().zip(&draws.placements).enumerate() {
-        let PropDraw::Mesh(draw) = placement else {
-            continue;
-        };
+    for (prop_index, prop, draw, is_duct) in level
+        .props
+        .iter()
+        .zip(&draws.placements)
+        .enumerate()
+        .filter_map(|(index, (prop, placement))| match placement {
+            PropDraw::Mesh(mesh) => Some((index, prop, mesh)),
+            PropDraw::Hidden | PropDraw::Placeholder(_) => None,
+        })
+        .flat_map(|(index, prop, mesh)| {
+            std::iter::once((index, prop, &mesh.body, false))
+                .chain(mesh.duct.as_deref().map(|duct| (index, prop, duct, true)))
+        })
+    {
         let asset = &draw.asset;
         let lightmapped = plan.is_some() && draw.lightmapped;
         let cell = grid.cell_of(draw.bounds.centre());
@@ -689,7 +782,12 @@ pub(super) fn build_prop_batches(
         // are `GL_UNSIGNED_SHORT` offsets into the batch's own vertex list, so a
         // cell holding hundreds of instances has to become several batches.
         let light_control = prop.light_control_index(level.ceiling_lights.len(), prop_index);
-        let key = (draw.variant_key.clone(), cell, light_control);
+        let key = (
+            draw.variant_key.clone(),
+            cell,
+            light_control,
+            draw.casts_static_lighting,
+        );
         let batch_index = match index_by_batch.get(&key).copied() {
             Some(index)
                 if builders
@@ -699,8 +797,11 @@ pub(super) fn build_prop_batches(
                 index
             }
             _ => {
-                let builder =
-                    BatchBuilder::for_prop(asset, prop, light_control, draw.casts_static_lighting);
+                let builder = if is_duct {
+                    BatchBuilder::for_duct(asset, draw.casts_static_lighting)
+                } else {
+                    BatchBuilder::for_prop(asset, prop, light_control, draw.casts_static_lighting)
+                };
                 builders.push(PlannedBatch::new(builder, &asset.model, plan.is_none()));
                 let index = builders.len().saturating_sub(1);
                 let _previous_value = index_by_batch.insert(key.clone(), index);
@@ -715,7 +816,15 @@ pub(super) fn build_prop_batches(
             (draw.transform, Arc::clone(asset), draw.bounds),
             lighting,
             plan.as_deref_mut(),
-            (defer_static_lighting, neutral, catalog.tint(&prop.model)),
+            (
+                defer_static_lighting,
+                neutral,
+                if is_duct {
+                    None
+                } else {
+                    catalog.tint(&prop.model)
+                },
+            ),
             reuse.is_some(),
         );
     }

@@ -24,6 +24,7 @@ pub(super) fn validate_props(level: &LevelDef) -> Result<(), String> {
         if prop.scale <= 0.0 {
             return Err(format!("Prop {i} scale must be positive"));
         }
+        crate::engine::props::extractor_hood::validate_placement(i, prop)?;
         if let Some(size) = prop.size
             && !size.iter().all(|v| v.is_finite() && *v > 0.0)
         {

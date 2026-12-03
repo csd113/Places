@@ -2097,6 +2097,10 @@ pub(crate) fn companion_models<'a>(
     crate::engine::physics::prop_fracture::dependency_paths(level)
         .chain(costumes)
         .chain(motions)
+        .chain(
+            crate::engine::props::extractor_hood::present(level)
+                .then_some(crate::engine::props::extractor_hood::DUCT_PATH),
+        )
 }
 
 fn collect_dependencies(
@@ -2129,6 +2133,9 @@ fn collect_dependencies(
         add(DependencyKind::Model, &path)?;
     }
     collect_fixed_runtime_dependencies(level, catalog, assets.root(), &mut add)?;
+    if crate::engine::props::extractor_hood::present(level) {
+        validate_hood_assets(assets)?;
+    }
     if crate::engine::electrical_panel::present(level) {
         let mut models = crate::engine::props::PropAssets::with_root(assets.root());
         for path in crate::engine::electrical_panel::asset_paths() {
@@ -2204,6 +2211,26 @@ fn collect_dependencies(
         )?;
     }
     Ok(identities.into_values().flatten().collect())
+}
+
+fn validate_hood_assets(assets: &AssetInputs) -> Result<(), String> {
+    use crate::engine::props::extractor_hood as hood;
+    let catalog = assets.catalog().assets();
+    for (id, path, placeable) in [
+        (hood::MODEL, hood::BODY_PATH, true),
+        (hood::DUCT_ID, hood::DUCT_PATH, false),
+    ] {
+        if catalog.get(id).is_none_or(|entry| {
+            entry.model.as_deref() != Some(path) || entry.is_placeable() != placeable
+        }) {
+            return Err(format!(
+                "Extractor hood stock '{id}' needs its catalog entry for '{path}'"
+            ));
+        }
+    }
+    hood::validate_models(&mut crate::engine::props::PropAssets::with_root(
+        assets.root(),
+    ))
 }
 
 fn collect_fixed_runtime_dependencies(
