@@ -73,9 +73,14 @@ fn retired_carry_actor_reset_restores_interaction_navigation_and_empty_hands() -
     let handle = world.handle_of("caretaker").ok_or("missing caretaker")?;
     world.confirm_handoff("caretaker", "requested");
     move_caretaker(&mut world, &WalkableFloor::from_level(&level));
+    assert_eq!(
+        aimed_at(&world, 6.0),
+        Some("caretaker"),
+        "ordinary movement must publish the caretaker at the destination"
+    );
     assert!(
-        aimed_at(&world, 6.0).is_some() && aimed_at(&world, 0.0).is_none(),
-        "ordinary movement must publish the departed aim proxy before reset"
+        aimed_at(&world, 0.0).is_none(),
+        "ordinary movement must clear the authored aim position before reset"
     );
     world.confirm_carry_retired("caretaker");
     assert!(
@@ -130,8 +135,7 @@ fn aimed_at(world: &EntityWorld, x: f32) -> Option<&str> {
         .map(|item| item.id.as_str())
 }
 
-// Two real movement ticks reproduce the stale reset proxy without assets,
-// navigation baking or a GPU. The existing reset test now covers this boundary.
+// Run the ordinary sequence so the reset begins with a displaced aim proxy.
 fn move_caretaker(world: &mut EntityWorld, floor: &WalkableFloor) {
     let report = world.dispatch_on(
         "caretaker",
@@ -142,22 +146,25 @@ fn move_caretaker(world: &mut EntityWorld, floor: &WalkableFloor) {
     );
     assert_eq!(report.sequences_started, 1);
     let index = CollisionIndex::empty();
-    for _ in 0_u8..2 {
-        let _tick = world.tick(&WorldContext {
-            player_walk_speed: 3.75,
-            delta_seconds: 1.0,
-            feet_from: Vec3::ZERO,
-            feet: Vec3::ZERO,
-            eye: Vec3::new(0.0, 1.6, 0.0),
-            body_height: 1.8,
-            body_half: crate::engine::collision::PLAYER_RADIUS,
-            form_model: None,
-            walls: &[],
-            index: &index,
-            floor,
-            nav: None,
-        });
-    }
+    let context = WorldContext {
+        player_walk_speed: 3.75,
+        delta_seconds: 0.05,
+        feet_from: Vec3::ZERO,
+        feet: Vec3::ZERO,
+        eye: Vec3::new(0.0, 1.6, 0.0),
+        body_height: 1.8,
+        body_half: crate::engine::collision::PLAYER_RADIUS,
+        form_model: None,
+        walls: &[],
+        index: &index,
+        floor,
+        nav: None,
+    };
+    // The six-metre route at 3 m/s needs two seconds plus a completion tick.
+    assert!(
+        (0_u8..48).any(|_| world.tick(&context).sequences_completed == 1),
+        "the caretaker must finish the leave sequence"
+    );
 }
 
 // Repeated pickup/putdown must reuse one key and reset to the original source

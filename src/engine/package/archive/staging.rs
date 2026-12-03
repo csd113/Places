@@ -56,15 +56,9 @@ impl OwnedStaging {
 
     /// Creates subdirectories for path-only writers. Unix records their
     /// identities so cleanup can refuse an unrecorded directory.
+    #[cfg(unix)]
     pub fn create_directories(&self, relative: &Path) -> Result<(), String> {
-        #[cfg(unix)]
-        {
-            self.owned.create_directories(relative)
-        }
-        #[cfg(not(unix))]
-        {
-            std::fs::create_dir_all(self.path.join(relative)).map_err(|error| error.to_string())
-        }
+        self.owned.create_directories(relative)
     }
 
     /// Opens a completed ordinary build inside the owned root. Unix unlinks
