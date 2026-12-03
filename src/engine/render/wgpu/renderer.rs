@@ -1004,9 +1004,7 @@ pub struct WgpuRenderer {
     )>,
     /// The live dynamic objects one door draws: its static frame and its leaf.
     door_objects: Vec<DoorDraw>,
-    elevator_models: Vec<Option<crate::engine::render::common::elevators::Models>>,
-    elevator_lights: crate::engine::render::common::DynamicLightSet,
-    elevator_objects: Vec<Vec<DynamicId>>,
+    elevator_draws: crate::engine::render::common::elevators::Draws,
     electrical_panel_draws: crate::engine::render::common::electrical_panels::Draws,
     /// Every switchable fixture's runtime bindings: the baked light it drives
     /// and the material slot of its luminous face.
@@ -1534,9 +1532,7 @@ impl WgpuRenderer {
             effects_scene_pipeline: None,
             door_sources: Vec::new(),
             door_objects: Vec::new(),
-            elevator_models: Vec::new(),
-            elevator_lights: crate::engine::render::common::DynamicLightSet::new(),
-            elevator_objects: Vec::new(),
+            elevator_draws: crate::engine::render::common::elevators::Draws::default(),
             electrical_panel_draws:
                 crate::engine::render::common::electrical_panels::Draws::default(),
             switchable_lights: Vec::new(),
@@ -2758,10 +2754,8 @@ impl WgpuRenderer {
         self.effects = EffectScene::new();
         self.prop_assets = crate::engine::props::PropAssets::load_default();
         self.runtime_objects.clear();
-        self.elevator_models.clear();
+        self.elevator_draws = crate::engine::render::common::elevators::Draws::default();
         self.electrical_panel_draws.clear();
-        self.elevator_lights = crate::engine::render::common::DynamicLightSet::new();
-        self.elevator_objects.clear();
         self.door_sources.clear();
         self.door_objects.clear();
         self.switchable_lights.clear();
@@ -2827,6 +2821,7 @@ impl WgpuRenderer {
             return 0;
         }
         self.dynamic.clear_all();
+        self.elevator_draws.clear_instances();
         self.electrical_panel_draws.clear();
         // The wipe removed every runtime-spawned object with the scene; their
         // keys must not resolve to a new object later.
@@ -2855,20 +2850,12 @@ impl WgpuRenderer {
         level: &crate::engine::level::LevelDef,
         materials: &crate::engine::materials::MaterialTable,
     ) {
-        self.elevator_models = level
-            .elevators
-            .iter()
-            .map(|e| {
-                crate::engine::render::common::elevators::models(
-                    &self.prop_catalog,
-                    &mut self.prop_assets,
-                    e,
-                )
-                .map_err(|error| logging::warn(format!("[elevators] {}: {error}", e.id)))
-                .ok()
-            })
-            .collect();
-        self.elevator_objects.clear();
+        self.elevator_draws.prepare(
+            &self.prop_catalog,
+            &mut self.prop_assets,
+            level,
+            self.dynamic_transport.as_deref(),
+        );
         self.door_sources.clear();
         self.door_objects.clear();
         if level.doors.is_empty() {
@@ -2978,95 +2965,7 @@ impl WgpuRenderer {
 
     /// Publishes cabin and sliding-leaf transforms from authoritative gameplay poses.
     pub fn sync_elevators(&mut self, elevators: &[crate::engine::elevator::Elevator]) {
-        let mut spawned = false;
-        self.elevator_lights = crate::engine::render::common::DynamicLightSet::new();
-        for (index, elevator) in elevators.iter().enumerate() {
-            let Some(models) = self.elevator_models.get(index).and_then(Option::as_ref) else {
-                continue;
-            };
-            for light in crate::engine::render::common::elevators::cabin_lights(elevator) {
-                let _accepted = self.elevator_lights.insert(light);
-            }
-            let parts = crate::engine::render::common::elevators::parts(elevator);
-            let existing = self.elevator_objects.get(index).filter(|ids| {
-                ids.len() == parts.len() && ids.iter().all(|id| self.dynamic.get(*id).is_some())
-            });
-            if let Some(ids) = existing {
-                for (id, (part, position)) in ids.iter().zip(&parts) {
-                    let _changed = self.dynamic.set_transform(*id, *position, 0.0, 1.0);
-                    let _receiver_set =
-                        crate::engine::render::common::elevators::set_landing_receiver(
-                            &mut self.dynamic,
-                            *id,
-                            elevator,
-                            *part,
-                            *position,
-                        );
-                }
-            } else {
-                spawned = true;
-                if let Some(old) = self.elevator_objects.get_mut(index) {
-                    for id in old.drain(..) {
-                        let _removed = self.dynamic.despawn(id);
-                    }
-                }
-                let mut ids = Vec::new();
-                for (part, position) in &parts {
-                    let Some(model) = models.model(*part, elevator.at) else {
-                        continue;
-                    };
-                    let part_name = match part {
-                        crate::engine::render::common::elevators::Part::Cabin(_) => "cabin",
-                        crate::engine::render::common::elevators::Part::Frame => "frame",
-                        crate::engine::render::common::elevators::Part::Leaf => "leaf",
-                    };
-                    let key = if let crate::engine::render::common::elevators::Part::Cabin(
-                        landing,
-                    ) = part
-                    {
-                        format!("elevator:{index}:{part_name}:{landing}")
-                    } else {
-                        format!("elevator:{index}:{part_name}")
-                    };
-                    if let Some(mesh) = self.dynamic.register_model(
-                        &key,
-                        model,
-                        model.textures.clone(),
-                        &model
-                            .submeshes
-                            .iter()
-                            .map(|sub| sub.alpha)
-                            .collect::<Vec<_>>(),
-                    ) && let Some(id) = self.dynamic.spawn_registered(
-                        mesh,
-                        *position,
-                        SpawnOrientation {
-                            base_rotation: glam::Quat::from_rotation_y(
-                                elevator.def.rotation_degrees.to_radians(),
-                            ),
-                            spin_axis: [0.0, 1.0, 0.0],
-                        },
-                        0.0,
-                        1.0,
-                    ) {
-                        let _receiver_set =
-                            crate::engine::render::common::elevators::set_landing_receiver(
-                                &mut self.dynamic,
-                                id,
-                                elevator,
-                                *part,
-                                *position,
-                            );
-                        ids.push(id);
-                    }
-                }
-                if let Some(slot) = self.elevator_objects.get_mut(index) {
-                    *slot = ids;
-                } else {
-                    self.elevator_objects.push(ids);
-                }
-            }
-        }
+        let spawned = self.elevator_draws.sync(&mut self.dynamic, elevators);
         if !elevators.is_empty() && (spawned || self.world_dynamic.is_none()) {
             // Publish actual receiver samples before the first upload, avoiding
             // a one-frame ambient flash on new/arriving closed doors.
@@ -6426,11 +6325,15 @@ impl WgpuRenderer {
             self.encode_flashlight_shadow(&mut encoder);
             let _submission = self.queue.submit([encoder.finish()]);
         }
-        let mut attached_lights = self.characters.dynamic_lights().clone();
-        for light in self.elevator_lights.lights() {
-            let _accepted = attached_lights.insert(light.clone());
-        }
-        let lights = DynamicLightsUniform::with_flashlight(&attached_lights, self.flashlight);
+        // Character and elevator keys have separate namespaces. Keep their
+        // existing packing order and cap without cloning either light set.
+        let attached_lights = self
+            .characters
+            .dynamic_lights()
+            .lights()
+            .iter()
+            .chain(self.elevator_draws.lights());
+        let lights = DynamicLightsUniform::with_flashlight(attached_lights, self.flashlight);
         if plane_index.is_some() {
             if let Some(pipeline) = self.capture_pipeline.as_mut() {
                 pipeline.update_light_uniform(&self.queue, &lights);
