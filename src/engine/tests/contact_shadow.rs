@@ -127,3 +127,36 @@ fn posed_contact_stays_at_the_base_and_projects_only_across_an_air_gap() -> Resu
     );
     Ok(())
 }
+
+// A casing must use its own bounds instead of inheriting the large-prop radius
+// floor. The same fixture checks stationary and airborne inputs plus an ordinary
+// debris control without assets, a map bake or a GPU.
+#[test]
+fn compact_debris_contact_stays_small_and_fades_close_to_the_floor() -> Result<(), String> {
+    let level = contact_level()?;
+    let surfaces = LevelSurfaces::new(&level);
+    let debris = |bottom, projection| {
+        contact_shadow(
+            Aabb {
+                min: [-0.008, bottom, -0.012],
+                max: [0.008, bottom + 0.016, 0.012],
+            },
+            &surfaces,
+            [0.6, 0.8, 0.0],
+            projection,
+        )
+    };
+    let resting = debris(0.0, ContactProjection::Compact).ok_or("lost settled casing")?;
+    let moving = debris(0.04, ContactProjection::Compact).ok_or("lost low bouncing casing")?;
+    let ordinary = debris(0.04, ContactProjection::Midpoint).ok_or("lost ordinary debris")?;
+    assert!((resting.radius_height[0] - 0.014).abs() < 1.0e-6);
+    assert!((resting.radius_height[1] - 0.018).abs() < 1.0e-6);
+    assert!(resting.position_floor[1].abs() < 1.0e-6);
+    assert!((moving.radius_height[0] - 0.016).abs() < 1.0e-6);
+    assert!((moving.position_floor[1] - 0.04).abs() < 1.0e-6);
+    assert!((moving.incoming[3] - 0.5).abs() < 1.0e-6);
+    assert!(debris(0.081, ContactProjection::Compact).is_none());
+    assert!((ordinary.radius_height[0] - 0.1372).abs() < 1.0e-6);
+    assert!((ordinary.incoming[3] - 0.92).abs() < 1.0e-6);
+    Ok(())
+}

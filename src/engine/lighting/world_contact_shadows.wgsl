@@ -10,7 +10,7 @@ fn movable_contact_visibility(in: VsOut, normal: vec3<f32>) -> f32 {
         let height = max(shadow.position_floor.y - shadow.position_floor.w, 0.0);
         let projection = -shadow.incoming.xz * height / max(shadow.incoming.y, 0.35);
         let offset = in.world_position.xz - shadow.position_floor.xz - projection;
-        let radius = max(shadow.half_height.xy, vec2<f32>(0.05)) + vec2<f32>(0.08 + height * 0.15);
+        let radius = shadow.radius_height.xy;
         let elliptical = offset / radius;
         let footprint = exp(-2.0 * dot(elliptical, elliptical));
         // Bound the formerly infinite Gaussian before doing any ray work.

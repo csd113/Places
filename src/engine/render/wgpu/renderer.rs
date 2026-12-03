@@ -5664,10 +5664,16 @@ impl WgpuRenderer {
                 )
             })
             .map(|object| {
+                let projection =
+                    if object.model_path() == crate::engine::rules::pistol::CASING_MODEL {
+                        ContactProjection::Compact
+                    } else {
+                        ContactProjection::Midpoint
+                    };
                 (
                     object.world_bounds(),
                     object.entity_lighting().and_then(|sample| sample.prepared),
-                    ContactProjection::Midpoint,
+                    projection,
                 )
             });
         let characters = self
@@ -8033,7 +8039,7 @@ impl WgpuRenderer {
                 "movable_visibility": self.dynamic_visibility.stats(),
                 "movable_visibility_error": self.dynamic_visibility_error,
                 "contact_subjects": self.contact_shadow_count,
-                "contact_uniforms": self.contact_shadows.get(..self.contact_shadow_count).unwrap_or(&[]).iter().map(|shadow| serde_json::json!({"position_floor":shadow.position_floor,"half_height":shadow.half_height,"incoming":shadow.incoming,"receiver_plane":shadow.receiver_plane})).collect::<Vec<_>>(),
+                "contact_uniforms": self.contact_shadows.get(..self.contact_shadow_count).unwrap_or(&[]).iter().map(|shadow| serde_json::json!({"position_floor":shadow.position_floor,"radius_height":shadow.radius_height,"incoming":shadow.incoming,"receiver_plane":shadow.receiver_plane})).collect::<Vec<_>>(),
                 "contact_shadows": self.contact_shadows.get(..self.contact_shadow_count).unwrap_or(&[]).iter().map(|shadow| shadow.position_floor).collect::<Vec<_>>(),
                 "entity_uniform_bytes": std::mem::size_of::<EnvironmentUniform>(),
             },

@@ -71,7 +71,7 @@ fn hidden_insertions_cannot_displace_nearby_contact_and_ties_are_stable() -> Res
     let eye = Vec3::new(0.8, 0.8, 0.8);
     let make = |x: f32| ContactShadow {
         position_floor: [x, 0.2, 0.0, 0.0],
-        half_height: [0.1, 0.1, 0.0, 0.4],
+        radius_height: [0.21, 0.21, 0.0, 0.4],
         incoming: [0.0, 1.0, 0.0, 1.0],
         receiver_plane: [0.0, 1.0, 0.0, 0.0],
     };
