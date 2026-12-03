@@ -1,6 +1,7 @@
 //! Single-player input and presentation adapters for the starter pistol.
 use super::{Game, player_colour::PlayerColour};
 use crate::engine::{
+    audio::{AudioBus, AudioSystem, PlayRequest, SourceId, TimeDomain},
     physics::ItemWorld,
     render::{DrawableSize, RenderCamera, Renderer},
     rules::pistol::{self, MagazineState, ReloadCues, Trigger},
@@ -59,13 +60,8 @@ impl Cue {
         }
     }
 
-    pub(crate) fn play(
-        self,
-        audio: &mut crate::engine::audio::AudioSystem,
-        position: Option<Vec3>,
-    ) -> bool {
-        use crate::engine::audio::{AudioBus, PlayRequest, SourceId, TimeDomain};
-        let (offset, slots) = match self {
+    const fn slots(self) -> (u64, u64) {
+        match self {
             Self::Fire => (0, 3),
             Self::Empty => (3, 1),
             Self::MagazineOut => (4, 1),
@@ -74,24 +70,60 @@ impl Cue {
             Self::Impact => (7, 2),
             Self::Pickup => (9, 1),
             Self::Casing => (10, 2),
-        };
-        let cue = self.id();
-        let sources = (0..slots).map(|slot| {
-            SourceId(
-                u64::MAX
-                    .saturating_sub(400)
-                    .saturating_sub(offset)
-                    .saturating_sub(slot),
-            )
-        });
-        let Some(source) = sources
-            .into_iter()
-            .find(|source| !audio.source_playing(*source, cue))
+        }
+    }
+}
+
+const PISTOL_SOURCE_BASE: u64 = u64::MAX - 400;
+const PISTOL_SOURCE_COUNT: usize = 12;
+
+#[derive(Clone, Copy)]
+enum PistolSoundOrigin {
+    Listener,
+    World(Vec3),
+}
+
+/// Keeps each bounded one-shot slot resolvable for its lifetime. These
+/// application-owned IDs do not refer to entities the mixer can follow.
+#[derive(Default)]
+pub(super) struct PistolAudio {
+    positions: [Option<PistolSoundOrigin>; PISTOL_SOURCE_COUNT],
+}
+
+impl PistolAudio {
+    fn slot(source: SourceId) -> Option<usize> {
+        usize::try_from(PISTOL_SOURCE_BASE.checked_sub(source.0)?).ok()
+    }
+
+    fn remember_position(&mut self, source: SourceId, position: Option<Vec3>) {
+        if let Some(slot) = Self::slot(source).and_then(|index| self.positions.get_mut(index)) {
+            *slot = Some(position.map_or(PistolSoundOrigin::Listener, PistolSoundOrigin::World));
+        }
+    }
+
+    pub(super) fn position(&self, source: SourceId, listener: Vec3) -> Option<Vec3> {
+        match self.positions.get(Self::slot(source)?)?.as_ref()? {
+            PistolSoundOrigin::Listener => Some(listener),
+            PistolSoundOrigin::World(point) => Some(*point),
+        }
+    }
+
+    pub(super) fn play(
+        &mut self,
+        audio: &mut AudioSystem,
+        cue: Cue,
+        position: Option<Vec3>,
+    ) -> bool {
+        let id = cue.id();
+        let (offset, count) = cue.slots();
+        let Some(source) = (offset..offset.saturating_add(count))
+            .filter_map(|slot| PISTOL_SOURCE_BASE.checked_sub(slot).map(SourceId))
+            .find(|source| !audio.source_playing(*source, id))
         else {
             return false;
         };
-        audio.play(
-            cue,
+        let played = audio.play(
+            id,
             PlayRequest {
                 source: Some(source),
                 position,
@@ -100,9 +132,17 @@ impl Cue {
                 bus: AudioBus::Effects,
                 ..PlayRequest::default()
             },
-        )
+        );
+        if played {
+            self.remember_position(source, position);
+        }
+        played
     }
 }
+
+#[cfg(test)]
+#[path = "tests/pistol_audio.rs"]
+mod pistol_audio_tests;
 
 impl Game {
     pub(crate) fn begin_pistol_reload(&mut self) -> bool {
