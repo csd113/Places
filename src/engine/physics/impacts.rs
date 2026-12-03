@@ -73,6 +73,7 @@ pub enum ImpactAudio {
     Surface,
     BottleGlass,
     ReplacedByShatter,
+    PistolCasing,
 }
 
 pub(super) struct QueuedImpact {

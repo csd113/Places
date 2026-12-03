@@ -86,6 +86,12 @@ impl Viewport {
             .as_ref()
             .and_then(|session| session.flashlight_status())
     }
+    pub fn runtime_pistol_ammo(&self) -> Option<crate::engine::rules::pistol::AmmoReadout> {
+        self.testing
+            .session
+            .as_ref()
+            .and_then(|session| session.pistol_ammo())
+    }
     pub fn runtime_status(&self) -> Option<&str> {
         self.testing
             .failure

@@ -1064,6 +1064,7 @@ impl FrameLoop<'_> {
         // map-authored actions. `window_focused` gates the key the same way it
         // gates relative mouse mode.
         self.dispatch_player_interactions();
+        self.advance_pistol();
         self.dispatch_dev_interactions();
         self.reconcile_cinematic_input();
         self.reconcile_gameplay_reset();
@@ -1157,7 +1158,9 @@ impl FrameLoop<'_> {
             self.checkpoints.pending = None;
             self.checkpoints.request = None;
             self.checkpoints.last_requested = None;
-            self.renderer.clear_blood();
+            self.items
+                .pistol
+                .reset(self.renderer, &mut self.items.world);
             self.clear_mannequin_pins();
             self.reset_carry_assemblies();
             if self.menu_world() {
@@ -1251,6 +1254,9 @@ impl FrameLoop<'_> {
         {
             crate::engine::logging::warn_once("companion-tool", problem);
         }
+        self.items
+            .pistol
+            .sync_npcs(self.game.entities(), self.renderer);
         self.update_carry_contacts(visual_delta);
         self.update_carry_attachments(visual_delta);
         // Publish every final pose once. Water, props and characters observe
@@ -1589,6 +1595,28 @@ impl FrameLoop<'_> {
                 crate::engine::entities::WorldCommand::Blood { emission } => {
                     self.renderer.set_blood_enabled(self.settings.blood);
                     self.renderer.emit_blood(emission);
+                }
+                crate::engine::entities::WorldCommand::NpcPistolShot {
+                    source,
+                    target,
+                    origin,
+                    aim,
+                } => {
+                    let audio = &mut self.audio.system;
+                    crate::game::pistol::npc_shot(
+                        self.renderer,
+                        &mut self.items.world,
+                        &source,
+                        origin,
+                        aim,
+                        |cue, position| {
+                            let _played = cue.play(audio, position);
+                        },
+                    );
+                    if self.trace.will_record("npc_pistol_shot") {
+                        self.trace.record("npc_pistol_shot", self.load_generation,
+                            &serde_json::json!({"source":source,"target":target,"origin":origin,"aim":aim}).to_string());
+                    }
                 }
                 crate::engine::entities::WorldCommand::PlayerForm { model, scale } => {
                     self.apply_player_form(model, scale);
@@ -4496,6 +4524,12 @@ impl FrameLoop<'_> {
 
     fn trace_communication(&self, fields: &mut serde_json::Map<String, serde_json::Value>) {
         drop(fields.insert(
+            "pistol".into(),
+            serde_json::json!({
+                "ammo": self.game.pistol_hud_ammo(), "decals":self.renderer.pistol_diagnostics()
+            }),
+        ));
+        drop(fields.insert(
             "item_hint".into(),
             serde_json::json!({
                 "held_movement_blocked": self.items.world.held_movement_blocked(),
@@ -5013,8 +5047,17 @@ impl FrameLoop<'_> {
         cam_pitch: f32,
     ) {
         let flashlight_lit = self.flashlight_is_lit();
+        let pistol_ammo = self.game.pistol_ammo();
         let health_settings = self.game.health_settings();
         ui::append_player_health(self.ui_scratch, self.game.player_health(), health_settings);
+        if let Some(ammo) = pistol_ammo {
+            ui::append_pistol_ammo(
+                self.ui_scratch,
+                ammo,
+                self.game.player_health(),
+                health_settings,
+            );
+        }
         ui::append_flashlight_status(self.ui_scratch, health_settings, flashlight_lit);
         if let Some(subtitle) = self.game.entities().encounter_subtitle() {
             ui::draw_text(self.ui_scratch, subtitle, 160.0, 235.0, 1.0, [1.0; 3]);

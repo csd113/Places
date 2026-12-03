@@ -604,7 +604,11 @@ pub fn plan_prop_draws(
         .map(|prop| {
             // Dynamic placements draw at their live pose. Shadow-only
             // characters also have their own draw path.
-            if prop.shadow_only || prop.float.is_some() || prop.is_physics_movable() {
+            if prop.shadow_only
+                || prop.float.is_some()
+                || prop.is_physics_movable()
+                || crate::engine::rules::pistol::is_pickup(level, prop)
+            {
                 return PropDraw::Hidden;
             }
             let entry = catalog.get(&prop.model);

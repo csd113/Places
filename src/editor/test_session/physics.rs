@@ -199,6 +199,9 @@ impl PreparedPhysics {
             }
             ImpactAudio::ReplacedByShatter => witness.replaced = witness.replaced.saturating_add(1),
             ImpactAudio::Surface => {}
+            ImpactAudio::PistolCasing => {
+                let _played = crate::game::pistol::Cue::Casing.play(audio, Some(impact.position));
+            }
         });
         for recovery in self.world.take_recoveries() {
             if recovery.outcome == crate::engine::physics::RecoveryOutcome::Suspended {

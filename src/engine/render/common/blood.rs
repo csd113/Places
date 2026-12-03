@@ -7,10 +7,17 @@ use super::{
     dynamic::{DynamicId, DynamicScene},
     effects::EffectVertex,
 };
-use crate::engine::{lighting::transport::TransportScene, spatial::Aabb};
+use crate::engine::{
+    level::{ComponentDef, LevelDef, LevelSurfaces},
+    lighting::transport::TransportScene,
+    loader::PropCatalog,
+    props::{LoadedPropAsset, PropAssets},
+    spatial::Aabb,
+};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 pub const MAX_MARKS: usize = 256;
 pub const MAX_DROPS: usize = 96;
@@ -18,6 +25,8 @@ pub const MAX_REQUESTS: usize = 8;
 pub const MAX_VERTICES: usize = 8192;
 const MARK_SECONDS: f32 = 30.0;
 const DROP_SECONDS: f32 = 2.0;
+pub const MAX_PISTOL_MARKS: usize = 30;
+const PISTOL_MARK_RADIUS: f32 = 0.038;
 
 /// One finite, at most twelve-metre impact segment. Zero drops makes a mark only.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -58,6 +67,118 @@ struct Mark {
     age: f32,
     side: f32,
 }
+struct PistolMark {
+    mark: Mark,
+    uv: Vec<[f32; 2]>,
+    serial: u64,
+}
+
+/// Nearest visible surface and identities used by the game's health authority.
+pub struct ShotImpact {
+    pub position: Vec3,
+    pub character: Option<String>,
+    pub(crate) dynamic: Option<DynamicId>,
+    pub(crate) item_key: Option<u64>,
+    pub(crate) world_triangle: Option<[Vec3; 3]>,
+}
+
+pub struct StaticPistolTarget {
+    id: String,
+    transform: glam::Mat4,
+    bounds: Aabb,
+    asset: Arc<LoadedPropAsset>,
+}
+
+impl StaticPistolTarget {
+    pub fn from_level(
+        level: &LevelDef,
+        catalog: &PropCatalog,
+        assets: &mut PropAssets,
+    ) -> Vec<Self> {
+        let damageable = |prop: &crate::engine::level::PropDef| {
+            !prop.shadow_only
+                && prop.float.is_none()
+                && !prop.is_physics_movable()
+                && prop.components.iter().any(|component| {
+                    matches!(
+                        component,
+                        ComponentDef::Health {
+                            immortal: false,
+                            max_hp: _,
+                            starting_hp: _,
+                        }
+                    )
+                })
+        };
+        if !level.tools.pistol || !level.props.iter().any(damageable) {
+            return Vec::new();
+        }
+        let surfaces = LevelSurfaces::new(level);
+        level
+            .props
+            .iter()
+            .zip(level.prop_instance_ids())
+            .filter(|(prop, _)| damageable(prop))
+            .filter_map(|(prop, id)| {
+                let path = catalog.get(&prop.model).model?;
+                let asset = assets.resolve_placement(&path, prop).ok()?;
+                let (min, max) = asset.model.bounds()?;
+                let base_y = surfaces.floor_y_at(prop.x, prop.z).unwrap_or(0.0);
+                let transform = prop.placement_matrix(base_y);
+                let bounds =
+                    crate::engine::spatial::transform_bounds(&Aabb { min, max }, &transform);
+                Some(Self {
+                    id,
+                    transform,
+                    bounds,
+                    asset,
+                })
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn at_impact(targets: &[Self], triangle: [Vec3; 3]) -> Option<&str> {
+        targets
+            .iter()
+            .find(|target| target.owns_triangle(triangle))
+            .map(|target| target.id.as_str())
+    }
+
+    fn owns_triangle(&self, triangle: [Vec3; 3]) -> bool {
+        if !triangle
+            .iter()
+            .all(|&point| segment_bounds(point, Vec3::ZERO, self.bounds))
+        {
+            return false;
+        }
+        // The prepared static mesh preserves its source positions even when
+        // reflected lighting and separate lightmap corners split the vertices.
+        let key = |point: Vec3| point.to_array().map(f32::to_bits);
+        let mut expected = triangle.map(key);
+        expected.sort_unstable();
+        self.asset
+            .model
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .any(|indices| {
+                let vertices =
+                    indices.map(|index| self.asset.model.vertices.get(usize::from(index)));
+                let [Some(a), Some(b), Some(c)] = vertices else {
+                    return false;
+                };
+                let mut corners = [a, b, c].map(|vertex| {
+                    key(self
+                        .transform
+                        .transform_point3(Vec3::from_array(vertex.pos)))
+                });
+                corners.sort_unstable();
+                corners == expected
+            })
+    }
+}
 struct Drop {
     position: Vec3,
     velocity: Vec3,
@@ -76,6 +197,8 @@ struct Hit {
 pub struct BloodScene {
     enabled: bool,
     marks: VecDeque<Mark>,
+    pistol_marks: VecDeque<PistolMark>,
+    pistol_impacts: u64,
     drops: VecDeque<Drop>,
     pending: VecDeque<BloodEmission>,
     pub rejected: u64,
@@ -85,15 +208,177 @@ impl BloodScene {
     pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
         if !enabled {
-            self.clear();
+            self.clear_blood();
         }
     }
     pub fn clear(&mut self) {
+        self.clear_blood();
+        self.pistol_marks.clear();
+        self.pistol_impacts = 0;
+    }
+    fn clear_blood(&mut self) {
         self.marks.clear();
         self.drops.clear();
         self.pending.clear();
         self.rejected = 0;
         self.impacts = 0;
+    }
+
+    #[must_use]
+    pub fn pistol_mark_count(&self) -> usize {
+        self.pistol_marks.len()
+    }
+
+    #[must_use]
+    pub fn pistol_diagnostics(
+        &self,
+        characters: &CharacterScene,
+        dynamic: &DynamicScene,
+    ) -> serde_json::Value {
+        let marks = self
+            .pistol_marks
+            .iter()
+            .map(|entry| {
+                let center = entry.mark.polygon.first().and_then(|barycentric| {
+                    resolve(&entry.mark.attachment, characters, dynamic)
+                        .map(|(points, _)| mix(points, *barycentric).to_array())
+                });
+                let owner = match &entry.mark.attachment {
+                    Attachment::World(_) => "world",
+                    Attachment::Character {
+                        birth: _,
+                        indices: _,
+                    } => "character",
+                    Attachment::Dynamic { id: _, indices: _ } => "dynamic",
+                };
+                serde_json::json!({"serial":entry.serial,"owner":owner,"center":center})
+            })
+            .collect::<Vec<_>>();
+        serde_json::json!({"count":self.pistol_marks.len(),"impacts":self.pistol_impacts,"marks":marks})
+    }
+
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "Pistol marks use finite clipped barycentric weights and fixed nonzero extents."
+    )]
+    pub fn pistol_impact(
+        &mut self,
+        frame: SurfaceFrame<'_>,
+        origin: Vec3,
+        segment: Vec3,
+        ignored_character: &str,
+    ) -> Option<ShotImpact> {
+        let collision = CollisionFrame::new(
+            frame.characters,
+            frame.dynamic,
+            frame.world,
+            Some((origin, segment, ignored_character)),
+        );
+        let hit = collision.cast(origin, segment)?;
+        let character = if let Attachment::Character { birth, indices: _ } = &hit.attachment {
+            frame
+                .characters
+                .characters()
+                .iter()
+                .chain(frame.characters.runtime_characters())
+                .find(|character| character.blood_identity() == *birth)
+                .and_then(|character| character.instance_id())
+                .map(str::to_string)
+        } else {
+            None
+        };
+        let impact = ShotImpact {
+            position: hit.point,
+            character,
+            dynamic: match &hit.attachment {
+                Attachment::Dynamic { id, indices: _ } => Some(*id),
+                Attachment::World(_)
+                | Attachment::Character {
+                    birth: _,
+                    indices: _,
+                } => None,
+            },
+            item_key: None,
+            world_triangle: if let Attachment::World(points) = &hit.attachment {
+                Some(*points)
+            } else {
+                None
+            },
+        };
+        let polygon = clip_mark(hit.points, hit.point, hit.normal, PISTOL_MARK_RADIUS);
+        if polygon.len() >= 3 {
+            let tangent = hit.normal.any_orthonormal_vector();
+            let bitangent = hit.normal.cross(tangent);
+            let uv = polygon
+                .iter()
+                .map(|weight| {
+                    let offset = mix(hit.points, *weight) - hit.point;
+                    [
+                        (offset.dot(tangent) / (2.0 * PISTOL_MARK_RADIUS) + 0.5).clamp(0.0, 1.0),
+                        (offset.dot(bitangent) / (2.0 * PISTOL_MARK_RADIUS) + 0.5).clamp(0.0, 1.0),
+                    ]
+                })
+                .collect();
+            let [a, b, c] = hit.points;
+            let side = (b - a).cross(c - a).dot(hit.normal).signum();
+            self.pistol_marks.retain(|entry| {
+                resolve(&entry.mark.attachment, frame.characters, frame.dynamic).is_some()
+            });
+            if self.pistol_marks.len() >= MAX_PISTOL_MARKS {
+                let _old = self.pistol_marks.pop_front();
+            }
+            self.pistol_impacts = self.pistol_impacts.saturating_add(1);
+            self.pistol_marks.push_back(PistolMark {
+                mark: Mark {
+                    attachment: hit.attachment,
+                    polygon,
+                    age: 0.0,
+                    side,
+                },
+                uv,
+                serial: self.pistol_impacts,
+            });
+        }
+        Some(impact)
+    }
+
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "The decal bias uses the normalized live surface normal."
+    )]
+    pub fn pistol_vertices(
+        &mut self,
+        characters: &CharacterScene,
+        dynamic: &DynamicScene,
+        output: &mut Vec<EffectVertex>,
+    ) {
+        output.clear();
+        self.pistol_marks.retain(|entry| {
+            let Some((points, opacity)) = resolve(&entry.mark.attachment, characters, dynamic)
+            else {
+                return false;
+            };
+            let [a, b, c] = points;
+            let lift = (b - a).cross(c - a).normalize_or_zero() * entry.mark.side * 0.0008;
+            let mut corners =
+                entry
+                    .mark
+                    .polygon
+                    .iter()
+                    .zip(&entry.uv)
+                    .map(|(bary, uv)| EffectVertex {
+                        position: (mix(points, *bary) + lift).to_array(),
+                        color: [1.0, 1.0, 1.0, opacity],
+                        uv: *uv,
+                    });
+            if let Some((first, mut last)) = corners.next().zip(corners.next()) {
+                for current in corners {
+                    output.extend([first, last, current]);
+                    last = current;
+                }
+            }
+            true
+        });
     }
     pub fn emit(&mut self, request: BloodEmission) {
         if !self.enabled {
@@ -165,7 +450,7 @@ impl BloodScene {
         if self.pending.is_empty() && self.drops.is_empty() {
             return;
         }
-        let collision = CollisionFrame::new(characters, dynamic, world);
+        let collision = CollisionFrame::new(characters, dynamic, world, None);
         while let Some(request) = self.pending.pop_front() {
             let origin = Vec3::from_array(request.origin);
             let direction = Vec3::from_array(request.direction);
@@ -357,11 +642,18 @@ struct CollisionFrame<'a> {
     receivers: Vec<Receiver<'a>>,
     world: Option<&'a TransportScene>,
 }
+#[derive(Clone, Copy)]
+pub struct SurfaceFrame<'a> {
+    pub characters: &'a CharacterScene,
+    pub dynamic: &'a DynamicScene,
+    pub world: Option<&'a TransportScene>,
+}
 impl<'a> CollisionFrame<'a> {
     fn new(
         characters: &'a CharacterScene,
         dynamic: &'a DynamicScene,
         world: Option<&'a TransportScene>,
+        shot: Option<(Vec3, Vec3, &str)>,
     ) -> Self {
         let mut receivers = Vec::new();
         for character in characters
@@ -369,6 +661,12 @@ impl<'a> CollisionFrame<'a> {
             .iter()
             .chain(characters.runtime_characters())
             .filter(|c| c.is_visible() && c.opacity() > 0.0)
+            .filter(|c| {
+                shot.is_none_or(|(origin, segment, ignored)| {
+                    c.instance_id() != Some(ignored)
+                        && segment_bounds(origin, segment, c.strike_bounds())
+                })
+            })
         {
             let model = &character.asset().model;
             let vertices: Vec<Vec3> = (0..model.vertices.len())
@@ -398,7 +696,16 @@ impl<'a> CollisionFrame<'a> {
                     .collect(),
             });
         }
-        for object in dynamic.objects().iter().filter(|o| o.visible()) {
+        for object in dynamic
+            .objects()
+            .iter()
+            .filter(|o| o.visible())
+            .filter(|object| {
+                shot.is_none_or(|(origin, segment, _)| {
+                    segment_bounds(origin, segment, object.world_bounds())
+                })
+            })
+        {
             let transform = object.transform();
             receivers.push(Receiver {
                 owner: Owner::Dynamic(object.id()),
