@@ -24,8 +24,8 @@ Item 69 (arched entrances) was verified complete at `9e05fba0`. Item 62 (Feltlin
 Run these passes in order, then continue with items 70, 71 and 72. Measure live gameplay with matched native routes and settings, verify any fixes, and run an independent Sol 6.2 Medium review of each final diff.
 
 1. Audit and fix renderer performance. **Completed.** The HUD and final surface copy share one submission.
-2. Audit and fix runtime lighting performance.
-3. Audit and fix materials performance.
+2. Audit and fix runtime lighting performance. **Audit complete.** The depth-only flashlight trial worsened p95 frame time in every pair in both lit scenes. The character-probe trial removed about 4,464 slot visits and lowered the Shelves character-lighting median from 0.430 to 0.405 ms. Gallery FPS fell in all four pairs. Neither trial landed.
+3. Audit and fix materials performance. **Completed.** Reflection-mode updates now visit only eligible world materials. In Model Zoo, visits fell from 218 to 26 per frame with 96 fewer initial uniform writes. Matched native runs found no repeatable gameplay regression, and Model Zoo, Gallery and Shelves captures matched pixel for pixel. The bind-group trial removed 988 live groups and was rejected after Model Zoo p99 rose in all four pairs. Native frost endpoints remain unverified.
 
 ### 70. Time zombie attacks to contact and show hit reactions
 
