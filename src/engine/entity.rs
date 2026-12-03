@@ -74,6 +74,13 @@ pub enum PoseCue {
     Walk { speed_mps: f32 },
     /// Named locomotion with phase driven by measured travel / authored stride.
     Gait { name: String, speed_mps: f32 },
+    /// Encounter mannequin gait with independent render-only upper-body motion.
+    #[serde(skip)]
+    ZombieGait {
+        speed_mps: f32,
+        swing_progress: Option<f32>,
+        flinch_progress: Option<f32>,
+    },
     /// Gameplay-timed character action with a brief visual entry blend. Unlike
     /// Sample, this must never own a moving solid's collision transform.
     Action { name: String, progress: f32 },
@@ -136,6 +143,15 @@ impl PoseCue {
                 from_progress: _,
                 weight: _,
             } => Some(name),
+            Self::ZombieGait {
+                speed_mps,
+                swing_progress: _,
+                flinch_progress: _,
+            } => Some(if *speed_mps > 0.01 {
+                "run_arms_forward"
+            } else {
+                "pose_arms_forward"
+            }),
             Self::Idle | Self::Walk { speed_mps: _ } => None,
         }
     }
