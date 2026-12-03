@@ -33,7 +33,7 @@ Run these passes in order, then continue with items 71 and 72. Measure live game
 
 ### 72. Add an adjustable-chimney range hood to Home
 
-Add a Home range hood with an editor-adjustable chimney height. Verify that the hood fits above the range and that the chimney reaches the ceiling at the authored height after saving and reopening the map. Scope is limited to the hood and chimney geometry and their placement controls.
+**Completed.** Home has a range hood with a separate Chimney control. Native editor save/reopen and compiled Mac play verified ceiling contact at 2.5 m and 3.0 m without resizing the canopy or duct width.
 
 ## Closed experiment: editor automation API
 
