@@ -253,7 +253,8 @@ the click. **Add Light** places a ceiling fixture above the clicked room floor.
 Open **Arches** in Build and choose a wall opening **with straight sides** or
 **from floor**. Both have a crown 2.20 m above the wall base. The first is
 1.60 m wide and the floor-start arch is 2.40 m wide with zero straight-side
-height. Point at a clear wall face and click when the preview is in place.
+height. The curve uses angled faces sized to the arch. Point at a clear wall
+face and click when the preview is in place.
 Use **Doorway opening** for a rectangular passage or **Door** to fit a leaf.
 
 Escape or focus loss cancels a placement/drag. Use the Add action again to repeat.
