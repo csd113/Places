@@ -175,6 +175,156 @@ fn emit_construction(
     }
 }
 
+/// The passage extends the same transverse facet from mouth to mouth.
+#[derive(Clone, Copy)]
+struct PassageFrame {
+    axis: WallAxis,
+    run: [f32; 2],
+    across_origin: f32,
+    floor: f32,
+    top: f32,
+    key: SurfaceKey,
+    tile: f32,
+}
+
+impl PassageFrame {
+    const fn point(self, run: f32, across: f32, y: f32) -> [f32; 3] {
+        match self.axis {
+            WallAxis::X => [run, y, across],
+            WallAxis::Z => [across, y, run],
+        }
+    }
+
+    fn roof(
+        self,
+        context: &EmitContext<'_, '_>,
+        buckets: &mut SpatialBuckets<SurfaceKey>,
+        scratch: &mut Vec<Vertex>,
+        across: [f32; 2],
+    ) {
+        emit_horizontal(
+            context,
+            buckets,
+            scratch,
+            self.key,
+            PatchKind::Wall,
+            HorizontalRect {
+                axis: self.axis,
+                span: self.run.into(),
+                across: across.into(),
+                y: self.top,
+            },
+            self.tile,
+        );
+    }
+
+    /// Mouth strips taper down to the shared underside facet.
+    fn mouth(
+        self,
+        context: &EmitContext<'_, '_>,
+        buckets: &mut SpatialBuckets<SurfaceKey>,
+        scratch: &mut Vec<Vertex>,
+        across: [f32; 2],
+        heights: [f32; 2],
+    ) {
+        let [a, b] = across;
+        let [y0, y1] = heights;
+        for (at, direction) in [(self.run[0], -1.0), (self.run[1], 1.0)] {
+            let normal = match self.axis {
+                WallAxis::X => [direction, 0.0, 0.0],
+                WallAxis::Z => [0.0, 0.0, direction],
+            };
+            let mut points = [
+                self.point(at, a, y0),
+                self.point(at, b, y1),
+                self.point(at, b, self.top),
+                self.point(at, a, self.top),
+            ];
+            let mut uv = points.map(|point| {
+                tiled_uv(
+                    world_across(self.axis, point),
+                    self.top - point[1],
+                    self.tile,
+                )
+            });
+            let mut top = [false, false, true, true];
+            orient(&mut points, &mut uv, &mut top, normal);
+            emit_face(
+                context,
+                buckets,
+                scratch,
+                ArchitectureFace {
+                    points,
+                    uv,
+                    top,
+                    normal,
+                    vertical: true,
+                    up: false,
+                    key: self.key,
+                    kind: PatchKind::Wall,
+                },
+            );
+        }
+    }
+
+    /// One longitudinal sheet. Only the lightmap chart's span budget may
+    /// split it along the run. The explicit normal follows the facet itself.
+    fn sheet(
+        self,
+        context: &EmitContext<'_, '_>,
+        buckets: &mut SpatialBuckets<SurfaceKey>,
+        scratch: &mut Vec<Vertex>,
+        across: [f32; 2],
+        heights: [f32; 2],
+        across_uv: [f32; 2],
+    ) {
+        let [a, b] = across;
+        let [y0, y1] = heights;
+        let width = b - a;
+        let rise = y1 - y0;
+        let normal = normalized3(match self.axis {
+            WallAxis::X => [0.0, -width, rise],
+            WallAxis::Z => [rise, -width, 0.0],
+        });
+        let vertical = width.abs() <= f32::EPSILON;
+        let max_span = context
+            .lightmap
+            .map_or(f32::INFINITY, |lightmap| lightmap.max_span_m);
+        for (start, end) in super::split_span(self.run[0], self.run[1], max_span) {
+            let mut points = [
+                self.point(start, a, y0),
+                self.point(end, a, y0),
+                self.point(end, b, y1),
+                self.point(start, b, y1),
+            ];
+            let [u0, u1] = across_uv;
+            let mut uv = [
+                tiled_uv(start, u0, self.tile),
+                tiled_uv(end, u0, self.tile),
+                tiled_uv(end, u1, self.tile),
+                tiled_uv(start, u1, self.tile),
+            ];
+            let mut top = [y0 > y1, y0 > y1, y1 > y0, y1 > y0];
+            orient(&mut points, &mut uv, &mut top, normal);
+            emit_face(
+                context,
+                buckets,
+                scratch,
+                ArchitectureFace {
+                    points,
+                    uv,
+                    top,
+                    normal,
+                    vertical,
+                    up: false,
+                    key: self.key,
+                    kind: PatchKind::Wall,
+                },
+            );
+        }
+    }
+}
+
 fn emit_arched_passage(
     context: &EmitContext<'_, '_>,
     buckets: &mut SpatialBuckets<SurfaceKey>,
@@ -183,59 +333,91 @@ fn emit_arched_passage(
     tunnel: &crate::engine::level::construction::TunnelDef,
 ) {
     let axis = tunnel.axis();
-    let across = |point: [f32; 3]| match axis {
-        WallAxis::X => point[2],
-        WallAxis::Z => point[0],
+    let envelope = tunnel.bounds(room);
+    let [x0, floor, z0] = envelope.min;
+    let [x1, crown, z1] = envelope.max;
+    let (run, across_origin) = match axis {
+        WallAxis::X => ([x0, x1], z0),
+        WallAxis::Z => ([z0, z1], x0),
     };
-    let mut columns = tunnel.pieces(room);
-    columns.sort_by(|left, right| across(left.bounds.min).total_cmp(&across(right.bounds.min)));
-    let (Some(first), Some(last)) = (columns.first(), columns.last()) else {
+    let key = wall_key(context, tunnel.material_ref());
+    let top = crown + tunnel.thickness;
+    let frame = PassageFrame {
+        axis,
+        run,
+        across_origin,
+        floor,
+        top,
+        key,
+        tile: context.materials.tile_metres(key),
+    };
+    let outer = [
+        across_origin - tunnel.thickness,
+        across_origin + tunnel.width + tunnel.thickness,
+    ];
+    if (top - room.eave_y()).abs() > WALL_COINCIDENCE_EPS {
+        frame.roof(context, buckets, scratch, outer);
+    }
+    let facets = tunnel.facets();
+    let (Some(first), Some(last)) = (facets.first(), facets.last()) else {
         return;
     };
-    let key = wall_key(context, first.material);
-    let [x0, _, z0] = first.bounds.min;
-    let [x1, top, z1] = last.bounds.max;
-    if (top - room.eave_y()).abs() > WALL_COINCIDENCE_EPS {
-        emit_horizontal(
+    let inner = [across_origin, across_origin + tunnel.width];
+    frame.mouth(context, buckets, scratch, [outer[0], inner[0]], [floor; 2]);
+    frame.mouth(context, buckets, scratch, [inner[1], outer[1]], [floor; 2]);
+    frame.sheet(
+        context,
+        buckets,
+        scratch,
+        [outer[0]; 2],
+        [top, floor],
+        [top, floor],
+    );
+    frame.sheet(
+        context,
+        buckets,
+        scratch,
+        [outer[1]; 2],
+        [floor, top],
+        [floor, top],
+    );
+    let left_spring = first.height[0];
+    let right_spring = last.height[1];
+    if left_spring > 0.0 {
+        frame.sheet(
             context,
             buckets,
             scratch,
-            key,
-            PatchKind::Wall,
-            HorizontalRect {
-                axis: WallAxis::X,
-                span: (x0, x1),
-                across: (z0, z1),
-                y: top,
-            },
-            context.materials.tile_metres(key),
+            [inner[0]; 2],
+            [floor, floor + left_spring],
+            [0.0, left_spring],
         );
     }
-    for (index, piece) in columns.iter().enumerate() {
-        // A shared side is visible only below the neighbour's underside.
-        let previous = index
-            .checked_sub(1)
-            .and_then(|i| columns.get(i))
-            .map_or(top, |p| p.bounds.min[1]);
-        let next = columns
-            .get(index.saturating_add(1))
-            .map_or(top, |p| p.bounds.min[1]);
-        let tops = match axis {
-            WallAxis::X => [top, top, next, previous],
-            WallAxis::Z => [next, previous, top, top],
-        };
-        emit_box_with_reveals(
+    let mut uv_start = left_spring;
+    for facet in facets {
+        let across = facet.span.map(|at| frame.across_origin + at);
+        let heights = facet.height.map(|height| frame.floor + height);
+        let length = (across[1] - across[0]).hypot(heights[1] - heights[0]);
+        let uv_end = uv_start + length;
+        frame.mouth(context, buckets, scratch, across, heights);
+        frame.sheet(
             context,
             buckets,
             scratch,
-            (piece.bounds.min, piece.bounds.max),
-            BoxKeys {
-                faces: key,
-                ends: key,
-                cap: None,
-                bottom: (piece.bounds.min[1] > room.floor_y).then_some(key),
-            },
-            tops,
+            across,
+            heights,
+            [uv_start, uv_end],
+        );
+        uv_start = uv_end;
+    }
+    if right_spring > 0.0 {
+        frame.sheet(
+            context,
+            buckets,
+            scratch,
+            [inner[1]; 2],
+            [floor + right_spring, floor],
+            [uv_start, uv_start + right_spring],
         );
     }
 }
@@ -1510,17 +1692,6 @@ fn emit_box(
     bounds: ([f32; 3], [f32; 3]),
     keys: BoxKeys,
 ) {
-    emit_box_with_reveals(context, buckets, scratch, bounds, keys, [bounds.1[1]; 4]);
-}
-
-fn emit_box_with_reveals(
-    context: &EmitContext<'_, '_>,
-    buckets: &mut SpatialBuckets<SurfaceKey>,
-    scratch: &mut Vec<Vertex>,
-    bounds: ([f32; 3], [f32; 3]),
-    keys: BoxKeys,
-    vertical_face_tops: [f32; 4],
-) {
     let (min, max) = bounds;
     let (x0, y0, z0) = <(f32, f32, f32)>::from(min);
     let (x1, y1, z1) = <(f32, f32, f32)>::from(max);
@@ -1552,13 +1723,7 @@ fn emit_box_with_reveals(
             keys.faces,
         ),
     ];
-    for ((mut points, normal, key), limit) in verticals.into_iter().zip(vertical_face_tops) {
-        if limit <= y0 {
-            continue;
-        }
-        let [_, _, third, fourth] = &mut points;
-        third[1] = limit;
-        fourth[1] = limit;
+    for (points, normal, key) in verticals {
         let face_tile = context.materials.tile_metres(key);
         let uv: [[f32; 2]; 4] = points.map(|point| match normal {
             [1.0 | -1.0, 0.0, 0.0] => tiled_uv(point[2], y1 - point[1], face_tile),

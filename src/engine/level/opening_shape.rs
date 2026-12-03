@@ -1,5 +1,4 @@
-//! Cross-sections for openings and passages built from the same solid bands
-//! for mesh emission, collision and light occlusion.
+//! An arch contour shared by visible facets and indexed collision/occlusion.
 
 use serde::{Deserialize, Serialize};
 
@@ -14,17 +13,26 @@ pub enum OpeningShape {
     FloorArch,
 }
 
-// Equal angular steps concentrate samples around the tight shoulder curves.
-// Merge sub-millimetre columns before emission so both the wall face and
-// collision retain the same solid edges at the renderer's tolerance.
-const HALF_ARCH_STEPS: u16 = 64;
-const MIN_BAND_WIDTH: f32 = 0.0011;
+const FACET_ERROR_M: f32 = 0.006;
+const CONTACT_SLICE_ERROR_M: f32 = 0.006;
+const MAX_HALF_FACETS: u16 = 24;
+const MAX_SLICES_PER_FACET: u16 = 32;
 
 #[derive(Clone, Copy)]
-pub(super) struct OpeningBand {
-    pub start: f32,
-    pub end: f32,
-    pub clearance: f32,
+pub struct OpeningFacet {
+    pub span: [f32; 2],
+    pub height: [f32; 2],
+}
+
+impl OpeningFacet {
+    #[must_use]
+    pub(crate) fn height_at(self, at: f32) -> f32 {
+        interpolate(self.span, self.height, at)
+    }
+}
+
+pub(super) fn interpolate([start, end]: [f32; 2], [low, high]: [f32; 2], at: f32) -> f32 {
+    (high - low).mul_add(((at - start) / (end - start)).clamp(0.0, 1.0), low)
 }
 
 impl OpeningShape {
@@ -41,62 +49,92 @@ impl OpeningShape {
         !self.is_arch()
     }
 
-    pub(super) fn bands(self, start: f32, width: f32, height: f32) -> Vec<OpeningBand> {
+    /// Equal-angle facets, bounded by the sagitta of the ellipse's larger
+    /// radius. The exact endpoints and crown also close the floor and jambs.
+    pub(crate) fn facets(self, start: f32, width: f32, height: f32) -> Vec<OpeningFacet> {
         if !self.is_arch() || !width.is_finite() || width <= 0.0 {
             return Vec::new();
         }
-        let end = start + width;
         let half_width = width * 0.5;
+        let end = start + width;
         let centre = f32::midpoint(start, end);
-        let step = std::f32::consts::FRAC_PI_2 / f32::from(HALF_ARCH_STEPS);
-        let mut left = vec![start];
-        let mut previous = start;
-        for index in 1..HALF_ARCH_STEPS {
-            let distance = (f32::from(index) * step).cos() * half_width;
-            let cut = centre - distance;
-            if cut - previous >= MIN_BAND_WIDTH {
-                left.push(cut);
-                previous = cut;
-            }
-        }
-
         let rise = if self == Self::FloorArch {
             height
         } else {
             half_width.min(height * 0.5)
         };
         let spring = height - rise;
-        let mut cuts = Vec::with_capacity(left.len().saturating_mul(2));
-        cuts.extend(left.iter().copied());
-        cuts.extend(left.iter().rev().map(|cut| end - (*cut - start)));
-        cuts.windows(2)
-            .filter_map(|pair| {
-                let &[low, high] = pair else {
-                    return None;
-                };
-                let clearance = if low < centre && high > centre {
-                    height
-                } else if low <= start || high >= end {
-                    spring
-                } else {
-                    let x = (f32::midpoint(low, high) - centre).abs() / half_width;
-                    rise.mul_add(x.mul_add(-x, 1.0).max(0.0).sqrt(), spring)
-                };
-                Some(OpeningBand {
-                    start: low,
-                    end: high,
-                    clearance,
+        let radius = half_width.max(rise);
+        let half_count = (4..=MAX_HALF_FACETS)
+            .find(|&count| {
+                let half_angle = std::f32::consts::FRAC_PI_4 / f32::from(count);
+                radius * (1.0 - half_angle.cos()) <= FACET_ERROR_M
+            })
+            .unwrap_or(MAX_HALF_FACETS);
+        let count = half_count.saturating_mul(2);
+        let angle_step = std::f32::consts::PI / f32::from(count);
+        let point = |index: u16| {
+            if index == 0 {
+                [start, spring]
+            } else if index == half_count {
+                [centre, height]
+            } else if index == count {
+                [end, spring]
+            } else {
+                let (sin, cos) = (f32::from(index) * angle_step).sin_cos();
+                [
+                    (-half_width).mul_add(cos, centre),
+                    rise.mul_add(sin, spring),
+                ]
+            }
+        };
+        (0..count)
+            .map(|index| {
+                let [x0, y0] = point(index);
+                let [x1, y1] = point(index.saturating_add(1));
+                OpeningFacet {
+                    span: [x0, x1],
+                    height: [y0, y1],
+                }
+            })
+            .collect()
+    }
+
+    /// The collision and visibility indices use boxes. Inscribe each cut
+    /// into the same flat facet in short spans, keeping the approximation
+    /// conservative with a small error along at least one axis.
+    pub(super) fn collision_bands(self, start: f32, width: f32, height: f32) -> Vec<OpeningFacet> {
+        self.facets(start, width, height)
+            .into_iter()
+            .flat_map(|facet| {
+                let [facet_start, facet_end] = facet.span;
+                let [bottom, top] = facet.height;
+                let length = facet_end - facet_start;
+                let error = length.min((top - bottom).abs());
+                let count = (1..=MAX_SLICES_PER_FACET)
+                    .find(|&count| error <= CONTACT_SLICE_ERROR_M * f32::from(count))
+                    .unwrap_or(MAX_SLICES_PER_FACET);
+                let count_float = f32::from(count);
+                (0..count).map(move |index| {
+                    let x0 = length.mul_add(f32::from(index) / count_float, facet_start);
+                    let next = index.saturating_add(1);
+                    let x1 = if next == count {
+                        facet_end
+                    } else {
+                        length.mul_add(f32::from(next) / count_float, facet_start)
+                    };
+                    let low = facet.height_at(x0).min(facet.height_at(x1));
+                    OpeningFacet {
+                        span: [x0, x1],
+                        height: [low, low],
+                    }
                 })
             })
             .collect()
     }
 }
 
-/// Height of the aperture above its sill at an offset through an arch.
-pub(super) fn band_clearance(bands: &[OpeningBand], at: f32) -> Option<f32> {
-    let first_right = bands.partition_point(|band| band.end < at);
-    bands
-        .get(first_right)
-        .or_else(|| bands.last())
-        .map(|band| band.clearance)
+pub(super) fn facet_at(facets: &[OpeningFacet], at: f32) -> Option<OpeningFacet> {
+    let first_right = facets.partition_point(|facet| facet.span[1] < at);
+    facets.get(first_right).or_else(|| facets.last()).copied()
 }

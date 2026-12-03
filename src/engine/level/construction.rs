@@ -1,7 +1,7 @@
 //! Deterministic construction attachments, shared by rendering, collision and Safety.
 use super::{
-    ArchitectureBox, GuardrailDef, LevelDef, LevelSurfaces, MaterialRef, OpeningShape, RoomDef,
-    WallAxis, WallDef, WallOpeningDef,
+    ArchitectureBox, GuardrailDef, LevelDef, LevelSurfaces, MaterialRef, OpeningFacet,
+    OpeningShape, RoomDef, WallAxis, WallDef, WallOpeningDef,
 };
 use crate::engine::collision::{CROUCH_HEIGHT, PLAYER_HEIGHT, PLAYER_RADIUS};
 use serde::{Deserialize, Serialize};
@@ -54,6 +54,7 @@ pub struct TunnelDef {
 pub struct Piece<'a> {
     pub bounds: ArchitectureBox,
     pub material: Option<MaterialRef<'a>>,
+    pub faceted_base: Option<(WallAxis, [f32; 2])>,
 }
 
 fn material(id: Option<&String>) -> Option<MaterialRef<'_>> {
@@ -81,6 +82,7 @@ fn wall_piece<'a>(
     ArchitectureBox::from_corners(low, high).map(|bounds| Piece {
         bounds,
         material: mat,
+        faceted_base: None,
     })
 }
 
@@ -231,7 +233,19 @@ impl TunnelDef {
             max: [room.x + x1, room.floor_y + self.clearance, room.z + z1],
         }
     }
+    pub(crate) fn material_ref(&self) -> Option<MaterialRef<'_>> {
+        material(self.material.as_ref())
+    }
+
+    pub(crate) fn facets(&self) -> Vec<OpeningFacet> {
+        self.shape.facets(0.0, self.width, self.clearance)
+    }
+
     pub fn pieces(&self, room: &RoomDef) -> Vec<Piece<'_>> {
+        self.shell(room, false)
+    }
+
+    fn shell(&self, room: &RoomDef, faceted: bool) -> Vec<Piece<'_>> {
         let envelope = self.bounds(room);
         let [x0, y0, z0] = envelope.min;
         let [x1, y1, z1] = envelope.max;
@@ -248,28 +262,37 @@ impl TunnelDef {
                 ([x1, y0, z0], [x1 + t, y1 + t, z1]),
             ]
         };
-        let material = material(self.material.as_ref());
-        let piece =
-            |(a, b)| ArchitectureBox::from_corners(a, b).map(|bounds| Piece { bounds, material });
+        let material = self.material_ref();
+        let piece = |(a, b)| {
+            ArchitectureBox::from_corners(a, b).map(|bounds| Piece {
+                bounds,
+                material,
+                faceted_base: None,
+            })
+        };
         let mut shell: Vec<_> = sides.into_iter().filter_map(piece).collect();
         if self.shape.is_arch() {
             // Extrude the complete arch profile between the two mouths.
             let origin = if along_x { z0 } else { x0 };
-            shell.extend(
-                self.shape
-                    .bands(0.0, self.width, self.clearance)
-                    .into_iter()
-                    .filter_map(|band| {
-                        let bottom = y0 + band.clearance;
-                        let start = origin + band.start;
-                        let end = origin + band.end;
-                        piece(if along_x {
-                            ([x0, bottom, start], [x1, y1 + t, end])
-                        } else {
-                            ([start, bottom, z0], [end, y1 + t, z1])
-                        })
-                    }),
-            );
+            let profile = if faceted {
+                self.facets()
+            } else {
+                self.shape.collision_bands(0.0, self.width, self.clearance)
+            };
+            shell.extend(profile.into_iter().filter_map(|band| {
+                let height = band.height.map(|value| y0 + value);
+                let bottom = height[0].min(height[1]);
+                let start = origin + band.span[0];
+                let end = origin + band.span[1];
+                let mut column = piece(if along_x {
+                    ([x0, bottom, start], [x1, y1 + t, end])
+                } else {
+                    ([start, bottom, z0], [end, y1 + t, z1])
+                })?;
+                column.faceted_base =
+                    faceted.then_some((if along_x { WallAxis::Z } else { WallAxis::X }, height));
+                Some(column)
+            }));
         } else if let Some(roof) = piece(([x0, y1, z0], [x1, y1 + t, z1])) {
             shell.push(roof);
         }
@@ -278,10 +301,18 @@ impl TunnelDef {
 }
 
 pub fn pieces(level: &LevelDef) -> Vec<Piece<'_>> {
+    construction_pieces(level, false)
+}
+
+pub fn mesh_pieces(level: &LevelDef) -> Vec<Piece<'_>> {
+    construction_pieces(level, true)
+}
+
+fn construction_pieces(level: &LevelDef, faceted: bool) -> Vec<Piece<'_>> {
     let mut pieces: Vec<_> = level.walls.iter().flat_map(wall_pieces).collect();
     for room in &level.rooms {
         for tunnel in &room.tunnels {
-            pieces.extend(tunnel.pieces(room));
+            pieces.extend(tunnel.shell(room, faceted));
         }
     }
     pieces
@@ -900,8 +931,12 @@ fn validate_tunnel_profile(tunnel: &TunnelDef) -> Result<(), String> {
             return Err("use an arch width 1.8..3 m and crown height 2..3 m".into());
         }
         let edge = tunnel.width.mul_add(0.5, PLAYER_RADIUS + 0.025);
-        let bands = tunnel.shape.bands(0.0, tunnel.width, tunnel.clearance);
-        if super::band_clearance(&bands, edge).is_none_or(|height| height < PLAYER_HEIGHT + 0.025) {
+        let facets = tunnel
+            .shape
+            .collision_bands(0.0, tunnel.width, tunnel.clearance);
+        if super::facet_at(&facets, edge)
+            .is_none_or(|facet| facet.height_at(edge) < PLAYER_HEIGHT + 0.025)
+        {
             return Err("widen or raise the arch to leave standing clearance at the centre".into());
         }
     } else if !(0.9..=3.0).contains(&tunnel.width)

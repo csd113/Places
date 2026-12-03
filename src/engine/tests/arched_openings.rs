@@ -4,7 +4,8 @@ use glam::Vec2;
 
 use crate::engine::collision::{PLAYER_HEIGHT, PLAYER_RADIUS, square_overlaps_wall};
 use crate::engine::level::{
-    LevelDef, OpeningShape, WalkableFloor, construction::TunnelDef, wall_solid_slices_profiled,
+    CeilingProfileDef, LevelDef, OpeningShape, WalkableFloor, WallAxis, construction::TunnelDef,
+    wall_solid_slices_profiled,
 };
 use crate::engine::lighting::Visibility;
 use crate::engine::render::{SurfaceKind, Vertex, build_level_geometry};
@@ -27,6 +28,16 @@ fn arched_opening_shares_its_aperture_across_mesh_collision_and_light() -> Resul
     let walls = level.collision_aabbs();
     let light = Visibility::build(&level, &[]);
     let wall_faces = build_level_geometry(&level).triangles_for(SurfaceKind::Wall);
+    assert!(
+        has_angled_soffit(&wall_faces),
+        "wall crown must use angled sheets"
+    );
+    assert!(
+        wall_faces
+            .iter()
+            .any(|vertex| (vertex.pos[0] - 1.5).abs() < 1e-4 && (vertex.pos[1] - 2.2).abs() < 1e-4),
+        "the visible mesh must reach the exact crown"
+    );
     for (x, y, blocked) in [
         (1.51_f32, 2.12_f32, false),
         (1.51, 2.26, true),
@@ -74,9 +85,53 @@ fn arched_opening_shares_its_aperture_across_mesh_collision_and_light() -> Resul
     let gable_slices = wall_solid_slices_profiled(&gable_wall, roof, &[1.5]);
     assert!(
         gable_slices.iter().any(|slice| {
-            (slice.start..=slice.end).contains(&1.5) && (slice.bottom - 2.2).abs() < 1e-4
+            (slice.start..=slice.end).contains(&1.5) && (2.19..=2.2).contains(&slice.bottom)
         }),
-        "the opening must keep its crown at the ridge despite lower ceiling at both jambs",
+        "collision at the ridge must stay close to the authored crown despite the lower jambs",
+    );
+    check_pitched_arch_soffit(&level)?;
+    let mut overlay = level.walls.first().ok_or("Missing test wall")?.clone();
+    overlay.x = 2.8;
+    overlay.width = 0.45;
+    overlay.openings.clear();
+    let mut coalesced = level;
+    coalesced.walls.push(overlay);
+    let mesh = build_level_geometry(&coalesced).triangles_for(SurfaceKind::Wall);
+    assert!(
+        has_angled_soffit(&mesh),
+        "a coincident overlay outside the opening must preserve the faceted soffit",
+    );
+    Ok(())
+}
+
+// The pitched roof crosses the crown at the low side of the wall only.
+fn check_pitched_arch_soffit(level: &LevelDef) -> Result<(), String> {
+    let mut pitched = level.clone();
+    pitched.walls.first_mut().ok_or("Missing test wall")?.height = None;
+    let room = pitched.rooms.first_mut().ok_or("Missing test room")?;
+    room.height = 1.0;
+    room.ceiling = CeilingProfileDef::Gable {
+        ridge: WallAxis::X,
+        ridge_rise: 1.25,
+    };
+    let carrier = pitched.rooms.first().ok_or("Missing pitched room")?;
+    let mesh = build_level_geometry(&pitched).triangles_for(SurfaceKind::Wall);
+    let soffit: Vec<_> = mesh
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|face| triangle_has_slope(face))
+        .collect();
+    assert!(
+        !soffit.is_empty(),
+        "a partially clipped arch retains its angled underside"
+    );
+    assert!(
+        soffit.into_iter().flatten().all(|vertex| {
+            let [x, y, z] = vertex.pos;
+            y <= carrier.ceiling_y_at(x, z) + 1e-4
+        }),
+        "the soffit cannot extend beyond either side of a pitched roof",
     );
     Ok(())
 }
@@ -106,6 +161,11 @@ fn arched_passage_extrudes_the_profile_and_retains_the_room_floor() -> Result<()
         let walls = level.collision_aabbs();
         let light = Visibility::build(&level, &[]);
         let mesh = build_level_geometry(&level).triangles_for(SurfaceKind::Wall);
+        assert!(
+            has_angled_soffit(&mesh),
+            "{shape:?} passage must use angled sheets"
+        );
+
         assert!(
             !mesh.as_chunks::<3>().0.iter().any(|[a, b, c]| {
                 (1.71..4.29).contains(&a.pos[0])
@@ -163,6 +223,26 @@ fn arched_passage_extrudes_the_profile_and_retains_the_room_floor() -> Result<()
         }
     }
     Ok(())
+}
+
+fn has_angled_soffit(mesh: &[Vertex]) -> bool {
+    mesh.as_chunks::<3>().0.iter().any(triangle_has_slope)
+}
+
+fn triangle_has_slope(triangle: &[Vertex; 3]) -> bool {
+    (0_u8..3).all(|axis| {
+        let (min, max) = triangle
+            .iter()
+            .map(|vertex| match axis {
+                0 => vertex.pos[0],
+                1 => vertex.pos[1],
+                _ => vertex.pos[2],
+            })
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), at| {
+                (min.min(at), max.max(at))
+            });
+        max - min > 0.001
+    })
 }
 
 fn wall_face_covers(face: &[Vertex; 3], z: f32, point: Vec2) -> bool {

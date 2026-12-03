@@ -7,8 +7,9 @@ mod balloon;
 pub use balloon::{BalloonColor, BalloonDef};
 pub mod environment;
 mod opening_shape;
+pub(crate) use opening_shape::OpeningFacet;
 pub use opening_shape::OpeningShape;
-use opening_shape::{OpeningBand, band_clearance};
+use opening_shape::{facet_at, interpolate};
 mod runtime_collision;
 pub use runtime_collision::{
     Ladder, Ladders, WalkableCeiling, WalkableFloor, WaterSample, WaterVolume, WaterVolumes,
@@ -4164,11 +4165,11 @@ impl WallOpeningDef {
     /// share the same contour.
     #[must_use]
     pub fn clearance_at(&self, offset: f32) -> f32 {
-        band_clearance(
-            &self.shape.bands(self.offset, self.width, self.height),
+        facet_at(
+            &self.shape.facets(self.offset, self.width, self.height),
             offset,
         )
-        .unwrap_or(self.height)
+        .map_or(self.height, |facet| facet.height_at(offset))
     }
 
     /// Absolute Y of the opening's bottom edge for a wall based at `base_y`.
@@ -5835,14 +5836,32 @@ impl BaseboardDef {
     }
 }
 
-/// One solid rectangular slice of a wall in local wall space.
-/// `start`/`end` are offsets along the wall's length axis; `bottom`/`top` are absolute Y.
+/// One solid slice in local wall space.
+///
+/// Mesh slices can retain an angled lower edge. Collision slices use flat
+/// bounds. `start`/`end` are offsets along the wall's length axis; `bottom`/`top` are absolute Y.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WallSlice {
     pub start: f32,
     pub end: f32,
     pub bottom: f32,
     pub top: f32,
+    pub(crate) sloped_bottom: Option<[f32; 2]>,
+}
+
+impl WallSlice {
+    #[must_use]
+    pub(crate) fn bottom_at(self, at: f32) -> f32 {
+        self.sloped_bottom.map_or(self.bottom, |edge| {
+            interpolate([self.start, self.end], edge, at)
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum WallSliceDetail {
+    Collision,
+    Mesh,
 }
 
 /// Tolerance used when clamping and comparing wall opening geometry, in metres.
@@ -5881,7 +5900,13 @@ pub fn wall_solid_slices_profiled(
     clear_ceiling_at: impl Fn(f32) -> f32,
     breaks: &[f32],
 ) -> Vec<WallSlice> {
-    wall_solid_slices_with_span_maximum(wall, clear_ceiling_at, breaks, |_, _| None)
+    wall_solid_slices_with_span_maximum(
+        wall,
+        clear_ceiling_at,
+        breaks,
+        |_, _| None,
+        WallSliceDetail::Collision,
+    )
 }
 
 fn wall_top_at(wall: &WallDef, clear_ceiling_at: impl FnOnce() -> f32) -> f32 {
@@ -5901,13 +5926,13 @@ fn wall_slice_base(wall_y: f32, length: f32, breaks: &[f32], top_at: &impl Fn(f3
 
 struct ResolvedWallOpening {
     cut: WallSlice,
-    bands: Vec<OpeningBand>,
+    facets: Vec<OpeningFacet>,
 }
 
 impl ResolvedWallOpening {
-    fn top_at(&self, at: f32) -> f32 {
-        band_clearance(&self.bands, at).map_or(self.cut.top, |clearance| {
-            self.cut.top.min(self.cut.bottom + clearance)
+    fn top_edge(&self, start: f32, end: f32) -> [f32; 2] {
+        facet_at(&self.facets, f32::midpoint(start, end)).map_or([self.cut.top; 2], |facet| {
+            [start, end].map(|at| self.cut.top.min(self.cut.bottom + facet.height_at(at)))
         })
     }
 }
@@ -5918,6 +5943,7 @@ fn wall_solid_slices_with_span_maximum(
     clear_ceiling_at: impl Fn(f32) -> f32,
     breaks: &[f32],
     span_maximum: impl Fn(f32, f32) -> Option<f32>,
+    detail: WallSliceDetail,
 ) -> Vec<WallSlice> {
     let length = wall.length();
     if !length.is_finite() || length <= WALL_SLICE_EPS {
@@ -5949,9 +5975,18 @@ fn wall_solid_slices_with_span_maximum(
         .filter_map(|opening| {
             Some(ResolvedWallOpening {
                 cut: clamp_wall_opening(opening, length, base, &top_at)?,
-                bands: opening
-                    .shape
-                    .bands(opening.offset, opening.width, opening.height),
+                facets: match detail {
+                    WallSliceDetail::Collision => {
+                        opening
+                            .shape
+                            .collision_bands(opening.offset, opening.width, opening.height)
+                    }
+                    WallSliceDetail::Mesh => {
+                        opening
+                            .shape
+                            .facets(opening.offset, opening.width, opening.height)
+                    }
+                },
             })
         })
         .collect();
@@ -5971,11 +6006,13 @@ fn wall_solid_slices_with_span_maximum(
         cuts.push(cut.start);
         // Keep nearby roof breakpoints in place of arch cuts to avoid thin
         // columns below the wall face emitter's coincidence tolerance.
-        cuts.extend(opening.bands.iter().map(|band| band.end).filter(|&at| {
-            at > cut.start
-                && at < cut.end
-                && !roof_breaks.iter().any(|&roof| (roof - at).abs() <= 1e-3)
-        }));
+        cuts.extend(
+            opening
+                .facets
+                .iter()
+                .map(|facet| facet.span[1])
+                .filter(|&at| at > cut.start && at < cut.end),
+        );
         cuts.push(cut.end);
     }
     for at in roof_breaks {
@@ -6037,6 +6074,7 @@ fn clamp_wall_opening(
         end,
         bottom,
         top,
+        sloped_bottom: None,
     })
 }
 
@@ -6071,43 +6109,45 @@ fn solid_wall_slices(
         if !segment_ceiling.is_finite() || segment_ceiling <= base + WALL_SLICE_EPS {
             continue;
         }
-        let mut holes: Vec<(f32, f32)> = openings
+        let mut holes: Vec<(f32, [f32; 2])> = openings
             .iter()
             .filter(|opening| {
                 opening.cut.start <= start + WALL_SLICE_EPS
                     && opening.cut.end + WALL_SLICE_EPS >= end
             })
-            .map(|opening| {
-                (
-                    opening.cut.bottom,
-                    opening.top_at(f32::midpoint(start, end)),
-                )
-            })
+            .map(|opening| (opening.cut.bottom, opening.top_edge(start, end)))
             .collect();
         holes.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
 
-        let mut cursor = base;
+        let mut bottom_edge = [base; 2];
         for (hole_bottom, hole_top) in holes {
-            if hole_bottom > cursor + WALL_SLICE_EPS {
-                slices.push(WallSlice {
-                    start,
-                    end,
-                    bottom: cursor,
-                    top: hole_bottom,
-                });
+            let lowest = bottom_edge[0].min(bottom_edge[1]);
+            if hole_bottom > lowest + WALL_SLICE_EPS {
+                slices.push(wall_slice_with_edge(start, end, bottom_edge, hole_bottom));
             }
-            cursor = cursor.max(hole_top);
+            bottom_edge[0] = bottom_edge[0].max(hole_top[0]);
+            bottom_edge[1] = bottom_edge[1].max(hole_top[1]);
         }
-        if segment_ceiling > cursor + WALL_SLICE_EPS {
-            slices.push(WallSlice {
+        if segment_ceiling > bottom_edge[0].min(bottom_edge[1]) + WALL_SLICE_EPS {
+            slices.push(wall_slice_with_edge(
                 start,
                 end,
-                bottom: cursor,
-                top: segment_ceiling,
-            });
+                bottom_edge,
+                segment_ceiling,
+            ));
         }
     }
     slices
+}
+
+fn wall_slice_with_edge(start: f32, end: f32, bottom: [f32; 2], top: f32) -> WallSlice {
+    WallSlice {
+        start,
+        end,
+        bottom: bottom[0].min(bottom[1]),
+        top,
+        sloped_bottom: ((bottom[0] - bottom[1]).abs() > WALL_SLICE_EPS).then_some(bottom),
+    }
 }
 
 /// Rectangular floor material patch (e.g. damp carpet).
@@ -8880,11 +8920,26 @@ impl LevelDef {
                 .saturating_add(posts.saturating_add(2).saturating_mul(4))
                 .saturating_add(MAX_GUARDRAIL_EXTRA_QUADS);
         }
-        wall_quads = wall_quads.saturating_add(
-            u64::try_from(construction::pieces(self).len())
-                .unwrap_or(u64::MAX)
-                .saturating_mul(MAX_COLUMN_QUADS),
-        );
+        for wall in &self.walls {
+            wall_quads = wall_quads.saturating_add(
+                u64::try_from(construction::wall_pieces(wall).len())
+                    .unwrap_or(u64::MAX)
+                    .saturating_mul(MAX_COLUMN_QUADS),
+            );
+        }
+        for tunnel in self.rooms.iter().flat_map(|room| &room.tunnels) {
+            // Valid passages are shorter than one lightmap chart. Two mouth
+            // faces and one soffit sheet per facet, plus the exterior and jambs.
+            let quads = if tunnel.shape.is_arch() {
+                u64::try_from(tunnel.facets().len())
+                    .unwrap_or(u64::MAX)
+                    .saturating_mul(3)
+                    .saturating_add(9)
+            } else {
+                3 * MAX_COLUMN_QUADS
+            };
+            wall_quads = wall_quads.saturating_add(quads);
+        }
         for _ in &self.thresholds {
             wall_quads = wall_quads.saturating_add(MAX_THRESHOLD_QUADS);
         }
@@ -10022,6 +10077,14 @@ impl<'a> LevelSurfaces<'a> {
     /// avoids rounding an interior-sample extrapolation below a real ridge.
     #[must_use]
     pub(crate) fn wall_solid_slices(&self, wall: &WallDef) -> Vec<WallSlice> {
+        self.wall_slices(wall, WallSliceDetail::Collision)
+    }
+
+    pub(crate) fn wall_mesh_slices(&self, wall: &WallDef) -> Vec<WallSlice> {
+        self.wall_slices(wall, WallSliceDetail::Mesh)
+    }
+
+    fn wall_slices(&self, wall: &WallDef, detail: WallSliceDetail) -> Vec<WallSlice> {
         let breaks = self.wall_profile_breaks(wall);
         wall_solid_slices_with_span_maximum(
             wall,
@@ -10049,6 +10112,7 @@ impl<'a> LevelSurfaces<'a> {
                 };
                 Some(top_at(start).max(top_at(end)))
             },
+            detail,
         )
     }
 

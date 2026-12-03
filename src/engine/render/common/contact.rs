@@ -115,16 +115,14 @@ impl Contacts {
                     .any(|o| o.recess.is_some() || o.surround.is_some())
             })
             || level.rooms.iter().any(|r| !r.tunnels.is_empty());
-        for piece in crate::engine::level::construction::pieces(level) {
-            let [x0, y0, z0] = piece.bounds.min;
-            let [x1, y1, z1] = piece.bounds.max;
-            let mut volume = prism(&[(x0, z0), (x1, z0), (x1, z1), (x0, z1)], y0, y1);
+        for piece in crate::engine::level::construction::mesh_pieces(level) {
+            let mut volume = box_prism(piece.bounds.min, piece.bounds.max, piece.faceted_base);
             volume.covers_trim = true;
             solids.push(volume);
         }
         for wall in &level.walls {
             let (x, z) = wall.min_corner();
-            for slice in surfaces.wall_solid_slices(wall) {
+            for slice in surfaces.wall_mesh_slices(wall) {
                 let (x0, x1, z0, z1) = match wall.axis() {
                     WallAxis::X => (x + slice.start, x + slice.end, z, z + wall.depth.abs()),
                     WallAxis::Z => (x, x + wall.width.abs(), z + slice.start, z + slice.end),
@@ -132,10 +130,10 @@ impl Contacts {
                 // Profiled wall tops are not flat prisms. Existing wall coverage
                 // still owns those; contact fitting is admitted on flat spans.
                 if wall.height.is_some() || surfaces.wall_profile_breaks(wall).is_empty() {
-                    solids.push(prism(
-                        &[(x0, z0), (x1, z0), (x1, z1), (x0, z1)],
-                        slice.bottom,
-                        slice.top,
+                    solids.push(box_prism(
+                        [x0, slice.bottom, z0],
+                        [x1, slice.top, z1],
+                        slice.sloped_bottom.map(|height| (wall.axis(), height)),
                     ));
                 }
             }
@@ -241,6 +239,31 @@ impl Contacts {
         }
         pieces
     }
+}
+
+// Contacts clip render geometry, so an arch's underside must use its
+// exact plane here. The conservative movement boxes extend below that plane.
+fn box_prism(
+    [x0, y0, z0]: [f32; 3],
+    [x1, y1, z1]: [f32; 3],
+    faceted_base: Option<(WallAxis, [f32; 2])>,
+) -> Solid {
+    let mut solid = prism(&[(x0, z0), (x1, z0), (x1, z1), (x0, z1)], y0, y1);
+    if let Some((axis, [start_y, end_y])) = faceted_base
+        && let Some(bottom) = solid.planes.first_mut()
+    {
+        let rise = end_y - start_y;
+        let normal = match axis {
+            WallAxis::X => Vec3::new(-rise, x1 - x0, 0.0),
+            WallAxis::Z => Vec3::new(0.0, z1 - z0, -rise),
+        }
+        .normalize_or_zero();
+        *bottom = Plane {
+            normal,
+            offset: normal.dot(Vec3::new(x0, start_y, z0)),
+        };
+    }
+    solid
 }
 
 fn prism(points: &[(f32, f32)], bottom: f32, top: f32) -> Solid {
