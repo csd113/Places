@@ -665,7 +665,9 @@ pub fn fixture_model_id(fixture_id: &str) -> Option<&'static str> {
         "mall:atrium_flush_tray" => Some("mall:atrium_tray_housing"),
         "mall:shop_recessed_downlight" => Some("mall:shop_downlight_housing"),
         "backrooms:light_fluorescent_recessed" => Some("backrooms:fluorescent_recessed"),
-        "backrooms:light_fluorescent_surface" => Some("backrooms:fluorescent_surface"),
+        "backrooms:light_fluorescent_surface" => {
+            Some("backrooms:fluorescent_surface_active_housing")
+        }
         "backrooms:light_fluorescent_hanging" => Some("backrooms:fluorescent_hanging"),
         "backrooms:light_fluorescent_damaged" => Some("backrooms:fluorescent_damaged"),
         "backrooms:light_fluorescent_missing_diffuser" => {

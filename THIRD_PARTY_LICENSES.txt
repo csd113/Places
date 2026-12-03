@@ -15,6 +15,72 @@ scalar material finish. The adapted model and albedo are under
 assets/shared/tools/.
 
 ========================================================================
+Places visual assets - first-pick environment props
+License: Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+
+Places selected model variants, fitted meshes to existing placements and
+collision dimensions, normalized PNG textures and material response, and
+retained existing switch motion, shelf heights and signage or screen art
+where needed for compatibility.
+
+Low-Poly Vent Grilles by alterbotcreations (https://sketchfab.com/alterbotcreations)
+Source: https://sketchfab.com/3d-models/low-poly-vent-grilles-b4af8f4a8be04afb86a4a1503bc3a65b
+Adapted GLBs: assets/environments/backrooms/props/ceiling_vent.glb
+
+Ceiling Fluorescent Light by Jimmy Johansson (https://sketchfab.com/Jimmy_Johansson)
+Source: https://sketchfab.com/3d-models/ceiling-fluorescent-light-73e2c74174514f5b974cd58f74a0cfaa
+Adapted GLBs: assets/environments/backrooms/props/fluorescent_surface_passive.glb
+
+Lowpoly Wall Clock by AspectStudios (https://sketchfab.com/AspectStudio)
+Source: https://sketchfab.com/3d-models/lowpoly-wall-clock-4f302dd158cc492cbf4fa2c2eacf3331
+Adapted GLBs: assets/environments/backrooms/props/wall_clock_institutional.glb
+
+School wall mount speaker by Zixel (https://sketchfab.com/Zixel_3d)
+Source: https://sketchfab.com/3d-models/school-wall-mount-speaker-170610808bad49a2b202a0284f1e6111
+Adapted GLBs: assets/environments/backrooms/props/wall_speaker_institutional.glb
+
+Old CRT TV - PSX/PS1 Style Low Poly by Potato Head (https://sketchfab.com/potato_head)
+Source: https://sketchfab.com/3d-models/old-crt-tv-psxps1-style-low-poly-159d1c197c014bb183ffa66bda09a992
+Adapted GLBs: assets/environments/home/props/crt_tv.glb, assets/shared/props/tv.glb
+
+Simple Light Switch by BillieBones (https://sketchfab.com/BillieBones)
+Source: https://sketchfab.com/3d-models/simple-light-switch-32d02fa06d474f4db5a433aa134be612
+Adapted GLBs: assets/environments/home/props/wall_switch_house.glb
+
+LowPoly Cardboard Box by PolyProps3D (https://sketchfab.com/PolyProps3D)
+Source: https://sketchfab.com/3d-models/lowpoly-cardboard-box-f2b1e7d7d4cc4a699a969a3e0fe8d211
+Adapted GLBs: assets/environments/janitor_closet/models/cardboard_supply_box.glb, assets/shared/props/cardboard_box.glb
+
+Low Poly Metal Shelf - Game Ready by Rashad Ibrahimli (https://sketchfab.com/rashad-ibrahimli)
+Source: https://sketchfab.com/3d-models/low-poly-metal-shelf-game-ready-3d5b26f0f6b8498c92ebde021b0c117e
+Adapted GLBs: assets/environments/janitor_closet/models/metal_storage_rack.glb
+
+Wet Floor Sign by louis-muir (https://sketchfab.com/louir-muir)
+Source: https://sketchfab.com/3d-models/wet-floor-sign-d340f904c4684645a4e5282b5fbe963b
+Adapted GLBs: assets/environments/janitor_closet/models/wet_floor_sign.glb
+
+Industrial Bulkhead Wall Lamp Lowpoly by iwanPlays (https://sketchfab.com/iwanPlays)
+Source: https://sketchfab.com/3d-models/industrial-bulkhead-wall-lamp-lowpoly-4c50439bcbc247629fe2194862d7acc9
+Adapted GLBs: assets/environments/maintenance/props/warm_bulkhead.glb
+
+Low-Poly Takeaway Coffee Cup by PickledCactusAlan (https://sketchfab.com/PickledCactusAlan)
+Source: https://sketchfab.com/3d-models/low-poly-takeaway-coffee-cup-9c6836087036459b98a1b978d02c2e00
+Adapted GLBs: assets/environments/mall/props/takeaway_coffee_cup.glb
+
+PSX Office Chair by emnix (https://sketchfab.com/emnix)
+Source: https://sketchfab.com/3d-models/psx-office-chair-715256fa219e46ef9e793f2a06f04904
+Adapted GLBs: assets/environments/office/props/chair.glb
+
+PSX-Style Cork Board, Notes, Polaroids & Pins by Icevanilla (https://sketchfab.com/vanillao03)
+Source: https://sketchfab.com/3d-models/psx-style-cork-board-notes-polaroids-pins-92c8eed11d404a01b0ca2237919c79c6
+Adapted GLBs: assets/environments/office/props/office_noticeboard.glb
+
+Low Poly Exit Sign – Emergency Light 3D Model by KenVeel (https://sketchfab.com/KenVeel)
+Source: https://sketchfab.com/3d-models/low-poly-exit-sign-emergency-light-3d-model-fdbada9b16c4448c9fc6377a8e6b271d
+Adapted GLBs: assets/shared/props/exit_sign.glb
+
+========================================================================
 Text ID: 861399f8c21c042b
 Sources:
 adler2 2.0.1/LICENSE-0BSD
