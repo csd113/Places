@@ -3721,7 +3721,7 @@ fn opening_covers(level: &LevelDef, surfaces: &LevelSurfaces<'_>, x: f32, z: f32
             if along >= opening.offset - 0.05
                 && along <= opening.end() + 0.05
                 && local_y >= opening.sill - 0.05
-                && local_y <= opening.sill + opening.height + 0.05
+                && local_y <= opening.sill + opening.clearance_at(along) + 0.05
             {
                 return true;
             }

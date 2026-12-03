@@ -70,6 +70,7 @@ pub(super) enum Popup {
         wall_side: Option<(usize, WallSide)>,
     },
     Geometry,
+    Arches,
     Create,
     PhysicsProp {
         model: String,
@@ -267,6 +268,7 @@ impl Popup {
                 ui::choices_popup(app, v, hits, *choice, *page);
             }
             Self::Geometry => ui::geometry_popup(app, v, hits),
+            Self::Arches => ui::arches_popup(v, hits),
             Self::Shape => ui::shape_popup(app, v, hits),
             Self::Unsaved(_) => {
                 ui::text(

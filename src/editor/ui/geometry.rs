@@ -5,6 +5,52 @@ use crate::editor::App;
 use crate::editor::document::{ObjectId, ObjectKind};
 use crate::engine::render::Vertex;
 
+pub(in crate::editor) fn arches_popup(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+    use crate::editor::construction::Tool;
+    use crate::engine::level::OpeningShape;
+
+    text(v, "ARCHES", 140.0, 74.0, ACCENT, 16);
+    for (y, label, tool) in [
+        (
+            92.0,
+            "Wall opening with straight sides",
+            Tool::ArchedOpening(OpeningShape::Arch),
+        ),
+        (
+            112.0,
+            "Wall opening from floor",
+            Tool::ArchedOpening(OpeningShape::FloorArch),
+        ),
+        (
+            142.0,
+            "Full passage with straight sides",
+            Tool::ArchedPassage(OpeningShape::Arch),
+        ),
+        (
+            162.0,
+            "Full passage from floor",
+            Tool::ArchedPassage(OpeningShape::FloorArch),
+        ),
+    ] {
+        button(
+            v,
+            hits,
+            [140.0, y, 240.0, 15.0],
+            label,
+            Action::Place(tool),
+            true,
+        );
+    }
+    button(
+        v,
+        hits,
+        [330.0, 188.0, 50.0, 14.0],
+        "Close",
+        Action::ClosePopup,
+        true,
+    );
+}
+
 pub(in crate::editor) fn geometry_popup(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     super::rect(v, [130.0, 65.0, 260.0, 184.0], super::PANEL);
     text(v, "ADD GEOMETRY", 140.0, 74.0, ACCENT, 40);
@@ -125,7 +171,7 @@ fn generator_choices(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         (
             264.0,
             207.0,
-            "Edit crouch tunnels",
+            "Edit passages",
             crate::editor::authoring::Tool::Tunnel,
             floor,
         ),

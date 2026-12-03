@@ -1578,12 +1578,16 @@ fn append_wall_blockers(
     );
     let axis = wall.axis();
     let (origin_x, origin_z) = wall.length_origin();
-    let breaks = surfaces.wall_profile_breaks(wall);
-    let slices = wall_solid_slices_profiled(
-        wall,
-        |offset| surfaces.clear_ceiling_height_along(wall, offset),
-        &breaks,
-    );
+    let slices = if wall.openings.iter().any(|opening| opening.shape.is_arch()) {
+        surfaces.wall_solid_slices(wall)
+    } else {
+        let breaks = surfaces.wall_profile_breaks(wall);
+        wall_solid_slices_profiled(
+            wall,
+            |offset| surfaces.clear_ceiling_height_along(wall, offset),
+            &breaks,
+        )
+    };
 
     // Group the slices into length columns: one column per contiguous length
     // range, carrying every solid vertical span that survives there (the wall
