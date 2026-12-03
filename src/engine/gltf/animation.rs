@@ -17,6 +17,14 @@ pub(super) fn parse_animations(
     json: &serde_json::Value,
     binary: &[u8],
 ) -> Result<Vec<PropAnimation>, GltfError> {
+    parse_selected_animations(json, binary, |_| true)
+}
+
+pub(super) fn parse_selected_animations(
+    json: &serde_json::Value,
+    binary: &[u8],
+    include: impl Fn(&str) -> bool,
+) -> Result<Vec<PropAnimation>, GltfError> {
     let Some(list) = json
         .get("animations")
         .and_then(|value| value.as_array())
@@ -48,6 +56,9 @@ pub(super) fn parse_animations(
                 "prop model declares more than {MAX_ANIMATION_CHANNELS} animation channels; \
                  the engine ceiling is {MAX_ANIMATION_CHANNELS}"
             )));
+        }
+        if !include(&name) {
+            continue;
         }
         let samplers = animation
             .get("samplers")

@@ -21,6 +21,21 @@ pub(super) fn parse_glb_with_limits(
     decode_model(&json, binary, materials, uv_max, triangle_limit)
 }
 
+pub(in crate::engine) fn parse_animation_supplement(
+    bytes: &[u8],
+    expected_nodes: &[super::PropNode],
+    include: impl Fn(&str) -> bool,
+) -> Result<Vec<super::PropAnimation>, GltfError> {
+    let (json, binary) = parse_container(bytes)?;
+    let _materials = validate_document_root(&json)?;
+    if super::mesh::animation_nodes(&json)? != expected_nodes {
+        return Err(GltfError::new(
+            "animation supplement targets a different node hierarchy",
+        ));
+    }
+    super::animation::parse_selected_animations(&json, binary, include)
+}
+
 /// Rejects document-level features the prop renderer cannot draw.
 ///
 /// Returns the number of declared materials on success.

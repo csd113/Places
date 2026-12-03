@@ -8,6 +8,7 @@ mod terrain;
 use crate::engine::entity::{EntityFrame, PoseCue};
 use crate::engine::level::{LevelDef, LevelSurfaces, WalkableCeiling};
 use crate::engine::nav::{NavScratch, Path};
+use crate::engine::props::feltling_carry::{NEUTRAL_IDLE, NEUTRAL_STAND};
 use crate::engine::render::CharacterAnimator;
 use glam::Vec3;
 pub use policy::{Mode, Policy, Stage};
@@ -129,6 +130,7 @@ pub struct Feltling {
     status_changed: bool,
     speed: f32,
     run_reference: f32,
+    idle: (&'static str, f32),
     animation_event: Option<String>,
     blocked_by: Option<&'static str>,
 }
@@ -156,16 +158,11 @@ pub fn load(level: &LevelDef) -> Result<Vec<Feltling>, String> {
         let asset = assets.resolve_for_rig_validation(MODEL)?;
         let mut animator =
             CharacterAnimator::new(&asset.model).ok_or("Feltling requires a skinned rig")?;
-        validate_rig(&asset.model, &mut animator, &id)?;
-        let run_reference = asset
-            .model
-            .animations
-            .iter()
-            .find(|clip| clip.name == "Run")
-            .and_then(|clip| clip.reference_speed_mps)
-            .filter(|speed| speed.is_finite() && *speed > 0.0)
-            .ok_or("Feltling run clip requires a finite positive reference speed")?;
-        let _sampled = animator.sample_fraction("Waving_Both_Arms", 0.0);
+        let run_reference = validate_rig(&asset.model, &mut animator, &id)?;
+        let idle = animator
+            .clip_duration(NEUTRAL_IDLE)
+            .map_or((NEUTRAL_STAND, 0.0), |duration| (NEUTRAL_IDLE, duration));
+        let _sampled = animator.sample_fraction(idle.0, 0.0);
         let position = Vec3::new(
             prop.x,
             floor
@@ -194,7 +191,7 @@ pub fn load(level: &LevelDef) -> Result<Vec<Feltling>, String> {
             waypoint: 0,
             enabled: true,
             enable_pending: false,
-            clip: "Waving_Both_Arms".into(),
+            clip: idle.0.into(),
             progress: 0.0,
             blend_from: animator.joint_pose(),
             blend: BLEND_SECONDS,
@@ -232,6 +229,7 @@ pub fn load(level: &LevelDef) -> Result<Vec<Feltling>, String> {
             blocked_by: None,
             speed: 0.0,
             run_reference,
+            idle,
         });
     }
     if result.len() > 16 {
@@ -261,7 +259,7 @@ fn validate_rig(
     model: &crate::engine::gltf::PropModel,
     animator: &mut CharacterAnimator,
     id: &str,
-) -> Result<(), String> {
+) -> Result<f32, String> {
     for (name, duration) in CLIPS {
         if animator
             .clip_duration(name)
@@ -280,7 +278,15 @@ fn validate_rig(
         }
     }
     validate_envelope(model, animator)?;
-    Ok(())
+    model
+        .animations
+        .iter()
+        .find(|clip| clip.name == "Run")
+        .and_then(|clip| clip.reference_speed_mps)
+        .filter(|speed| speed.is_finite() && *speed > 0.0)
+        .ok_or_else(|| {
+            format!("{id}: Feltling run clip requires a finite positive reference speed")
+        })
 }
 
 fn validate_placement(
@@ -545,7 +551,8 @@ impl Feltling {
             || !(0.0..=8.0).contains(&record.next_voice)
             || !record.gesture_time.is_finite()
             || !(0.0..=10_000_000.0).contains(&record.gesture_time)
-            || !CLIPS.iter().any(|(name, _)| *name == record.clip)
+            || !(CLIPS.iter().any(|(name, _)| *name == record.clip)
+                || matches!(record.clip.as_str(), NEUTRAL_IDLE | NEUTRAL_STAND))
             || record
                 .gesture
                 .as_ref()
@@ -554,6 +561,9 @@ impl Feltling {
             return Err("Invalid Feltling checkpoint continuation".into());
         }
         self.state.clone_from(record);
+        if matches!(self.state.clip.as_str(), NEUTRAL_IDLE | NEUTRAL_STAND) {
+            self.state.clip = self.idle.0.to_owned();
+        }
         self.rebuild_continuation_pose();
         Ok(())
     }

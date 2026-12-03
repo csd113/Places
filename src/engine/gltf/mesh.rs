@@ -26,6 +26,10 @@ mod skinning;
 use material::ResolvedMaterial;
 use skinning::{Rig, append_skinned_vertices};
 
+pub(super) fn animation_nodes(json: &serde_json::Value) -> Result<Vec<super::PropNode>, GltfError> {
+    Ok(Rig::build(json)?.nodes)
+}
+
 const MODE_TRIANGLES: u32 = 4;
 
 /// Maximum node-hierarchy depth accepted; real prop models nest a handful of

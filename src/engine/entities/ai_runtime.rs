@@ -17,6 +17,7 @@ pub(super) struct PhysicalObservation {
     pub release: Option<crate::engine::physics::ReleaseIdentity>,
     pub bounds: Option<crate::engine::collision::WallAabb>,
     pub sleeping: bool,
+    pub pose: Option<(Vec3, glam::Quat)>,
 }
 
 impl EntityWorld {
@@ -93,6 +94,11 @@ impl EntityWorld {
                 ),
                 position: physical.map_or(pose.position, |observation| observation.center),
                 physical_key: physical.map(|observation| observation.key),
+                bell_axis: physical.and_then(|observation| {
+                    let (origin, rotation) = observation.pose?;
+                    self.is_stocking_bell(handle)
+                        .then(|| (origin, rotation.mul_vec3(Vec3::X)))
+                }),
                 loose: physical.is_some_and(|observation| !observation.held),
                 radius: physical.map_or(0.0, |observation| {
                     observation.half.x.max(observation.half.z)
@@ -135,7 +141,7 @@ impl EntityWorld {
                         continue;
                     }
                     let high = self
-                        .ai_feltling_carry(token)
+                        .ai_feltling_carry(token.owner)
                         .then(|| self.ai_physical.get(&item_handle))
                         .flatten()
                         .map(|observation| observation.center.y)
@@ -182,21 +188,55 @@ impl EntityWorld {
             }
         }
     }
-    fn ai_feltling_carry(&self, token: OperationToken) -> bool {
+    fn ai_feltling_carry(&self, actor: super::EntityHandle) -> bool {
         self.components
             .renderables
-            .get(token.owner)
+            .get(actor)
             .is_some_and(|renderable| {
                 crate::engine::props::feltling_carry::is_feltling(&renderable.model)
             })
     }
 
     pub(crate) fn ai_feltling_tabletop(&self, token: OperationToken, height: f32) -> bool {
-        self.ai_feltling_carry(token) && self.ai_tabletop_contact(token, height)
+        self.ai_feltling_carry(token.owner) && self.ai_tabletop_contact(token, height)
+    }
+
+    pub(crate) fn ai_feltling_bells(&self, token: OperationToken, item: &str) -> bool {
+        self.has_stocking_grip(token.owner)
+            && self
+                .handle_of(item)
+                .is_some_and(|handle| self.is_stocking_bell(handle))
+    }
+
+    pub(super) fn has_stocking_grip(&self, actor: super::EntityHandle) -> bool {
+        self.ai_feltling_carry(actor)
+            && self.components.carries.get(actor).is_some_and(|carry| {
+                carry.def.socket == "hand.R"
+                    && Vec3::from_array(carry.def.offset)
+                        .abs_diff_eq(Vec3::new(0.074_187_92, 0.090_644_33, 0.015_757_358), 0.001)
+            })
+    }
+
+    pub(super) fn is_stocking_bell(&self, handle: super::EntityHandle) -> bool {
+        self.components
+            .renderables
+            .get(handle)
+            .is_some_and(|renderable| {
+                matches!(
+                    renderable.model.as_str(),
+                    "christmas:brass_sleigh_bells"
+                        | "environments/christmas/props/brass_sleigh_bells.glb"
+                )
+            })
+            && self
+                .components
+                .transforms
+                .get(handle)
+                .is_some_and(|pose| pose.scale.to_bits() == 0.5_f32.to_bits())
     }
 
     fn ai_tabletop_contact(&self, token: OperationToken, height: f32) -> bool {
-        let cutoff = if self.ai_feltling_carry(token) {
+        let cutoff = if self.ai_feltling_carry(token.owner) {
             self.components
                 .nav_agents
                 .get(token.owner)
