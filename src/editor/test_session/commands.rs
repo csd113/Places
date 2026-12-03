@@ -177,8 +177,9 @@ impl Session {
             WorldCommand::SetWeatherCycle { enabled } => { let _changed = renderer.set_weather_cycle(enabled); }
             WorldCommand::Blood { emission } => renderer.emit_blood(emission),
             WorldCommand::NpcPistolShot { source, target: _, origin, aim } => {
+                let world_audio = &mut self.audio;
                 crate::game::pistol::npc_shot(renderer, &mut self.physics.world, &source, origin, aim, |cue, position| {
-                    let _played = cue.play(audio, position);
+                    let _played = world_audio.play_pistol(audio, cue, position);
                 });
             }
             WorldCommand::ActivatePhysicsGroup { group } => { let _report = self.physics.world.activate_group(&group)?; }

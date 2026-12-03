@@ -614,12 +614,13 @@ impl FrameLoop<'_> {
             && self.load_intent.is_none()
             && !self.game.noclip_enabled();
         if allowed && !self.game.player_is_dead() {
-            let audio = &mut self.audio.system;
+            let audio = &mut self.audio;
             let trace = &mut self.trace;
             self.items
                 .pistol
                 .collect(self.game, self.renderer, |position| {
-                    let played = crate::game::pistol::Cue::Pickup.play(audio, Some(position));
+                    let played =
+                        audio.play_pistol(crate::game::pistol::Cue::Pickup, Some(position));
                     if trace.will_record("pistol_pickup") {
                         trace.record(
                             "pistol_pickup",

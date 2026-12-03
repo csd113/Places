@@ -303,7 +303,8 @@ impl Session {
         renderer.apply_light_toggles(&toggles);
         self.audio.light_toggles(&toggles);
         self.sync_player_model(seconds, renderer)?;
-        self.physics.step(&mut self.game, seconds, renderer, audio);
+        self.physics
+            .step(&mut self.game, seconds, renderer, audio, &mut self.audio);
         self.apply_commands(renderer, audio)?;
         self.reconcile_cinematic_input();
         self.update_script_status()?;
@@ -492,7 +493,7 @@ impl Session {
         );
         audio.update_source_positions(|source| {
             self.audio
-                .source_position(source)
+                .source_position(source, position)
                 .or_else(|| self.game.entities().audio_source_position(source.0))
         });
         audio.update_acoustic_doors(self.game.doors());

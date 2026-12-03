@@ -1602,7 +1602,7 @@ impl FrameLoop<'_> {
                     origin,
                     aim,
                 } => {
-                    let audio = &mut self.audio.system;
+                    let audio = &mut self.audio;
                     crate::game::pistol::npc_shot(
                         self.renderer,
                         &mut self.items.world,
@@ -1610,7 +1610,7 @@ impl FrameLoop<'_> {
                         origin,
                         aim,
                         |cue, position| {
-                            let _played = cue.play(audio, position);
+                            let _played = audio.play_pistol(cue, position);
                         },
                     );
                     if self.trace.will_record("npc_pistol_shot") {
