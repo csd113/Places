@@ -436,7 +436,7 @@ the same resolver. The default output still uses `project::output_path`.
 
 ### Experimental Windows RTX Full bake
 
-On the experimental branch, launch the compiler with `PLACES_BAKE_`backend_used`` set to
+On the experimental branch, launch the compiler with `PLACES_BAKE_BACKEND` set to
 `rtx` to use the NVIDIA Vulkan ray-query device for supported opaque shadow
 rays in the base direct-light stencil. For a fresh comparison, use the same
 editor-saved project and `--variants full --force --json` with a new output and the same
