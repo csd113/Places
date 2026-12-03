@@ -14,6 +14,8 @@ ROOT = Path(__file__).resolve().parents[2]
 AUDIO = ROOT / "assets/audio"
 
 RATE = 44_100
+# Keep the shipped-bank check aligned with the native loader's MAX_CUES.
+MAX_CUES = 72
 MAX_DECODED_BYTES = (64 * 1024 + 256) * 1024
 
 
@@ -62,12 +64,12 @@ def relative_path(value):
     return path
 
 
-def waveform_rms(name, audio_root=AUDIO):
+def waveform_rms(name, audio_root=AUDIO, *, full_scale=32768):
     with wave.open(str(audio_root / name), "rb") as wav:
         values = array("h", wav.readframes(wav.getnframes()))
     if sys.byteorder != "little":
         values.byteswap()
-    return math.sqrt(sum(value * value for value in values) / max(1, len(values))) / 32768
+    return math.sqrt(sum(value * value for value in values) / max(1, len(values))) / full_scale
 
 
 def audit(authoring, *, root=ROOT, audio_root=AUDIO):
@@ -82,7 +84,7 @@ def audit(authoring, *, root=ROOT, audio_root=AUDIO):
     if (len(records) != len(provenance["files"]) or len(clips) != len(authoring["clips"])
             or set(records) != set(clips)):
         raise ValueError("duplicate or missing WAV provenance")
-    source_ids = {source["id"] for source in provenance["sources"]}
+    sources = {source["id"]: source for source in provenance["sources"]}
     cues = set()
     used = set()
     for cue in catalog["cues"]:
@@ -93,12 +95,20 @@ def audit(authoring, *, root=ROOT, audio_root=AUDIO):
             raise ValueError(f"invalid cue gain: {cue['id']}")
         if not cue["files"] or len(cue["files"]) > 8:
             raise ValueError(f"cue needs 1..8 variants: {cue['id']}")
+        rms_values = []
         for name in cue["files"]:
             relative_path(name)
             if name not in records:
                 raise ValueError(f"untracked cue file: {name}")
             used.add(name)
-        measured = max(waveform_rms(name, audio_root) for name in cue["files"])
+            source = sources.get(clips[name]["source"], {})
+            full_scale = source.get("rms_full_scale", 32768)
+            # The alternate PCM16 reference applies only to pinned Git exports.
+            if type(full_scale) is not int or (
+                    full_scale != 32768 and (full_scale != 32767 or source.get("archive") != "git")):
+                raise ValueError(f"invalid PCM16 RMS reference: {name}")
+            rms_values.append(waveform_rms(name, audio_root, full_scale=full_scale))
+        measured = max(rms_values)
         if abs(cue.get("rms_amplitude", -1) - measured) > 1e-6:
             raise ValueError(f"cue hearing RMS differs from WAVs: {cue['id']}")
     if used != set(records) or used != {p.relative_to(audio_root).as_posix() for p in audio_root.rglob("*.wav")}:
@@ -106,11 +116,17 @@ def audit(authoring, *, root=ROOT, audio_root=AUDIO):
     encoded_bytes = frames_total = 0
     for name, record in records.items():
         data = (audio_root / name).read_bytes()
-        if digest(data) != record["sha256"] or record["source"] not in source_ids:
+        if digest(data) != record["sha256"] or record["source"] not in sources:
             raise ValueError(f"WAV hash/provenance mismatch: {name}")
         recipe = clips[name]
         if record["source"] != recipe["source"] or record["source_file"] != recipe["source_file"]:
             raise ValueError(f"WAV source recipe mismatch: {name}")
+        source = sources[record["source"]]
+        if source.get("archive") == "git" and not (
+                re.fullmatch(r"[0-9a-f]{40}", source.get("commit", ""))
+                and recipe["source_file"] == f"assets/audio/{name}"
+                and recipe.get("expected_sha256") == record["source_file_sha256"] == record["sha256"]):
+            raise ValueError(f"frozen WAV source identity mismatch: {name}")
         if recipe.get("resample") and record["source_file_sha256"] != recipe["resample"].get("source_sha256"):
             raise ValueError(f"WAV original source hash differs from conversion recipe: {name}")
         checked = wav_record(data, recipe, data)
@@ -136,7 +152,7 @@ def audit(authoring, *, root=ROOT, audio_root=AUDIO):
                 raise ValueError(f"loop seam discontinuity: {name}")
         encoded_bytes += len(data)
         frames_total += record["frames"]
-    if len(cues) > 64:
+    if len(cues) > MAX_CUES:
         raise ValueError("runtime audio catalog cue budget exceeded")
     preflight_bank(records.values())
     # Catch map typos without requiring any map bake or a decoder dependency.
