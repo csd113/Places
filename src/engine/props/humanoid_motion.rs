@@ -76,9 +76,12 @@ pub fn paths(model: &str) -> impl Iterator<Item = &'static str> + use<> {
 
 pub fn aliases(model: &str) -> &'static [(&'static str, &'static str)] {
     match model {
-        super::feltling_carry::BASE_MODEL | "entities/feltling/model/feltling.glb#elf" => {
-            &[("point", "Pointing"), ("wave", "Waving_Both_Arms")]
-        }
+        super::feltling_carry::BASE_MODEL | "entities/feltling/model/feltling.glb#elf" => &[
+            ("point", "Pointing"),
+            ("wave", "Waving_Both_Arms"),
+            ("turn_to_face_left", "turn_in_place_left"),
+            ("turn_to_face_right", "turn_in_place_right"),
+        ],
         MANNEQUIN => &[
             ("sit_down_chair", "sit_down"),
             ("carry_idle_two_hands", "carry_idle"),
@@ -89,6 +92,13 @@ pub fn aliases(model: &str) -> &'static [(&'static str, &'static str)] {
             ("set_down_surface_generic", "set_down_tabletop"),
             ("door_open_generic", "door_open_push"),
             ("door_close_generic", "door_close_pull"),
+            // The original mannequin clips use the opposite signed yaw.
+            ("turn_to_face_left", "turn_in_place_right"),
+            ("turn_to_face_right", "turn_in_place_left"),
+        ],
+        _ if supplements(model).next().is_some() => &[
+            ("turn_to_face_left", "turn_in_place_left"),
+            ("turn_to_face_right", "turn_in_place_right"),
         ],
         _ => &[],
     }
@@ -149,6 +159,31 @@ const TWO_HAND_INTERACTIONS: &[&str] = &[
     "door_open_generic",
     "door_close_generic",
 ];
+
+#[cfg(test)]
+pub fn required_clips() -> impl Iterator<Item = &'static str> {
+    [
+        GESTURES,
+        SEAT_VARIATIONS,
+        SEAT_TRANSITIONS,
+        TRAVEL,
+        INTERACTIONS,
+        TWO_HAND_INTERACTIONS,
+        &[
+            "walk",
+            "run",
+            "crouch_idle",
+            "crouch_walk",
+            "wave",
+            "point",
+            "turn_to_face_left",
+            "turn_to_face_right",
+        ],
+    ]
+    .into_iter()
+    .flatten()
+    .copied()
+}
 
 impl Supplement {
     fn clip_groups(self) -> [&'static [&'static str]; 5] {
