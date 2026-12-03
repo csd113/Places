@@ -1,0 +1,159 @@
+//! CPU footprint geometry feeds the GPU direct integrator. The GPU decides
+//! which footprints require finer visibility integration and traces all taps.
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+use super::super::rtx_bake::{
+    self, DirectReport, RtxBakeReport,
+    transport::direct::{DirectTransport, TILE},
+};
+use super::super::{MAX_TRANSPORT_WORKERS, add_scaled};
+use super::{
+    AtomicBool, DirectSample, Footprint, FootprintPass, LightmapFailure, TransportReceiver,
+    stencil_offset,
+};
+
+pub(super) fn solve(
+    pass: &FootprintPass<'_>,
+    workers: usize,
+    cancel: Option<&AtomicBool>,
+) -> Result<Option<Vec<DirectSample>>, LightmapFailure> {
+    let Some(mut report) = rtx_bake::request().filter(|report| report.full_transport) else {
+        return Ok(None);
+    };
+    match run(pass, workers, cancel, &mut report) {
+        Ok((results, stats)) => {
+            rtx_bake::record(report);
+            rtx_bake::record_gpu_direct(stats);
+            Ok(Some(results))
+        }
+        Err(reason) => {
+            report.full_direct_fallbacks.push(reason.clone());
+            rtx_bake::record(report);
+            if cancelled(cancel) {
+                return Err(LightmapFailure::FillSize);
+            }
+            crate::engine::logging::warn(format_args!("[bake-rtx] full direct fallback: {reason}"));
+            Ok(None)
+        }
+    }
+}
+
+fn cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+}
+
+fn run(
+    pass: &FootprintPass<'_>,
+    workers: usize,
+    cancel: Option<&AtomicBool>,
+    report: &mut RtxBakeReport,
+) -> Result<(Vec<DirectSample>, DirectReport), String> {
+    let started = Instant::now();
+    let gpu = DirectTransport::new(pass.scene, pass.emitters, pass.global, pass.taps, report)?;
+    let executor = crate::engine::runtime_work::RuntimeWork::new(
+        workers.clamp(1, MAX_TRANSPORT_WORKERS.min(8)),
+    )?;
+    let work = crate::engine::progress::Work::current(pass.receivers.len());
+    let mut refined_receivers = 0_usize;
+    let mut output = Vec::with_capacity(pass.receivers.len());
+    let base_axis = pass.base_axis();
+    for first in (0..pass.receivers.len()).step_by(TILE) {
+        if cancelled(cancel) {
+            return Err("RTX direct transport cancelled".into());
+        }
+        let end = first.saturating_add(TILE).min(pass.receivers.len());
+        let footprints = (first..end)
+            .map(|index| pass.footprint(index))
+            .collect::<Vec<_>>();
+        let rows = prepare(pass, &footprints, base_axis, &executor);
+        let mut base = gpu.run(&rows, usize::from(base_axis.pow(2)))?;
+        if pass.taps >= 3 {
+            let refine = footprints
+                .iter()
+                .zip(&base)
+                .enumerate()
+                .filter_map(|(index, (footprint, sample))| {
+                    (sample.refined
+                        && matches!(
+                            footprint,
+                            Some(Footprint::Area {
+                                domain: _,
+                                receiver: _,
+                                point: _
+                            })
+                        ))
+                    .then_some((index, *footprint))
+                })
+                .collect::<Vec<_>>();
+            let fine_footprints = refine
+                .iter()
+                .map(|(_, footprint)| *footprint)
+                .collect::<Vec<_>>();
+            let fine_rows = prepare(pass, &fine_footprints, 8, &executor);
+            for ((index, _), fine) in refine.into_iter().zip(gpu.run(&fine_rows, 64)?) {
+                let sample = base.get_mut(index).ok_or("missing RTX base stencil")?;
+                let base_light = std::mem::take(&mut sample.light);
+                add_scaled(&mut sample.light, &base_light, 0.2);
+                add_scaled(&mut sample.light, &fine.light, 0.8);
+                sample.rays = sample.rays.saturating_add(fine.rays);
+                refined_receivers = refined_receivers.saturating_add(1);
+            }
+        }
+        output.extend(base.into_iter().map(|value| DirectSample {
+            light: value.light,
+            rays: value.rays,
+            visibility: 0,
+        }));
+        work.advance(footprints.len());
+    }
+    work.finish();
+    let rays = output
+        .iter()
+        .fold(0_usize, |total, sample| total.saturating_add(sample.rays));
+    Ok((
+        output,
+        DirectReport {
+            rays,
+            refined_receivers,
+            milliseconds: started.elapsed().as_secs_f64() * 1_000.0,
+        },
+    ))
+}
+
+fn prepare(
+    pass: &FootprintPass<'_>,
+    footprints: &[Option<Footprint<'_>>],
+    axis: u16,
+    executor: &crate::engine::runtime_work::RuntimeWork,
+) -> Vec<Vec<TransportReceiver>> {
+    let mut rows = footprints
+        .iter()
+        .copied()
+        .map(|footprint| (footprint, Vec::new()))
+        .collect::<Vec<_>>();
+    executor.for_each_mut(&mut rows, 16, |(footprint, samples)| match footprint {
+        None => {}
+        Some(Footprint::Point(receiver)) => samples.push(**receiver),
+        Some(Footprint::Area {
+            domain,
+            receiver,
+            point,
+        }) => {
+            let mut intervals = Vec::with_capacity(8);
+            for v in 0..axis {
+                for u in 0..axis {
+                    samples.push(pass.footprint_receiver(
+                        domain,
+                        receiver,
+                        *point,
+                        stencil_offset(u, axis, domain.pitch),
+                        stencil_offset(v, axis, domain.pitch),
+                        &mut intervals,
+                    ));
+                }
+            }
+        }
+    });
+    rows.into_iter().map(|(_, samples)| samples).collect()
+}

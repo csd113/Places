@@ -16,6 +16,16 @@ pub(super) struct SurfaceCache {
 mod tests;
 
 impl SurfaceCache {
+    #[cfg(target_os = "windows")]
+    pub(super) fn charts(&self) -> &[(LightmapPatch, Chart, usize)] {
+        &self.charts
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(super) fn charts_by_surface(&self) -> &[Vec<usize>] {
+        &self.by_surface
+    }
+
     pub(super) fn capacity_bytes(&self) -> usize {
         self.charts
             .capacity()

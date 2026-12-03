@@ -204,6 +204,14 @@ impl Renderer {
         self.renderer.read_back_probe_faces()
     }
 
+    pub(crate) const fn set_compiler_probe_only(&mut self, enabled: bool) {
+        self.renderer.set_compiler_probe_only(enabled);
+    }
+
+    pub(crate) fn read_back_prefiltered_probes(&self) -> Result<super::PrefilteredProbes, String> {
+        self.renderer.read_back_prefiltered_probes()
+    }
+
     /// Applies sampler/post gates without rebuilding the world.
     pub fn apply_frame_graphics(&mut self) -> bool {
         self.renderer.apply_frame_graphics()

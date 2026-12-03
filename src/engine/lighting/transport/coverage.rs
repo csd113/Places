@@ -10,6 +10,8 @@ use super::{
 
 #[cfg(target_os = "windows")]
 mod rtx;
+#[cfg(target_os = "windows")]
+mod rtx_full;
 
 type DirectSample = DirectLightingSample;
 
@@ -283,7 +285,10 @@ pub(super) fn direct_pass(
         taps,
     };
     #[cfg(target_os = "windows")]
-    let accelerated = rtx::solve(&pass, workers, cancel)?;
+    let accelerated = match rtx_full::solve(&pass, workers, cancel)? {
+        Some(field) => Some(field),
+        None => rtx::solve(&pass, workers, cancel)?,
+    };
     #[cfg(not(target_os = "windows"))]
     let accelerated = None;
     let refined = if let Some(result) = accelerated {
@@ -473,7 +478,7 @@ impl FootprintPass<'_> {
     }
 
     // The fixed base stencil is evaluated before this exact adaptive rule.
-    // GPU and CPU select the same fine stencil from the same visibility keys.
+    // Both backends use the resulting visibility keys to select refinement.
     fn refine_area(
         &self,
         domain: &Domain<'_>,
