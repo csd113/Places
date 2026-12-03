@@ -203,7 +203,7 @@ pub fn solver_fingerprint() -> u64 {
 }
 
 /// Current pre-release solver revision; superseded layouts require recompilation.
-pub const SOLVER_REVISION: u64 = 13;
+pub const SOLVER_REVISION: u64 = 14;
 
 /// Largest worker count the solver will start.
 pub const MAX_TRANSPORT_WORKERS: usize = 12;
@@ -721,7 +721,7 @@ impl TransportEmitter {
     }
 
     /// True when this emitter can reach `point` at all.
-    fn reaches(&self, point: [f32; 3]) -> bool {
+    pub(super) fn reaches(&self, point: [f32; 3]) -> bool {
         if self.directional {
             return self.horizontal_distance(point) <= self.range + self.shape.bounding_radius();
         }

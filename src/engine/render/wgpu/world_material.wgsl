@@ -16,6 +16,7 @@ fn unit_direction_or_zero(direction: vec3<f32>) -> vec3<f32> {
 
 struct SurfaceNormals {
     material: vec3<f32>,
+    receiver: vec3<f32>,
     geometric: vec3<f32>,
 };
 
@@ -43,6 +44,7 @@ fn surface_normals(in: VsOut, front_facing: bool, selected_water: u32) -> Surfac
             if (dot(normal, camera.position - in.world_position) < 0.0) { normal = -normal; }
         }
     }
+    let receiver_normal = normal;
     let normal_on = (material.flags & MATERIAL_FLAG_RESPONSE_ENABLED) != 0u
         && (material.flags & MATERIAL_FLAG_NORMAL_ENABLED) != 0u;
     if (normal_on) {
@@ -68,6 +70,7 @@ fn surface_normals(in: VsOut, front_facing: bool, selected_water: u32) -> Surfac
         }
     }
     out.material = normal;
+    out.receiver = receiver_normal;
     out.geometric = geometric;
     return out;
 }
