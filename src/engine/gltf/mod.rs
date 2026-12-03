@@ -437,6 +437,8 @@ pub fn parse_glb(bytes: &[u8]) -> Result<PropModel, GltfError> {
     parse::parse_glb_with_limits(bytes, 1.01, MAX_PROP_TRIANGLES)
 }
 
+pub(in crate::engine) use parse::parse_animation_supplement;
+
 /// Hash-verified delivered cloths retain a small fitted-sheet overscan. The
 /// normal import contract remains strict; all model samplers clamp to the edge.
 pub(crate) fn parse_glb_with_clamped_overscan(bytes: &[u8]) -> Result<PropModel, GltfError> {

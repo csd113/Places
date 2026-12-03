@@ -496,7 +496,7 @@ fn prepare_assets(
                 .filter_map(|id| catalog.get(id).model),
         )
         .collect();
-    paths.extend(crate::map_compiler::companion_models(level).map(str::to_owned));
+    paths.extend(crate::map_compiler::companion_models(level, catalog).map(str::to_owned));
     let appearances: std::collections::BTreeSet<&str> = level
         .props
         .iter()

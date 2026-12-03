@@ -436,12 +436,12 @@ impl Session {
         if let Err(error) = crate::game::companion_tool::sync(self.game.entities(), renderer) {
             self.warning = error;
         }
-        renderer.update_water_player(self.game.player_position, self.game.feet_y());
-        let _updated = renderer.update_dynamic(delta);
-        renderer.sync_characters();
         self.physics
             .carry
             .update(&mut self.game, &mut self.physics.world, renderer, delta);
+        renderer.update_water_player(self.game.player_position, self.game.feet_y());
+        let _updated = renderer.update_dynamic(delta);
+        renderer.sync_characters();
         for id in &characters.finished {
             self.game.entities_mut().notify_animation_complete(id, "");
         }

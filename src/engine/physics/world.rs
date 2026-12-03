@@ -8,12 +8,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use glam::{Quat, Vec3};
-use rapier3d::parry::query::contact as shape_contact;
+use rapier3d::parry::query::{ShapeCastOptions, contact as shape_contact};
 use rapier3d::parry::utils::PoseOpt;
 use rapier3d::prelude::{
     ColliderBuilder, ColliderHandle, ContactPair, Group, IntegrationParameters, InteractionGroups,
-    InteractionTestMode, PhysicsWorld, RigidBodyBuilder, RigidBodyHandle, SharedShape,
-    SpringCoefficients, Vector,
+    InteractionTestMode, PhysicsWorld, QueryFilterFlags, RigidBodyBuilder, RigidBodyHandle,
+    SharedShape, SpringCoefficients, Vector,
 };
 use serde::{Serialize, Serializer};
 
@@ -1171,6 +1171,42 @@ impl ItemWorld {
         })
     }
 
+    /// Finds solid support within 7.5 cm of a posed item before transfer.
+    pub(crate) fn transferred_support_pose(
+        &self,
+        definition: &PhysicsDef,
+        bounds: (Vec3, Vec3),
+        scale: f32,
+        input: ItemPose,
+    ) -> Option<ItemPose> {
+        const REACH: f32 = 0.075;
+        let item_pose = validated_item_pose(input, 1.0e-10)?;
+        let runtime = self.runtime.as_ref()?;
+        let (shape, center, _) = model_shape(definition, bounds, scale).ok()?;
+        let raised = add(item_pose.position, scaled(Vec3::Y, REACH));
+        let start = pose(
+            add(raised, item_pose.rotation.mul_vec3(center)),
+            item_pose.rotation,
+        );
+        let mut filter = query_filter();
+        filter.flags |= QueryFilterFlags::ONLY_FIXED;
+        let (_, hit) = runtime.world.cast_shape(
+            &start,
+            -Vector::Y,
+            shape.as_ref(),
+            ShapeCastOptions {
+                max_time_of_impact: 2.0 * REACH,
+                target_distance: 0.001,
+                ..ShapeCastOptions::default()
+            },
+            filter,
+        )?;
+        (hit.normal1.y >= 0.65 && hit.time_of_impact > 0.0).then_some(ItemPose {
+            position: subtract(raised, scaled(Vec3::Y, hit.time_of_impact)),
+            rotation: item_pose.rotation,
+        })
+    }
+
     /// Reintroduces an NPC-owned original body at its visible pose, preserving
     /// the original authored reset destination and key. No prop is cloned.
     /// # Errors
@@ -1889,7 +1925,7 @@ impl Runtime {
         entry: &BodyEntry,
         bounds: TriggerBounds,
     ) -> ItemPhysicalBody {
-        let mut physical = bounds.physical(key, entry.current.rotation);
+        let mut physical = bounds.physical(key, entry.current);
         physical.release = Some(super::ReleaseIdentity {
             key,
             generation: entry.release_serial,

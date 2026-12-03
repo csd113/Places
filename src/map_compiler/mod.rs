@@ -2067,7 +2067,10 @@ fn validate_appearance_textures(
     Ok(())
 }
 
-pub(crate) fn companion_models(level: &LevelDef) -> impl Iterator<Item = &'static str> + '_ {
+pub(crate) fn companion_models<'a>(
+    level: &'a LevelDef,
+    catalog: &'a crate::engine::loader::PropCatalog,
+) -> impl Iterator<Item = &'static str> + 'a {
     let costumes = level
         .props
         .iter()
@@ -2076,7 +2079,7 @@ pub(crate) fn companion_models(level: &LevelDef) -> impl Iterator<Item = &'stati
         .into_iter()
         .flatten()
         .map(|(_, path)| path);
-    let carry = level
+    let motions = level
         .props
         .iter()
         .map(|prop| prop.model.as_str())
@@ -2086,11 +2089,11 @@ pub(crate) fn companion_models(level: &LevelDef) -> impl Iterator<Item = &'stati
                 .iter()
                 .map(|template| template.model.as_str()),
         )
-        .any(crate::engine::props::feltling_carry::is_feltling)
-        .then_some(crate::engine::props::feltling_carry::CLIP_MODEL);
+        .filter_map(|id| catalog.get(id).model)
+        .flat_map(|model| crate::engine::props::motion_dependencies(&model));
     crate::engine::physics::prop_fracture::dependency_paths(level)
         .chain(costumes)
-        .chain(carry)
+        .chain(motions)
 }
 
 fn collect_dependencies(
@@ -2118,7 +2121,7 @@ fn collect_dependencies(
         .map(|prop| &prop.model)
         .chain(level.spawn_templates.iter().map(|template| &template.model))
         .filter_map(|id| catalog.get(id).model)
-        .chain(companion_models(level).map(str::to_owned))
+        .chain(companion_models(level, catalog).map(str::to_owned))
     {
         add(DependencyKind::Model, &path)?;
     }

@@ -102,6 +102,11 @@ for the native checks behind that release.
 
 ## Desktop verification from source
 
+Before publishing any new Places release, record and verify a fresh native
+gameplay video using that exact release candidate. Show the new features and
+standout features shipping in the release. Routine development pushes follow
+the standard development checks.
+
 Run the source gate before preparing a release. It checks the maintained
 editor projects, the shipped asset catalog and file references, the real
 geometry and weather admission code, and the production Luau boundary.

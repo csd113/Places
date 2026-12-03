@@ -998,6 +998,25 @@ impl Renderer {
         self.renderer.character_has_clip(id, clip)
     }
 
+    pub(crate) fn character_clip_time(&self, id: &str, clip: &str) -> Option<f32> {
+        self.renderer.character_clip_time(id, clip)
+    }
+
+    pub(crate) fn fit_feltling_bell_reach(
+        &mut self,
+        id: &str,
+        grip: glam::Mat4,
+        item: glam::Mat4,
+        weight: f32,
+    ) -> Option<f32> {
+        self.renderer
+            .fit_feltling_bell_reach(id, grip, item, weight)
+    }
+
+    pub(crate) fn begin_feltling_bell_lift(&mut self, id: &str) {
+        self.renderer.begin_feltling_bell_lift(id);
+    }
+
     /// Actual current posed geometry bounds, independent of culling padding.
     #[must_use]
     pub fn character_posed_bounds(&self, id: &str) -> Option<crate::engine::spatial::Aabb> {

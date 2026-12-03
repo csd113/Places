@@ -54,7 +54,15 @@ impl Feltling {
                 | Stage::Waiting
                 | Stage::Arrived
                 | Stage::Talking
-                | Stage::Blocked => ("Waving_Both_Arms".into(), 0.0),
+                | Stage::Blocked => {
+                    let (idle, duration) = self.idle;
+                    let progress = if duration > 0.0 && self.state.clip == idle {
+                        (self.state.progress + dt / duration).fract()
+                    } else {
+                        0.0
+                    };
+                    (idle.into(), progress)
+                }
             }
         };
         let restart = std::mem::take(&mut self.state.pose_restart);

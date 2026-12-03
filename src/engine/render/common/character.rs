@@ -756,6 +756,7 @@ struct ClipPlayer {
 /// A neutral standing interface takes precedence over task-specific idles.
 fn neutral_idle_clip<'a>(names: impl Iterator<Item = (usize, &'a str)>) -> Option<usize> {
     let mut standing = None;
+    let mut relaxed = None;
     for (index, name) in names {
         if name.eq_ignore_ascii_case("idle") {
             return Some(index);
@@ -763,8 +764,11 @@ fn neutral_idle_clip<'a>(names: impl Iterator<Item = (usize, &'a str)>) -> Optio
         if standing.is_none() && name.eq_ignore_ascii_case("pose_stand") {
             standing = Some(index);
         }
+        if relaxed.is_none() && name.eq_ignore_ascii_case("idle_relaxed") {
+            relaxed = Some(index);
+        }
     }
-    standing
+    standing.or(relaxed)
 }
 
 impl ClipPlayer {
@@ -782,10 +786,10 @@ impl ClipPlayer {
         // A pose library may list carry_idle/carry_walk before its ordinary
         // standing and walking interfaces. Keep those tasks explicit while
         // preserving the existing heuristics for other partial clip sets.
-        if animations
-            .iter()
-            .any(|animation| animation.name.eq_ignore_ascii_case("pose_stand"))
-        {
+        if animations.iter().any(|animation| {
+            animation.name.eq_ignore_ascii_case("pose_stand")
+                || animation.name.eq_ignore_ascii_case("idle_relaxed")
+        }) {
             if let Some(entry) = state_clip.get_mut(IDLE) {
                 *entry = neutral_idle_clip(
                     animations
@@ -815,7 +819,10 @@ impl ClipPlayer {
                 Some(IDLE)
             } else if name.contains("walk") || name.contains("run") {
                 Some(WALKING)
-            } else if name.contains("jump") || name.contains("air") || name.contains("fall") {
+            } else if name.contains("jump")
+                || name.contains("fall")
+                || (name.contains("air") && !name.contains("chair"))
+            {
                 Some(AIRBORNE)
             } else if name.contains("swim") {
                 Some(SWIMMING)
@@ -1761,6 +1768,40 @@ impl CharacterScene {
             .iter()
             .chain(self.runtime.iter())
             .find(|character| character.instance_id.as_deref() == Some(instance_id))
+    }
+
+    pub(crate) fn fit_feltling_bell_reach(
+        &mut self,
+        id: &str,
+        grip: Mat4,
+        item: Mat4,
+        weight: f32,
+    ) -> Option<f32> {
+        let character = self
+            .characters
+            .iter_mut()
+            .chain(&mut self.runtime)
+            .find(|character| character.instance_id.as_deref() == Some(id))?;
+        let (_, rotation, position) = character
+            .transform
+            .inverse()
+            .mul_mat4(&item)
+            .to_scale_rotation_translation();
+        let target = Mat4::from_rotation_translation(rotation, position);
+        character
+            .animator
+            .fit_feltling_bell_reach(grip, target, weight)
+    }
+
+    pub(crate) fn begin_feltling_bell_lift(&mut self, id: &str) {
+        if let Some(character) = self
+            .characters
+            .iter_mut()
+            .chain(&mut self.runtime)
+            .find(|character| character.instance_id.as_deref() == Some(id))
+        {
+            character.animator.begin_bell_lift();
+        }
     }
 
     /// Transfers a supported displayed skeleton to the shared articulated solver.
@@ -3119,27 +3160,52 @@ struct AnimatorDefinition {
     rig: Arc<Rig>,
     rigid: bool,
     clips: Option<ClipPlayer>,
+    aliases: &'static [(&'static str, &'static str)],
+    neutral_idle: usize,
 }
 
 impl AnimatorDefinition {
-    fn new(model: &crate::engine::gltf::PropModel) -> Option<Self> {
+    fn new(
+        model: &crate::engine::gltf::PropModel,
+        aliases: &'static [(&'static str, &'static str)],
+    ) -> Option<Self> {
         let (rig, rigid) = match model.skin.as_ref() {
             Some(skin) => (Rig::new(skin)?, false),
             None => (Rig::new_rigid(&model.nodes)?, true),
         };
         let clips = ClipPlayer::new(&model.animations, rig.nodes.len());
+        let neutral_idle = neutral_idle_clip(
+            model
+                .animations
+                .iter()
+                .enumerate()
+                .map(|(index, clip)| (index, clip.name.as_str())),
+        )
+        .unwrap_or(0);
         Some(Self {
             rig: Arc::new(rig),
             rigid,
             clips,
+            aliases,
+            neutral_idle,
         })
     }
+}
+
+type ArmBase = [(usize, LocalTrs); 6];
+
+struct BellReach {
+    // Unmodified displayed pose, restored before the next sample or crossfade.
+    base: ArmBase,
+    correction: Mat4,
+    lift_time: Option<f32>,
 }
 
 /// Frame-rate-independent playback and skinning for one skinned model.
 pub struct CharacterAnimator {
     rig: Arc<Rig>,
-    _definition: Arc<AnimatorDefinition>,
+    definition: Arc<AnimatorDefinition>,
+    bell_reach: Option<Box<BellReach>>,
     /// True for a clips-only model posed through the node hierarchy (a rigid
     /// prop). A rigid animator ignores the locomotion snapshot: with no pose
     /// cue it holds its current pose.
@@ -3407,7 +3473,7 @@ impl CharacterAnimator {
     pub fn new(model: &crate::engine::gltf::PropModel) -> Option<Self> {
         Some(Self::from_definition(
             model,
-            Arc::new(AnimatorDefinition::new(model)?),
+            Arc::new(AnimatorDefinition::new(model, &[])?),
         ))
     }
 
@@ -3434,7 +3500,10 @@ impl CharacterAnimator {
             if let Some(definition) = cache.get(&key).and_then(std::sync::Weak::upgrade) {
                 definition
             } else {
-                let definition = Arc::new(AnimatorDefinition::new(&asset.model)?);
+                let definition = Arc::new(AnimatorDefinition::new(
+                    &asset.model,
+                    crate::engine::props::motion_aliases(&asset.model_path),
+                )?);
                 drop(cache.insert(key, Arc::downgrade(&definition)));
                 definition
             };
@@ -3514,7 +3583,8 @@ impl CharacterAnimator {
         let node_globals = rig.rest_global.clone();
         Self {
             rig,
-            _definition: definition,
+            definition,
+            bell_reach: None,
             rigid,
             balloon_rig,
             weights,
@@ -3984,6 +4054,14 @@ impl CharacterAnimator {
     /// Changes one model-space joint transform, preserving parent ownership.
     /// Invalid or singular transforms leave the current pose intact.
     pub fn set_node_global(&mut self, name: &str, global: Mat4) -> bool {
+        if !self.replace_node_global(name, global) {
+            return false;
+        }
+        self.cue = None;
+        true
+    }
+
+    fn replace_node_global(&mut self, name: &str, global: Mat4) -> bool {
         let Some(index) = self.rig.nodes.iter().position(|node| node.name == name) else {
             return false;
         };
@@ -4019,8 +4097,137 @@ impl CharacterAnimator {
         self.compose_globals();
         self.compute_deltas();
         self.revision = self.revision.wrapping_add(1);
-        self.cue = None;
         true
+    }
+
+    fn fit_feltling_bell_reach(&mut self, grip: Mat4, target: Mat4, weight: f32) -> Option<f32> {
+        let right = self.node_global("hand.R")?;
+        let authored = right.mul_mat4(&grip);
+        // The two ends of the leather strap can be approached from either
+        // side. Keep the posed right hand on its side of the actor.
+        let facing = if authored.x_axis.dot(target.x_axis) < 0.0 {
+            target.mul_mat4(&Mat4::from_rotation_y(std::f32::consts::PI))
+        } else {
+            target
+        };
+        let correction = facing.mul_mat4(&authored.inverse());
+        let (base, error) = self.apply_bell_reach(correction, weight)?;
+        self.bell_reach = Some(Box::new(BellReach {
+            base,
+            correction,
+            lift_time: None,
+        }));
+        Some(error)
+    }
+
+    fn begin_bell_lift(&mut self) {
+        if let Some(reach) = self.bell_reach.as_mut() {
+            reach.lift_time = Some(0.0);
+        }
+    }
+
+    fn apply_bell_reach(&mut self, correction: Mat4, weight: f32) -> Option<(ArmBase, f32)> {
+        let (_, rotation, translation) = correction.to_scale_rotation_translation();
+        let eased = Mat4::from_rotation_translation(
+            Quat::IDENTITY.slerp(rotation, weight),
+            Vec3::ZERO.lerp(translation, weight),
+        );
+        let (right_plan, right_error) =
+            self.arm_reach(["upper_arm.R", "forearm.R", "hand.R"], eased)?;
+        let (left_plan, left_error) =
+            self.arm_reach(["upper_arm.L", "forearm.L", "hand.L"], eased)?;
+        let mut base = [(
+            0,
+            LocalTrs {
+                translation: Vec3::ZERO,
+                rotation: Quat::IDENTITY,
+                scale: Vec3::ONE,
+            },
+        ); 6];
+        for (slot, (node, pose)) in base.iter_mut().zip(right_plan.into_iter().chain(left_plan)) {
+            let index = self.rig.nodes.iter().position(|joint| joint.name == node)?;
+            *slot = (index, *self.pose.get(index)?);
+            if !self.replace_node_global(node, pose) {
+                return None;
+            }
+        }
+        Some((base, right_error.max(left_error)))
+    }
+
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "finite posed segments and checked nonzero reach define a bounded two-bone solve"
+    )]
+    fn arm_reach(
+        &self,
+        [upper_name, lower_name, hand_name]: [&'static str; 3],
+        correction: Mat4,
+    ) -> Option<([(&'static str, Mat4); 3], f32)> {
+        let (upper_scale, upper_rotation, shoulder) = self
+            .node_global(upper_name)?
+            .to_scale_rotation_translation();
+        let (lower_scale, lower_rotation, elbow) = self
+            .node_global(lower_name)?
+            .to_scale_rotation_translation();
+        let hand = self.node_global(hand_name)?;
+        let (hand_scale, _, wrist) = hand.to_scale_rotation_translation();
+        let (_, target_rotation, desired) =
+            correction.mul_mat4(&hand).to_scale_rotation_translation();
+        let first = shoulder.distance(elbow);
+        let second = elbow.distance(wrist);
+        if first < 0.01 || second < 0.01 || !desired.is_finite() {
+            return None;
+        }
+        let direction = (desired - shoulder).try_normalize()?;
+        let distance = shoulder
+            .distance(desired)
+            .clamp((first - second).abs() + 0.0001, first + second - 0.0001);
+        let solved_wrist = shoulder + direction * distance;
+        let along =
+            distance.mul_add(distance, second.mul_add(-second, first * first)) / (2.0 * distance);
+        let height = first.mul_add(first, -along * along).max(0.0).sqrt();
+        let elbow_offset = elbow - shoulder;
+        let bend = (elbow_offset - direction * elbow_offset.dot(direction))
+            .try_normalize()
+            .or_else(|| (Vec3::Y - direction * direction.y).try_normalize())?;
+        let solved_elbow = shoulder + direction * along + bend * height;
+        let upper_delta = Quat::from_rotation_arc(
+            elbow_offset.normalize(),
+            (solved_elbow - shoulder).normalize(),
+        );
+        let lower_delta = Quat::from_rotation_arc(
+            (wrist - elbow).normalize(),
+            (solved_wrist - solved_elbow).normalize(),
+        );
+        Some((
+            [
+                (
+                    upper_name,
+                    Mat4::from_scale_rotation_translation(
+                        upper_scale,
+                        upper_delta * upper_rotation,
+                        shoulder,
+                    ),
+                ),
+                (
+                    lower_name,
+                    Mat4::from_scale_rotation_translation(
+                        lower_scale,
+                        lower_delta * lower_rotation,
+                        solved_elbow,
+                    ),
+                ),
+                (
+                    hand_name,
+                    Mat4::from_scale_rotation_translation(
+                        hand_scale,
+                        target_rotation,
+                        solved_wrist,
+                    ),
+                ),
+            ],
+            solved_wrist.distance(desired),
+        ))
     }
 
     /// Duration of an explicitly named clip, without a fallback selection.
@@ -4032,6 +4239,15 @@ impl CharacterAnimator {
             .clips
             .get(index)
             .map(|clip| clip.duration)
+    }
+
+    /// Time of the requested explicit cue, excluding any fallback pose.
+    pub(crate) fn active_clip_time(&self, name: &str) -> Option<f32> {
+        let index = self.clip_index(name)?;
+        self.cue
+            .as_ref()
+            .filter(|cue| cue.clip == index && cue.once)
+            .map(|cue| cue.time)
     }
 
     /// Samples the exact clip fraction owned by a gameplay mechanism. This
@@ -4198,10 +4414,20 @@ impl CharacterAnimator {
     /// The clip index whose lower-cased name matches `name`, if any.
     #[must_use]
     pub fn clip_index(&self, name: &str) -> Option<usize> {
-        self.named
-            .iter()
-            .find(|(candidate, _)| candidate.eq_ignore_ascii_case(name))
-            .map(|(_, index)| *index)
+        let direct = |requested: &str| {
+            self.named
+                .iter()
+                .find(|(candidate, _)| candidate.eq_ignore_ascii_case(requested))
+                .map(|(_, index)| *index)
+        };
+        direct(name).or_else(|| {
+            let (_, source) = self
+                .definition
+                .aliases
+                .iter()
+                .find(|(alias, _)| alias.eq_ignore_ascii_case(name))?;
+            direct(source)
+        })
     }
 
     /// True while an explicit pose cue overrides the locomotion states.
@@ -4232,6 +4458,34 @@ impl CharacterAnimator {
     /// completion through [`Self::take_cue_finished`].
     // bounded pose arithmetic
     pub fn update_cued(&mut self, delta_seconds: f32, cue: &PoseCue) -> bool {
+        let Some(mut reach) = self.bell_reach.take() else {
+            return self.update_clip_cue(delta_seconds, cue);
+        };
+        for (index, pose) in reach.base {
+            if let Some(slot) = self.pose.get_mut(index) {
+                *slot = pose;
+            }
+        }
+        self.compose_globals();
+        self.compute_deltas();
+        self.revision = self.revision.wrapping_add(1);
+        let _changed = self.update_clip_cue(delta_seconds, cue);
+        if let Some(previous) = reach.lift_time {
+            let time = delta_seconds.max(0.0).mul_add(1.0, previous);
+            let weight =
+                crate::engine::entities::carry::grip_alignment_weight(time).mul_add(-1.0, 1.0);
+            if weight > 0.0
+                && let Some((base, _)) = self.apply_bell_reach(reach.correction, weight)
+            {
+                reach.base = base;
+                reach.lift_time = Some(time);
+                self.bell_reach = Some(reach);
+            }
+        }
+        true
+    }
+
+    fn update_clip_cue(&mut self, delta_seconds: f32, cue: &PoseCue) -> bool {
         if let PoseCue::Articulated {
             name,
             progress,
@@ -4390,17 +4644,7 @@ impl CharacterAnimator {
     /// * `Clip { name, .. }` looks the name up case-insensitively.
     fn resolve_cue(&self, cue: &PoseCue) -> (usize, bool, bool, f32) {
         match cue {
-            PoseCue::Idle => (
-                neutral_idle_clip(
-                    self.named
-                        .iter()
-                        .map(|(name, index)| (*index, name.as_str())),
-                )
-                .unwrap_or(0),
-                false,
-                false,
-                1.0,
-            ),
+            PoseCue::Idle => (self.definition.neutral_idle, false, false, 1.0),
             PoseCue::Walk { speed_mps } => {
                 let speed = if speed_mps.is_finite() {
                     speed_mps.max(0.0)

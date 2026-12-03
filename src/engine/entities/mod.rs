@@ -1577,6 +1577,9 @@ impl EntityWorld {
             transform.yaw_degrees,
             spawned,
         );
+        if self.has_stocking_grip(handle) {
+            self.ai.enable_fitted_bell_grip(handle);
+        }
     }
 
     /// Every entity carrying an authored AI definition, in table order.
@@ -4561,6 +4564,7 @@ impl EntityWorld {
                     release: if observe_releases { body.release } else { None },
                     bounds: observe_releases.then_some(body.current_bounds),
                     sleeping: body.sleeping,
+                    pose: Some((body.model_origin, body.rotation)),
                 },
                 observing.then_some(body.up_y),
             );
@@ -4591,6 +4595,7 @@ impl EntityWorld {
                     release: None,
                     bounds: None,
                     sleeping: item.sleeping,
+                    pose: None,
                 },
                 observing.then_some(item.up_y),
             );

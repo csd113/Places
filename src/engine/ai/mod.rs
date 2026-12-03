@@ -494,6 +494,7 @@ pub struct AiAgent {
     /// Bounded observed search intent; contains no live target position/handle.
     pub search: Option<PredatorSearchMemory>,
     pub task_clip: Option<String>,
+    fetch_grip: tasks::FetchGrip,
     pub(crate) pose_dirty: controller::PoseInvalidation,
     pub next_task_sense: f32,
     pub sense_memory: Vec<senses::SenseMemory>,
@@ -1054,6 +1055,7 @@ impl AiWorld {
             last_seen_at: 0.0,
             search: None,
             task_clip: None,
+            fetch_grip: tasks::FetchGrip::Standard,
             pose_dirty: controller::PoseInvalidation::default(),
             next_task_sense: PERCEPTION_INTERVAL_S + perception_baseline(phase),
             sense_memory: Vec::new(),
@@ -1104,6 +1106,12 @@ impl AiWorld {
         });
         for request in initial_tasks {
             let _accepted = self.request_task(instance_id, request);
+        }
+    }
+
+    pub(crate) fn enable_fitted_bell_grip(&mut self, handle: EntityHandle) {
+        if let Some(agent) = self.agents.iter_mut().find(|agent| agent.handle == handle) {
+            agent.fetch_grip = tasks::FetchGrip::FittedBells;
         }
     }
 
@@ -1665,6 +1673,7 @@ impl AiWorld {
     pub fn item_reserved(&self, item: EntityHandle, token: controller::OperationToken) -> bool {
         self.reservations.get(&item) == Some(&token) && self.operation_valid(token)
     }
+
     #[must_use]
     pub fn sequence_held(&self, handle: EntityHandle) -> bool {
         self.agents

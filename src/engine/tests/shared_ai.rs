@@ -103,6 +103,7 @@ impl Fixture {
             object_type: "parcel".to_string(),
             position,
             physical_key: None,
+            bell_axis: None,
             loose,
             radius: 0.1,
             carried_by: None,

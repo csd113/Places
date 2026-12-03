@@ -16,6 +16,9 @@ pub struct ItemPhysicalBody {
     pub current_bounds: crate::engine::collision::WallAabb,
     /// The published transform position (the rigid origin during a turn).
     pub current: Vec3,
+    /// The authored model origin, independent of the trigger sweep basis.
+    pub model_origin: Vec3,
+    pub rotation: Quat,
     /// Actual shape AABB centre, including for an off-centre rotating shape.
     pub centre: Vec3,
     /// Fixed-orientation bodies retain their actual world AABB half extents.
@@ -251,7 +254,8 @@ pub(super) struct TriggerBounds {
 }
 
 impl TriggerBounds {
-    pub fn physical(self, key: u64, rotation: Quat) -> ItemPhysicalBody {
+    pub fn physical(self, key: u64, pose: ItemPose) -> ItemPhysicalBody {
+        let rotation = pose.rotation;
         ItemPhysicalBody {
             key,
             release: None,
@@ -261,6 +265,8 @@ impl TriggerBounds {
                 .offset
                 .map_or(self.origin, |offset| add(self.origin, offset)),
             centre: self.centre,
+            model_origin: pose.position,
+            rotation,
             half_extents: self.half_extents,
             held: false,
             sleeping: false,
