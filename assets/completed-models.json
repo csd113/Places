@@ -3305,8 +3305,8 @@
     ]
   },
   "environments/home/props/crt_tv.glb": {
-    "sha256": "09c74fde015b00f03a069b78e2e56ba29b93823fee83d7e69debe5bbf8d8f508",
-    "triangles": 1166,
+    "sha256": "ac0170d2530f4c3110c21d8adb0c6c172b07c270a243858a810616f68dd0cd08",
+    "triangles": 192,
     "texture_edge": 256,
     "identities": [
       "home:crt_tv"
@@ -3319,7 +3319,7 @@
     "bounds_max": [
       0.2750000059604645,
       0.47999998927116394,
-      0.23000000417232513
+      0.23199999332427979
     ]
   },
   "environments/home/props/cushion.glb": {
@@ -3813,6 +3813,26 @@
     "triangles": 304,
     "texture_edge": 128,
     "identities": [
+      "collection:fountain_switch_blue",
+      "collection:fountain_switch_lime",
+      "collection:fountain_switch_white"
+    ],
+    "bounds_min": [
+      -0.0430000014603138,
+      0.0,
+      -0.0
+    ],
+    "bounds_max": [
+      0.0430000014603138,
+      0.11999999731779099,
+      0.03252364695072174
+    ]
+  },
+  "environments/home/props/wall_switch_house.glb": {
+    "sha256": "baa5bfa3dac2635428638a83448844c98f0dbba65d3ccb0415582ae055537834",
+    "triangles": 526,
+    "texture_edge": 512,
+    "identities": [
       "home:wall_switch"
     ],
     "bounds_min": [
@@ -3935,16 +3955,16 @@
     ]
   },
   "environments/maintenance/props/warm_bulkhead.glb": {
-    "sha256": "880574796ef72e44a281fafd43be7d551c0124b7d6265bc1dec4945814960b4b",
-    "triangles": 1260,
-    "texture_edge": 256,
+    "sha256": "8bd87449986dd93d37bbc0b4de4d85c59e5c2b344b48f7989381c26c36e4f0ad",
+    "triangles": 232,
+    "texture_edge": 512,
     "identities": [
       "maintenance:warm_bulkhead_housing"
     ],
     "bounds_min": [
       -0.1441190242767334,
       -0.21799999475479126,
-      0
+      -0.0
     ],
     "bounds_max": [
       0.1441190242767334,
@@ -4007,9 +4027,9 @@
     ]
   },
   "environments/office/props/chair.glb": {
-    "sha256": "03e980b7ff0ba8c2ea70cfca3333aae33d0c1cdac9ea1e13114b54ab45085218",
-    "triangles": 772,
-    "texture_edge": 256,
+    "sha256": "fc01d3981edd33b85799a970514dd2f1c458e819c3f3cb3764120bba13515d2b",
+    "triangles": 287,
+    "texture_edge": 512,
     "identities": [
       "core:chair"
     ],
@@ -4079,16 +4099,16 @@
     ]
   },
   "environments/office/props/office_noticeboard.glb": {
-    "sha256": "7db4d34db372a1ac151c6d5ee75b076ee098bcb6abb7a4c3dd29ffbd5ed8079c",
-    "triangles": 324,
-    "texture_edge": 256,
+    "sha256": "e94993de9c6df76405a3b96d6c686ac3535d74cbfaa497d4632e8103713215f8",
+    "triangles": 188,
+    "texture_edge": 512,
     "identities": [
       "core:office_noticeboard"
     ],
     "bounds_min": [
       -0.5,
       -0.3500000238418579,
-      -0.0
+      -6.938893903907228e-18
     ],
     "bounds_max": [
       0.5,
@@ -6910,9 +6930,9 @@
     ]
   },
   "environments/janitor_closet/models/cardboard_supply_box.glb": {
-    "sha256": "ffb9d36d3286003fa4c3fb624894e444ae98fb977f7bc1a88240039826ae8663",
-    "triangles": 80,
-    "texture_edge": 1024,
+    "sha256": "549e966b11fec8b4f8003a7e43d67f06d2062003656cc249731645d9a673ff5d",
+    "triangles": 44,
+    "texture_edge": 512,
     "identities": [
       "janitor:cardboard_supply_box"
     ],
@@ -7019,9 +7039,9 @@
     ]
   },
   "environments/janitor_closet/models/metal_storage_rack.glb": {
-    "sha256": "2476c851c0e816f8d7b249881733d8ca4ddcc741f046bcc85b85203d59bab110",
-    "triangles": 1784,
-    "texture_edge": 1024,
+    "sha256": "addba816d01f3deebb1a1d6f58486c86b715dbb681cd83b8ad80b7ed22c7023c",
+    "triangles": 138,
+    "texture_edge": 512,
     "identities": [
       "janitor:metal_storage_rack"
     ],
@@ -7163,9 +7183,9 @@
     ]
   },
   "environments/janitor_closet/models/wet_floor_sign.glb": {
-    "sha256": "3063fcf0a7c0b27a361838d879c8a65bb4f5fb303957d752644ad297e44fbc2d",
-    "triangles": 606,
-    "texture_edge": 1024,
+    "sha256": "e36e1dee53bd567fad01668574910a9d3f63f048d6223e0287ed8527bfb9fe6c",
+    "triangles": 288,
+    "texture_edge": 512,
     "identities": [
       "janitor:wet_floor_sign"
     ],
@@ -7235,9 +7255,9 @@
     ]
   },
   "shared/props/cardboard_box.glb": {
-    "sha256": "fa883e5675e1d47b208b0ac4bc47b77e7002b48f5013d0e8b4121a2dee159264",
-    "triangles": 104,
-    "texture_edge": 256,
+    "sha256": "9b93af2e76cab780046a6e1dd02f7fb233be31e26e81592bf374b58f3280680e",
+    "triangles": 44,
+    "texture_edge": 512,
     "identities": [
       "core:cardboard_box"
     ],
@@ -7307,9 +7327,9 @@
     ]
   },
   "shared/props/exit_sign.glb": {
-    "sha256": "988abb7c8aaa1034c4c0543a91a8d9ab081f5b307a08f72c158b1ca294276f24",
-    "triangles": 310,
-    "texture_edge": 256,
+    "sha256": "19dd05c55534dcc368d9c3fbc7410497aac36445412e6f8d8d5ef5c9d37e8ab6",
+    "triangles": 40,
+    "texture_edge": 512,
     "identities": [
       "core:exit_sign"
     ],
@@ -7505,9 +7525,9 @@
     ]
   },
   "shared/props/tv.glb": {
-    "sha256": "004d03205324003aacf7d4dd7dec2a173b449d4df30a908fc9a3d8c6e7ec9f4d",
-    "triangles": 280,
-    "texture_edge": 256,
+    "sha256": "e0a418445d8d17e0abfb9796aecd6db467337cb271d6d9429221ed20da2cb1bd",
+    "triangles": 32,
+    "texture_edge": 128,
     "identities": [
       "core:tv"
     ],
@@ -7613,21 +7633,21 @@
     ]
   },
   "environments/backrooms/props/ceiling_vent.glb": {
-    "sha256": "8a972b6191d0a393046e5ce99758f83e8c68278bc9ce4438b7eed4c874a8d3c9",
-    "triangles": 220,
-    "texture_edge": 64,
+    "sha256": "260b16788bca6a8d9bdd13bf430e195c2a5a1002deaf0cb4be423fa00eb07cbf",
+    "triangles": 522,
+    "texture_edge": 0,
     "identities": [
       "backrooms:ceiling_vent"
     ],
     "bounds_min": [
-      -0.4,
-      -0.066,
-      -0.4
+      -0.4000000059604645,
+      -0.06599999964237213,
+      -0.4000000059604645
     ],
     "bounds_max": [
-      0.4,
+      0.4000000059604645,
       0.0,
-      0.4
+      0.4000000059604645
     ]
   },
   "environments/backrooms/props/breaker_panel_closed.glb": {
@@ -7778,6 +7798,24 @@
     "sha256": "863ca4fa10432da47f3d2a88ab9af3d33ccd128187eb79db13c1265b7018d322",
     "triangles": 344,
     "texture_edge": 256,
+    "identities": [
+      "backrooms:fluorescent_surface_active_housing"
+    ],
+    "bounds_min": [
+      -0.6000000238418579,
+      0.0,
+      -0.30000001192092896
+    ],
+    "bounds_max": [
+      0.6000000238418579,
+      0.10850000381469727,
+      0.30000001192092896
+    ]
+  },
+  "environments/backrooms/props/fluorescent_surface_passive.glb": {
+    "sha256": "81beaf2379da1b7536f9df2282ed32f52f50e9cc28f425a7d010f29d986e662b",
+    "triangles": 164,
+    "texture_edge": 512,
     "identities": [
       "backrooms:fluorescent_surface"
     ],
@@ -8045,9 +8083,9 @@
     ]
   },
   "environments/backrooms/props/wall_clock_institutional.glb": {
-    "sha256": "3912e70afa544fe827f454f993bbbebe40526009d2ed15c8afecbcbdc56d163f",
-    "triangles": 384,
-    "texture_edge": 256,
+    "sha256": "5dc7bf06df1e56833edc2a3b9535df3dc1748a4d67da79a6dc3af866f09fc176",
+    "triangles": 252,
+    "texture_edge": 128,
     "identities": [
       "backrooms:wall_clock_institutional"
     ],
@@ -8063,9 +8101,9 @@
     ]
   },
   "environments/backrooms/props/wall_speaker_institutional.glb": {
-    "sha256": "bdab4c8c74da40dee785a5f652e4f769bf4abf5a1c0b0fb532deb4614187c31c",
-    "triangles": 268,
-    "texture_edge": 256,
+    "sha256": "41f467013ca8ca7b873b568381a40fb42cd0a8dc6a3068e2afd3af4b7a802232",
+    "triangles": 160,
+    "texture_edge": 512,
     "identities": [
       "backrooms:wall_speaker_institutional"
     ],
@@ -8265,6 +8303,24 @@
       0.05624999850988388,
       0.02619999647140503,
       0.08255000412464142
+    ]
+  },
+  "environments/mall/props/takeaway_coffee_cup.glb": {
+    "sha256": "4ccfd3fe1daf50daf63536b608d0804d3f85ee324de823ffdafcff35443d9d38",
+    "triangles": 465,
+    "texture_edge": 128,
+    "identities": [
+      "mall:takeaway_coffee_cup"
+    ],
+    "bounds_min": [
+      -0.05299999937415123,
+      0.0,
+      -0.05299999937415123
+    ],
+    "bounds_max": [
+      0.05299999937415123,
+      0.1551000028848648,
+      0.05299999937415123
     ]
   }
 }
