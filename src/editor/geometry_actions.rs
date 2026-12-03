@@ -12,6 +12,7 @@ impl App {
     pub(super) fn geometry_action(&mut self, action: Action) -> Result<bool, String> {
         match action {
             Action::Geometry => self.popup = Some(Popup::Geometry),
+            Action::Arches => self.popup = Some(Popup::Arches),
             Action::Shape => {
                 let document = self.document.as_ref().ok_or("Open a project first")?;
                 let transform = document.transform(self.selected.ok_or("Select a room first")?)?;

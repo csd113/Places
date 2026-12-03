@@ -58,7 +58,7 @@ pub(super) fn fields(tool: Tool) -> Vec<Field> {
             number("/end/0", "End X / relative to room", "4.5"),
             number("/end/1", "End Z / relative to room", "2"),
             number("/width", "Clear width m", "1.1"),
-            number("/clearance", "Headroom / crouch required m", "1.05"),
+            number("/clearance", "Crown or flat clearance m", "1.05"),
             number("/thickness", "Shell thickness m", "0.1"),
             text("/material", "Shell material / blank = wall", ""),
         ],

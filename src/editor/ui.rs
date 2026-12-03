@@ -24,7 +24,7 @@ pub(super) use transform::draw as transform_popup;
 pub(super) use workspace::draw as workspace_popup;
 
 pub(super) use gameplay::{action_popup, choices_popup, create_popup, gameplay_popup};
-pub(super) use geometry::{geometry_popup, shape_popup};
+pub(super) use geometry::{arches_popup, geometry_popup, shape_popup};
 pub(super) use library::draw_library as library_popup;
 pub(super) use safety::safety_popup;
 
@@ -164,6 +164,7 @@ pub(super) enum Action {
     StairPreview,
     StairApply,
     Geometry,
+    Arches,
     Shape,
     CutOpening,
     UpperFloor,

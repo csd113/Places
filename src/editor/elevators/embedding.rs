@@ -114,6 +114,9 @@ impl Embedding {
             if let ObjectId::Wall(i) = self.host {
                 let original = doc.level().walls.get(i).ok_or("Missing wall")?;
                 for opening in &original.openings {
+                    if opening.shape.is_arch() {
+                        return Err("Choose an elevator host wall without arched openings.".into());
+                    }
                     if opening.recess.is_some()
                         || opening.glass.is_some()
                         || opening.surround.is_some()
