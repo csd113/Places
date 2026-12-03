@@ -4,25 +4,56 @@
 use glam::Vec3;
 
 use crate::engine::lighting::flashlight::Flashlight;
+use crate::engine::quality::QualityLevel;
 use crate::engine::spatial::{DepthRange, Frustum};
 
 use super::world::{WorldFrame, WorldPipeline};
 
-pub const SHADOW_EDGE: u32 = 1024;
+const BASE_SHADOW_EDGE: u32 = 1_024;
+const LARGE_SHADOW_EDGE: u32 = 1_536;
+const LARGEST_SHADOW_EDGE: u32 = 2_048;
+// At the standard view and beam angles, a 1,600-pixel drawable projects
+// roughly 1,024 pixels across the beam. Use more samples above that point.
+const LARGE_SHADOW_DRAWABLE_HEIGHT: u32 = 1_601;
+const LARGEST_SHADOW_DRAWABLE_HEIGHT: u32 = 1_801;
+
+#[must_use]
+pub const fn shadow_edge(quality: QualityLevel, drawable_height: u32) -> u32 {
+    match (quality, drawable_height) {
+        (QualityLevel::High, LARGEST_SHADOW_DRAWABLE_HEIGHT..) => LARGEST_SHADOW_EDGE,
+        (QualityLevel::High, LARGE_SHADOW_DRAWABLE_HEIGHT..) => LARGE_SHADOW_EDGE,
+        _ => BASE_SHADOW_EDGE,
+    }
+}
 
 pub struct FlashlightShadow {
     pub view: wgpu::TextureView,
+    pub edge: u32,
     pub pipeline: WorldPipeline,
     pub frame: WorldFrame,
 }
 
 impl FlashlightShadow {
-    pub fn new(device: &wgpu::Device, pipeline: WorldPipeline, flashlight: Flashlight) -> Self {
-        let texture = depth_texture(device, SHADOW_EDGE);
+    pub fn new(
+        device: &wgpu::Device,
+        pipeline: WorldPipeline,
+        flashlight: Flashlight,
+        edge: u32,
+    ) -> Self {
+        let texture = depth_texture(device, edge);
         Self {
             view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
+            edge,
             pipeline,
             frame: flashlight_frame(flashlight),
+        }
+    }
+
+    pub fn ensure_edge(&mut self, device: &wgpu::Device, edge: u32) {
+        if self.edge != edge {
+            self.view =
+                depth_texture(device, edge).create_view(&wgpu::TextureViewDescriptor::default());
+            self.edge = edge;
         }
     }
 }

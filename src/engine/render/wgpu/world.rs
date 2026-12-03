@@ -3313,7 +3313,7 @@ pub struct WorldPipeline {
     /// The group-4 binding over `lights_buffer`.
     lights_bind_group: wgpu::BindGroup,
     lights_sampler: wgpu::Sampler,
-    lighting_visibility_bound: Option<(u64, bool, u64)>,
+    lighting_visibility_bound: Option<(u64, u32, u64)>,
     /// The last uploaded camera state, so a still camera writes nothing.
     uploaded: Option<CameraUniform>,
     uploaded_lights: Option<Box<DynamicLightsUniform>>,
@@ -3661,7 +3661,7 @@ impl WorldPipeline {
         device: &wgpu::Device,
         view: &wgpu::TextureView,
         visibility: &super::lighting_visibility::StaticVisibility,
-        key: (u64, bool, u64),
+        key: (u64, u32, u64),
     ) {
         if self.lighting_visibility_bound == Some(key) {
             return;
