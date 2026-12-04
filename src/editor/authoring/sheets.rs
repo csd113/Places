@@ -66,6 +66,18 @@ fn draw_form(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>)
         ui::INK,
         85,
     );
+    if let Some(prerequisite) = draft.glazing_prerequisite() {
+        ui::text(v, prerequisite, 126.0, 77.0, ui::INK, 85);
+        draw_form_navigation(app, draft, v, hits);
+        ui::popup_button(
+            v,
+            hits,
+            [350.0, 218.0, 105.0, 13.0],
+            "Close",
+            Action::ClosePopup,
+        );
+        return;
+    }
     if draft.tool == Tool::Elevator {
         super::elevators::draw(draft, v, hits);
     } else if draft.tool == Tool::WallTrim && draft.page > 0 {
@@ -265,7 +277,8 @@ fn draw_hub(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
 }
 
 fn draw_navigation(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, simple: bool) {
-    if draft.page > 0 {
+    let editable = draft.glazing_prerequisite().is_none();
+    if editable && draft.page > 0 {
         ui::popup_button(
             v,
             hits,
@@ -274,7 +287,7 @@ fn draw_navigation(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, simp
             Action::Author(Command::Page(false)),
         );
     }
-    if draft.page.saturating_add(1).saturating_mul(6) < draft.fields.len() {
+    if editable && draft.page.saturating_add(1).saturating_mul(6) < draft.fields.len() {
         ui::popup_button(
             v,
             hits,

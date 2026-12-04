@@ -63,6 +63,15 @@ fn validate_id(id: &str, context: &'static str) -> Result<(), String> {
     Ok(())
 }
 
+#[must_use]
+pub fn is_empty_window(opening: &WallOpeningDef) -> bool {
+    opening.kind == "window"
+        && opening.shape.is_rectangle()
+        && opening.recess.is_none()
+        && opening.glass_material().is_none()
+        && !opening.solid
+}
+
 pub fn validate_authoring(level: &LevelDef) -> Result<(), String> {
     if level.zombie_horde_spawns.len() > MAX_LEVEL_SPAWN_POINTS {
         return Err(format!(
@@ -78,12 +87,7 @@ pub fn validate_authoring(level: &LevelDef) -> Result<(), String> {
             ));
         }
         validate_id(&entry.id, "window entry")?;
-        if opening.kind != "window"
-            || !opening.shape.is_rectangle()
-            || opening.recess.is_some()
-            || opening.glass_material().is_some()
-            || opening.solid
-        {
+        if !is_empty_window(opening) {
             return Err(format!(
                 "Zombie Horde entry '{}' must be an empty window cutout with a rectangular shape",
                 entry.id
