@@ -86,6 +86,11 @@ pub use common::{
 pub use facade::{PreparedCaustics, PreparedGeometry, Renderer, RuntimeModelInfo};
 pub use wgpu::reflections::{PROBE_FACE_SIZE_FULL, PROBE_FACE_SIZE_MEDIUM, ProbeFaceReadback};
 
+pub(crate) struct PrefilteredProbes {
+    pub(crate) face_edge: u32,
+    pub(crate) chains: Vec<Vec<[Vec<u8>; 6]>>,
+}
+
 // The surface creation and ownership contract lives in `render::wgpu::surface`:
 // the raw-window-handle implementation reports the window's content view and
 // wgpu attaches its own Metal layer, so no backend-specific window flag has to
