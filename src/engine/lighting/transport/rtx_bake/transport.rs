@@ -313,11 +313,18 @@ struct Compute {
     pipeline: wgpu::ComputePipeline,
     groups: [wgpu::BindGroup; 2],
     params: wgpu::Buffer,
+    receivers: wgpu::Buffer,
     scene: wgpu::Buffer,
+    probe_activation: Option<wgpu::Buffer>,
     total: wgpu::Buffer,
     auxiliary: wgpu::Buffer,
     counters: wgpu::Buffer,
     failed: Arc<AtomicBool>,
+}
+
+enum ComputePass {
+    Bounce,
+    Probe(usize),
 }
 
 fn bytes<T: Pod>(count: usize) -> u64 {
@@ -342,6 +349,41 @@ fn buffer_binding(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'
         binding,
         resource: buffer.as_entire_binding(),
     }
+}
+
+fn order_groups(
+    gpu: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    shared: &[wgpu::BindGroupEntry<'_>],
+    activation: Option<&wgpu::Buffer>,
+    initial_light: &[GpuLight],
+    light_bytes: u64,
+) -> ([wgpu::BindGroup; 2], wgpu::Buffer) {
+    let first = upload(
+        gpu,
+        "Previous transport light",
+        initial_light,
+        Usage::STORAGE,
+    );
+    let auxiliary = device::storage(
+        gpu,
+        light_bytes,
+        "Next transport light",
+        Usage::STORAGE | Usage::COPY_SRC,
+    );
+    let groups = [[&first, &auxiliary], [&auxiliary, &first]].map(|[read, write]| {
+        let mut entries = shared.to_vec();
+        entries.extend([buffer_binding(3, read), buffer_binding(4, write)]);
+        if let Some(buffer) = activation {
+            entries.push(buffer_binding(11, buffer));
+        }
+        gpu.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Places RTX transport order"),
+            layout,
+            entries: &entries,
+        })
+    });
+    (groups, auxiliary)
 }
 
 fn pipeline_and_acceleration(
@@ -394,7 +436,7 @@ impl Compute {
     fn new(
         prepared: &[GpuReceiver],
         initial_light: &[GpuLight],
-        entry: &'static str,
+        pass: ComputePass,
         packed: &SceneData,
         geometry: &materials::MaterialGeometry<'_>,
         report: &mut RtxBakeReport,
@@ -402,6 +444,10 @@ impl Compute {
         let (device, queue, failed) = device::open_device(report)?;
         let count = prepared.len();
         let light_bytes = bytes::<GpuLight>(count);
+        let (entry, activation_bytes) = match pass {
+            ComputePass::Bounce => ("bounce", 0),
+            ComputePass::Probe(probes) => ("probe", bytes::<[f32; 4]>(probes)),
+        };
         device::check_storage(
             &device,
             entry,
@@ -411,14 +457,22 @@ impl Compute {
                 ("previous order", light_bytes),
                 ("next order", light_bytes),
                 ("accumulated light", light_bytes),
+                ("probe activation", activation_bytes),
             ],
             light_bytes,
         )?;
         let (pipeline, acceleration) = pipeline_and_acceleration(&device, &queue, geometry, entry)?;
         let memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let bindings_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let layout = pipeline.get_bind_group_layout(0);
         let receivers = upload(&device, "Transport receivers", prepared, Usage::STORAGE);
+        let probe_activation = (activation_bytes > 0).then(|| {
+            device::storage(
+                &device,
+                activation_bytes,
+                "GPU probe activation",
+                Usage::STORAGE | Usage::COPY_SRC,
+            )
+        });
         let scene = upload(
             &device,
             "Transport scene data",
@@ -443,41 +497,24 @@ impl Compute {
             "Transport hardware counts",
             Usage::STORAGE | Usage::COPY_SRC,
         );
-        let order = [
-            upload(
-                &device,
-                "Previous transport light",
-                initial_light,
-                Usage::STORAGE,
-            ),
-            device::storage(
-                &device,
-                light_bytes,
-                "Next transport light",
-                Usage::STORAGE | Usage::COPY_SRC,
-            ),
-        ];
-        let group = |[read, write]: [&wgpu::Buffer; 2]| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Places RTX transport order"),
-                layout: &layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: acceleration.as_binding(),
-                    },
-                    buffer_binding(1, &receivers),
-                    buffer_binding(2, &scene),
-                    buffer_binding(3, read),
-                    buffer_binding(4, write),
-                    buffer_binding(5, &params),
-                    buffer_binding(6, &counters),
-                    buffer_binding(7, &total),
-                ],
-            })
-        };
-        let [a, b] = &order;
-        let groups = [group([a, b]), group([b, a])];
+        let (groups, auxiliary) = order_groups(
+            &device,
+            &pipeline.get_bind_group_layout(0),
+            &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: acceleration.as_binding(),
+                },
+                buffer_binding(1, &receivers),
+                buffer_binding(2, &scene),
+                buffer_binding(5, &params),
+                buffer_binding(6, &counters),
+                buffer_binding(7, &total),
+            ],
+            probe_activation.as_ref(),
+            initial_light,
+            light_bytes,
+        );
         let validation_error = pollster::block_on(bindings_scope.pop());
         let memory_error = pollster::block_on(memory_scope.pop());
         if let Some(error) = validation_error.or(memory_error) {
@@ -489,9 +526,11 @@ impl Compute {
             pipeline,
             groups,
             params,
+            receivers,
             scene,
+            probe_activation,
             total,
-            auxiliary: b.clone(),
+            auxiliary,
             counters,
             failed,
         })
@@ -632,7 +671,14 @@ pub(in super::super) fn diffuse(
         .map(GpuReceiver::from)
         .collect::<Vec<_>>();
     let direct = input.direct.iter().map(GpuLight::from).collect::<Vec<_>>();
-    let compute = Compute::new(&receivers, &direct, "bounce", &packed, &geometry, report)?;
+    let compute = Compute::new(
+        &receivers,
+        &direct,
+        ComputePass::Bounce,
+        &packed,
+        &geometry,
+        report,
+    )?;
     drop((receivers, direct, packed, geometry));
     let mut stats = DiffuseReport {
         setup_ms: elapsed_ms(setup),
