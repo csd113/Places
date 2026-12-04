@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux", windows)))]
 #[path = "../../tests/received_package_publication.rs"]
 mod tests;
 
@@ -670,14 +670,6 @@ mod platform {
             .map_err(|error| format!("Could not stage multiplayer package: {error}"))
     }
 
-    #[repr(C)]
-    struct RenameInfo {
-        flags: u32,
-        directory: RawHandle,
-        bytes: u32,
-        leaf: [u16; 128],
-    }
-
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn SetFileInformationByHandle(
@@ -689,26 +681,12 @@ mod platform {
     }
 
     pub(super) fn publish(
-        directory: &File,
+        _directory: &File,
         file: &File,
         _source: &str,
         target: &str,
     ) -> io::Result<()> {
-        let mut info = RenameInfo {
-            flags: 0,
-            directory: directory.as_raw_handle(),
-            bytes: 0,
-            leaf: [0; 128],
-        };
-        for (position, unit) in target.encode_utf16().enumerate() {
-            let slot = info
-                .leaf
-                .get_mut(position)
-                .ok_or(io::ErrorKind::InvalidInput)?;
-            *slot = unit;
-            info.bytes = info.bytes.saturating_add(2);
-        }
-        set_information(file, 3, &mut info)
+        windows::publish(file, target)
     }
 
     pub(super) fn remove(_directory: &File, file: &File, _source: &str) -> io::Result<()> {

@@ -1,11 +1,11 @@
-//! Tiny local files verify ownership after a directory replacement.
+//! Tiny local files exercise real no-overwrite publication and cleanup.
 
 use super::InstallLocation;
 use crate::engine::package::archive;
 use std::fs;
 use std::io::Write as _;
-use std::os::unix::fs::MetadataExt as _;
-use std::os::unix::fs::symlink;
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt as _, symlink};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -24,6 +24,7 @@ fn with_storage(run: impl FnOnce(&Path, &Path) -> Result<(), String>) -> Result<
     result
 }
 
+#[cfg(unix)]
 #[test]
 fn replaced_download_directory_cannot_redirect_publication_or_cleanup() -> Result<(), String> {
     with_storage(|path, assets| {
@@ -63,6 +64,7 @@ fn replaced_download_directory_cannot_redirect_publication_or_cleanup() -> Resul
 
 // The configured Levels name can change before any network staging is open.
 // One empty directory and one link cover both redirect and identity refusal.
+#[cfg(unix)]
 #[test]
 fn replaced_levels_name_cannot_authorize_multiplayer_storage() -> Result<(), String> {
     with_storage(|levels, assets| {
@@ -141,6 +143,48 @@ fn session_archive_is_removed_only_after_its_last_lease() -> Result<(), String> 
     })
 }
 
+// Both operations use the actual Windows filesystem and the usual digest
+// filename length. A retained-name collision must preserve the first bytes
+// and clean the losing .partial instead of falling back to replacement.
+#[cfg(windows)]
+#[test]
+fn retained_windows_publication_is_atomic_and_does_not_overwrite() -> Result<(), String> {
+    with_storage(|levels, assets| {
+        let root = InstallLocation::capture(levels, assets)?.open()?;
+        let name = format!("{}.placesmap", "a".repeat(64));
+        let mut original = root.stage("multiplayer", &name, "first")?;
+        original
+            .file()
+            .write_all(b"existing package")
+            .map_err(|error| error.to_string())?;
+        original.verify(|_| Ok(()))?;
+        let first = original.publish(|| Ok(()))?;
+
+        let mut candidate = root.stage("multiplayer", &name, "second")?;
+        candidate
+            .file()
+            .write_all(b"other package")
+            .map_err(|error| error.to_string())?;
+        candidate.verify(|_| Ok(()))?;
+        let partial = candidate.path();
+        let second = candidate.publish(|| Ok(()))?;
+
+        assert_eq!(
+            second.path, first.path,
+            "collision must reuse the retained path"
+        );
+        assert_eq!(
+            fs::read(&first.path).map_err(|error| error.to_string())?,
+            b"existing package"
+        );
+        assert!(
+            !partial.exists(),
+            "collision cleans only the losing partial"
+        );
+        Ok(())
+    })
+}
+
 // A local file arriving at the session leaf during validation is unowned.
 #[test]
 fn session_publication_never_claims_an_occupied_destination() -> Result<(), String> {
@@ -173,6 +217,7 @@ fn session_publication_never_claims_an_occupied_destination() -> Result<(), Stri
 
 // Keep the unlinked original inode alive for cleanup. A substitute at the
 // published name belongs to its creator and the session must leave it alone.
+#[cfg(unix)]
 #[test]
 fn session_cleanup_preserves_a_replacement_archive() -> Result<(), String> {
     with_storage(|levels, assets| {
