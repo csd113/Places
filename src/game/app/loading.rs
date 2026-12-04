@@ -83,7 +83,7 @@ pub struct SourceIdentity {
 impl SourceIdentity {
     fn capture(entry: &LevelEntry) -> Self {
         Self {
-            revision: PackageRevision::inspect(&entry.path, &entry.id)
+            revision: PackageRevision::inspect_entry(entry)
                 .ok()
                 .map(|(revision, _)| revision),
             exact: false,
@@ -563,7 +563,7 @@ struct PackageKey {
 
 impl PackageKey {
     fn for_entry(entry: &LevelEntry, quality: LightmapQuality) -> Result<Self, String> {
-        let (revision, _) = PackageRevision::inspect(&entry.path, &entry.id)?;
+        let (revision, _) = PackageRevision::inspect_entry(entry)?;
         Ok(Self { revision, quality })
     }
 
@@ -897,8 +897,7 @@ fn prepare_world(
     // Variant decoding synchronizes model ownership on cache misses. Hits also
     // release unrelated models and retain only this request's dependency hashes.
     if reusable.is_some() {
-        let (current, requested_manifest) =
-            PackageRevision::inspect(&loaded.entry.path, &loaded.entry.id)?;
+        let (current, requested_manifest) = PackageRevision::inspect_entry(&loaded.entry)?;
         if !key.revision.allows_reuse(&current) {
             return Err("Map package changed during loading; select the map again".into());
         }

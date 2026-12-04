@@ -103,7 +103,7 @@ impl Target {
     }
 
     fn open(entry: &LevelEntry, canonical: PathBuf) -> Result<(Self, OpenedPackage), String> {
-        let (revision, _) = PackageRevision::inspect(&canonical, &entry.id)?;
+        let (revision, _) = PackageRevision::inspect_entry(entry)?;
         let opened = revision.open_level(&canonical, &entry.id)?;
         let target = Self::from_package(entry, canonical, opened.project_id.as_deref(), revision);
         target.verify_current()?;

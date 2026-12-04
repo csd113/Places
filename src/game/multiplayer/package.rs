@@ -15,7 +15,6 @@ use std::time::{Duration, Instant};
 
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(600);
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(60);
-const LAN_DIRECTORY: &str = "multiplayer";
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(in crate::game) enum DownloadRetention {
@@ -71,7 +70,7 @@ pub(super) fn find_local(
     levels: &archive::InstallRoot,
 ) -> Result<LocalPackageLookup, String> {
     let cached = levels
-        .find(LAN_DIRECTORY, &file_name(offer))
+        .find(archive::RETAINED_DOWNLOADS, &file_name(offer))
         .and_then(|found| {
             let Some(path) = found else { return Ok(None) };
             open_matching(&path, offer, LevelSourceType::Installed)?
@@ -169,6 +168,7 @@ fn make_entry(
     LevelEntry {
         id: opened.level.id,
         name: opened.project_map_name.unwrap_or(opened.level.name),
+        retained_file: None,
         author: opened.level.author,
         path,
         source_type,
@@ -197,7 +197,7 @@ pub(super) fn receive_package(
     let name = file_name(offer);
     let token = format!("{nonce:016x}");
     let mut temporary = match retention {
-        DownloadRetention::Keep => levels.stage(LAN_DIRECTORY, &name, &token)?,
+        DownloadRetention::Keep => levels.stage(archive::RETAINED_DOWNLOADS, &name, &token)?,
         DownloadRetention::Session => levels.stage_session(&name, &token)?,
     };
     let output = temporary.file();
