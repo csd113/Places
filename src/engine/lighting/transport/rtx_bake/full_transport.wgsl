@@ -83,6 +83,23 @@ fn add_light(a: Light, b: Light) -> Light {
         a.blue + b.blue, a.surface + b.surface);
 }
 
+@compute @workgroup_size(64)
+fn separate_indirect(@builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32) {
+    let count = arrayLength(&previous);
+    if id.x >= count {
+        return;
+    }
+    let combined = previous[id.x];
+    let direct = direct_tile[id.x];
+    // Keep signed moments and the exact residual. The consumers own any clamping.
+    output[id.x] = Light(combined.irradiance - direct.irradiance, combined.red - direct.red,
+        combined.green - direct.green, combined.blue - direct.blue, combined.surface - direct.surface);
+    if lane == 0u {
+        atomicAdd(&counters[0], min(64u, count - id.x));
+    }
+}
+
 fn add_lobe(light: Light, weight: vec3<f32>, direction: vec3<f32>, normal: vec3<f32>) -> Light {
     let half_weight = 0.5 * weight;
     let cosine = max(0.0, dot(direction, normal));
