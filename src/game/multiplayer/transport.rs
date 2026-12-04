@@ -10,7 +10,7 @@ use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-pub(super) const VERSION: u16 = 4;
+pub(super) const VERSION: u16 = 5;
 pub(super) const CHUNK_BYTES: usize = 64 * 1024;
 const CONTROL_BYTES: usize = 4096;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(10);

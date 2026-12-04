@@ -3,7 +3,8 @@
 use super::{AppState, Event, FrameLoop, Keycode, LoadIntent, loading};
 use crate::engine::render::{DrawableSize, RenderCamera};
 use crate::game::input::pressed_key;
-use crate::game::multiplayer::{ChatText, Command, Pose, RegroupRequest};
+use crate::game::multiplayer::{ChatText, Command, Pose, RegroupRequest, Session};
+use sdl3::keyboard::Mod;
 
 impl FrameLoop<'_> {
     pub(super) fn sync_player_mannequin(&mut self, delta: f32) {
@@ -54,6 +55,7 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn draw_local_play(&mut self, camera: RenderCamera, drawable: DrawableSize) {
+        self.draw_local_roster();
         let presence = &mut self.multiplayer.presence;
         presence.draw_chat(self.ui_scratch);
         if presence.draft.is_none() && !self.game.cinematic_owns_controls() {
@@ -66,6 +68,93 @@ impl FrameLoop<'_> {
                 &self.items.world,
             );
         }
+    }
+
+    fn draw_local_roster(&mut self) {
+        if self.multiplayer.presence.roster.is_none() || !self.local_roster_available() {
+            return;
+        }
+        if let Some(loaded) = &self.current_level {
+            let session = self.multiplayer.session.as_ref();
+            let role = session.map_or(crate::game::multiplayer::Role::Host, Session::role);
+            let visit = session.and_then(Session::peer_visit);
+            self.multiplayer.presence.draw_roster(
+                self.ui_scratch,
+                self.settings.multiplayer_name.as_str(),
+                loaded.display_name(),
+                &loaded.level.id,
+                role,
+                visit.as_ref(),
+            );
+        }
+    }
+
+    pub(super) fn local_roster_key(&mut self, event: &Event) -> bool {
+        let Event::KeyDown {
+            keycode: Some(key),
+            repeat: false,
+            keymod,
+            timestamp: _,
+            window_id: _,
+            scancode: _,
+            which: _,
+            raw: _,
+        } = event
+        else {
+            return false;
+        };
+        if keymod.intersects(
+            Mod::LSHIFTMOD
+                | Mod::RSHIFTMOD
+                | Mod::LALTMOD
+                | Mod::RALTMOD
+                | Mod::LCTRLMOD
+                | Mod::RCTRLMOD
+                | Mod::LGUIMOD
+                | Mod::RGUIMOD,
+        ) || !self.local_roster_available()
+            || *key != crate::game::multiplayer::roster_key(&self.settings.bindings).0
+        {
+            return false;
+        }
+        self.multiplayer.presence.roster = Some(*key);
+        true
+    }
+
+    pub(super) fn release_local_roster(&mut self, event: &Event) -> bool {
+        if let Event::KeyUp {
+            keycode: Some(key),
+            timestamp: _,
+            window_id: _,
+            scancode: _,
+            keymod: _,
+            repeat: _,
+            which: _,
+            raw: _,
+        } = event
+            && self.multiplayer.presence.roster == Some(*key)
+        {
+            self.multiplayer.presence.roster = None;
+            return true;
+        }
+        false
+    }
+
+    fn local_roster_available(&self) -> bool {
+        self.window_focused
+            && (self.multiplayer.host.is_some() || self.multiplayer.presence.peer.is_some())
+            && self.multiplayer.presence.draft.is_none()
+            && self.local_play_overlay_available()
+    }
+
+    fn local_play_overlay_available(&self) -> bool {
+        self.game.app_state() == AppState::Playing
+            && self.load_intent.is_none()
+            && !self.console.is_open()
+            && !self.gameplay_controls_blocked()
+            && self.message.is_none()
+            && self.outcome.is_none()
+            && !self.ui_state.status_is_modal()
     }
 
     pub(super) fn handle_local_chat(&mut self, event: &Event) -> bool {
@@ -109,17 +198,13 @@ impl FrameLoop<'_> {
     }
 
     fn local_chat_available(&self) -> bool {
-        self.game.app_state() == AppState::Playing
-            && self.multiplayer.presence.peer.is_some()
-            && self.load_intent.is_none()
-            && !self.console.is_open()
-            && !self.gameplay_controls_blocked()
-            && self.message.is_none()
-            && self.outcome.is_none()
-            && !self.ui_state.status_is_modal()
+        self.multiplayer.presence.peer.is_some() && self.local_play_overlay_available()
     }
 
     pub(super) fn reconcile_local_chat(&mut self) {
+        if self.multiplayer.presence.roster.is_some() && !self.local_roster_available() {
+            self.multiplayer.presence.roster = None;
+        }
         if self.multiplayer.presence.draft.is_some() && !self.local_chat_available() {
             self.close_local_chat();
         }

@@ -10,7 +10,12 @@ use crate::game::ui::{JoinDialog, JoinStage, LocalHostStatus};
 impl FrameLoop<'_> {
     pub(super) fn start_local_join(&mut self) {
         let games = &self.ui_state.local_games;
-        let Some(game) = games.entries.get(games.selection).cloned() else {
+        let Some(game) = games
+            .entries
+            .get(games.selection)
+            .filter(|game| game.joinable())
+            .cloned()
+        else {
             return;
         };
         let result = self.multiplayer.start_guest(
@@ -376,7 +381,10 @@ impl FrameLoop<'_> {
             self.goto(AppState::MainMenu);
             if matches!(self.load_intent, Some(LoadIntent::Background)) {
                 self.multiplayer.end_notice = Some((self.load_generation, notice));
-            } else if self.ui_state.status_message.is_none() {
+            } else {
+                if let Some(background_error) = self.ui_state.status_message.as_deref() {
+                    logging::warn(background_error);
+                }
                 self.ui_state.set_status(notice, true);
             }
             return;
