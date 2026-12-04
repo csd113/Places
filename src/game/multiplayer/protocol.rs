@@ -8,8 +8,8 @@ pub(super) const PACKET_BYTES: usize = 192;
 const MAP_BYTES: usize = 128;
 // Keep both message kinds on the same protocol version. The token correlates
 // responses to an open search socket and carries no authentication claims.
-const PROBE: &[u8] = b"PLACES-LAN\x02Q";
-const OFFER: &[u8] = b"PLACES-LAN\x02A";
+const PROBE: &[u8] = b"PLACES-LAN\x03Q";
+const OFFER: &[u8] = b"PLACES-LAN\x03A";
 pub(super) type Invitation = [u8; 16];
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]

@@ -1,5 +1,6 @@
 //! Bounded, versioned frames for one local TCP session.
 
+use super::play::Pose;
 use super::protocol::{Invitation, map_display_name};
 use crate::engine::package::archive::MAX_PROJECT_TRANSPORT_BYTES;
 use serde::{Deserialize, Serialize};
@@ -8,7 +9,7 @@ use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-pub(super) const VERSION: u16 = 2;
+pub(super) const VERSION: u16 = 3;
 pub(super) const CHUNK_BYTES: usize = 64 * 1024;
 const CONTROL_BYTES: usize = 4096;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
@@ -30,15 +31,16 @@ impl PackageOffer {
         if self.bytes == 0 || self.bytes > MAX_PROJECT_TRANSPORT_BYTES {
             return Err("The host offered a package outside Places' size limit".into());
         }
-        if self.member.trim().is_empty()
-            || self.member.len() > 128
-            || self.member.chars().any(char::is_control)
-        {
+        if !valid_member(&self.member) {
             return Err("The host offered an invalid level identifier".into());
         }
         self.title = map_display_name(&self.title);
         Ok(())
     }
+}
+
+pub(super) fn valid_member(member: &str) -> bool {
+    !member.trim().is_empty() && member.len() <= 128 && !member.chars().any(char::is_control)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -48,6 +50,7 @@ pub(super) enum Control {
         version: u16,
         invitation: Invitation,
         name: String,
+        preferred_colour: String,
     },
     Offer {
         version: u16,
@@ -64,10 +67,27 @@ pub(super) enum Control {
     },
     Joined {
         name: String,
+        host_colour: String,
+        guest_colour: String,
+    },
+    Play {
+        event: PlayMessage,
     },
     Ping,
     Pong,
     Leave,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum PlayMessage {
+    Pose { pose: Pose },
+    Chat { message: String },
+    Travel { member: String, regroup: bool },
+    Arrived { member: String },
+    Regroup,
+    RegroupTo { member: Option<String> },
+    RegroupDeclined,
 }
 
 pub(super) struct Connection<'a> {
@@ -88,6 +108,16 @@ impl<'a> Connection<'a> {
     pub(super) fn send(&mut self, control: &Control) -> Result<(), String> {
         let bytes = serde_json::to_vec(control).map_err(|error| error.to_string())?;
         self.send_frame(CONTROL, &bytes)
+    }
+
+    pub(super) fn use_gameplay_poll(&self) -> Result<(), String> {
+        self.stream
+            .set_read_timeout(Some(Duration::from_millis(16)))
+            .map_err(|error| error.to_string())
+    }
+
+    pub(super) fn play(&mut self, event: PlayMessage) -> Result<(), String> {
+        self.send(&Control::Play { event })
     }
 
     pub(super) fn send_data(&mut self, bytes: &[u8]) -> Result<(), String> {
