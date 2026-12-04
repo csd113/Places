@@ -105,12 +105,13 @@ fn zombie_horde_passage_considers_the_lower_supported_landing() -> Result<(), St
 fn zombie_horde_passage_rejects_missing_support_and_blocked_crossing() -> Result<(), String> {
     let mut missing = fixture()?;
     drop(missing.rooms.pop());
-    let error = resolve_passages(&missing)
+    let missing_support = resolve_passages(&missing)
         .err()
         .ok_or("missing landing was approved")?;
     assert!(
-        error.contains("'yard'") && error.contains("supported interior landing"),
-        "{error}"
+        missing_support.contains("'yard'")
+            && missing_support.contains("supported interior landing"),
+        "{missing_support}"
     );
 
     let mut blocked = fixture()?;
@@ -118,12 +119,12 @@ fn zombie_horde_passage_rejects_missing_support_and_blocked_crossing() -> Result
         serde_json::from_str(r#"{"x":1.9,"z":0.06,"width":0.2,"depth":0.08,"height":2.5}"#)
             .map_err(|error| error.to_string())?;
     blocked.walls.push(inside_wall);
-    let error = resolve_passages(&blocked)
+    let blocked_crossing = resolve_passages(&blocked)
         .err()
         .ok_or("blocked aperture was approved")?;
     assert!(
-        error.contains("'yard'") && error.contains("blocks the clamber"),
-        "{error}"
+        blocked_crossing.contains("'yard'") && blocked_crossing.contains("blocks the clamber"),
+        "{blocked_crossing}"
     );
     Ok(())
 }
