@@ -458,13 +458,12 @@ the same resolver. The default output still uses `project::output_path`.
 
 ### Offline GPU lighting bakes
 
-Fresh Full bakes use available hardware by default. On Windows, the compiler
-tries Vulkan RTX on supported NVIDIA hardware. If the adapter is unavailable
-or transport or atlas work fails, it bakes lightmaps on the CPU. Reflection
-prefiltering can fall back separately. On macOS, Metal ray queries assist
-direct lighting when the CPU verifies that a GPU hit blocks the exact shadow
-segment. The rest of the lighting solve runs on the CPU. Other platforms use
-the CPU solver.
+Fresh Full bakes try Vulkan RTX on supported Windows hardware and native Metal
+ray queries on supported Macs. Both run the same GPU transport stages with
+shared CPU scene preparation. If the adapter is unavailable or transport or
+atlas work fails, the compiler rebuilds lighting on the CPU. Full and Medium
+reflection prefiltering can fall back separately. Other platforms use the CPU
+solver.
 
 In the editor, **Project > Bake status / reuse > Use GPU for lighting bakes**
 starts checked. The editor saves this preference for Final Build, Build & Play,
@@ -476,16 +475,18 @@ The existing renderer still rasterizes reflection faces during probe capture.
 
 For the compiler CLI, `PLACES_BAKE_BACKEND=auto` is the default.
 `PLACES_BAKE_BACKEND=cpu` forces the CPU solver and prefilter, including with
-the legacy `PLACES_BAKE_METAL=1` setting. On Windows,
-`PLACES_BAKE_BACKEND=rtx-full-required` with `--variants full --force` requires
-GPU lighting and reflection prefiltering. The `rtx`, `rtx-unchecked` and
-`rtx-full` diagnostic modes remain available.
+the legacy `PLACES_BAKE_METAL=1` setting. Use
+`PLACES_BAKE_BACKEND=rtx-full-required` on Windows or
+`PLACES_BAKE_BACKEND=metal-full-required` on Mac with `--force`, a Full variant
+and reflection capture to require GPU transport and reflection prefiltering.
+The `rtx`, `rtx-unchecked`, `rtx-full` and Mac `metal-certified` diagnostic
+modes remain available.
 
 For a fresh comparison, use the same editor-saved project and `--variants full
 --force --json` with a new output and the same worker count for both backends.
 `variant_stats[].lighting_backend` identifies the actual Full bake result, and
 `variant_stats[].rtx_bake` records hardware attempts and fallback details,
-including `full_direct[].fine_rect_rays` from Windows GPU shadow queries.
+including `full_direct[].fine_rect_rays` from GPU shadow queries.
 A cache hit uses prepared lighting and runs no fresh bake.
 
 The [native editor guide](EDITOR.md), included with authoring installs, covers
