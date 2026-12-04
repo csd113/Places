@@ -45,18 +45,35 @@ impl DirectTransport {
         taps: u8,
         report: &mut RtxBakeReport,
     ) -> Result<Self, String> {
-        let (vertices, primitives) = device::ProofIndex::transport_geometry(scene)?;
+        let geometry = super::materials::MaterialGeometry::new(scene, report)?;
         let (device, queue, failed) = device::open_device(report)?;
         let mut packed = SceneData::default();
         let sources = packed.add_sources(scene, emitters, global, taps)?;
-        let primitive_start = packed.append_indices(primitives)?;
+        let materials = geometry.pack(&mut packed)?;
+        device::check_storage(
+            &device,
+            "direct",
+            &[
+                ("scene", bytes::<[f32; 4]>(packed.0.len())),
+                (
+                    "receiver tile",
+                    bytes::<GpuReceiver>(TILE.saturating_mul(64)),
+                ),
+            ],
+            bytes::<GpuLight>(TILE),
+        )?;
+        crate::engine::logging::info(format_args!(
+            "[bake-rtx-direct] emitters={} prepared_source_vectors={}",
+            emitters.len(),
+            packed.0.len(),
+        ));
         let config = Parameters {
             sources,
-            grid: [0, 0, primitive_start, 0],
+            materials,
             ..Parameters::default()
         };
         let (pipeline, accel) =
-            super::pipeline_and_acceleration(&device, &queue, &vertices, "direct_stencil")?;
+            super::pipeline_and_acceleration(&device, &queue, &geometry, "direct_stencil")?;
         let bindings_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let layout = pipeline.get_bind_group_layout(0);
         let packed_scene = upload(&device, "Direct source data", &packed.0, Usage::STORAGE);

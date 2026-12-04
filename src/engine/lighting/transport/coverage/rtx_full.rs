@@ -34,6 +34,9 @@ pub(super) fn solve(
                 return Err(LightmapFailure::FillSize);
             }
             crate::engine::logging::warn(format_args!("[bake-rtx] full direct fallback: {reason}"));
+            if rtx_bake::full_transport_required() {
+                return Err(LightmapFailure::RtxRequired);
+            }
             Ok(None)
         }
     }

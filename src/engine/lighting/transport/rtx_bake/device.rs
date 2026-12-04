@@ -20,7 +20,10 @@ use super::super::{
 use super::{RayDecision, RtxBakeReport};
 
 const TRIANGLE_LIMIT: usize = 131_072;
-const MAX_LIGHTING_BUFFER: u64 = 512 << 20;
+const FULL_TRIANGLE_LIMIT: usize = 524_288;
+const LEGACY_BUFFER_BUDGET: u64 = 512 << 20;
+const FULL_BUFFER_BUDGET: u64 = 1 << 30;
+const PHASE_STORAGE_BUDGET: u64 = 4 << 30;
 const TILE_RAYS: u32 = 65_536;
 const MISS: u32 = u32::MAX;
 const WAIT: Duration = Duration::from_secs(8);
@@ -52,30 +55,12 @@ pub(super) struct ProofIndex {
 }
 
 impl ProofIndex {
-    pub(super) fn transport_geometry(
-        scene: &TransportScene,
-    ) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
-        let (proof, vertices) = Self::build(scene)?;
-        if !proof.material_leaves.is_empty() {
-            return Err("Full RTX transport requires opaque shadow casting geometry".into());
-        }
-        let surfaces = proof
-            .prim_slots
-            .iter()
-            .map(|&slot| {
-                scene
-                    .ray_triangles
-                    .get(slot)
-                    .map(|triangle| triangle.surface)
-                    .ok_or_else(|| "RTX primitive has no transport surface".to_owned())
-            })
-            .collect::<Result<_, _>>()?;
-        Ok((vertices, surfaces))
-    }
-
     fn build(scene: &TransportScene) -> Result<(Self, Vec<[f32; 3]>), String> {
-        if scene.ray_triangles.len() > TRIANGLE_LIMIT {
-            return Err("scene exceeds the experimental RTX triangle budget".into());
+        let triangles = scene.ray_triangles.len();
+        if triangles > TRIANGLE_LIMIT {
+            return Err(format!(
+                "RTX scene has {triangles} triangles; application limit is {TRIANGLE_LIMIT}"
+            ));
         }
         let mut verts = Vec::new();
         let mut prim_slots = Vec::new();
@@ -272,10 +257,25 @@ pub(super) fn open_device(
         wgpu::Limits::default().using_minimum_supported_acceleration_structure_values();
     // A dense Full map can exceed the WebGPU defaults for its filter taps or
     // packed atlas. Still bound each allocation even on larger adapters.
-    limits.max_buffer_size = supported.max_buffer_size.min(MAX_LIGHTING_BUFFER);
+    let buffer_budget = if report.full_transport {
+        FULL_BUFFER_BUDGET
+    } else {
+        LEGACY_BUFFER_BUDGET
+    };
+    limits.max_buffer_size = supported.max_buffer_size.min(buffer_budget);
     limits.max_storage_buffer_binding_size = supported
         .max_storage_buffer_binding_size
         .min(limits.max_buffer_size);
+    crate::engine::logging::info(format_args!(
+        "[bake-rtx-limits] adapter={} triangles={} excluded_triangles={} adapter_buffer_bytes={} adapter_binding_bytes={} requested_buffer_bytes={} requested_binding_bytes={} phase_storage_budget_bytes={PHASE_STORAGE_BUDGET}",
+        info.name,
+        report.triangles,
+        report.excluded_triangles,
+        supported.max_buffer_size,
+        supported.max_storage_buffer_binding_size,
+        limits.max_buffer_size,
+        limits.max_storage_buffer_binding_size,
+    ));
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("Places offline RTX lightmap visibility"),
         required_features: wgpu::Features::EXPERIMENTAL_RAY_QUERY,
@@ -323,23 +323,98 @@ fn open(report: &mut RtxBakeReport) -> Result<DeviceParts, String> {
     Ok((device, queue, pipeline, failed))
 }
 
+pub(super) fn check_storage(
+    device: &wgpu::Device,
+    phase: &str,
+    buffers: &[(&str, u64)],
+    extra_bytes: u64,
+) -> Result<(), String> {
+    let limit = device.limits().max_storage_buffer_binding_size;
+    for &(name, size) in buffers {
+        if size > limit {
+            return Err(format!(
+                "{phase}: {name} needs {size} bytes, binding limit is {limit}"
+            ));
+        }
+    }
+    let total = buffers
+        .iter()
+        .map(|(_, size)| *size)
+        .fold(extra_bytes, u64::saturating_add);
+    if total > PHASE_STORAGE_BUDGET {
+        return Err(format!(
+            "{phase}: requested {total} bytes, application storage budget is {PHASE_STORAGE_BUDGET}"
+        ));
+    }
+    crate::engine::logging::info(format_args!(
+        "[bake-rtx-memory] phase={phase} planned_bytes={total} largest_binding_bytes={} binding_limit_bytes={limit}",
+        buffers.iter().map(|(_, bytes)| *bytes).max().unwrap_or(0),
+    ));
+    Ok(())
+}
+
+pub(super) fn check_full_triangle_budget(count: usize) -> Result<(), String> {
+    if count > FULL_TRIANGLE_LIMIT {
+        return Err(format!(
+            "RTX scene has {count} triangles; application limit is {FULL_TRIANGLE_LIMIT}"
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn build_as(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     vertices: &[[f32; 3]],
 ) -> Result<wgpu::Tlas, String> {
+    build_as_geometry(device, queue, vertices, vertices.len())
+}
+
+pub(super) fn build_as_geometry(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    vertices: &[[f32; 3]],
+    opaque_vertices: usize,
+) -> Result<wgpu::Tlas, String> {
+    let vertex_bytes =
+        u64::try_from(std::mem::size_of_val(vertices)).map_err(|error| error.to_string())?;
+    let limit = device.limits().max_buffer_size;
+    if vertex_bytes > limit {
+        return Err(format!(
+            "RTX BLAS vertices need {vertex_bytes} bytes, buffer limit is {limit}"
+        ));
+    }
+    let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("Places opaque triangle vertices"),
         contents: bytemuck::cast_slice(vertices),
         usage: wgpu::BufferUsages::BLAS_INPUT,
     });
-    let size = wgpu::BlasTriangleGeometrySizeDescriptor {
+    let opaque = u32::try_from(opaque_vertices).map_err(|error| error.to_string())?;
+    let total = u32::try_from(vertices.len()).map_err(|error| error.to_string())?;
+    let nonopaque = total
+        .checked_sub(opaque)
+        .ok_or("invalid RTX primitive range")?;
+    if opaque == 0 || !opaque.is_multiple_of(3) || !nonopaque.is_multiple_of(3) {
+        return Err("invalid RTX triangle geometry".into());
+    }
+    let descriptor = |vertex_count, flags| wgpu::BlasTriangleGeometrySizeDescriptor {
         vertex_format: wgpu::VertexFormat::Float32x3,
-        vertex_count: u32::try_from(vertices.len()).map_err(|error| error.to_string())?,
+        vertex_count,
         index_format: None,
         index_count: None,
-        flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
+        flags,
     };
+    let mut sizes = vec![descriptor(
+        opaque,
+        wgpu::AccelerationStructureGeometryFlags::OPAQUE,
+    )];
+    if nonopaque != 0 {
+        sizes.push(descriptor(
+            nonopaque,
+            wgpu::AccelerationStructureGeometryFlags::NO_DUPLICATE_ANY_HIT_INVOCATION,
+        ));
+    }
     let flags = wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE;
     let update_mode = wgpu::AccelerationStructureUpdateMode::Build;
     let blas = device.create_blas(
@@ -349,7 +424,7 @@ pub(super) fn build_as(
             update_mode,
         },
         wgpu::BlasGeometrySizeDescriptors::Triangles {
-            descriptors: vec![size.clone()],
+            descriptors: sizes.clone(),
         },
     );
     let mut tlas = device.create_tlas(&wgpu::CreateTlasDescriptor {
@@ -365,19 +440,29 @@ pub(super) fn build_as(
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     let build = wgpu::BlasBuildEntry {
         blas: &blas,
-        geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
-            size: &size,
-            vertex_buffer: &input,
-            first_vertex: 0,
-            vertex_stride: 12,
-            index_buffer: None,
-            first_index: None,
-            transform_buffer: None,
-            transform_buffer_offset: None,
-        }]),
+        geometry: wgpu::BlasGeometries::TriangleGeometries(
+            sizes
+                .iter()
+                .enumerate()
+                .map(|(index, size)| wgpu::BlasTriangleGeometry {
+                    size,
+                    vertex_buffer: &input,
+                    first_vertex: if index == 0 { 0 } else { opaque },
+                    vertex_stride: 12,
+                    index_buffer: None,
+                    first_index: None,
+                    transform_buffer: None,
+                    transform_buffer_offset: None,
+                })
+                .collect(),
+        ),
     };
     encoder.build_acceleration_structures(Some(&build), Some(&tlas));
-    wait(device, queue.submit(Some(encoder.finish())))?;
+    let completion = wait(device, queue.submit(Some(encoder.finish())));
+    if let Some(error) = pollster::block_on(memory.pop()) {
+        return Err(error.to_string());
+    }
+    completion?;
     Ok(tlas)
 }
 

@@ -30,7 +30,7 @@ impl SurfaceTap {
     }
 }
 
-struct SurfaceFilter<'a> {
+pub(super) struct SurfaceFilter<'a> {
     scene: &'a TransportScene,
     charts: &'a [(LightmapPatch, Chart)],
     receivers: &'a [TransportReceiver],
@@ -39,7 +39,7 @@ struct SurfaceFilter<'a> {
 }
 
 impl<'a> SurfaceFilter<'a> {
-    fn new(
+    pub(super) fn new(
         scene: &'a TransportScene,
         charts: &'a [(LightmapPatch, Chart)],
         receivers: &'a [TransportReceiver],
@@ -268,27 +268,28 @@ impl<'a> SurfaceFilter<'a> {
 }
 
 #[cfg(target_os = "windows")]
-pub(super) fn plan_taps(
-    scene: &TransportScene,
-    charts: &[(LightmapPatch, Chart)],
-    receivers: &[TransportReceiver],
-    workers: usize,
-    cancel: Option<&super::AtomicBool>,
-) -> Result<Vec<[Option<SurfaceTap>; 4]>, LightmapFailure> {
-    const AXES: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
-    let field = SurfaceFilter::new(scene, charts, receivers);
-    super::parallel_map_init(
-        receivers.len(),
-        workers,
-        cancel,
-        || Vec::with_capacity(8),
-        |intervals, index| {
-            let (chart, col, row) = field.location(index)?;
-            Ok(AXES.map(|(dx, dy)| field.neighbour(chart, col, row, dx, dy, intervals)))
-        },
-    )?
-    .into_iter()
-    .collect()
+impl SurfaceFilter<'_> {
+    pub(super) fn plan_taps(
+        &self,
+        first: usize,
+        count: usize,
+        workers: usize,
+        cancel: Option<&super::AtomicBool>,
+    ) -> Result<Vec<[Option<SurfaceTap>; 4]>, LightmapFailure> {
+        const AXES: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+        super::parallel_map_init(
+            count,
+            workers,
+            cancel,
+            || Vec::with_capacity(8),
+            |intervals, offset| {
+                let (chart, col, row) = self.location(first.saturating_add(offset))?;
+                Ok(AXES.map(|(dx, dy)| self.neighbour(chart, col, row, dx, dy, intervals)))
+            },
+        )?
+        .into_iter()
+        .collect()
+    }
 }
 
 pub(super) fn filter_accumulators(
