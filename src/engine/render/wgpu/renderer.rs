@@ -8677,15 +8677,19 @@ impl WgpuRenderer {
 
     pub(crate) fn read_back_prefiltered_probes(
         &self,
-    ) -> Result<super::super::PrefilteredProbes, String> {
+    ) -> Result<(wgpu::Backend, super::super::PrefilteredProbes), String> {
         if self.fatal.is_some() || self.device_lost.get().is_some() {
             return Err("the GPU device is unavailable for probe prefiltering".into());
         }
-        super::probe_prefilter::prefilter(
+        let filtered = super::probe_prefilter::prefilter(
             &self.device,
             &self.queue,
             self.reflection_targets.probes(),
-        )
+        )?;
+        if self.device_lost.get().is_some() {
+            return Err("the GPU device was lost during probe prefiltering".into());
+        }
+        Ok((self.adapter_info.backend, filtered))
     }
 
     /// Reads every resident probe cubemap back as RGBA16F faces.
