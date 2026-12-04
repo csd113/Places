@@ -59,6 +59,7 @@ fn run(
     )?;
     let work = crate::engine::progress::Work::current(pass.receivers.len());
     let mut refined_receivers = 0_usize;
+    let mut fine_rect_rays = 0_usize;
     let mut output = Vec::with_capacity(pass.receivers.len());
     let base_axis = pass.base_axis();
     for first in (0..pass.receivers.len()).step_by(TILE) {
@@ -100,13 +101,17 @@ fn run(
                 add_scaled(&mut sample.light, &base_light, 0.2);
                 add_scaled(&mut sample.light, &fine.light, 0.8);
                 sample.rays = sample.rays.saturating_add(fine.rays);
+                sample.fine_rect_rays = sample.fine_rect_rays.saturating_add(fine.fine_rect_rays);
                 refined_receivers = refined_receivers.saturating_add(1);
             }
         }
-        output.extend(base.into_iter().map(|value| DirectSample {
-            light: value.light,
-            rays: value.rays,
-            visibility: 0,
+        output.extend(base.into_iter().map(|value| {
+            fine_rect_rays = fine_rect_rays.saturating_add(value.fine_rect_rays);
+            DirectSample {
+                light: value.light,
+                rays: value.rays,
+                visibility: 0,
+            }
         }));
         work.advance(footprints.len());
     }
@@ -118,6 +123,7 @@ fn run(
         output,
         DirectReport {
             rays,
+            fine_rect_rays,
             refined_receivers,
             milliseconds: started.elapsed().as_secs_f64() * 1_000.0,
         },

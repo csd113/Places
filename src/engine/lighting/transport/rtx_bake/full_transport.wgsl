@@ -23,7 +23,7 @@ struct Light {
 }
 
 struct Parameters {
-    dispatch: vec4<u32>, // first receiver, count, samples, order
+    dispatch: vec4<u32>, // first receiver, count, samples, order or direct fine-source table
     surfaces: vec4<u32>, // triangles, charts, surface ranges, chart indices
     sources: vec4<u32>,  // local lights, local count, global lights, global count
     grid: vec4<u32>,     // cell ranges, representatives, recovery target, directions
@@ -69,6 +69,7 @@ struct SurfaceTexel {
 // Per-lane counts incur only one atomic update per receiver and category.
 var<private> counts: vec4<u32>;
 var<private> visibility: u32;
+var<private> fine_rect_rays: u32;
 var<workgroup> gathered: array<Light, 32>;
 var<workgroup> gathered_counts: array<vec4<u32>, 32>;
 
@@ -315,8 +316,52 @@ fn mark_visibility(throughput: f32, tap: u32) {
     }
 }
 
+fn add_rect_tap(value: Light, offset: vec3<f32>, normal: vec3<f32>,
+    weight: vec3<f32>, directional: bool) -> Light {
+    let distance = length(offset);
+    if distance <= 0.000001 {
+        return value;
+    }
+    let direction = offset / distance;
+    let emission = select(1.0, max(direction.y, 0.0), directional);
+    return add_lobe(value, weight * emission, direction, normal);
+}
+
+fn adaptive_rect(value: Light, point: vec3<f32>, origin: vec3<f32>, normal: vec3<f32>,
+    weight: vec3<f32>, directional: bool, source: u32, coarse: u32, fine: u32) -> Light {
+    var transmission: array<f32, 9>;
+    var mixed = false;
+    for (var tap = 0u; tap < 9u; tap++) {
+        let through = segment_visibility(origin, scene[coarse + tap].xyz, false, true);
+        transmission[tap] = through;
+        mixed = mixed || bitcast<u32>(through) != bitcast<u32>(transmission[0]);
+        mark_visibility(through, 9u * source + tap);
+    }
+    let tap_weight = weight / select(9.0, 45.0, mixed);
+    var light = value;
+    for (var tap = 0u; tap < 9u; tap++) {
+        let through = transmission[tap];
+        if through > 0.0 {
+            light = add_rect_tap(light, scene[coarse + tap].xyz - point, normal,
+                tap_weight * through, directional);
+        }
+    }
+    if mixed {
+        let before = counts.w;
+        for (var tap = 0u; tap < 36u; tap++) {
+            let sample = scene[fine + tap].xyz;
+            let through = segment_visibility(origin, sample, false, true);
+            if through > 0.0 {
+                light = add_rect_tap(light, sample - point, normal, tap_weight * through, directional);
+            }
+        }
+        fine_rect_rays += counts.w - before;
+    }
+    return light;
+}
+
 fn direct(point: vec3<f32>, origin: vec3<f32>, normal: vec3<f32>,
-    attenuation: vec3<f32>, track: bool, sources: vec4<u32>) -> Light {
+    attenuation: vec3<f32>, track: bool, sources: vec4<u32>, fine_sources: u32) -> Light {
     var value = empty_light();
     for (var i = 0u; i < sources.y; i++) {
         let base = sources.x + 12u * i;
@@ -343,6 +388,15 @@ fn direct(point: vec3<f32>, origin: vec3<f32>, normal: vec3<f32>,
             falloff = remaining;
         } else if mode.z == 2u {
             falloff = 1.0;
+        }
+        if fine_sources != 0u {
+            let fine = bitcast<u32>(scene[fine_sources + i].x);
+            if fine != 0u {
+                let weight = color.xyz * (color.w * falloff) * attenuation;
+                value = adaptive_rect(value, point, origin, normal, weight, directional,
+                    i, base + 3u, fine);
+                continue;
+            }
         }
         for (var tap = 0u; tap < 9u; tap++) {
             let sample = scene[base + 3u + tap];
@@ -576,7 +630,7 @@ fn reflected_at(point: vec3<f32>, hit: Hit) -> vec3<f32> {
         + scene[tri + 4u].xyz * bary.z;
     let shading = select(normal, normalize(interpolated), dot(interpolated, interpolated) > 1.0e-12);
     let origin = air_side(point, normal);
-    return direct(origin, origin, shading, water_at(origin), false, params.sources).surface.xyz;
+    return direct(origin, origin, shading, water_at(origin), false, params.sources, 0u).surface.xyz;
 }
 
 fn bounce_ray(r: Receiver, direction: vec3<f32>, scale: f32) -> vec3<f32> {
@@ -624,7 +678,7 @@ fn direct_stencil(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoca
         let r = receivers[first + tap];
         visibility = 2166136261u;
         let sample_light = direct(r.position_surface.xyz, r.origin.xyz, r.normal.xyz,
-            r.attenuation.xyz / f32(count), true, params.sources);
+            r.attenuation.xyz / f32(count), true, params.sources, params.dispatch.w);
         value = add_light(value, sample_light);
         if tap < 32u {
             first_visibility = visibility;
@@ -637,12 +691,14 @@ fn direct_stencil(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoca
     workgroupBarrier();
     let baseline = gathered_counts[0].x;
     workgroupBarrier();
-    gathered_counts[lane].z = u32((lane < count && first_visibility != baseline)
+    let edge = u32((lane < count && first_visibility != baseline)
         || (lane + 32u < count && other_visibility != baseline));
+    gathered_counts[lane] = vec4(fine_rect_rays, 0u, edge, counts.w);
     workgroupBarrier();
     for (var half = 16u; half > 0u; half >>= 1u) {
         if lane < half {
             gathered[lane] = add_light(gathered[lane], gathered[lane + half]);
+            gathered_counts[lane].x += gathered_counts[lane + half].x;
             gathered_counts[lane].z += gathered_counts[lane + half].z;
             gathered_counts[lane].w += gathered_counts[lane + half].w;
         }
@@ -650,8 +706,9 @@ fn direct_stencil(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoca
     }
     if lane == 0u {
         output[group.x] = gathered[0];
-        atomicStore(&counters[group.x * 2u], gathered_counts[0].z);
-        atomicStore(&counters[group.x * 2u + 1u], gathered_counts[0].w);
+        atomicStore(&counters[group.x * 3u], gathered_counts[0].z);
+        atomicStore(&counters[group.x * 3u + 1u], gathered_counts[0].w);
+        atomicStore(&counters[group.x * 3u + 2u], gathered_counts[0].x);
     }
 }
 
@@ -749,8 +806,8 @@ fn probe(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_inde
         var initial = empty_light();
         var selected = empty_light();
         if enabled && params.volume.w != 0u {
-            initial = direct(r.origin.xyz, r.origin.xyz, ambient_normal, r.attenuation.xyz, false, params.sources);
-            selected = direct(r.origin.xyz, r.origin.xyz, ambient_normal, r.attenuation.xyz, false, params.selected);
+            initial = direct(r.origin.xyz, r.origin.xyz, ambient_normal, r.attenuation.xyz, false, params.sources, 0u);
+            selected = direct(r.origin.xyz, r.origin.xyz, ambient_normal, r.attenuation.xyz, false, params.selected, 0u);
         }
         var combined = add_light(initial, gathered[0]);
         if enabled && any(r.rotation_01.xyz > vec3(0.0)) {

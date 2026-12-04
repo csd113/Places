@@ -616,11 +616,12 @@ impl App {
                 self.viewport.frame_all();
             }
             Field::Export => {
-                self.compile = Some(CompileJob::operation(
+                self.compile = Some(CompileJob::export_project(
                     &self.tools,
-                    "export-project",
                     doc.root(),
                     Path::new(&value),
+                    None,
+                    self.bake_preferences,
                 )?);
                 self.status = "Exporting all levels and editable sources...".into();
                 self.project_operation = Some(Operation::Export);

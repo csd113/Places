@@ -76,12 +76,12 @@ impl App {
             .as_ref()
             .ok_or("Open a source-bearing package first")?;
         let document = self.document.as_ref().ok_or("Open a project first")?;
-        self.compile = Some(CompileJob::project_operation(
+        self.compile = Some(CompileJob::export_project(
             &self.tools,
-            "export-project",
             document.root(),
             &package.origin,
             Some(&package.fingerprint),
+            self.bake_preferences,
         )?);
         self.project_operation = Some(Operation::UpdatePackage(then));
         self.status = format!("Building update for {}", package.origin.display());

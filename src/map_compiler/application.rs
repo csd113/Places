@@ -66,7 +66,7 @@ OPTIONS:
   --compact           build/export-project/optimize-storage: smaller lossless delivery archive.
   --force             Rebuild even when the existing package is current.
   --json              Machine-readable result on stdout.
-  PLACES_BAKE_BACKEND (environment): auto, cpu, rtx-full-required
+  PLACES_BAKE_BACKEND (environment): auto (default), cpu, rtx-full-required
                        or the diagnostic modes rtx, rtx-unchecked, rtx-full.
   --events            build/export/import/check/optimize: versioned NDJSON progress/result on stdout.
                       Stdin accepts {\"command\":\"cancel\"}; EOF cancels safely.

@@ -11,6 +11,7 @@ use crate::engine::project::ProjectFolder;
 use crate::map_compiler::events::{Outcome, Progress};
 use crate::map_compiler::{BuildReport, project};
 
+use super::bakes::Preferences;
 use child::{CapturedChild, StopPolicy};
 
 #[derive(Clone, Debug)]
@@ -118,15 +119,33 @@ impl CompileJob {
         source: &Path,
         output: &Path,
     ) -> Result<Self, String> {
-        Self::project_operation(tools, operation, source, output, None)
+        Self::project_operation(tools, operation, source, output, None, None)
     }
 
-    pub(super) fn project_operation(
+    pub(super) fn export_project(
+        tools: &ToolPaths,
+        source: &Path,
+        output: &Path,
+        expected_index: Option<&str>,
+        preferences: Preferences,
+    ) -> Result<Self, String> {
+        Self::project_operation(
+            tools,
+            "export-project",
+            source,
+            output,
+            expected_index,
+            Some(preferences),
+        )
+    }
+
+    fn project_operation(
         tools: &ToolPaths,
         operation: &str,
         source: &Path,
         output: &Path,
         expected_index: Option<&str>,
+        preferences: Option<Preferences>,
     ) -> Result<Self, String> {
         let mut command = tool_command(&tools.compiler)?;
         let _configured = command
@@ -141,6 +160,9 @@ impl CompileJob {
             .arg("off");
         if operation == "export-project" {
             let _variants = command.arg("--variants").arg("static,full");
+            if let Some(selected) = preferences {
+                selected.configure(&mut command);
+            }
         }
         if let Some(expected) = expected_index {
             let _check = command.arg("--expect-project-index").arg(expected);
@@ -170,6 +192,15 @@ impl CompileJob {
     /// # Errors
     /// Rejects undeclared levels, escaped/default output paths and launch errors.
     pub fn start(tools: &ToolPaths, folder: &ProjectFolder, level: &str) -> Result<Self, String> {
+        Self::start_with_preferences(tools, folder, level, None)
+    }
+
+    pub(super) fn start_with_preferences(
+        tools: &ToolPaths,
+        folder: &ProjectFolder,
+        level: &str,
+        preferences: Option<Preferences>,
+    ) -> Result<Self, String> {
         let output = project::output_path(folder.root(), Some(level))?;
         let parent = output
             .parent()
@@ -201,6 +232,9 @@ impl CompileJob {
             .arg("off")
             .arg("--variants")
             .arg("static,full");
+        if let Some(selected) = preferences {
+            selected.configure(&mut command);
+        }
         Ok(Self {
             process: CapturedChild::spawn(&mut command, StopPolicy::Cooperative, true)?,
             output,
