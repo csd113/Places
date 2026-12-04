@@ -222,7 +222,7 @@ impl TransportScene {
         }
         let receivers = &prepared.receivers;
         let cache = prepared.cache(self, charts);
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         if super::rtx_bake::full_transport_requested() {
             return self.bounce_pair_rtx(
                 (receivers, cache),
@@ -314,7 +314,7 @@ impl TransportScene {
         Ok((combined, logical_samples, cache.occupied_cells()))
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[expect(
         clippy::too_many_arguments,
         reason = "Independent light layers share receiver geometry and explicit solve budget, cancellation and source ownership."

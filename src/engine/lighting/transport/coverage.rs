@@ -12,7 +12,7 @@ use super::{
 mod metal;
 #[cfg(target_os = "windows")]
 mod rtx;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod rtx_full;
 
 type DirectSample = DirectLightingSample;
@@ -286,11 +286,12 @@ pub(super) fn direct_pass(
         global,
         taps,
     };
-    #[cfg(target_os = "macos")]
-    let assisted = metal::solve(&pass, workers, cancel)?;
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     let assisted = match rtx_full::solve(&pass, workers, cancel)? {
         Some(field) => Some(field),
+        #[cfg(target_os = "macos")]
+        None => metal::solve(&pass, workers, cancel)?,
+        #[cfg(target_os = "windows")]
         None => rtx::solve(&pass, workers, cancel)?,
     };
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]

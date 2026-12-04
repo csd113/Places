@@ -217,7 +217,7 @@ impl DirectTransport {
         }
         device::wait(&self.device, self.queue.submit(Some(encoder.finish())))?;
         if self.failed.load(Ordering::Relaxed) {
-            return Err("Vulkan device failed during direct transport".into());
+            return Err("GPU device failed during direct transport".into());
         }
         let light = download::<GpuLight>(
             &self.device,
