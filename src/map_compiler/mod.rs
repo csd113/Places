@@ -1158,6 +1158,24 @@ fn admit_build_level(
 
 fn select_bake_backend(request: &BuildRequest) -> Result<BakeBackend, String> {
     let backend = BakeBackend::selected()?;
+    if backend == BakeBackend::MetalFullRequired {
+        #[cfg(not(target_os = "macos"))]
+        return Err("required Metal Full bake needs a native macOS Metal device".into());
+        #[cfg(target_os = "macos")]
+        {
+            if !request.force
+                || request.variants.as_slice() != [LightmapQuality::Full]
+                || !request.capture_probes
+            {
+                return Err(
+                    "metal-full-required needs --force, only the Full variant and reflection capture"
+                        .into(),
+                );
+            }
+            progress::check_cancelled()?;
+            return Err(rtx_bake::strict_metal_blocker());
+        }
+    }
     if backend == BakeBackend::RtxFullRequired {
         if !cfg!(target_os = "windows") {
             return Err("required RTX Full bake needs the Windows Vulkan hardware backend".into());

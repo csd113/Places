@@ -4,31 +4,42 @@
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
-    mpsc,
 };
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(target_os = "windows")]
+use std::{sync::mpsc, time::Instant};
 
+#[cfg(target_os = "windows")]
 use crate::engine::materials::AlphaMode;
+#[cfg(target_os = "windows")]
 use crate::engine::runtime_work::RuntimeWork;
+#[cfg(target_os = "windows")]
 use rayon::prelude::{IndexedParallelIterator, IntoParallelRefIterator, ParallelIterator};
 use wgpu::util::DeviceExt as _;
 
+#[cfg(target_os = "windows")]
 use super::super::{
     BvhNode, PreparedRay, RAY_EPS_M, ShadowSegment, TransportScene, ray_slab_entry, safe_inverse,
     slab_entry,
 };
-use super::{RayDecision, RtxBakeReport};
+#[cfg(target_os = "windows")]
+use super::RayDecision;
+use super::{HardwareBackend, RtxBakeReport};
 
+#[cfg(target_os = "windows")]
 const TRIANGLE_LIMIT: usize = 131_072;
 const FULL_TRIANGLE_LIMIT: usize = 524_288;
 const LEGACY_BUFFER_BUDGET: u64 = 512 << 20;
 const FULL_BUFFER_BUDGET: u64 = 1 << 30;
 const PHASE_STORAGE_BUDGET: u64 = 4 << 30;
+#[cfg(target_os = "windows")]
 const TILE_RAYS: u32 = 65_536;
+#[cfg(target_os = "windows")]
 const MISS: u32 = u32::MAX;
 const WAIT: Duration = Duration::from_secs(8);
 const IDENTITY: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 
+#[cfg(target_os = "windows")]
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct PackedRay {
@@ -36,6 +47,7 @@ struct PackedRay {
     direction_limit: [f32; 4],
 }
 
+#[cfg(target_os = "windows")]
 impl From<ShadowSegment> for PackedRay {
     fn from(ray: ShadowSegment) -> Self {
         let [ox, oy, oz] = ray.origin;
@@ -47,6 +59,7 @@ impl From<ShadowSegment> for PackedRay {
     }
 }
 
+#[cfg(target_os = "windows")]
 pub(super) struct ProofIndex {
     prim_slots: Vec<usize>,
     leaf_by_slot: Vec<usize>,
@@ -54,6 +67,7 @@ pub(super) struct ProofIndex {
     material_leaves: Vec<BvhNode>,
 }
 
+#[cfg(target_os = "windows")]
 impl ProofIndex {
     fn build(scene: &TransportScene) -> Result<(Self, Vec<[f32; 3]>), String> {
         let triangles = scene.ray_triangles.len();
@@ -178,6 +192,7 @@ impl ProofIndex {
     }
 }
 
+#[cfg(target_os = "windows")]
 pub(in super::super) struct HardwareQueries {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -191,6 +206,7 @@ pub(in super::super) struct HardwareQueries {
     proof: ProofIndex,
 }
 
+#[cfg(target_os = "windows")]
 fn ms(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1_000.0
 }
@@ -219,6 +235,7 @@ pub(super) fn storage(
     })
 }
 
+#[cfg(target_os = "windows")]
 type DeviceParts = (
     wgpu::Device,
     wgpu::Queue,
@@ -229,24 +246,54 @@ type DeviceParts = (
 pub(super) fn open_device(
     report: &mut RtxBakeReport,
 ) -> Result<(wgpu::Device, wgpu::Queue, Arc<AtomicBool>), String> {
-    if std::env::var("PLACES_BAKE_RTX_TEST_FAILURE").as_deref() == Ok("setup") {
+    let hardware = report.hardware;
+    if !hardware.is_native() {
+        return Err(format!(
+            "the compiler has no native {hardware:?} bake backend"
+        ));
+    }
+    if hardware == HardwareBackend::Vulkan
+        && std::env::var("PLACES_BAKE_RTX_TEST_FAILURE").as_deref() == Ok("setup")
+    {
         return Err("injected RTX setup failure".into());
     }
+    let backends = match hardware {
+        HardwareBackend::Vulkan => wgpu::Backends::VULKAN,
+        HardwareBackend::Metal => wgpu::Backends::METAL,
+    };
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
+        backends,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
-    let adapter = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN))
+    let adapter = pollster::block_on(instance.enumerate_adapters(backends))
         .into_iter()
         .find(|adapter| {
             let info = adapter.get_info();
-            info.vendor == 0x10de
-                && info.device_type == wgpu::DeviceType::DiscreteGpu
+            let eligible = match hardware {
+                HardwareBackend::Vulkan => {
+                    info.backend == wgpu::Backend::Vulkan
+                        && info.vendor == 0x10de
+                        && info.device_type == wgpu::DeviceType::DiscreteGpu
+                }
+                HardwareBackend::Metal => {
+                    info.backend == wgpu::Backend::Metal
+                        && matches!(
+                            info.device_type,
+                            wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu
+                        )
+                }
+            };
+            eligible
                 && adapter
                     .features()
                     .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
         })
-        .ok_or("no NVIDIA discrete Vulkan adapter with hardware ray queries")?;
+        .ok_or(match hardware {
+            HardwareBackend::Vulkan => {
+                "no NVIDIA discrete Vulkan adapter with hardware ray queries"
+            }
+            HardwareBackend::Metal => "no native Metal GPU with hardware ray queries",
+        })?;
     let info = adapter.get_info();
     report.adapter = Some(format!(
         "{} / {:?} / {:#06x}:{:#06x} / {} {} / EXPERIMENTAL_RAY_QUERY",
@@ -277,7 +324,7 @@ pub(super) fn open_device(
         limits.max_storage_buffer_binding_size,
     ));
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("Places offline RTX lightmap visibility"),
+        label: Some("Places offline hardware lightmap transport"),
         required_features: wgpu::Features::EXPERIMENTAL_RAY_QUERY,
         required_limits: limits,
         // SAFETY: this path exclusively uses wgpu's validated ray query
@@ -300,6 +347,7 @@ pub(super) fn open_device(
     Ok((device, queue, failed))
 }
 
+#[cfg(target_os = "windows")]
 fn open(report: &mut RtxBakeReport) -> Result<DeviceParts, String> {
     let start = Instant::now();
     let (device, queue, failed) = open_device(report)?;
@@ -362,6 +410,7 @@ pub(super) fn check_full_triangle_budget(count: usize) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
 pub(super) fn build_as(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -466,6 +515,7 @@ pub(super) fn build_as_geometry(
     Ok(tlas)
 }
 
+#[cfg(target_os = "windows")]
 impl HardwareQueries {
     pub(in super::super) fn needs_material_fallback(&self, ray: ShadowSegment) -> bool {
         self.proof.needs_material_fallback(ray)
@@ -713,6 +763,6 @@ impl HardwareQueries {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "windows"))]
 #[path = "../../../tests/rtx_bake_certificate.rs"]
 mod tests;

@@ -3186,7 +3186,7 @@ impl TransportScene {
         if apply_fill {
             self.audit_indirect(charts, receivers, &indirect, taps);
         }
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some((filtered, resident, filter_ms, fill_ms)) =
             rtx_bake::transport::post::process(&rtx_bake::transport::post::PostInput {
                 scene: self,
@@ -3266,7 +3266,7 @@ impl TransportScene {
         apply_fill: bool,
         cancel: Option<&AtomicBool>,
     ) -> Result<(Vec<Accumulator>, usize, usize), LightmapFailure> {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(mut report) = rtx_bake::request().filter(|report| report.full_transport) {
             let input = rtx_bake::transport::DiffuseInput {
                 scene: self,
@@ -4436,7 +4436,7 @@ fn solve_probe_lighting(
     cancel: Option<&AtomicBool>,
     audit: bool,
 ) -> Result<(Vec<BakedProbe>, bool), LightmapFailure> {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         if audit
             && let Some(mut report) = rtx_bake::request().filter(|report| report.full_transport)
@@ -4458,7 +4458,7 @@ fn solve_probe_lighting(
     .map(|field| (field, false))
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn bake_rtx_probes(
     scene: &TransportScene,
     lighting: &ProbeLighting<'_>,

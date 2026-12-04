@@ -267,7 +267,7 @@ impl<'a> SurfaceFilter<'a> {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 impl SurfaceFilter<'_> {
     pub(super) fn plan_taps(
         &self,
@@ -302,13 +302,13 @@ pub(super) fn filter_accumulators(
     cancel: Option<&super::AtomicBool>,
 ) -> Result<Vec<LightmapTexel>, LightmapFailure> {
     let field = SurfaceFilter::new(scene, charts, receivers);
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     let fit_floor = if super::rtx_bake::used_full_surface_transport() {
         1.0 / 1024.0
     } else {
         0.0
     };
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let fit_floor = 0.0;
     let out = super::parallel_map_init(
         values.len(),

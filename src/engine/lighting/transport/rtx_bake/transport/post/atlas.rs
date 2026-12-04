@@ -301,7 +301,7 @@ fn batch(
     }
     let bytes = download::<u8>(device, &resident.queue, &output, size)?;
     if resident.failed.load(Ordering::Relaxed) {
-        return Err("Vulkan device failed during RTX atlas assembly".into());
+        return Err("GPU device failed during RTX atlas assembly".into());
     }
     Ok(bytes)
 }

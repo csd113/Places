@@ -213,14 +213,14 @@ fn execute(
         }
         if failed.load(Ordering::Relaxed) {
             return Err(format!(
-                "Vulkan device failed on lightmap post tile {tile_index}"
+                "GPU device failed on lightmap post tile {tile_index}"
             ));
         }
     }
     let readback = Instant::now();
     let values = buffers.finish(&device, &queue, count, &mut stats)?;
     if failed.load(Ordering::Relaxed) {
-        return Err("Vulkan device failed during lightmap post-processing".into());
+        return Err("GPU device failed during lightmap post-processing".into());
     }
     stats.readback_ms = elapsed_ms(readback);
     Ok((
