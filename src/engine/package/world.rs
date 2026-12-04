@@ -758,6 +758,35 @@ impl PackageRevision {
         self.file.check_named(path)
     }
 
+    pub(crate) fn same_archive(&self, other: &Self) -> bool {
+        self.file == other.file
+    }
+
+    /// Retains the archive identity while selecting another declared member.
+    pub(crate) fn inspect_related(&self, path: &Path, id: &str) -> Result<Self, String> {
+        let (manifest, file) = read_package_file(path, Some(&self.file), |file| {
+            inspect_selected(
+                PackageReader::new(file).map_err(|error| error.to_string())?,
+                id,
+            )
+        })?;
+        Ok(Self {
+            manifest_sha256: manifest_identity(&manifest)?,
+            file,
+        })
+    }
+
+    pub(crate) fn linked_members(&self, path: &Path, id: &str) -> Result<Vec<String>, String> {
+        read_package_file(path, Some(&self.file), |file| {
+            let opened = open_selected(
+                PackageReader::new(file).map_err(|error| error.to_string())?,
+                id,
+            )?;
+            Ok(opened.level.transitions)
+        })
+        .map(|(links, _)| links)
+    }
+
     /// Pin the verified archive through the checkpoint's final step. Unix
     /// publishers lock the same opened file before replacing an installation.
     pub(crate) fn hold(&self, path: &Path, id: &str) -> Result<File, String> {
