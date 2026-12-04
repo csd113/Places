@@ -16,14 +16,22 @@ struct Mip {
 }
 
 const LABEL: &str = "Places offline HDR probe prefilter";
+const COVERAGE_BYTES: u64 = 8;
 
-fn plan(probes: &[ProbeCube]) -> Result<(u32, Vec<Vec<Mip>>, u64), String> {
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
+struct Coverage {
+    written: u32,
+    filtered: u32,
+}
+
+fn plan(probes: &[ProbeCube]) -> Result<(u32, Vec<Vec<Mip>>, Coverage), String> {
     let edge = probes
         .first()
         .ok_or("no reflection probes to prefilter")?
         .face_size;
     let levels = ProbeFaceReadback::packaged_mip_levels(edge);
-    let mut offset = 0_u32;
+    let mut expected = Coverage::default();
     let mut chains = Vec::with_capacity(probes.len());
     for probe in probes {
         if probe.face_size != edge {
@@ -33,18 +41,23 @@ fn plan(probes: &[ProbeCube]) -> Result<(u32, Vec<Vec<Mip>>, u64), String> {
         for level in 0..levels {
             let mip_edge = edge.checked_shr(level).unwrap_or(0);
             mips.push(Mip {
-                offset,
+                offset: expected.written,
                 edge: mip_edge,
                 level,
                 levels,
             });
-            offset = offset
-                .checked_add(mip_edge.saturating_mul(mip_edge).saturating_mul(6))
+            let texels = mip_edge.saturating_mul(mip_edge).saturating_mul(6);
+            expected.written = expected
+                .written
+                .checked_add(texels)
                 .ok_or("reflection mip offset overflow")?;
+            if level > 0 {
+                expected.filtered = expected.filtered.saturating_add(texels);
+            }
         }
         chains.push(mips);
     }
-    Ok((edge, chains, u64::from(offset).saturating_mul(8)))
+    Ok((edge, chains, expected))
 }
 
 pub(super) fn prefilter(
@@ -55,49 +68,49 @@ pub(super) fn prefilter(
     if std::env::var("PLACES_BAKE_RTX_TEST_FAILURE").as_deref() == Ok("prefilter") {
         return Err("injected RTX reflection prefilter failure".into());
     }
-    let (face_edge, plan, size) = plan(probes)?;
-    if size == 0
-        || size > device.limits().max_storage_buffer_binding_size
-        || size > device.limits().max_buffer_size
+    let (face_edge, plan, expected) = plan(probes)?;
+    let size = u64::from(expected.written).saturating_mul(8);
+    let readback_size = size.saturating_add(COVERAGE_BYTES);
+    if expected.filtered == 0 {
+        return Err("reflection mip chain has no roughness levels to filter".into());
+    }
+    if size > device.limits().max_storage_buffer_binding_size
+        || readback_size > device.limits().max_buffer_size
     {
         return Err("reflection mip chain exceeds the GPU prefilter buffer limit".into());
     }
     let mut timer = crate::engine::perf::loading::StageTimer::new("compiler-probe-prefilter");
-    let pipeline_memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-    let driver = device.push_error_scope(wgpu::ErrorFilter::Internal);
-    let pipeline_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let shader = device.create_shader_module(wgpu::include_wgsl!("probe_prefilter.wgsl"));
-    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some(LABEL),
-        layout: None,
-        module: &shader,
-        entry_point: Some("main"),
-        compilation_options: wgpu::PipelineCompilationOptions::default(),
-        cache: None,
-    });
-    let pipeline_error = pollster::block_on(pipeline_scope.pop());
-    let driver_error = pollster::block_on(driver.pop());
-    let pipeline_memory_error = pollster::block_on(pipeline_memory.pop());
-    if let Some(error) = pipeline_error.or(driver_error).or(pipeline_memory_error) {
-        return Err(error.to_string());
-    }
+    let pipeline = pipeline(device)?;
     timer.step("pipeline");
     let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let execution = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let storage = |usage| {
+    let storage = |buffer_size, usage| {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(LABEL),
-            size,
+            size: buffer_size,
             usage,
             mapped_at_creation: false,
         })
     };
-    let output = storage(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
-    let staging = storage(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
+    let output_usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
+    let output = storage(size, output_usage);
+    let coverage = storage(COVERAGE_BYTES, output_usage);
+    let staging = storage(
+        readback_size,
+        wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+    );
     let mut encoder =
         device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(LABEL) });
-    encode(device, &mut encoder, &pipeline, &output, probes, &plan);
+    encode(
+        device,
+        &mut encoder,
+        &pipeline,
+        &output,
+        &coverage,
+        probes,
+        &plan,
+    );
     timer.step("encode-prefilter");
     let trace_capture = std::env::var_os("PLACES_LOAD_TRACE").is_some();
     let compute_result = if trace_capture {
@@ -114,6 +127,7 @@ pub(super) fn prefilter(
         None
     };
     encoder.copy_buffer_to_buffer(&output, 0, &staging, 0, size);
+    encoder.copy_buffer_to_buffer(&coverage, 0, &staging, size, COVERAGE_BYTES);
     let submission = queue.submit([encoder.finish()]);
     let validation_error = pollster::block_on(validation.pop());
     let execution_error = pollster::block_on(execution.pop());
@@ -124,6 +138,24 @@ pub(super) fn prefilter(
     if let Some(Err(error)) = compute_result {
         return Err(format!("cannot wait for HDR probe filtering: {error}"));
     }
+    let (chains, completed) = readback(device, submission, &staging, size, &plan, expected)?;
+    timer.step("batched-readback");
+    Ok(PrefilteredProbes {
+        face_edge,
+        chains,
+        written_texels: completed.written,
+        filtered_texels: completed.filtered,
+    })
+}
+
+fn readback(
+    device: &wgpu::Device,
+    submission: wgpu::SubmissionIndex,
+    staging: &wgpu::Buffer,
+    size: u64,
+    plan: &[Vec<Mip>],
+    expected: Coverage,
+) -> Result<(Vec<Vec<ProbeMip>>, Coverage), String> {
     let slice = staging.slice(..);
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     slice.map_async(wgpu::MapMode::Read, move |result| {
@@ -142,11 +174,52 @@ pub(super) fn prefilter(
     let mapped = slice
         .get_mapped_range()
         .map_err(|error| error.to_string())?;
-    let chains = decode(&mapped, &plan)?;
+    let result = decode_readback(&mapped, size, plan, expected);
     drop(mapped);
     staging.unmap();
-    timer.step("batched-readback");
-    Ok(PrefilteredProbes { face_edge, chains })
+    result
+}
+
+fn decode_readback(
+    bytes: &[u8],
+    size: u64,
+    plan: &[Vec<Mip>],
+    expected: Coverage,
+) -> Result<(Vec<Vec<ProbeMip>>, Coverage), String> {
+    let split = usize::try_from(size).map_err(|error| error.to_string())?;
+    let (pixels, counts) = bytes
+        .split_at_checked(split)
+        .ok_or("missing GPU probe pixels")?;
+    let completed = bytemuck::try_pod_read_unaligned::<Coverage>(counts)
+        .map_err(|error| format!("invalid GPU probe coverage: {error}"))?;
+    if completed != expected {
+        return Err(format!(
+            "GPU probe coverage {completed:?}, expected {expected:?}"
+        ));
+    }
+    Ok((decode(pixels, plan)?, completed))
+}
+
+fn pipeline(device: &wgpu::Device) -> Result<wgpu::ComputePipeline, String> {
+    let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let driver = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let shader = device.create_shader_module(wgpu::include_wgsl!("probe_prefilter.wgsl"));
+    let result = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(LABEL),
+        layout: None,
+        module: &shader,
+        entry_point: Some("main"),
+        compilation_options: wgpu::PipelineCompilationOptions::default(),
+        cache: None,
+    });
+    let validation_error = pollster::block_on(validation.pop());
+    let driver_error = pollster::block_on(driver.pop());
+    let memory_error = pollster::block_on(memory.pop());
+    if let Some(error) = validation_error.or(driver_error).or(memory_error) {
+        return Err(error.to_string());
+    }
+    Ok(result)
 }
 
 fn encode(
@@ -154,6 +227,7 @@ fn encode(
     encoder: &mut wgpu::CommandEncoder,
     pipeline: &wgpu::ComputePipeline,
     output: &wgpu::Buffer,
+    coverage: &wgpu::Buffer,
     probes: &[ProbeCube],
     plan: &[Vec<Mip>],
 ) {
@@ -189,6 +263,10 @@ fn encode(
                         wgpu::BindGroupEntry {
                             binding: 2,
                             resource: params.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: coverage.as_entire_binding(),
                         },
                     ],
                 });

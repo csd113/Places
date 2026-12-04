@@ -208,7 +208,9 @@ impl Renderer {
         self.renderer.set_compiler_probe_only(enabled);
     }
 
-    pub(crate) fn read_back_prefiltered_probes(&self) -> Result<super::PrefilteredProbes, String> {
+    pub(crate) fn read_back_prefiltered_probes(
+        &self,
+    ) -> Result<(wgpu::Backend, super::PrefilteredProbes), String> {
         self.renderer.read_back_prefiltered_probes()
     }
 
