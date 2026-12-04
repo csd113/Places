@@ -3,6 +3,8 @@
 use std::cell::RefCell;
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
+use super::{AtomicBool, LightmapFailure, Ordering, TransportReceiver, TransportScene};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use crate::engine::lighting::transport_surfaces::{AlbedoResolution, albedo::AlbedoJobs};
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -56,6 +58,17 @@ pub(super) struct AtlasReport {
     pages: usize,
     batches: usize,
     milliseconds: f64,
+}
+
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+pub(super) struct ChartWaterReport {
+    receiver_rows: usize,
+    water_bodies: usize,
+    gpu_rows: usize,
+    attenuated_rows: usize,
+    readback_batches: usize,
+    // Installed into the shared receivers and retained by the compiler attempt.
+    applied: bool,
 }
 
 #[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
@@ -244,6 +257,10 @@ pub struct RtxBakeReport {
     pub(super) material_albedo: Option<MaterialAlbedoReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     material_albedo_failure: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chart_water: Option<ChartWaterReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chart_water_failure: Option<String>,
     #[serde(skip)]
     strict_phase_output_rows: usize,
     #[serde(skip)]
@@ -292,6 +309,9 @@ impl RtxBakeReport {
     pub(crate) fn full_transport_failure(&self) -> Option<&str> {
         if !self.full_transport {
             return None;
+        }
+        if let Some(reason) = self.chart_water_failure.as_deref() {
+            return Some(reason);
         }
         if self.hardware == HardwareBackend::Metal {
             if !self.has_required_probe_phase() {
@@ -408,6 +428,9 @@ impl RtxBakeReport {
         if let Some(material) = self.material_albedo.as_mut() {
             material.applied = false;
         }
+        if let Some(water) = self.chart_water.as_mut() {
+            water.applied = false;
+        }
     }
 
     pub(crate) fn base_probe_clearance(&self) -> Option<&[bool]> {
@@ -430,6 +453,52 @@ impl RtxBakeReport {
             LightingBakeBackend::RtxFull | LightingBakeBackend::RtxFullWithCpu
         )
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(super) fn prepare_chart_water(
+    scene: &TransportScene,
+    receivers: &mut [TransportReceiver],
+    cancel: Option<&AtomicBool>,
+) -> Result<bool, LightmapFailure> {
+    let Some(mut report) = request().filter(|report| report.full_transport) else {
+        return Ok(false);
+    };
+    let result = match transport::chart_water::apply(scene, receivers, cancel, &mut report) {
+        Ok(stage) => {
+            let execution = if stage.applied {
+                "gpu"
+            } else if stage.receiver_rows == 0 {
+                "no-receivers"
+            } else {
+                "no-water"
+            };
+            crate::engine::logging::info(format_args!(
+                "[bake-chart-water] execution={execution} receivers={} bodies={} gpu_rows={} attenuated_rows={} readback_batches={}",
+                stage.receiver_rows,
+                stage.water_bodies,
+                stage.gpu_rows,
+                stage.attenuated_rows,
+                stage.readback_batches,
+            ));
+            report.chart_water = Some(stage);
+            Ok(true)
+        }
+        Err(reason) => {
+            let failure = format!("chart receiver water: {reason}");
+            crate::engine::logging::warn(format_args!("[bake-chart-water] {failure}"));
+            report.chart_water_failure = Some(failure);
+            if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                Err(LightmapFailure::FillSize)
+            } else if report.require_full {
+                Err(LightmapFailure::RtxRequired)
+            } else {
+                Ok(false)
+            }
+        }
+    };
+    record(report);
+    result
 }
 
 const METAL_FULL_PENDING: &str = "CPU lighting remains in shadow-density planning, receiver \

@@ -12,6 +12,7 @@ use super::super::{
 };
 use super::{DiffuseReport, RtxBakeReport, device};
 
+pub(super) mod chart_water;
 pub(in super::super) mod direct;
 pub(in super::super) mod indirect;
 pub(super) mod material_albedo;
