@@ -214,11 +214,31 @@ does not make the payload compatible if the linked SDL3 needs a newer system.
 
 ## Windows portable game and authoring tools
 
-Extract the entire Windows application ZIP, keep its `Places` folder together,
-and open `Places/places.exe`. Open `Places/places-editor.exe` for the editor.
+For your first install, extract the ZIP's entire `Places` folder to a stable
+location you choose, such as `C:\Games\Places`. Open `places.exe` in that folder.
+Use `places-editor.exe` for the editor.
 `Places/places-map-compiler.exe` is the offline compiler and offers its native GUI
 with the `gui` argument. The x64 player requires Windows and a Direct3D 12 GPU.
 Rust, Python and the repository are not runtime dependencies.
+
+When upgrading, extract the new ZIP separately and close the player, editor and
+map compiler. Replace the whole installed `Places` folder with the new ZIP's
+inner `Places` folder at the same exact path. The version is in the outer ZIP
+filename. Launch from the same path each time, such as `C:\Games\Places\places.exe`,
+because Windows Firewall program rules use the executable's full path.
+[Microsoft's firewall rule reference](https://learn.microsoft.com/en-us/powershell/module/netsecurity/set-netfirewallrule#-program)
+
+Keep settings, imported maps, saves and editor projects outside the payload in
+`%LOCALAPPDATA%\Places` or your configured writable roots so they survive the
+replacement.
+
+For development and validation, give each channel its own stable launch path,
+such as `C:\Games\Places-dev\Places\places.exe` and
+`C:\Games\Places-validation\Places\places.exe`. Set each channel's
+`PLACES_STATE_ROOT`, `PLACES_CONFIG_ROOT` and `PLACES_CACHE_ROOT` to its own
+writable locations outside the payload. If you set `PLACES_ASSET_ROOT`, point
+it at that channel's matching assets. Record the build version and commit in a
+build receipt or sidecar file.
 
 For an optional combined developer install, run the native exporter from the
 checkout root. Use the same `C:\Validated` binaries and prepared menu as above,
@@ -243,9 +263,6 @@ Use a new output root: an existing `Places` product is refused. `WINDOWS_RUNTIME
 records actual input identities and source-worktree status; `PAYLOAD_SHA256.json`
 covers the payload files. `--build-receipt` can preserve the exact gated build/source
 receipt. The Unix shell exporter is not the Windows packaging entry point.
-
-Writable data uses `%LOCALAPPDATA%\Places`. No writes belong in the extracted
-payload.
 
 ## macOS launch
 
