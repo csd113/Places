@@ -75,6 +75,7 @@ mod posed_depth;
 mod posed_topology;
 mod posed_visibility;
 pub mod postprocess;
+mod probe_prefilter;
 #[cfg(feature = "visual-diagnostics")]
 mod probe_visualization;
 pub mod prop_instances;

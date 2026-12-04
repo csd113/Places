@@ -1,0 +1,694 @@
+//! RTX diffuse solve. Geometry, radiance and directional moments stay on the
+//! device through every bounce order. Readback returns the complete field.
+use std::sync::{Arc, atomic::Ordering, mpsc};
+use std::time::Instant;
+
+use bytemuck::{Pod, Zeroable};
+use wgpu::{BufferUsages as Usage, util::DeviceExt as _};
+
+use super::super::{
+    Accumulator, AtomicBool, LightFalloff, RadianceCache, SolveOptions, TransportReceiver,
+    TransportScene, WaterShape, hemisphere_sequence, patch_normal, surface_gather_rotation,
+};
+use super::{DiffuseReport, RtxBakeReport, device};
+
+pub(in super::super) mod direct;
+mod materials;
+pub(in crate::engine::lighting) mod post;
+pub(in super::super) mod probes;
+
+const RECEIVERS_PER_DISPATCH: u32 = 1024;
+const DIRECTIONS_PER_ORDER: usize = super::super::MAX_BOUNCE_RAYS;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GpuReceiver {
+    position_surface: [f32; 4],
+    origin: [f32; 4],
+    normal: [f32; 4],
+    attenuation: [f32; 4],
+    rotation_01: [f32; 4],
+    rotation_2: [f32; 4],
+}
+
+impl From<&TransportReceiver> for GpuReceiver {
+    fn from(receiver: &TransportReceiver) -> Self {
+        let (sin0, cos0) = surface_gather_rotation(receiver.position, 0);
+        let (sin1, cos1) = surface_gather_rotation(receiver.position, 1);
+        let (sin2, cos2) = surface_gather_rotation(receiver.position, 2);
+        Self {
+            position_surface: vector(receiver.position, f32::from_bits(receiver.surface)),
+            origin: vector(receiver.ray_origin, 0.0),
+            normal: vector(receiver.normal, 0.0),
+            attenuation: vector(receiver.attenuation, 0.0),
+            rotation_01: [sin0, cos0, sin1, cos1],
+            rotation_2: [sin2, cos2, 0.0, 0.0],
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GpuLight {
+    irradiance: [f32; 4],
+    red: [f32; 4],
+    green: [f32; 4],
+    blue: [f32; 4],
+    surface: [f32; 4],
+}
+
+impl From<&Accumulator> for GpuLight {
+    fn from(light: &Accumulator) -> Self {
+        let [red, green, blue] = light.moment;
+        Self {
+            irradiance: vector(light.irradiance, 0.0),
+            red: vector(red, 0.0),
+            green: vector(green, 0.0),
+            blue: vector(blue, 0.0),
+            surface: vector(light.surface_light, 0.0),
+        }
+    }
+}
+
+impl From<GpuLight> for Accumulator {
+    fn from(light: GpuLight) -> Self {
+        Self {
+            irradiance: xyz(light.irradiance),
+            moment: [xyz(light.red), xyz(light.green), xyz(light.blue)],
+            surface_light: xyz(light.surface),
+        }
+    }
+}
+
+const fn vector([x, y, z]: [f32; 3], w: f32) -> [f32; 4] {
+    [x, y, z, w]
+}
+
+const fn xyz([x, y, z, _]: [f32; 4]) -> [f32; 3] {
+    [x, y, z]
+}
+
+fn index(value: usize) -> Result<u32, String> {
+    u32::try_from(value).map_err(|error| error.to_string())
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Pod, Zeroable)]
+struct Parameters {
+    dispatch: [u32; 4],
+    surfaces: [u32; 4],
+    sources: [u32; 4],
+    grid: [u32; 4],
+    dimensions: [u32; 4],
+    volume: [u32; 4],
+    min_cell: [f32; 4],
+    sky: [f32; 4],
+    selected: [u32; 4],
+    recovery: [u32; 4],
+    materials: [u32; 4],
+}
+
+#[derive(Default)]
+struct SceneData(Vec<[f32; 4]>);
+
+impl SceneData {
+    fn append(&mut self, data: impl IntoIterator<Item = [f32; 4]>) -> Result<u32, String> {
+        let start = index(self.0.len())?;
+        self.0.extend(data);
+        Ok(start)
+    }
+
+    fn append_indices(&mut self, values: impl IntoIterator<Item = u32>) -> Result<u32, String> {
+        self.append(
+            values
+                .into_iter()
+                .map(|entry| [f32::from_bits(entry), 0.0, 0.0, 0.0]),
+        )
+    }
+
+    fn add_surfaces(
+        &mut self,
+        scene: &TransportScene,
+        cache: &RadianceCache,
+    ) -> Result<[u32; 4], String> {
+        let triangles = self.append(scene.triangles.iter().flat_map(|tri| {
+            let [a, b, c] = tri.shading_normals;
+            [tri.p0, tri.normal, a, b, c, tri.albedo].map(|data| vector(data, 0.0))
+        }))?;
+        let surface = cache
+            .surface
+            .as_ref()
+            .ok_or("RTX gather requires the surface chart cache")?;
+        let charts = index(self.0.len())?;
+        for &(patch, chart, first) in surface.charts() {
+            let (width, height) = patch.extent_m();
+            let _offset = self.append([
+                vector(patch.origin, f32::from(u8::from(patch.is_triangular()))),
+                vector(patch.u_axis, width),
+                vector(patch.v_axis, height),
+                vector(patch.diagonal_correction, 0.0),
+                vector(patch_normal(&patch), 0.0),
+                [
+                    f32::from_bits(index(first)?),
+                    f32::from_bits(chart.width),
+                    f32::from_bits(chart.height),
+                    0.0,
+                ],
+            ])?;
+        }
+        let mut chart_indices = Vec::new();
+        let mut ranges = Vec::new();
+        for entries in surface.charts_by_surface() {
+            let first = index(chart_indices.len())?;
+            for &chart in entries {
+                chart_indices.push(index(chart)?);
+            }
+            ranges.push([
+                f32::from_bits(first),
+                f32::from_bits(index(chart_indices.len())?),
+                0.0,
+                0.0,
+            ]);
+        }
+        Ok([
+            triangles,
+            charts,
+            self.append(ranges)?,
+            self.append_indices(chart_indices)?,
+        ])
+    }
+
+    fn add_cells(&mut self, cache: &RadianceCache) -> Result<(u32, u32), String> {
+        let mut sample_data = Vec::new();
+        let mut ranges = Vec::new();
+        for cell in &cache.cells {
+            let first = index(sample_data.len())?;
+            for entry in cell {
+                sample_data.push([
+                    f32::from_bits(index(entry.receiver)?),
+                    entry.distance,
+                    0.0,
+                    0.0,
+                ]);
+            }
+            ranges.push([
+                f32::from_bits(first),
+                f32::from_bits(index(sample_data.len())?),
+                0.0,
+                0.0,
+            ]);
+        }
+        Ok((self.append(ranges)?, self.append(sample_data)?))
+    }
+
+    fn add_sources(
+        &mut self,
+        scene: &TransportScene,
+        emitters: &[usize],
+        global: bool,
+        taps: u8,
+    ) -> Result<[u32; 4], String> {
+        let tap = usize::from(taps.clamp(1, 3).saturating_sub(1));
+        let local_start = index(self.0.len())?;
+        for &id in emitters {
+            let light = scene.emitters.get(id).ok_or("invalid RTX local emitter")?;
+            let prepared = scene
+                .prepared_emitters
+                .get(id)
+                .ok_or("missing RTX emitter samples")?;
+            let (horizontal_x, horizontal_z) = prepared.horizontal_extents;
+            let mode = match light.falloff {
+                LightFalloff::Smooth => 0_u32,
+                LightFalloff::Linear => 1,
+                LightFalloff::Constant => 2,
+            };
+            let _offset = self.append([
+                vector(light.position, light.range),
+                vector(light.color, prepared.strength),
+                [
+                    horizontal_x,
+                    horizontal_z,
+                    f32::from_bits(mode),
+                    f32::from_bits(u32::from(light.directional)),
+                ],
+            ])?;
+            let samples = prepared.samples.get(tap).ok_or("invalid RTX tap count")?;
+            let weight = 1.0
+                / f32::from(
+                    u8::try_from(samples.len())
+                        .map_err(|error| error.to_string())?
+                        .max(1),
+                );
+            let _samples = self.append((0..9).map(|item| {
+                samples
+                    .get(item)
+                    .map_or([0.0; 4], |&sample| vector(sample, weight))
+            }))?;
+        }
+        let global_start = index(self.0.len())?;
+        let mut count = 0_usize;
+        if global {
+            for (light, prepared) in scene
+                .global_lights
+                .iter()
+                .zip(&scene.prepared_global_lights)
+            {
+                let directions = prepared
+                    .directions
+                    .get(tap)
+                    .ok_or("invalid RTX global taps")?;
+                let weight = *prepared
+                    .weights
+                    .get(tap)
+                    .ok_or("missing RTX global weight")?;
+                let shadow = f32::from(u8::from(light.cast_shadows));
+                let _offset = self.append(
+                    directions
+                        .iter()
+                        .flat_map(|&direction| [vector(direction, shadow), vector(weight, 0.0)]),
+                )?;
+                count = count.saturating_add(directions.len());
+            }
+        }
+        Ok([
+            local_start,
+            index(emitters.len())?,
+            global_start,
+            index(count)?,
+        ])
+    }
+
+    fn add_water(&mut self, scene: &TransportScene, sky: bool) -> Result<[u32; 4], String> {
+        let first = self.append(scene.water.iter().flat_map(|body| {
+            let radius = if body.shape == WaterShape::Circle {
+                body.radius
+            } else {
+                0.0
+            };
+            [
+                [body.x0, body.x1, body.z0, body.z1],
+                [body.surface_y, body.bottom_y, radius, 0.0],
+                vector(body.extinction, 0.0),
+            ]
+        }))?;
+        Ok([first, index(scene.water.len())?, u32::from(sky), 0])
+    }
+}
+
+pub(in super::super) struct DiffuseInput<'a> {
+    pub scene: &'a TransportScene,
+    pub receivers: &'a [TransportReceiver],
+    pub emitters: &'a [usize],
+    pub cache: &'a RadianceCache,
+    pub direct: &'a [Accumulator],
+    pub options: SolveOptions,
+    pub global: bool,
+    pub cancel: Option<&'a AtomicBool>,
+}
+
+struct Compute {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    pipeline: wgpu::ComputePipeline,
+    groups: [wgpu::BindGroup; 2],
+    params: wgpu::Buffer,
+    scene: wgpu::Buffer,
+    total: wgpu::Buffer,
+    auxiliary: wgpu::Buffer,
+    counters: wgpu::Buffer,
+    failed: Arc<AtomicBool>,
+}
+
+fn bytes<T: Pod>(count: usize) -> u64 {
+    u64::try_from(count.saturating_mul(std::mem::size_of::<T>())).unwrap_or(u64::MAX)
+}
+
+fn upload<T: Pod>(
+    device: &wgpu::Device,
+    label: &'static str,
+    data: &[T],
+    usage: Usage,
+) -> wgpu::Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some(label),
+        contents: bytemuck::cast_slice(data),
+        usage,
+    })
+}
+
+fn buffer_binding(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
+    wgpu::BindGroupEntry {
+        binding,
+        resource: buffer.as_entire_binding(),
+    }
+}
+
+fn pipeline_and_acceleration(
+    gpu: &wgpu::Device,
+    queue: &wgpu::Queue,
+    geometry: &materials::MaterialGeometry<'_>,
+    entry: &'static str,
+) -> Result<(wgpu::ComputePipeline, wgpu::Tlas), String> {
+    let scope = gpu.push_error_scope(wgpu::ErrorFilter::Validation);
+    let acceleration =
+        device::build_as_geometry(gpu, queue, &geometry.vertices, geometry.opaque_vertices)?;
+    let module = gpu.create_shader_module(wgpu::include_wgsl!("full_transport.wgsl"));
+    let pipeline = gpu.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("Places RTX lighting transport"),
+        layout: None,
+        module: &module,
+        entry_point: Some(entry),
+        compilation_options: wgpu::PipelineCompilationOptions::default(),
+        cache: None,
+    });
+    if let Some(error) = pollster::block_on(scope.pop()) {
+        return Err(error.to_string());
+    }
+    Ok((pipeline, acceleration))
+}
+
+impl Compute {
+    fn new(
+        prepared: &[GpuReceiver],
+        initial_light: &[GpuLight],
+        entry: &'static str,
+        packed: &SceneData,
+        geometry: &materials::MaterialGeometry<'_>,
+        report: &mut RtxBakeReport,
+    ) -> Result<Self, String> {
+        let (device, queue, failed) = device::open_device(report)?;
+        let count = prepared.len();
+        let light_bytes = bytes::<GpuLight>(count);
+        device::check_storage(
+            &device,
+            entry,
+            &[
+                ("receivers", bytes::<GpuReceiver>(count)),
+                ("scene", bytes::<[f32; 4]>(packed.0.len())),
+                ("previous order", light_bytes),
+                ("next order", light_bytes),
+                ("accumulated light", light_bytes),
+            ],
+            light_bytes,
+        )?;
+        let (pipeline, acceleration) = pipeline_and_acceleration(&device, &queue, geometry, entry)?;
+        let memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let bindings_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let layout = pipeline.get_bind_group_layout(0);
+        let receivers = upload(&device, "Transport receivers", prepared, Usage::STORAGE);
+        let scene = upload(
+            &device,
+            "Transport scene data",
+            &packed.0,
+            Usage::STORAGE | Usage::COPY_DST,
+        );
+        let total = upload(
+            &device,
+            "Transport accumulated light",
+            initial_light,
+            Usage::STORAGE | Usage::COPY_SRC,
+        );
+        let params = device::storage(
+            &device,
+            bytes::<Parameters>(1),
+            "Transport parameters",
+            Usage::UNIFORM | Usage::COPY_DST,
+        );
+        let counters = device::storage(
+            &device,
+            bytes::<u32>(8),
+            "Transport hardware counts",
+            Usage::STORAGE | Usage::COPY_SRC,
+        );
+        let order = [
+            upload(
+                &device,
+                "Previous transport light",
+                initial_light,
+                Usage::STORAGE,
+            ),
+            device::storage(
+                &device,
+                light_bytes,
+                "Next transport light",
+                Usage::STORAGE | Usage::COPY_SRC,
+            ),
+        ];
+        let group = |[read, write]: [&wgpu::Buffer; 2]| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Places RTX transport order"),
+                layout: &layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: acceleration.as_binding(),
+                    },
+                    buffer_binding(1, &receivers),
+                    buffer_binding(2, &scene),
+                    buffer_binding(3, read),
+                    buffer_binding(4, write),
+                    buffer_binding(5, &params),
+                    buffer_binding(6, &counters),
+                    buffer_binding(7, &total),
+                ],
+            })
+        };
+        let [a, b] = &order;
+        let groups = [group([a, b]), group([b, a])];
+        let validation_error = pollster::block_on(bindings_scope.pop());
+        let memory_error = pollster::block_on(memory_scope.pop());
+        if let Some(error) = validation_error.or(memory_error) {
+            return Err(error.to_string());
+        }
+        Ok(Self {
+            device,
+            queue,
+            pipeline,
+            groups,
+            params,
+            scene,
+            total,
+            auxiliary: b.clone(),
+            counters,
+            failed,
+        })
+    }
+
+    fn dispatch(&self, params: &Parameters, group: &wgpu::BindGroup) -> Result<(), String> {
+        self.queue
+            .write_buffer(&self.params, 0, bytemuck::bytes_of(params));
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, group, &[]);
+            let [_, count, _, _] = params.dispatch;
+            pass.dispatch_workgroups(count, 1, 1);
+        }
+        device::wait(&self.device, self.queue.submit(Some(encoder.finish())))?;
+        if self.failed.load(Ordering::Relaxed) {
+            return Err("Vulkan device failed during diffuse transport".into());
+        }
+        Ok(())
+    }
+
+    fn download<T: Pod>(&self, source: &wgpu::Buffer) -> Result<Vec<T>, String> {
+        download(&self.device, &self.queue, source, source.size())
+    }
+}
+
+fn download<T: Pod>(
+    gpu: &wgpu::Device,
+    queue: &wgpu::Queue,
+    source: &wgpu::Buffer,
+    size: u64,
+) -> Result<Vec<T>, String> {
+    map_copies(gpu, queue, &[(source, size)], |mapped| {
+        bytemuck::try_cast_slice::<u8, T>(mapped)
+            .map(<[T]>::to_vec)
+            .map_err(|error| error.to_string())
+    })
+}
+
+fn map_copies<T>(
+    gpu: &wgpu::Device,
+    queue: &wgpu::Queue,
+    buffers: &[(&wgpu::Buffer, u64)],
+    read: impl FnOnce(&[u8]) -> Result<T, String>,
+) -> Result<T, String> {
+    let size = buffers
+        .iter()
+        .map(|(_, size)| *size)
+        .fold(0, u64::saturating_add);
+    let limit = gpu.limits().max_buffer_size;
+    if size == 0 || size > limit {
+        return Err(format!(
+            "RTX readback requests {size} bytes, buffer limit is {limit}"
+        ));
+    }
+    let memory = gpu.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let validation = gpu.push_error_scope(wgpu::ErrorFilter::Validation);
+    let readback = device::storage(
+        gpu,
+        size,
+        "Transport readback",
+        Usage::MAP_READ | Usage::COPY_DST,
+    );
+    let mut encoder = gpu.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let mut offset = 0_u64;
+    for &(source, copy_size) in buffers {
+        encoder.copy_buffer_to_buffer(source, 0, &readback, offset, copy_size);
+        offset = offset.saturating_add(copy_size);
+    }
+    let submission = queue.submit(Some(encoder.finish()));
+    let validation_error = pollster::block_on(validation.pop());
+    let memory_error = pollster::block_on(memory.pop());
+    if let Some(error) = validation_error.or(memory_error) {
+        return Err(error.to_string());
+    }
+    let slice = readback.slice(..);
+    let (sent, received) = mpsc::sync_channel(1);
+    slice.map_async(wgpu::MapMode::Read, move |result| {
+        let _sent = sent.send(result);
+    });
+    device::wait(gpu, submission)?;
+    received
+        .try_recv()
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+    let mapped = slice
+        .get_mapped_range()
+        .map_err(|error| error.to_string())?;
+    let result = read(&mapped);
+    drop(mapped);
+    readback.unmap();
+    result
+}
+
+fn elapsed_ms(started: Instant) -> f64 {
+    started.elapsed().as_secs_f64() * 1_000.0
+}
+
+pub(in super::super) fn diffuse(
+    input: &DiffuseInput<'_>,
+    report: &mut RtxBakeReport,
+) -> Result<(Vec<Accumulator>, DiffuseReport), String> {
+    let setup = Instant::now();
+    let geometry = materials::MaterialGeometry::new(input.scene, report)?;
+    let mut packed = SceneData::default();
+    let surfaces = packed.add_surfaces(input.scene, input.cache)?;
+    let (cells, representatives) = packed.add_cells(input.cache)?;
+    let sources = packed.add_sources(
+        input.scene,
+        input.emitters,
+        input.global,
+        input.options.taps_per_axis,
+    )?;
+    let volume = packed.add_water(input.scene, input.global)?;
+    let materials = geometry.pack(&mut packed)?;
+    let direction_start = packed.append([[0.0; 4]; DIRECTIONS_PER_ORDER])?;
+    let [x, y, z] = input.cache.dims;
+    let mut params = Parameters {
+        surfaces,
+        sources,
+        grid: [cells, representatives, 0, direction_start],
+        materials,
+        dimensions: [index(x)?, index(y)?, index(z)?, 0],
+        volume,
+        min_cell: vector(input.cache.min, input.cache.cell),
+        sky: vector(input.scene.sky_radiance, 0.0),
+        ..Parameters::default()
+    };
+    let count = index(input.receivers.len())?;
+    let samples = input.options.gather_samples.clamp(1, DIRECTIONS_PER_ORDER);
+    let receivers = input
+        .receivers
+        .iter()
+        .map(GpuReceiver::from)
+        .collect::<Vec<_>>();
+    let direct = input.direct.iter().map(GpuLight::from).collect::<Vec<_>>();
+    let compute = Compute::new(&receivers, &direct, "bounce", &packed, &geometry, report)?;
+    drop((receivers, direct, packed, geometry));
+    let mut stats = DiffuseReport {
+        setup_ms: elapsed_ms(setup),
+        ..DiffuseReport::default()
+    };
+    let [even, odd] = &compute.groups;
+    for order in 0..input.options.bounces {
+        crate::engine::progress::stage(format!("RTX diffuse bounce {}", order.saturating_add(1)));
+        let started = Instant::now();
+        let directions = hemisphere_sequence(samples, order)
+            .into_iter()
+            .map(|v| vector(v, 0.0))
+            .collect::<Vec<_>>();
+        let offset = u64::from(direction_start).saturating_mul(bytes::<[f32; 4]>(1));
+        compute
+            .queue
+            .write_buffer(&compute.scene, offset, bytemuck::cast_slice(&directions));
+        let group = if order % 2 == 0 { even } else { odd };
+        for start in (0..count).step_by(usize::try_from(RECEIVERS_PER_DISPATCH).unwrap_or(1024)) {
+            if input
+                .cancel
+                .is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+            {
+                return Err("RTX diffuse transport cancelled".into());
+            }
+            if std::env::var("PLACES_BAKE_RTX_TEST_FAILURE").as_deref() == Ok("dispatch") {
+                return Err("injected RTX diffuse dispatch failure".into());
+            }
+            params.dispatch = [
+                start,
+                count.saturating_sub(start).min(RECEIVERS_PER_DISPATCH),
+                index(samples)?,
+                u32::from(order),
+            ];
+            compute.dispatch(&params, group)?;
+        }
+        stats.dispatch_ms += elapsed_ms(started);
+    }
+    let readback = Instant::now();
+    let result = compute
+        .download::<GpuLight>(&compute.total)?
+        .into_iter()
+        .map(Accumulator::from)
+        .collect::<Vec<_>>();
+    assign_counts(&compute.download::<u32>(&compute.counters)?, &mut stats)?;
+    stats.receiver_rays = input
+        .receivers
+        .len()
+        .saturating_mul(samples)
+        .saturating_mul(usize::from(input.options.bounces));
+    stats.readback_ms = elapsed_ms(readback);
+    if stats.gpu_rays == 0
+        || stats.gpu_rays != stats.hits.saturating_add(stats.misses)
+        || result.len() != input.receivers.len()
+        || result.iter().any(|value| !value.is_finite())
+    {
+        return Err("RTX diffuse result failed coverage or finite-light validation".into());
+    }
+    Ok((result, stats))
+}
+
+fn assign_counts(counters: &[u32], stats: &mut DiffuseReport) -> Result<(), String> {
+    let [
+        rays,
+        hits,
+        misses,
+        connections,
+        ray_hi,
+        hit_hi,
+        miss_hi,
+        connection_hi,
+    ] = counters
+    else {
+        return Err("missing RTX transport counters".into());
+    };
+    let widen = |low, high| u64::from(low) | (u64::from(high) << 32_u32);
+    stats.gpu_rays = widen(*rays, *ray_hi);
+    stats.hits = widen(*hits, *hit_hi);
+    stats.misses = widen(*misses, *miss_hi);
+    stats.shadow_and_connectivity_rays = widen(*connections, *connection_hi);
+    Ok(())
+}

@@ -229,6 +229,8 @@ pub enum LightmapFailure {
     InvalidConfig,
     /// The static scene exceeded the transport solver's triangle budget.
     TransportScene,
+    /// An explicitly required Full hardware stage could not finish.
+    RtxRequired,
 }
 
 impl LightmapFailure {
@@ -245,6 +247,7 @@ impl LightmapFailure {
             Self::TransportEnergy => "transport energy mismatch",
             Self::InvalidConfig => "invalid config",
             Self::TransportScene => "transport scene",
+            Self::RtxRequired => "required RTX stage failed",
         }
     }
 }

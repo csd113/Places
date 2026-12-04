@@ -30,9 +30,9 @@ pub fn color_target_constants(format: wgpu::TextureFormat) -> [(&'static str, f6
 ///
 /// On a platform Places does not ship a desktop build for, this is
 /// [`wgpu::Backend::Noop`] and [`native_backend_is_compiled`] is false, so the
-/// renderer reports an actionable error instead of panicking. The compiled wgpu
-/// features match the real backends exactly (`metal`, `vulkan` or `dx12` in
-/// `Cargo.toml`), so the instance cannot silently fall back to GL/GLES.
+/// renderer reports an actionable error instead of panicking. The desktop
+/// instance requests only this backend. Windows also compiles Vulkan for
+/// the offline lightmapper's separate device.
 #[cfg(target_os = "macos")]
 pub const NATIVE_BACKEND: wgpu::Backend = wgpu::Backend::Metal;
 #[cfg(target_os = "linux")]

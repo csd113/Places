@@ -10,6 +10,10 @@ use super::{
 
 #[cfg(target_os = "macos")]
 mod metal;
+#[cfg(target_os = "windows")]
+mod rtx;
+#[cfg(target_os = "windows")]
+mod rtx_full;
 
 type DirectSample = DirectLightingSample;
 
@@ -284,7 +288,12 @@ pub(super) fn direct_pass(
     };
     #[cfg(target_os = "macos")]
     let assisted = metal::solve(&pass, workers, cancel)?;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    let assisted = match rtx_full::solve(&pass, workers, cancel)? {
+        Some(field) => Some(field),
+        None => rtx::solve(&pass, workers, cancel)?,
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let assisted: Option<Vec<DirectSample>> = None;
     let refined = match assisted {
         Some(samples) => samples,
@@ -322,6 +331,7 @@ struct FootprintPass<'a> {
     taps: u8,
 }
 
+#[derive(Clone, Copy)]
 enum Footprint<'a> {
     Point(&'a TransportReceiver),
     Area {

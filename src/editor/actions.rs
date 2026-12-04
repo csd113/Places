@@ -1569,8 +1569,12 @@ impl App {
                             self.report(result);
                         } else {
                             self.status = format!(
-                                "Build succeeded: {} bytes. {}",
+                                "Build succeeded: {} bytes.{} {}",
                                 report.bytes,
+                                report.full_bake_backend().map_or_else(
+                                    String::new,
+                                    |backend| format!(" Full lighting ({}).", backend.label())
+                                ),
                                 report.warnings.join("; ")
                             );
                             if let Some(intent) = self.pending_play.take() {

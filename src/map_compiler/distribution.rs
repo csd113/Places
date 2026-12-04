@@ -11,7 +11,10 @@ use crate::engine::project::ProjectFolder;
 use super::project::SourceSnapshot;
 use super::project_spool::ProjectSpool;
 use super::publication::ProjectInputs;
-use super::{AssetInputs, BuildReport, BuildRequest, progress};
+use super::{
+    AssetInputs, BuildReport, BuildRequest, LightingBakeBackend, ProjectMemberLighting,
+    full_bake_backend_key, progress,
+};
 
 pub(super) fn operation_report(request: &BuildRequest) -> BuildReport {
     BuildReport {
@@ -27,6 +30,7 @@ pub(super) fn operation_report(request: &BuildRequest) -> BuildReport {
         variant_stats: Vec::new(),
         phases: Vec::new(),
         cache_decisions: Vec::new(),
+        project_full_lighting: Vec::new(),
     }
 }
 
@@ -53,6 +57,8 @@ fn export_inner(
     expected_index: Option<&str>,
 ) -> Result<BuildReport, String> {
     let started = std::time::Instant::now();
+    let backend = super::select_bake_backend(request)?;
+    let full_bake_backend = full_bake_backend_key(request, backend);
     let assets = AssetInputs::read(crate::engine::paths::assets()?)?;
     let _asset_scope = assets.scope();
     progress::stage("validating complete project sources");
@@ -66,84 +72,29 @@ fn export_inner(
     let check_publication = || publication_guard.check_assets(&assets);
     if !request.force
         && request.out.exists()
-        && project_is_current(request, inputs, &members, &assets)?
+        && project_is_current(request, inputs, &members, &assets, full_bake_backend)?
     {
         check_publication()?;
-        return current_project_report(request, started, expected_index);
+        return current_project_report(
+            request,
+            folder,
+            started,
+            expected_index,
+            full_bake_backend.is_some(),
+        );
     }
     let staging = archive::OwnedStaging::reserve(&request.out)?;
     let result = (|| {
-        let mut blobs = ProjectSpool::new_owned(&staging)?;
-        let mut index = stage_project_index(folder, &inputs.files, &mut blobs)?;
-        let mut last_report = None;
-        let mut warnings = Vec::new();
-        let mut cache_decisions = Vec::new();
-        for level in &folder.manifest().levels {
-            progress::check_cancelled()?;
-            #[cfg(unix)]
-            staging.check()?;
-            let snapshot = inputs.member(Some(&level.id), &mut members)?;
-            if !request.force
-                && request.out.exists()
-                && member_current(request, snapshot.clone(), &assets)
-            {
-                #[cfg(unix)]
-                staging.check()?;
-                index
-                    .levels
-                    .push(spool_current(request, &level.id, &mut blobs)?);
-                cache_decisions.push(package_cache_hit(
-                    &level.id,
-                    "Verified current member compressed records reused; no seed/recompression or bake",
-                ));
-                last_report = Some(operation_report(request));
-                continue;
-            }
-            #[cfg(unix)]
-            if !request.force
-                && let Some(mut sibling) = super::project_cache::stage_current_sibling(
-                    request, folder, level, &snapshot, &staging, &assets,
-                )?
-            {
-                staging.check()?;
-                index
-                    .levels
-                    .push(spool_records(&mut sibling.reader, &level.id, &mut blobs)?);
-                warnings.extend(sibling.warnings);
-                cache_decisions.push(package_cache_hit(
-                    &level.id,
-                    "Verified current Final Build sibling reused",
-                ));
-                let mut report = operation_report(request);
-                report.variants = request
-                    .variants
-                    .iter()
-                    .map(|quality| quality.name().into())
-                    .collect();
-                last_report = Some(report);
-                continue;
-            }
-            let built = staging.with_path(|root| {
-                let output = root.join(format!("{}.placesmap", level.id));
-                build_staged(request, &output, snapshot, &staging, &assets)
-            })?;
-            warnings.extend(built.warnings.iter().cloned());
-            cache_decisions.extend(built.cache_decisions.iter().cloned().map(|mut decision| {
-                decision.stage = format!("{}/{}", level.id, decision.stage);
-                decision
-            }));
-            last_report = Some(built);
-            #[cfg(unix)]
-            staging.check()?;
-            index
-                .levels
-                .push(spool_map(request, &staging, &level.id, &mut blobs)?);
-        }
+        let (index, blobs, report) = stage_members(
+            request,
+            inputs,
+            &mut members,
+            &assets,
+            &staging,
+            full_bake_backend,
+        )?;
         let publication = progress::BuildScope::start(&request.source, Some("project export"));
         progress::stage("checking source snapshot and publishing project");
-        let mut report = last_report.ok_or("Project has no levels")?;
-        report.warnings = warnings;
-        report.cache_decisions = cache_decisions;
         staging.with_path(|root| {
             let check = || staging.with_path(|_| check_publication());
             let outcome = publish(request, &index, blobs, root, report, check, started);
@@ -152,6 +103,104 @@ fn export_inner(
         })
     })();
     finish_staging(result, &staging)
+}
+
+fn stage_members(
+    request: &BuildRequest,
+    inputs: &ProjectInputs,
+    members: &mut CapturedMembers,
+    assets: &AssetInputs,
+    staging: &archive::OwnedStaging,
+    full_bake_backend: Option<&str>,
+) -> Result<(project::ProjectPackage, ProjectSpool, BuildReport), String> {
+    let folder = &inputs.folder;
+    let mut blobs = ProjectSpool::new_owned(staging)?;
+    let mut index = stage_project_index(folder, &inputs.files, &mut blobs)?;
+    let mut last_report = None;
+    let mut warnings = Vec::new();
+    let mut cache_decisions = Vec::new();
+    let mut project_full_lighting = Vec::new();
+    for level in &folder.manifest().levels {
+        progress::check_cancelled()?;
+        #[cfg(unix)]
+        staging.check()?;
+        let snapshot = inputs.member(Some(&level.id), members)?;
+        if !request.force
+            && request.out.exists()
+            && member_current(request, snapshot.clone(), assets, full_bake_backend)
+        {
+            #[cfg(unix)]
+            staging.check()?;
+            index
+                .levels
+                .push(spool_current(request, &level.id, &mut blobs)?);
+            cache_decisions.push(package_cache_hit(
+                &level.id,
+                "Verified current member compressed records reused; no seed/recompression or bake",
+            ));
+            project_full_lighting.extend(full_bake_backend.map(|_| reused_lighting(&level.id)));
+            last_report = Some(operation_report(request));
+            continue;
+        }
+        #[cfg(unix)]
+        if !request.force
+            && let Some(mut sibling) = super::project_cache::stage_current_sibling(
+                request, folder, level, &snapshot, staging, assets,
+            )?
+        {
+            staging.check()?;
+            index
+                .levels
+                .push(spool_records(&mut sibling.reader, &level.id, &mut blobs)?);
+            warnings.extend(sibling.warnings);
+            cache_decisions.push(package_cache_hit(
+                &level.id,
+                "Verified current Final Build sibling reused",
+            ));
+            project_full_lighting.extend(full_bake_backend.map(|_| reused_lighting(&level.id)));
+            let mut report = operation_report(request);
+            report.variants = request
+                .variants
+                .iter()
+                .map(|quality| quality.name().into())
+                .collect();
+            last_report = Some(report);
+            continue;
+        }
+        let built = staging.with_path(|root| {
+            let output = root.join(format!("{}.placesmap", level.id));
+            build_staged(request, &output, snapshot, staging, assets)
+        })?;
+        warnings.extend(built.warnings.iter().cloned());
+        cache_decisions.extend(built.cache_decisions.iter().cloned().map(|mut decision| {
+            decision.stage = format!("{}/{}", level.id, decision.stage);
+            decision
+        }));
+        if let Some(backend) = built.full_bake_backend() {
+            project_full_lighting.push(ProjectMemberLighting {
+                level: level.id.clone(),
+                backend,
+            });
+        }
+        last_report = Some(built);
+        #[cfg(unix)]
+        staging.check()?;
+        index
+            .levels
+            .push(spool_map(request, staging, &level.id, &mut blobs)?);
+    }
+    let mut report = last_report.ok_or("Project has no levels")?;
+    report.warnings = warnings;
+    report.cache_decisions = cache_decisions;
+    report.project_full_lighting = project_full_lighting;
+    Ok((index, blobs, report))
+}
+
+fn reused_lighting(id: &str) -> ProjectMemberLighting {
+    ProjectMemberLighting {
+        level: id.to_owned(),
+        backend: LightingBakeBackend::Reused,
+    }
 }
 
 fn capture_export(
@@ -165,8 +214,10 @@ fn capture_export(
 
 fn current_project_report(
     request: &BuildRequest,
+    folder: &ProjectFolder,
     started: std::time::Instant,
     expected_index: Option<&str>,
+    full: bool,
 ) -> Result<BuildReport, String> {
     let mut report = operation_report(request);
     report.fingerprint = expected_index.unwrap_or_default().into();
@@ -177,6 +228,14 @@ fn current_project_report(
         .map_err(|error| error.to_string())?
         .len();
     report.millis = started.elapsed().as_secs_f64() * 1_000.0_f64;
+    if full {
+        report.project_full_lighting = folder
+            .manifest()
+            .levels
+            .iter()
+            .map(|level| reused_lighting(&level.id))
+            .collect();
+    }
     Ok(report)
 }
 
@@ -258,7 +317,12 @@ fn spool_records(
     })
 }
 
-fn member_current(request: &BuildRequest, snapshot: SourceSnapshot, assets: &AssetInputs) -> bool {
+fn member_current(
+    request: &BuildRequest,
+    snapshot: SourceSnapshot,
+    assets: &AssetInputs,
+    full_bake_backend: Option<&str>,
+) -> bool {
     let id = snapshot.level.id.clone();
     super::verification::verify_snapshot(
         &request.source,
@@ -269,9 +333,11 @@ fn member_current(request: &BuildRequest, snapshot: SourceSnapshot, assets: &Ass
     )
     .is_ok_and(|report| report.current)
         && crate::engine::package::world::inspect_level(&request.out, &id).is_ok_and(|manifest| {
-            if request.compact
-                && !super::read_build_inputs(&request.out, &manifest)
-                    .is_ok_and(|inputs| inputs.compact)
+            if (request.compact || full_bake_backend.is_some())
+                && !super::read_build_inputs(&request.out, &manifest).is_ok_and(|inputs| {
+                    (!request.compact || inputs.compact)
+                        && inputs.full_bake_backend.as_deref() == full_bake_backend
+                })
             {
                 return false;
             }
@@ -288,6 +354,7 @@ fn project_is_current(
     inputs: &ProjectInputs,
     members: &CapturedMembers,
     assets: &AssetInputs,
+    full_bake_backend: Option<&str>,
 ) -> Result<bool, String> {
     let mut reader = super::open_package(&request.out)?;
     let Some(index) = project::read_index_metadata(&mut reader)? else {
@@ -320,7 +387,7 @@ fn project_is_current(
             level.clone().into_level(bytes, &inputs.files)?,
             bytes,
         )?;
-        if !member_current(request, snapshot, assets) {
+        if !member_current(request, snapshot, assets, full_bake_backend) {
             return Ok(false);
         }
     }

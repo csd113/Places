@@ -8,8 +8,8 @@ use std::time::Instant;
 use crate::engine::materials::AlphaMode;
 
 use super::{
-    BvhNode, PreparedRay, RAY_EPS_M, ShadowSegment, TransportScene, ray_slab_entry, safe_inverse,
-    slab_entry,
+    BvhNode, LightingBakeBackend, PreparedRay, RAY_EPS_M, ShadowSegment, TransportScene,
+    ray_slab_entry, safe_inverse, slab_entry,
 };
 
 pub(super) mod device;
@@ -17,27 +17,45 @@ pub(super) mod device;
 const MAX_TRIANGLES: usize = 131_072;
 pub(super) const MISS: u32 = u32::MAX;
 
-thread_local! { static REQUESTED: Cell<bool> = const { Cell::new(false) }; }
+#[derive(Clone, Copy)]
+enum DirectStatus {
+    Disabled,
+    Requested,
+    Assisted,
+}
+
+thread_local! {
+    static STATUS: Cell<DirectStatus> = const { Cell::new(DirectStatus::Disabled) };
+}
 
 /// Restores the caller's opt-in state when the compiler variant ends.
-pub struct CompilerScope(bool);
+struct CompilerScope(DirectStatus);
 
 impl Drop for CompilerScope {
     fn drop(&mut self) {
-        REQUESTED.set(self.0);
+        STATUS.set(self.0);
     }
 }
 
-pub fn compiler_scope(full: bool) -> CompilerScope {
-    let requested = full && std::env::var("PLACES_BAKE_METAL").as_deref() == Ok("1");
-    if requested {
-        crate::engine::logging::info("[bake-metal] requested Full base direct visibility");
-    }
-    CompilerScope(REQUESTED.replace(requested))
+/// Runs one Full compiler solve and reports whether certified Metal rays contributed.
+pub fn with_compiler_request<T>(run: impl FnOnce() -> T) -> (T, LightingBakeBackend) {
+    let _scope = CompilerScope(STATUS.replace(DirectStatus::Requested));
+    crate::engine::logging::info("[bake-metal] requested Full base direct visibility");
+    let outcome = run();
+    let backend = if matches!(STATUS.get(), DirectStatus::Assisted) {
+        LightingBakeBackend::MetalCertified
+    } else {
+        LightingBakeBackend::CpuFallback
+    };
+    (outcome, backend)
 }
 
 pub(super) fn requested() -> bool {
-    REQUESTED.get()
+    !matches!(STATUS.get(), DirectStatus::Disabled)
+}
+
+pub(super) fn record_assistance() {
+    STATUS.set(DirectStatus::Assisted);
 }
 
 pub(super) fn cancelled(cancel: Option<&AtomicBool>) -> bool {

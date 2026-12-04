@@ -456,6 +456,32 @@ Save validated authoring documents atomically, then invoke `places-map-compiler 
 discovery works without `--asset-root`. `BuildRequest.asset_root` should come from
 the same resolver. The default output still uses `project::output_path`.
 
+### Offline GPU lighting bakes
+
+Windows uses CPU lightmap baking by default. Set `PLACES_BAKE_BACKEND=auto`
+before launching the editor or compiler to try Vulkan RTX on supported NVIDIA
+hardware for a fresh Full bake. If the adapter is unavailable or transport or
+atlas work fails, the compiler bakes lightmaps on the CPU. Reflection
+prefiltering can fall back separately, so a successful RTX lightmap bake can
+also report CPU fallback.
+
+Set `PLACES_BAKE_BACKEND=cpu` before launching the editor or compiler to select
+CPU lightmap baking. Use `PLACES_BAKE_BACKEND=rtx-full-required` with a compiler
+invocation that includes `--variants full --force` to require GPU lighting and
+reflection prefiltering. The original `rtx`, `rtx-unchecked` and `rtx-full`
+diagnostic modes remain available.
+
+On macOS, set `PLACES_BAKE_METAL=1` before launching the editor or compiler to
+enable Metal ray queries for Full direct lighting. The solver uses a Metal result
+only when the CPU verifies that it blocks the exact shadow segment.
+`PLACES_BAKE_BACKEND=cpu` takes precedence over this opt-in.
+
+For a fresh comparison, use the same editor-saved project and `--variants full
+--force --json` with a new output and the same worker count for both backends.
+`variant_stats[].lighting_backend` identifies the actual Full bake result, and
+`variant_stats[].rtx_bake` records hardware attempts and fallback details. A
+cache hit uses prepared lighting and runs no fresh bake.
+
 The [native editor guide](EDITOR.md), included with authoring installs, covers
 source editing and save/build/play.
 Its compiler/player paths can be overridden independently; editor play uses an

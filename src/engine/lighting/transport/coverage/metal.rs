@@ -85,6 +85,9 @@ pub(super) fn solve(
                 .iter()
                 .fold(0_usize, |sum, sample| sum.saturating_add(sample.rays));
             report.finish(started, true, Some(total.saturating_sub(report.certified)));
+            if report.certified > 0 {
+                metal_bake::record_assistance();
+            }
             Ok(Some(samples))
         }
         Err(reason) if cancelled(cancel) => {

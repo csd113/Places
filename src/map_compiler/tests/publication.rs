@@ -422,6 +422,7 @@ fn captured_catalog_drives_lighting_and_probe_reuse_independently() -> Result<()
                 .then(|| probes::sky_fingerprint(&level, assets.catalog().assets(), &dependencies))
                 .transpose()?,
             compact: false,
+            full_bake_backend: None,
         };
         let full = fingerprint_with_build_inputs(
             &fingerprint("source", &variants, &dependencies),
