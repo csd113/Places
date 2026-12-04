@@ -1,0 +1,133 @@
+//! Prepare the hardware primitive mapping and numeric alpha data shared by all bake passes.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use crate::engine::materials::{AlphaMode, RawImage};
+
+use super::super::super::TransportTextureAddress;
+use super::{RtxBakeReport, SceneData, TransportScene, index};
+
+pub(super) struct MaterialGeometry<'a> {
+    pub(super) vertices: Vec<[f32; 3]>,
+    pub(super) opaque_vertices: usize,
+    opaque_surfaces: Vec<u32>,
+    alpha_surfaces: Vec<(u32, &'a super::super::super::TransportAlphaSurface)>,
+}
+
+impl<'a> MaterialGeometry<'a> {
+    pub(super) fn new(
+        scene: &'a TransportScene,
+        report: &mut RtxBakeReport,
+    ) -> Result<Self, String> {
+        let total = scene.ray_triangles.len();
+        super::device::check_full_triangle_budget(total)?;
+        let mut vertices = Vec::new();
+        let mut opaque_surfaces = Vec::new();
+        let mut alpha_vertices = Vec::new();
+        let mut alpha_surfaces = Vec::new();
+        let mut blends = 0_usize;
+        for triangle in &scene.ray_triangles {
+            if triangle.transmissive {
+                continue;
+            }
+            let alpha = scene
+                .surface_alpha
+                .get(usize::try_from(triangle.surface).unwrap_or(usize::MAX))
+                .and_then(Option::as_ref)
+                .filter(|surface| surface.alpha.mode != AlphaMode::Opaque);
+            if let Some(surface) = alpha {
+                alpha_vertices.extend_from_slice(&triangle.corners);
+                alpha_surfaces.push((triangle.surface, surface));
+                blends = blends.saturating_add(usize::from(surface.alpha.mode == AlphaMode::Blend));
+            } else {
+                vertices.extend_from_slice(&triangle.corners);
+                opaque_surfaces.push(triangle.surface);
+            }
+        }
+        if opaque_surfaces.is_empty() {
+            return Err("Full RTX transport needs an opaque geometry segment".into());
+        }
+        let opaque_vertices = vertices.len();
+        vertices.append(&mut alpha_vertices);
+        report.triangles = opaque_surfaces.len().saturating_add(alpha_surfaces.len());
+        report.excluded_triangles = total.saturating_sub(report.triangles);
+        report.alpha_cutout_triangles = alpha_surfaces.len().saturating_sub(blends);
+        report.alpha_blend_triangles = blends;
+        crate::engine::logging::info(format_args!(
+            "[bake-rtx-geometry] triangles={total} opaque={} alpha_cutout={} alpha_blend={blends} excluded_transmissive={}",
+            opaque_surfaces.len(),
+            report.alpha_cutout_triangles,
+            report.excluded_triangles,
+        ));
+        Ok(Self {
+            vertices,
+            opaque_vertices,
+            opaque_surfaces,
+            alpha_surfaces,
+        })
+    }
+
+    pub(super) fn pack(&self, packed: &mut SceneData) -> Result<[u32; 4], String> {
+        let opaque = packed.append_indices(self.opaque_surfaces.iter().copied())?;
+        let mut images = BTreeMap::new();
+        let mut metadata = Vec::with_capacity(self.alpha_surfaces.len().saturating_mul(4));
+        let mut blend = false;
+        for &(surface, material) in &self.alpha_surfaces {
+            let [image_base, width, height] = match material.image.as_ref() {
+                Some(image) => image_entry(packed, &mut images, image)?,
+                None => [0; 3],
+            };
+            let blended = material.alpha.mode == AlphaMode::Blend;
+            blend |= blended;
+            let flags = u32::from(material.address == TransportTextureAddress::Repeat)
+                | (u32::from(blended) << 1_u32);
+            let [[u0, v0], [u1, v1], [u2, v2]] = material.uv;
+            let [a0, a1, a2] = material.vertex_alpha;
+            metadata.extend([
+                [surface, image_base, width, height].map(f32::from_bits),
+                [u0, v0, u1, v1],
+                [u2, v2, material.alpha.opacity, material.alpha.cutoff],
+                [a0, a1, a2, f32::from_bits(flags)],
+            ]);
+        }
+        let alpha = packed.append(metadata)?;
+        Ok([
+            opaque,
+            alpha,
+            index(self.alpha_surfaces.len())?,
+            u32::from(blend),
+        ])
+    }
+}
+
+fn image_entry(
+    packed: &mut SceneData,
+    images: &mut BTreeMap<usize, [u32; 3]>,
+    image: &Arc<RawImage>,
+) -> Result<[u32; 3], String> {
+    let key = Arc::as_ptr(image).addr();
+    if let Some(&entry) = images.get(&key) {
+        return Ok(entry);
+    }
+    let _pixel_count = image
+        .width
+        .checked_mul(image.height)
+        .ok_or("RTX alpha image exceeds shader pixel index bounds")?;
+    // Sixteen level-zero alpha values per vec4. The frame uses the source's
+    // numeric alpha and shares its texels between all triangles using the image.
+    let offset = packed.append(image.rgba.chunks(64).map(|pixels| {
+        let mut words = [0_u32; 4];
+        for (word, group) in words.iter_mut().zip(pixels.chunks(16)) {
+            let mut bytes = [0_u8; 4];
+            for (slot, &[_, _, _, alpha]) in bytes.iter_mut().zip(group.as_chunks::<4>().0) {
+                *slot = alpha;
+            }
+            *word = u32::from_le_bytes(bytes);
+        }
+        words.map(f32::from_bits)
+    }))?;
+    let entry = [offset, image.width, image.height];
+    let _prior = images.insert(key, entry);
+    Ok(entry)
+}

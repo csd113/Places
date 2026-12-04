@@ -28,6 +28,7 @@ fn subprocess_result_requires_matching_terminal_event_and_exit_status() -> Resul
         variant_stats: Vec::new(),
         phases: Vec::new(),
         cache_decisions: Vec::new(),
+        project_full_lighting: Vec::new(),
     };
     let mut bytes = serde_json::to_vec(&Event::Started {
         protocol: PROTOCOL,

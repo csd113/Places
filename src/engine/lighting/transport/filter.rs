@@ -5,26 +5,44 @@ use std::collections::BTreeMap;
 
 use super::{
     Accumulator, Chart, LightmapFailure, LightmapPatch, LightmapTexel, SURFACE_OFFSET_M,
-    TransportReceiver, TransportScene, add, add_scaled, channel_luminance, compress_surface,
-    coverage, dot, length, patch_normal, receiver_position, scale, sub, surface_energy_matches,
-    texel_axis,
+    TransportReceiver, TransportScene, add, add_scaled, channel_luminance, coverage, dot, length,
+    patch_normal, receiver_position, scale, sub, surface_energy_matches, texel_axis,
 };
 
-struct SurfaceFilter<'a> {
+#[derive(Clone, Copy)]
+pub(super) struct SurfaceTap {
+    pub(super) indices: [usize; 4],
+    pub(super) weights: [f32; 4],
+    pub(super) position: [f32; 3],
+    direct: bool,
+}
+
+impl SurfaceTap {
+    fn read(self, values: &[Accumulator]) -> Option<Accumulator> {
+        if self.direct {
+            return values.get(*self.indices.first()?).copied();
+        }
+        let mut total = Accumulator::default();
+        for (index, weight) in self.indices.into_iter().zip(self.weights) {
+            add_scaled(&mut total, values.get(index)?, weight);
+        }
+        Some(total)
+    }
+}
+
+pub(super) struct SurfaceFilter<'a> {
     scene: &'a TransportScene,
     charts: &'a [(LightmapPatch, Chart)],
     receivers: &'a [TransportReceiver],
-    values: &'a [Accumulator],
     starts: Vec<usize>,
     surfaces: BTreeMap<u32, Vec<usize>>,
 }
 
 impl<'a> SurfaceFilter<'a> {
-    fn new(
+    pub(super) fn new(
         scene: &'a TransportScene,
         charts: &'a [(LightmapPatch, Chart)],
         receivers: &'a [TransportReceiver],
-        values: &'a [Accumulator],
     ) -> Self {
         let mut starts = Vec::with_capacity(charts.len());
         let mut surfaces = BTreeMap::<u32, Vec<usize>>::new();
@@ -49,7 +67,6 @@ impl<'a> SurfaceFilter<'a> {
             scene,
             charts,
             receivers,
-            values,
             starts,
             surfaces,
         }
@@ -61,7 +78,7 @@ impl<'a> SurfaceFilter<'a> {
         u: f32,
         v: f32,
         centre: &TransportReceiver,
-    ) -> Option<(Accumulator, [f32; 3])> {
+    ) -> Option<SurfaceTap> {
         let (patch, _) = self.charts.get(chart_index)?;
         let normal = patch_normal(patch);
         let point = coverage::footprint_point(patch, u, v);
@@ -74,7 +91,7 @@ impl<'a> SurfaceFilter<'a> {
         point: [f32; 3],
         normal: [f32; 3],
         centre: &TransportReceiver,
-    ) -> Option<(Accumulator, [f32; 3])> {
+    ) -> Option<SurfaceTap> {
         let (patch, _) = self.charts.get(chart_index)?;
         let magnitude = point
             .iter()
@@ -112,7 +129,8 @@ impl<'a> SurfaceFilter<'a> {
                 continue;
             }
             let first = *self.starts.get(*candidate)?;
-            let (value, receiver) = self.interpolate(chart, first, neighbor_u, neighbor_v)?;
+            let mut tap = Self::interpolate(chart, first, neighbor_u, neighbor_v)?;
+            let receiver = self.receivers.get(*tap.indices.first()?)?;
             if !self.scene.same_surface_material(
                 centre.surface,
                 receiver.surface,
@@ -122,7 +140,8 @@ impl<'a> SurfaceFilter<'a> {
             {
                 continue;
             }
-            return Some((value, receiver_position(point, normal)));
+            tap.position = receiver_position(point, normal);
+            return Some(tap);
         }
         None
     }
@@ -134,39 +153,34 @@ impl<'a> SurfaceFilter<'a> {
         clippy::cast_sign_loss,
         reason = "UVs are clamped and chart axes are checked to fit u16 before flooring; saturating native casts and checked slice access keep invalid coordinates within safe fallback paths."
     )]
-    fn interpolate(
-        &self,
-        chart: &Chart,
-        first: usize,
-        u: f32,
-        v: f32,
-    ) -> Option<(Accumulator, &TransportReceiver)> {
+    fn interpolate(chart: &Chart, first: usize, u: f32, v: f32) -> Option<SurfaceTap> {
         let width = usize::try_from(chart.width).ok()?;
         let height = usize::try_from(chart.height).ok()?;
         let x = u.clamp(0.0, 1.0) * f32::from(u16::try_from(width.saturating_sub(1)).ok()?);
         let y = v.clamp(0.0, 1.0) * f32::from(u16::try_from(height.saturating_sub(1)).ok()?);
         let ix = x.floor() as usize;
         let iy = y.floor() as usize;
-        let mut total = Accumulator::default();
-        for (dx, dy, weight) in [
-            (0, 0, (1.0 - x.fract()) * (1.0 - y.fract())),
-            (1, 0, x.fract() * (1.0 - y.fract())),
-            (0, 1, (1.0 - x.fract()) * y.fract()),
-            (1, 1, x.fract() * y.fract()),
-        ] {
-            let index = first
+        let indices = [(0_usize, 0_usize), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| {
+            first
                 .saturating_add(
                     iy.saturating_add(dy)
                         .min(height.saturating_sub(1))
                         .saturating_mul(width),
                 )
-                .saturating_add(ix.saturating_add(dx).min(width.saturating_sub(1)));
-            add_scaled(&mut total, self.values.get(index)?, weight);
-        }
-        let index = first
-            .saturating_add(iy.saturating_mul(width))
-            .saturating_add(ix);
-        Some((total, self.receivers.get(index)?))
+                .saturating_add(ix.saturating_add(dx).min(width.saturating_sub(1)))
+        });
+        let (fx, fy) = (x.fract(), y.fract());
+        Some(SurfaceTap {
+            indices,
+            weights: [
+                (1.0 - fx) * (1.0 - fy),
+                fx * (1.0 - fy),
+                (1.0 - fx) * fy,
+                fx * fy,
+            ],
+            position: [0.0; 3],
+            direct: false,
+        })
     }
 
     fn neighbour(
@@ -177,7 +191,7 @@ impl<'a> SurfaceFilter<'a> {
         di: i32,
         dj: i32,
         intervals: &mut Vec<(f32, f32)>,
-    ) -> Option<(Accumulator, [f32; 3])> {
+    ) -> Option<SurfaceTap> {
         let (patch, chart) = self.charts.get(chart_index)?;
         let width = usize::try_from(chart.width).ok()?;
         let height = usize::try_from(chart.height).ok()?;
@@ -215,10 +229,12 @@ impl<'a> SurfaceFilter<'a> {
             let index = first
                 .saturating_add(y.saturating_mul(width))
                 .saturating_add(x);
-            return Some((
-                *self.values.get(index)?,
-                self.receivers.get(index)?.position,
-            ));
+            return Some(SurfaceTap {
+                indices: [index; 4],
+                weights: [1.0, 0.0, 0.0, 0.0],
+                position: self.receivers.get(index)?.position,
+                direct: true,
+            });
         }
         let index = first
             .saturating_add(row.saturating_mul(width))
@@ -228,6 +244,51 @@ impl<'a> SurfaceFilter<'a> {
         let v = (f32::from(u16::try_from(row).ok()?) + f32::from(i16::try_from(dj).ok()?))
             / f32::from(u16::try_from(height.saturating_sub(1).max(1)).ok()?);
         self.across_edge(chart_index, u, v, self.receivers.get(index)?)
+    }
+
+    fn location(&self, index: usize) -> Result<(usize, usize, usize), LightmapFailure> {
+        let chart_index = self
+            .starts
+            .partition_point(|first| *first <= index)
+            .saturating_sub(1);
+        let (_, chart) = self
+            .charts
+            .get(chart_index)
+            .ok_or(LightmapFailure::FillSize)?;
+        let first = self
+            .starts
+            .get(chart_index)
+            .ok_or(LightmapFailure::FillSize)?;
+        let width = usize::try_from(chart.width).unwrap_or(0).max(1);
+        let local = index.saturating_sub(*first);
+        let column = local.checked_rem(width).ok_or(LightmapFailure::FillSize)?;
+        let row = local.checked_div(width).ok_or(LightmapFailure::FillSize)?;
+        Ok((chart_index, column, row))
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl SurfaceFilter<'_> {
+    pub(super) fn plan_taps(
+        &self,
+        first: usize,
+        count: usize,
+        workers: usize,
+        cancel: Option<&super::AtomicBool>,
+    ) -> Result<Vec<[Option<SurfaceTap>; 4]>, LightmapFailure> {
+        const AXES: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+        super::parallel_map_init(
+            count,
+            workers,
+            cancel,
+            || Vec::with_capacity(8),
+            |intervals, offset| {
+                let (chart, col, row) = self.location(first.saturating_add(offset))?;
+                Ok(AXES.map(|(dx, dy)| self.neighbour(chart, col, row, dx, dy, intervals)))
+            },
+        )?
+        .into_iter()
+        .collect()
     }
 }
 
@@ -240,26 +301,22 @@ pub(super) fn filter_accumulators(
     workers: usize,
     cancel: Option<&super::AtomicBool>,
 ) -> Result<Vec<LightmapTexel>, LightmapFailure> {
-    let field = SurfaceFilter::new(scene, charts, receivers, values);
+    let field = SurfaceFilter::new(scene, charts, receivers);
+    #[cfg(target_os = "windows")]
+    let fit_floor = if super::rtx_bake::used_full_surface_transport() {
+        1.0 / 1024.0
+    } else {
+        0.0
+    };
+    #[cfg(not(target_os = "windows"))]
+    let fit_floor = 0.0;
     let out = super::parallel_map_init(
         values.len(),
         workers,
         cancel,
         || Vec::with_capacity(8),
         |intervals, index| {
-            let chart_index = field
-                .starts
-                .partition_point(|first| *first <= index)
-                .saturating_sub(1);
-            let (_, chart) = charts.get(chart_index).ok_or(LightmapFailure::FillSize)?;
-            let width = usize::try_from(chart.width).unwrap_or(0).max(1);
-            let first = *field
-                .starts
-                .get(chart_index)
-                .ok_or(LightmapFailure::FillSize)?;
-            let local = index.saturating_sub(first);
-            let column = local.checked_rem(width).ok_or(LightmapFailure::FillSize)?;
-            let row = local.checked_div(width).ok_or(LightmapFailure::FillSize)?;
+            let (chart_index, column, row) = field.location(index)?;
             let centre = values.get(index).ok_or(LightmapFailure::FillSize)?;
             let receiver = receivers.get(index).ok_or(LightmapFailure::FillSize)?;
             let mut weight_sum = 1.0;
@@ -267,12 +324,12 @@ pub(super) fn filter_accumulators(
             for (di, dj, opposite_i, opposite_j) in
                 [(1_i32, 0_i32, -1_i32, 0_i32), (0_i32, 1_i32, 0_i32, -1_i32)]
             {
-                let Some((positive, positive_origin)) =
+                let Some(positive_tap) =
                     field.neighbour(chart_index, column, row, di, dj, intervals)
                 else {
                     continue;
                 };
-                let Some((negative, negative_origin)) =
+                let Some(negative_tap) =
                     field.neighbour(chart_index, column, row, opposite_i, opposite_j, intervals)
                 else {
                     continue;
@@ -280,8 +337,8 @@ pub(super) fn filter_accumulators(
                 // The stencil connects physical sample positions. A chart
                 // boundary inset can put identical edge samples on opposite
                 // sides of an adjoining hard surface and change visibility.
-                if scene.occluded(receiver.position, positive_origin)
-                    || scene.occluded(receiver.position, negative_origin)
+                if scene.occluded(receiver.position, positive_tap.position)
+                    || scene.occluded(receiver.position, negative_tap.position)
                 {
                     continue;
                 }
@@ -289,6 +346,8 @@ pub(super) fn filter_accumulators(
                 // Otherwise a clipped stencil shifts the sample toward the
                 // brighter interior, lifting contacts even for a linear field.
                 // Keep the more conservative bilateral weight for the pair.
+                let positive = positive_tap.read(values).ok_or(LightmapFailure::FillSize)?;
+                let negative = negative_tap.read(values).ok_or(LightmapFailure::FillSize)?;
                 let centre_luminance = channel_luminance(centre.irradiance);
                 let diff = (channel_luminance(positive.irradiance) - centre_luminance)
                     .abs()
@@ -315,7 +374,7 @@ pub(super) fn filter_accumulators(
                 direct.get(index).ok_or(LightmapFailure::FillSize)?,
                 1.0,
             );
-            let texel = compress_surface(&averaged, receiver.normal);
+            let texel = super::compress_surface_with_floor(&averaged, receiver.normal, fit_floor);
             if !surface_energy_matches(texel, receiver.normal, averaged.surface_light) {
                 crate::engine::logging::warn(format_args!(
                     "[transport-energy] chart={chart_index} receiver={index} position={:?} normal={:?} expected={:?} reconstructed={:?}",
