@@ -19,6 +19,7 @@ pub(super) mod material_albedo;
 mod materials;
 pub(in crate::engine::lighting) mod post;
 pub(in super::super) mod probes;
+pub(super) mod wall_shadows;
 
 const RECEIVERS_PER_DISPATCH: u32 = 1024;
 const DIRECTIONS_PER_ORDER: usize = super::super::MAX_BOUNCE_RAYS;

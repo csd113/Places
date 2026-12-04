@@ -832,7 +832,7 @@ fn prepare_level_geometry_scoped(
             &lighting,
             &plan,
             options.config,
-        );
+        )?;
         if !detailed_walls.is_empty() {
             let detailed_count = detailed_walls.len();
             let mut refined_plan =
@@ -851,6 +851,7 @@ fn prepare_level_geometry_scoped(
                 crate::engine::logging::info(format_args!(
                     "[lightmaps] increased receiver density on {detailed_count} wall charts"
                 ));
+                crate::engine::lighting::transport::rtx_bake::note_wall_refinement();
                 mesh = refined_mesh;
                 plan = refined_plan;
                 receivers = refined_receivers;
@@ -957,21 +958,10 @@ fn wall_shadows(
     lighting: &LevelLighting,
     plan: &LightmapPlan,
     config: LightmapConfig,
-) -> Vec<usize> {
-    use crate::engine::lighting::transport::EmitterShape;
+) -> Result<Vec<usize>, LightmapFailure> {
     let emitters = crate::engine::lighting::switchable::prepare_emitters(level, lighting).sources;
-    if !emitters
-        .iter()
-        .any(|emitter| matches!(emitter.shape, EmitterShape::Rect { u: _, v: _ }))
-    {
-        return Vec::new();
-    }
-    let Some(scene) = super::light_transport::build_shadow_scene(level, mesh, batches, materials)
-    else {
-        return Vec::new();
-    };
     crate::engine::lighting::lightmap::wall_detail::charts_with_shadow_edges(
-        &scene,
+        || super::light_transport::build_shadow_scene(level, mesh, batches, materials),
         &emitters,
         plan.charts(),
         config,
