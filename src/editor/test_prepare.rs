@@ -20,7 +20,6 @@ pub(super) fn validate(level: &LevelDef, catalog: &AssetCatalog) -> Result<(), S
     crate::engine::loader::validate_level(level)?;
     crate::engine::level::zombie_horde::validate_playable(level)?;
     crate::engine::project::validate_level_assets(level, catalog)?;
-    drop(crate::engine::level::zombie_horde::resolve_passages(level)?);
     crate::engine::scripting::check_level(level)?;
     crate::engine::resources::checkpoint()
 }
@@ -39,13 +38,34 @@ impl PreparedTest {
             ));
         }
         let mut warnings = Vec::new();
-        let (bytes, _report) =
-            crate::map_compiler::bake_navigation(&loaded.level, 1, &mut warnings)?;
+        let horde_collision =
+            crate::engine::level::zombie_horde::enabled(&loaded.level).then(|| {
+                crate::engine::package::collision::CompiledCollision::from_level(&loaded.level)
+            });
+        let (bytes, _report) = if let Some(collision) = &horde_collision {
+            crate::map_compiler::bake_navigation_with_collision(
+                &loaded.level,
+                collision,
+                1,
+                &mut warnings,
+            )?
+        } else {
+            crate::map_compiler::bake_navigation(&loaded.level, 1, &mut warnings)?
+        };
         crate::engine::resources::checkpoint()?;
         let grid = crate::engine::package::navigation::read_navigation(&bytes)?;
         let navigation = crate::engine::nav::NavMesh::from_record(grid)?;
-        let world = CollisionWorld::from_level_with_navigation(&loaded.level, navigation)
-            .with_ground_materials(&loaded.level, &loaded.materials);
+        let world = if let Some(collision) = horde_collision {
+            drop(crate::engine::level::zombie_horde::resolve_routes(
+                &loaded.level,
+                &collision,
+                &navigation,
+            )?);
+            CollisionWorld::from_compiled(&loaded.level, collision, Some(navigation))
+        } else {
+            CollisionWorld::from_level_with_navigation(&loaded.level, navigation)
+        }
+        .with_ground_materials(&loaded.level, &loaded.materials);
         crate::engine::progress::stage("Preparing gameplay physics / no lighting bake");
         let physics = super::test_session::PreparedPhysics::prepare(loaded, &world, assets)?;
         crate::engine::resources::checkpoint()?;

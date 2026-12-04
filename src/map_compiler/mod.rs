@@ -1168,7 +1168,6 @@ fn admit_build_level(
     }
     prepare_level(level, catalog.assets(), None);
     crate::engine::project::validate_level_assets(level, catalog.assets())?;
-    drop(crate::engine::level::zombie_horde::resolve_passages(level)?);
     if let Some(issue) = crate::engine::structure::clearances(level).first() {
         return Err(format!(
             "Structural clearance: room {} ceiling and room {} floor leave {:.3} m; need at least {:.2} m. Review in editor Safety; move no room automatically.",
@@ -2844,17 +2843,26 @@ const fn dependency_kind_name(kind: DependencyKind) -> &'static str {
 /// navigable cell for its class is reported as a build warning naming it,
 /// because an actor that cannot navigate is an authoring defect, not a load
 /// failure of an otherwise valid map.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one cohesive offline bake plus its diagnostics"
-)] // one cohesive offline bake plus its diagnostics
 pub(crate) fn bake_navigation(
     level: &LevelDef,
     workers: usize,
     warnings: &mut Vec<String>,
 ) -> Result<(Vec<u8>, crate::map_compiler::navigation::NavBakeReport), String> {
-    use crate::engine::level::ComponentDef;
     let collision = CompiledCollision::from_level(level);
+    bake_navigation_with_collision(level, &collision, workers, warnings)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one cohesive offline bake plus its diagnostics"
+)]
+pub(crate) fn bake_navigation_with_collision(
+    level: &LevelDef,
+    collision: &CompiledCollision,
+    workers: usize,
+    warnings: &mut Vec<String>,
+) -> Result<(Vec<u8>, crate::map_compiler::navigation::NavBakeReport), String> {
+    use crate::engine::level::ComponentDef;
     let doors = crate::engine::door::Doors::from_level(level);
     let surfaces = crate::engine::level::LevelSurfaces::new(level);
     let mut classes = vec![crate::engine::nav::reference_class()];
