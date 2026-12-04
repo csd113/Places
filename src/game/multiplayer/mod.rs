@@ -7,7 +7,7 @@ mod session;
 mod transport;
 
 pub(super) use discovery::{Discovery, Host};
-pub(super) use package::ReadyPackage;
+pub(super) use package::{DownloadRetention, ReadyPackage};
 pub(super) use protocol::LocalGame;
 pub(super) use session::{Command, Role, Session, SessionEvent};
 pub(super) use transport::PackageOffer;
@@ -20,10 +20,33 @@ pub(super) struct LocalMultiplayer {
     pub(super) discovery: Option<Discovery>,
     pub(super) session: Option<Session>,
     pub(super) pending_join: Option<(u64, ReadyPackage)>,
-    pub(super) joined_archive: Option<std::path::PathBuf>,
+    pub(super) joined_archive: Option<JoinedArchive>,
+    pub(super) end_notice: Option<(u64, String)>,
+}
+
+pub(super) struct JoinedArchive {
+    pub(super) path: std::path::PathBuf,
+    pub(super) temporary: Option<std::sync::Arc<crate::engine::package::archive::SessionArchive>>,
 }
 
 impl LocalMultiplayer {
+    pub(super) fn active_temporary(
+        &self,
+    ) -> Option<&std::sync::Arc<crate::engine::package::archive::SessionArchive>> {
+        self.joined_archive
+            .as_ref()
+            .and_then(|archive| archive.temporary.as_ref())
+    }
+
+    pub(super) fn temporary_for(
+        &self,
+        path: &std::path::Path,
+    ) -> Option<std::sync::Arc<crate::engine::package::archive::SessionArchive>> {
+        self.joined_archive
+            .as_ref()
+            .filter(|archive| archive.path == path)
+            .and_then(|archive| archive.temporary.clone())
+    }
     pub(super) fn new() -> Self {
         let install_location = crate::engine::paths::user().and_then(|storage| {
             crate::engine::package::archive::InstallLocation::capture(
@@ -38,6 +61,7 @@ impl LocalMultiplayer {
             session: None,
             pending_join: None,
             joined_archive: None,
+            end_notice: None,
         }
     }
 
