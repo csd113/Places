@@ -69,8 +69,9 @@ pub(super) struct DiffuseReport {
 #[serde(default)]
 pub(super) struct ProbeActivationReport {
     pub(super) gpu_water_probes: u32,
-    /// CPU near-surface checks for the activation batch. Phase selection is separate.
-    pub(super) cpu_near_probes: u32,
+    /// GPU near-surface checks for activation. Compiler phase selection is separate.
+    pub(super) gpu_near_probes: u32,
+    pub(super) gpu_near_blocked_probes: u32,
     pub(super) gpu_outward_checks: u32,
     pub(super) gpu_closed_probes: u32,
     pub(super) active_probes: usize,
@@ -258,7 +259,7 @@ impl RtxBakeReport {
             self.probes
                 .iter()
                 .any(|pass| pass.probe_activation.as_ref().is_none_or(|stage| stage.gpu_water_probes == 0))
-                .then_some("RTX probes have incomplete GPU water receipts")
+                .then_some("RTX probes have incomplete GPU activation receipts")
         })
         .or_else(|| {
             self.probes
@@ -338,7 +339,7 @@ impl RtxBakeReport {
 }
 
 const METAL_FULL_PENDING: &str = "CPU lighting remains in receiver and material preparation, \
-    probe near-surface checks, six-ray probe phase selection, placement and targets, \
+    near-surface and six-ray checks during probe phase selection, placement and targets, \
     and vertex relighting";
 
 /// Check the native Full pipeline before refusing publication from CPU-backed preparation.

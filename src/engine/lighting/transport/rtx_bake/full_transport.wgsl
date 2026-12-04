@@ -154,15 +154,19 @@ fn sampled_alpha(image: vec3<u32>, coordinates: vec2<f32>, repeat: bool) -> f32 
     return mix(top, bottom, fraction.y);
 }
 
-fn alpha_coverage(hit: RayIntersection, base: u32) -> f32 {
+fn alpha_with_weights(weights: vec3<f32>, base: u32) -> f32 {
     let header = bitcast<vec4<u32>>(scene[base]);
     let first = scene[base + 1u];
     let last = scene[base + 2u];
     let vertex = scene[base + 3u];
-    let weights = vec3(1.0 - hit.barycentrics.x - hit.barycentrics.y, hit.barycentrics);
     let uv = first.xy * weights.x + first.zw * weights.y + last.xy * weights.z;
     let opacity = sampled_alpha(header.yzw, uv, (bitcast<u32>(vertex.w) & 1u) != 0u);
     return clamp(opacity * dot(vertex.xyz, weights) * last.z, 0.0, 1.0);
+}
+
+fn alpha_coverage(hit: RayIntersection, base: u32) -> f32 {
+    return alpha_with_weights(vec3(1.0 - hit.barycentrics.x - hit.barycentrics.y,
+        hit.barycentrics), base);
 }
 
 fn is_blend(base: u32) -> bool {
@@ -830,7 +834,7 @@ fn legacy_precedes(candidate: vec4<u32>, incumbent: vec4<u32>,
     // Find the first fork. The original tree visits the nearer child first,
     // with left winning equal slab entries and the original order within a leaf.
     var node = 0u;
-    for (var depth = 0u; depth < 40u; depth += 1u) {
+    for (var depth = 0u; depth < PROBE_DEPTH; depth += 1u) {
         let word = depth / 32u;
         let shift = 31u - depth % 32u;
         let a = (candidate[word] >> shift) & 1u;
@@ -902,6 +906,210 @@ fn probe_in_closed_solid(origin: vec3<f32>) -> bool {
     return outward;
 }
 
+const PROBE_LEAF: u32 = 0x40000000u;
+const PROBE_DEPTH: u32 = 40u;
+const NEAR_CLEAR: u32 = 0u;
+const NEAR_BLOCKED: u32 = 1u;
+const NEAR_ERROR: u32 = 2u;
+
+fn probe_dot(a: vec3<f32>, b: vec3<f32>) -> f32 {
+    return fma(a.z, b.z, fma(a.y, b.y, a.x * b.x));
+}
+
+fn probe_length_squared(vector: vec3<f32>) -> f32 {
+    return probe_dot(vector, vector);
+}
+
+fn probe_edge_ratio(numerator: f32, denominator: f32) -> f32 {
+    if abs(denominator) <= 1.0e-12 {
+        return 0.0;
+    }
+    return numerator / denominator;
+}
+
+// Preserve the CPU distance regions and denominator guards. A squared threshold
+// keeps an exact contact inclusive on devices that approximate sqrt.
+fn probe_triangle_distance_squared(point: vec3<f32>, a: vec3<f32>, b: vec3<f32>, c: vec3<f32>) -> f32 {
+    let ab = b - a;
+    let ac = c - a;
+    let ap = point - a;
+    let d1 = probe_dot(ab, ap);
+    let d2 = probe_dot(ac, ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return probe_length_squared(ap);
+    }
+    let bp = point - b;
+    let d3 = probe_dot(ab, bp);
+    let d4 = probe_dot(ac, bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return probe_length_squared(bp);
+    }
+    let vc = fma(d1, d4, -(d3 * d2));
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return probe_length_squared(point - (a + ab * probe_edge_ratio(d1, d1 - d3)));
+    }
+    let cp = point - c;
+    let d5 = probe_dot(ab, cp);
+    let d6 = probe_dot(ac, cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return probe_length_squared(cp);
+    }
+    let vb = fma(d5, d2, -(d1 * d6));
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return probe_length_squared(point - (a + ac * probe_edge_ratio(d2, d2 - d6)));
+    }
+    let va = fma(d3, d6, -(d5 * d4));
+    let bc_u = d4 - d3;
+    let bc_v = d5 - d6;
+    if va <= 0.0 && bc_u >= 0.0 && bc_v >= 0.0 {
+        return probe_length_squared(point - (b + (c - b) * probe_edge_ratio(bc_u, bc_u + bc_v)));
+    }
+    let denominator = va + vb + vc;
+    if abs(denominator) <= 1.0e-12 {
+        return probe_length_squared(ap);
+    }
+    let closest = a + (ab * (vb / denominator) + ac * (vc / denominator));
+    return probe_length_squared(point - closest);
+}
+
+fn probe_product_difference(a: f32, b: f32, c: f32, d: f32) -> f32 {
+    let product = c * d;
+    let rounded_error = fma(-c, d, product);
+    return fma(a, b, -product) + rounded_error;
+}
+
+fn probe_cross(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
+    return vec3(
+        probe_product_difference(a.y, b.z, a.z, b.y),
+        probe_product_difference(a.z, b.x, a.x, b.z),
+        probe_product_difference(a.x, b.y, a.y, b.x),
+    );
+}
+
+fn probe_point_weights(point: vec3<f32>, a: vec3<f32>, b: vec3<f32>, c: vec3<f32>) -> vec4<f32> {
+    let u = b - a;
+    let v = c - a;
+    let p = point - a;
+    // Form the compensated cross products before normalizing. Dividing both
+    // edges first can round two distinct endpoints to the same thin edge.
+    let normal = probe_cross(u, v);
+    let extent = abs(normal);
+    let scale = max(extent.x, max(extent.y, extent.z));
+    if !(scale > 0.0 && scale < bitcast<f32>(0x7f800000u)) {
+        return vec4(0.0);
+    }
+    let direction = normal / scale;
+    let area = probe_dot(normal, direction);
+    let projection = vec2(probe_dot(probe_cross(p, v), direction),
+        probe_dot(probe_cross(u, p), direction)) / area;
+    if any((bitcast<vec2<u32>>(projection) & vec2(0x7f800000u)) == vec2(0x7f800000u)) {
+        return vec4(0.0);
+    }
+    let weights = clamp(projection, vec2(0.0), vec2(1.0));
+    let total = weights.x + weights.y;
+    let sum = max(total, 1.0);
+    return vec4(1.0 - total / sum, weights / sum, 1.0);
+}
+
+fn near_probe_leaf(first: u32, count: u32, point: vec3<f32>, radius_sq: f32) -> u32 {
+    let surface_count = params.selected.y;
+    if count == 0u || first >= surface_count || count > surface_count - first {
+        return NEAR_ERROR;
+    }
+    for (var slot = first; slot < first + count; slot += 1u) {
+        let record = params.grid.z + slot * 2u;
+        let second = scene[record];
+        let third = scene[record + 1u];
+        let surface = bitcast<u32>(second.w);
+        let material = bitcast<u32>(third.w);
+        if surface >= surface_count {
+            return NEAR_ERROR;
+        }
+        if material == 0u {
+            continue;
+        }
+        let first_corner = scene[triangle_at(surface)].xyz;
+        if !(probe_triangle_distance_squared(point, first_corner, second.xyz, third.xyz) <= radius_sq) {
+            continue;
+        }
+        if material > 1u {
+            let base = material - 2u;
+            if base < params.materials.y || (base - params.materials.y) % 4u != 0u
+                || (base - params.materials.y) / 4u >= params.materials.z
+                || bitcast<u32>(scene[base].x) != surface {
+                return NEAR_ERROR;
+            }
+            if is_blend(base) {
+                continue;
+            }
+            // Alpha is sampled at the probe itself, even if it lies past a triangle edge.
+            let weights = probe_point_weights(point, first_corner, second.xyz, third.xyz);
+            if weights.w == 0.0 {
+                return NEAR_ERROR;
+            }
+            if !(alpha_with_weights(weights.xyz, base) >= scene[base + 2u].w) {
+                continue;
+            }
+        }
+        return NEAR_BLOCKED;
+    }
+    return NEAR_CLEAR;
+}
+
+fn probe_span_fits(first: u32, count: u32, stride: u32) -> bool {
+    let size = arrayLength(&scene);
+    return first <= size && count <= (size - first) / stride;
+}
+
+fn probe_near_surface(point: vec3<f32>) -> u32 {
+    let node_count = params.selected.x;
+    let surface_count = params.selected.y;
+    let radius = bitcast<f32>(params.selected.z);
+    if node_count == 0u || surface_count == 0u || !(radius > 0.0 && radius < FAR)
+        || !all(abs(point) < vec3(FAR))
+        || !probe_span_fits(params.dispatch.z, node_count, 2u)
+        || !probe_span_fits(params.grid.z, surface_count, 2u)
+        || !probe_span_fits(params.surfaces.x, surface_count, 6u)
+        || !probe_span_fits(params.materials.y, params.materials.z, 4u) {
+        return NEAR_ERROR;
+    }
+    let radius_sq = radius * radius;
+    var pending: array<u32, PROBE_DEPTH>;
+    var depth = 0u;
+    var node = 0u;
+    for (var visited = 0u; visited < node_count; visited += 1u) {
+        let record = params.dispatch.z + node * 2u;
+        let low = scene[record];
+        let high = scene[record + 1u];
+        let delta = max(vec3(0.0), max(low.xyz - point, point - high.xyz));
+        let squared = delta * delta;
+        if squared.x + squared.y + squared.z <= radius_sq {
+            let first = bitcast<u32>(low.w);
+            let tagged = bitcast<u32>(high.w);
+            if (tagged & PROBE_LEAF) != 0u {
+                let status = near_probe_leaf(first, tagged ^ PROBE_LEAF, point, radius_sq);
+                if status != NEAR_CLEAR {
+                    return status;
+                }
+            } else {
+                if first <= node || tagged <= first || tagged >= node_count || depth >= PROBE_DEPTH {
+                    return NEAR_ERROR;
+                }
+                pending[depth] = tagged;
+                depth += 1u;
+                node = first;
+                continue;
+            }
+        }
+        if depth == 0u {
+            return NEAR_CLEAR;
+        }
+        depth -= 1u;
+        node = pending[depth];
+    }
+    return NEAR_ERROR;
+}
+
 @compute @workgroup_size(64)
 fn prepare_probe_activation(@builtin(global_invocation_id) id: vec3<u32>,
     @builtin(local_invocation_index) lane: u32) {
@@ -911,6 +1119,16 @@ fn prepare_probe_activation(@builtin(global_invocation_id) id: vec3<u32>,
     }
     let receiver = receivers[params.dispatch.x + id.x];
     var eligible = receiver.rotation_2.w > 0.0;
+    var fault = false;
+    if eligible {
+        let near = probe_near_surface(receiver.origin.xyz);
+        atomicAdd(&counters[3], 1u);
+        if near == NEAR_BLOCKED {
+            atomicAdd(&counters[4], 1u);
+        }
+        fault = near == NEAR_ERROR;
+        eligible = near == NEAR_CLEAR;
+    }
     if eligible {
         let closed = probe_in_closed_solid(receiver.origin.xyz);
         atomicAdd(&counters[1], 6u);
@@ -919,8 +1137,17 @@ fn prepare_probe_activation(@builtin(global_invocation_id) id: vec3<u32>,
             eligible = false;
         }
     }
-    probe_activation[params.recovery.w + id.x] = vec4(water_at(receiver.origin.xyz),
-        select(0.0, 1.0, eligible));
+    let attenuation = water_at(receiver.origin.xyz);
+    if fault || !all(attenuation >= vec3(0.0)) || !all(attenuation <= vec3(1.0)) {
+        atomicAdd(&counters[5], 1u);
+    }
+    if eligible {
+        atomicAdd(&counters[6], 1u);
+    }
+    if any(attenuation < vec3(1.0)) {
+        atomicAdd(&counters[7], 1u);
+    }
+    probe_activation[params.recovery.w + id.x] = vec4(attenuation, select(0.0, 1.0, eligible));
     if lane == 0u {
         atomicAdd(&counters[0], min(64u, count - id.x));
     }
