@@ -106,17 +106,33 @@ fn zombie_horde_editor_round_rules_save_and_undo_without_losing_placements() -> 
     let fixture = Fixture(root);
     let mut doc = Document::create(&fixture.0.join("map"), "map", "Horde rules")?;
     let mut draft = doc.raw().clone();
-    draft["zombie_horde_spawns"] = serde_json::json!([{
-        "id": "draft-spawn",
-        "position": [0.0_f32, 0.0_f32, 0.0_f32]
-    }]);
+    drop(
+        draft
+            .as_object_mut()
+            .ok_or("Expected a map object")?
+            .insert(
+                "zombie_horde_spawns".into(),
+                serde_json::json!([{
+                    "id": "draft-spawn",
+                    "position": [0.0_f32, 0.0_f32, 0.0_f32]
+                }]),
+            ),
+    );
     doc.accept_edit(draft)?;
     doc.set_zombie_horde_enabled(true)?;
     doc.set_zombie_horde_enabled(false)?;
     assert!(doc.level().game_mode.is_none());
 
     let mut with_null_rules = doc.raw().clone();
-    with_null_rules["game_mode"] = serde_json::json!({"zombie_horde": null});
+    drop(
+        with_null_rules
+            .as_object_mut()
+            .ok_or("Expected a map object")?
+            .insert(
+                "game_mode".into(),
+                serde_json::json!({"zombie_horde": null}),
+            ),
+    );
     doc.accept_edit(with_null_rules)?;
     let default_motion = doc.level().game_mode.clone();
     assert!(default_motion.is_some());
