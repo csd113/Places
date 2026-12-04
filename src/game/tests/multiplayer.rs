@@ -1,7 +1,8 @@
 use super::PlayerName;
 use super::play::{CHAT_BYTES, ChatText, Colours, RegroupGrant, Visit};
 use super::protocol::{
-    LocalGame, PACKET_BYTES, decode_offer, decode_probe, encode_offer, encode_probe,
+    Availability, LocalGame, PACKET_BYTES, Probe, decode_offer, decode_probe, encode_offer,
+    encode_probe,
 };
 use super::transport::{PlayMessage, is_frame_length_valid};
 use crate::game::player_colour::PlayerColour;
@@ -11,27 +12,63 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 // and the untrusted boundaries without sockets, rendering, or a map bake.
 #[test]
 fn discovery_rejects_incompatible_and_malformed_datagrams() -> Result<(), String> {
-    let token = 42_u64;
+    let probe_id = Probe {
+        search: 42,
+        sample: 3,
+    };
     let ip = Ipv4Addr::new(192, 168, 1, 10);
     let host = PlayerName::parse("Host").ok_or("fixture name is invalid")?;
     let mut game = LocalGame::new(SocketAddrV4::new(ip, 39210), &host, "The map");
-    let mut probe = encode_probe(token);
-    assert_eq!(decode_probe(&probe), Some(token));
+    let mut probe = encode_probe(probe_id);
+    assert_eq!(decode_probe(&probe), Some(probe_id));
     let version = probe.get_mut(10).ok_or("probe version missing")?;
     *version = 0;
     assert_eq!(decode_probe(&probe), None);
 
-    game.invitation = [7; 16];
-    let mut offer = encode_offer(token, &game, game.invitation);
-    assert_eq!(decode_offer(&offer, token, ip), Some(game));
+    game.computer = "A friendly device".into();
+    let ticket = Some([7; 16]);
+    game.invitation = ticket;
+    let mut offer = encode_offer(probe_id, &game, ticket);
+    assert_eq!(offer.len(), PACKET_BYTES);
+    assert_eq!(
+        decode_offer(&offer, probe_id.search, ip),
+        Some((probe_id.sample, game.clone()))
+    );
     assert_eq!(decode_offer(&offer, 43, ip), None);
     offer.push(0);
-    assert_eq!(decode_offer(&offer, token, ip), None);
+    assert_eq!(decode_offer(&offer, probe_id.search, ip), None);
     offer.truncate(PACKET_BYTES);
-    let name = offer.get_mut(38).ok_or("offer name missing")?;
+    let name = offer.get_mut(48).ok_or("offer name missing")?;
     *name = b'\n';
-    assert_eq!(decode_offer(&offer, token, ip), None);
+    assert_eq!(decode_offer(&offer, probe_id.search, ip), None);
+
+    // A full host stays visible without accidentally issuing a joinable offer.
+    game.availability = Availability::Full;
+    game.here = Some(1);
+    let invalid_offer = encode_offer(probe_id, &game, ticket);
+    assert_eq!(decode_offer(&invalid_offer, probe_id.search, ip), None);
+    game.invitation = None;
+    let full_offer = encode_offer(probe_id, &game, None);
+    assert_eq!(
+        decode_offer(&full_offer, probe_id.search, ip),
+        Some((probe_id.sample, game))
+    );
     Ok(())
+}
+
+// A saved Tab assignment must keep its gameplay action and provide a usable
+// roster fallback, including when the first alternate is already occupied.
+#[test]
+fn roster_key_preserves_existing_tab_and_fallback_bindings() {
+    use crate::game::settings::KeyBindings;
+    let preferred = KeyBindings::default();
+    assert_eq!(super::roster_key(&preferred).1, "Tab");
+    let rebound = KeyBindings {
+        forward: "TAB".into(),
+        interact: "F2".into(),
+        ..preferred
+    };
+    assert_eq!(super::roster_key(&rebound).1, "F3");
 }
 
 // Reject an oversized length before allocating or reading a network frame.
@@ -50,6 +87,19 @@ fn session_frame_sizes_are_bounded_before_reading() {
         "empty data could stall the transfer"
     );
     assert!(!is_frame_length_valid(0, 1), "unknown frame kind accepted");
+}
+
+// A maximum-sized message must keep the complete sender while its body
+// fits the same four-line budget used for each of the five composer entries.
+#[test]
+fn chat_wrap_preserves_the_sender_and_all_message_bytes() {
+    let sender = "Visitor With A Long Name";
+    let message = format!("{sender}: {}", "long word ".repeat(12));
+    let lines = super::presence::wrap_chat(&message, sender.len().saturating_add(1));
+    assert!(lines.first().is_some_and(|line| line.starts_with(sender)));
+    assert_eq!(lines.len(), 4);
+    assert!(lines.iter().all(|line| line.len() <= 38));
+    assert_eq!(lines.concat(), message);
 }
 
 // Beyond the frame length, bytes from an active peer must stay within the

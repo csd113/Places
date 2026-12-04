@@ -2963,6 +2963,7 @@ impl FrameLoop<'_> {
             }
             if matches!(win_event, WindowEvent::FocusLost) {
                 self.window_focused = false;
+                self.multiplayer.presence.roster = None;
                 self.finish_volume_drag();
                 self.game.reset_timing();
                 self.close_console();
@@ -2988,6 +2989,9 @@ impl FrameLoop<'_> {
     /// Handles one SDL event; returns `false` when the pump should stop.
     fn handle_event(&mut self, event: &Event) -> bool {
         self.observe_item_mouse(event);
+        if self.release_local_roster(event) {
+            return true;
+        }
         if let Some(received) = self
             .actions
             .as_ref()
@@ -3068,6 +3072,7 @@ impl FrameLoop<'_> {
             || self.handle_graphics_key_release(event)
             || self.handle_console_event(event)
             || self.handle_menu_details_key(event)
+            || self.local_roster_key(event)
         {
             return true;
         }
@@ -3115,6 +3120,7 @@ impl FrameLoop<'_> {
             } = event
             {
                 self.input_handler.clear_gameplay_inputs();
+                self.multiplayer.presence.roster = None;
                 self.game.handle_escape(); // Opens Pause menu
             } else if self.handle_encounter_respawn(event) {
                 self.input_handler.clear_gameplay_inputs();

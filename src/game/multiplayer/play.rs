@@ -211,6 +211,25 @@ impl RegroupGrant {
     }
 }
 
+#[derive(Clone)]
+pub(in crate::game) enum PeerVisit {
+    Settled { member: String, title: String },
+    Travelling,
+}
+
+impl PeerVisit {
+    pub(in crate::game) fn is_here(&self, id: &str) -> bool {
+        matches!(self, Self::Settled { member, title: _ } if member == id)
+    }
+
+    pub(in crate::game) fn title(&self) -> &str {
+        match self {
+            Self::Settled { member: _, title } => title,
+            Self::Travelling => "Changing maps",
+        }
+    }
+}
+
 /// A peer can arrive only at its approved destination or return to the still
 /// resident origin after canceling or failing a load.
 pub(super) struct Visit {
@@ -258,13 +277,14 @@ impl Visit {
         Ok(())
     }
 
-    pub(super) fn arrive(&mut self, member: String) -> Result<(), String> {
+    pub(super) fn arrive(&mut self, member: String) -> Result<bool, String> {
         let target = self.moving.take().ok_or("Unexpected multiplayer arrival")?;
         if member != self.member && member != target {
             return Err("The player arrived at an unapproved multiplayer map".into());
         }
+        let changed = member != self.member;
         self.member = member;
         self.epoch = self.epoch.saturating_add(1);
-        Ok(())
+        Ok(changed)
     }
 }

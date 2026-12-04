@@ -112,6 +112,7 @@ fn package_fixture(label: &str) -> Result<(std::path::PathBuf, LevelEntry), Stri
 fn loaded_fixture(level: LevelDef, entry: &LevelEntry, selected: &Target) -> LoadedLevel {
     LoadedLevel {
         project_id: None,
+        project_map_name: None,
         package_identity: Some(selected.identity.content.clone()),
         catalog: std::sync::Arc::default(),
         level,
