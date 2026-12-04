@@ -7,7 +7,7 @@ use super::super::super::{
 use super::{
     Accumulator, AtomicBool, Compute, DiffuseReport, GpuLight, GpuReceiver, Instant, Ordering,
     Parameters, RECEIVERS_PER_DISPATCH, RtxBakeReport, SceneData, TransportScene, Zeroable,
-    assign_counts, device, elapsed_ms, index, vector,
+    assign_counts, elapsed_ms, index, vector,
 };
 
 pub(in super::super::super) fn solve(
@@ -18,8 +18,8 @@ pub(in super::super::super) fn solve(
     report: &mut RtxBakeReport,
 ) -> Result<(Vec<BakedProbe>, DiffuseReport), String> {
     let started = Instant::now();
-    let (vertices, primitives) = device::ProofIndex::transport_geometry(scene)?;
-    let (packed, mut params) = pack(scene, lighting, primitives)?;
+    let geometry = super::materials::MaterialGeometry::new(scene, report)?;
+    let (packed, mut params) = pack(scene, lighting, &geometry)?;
     let first = lighting.receivers.len();
     let mut receivers = lighting
         .receivers
@@ -33,7 +33,8 @@ pub(in super::super::super) fn solve(
         }
     }
     let active = append_probe_receivers(scene, lighting.base, lattice, cancel, &mut receivers)?;
-    let compute = Compute::new(&receivers, &lights, "probe", &packed, &vertices, report)?;
+    let compute = Compute::new(&receivers, &lights, "probe", &packed, &geometry, report)?;
+    drop((lights, packed, geometry));
     let mut stats = DiffuseReport {
         setup_ms: elapsed_ms(started),
         receiver_rays: active.saturating_mul(PROBE_BAKE_RAYS),
@@ -140,7 +141,7 @@ fn append_probe_receivers(
 fn pack(
     scene: &TransportScene,
     lighting: &ProbeLighting<'_>,
-    primitives: Vec<u32>,
+    geometry: &super::materials::MaterialGeometry<'_>,
 ) -> Result<(SceneData, Parameters), String> {
     let cache = lighting.cache;
     let mut packed = SceneData::default();
@@ -165,7 +166,7 @@ fn pack(
         [0; 4]
     };
     let [water, water_count, sky, _] = packed.add_water(scene, lighting.base)?;
-    let primitive_start = packed.append_indices(primitives)?;
+    let materials = geometry.pack(&mut packed)?;
     let directions =
         packed.append((0..PROBE_BAKE_RAYS).map(|i| vector(probe_direction(i), 0.0)))?;
     let [x, y, z] = cache.dims;
@@ -174,7 +175,8 @@ fn pack(
         sources,
         selected,
         recovery,
-        grid: [cells, representatives, primitive_start, directions],
+        grid: [cells, representatives, 0, directions],
+        materials,
         dimensions: [
             index(x)?,
             index(y)?,

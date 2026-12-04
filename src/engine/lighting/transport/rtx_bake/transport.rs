@@ -13,6 +13,7 @@ use super::super::{
 use super::{DiffuseReport, RtxBakeReport, device};
 
 pub(in super::super) mod direct;
+mod materials;
 pub(in crate::engine::lighting) mod post;
 pub(in super::super) mod probes;
 
@@ -104,6 +105,7 @@ struct Parameters {
     sky: [f32; 4],
     selected: [u32; 4],
     recovery: [u32; 4],
+    materials: [u32; 4],
 }
 
 #[derive(Default)]
@@ -344,11 +346,12 @@ fn buffer_binding(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'
 fn pipeline_and_acceleration(
     gpu: &wgpu::Device,
     queue: &wgpu::Queue,
-    vertices: &[[f32; 3]],
+    geometry: &materials::MaterialGeometry<'_>,
     entry: &'static str,
 ) -> Result<(wgpu::ComputePipeline, wgpu::Tlas), String> {
     let scope = gpu.push_error_scope(wgpu::ErrorFilter::Validation);
-    let acceleration = device::build_as(gpu, queue, vertices)?;
+    let acceleration =
+        device::build_as_geometry(gpu, queue, &geometry.vertices, geometry.opaque_vertices)?;
     let module = gpu.create_shader_module(wgpu::include_wgsl!("full_transport.wgsl"));
     let pipeline = gpu.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some("Places RTX lighting transport"),
@@ -370,24 +373,26 @@ impl Compute {
         initial_light: &[GpuLight],
         entry: &'static str,
         packed: &SceneData,
-        vertices: &[[f32; 3]],
+        geometry: &materials::MaterialGeometry<'_>,
         report: &mut RtxBakeReport,
     ) -> Result<Self, String> {
         let (device, queue, failed) = device::open_device(report)?;
         let count = prepared.len();
         let light_bytes = bytes::<GpuLight>(count);
-        let limit = device.limits().max_storage_buffer_binding_size;
-        if [
+        device::check_storage(
+            &device,
+            entry,
+            &[
+                ("receivers", bytes::<GpuReceiver>(count)),
+                ("scene", bytes::<[f32; 4]>(packed.0.len())),
+                ("previous order", light_bytes),
+                ("next order", light_bytes),
+                ("accumulated light", light_bytes),
+            ],
             light_bytes,
-            bytes::<GpuReceiver>(count),
-            bytes::<[f32; 4]>(packed.0.len()),
-        ]
-        .into_iter()
-        .any(|size| size > limit)
-        {
-            return Err("RTX transport data exceeds the adapter storage binding limit".into());
-        }
-        let (pipeline, acceleration) = pipeline_and_acceleration(&device, &queue, vertices, entry)?;
+        )?;
+        let (pipeline, acceleration) = pipeline_and_acceleration(&device, &queue, geometry, entry)?;
+        let memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let bindings_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let layout = pipeline.get_bind_group_layout(0);
         let receivers = upload(&device, "Transport receivers", prepared, Usage::STORAGE);
@@ -450,7 +455,9 @@ impl Compute {
         };
         let [a, b] = &order;
         let groups = [group([a, b]), group([b, a])];
-        if let Some(error) = pollster::block_on(bindings_scope.pop()) {
+        let validation_error = pollster::block_on(bindings_scope.pop());
+        let memory_error = pollster::block_on(memory_scope.pop());
+        if let Some(error) = validation_error.or(memory_error) {
             return Err(error.to_string());
         }
         Ok(Self {
@@ -515,6 +522,12 @@ fn map_copies<T>(
         .iter()
         .map(|(_, size)| *size)
         .fold(0, u64::saturating_add);
+    let limit = gpu.limits().max_buffer_size;
+    if size == 0 || size > limit {
+        return Err(format!(
+            "RTX readback requests {size} bytes, buffer limit is {limit}"
+        ));
+    }
     let memory = gpu.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let validation = gpu.push_error_scope(wgpu::ErrorFilter::Validation);
     let readback = device::storage(
@@ -563,7 +576,7 @@ pub(in super::super) fn diffuse(
     report: &mut RtxBakeReport,
 ) -> Result<(Vec<Accumulator>, DiffuseReport), String> {
     let setup = Instant::now();
-    let (vertices, primitives) = device::ProofIndex::transport_geometry(input.scene)?;
+    let geometry = materials::MaterialGeometry::new(input.scene, report)?;
     let mut packed = SceneData::default();
     let surfaces = packed.add_surfaces(input.scene, input.cache)?;
     let (cells, representatives) = packed.add_cells(input.cache)?;
@@ -574,13 +587,14 @@ pub(in super::super) fn diffuse(
         input.options.taps_per_axis,
     )?;
     let volume = packed.add_water(input.scene, input.global)?;
-    let primitive_start = packed.append_indices(primitives)?;
+    let materials = geometry.pack(&mut packed)?;
     let direction_start = packed.append([[0.0; 4]; DIRECTIONS_PER_ORDER])?;
     let [x, y, z] = input.cache.dims;
     let mut params = Parameters {
         surfaces,
         sources,
-        grid: [cells, representatives, primitive_start, direction_start],
+        grid: [cells, representatives, 0, direction_start],
+        materials,
         dimensions: [index(x)?, index(y)?, index(z)?, 0],
         volume,
         min_cell: vector(input.cache.min, input.cache.cell),
@@ -595,7 +609,8 @@ pub(in super::super) fn diffuse(
         .map(GpuReceiver::from)
         .collect::<Vec<_>>();
     let direct = input.direct.iter().map(GpuLight::from).collect::<Vec<_>>();
-    let compute = Compute::new(&receivers, &direct, "bounce", &packed, &vertices, report)?;
+    let compute = Compute::new(&receivers, &direct, "bounce", &packed, &geometry, report)?;
+    drop((receivers, direct, packed, geometry));
     let mut stats = DiffuseReport {
         setup_ms: elapsed_ms(setup),
         ..DiffuseReport::default()
