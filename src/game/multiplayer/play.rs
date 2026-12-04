@@ -216,6 +216,7 @@ impl RegroupGrant {
 pub(super) struct Visit {
     member: String,
     moving: Option<String>,
+    epoch: u32,
 }
 
 impl Visit {
@@ -223,11 +224,16 @@ impl Visit {
         Self {
             member,
             moving: None,
+            epoch: 0,
         }
     }
 
     pub(super) fn settled(&self) -> Option<&str> {
         self.moving.is_none().then_some(self.member.as_str())
+    }
+
+    pub(super) const fn epoch(&self) -> u32 {
+        self.epoch
     }
 
     pub(super) fn depart(
@@ -258,6 +264,7 @@ impl Visit {
             return Err("The player arrived at an unapproved multiplayer map".into());
         }
         self.member = member;
+        self.epoch = self.epoch.saturating_add(1);
         Ok(())
     }
 }

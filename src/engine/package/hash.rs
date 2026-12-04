@@ -10,6 +10,14 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     digest_hex(&digest)
 }
 
+pub(crate) fn authored_slot(id: &str) -> u64 {
+    let digest: [u8; 32] = Sha256::digest(id.as_bytes()).into();
+    digest
+        .first_chunk::<8>()
+        .copied()
+        .map_or(0, u64::from_be_bytes)
+}
+
 /// Lowercase hexadecimal for digest bytes, including leading zeroes.
 #[must_use]
 pub fn digest_hex(digest: &[u8]) -> String {

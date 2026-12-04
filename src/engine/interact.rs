@@ -652,6 +652,31 @@ pub fn clear_interactable_line_of_sight_indexed(
     )
 }
 
+/// Exact pickup reach to a separately shape-tested body, without exclusions.
+pub(crate) fn clear_pickup_ray_indexed(
+    origin: Vec3,
+    direction: Vec3,
+    distance: f32,
+    index: &crate::engine::collision_index::CollisionIndex,
+    walls: &[WallAabb],
+    doors: &[DoorCollider],
+) -> bool {
+    !occluded_before_indexed(
+        origin,
+        direction,
+        distance,
+        OcclusionTarget {
+            own_box: None,
+            own_door: None,
+            own_leaves: None,
+            margin: INTERACTION_OCCLUSION_EPS_M,
+        },
+        index,
+        walls,
+        doors,
+    )
+}
+
 #[expect(
     clippy::arithmetic_side_effects,
     reason = "finite bounded sight delta and positive checked length"
