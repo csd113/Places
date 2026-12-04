@@ -20,7 +20,7 @@ fn with_mode(mode: Value) -> Result<Vec<u8>, String> {
 fn zombie_horde_source_and_sidecar_round_trip() -> Result<(), String> {
     let (_, legacy) = read_level_source(LEGACY.as_bytes())?;
     assert!(legacy.game_mode.is_none());
-    let legacy_fields = json!({"name":"Legacy mode","walk_speed":4.0});
+    let legacy_fields = json!({"name":"Legacy mode","walk_speed":4.0_f64});
     let (_, legacy_mode) = read_level_source(&with_mode(legacy_fields.clone())?)?;
     let portable = GameMode::from_level(&legacy_mode);
     assert!(portable.mode.zombie_horde.is_none());
@@ -62,18 +62,18 @@ fn zombie_horde_source_and_sidecar_round_trip() -> Result<(), String> {
 #[test]
 fn zombie_horde_rejects_out_of_range_and_inconsistent_rules() -> Result<(), String> {
     for (invalid, message) in [
-        (json!({"zombies_per_round":0}), "zombies per round"),
-        (json!({"zombies_per_round":257}), "zombies per round"),
-        (json!({"speed_cap_mps":11.0}), "speed and cap"),
-        (json!({"initial_speed_mps":6.0}), "speed cannot exceed"),
+        (json!({"zombies_per_round":0_i32}), "zombies per round"),
+        (json!({"zombies_per_round":257_i32}), "zombies per round"),
+        (json!({"speed_cap_mps":11.0_f64}), "speed and cap"),
+        (json!({"initial_speed_mps":6.0_f64}), "speed cannot exceed"),
         (
-            json!({"speed_increase_per_round_mps":-0.1}),
+            json!({"speed_increase_per_round_mps":-0.1_f64}),
             "speed increase",
         ),
-        (json!({"initial_health_hp":0}), "health and cap"),
-        (json!({"health_cap_hp":17}), "health cannot exceed"),
+        (json!({"initial_health_hp":0_i32}), "health and cap"),
+        (json!({"health_cap_hp":17_i32}), "health cannot exceed"),
         (
-            json!({"health_increase_per_round_hp":1001}),
+            json!({"health_increase_per_round_hp":1_001_i32}),
             "health increase",
         ),
     ] {
