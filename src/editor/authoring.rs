@@ -652,7 +652,20 @@ impl Draft {
             self.preview = false;
         }
     }
+    fn glazing_prerequisite(&self) -> Option<&'static str> {
+        (self.tool == Tool::Glazing
+            && self.original.as_ref().is_some_and(|record| {
+                record
+                    .get("horde_entry")
+                    .is_some_and(|entry| !entry.is_null())
+            }))
+        .then_some("Remove the designation in Zombie Horde > Windows to glaze.")
+    }
+
     fn record(&self) -> Result<Value, String> {
+        if let Some(prerequisite) = self.glazing_prerequisite() {
+            return Err(prerequisite.into());
+        }
         let mut record = if self.tool == Tool::LocalFloor {
             serde_json::json!({})
         } else {
@@ -1264,7 +1277,10 @@ impl App {
             if draft.index >= values.len() {
                 return Err("No saved record to delete".into());
             }
-            drop(values.remove(draft.index));
+            let removed = values.remove(draft.index);
+            if matches!(draft.tool, Tool::Glazing | Tool::Recess) {
+                super::document::zombie_horde::unlink_window(&mut raw, &removed);
+            }
         }
         if draft.tool == Tool::Deck {
             let level = doc.validate_candidate(&raw)?;

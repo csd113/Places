@@ -116,6 +116,11 @@ pub(super) enum Action {
     ApplyGameModePreset(usize),
     NewGameMode,
     SetZombieHorde(bool),
+    SetHordeWindow {
+        wall: usize,
+        opening: usize,
+        exterior: Option<crate::engine::level::zombie_horde::ExteriorSide>,
+    },
     ComponentField(super::document::components::Field),
     ComponentApply,
     ComponentAdd(&'static str),

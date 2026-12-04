@@ -330,11 +330,14 @@ fn capture_items(
             if let Some(id) = identities.and_then(|a| a.get(i)) {
                 drop(record.insert("id".into(), json!(id)));
             }
-            let record_value = Value::Object(record.clone());
+            let mut copy = record.clone();
+            if key == "walls" {
+                crate::editor::document::zombie_horde::clear_copied_designations(&mut copy);
+            }
             items.push(Item {
                 collection: key.into(),
                 key: member_key,
-                record: clean(record_value),
+                record: clean(Value::Object(copy)),
             });
         }
     }
@@ -455,6 +458,10 @@ fn instantiated(
     let map = replacements(s, id);
     let mut items = s.items.clone();
     for item in &mut items {
+        if item.collection == "walls" {
+            let wall = item.record.as_object_mut().ok_or("Invalid prefab wall")?;
+            crate::editor::document::zombie_horde::clear_copied_designations(wall);
+        }
         shift(
             &mut item.record,
             destination[0] - s.origin[0],

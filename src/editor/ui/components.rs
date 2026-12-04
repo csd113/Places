@@ -2,6 +2,7 @@
 
 mod events;
 mod fields;
+mod horde_windows;
 
 use super::{ACCENT, Action, Hit, INK, MUTED, button, text};
 use crate::editor::App;
@@ -32,6 +33,7 @@ pub(in crate::editor) fn draw(
         12 => source(app, vertices, hits, offset),
         17 | 18 => super::super::game_modes::draw(app, vertices, hits, page),
         21 => horde(app, doc, vertices, hits),
+        horde_windows::PAGE => horde_windows::draw(app.selected, doc, vertices, hits, offset),
         _ => {
             let object = if section == 20 {
                 doc.pistol_component_object(id)
@@ -143,13 +145,17 @@ fn pistol_navigation(
 
 fn section_back(vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>, section: usize) {
     if section != 0 {
-        let modes = matches!(section, 14 | 16 | 18 | 19 | 21);
+        let (label, parent) = match section {
+            14 | 16 | 18 | 19 | 21 => ("< Modes", 17),
+            horde_windows::PAGE => ("< Horde", 21),
+            _ => ("< Sections", 0),
+        };
         button(
             vertices,
             hits,
             [140.0, 83.0, 55.0, 10.0],
-            if modes { "< Modes" } else { "< Sections" },
-            Action::Components(if modes { 17 } else { 0 }),
+            label,
+            Action::Components(parent),
             true,
         );
     }
@@ -157,6 +163,14 @@ fn section_back(vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>, section: usize)
 
 fn horde(app: &App, doc: &Document, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     let enabled = crate::engine::level::zombie_horde::enabled(doc.level());
+    button(
+        vertices,
+        hits,
+        [199.0, 83.0, 61.0, 10.0],
+        "Windows >",
+        Action::Components(horde_windows::PAGE),
+        true,
+    );
     button(
         vertices,
         hits,
@@ -292,6 +306,7 @@ const fn section_title(section: usize) -> &'static str {
         19 => "MODE NAME AND MOVEMENT",
         20 => "NPC PISTOL",
         21 => "ZOMBIE HORDE",
+        horde_windows::PAGE => "HORDE WINDOW ENTRIES",
         11 => "CHOOSE STATE CONDITION",
         12 => "ATTACHED SOURCE",
         13 => "NPC ITEM HANDOFF",

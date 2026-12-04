@@ -182,6 +182,107 @@ fn zombie_horde_editor_round_rules_save_and_undo_without_losing_placements() -> 
     Ok(())
 }
 
+// Protects window-specific identity and compound Undo across existing wall edits.
+// This small document uses two ordinary window records and no assets or bake.
+#[test]
+fn zombie_horde_window_designations_survive_wall_split_and_undo() -> Result<(), String> {
+    use crate::engine::level::zombie_horde::ExteriorSide;
+    use serde_json::json;
+
+    let root =
+        std::env::temp_dir().join(format!("places-editor-horde-walls-{}", std::process::id()));
+    std::fs::create_dir(&root).map_err(|error| error.to_string())?;
+    let fixture = Fixture(root);
+    let mut doc = Document::create(&fixture.0.join("map"), "map", "Horde windows")?;
+    let (mut source, wall) = doc.wall_segment_candidate([0.5, 0.0, 2.0], [5.5, 0.0, 2.0])?;
+    let carrier = super::super::document::objects::object_mut(&mut source, wall)?;
+    drop(carrier.insert("openings".into(), json!([
+        {"kind":"window", "offset":0.65_f32, "width":1.1_f32, "height":1.25_f32, "sill":0.6_f32},
+        {"kind":"window", "offset":3.5_f32, "width":1.2_f32, "height":1.25_f32, "sill":0.6_f32}
+    ])));
+    doc.accept_edit(source)?;
+    assert_eq!(wall, ObjectId::Wall(0));
+    doc.set_horde_window(0, 1, Some(ExteriorSide::Min))?;
+    let [ordinary, designated] = doc
+        .level()
+        .walls
+        .first()
+        .ok_or("Missing wall")?
+        .openings
+        .as_slice()
+    else {
+        return Err("Expected exactly two windows".into());
+    };
+    assert!(ordinary.horde_entry.is_none());
+    let entry = designated
+        .horde_entry
+        .clone()
+        .ok_or("Missing designation")?;
+    assert_eq!(entry.exterior, ExteriorSide::Min);
+    assert!(doc.set_horde_window(0, 1, Some(ExteriorSide::Max)).is_err());
+
+    let copy = doc.duplicate(wall)?;
+    let ObjectId::Wall(copy_index) = copy else {
+        return Err("Expected a wall copy".into());
+    };
+    let copied = doc
+        .level()
+        .walls
+        .get(copy_index)
+        .ok_or("Missing copied wall")?;
+    assert_eq!(copied.openings.len(), 2);
+    assert!(
+        copied
+            .openings
+            .iter()
+            .all(|opening| opening.horde_entry.is_none())
+    );
+    doc.delete(copy)?;
+
+    let mut linked = doc.raw().clone();
+    drop(linked.as_object_mut().ok_or("Invalid draft")?.insert(
+        "zombie_horde_spawns".into(),
+        json!([
+            {"id":"yard", "position":[5.0_f32, 0.0_f32, 1.0_f32], "entry":entry.id}
+        ]),
+    ));
+    doc.accept_edit(linked)?;
+    let before_removal = doc.raw().clone();
+    doc.set_horde_window(0, 1, None)?;
+    let draft = doc
+        .level()
+        .zombie_horde_spawns
+        .first()
+        .ok_or("Missing draft spawn")?;
+    assert!(draft.entry.is_none());
+    assert!(doc.undo());
+    assert_eq!(doc.raw(), &before_removal);
+
+    let (split, far) = doc.wall_split_candidate(0, 2.5)?;
+    doc.accept_edit(split)?;
+    let ObjectId::Wall(far_index) = far else {
+        return Err("Expected a far wall".into());
+    };
+    let moved = doc
+        .level()
+        .walls
+        .get(far_index)
+        .and_then(|part| part.openings.first());
+    assert_eq!(
+        moved.and_then(|window| window.horde_entry.as_ref()),
+        Some(&entry)
+    );
+    let before_delete = doc.raw().clone();
+    doc.delete(far)?;
+    let [remaining] = doc.level().zombie_horde_spawns.as_slice() else {
+        return Err("Wall deletion must keep the draft spawn".into());
+    };
+    assert!(remaining.entry.is_none());
+    assert!(doc.undo());
+    assert_eq!(doc.raw(), &before_delete);
+    Ok(())
+}
+
 fn check_conflict(
     first: &mut Document,
     mode: &GameMode,
