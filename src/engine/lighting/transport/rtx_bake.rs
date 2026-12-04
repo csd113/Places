@@ -56,21 +56,16 @@ pub enum BakeBackend {
     RtxFullRequired,
 }
 
+pub const BACKEND_ENV: &str = "PLACES_BAKE_BACKEND";
+
 impl BakeBackend {
     pub(crate) fn selected() -> Result<Self, String> {
-        match std::env::var("PLACES_BAKE_BACKEND").as_deref() {
-            setting @ (Ok("" | "auto") | Err(std::env::VarError::NotPresent)) => {
-                #[cfg(target_os = "macos")]
-                if std::env::var("PLACES_BAKE_METAL").as_deref() == Ok("1") {
-                    return Ok(Self::Metal);
-                }
-                // Keep the Windows CPU default until Full RTX matches the adaptive emitter taps.
-                if cfg!(target_os = "windows") && !matches!(setting, Ok("auto")) {
-                    Ok(Self::Cpu)
-                } else {
-                    Ok(Self::Auto)
-                }
-            }
+        #[cfg(target_os = "macos")]
+        let automatic = Self::Metal;
+        #[cfg(not(target_os = "macos"))]
+        let automatic = Self::Auto;
+        match std::env::var(BACKEND_ENV).as_deref() {
+            Ok("" | "auto") | Err(std::env::VarError::NotPresent) => Ok(automatic),
             Ok("cpu") => Ok(Self::Cpu),
             Ok("rtx") => Ok(Self::Rtx),
             Ok("rtx-unchecked") => Ok(Self::RtxUnchecked),
@@ -266,6 +261,8 @@ impl RtxBakeReport {
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub(super) struct DirectReport {
     pub(super) rays: usize,
+    #[serde(default)]
+    pub(super) fine_rect_rays: usize,
     pub(super) refined_receivers: usize,
     pub(super) milliseconds: f64,
 }
