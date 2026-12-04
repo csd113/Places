@@ -10,6 +10,7 @@ struct Mip {
 @group(0) @binding(0) var source: texture_2d_array<f32>;
 @group(0) @binding(1) var<storage, read_write> pixels: array<vec2<u32>>;
 @group(0) @binding(2) var<uniform> mip: Mip;
+@group(0) @binding(3) var<storage, read_write> coverage: array<atomic<u32>>;
 
 const FACE_DIR = array<vec3<f32>, 6>(
     vec3(1.0, 0.0, 0.0), vec3(-1.0, 0.0, 0.0),
@@ -107,18 +108,27 @@ fn cone(direction: vec3<f32>, roughness: f32, edge: f32) -> vec4<f32> {
 }
 
 @compute @workgroup_size(8, 8)
-fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= mip.edge || id.y >= mip.edge {
-        return;
+fn main(@builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32) {
+    if id.x < mip.edge && id.y < mip.edge {
+        var value: vec4<f32>;
+        if mip.level == 0u {
+            value = textureLoad(source, vec2<i32>(id.xy), i32(id.z), 0);
+        } else {
+            let uv = fma(vec2<f32>(id.xy) + 0.5, vec2(2.0 / f32(mip.edge)), vec2(-1.0));
+            value = cone(face_direction(id.z, uv), f32(mip.level) / f32(mip.levels - 1u),
+                f32(textureDimensions(source).x));
+        }
+        pixels[mip.offset + (id.z * mip.edge + id.y) * mip.edge + id.x] =
+            vec2(pack2x16float(value.rg), pack2x16float(value.ba));
     }
-    var value: vec4<f32>;
-    if mip.level == 0u {
-        value = textureLoad(source, vec2<i32>(id.xy), i32(id.z), 0);
-    } else {
-        let uv = fma(vec2<f32>(id.xy) + 0.5, vec2(2.0 / f32(mip.edge)), vec2(-1.0));
-        value = cone(face_direction(id.z, uv), f32(mip.level) / f32(mip.levels - 1u),
-            f32(textureDimensions(source).x));
+    // Account for each completed workgroup, including partial groups at small mips.
+    workgroupBarrier();
+    if lane == 0u && id.x < mip.edge && id.y < mip.edge {
+        let texels = min(8u, mip.edge - id.x) * min(8u, mip.edge - id.y);
+        atomicAdd(&coverage[0], texels);
+        if mip.level != 0u {
+            atomicAdd(&coverage[1], texels);
+        }
     }
-    pixels[mip.offset + (id.z * mip.edge + id.y) * mip.edge + id.x] =
-        vec2(pack2x16float(value.rg), pack2x16float(value.ba));
 }

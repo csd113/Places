@@ -251,6 +251,9 @@ pub struct VariantStats {
     /// Diagnostics for a fresh Full bake that selected a hardware path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rtx_bake: Option<RtxBakeReport>,
+    /// Fresh offline reflection prefilter outcomes for this lighting variant.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reflection_prefilter: Vec<ReflectionPrefilterReport>,
     /// Static ranges.
     pub mesh_ranges: usize,
     /// Static vertices.
@@ -279,6 +282,28 @@ pub struct VariantStats {
     /// A recorded lightmap failure, if the variant fell back to vertex light.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lightmap_failure: Option<String>,
+}
+
+/// Actual filtering and readback for one packaged reflection preset.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReflectionPrefilterReport {
+    /// `full` or `medium`, independent of the parent lightmap quality.
+    pub quality: String,
+    /// The filter that produced the retained mip chains.
+    pub backend: String,
+    /// Base face edge in pixels.
+    pub face_edge: u32,
+    /// Number of complete cubemap chains retained.
+    pub probes: u32,
+    /// GPU-written texels including mip zero, or zero for CPU filtering.
+    pub gpu_written_texels: u32,
+    /// GPU-filtered roughness texels after mip zero, or zero for CPU filtering.
+    pub gpu_filtered_texels: u32,
+    /// Readbacks used by the retained result, batched on GPU or per base face on CPU.
+    pub readback_batches: u32,
+    /// Why this preset retried with CPU filtering after a hardware failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
 }
 
 /// A validation report for one package.
@@ -640,6 +665,7 @@ fn build_inner(
                     .then_some(LightingBakeBackend::Reused),
                 lightmap_quality: variant.lightmap_quality.clone(),
                 rtx_bake: None,
+                reflection_prefilter: Vec::new(),
                 mesh_ranges: 0,
                 mesh_vertices: 0,
                 prop_batches: 0,
@@ -774,25 +800,21 @@ fn build_inner(
                         "[compiler-progress] capturing {}",
                         quality.name()
                     ));
-                    let gpu_post = stats
-                        .rtx_bake
-                        .as_mut()
-                        .filter(|report| report.used_full_gpu());
-                    let require_gpu_post = quality == &LightmapQuality::Full
-                        && bake_backend == BakeBackend::RtxFullRequired;
-                    variant.entries.probes = capture_context.capture_variant(
-                        &assets,
-                        *quality,
-                        build,
-                        &mut blobs,
-                        gpu_post,
-                        require_gpu_post,
-                    )?;
-                    if let Some(report) = stats.rtx_bake.as_ref()
+                    let prefilter = CapturePrefilter::select(&stats, *quality, bake_backend)?;
+                    let (probe_payloads, prefilter_reports) = capture_context
+                        .capture_variant(&assets, *quality, build, &mut blobs, prefilter)?;
+                    variant.entries.probes = probe_payloads;
+                    if let Some(report) = stats.rtx_bake.as_mut()
                         && stats.lightmap_pages > 0
                     {
+                        for result in &prefilter_reports {
+                            if let Some(reason) = &result.fallback_reason {
+                                report.record_reflection_fallback(&result.quality, reason);
+                            }
+                        }
                         stats.lighting_backend = Some(report.backend_used());
                     }
+                    stats.reflection_prefilter = prefilter_reports;
                     record_phase(
                         &mut phases,
                         format!("capture_{}", quality.name()),
@@ -1417,6 +1439,69 @@ struct CaptureContext {
     loaded: crate::engine::loader::LoadedLevel,
 }
 
+#[derive(Clone, Copy)]
+enum CapturePrefilter {
+    Cpu,
+    Gpu {
+        backend: wgpu::Backend,
+        required: bool,
+    },
+}
+
+impl CapturePrefilter {
+    fn select(
+        stats: &VariantStats,
+        quality: LightmapQuality,
+        requested: BakeBackend,
+    ) -> Result<Self, String> {
+        if requested == BakeBackend::Cpu {
+            return Ok(Self::Cpu);
+        }
+        if quality == LightmapQuality::Full && requested == BakeBackend::MetalFullRequired {
+            // The top-level strict Metal guard still rejects incomplete bakes before preparation.
+            return Ok(Self::Gpu {
+                backend: wgpu::Backend::Metal,
+                required: true,
+            });
+        }
+        let required =
+            quality == LightmapQuality::Full && requested == BakeBackend::RtxFullRequired;
+        if stats
+            .rtx_bake
+            .as_ref()
+            .is_some_and(RtxBakeReport::used_full_gpu)
+        {
+            return Ok(Self::Gpu {
+                backend: wgpu::Backend::Dx12,
+                required,
+            });
+        }
+        if required {
+            return Err("required RTX full reflection prefilter was not active".into());
+        }
+        if matches!(
+            stats.lighting_backend,
+            Some(LightingBakeBackend::MetalCertified)
+        ) {
+            return Ok(Self::Gpu {
+                backend: wgpu::Backend::Metal,
+                required: false,
+            });
+        }
+        Ok(Self::Cpu)
+    }
+
+    const fn uses_rtx_capture(self) -> bool {
+        matches!(
+            self,
+            Self::Gpu {
+                backend: wgpu::Backend::Dx12,
+                required: _,
+            }
+        )
+    }
+}
+
 /// Resolve once for the offline solve, including CPU-only builds. The capture
 /// context and transport sidecars share these image allocations through Arc.
 fn resolve_build_materials(
@@ -1484,9 +1569,8 @@ impl CaptureContext {
         quality: LightmapQuality,
         build: crate::engine::render::LevelBuild,
         blobs: &mut BlobMap,
-        mut gpu_post: Option<&mut RtxBakeReport>,
-        require_gpu_post: bool,
-    ) -> Result<Vec<ProbePayload>, String> {
+        prefilter: CapturePrefilter,
+    ) -> Result<(Vec<ProbePayload>, Vec<ReflectionPrefilterReport>), String> {
         let probe_points = crate::engine::render::routing_from_mesh(
             &build.mesh,
             &crate::engine::render::MaterialRenderState::from_table(&self.loaded.materials)
@@ -1495,7 +1579,7 @@ impl CaptureContext {
         )
         .probe_points;
         if probe_points.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
         let mut timer = crate::engine::perf::loading::StageTimer::new("compiler-probe-capture");
         if self.renderer.is_none() {
@@ -1509,7 +1593,7 @@ impl CaptureContext {
             .as_mut()
             .ok_or("capture device is unavailable")?;
         timer.step("device");
-        renderer.set_compiler_probe_only(gpu_post.is_some());
+        renderer.set_compiler_probe_only(prefilter.uses_rtx_capture());
         renderer.set_quality(QualityLevel::High);
         progress::stage("uploading prepared reflection scene");
         renderer.set_lightmap_quality(quality);
@@ -1527,30 +1611,28 @@ impl CaptureContext {
         }
         timer.step("upload-and-render-full");
         progress::check_cancelled()?;
-        let full = encode_probe_capture(
+        let (full, full_report) = encode_probe_capture(
             renderer,
             &probe_points,
             blobs,
-            gpu_post.as_deref_mut(),
-            require_gpu_post,
-            "full",
+            prefilter,
+            ReflectionQuality::Full,
         )?;
         timer.step("prefilter-readback-encode-full");
         renderer.reprepare_reflection_probes(ReflectionQuality::Medium);
         timer.step("render-medium");
         progress::check_cancelled()?;
-        let medium = encode_probe_capture(
+        let (medium, medium_report) = encode_probe_capture(
             renderer,
             &probe_points,
             blobs,
-            gpu_post,
-            require_gpu_post,
-            "medium",
+            prefilter,
+            ReflectionQuality::Medium,
         )?;
         timer.step("prefilter-readback-encode-medium");
         // Keep the device, but release this variant before the next CPU solve.
         renderer.unload_level();
-        Ok(vec![full, medium])
+        Ok((vec![full, medium], vec![full_report, medium_report]))
     }
 }
 
@@ -1558,61 +1640,116 @@ fn encode_probe_capture(
     renderer: &mut crate::engine::render::Renderer,
     points: &[[f32; 3]],
     blobs: &mut BlobMap,
-    gpu_post: Option<&mut RtxBakeReport>,
-    require_gpu_post: bool,
-    quality: &str,
-) -> Result<ProbePayload, String> {
+    prefilter: CapturePrefilter,
+    preset: ReflectionQuality,
+) -> Result<(ProbePayload, ReflectionPrefilterReport), String> {
     progress::stage("prefiltering and reading reflection faces");
-    if let Some(report) = gpu_post {
-        match renderer.read_back_prefiltered_probes() {
+    let quality = preset.name();
+    let expected_edge = match preset {
+        ReflectionQuality::Full => crate::engine::render::PROBE_FACE_SIZE_FULL,
+        ReflectionQuality::Medium => crate::engine::render::PROBE_FACE_SIZE_MEDIUM,
+        ReflectionQuality::Off => return Err("cannot prefilter with reflections off".into()),
+    };
+    let mut fallback_reason = None;
+    if let CapturePrefilter::Gpu { backend, required } = prefilter {
+        let (log, device_name) = if backend == wgpu::Backend::Metal {
+            ("bake-metal-capture", "Metal")
+        } else {
+            ("rtx-bake-capture", "RTX")
+        };
+        let gpu_result = renderer
+            .read_back_prefiltered_probes()
+            .and_then(|(actual, filtered)| {
+                if actual != backend {
+                    return Err(format!(
+                        "expected {backend:?} reflection prefilter, got {actual:?}"
+                    ));
+                }
+                if filtered.face_edge != expected_edge || filtered.chains.len() != points.len() {
+                    return Err(format!(
+                        "GPU reflection readback did not match the {quality} capture"
+                    ));
+                }
+                Ok(filtered)
+            });
+        match gpu_result {
             Ok(filtered) => {
-                let count = filtered.chains.len();
+                let (payload, report) =
+                    encode_gpu_probe_payload(filtered, backend, quality, points, blobs)?;
+                let count = report.probes;
+                let gpu_written_texels = report.gpu_written_texels;
+                let gpu_filtered_texels = report.gpu_filtered_texels;
                 crate::engine::logging::info(format_args!(
-                    "[rtx-bake-capture] quality={quality} gpu_prefiltered_probes={count} readback_batches=1"
+                    "[{log}] quality={quality} gpu_prefiltered_probes={count} readback_batches=1 gpu_written_texels={gpu_written_texels} gpu_filtered_texels={gpu_filtered_texels}"
                 ));
-                return probe_payload(
-                    filtered.face_edge,
-                    count,
-                    filtered.chains.into_iter().map(Ok),
-                    points,
-                    blobs,
-                );
+                return Ok((payload, report));
             }
-            Err(error) if require_gpu_post => {
+            Err(error) if required => {
                 return Err(format!(
-                    "required RTX {quality} reflection prefilter failed: {error}"
+                    "required {device_name} {quality} reflection prefilter failed: {error}"
                 ));
             }
             Err(error) => {
-                report.record_reflection_fallback(quality, &error);
                 crate::engine::logging::warn(format_args!(
-                    "[rtx-bake-capture] quality={quality} cpu_prefilter_fallback={error}"
+                    "[{log}] quality={quality} cpu_prefilter_fallback={error}"
                 ));
+                fallback_reason = Some(error);
             }
         }
     }
-    if require_gpu_post {
-        return Err(format!(
-            "required RTX {quality} reflection prefilter was not active"
-        ));
-    }
     let raw = renderer.read_back_probe_faces()?;
     profile_readback(quality, &raw);
-    let edge = raw
-        .first()
-        .ok_or("probe capture produced no probes")?
-        .face_size;
-    if raw.iter().any(|probe| probe.face_size != edge) {
-        return Err("probe capture mixed face sizes".into());
+    if raw.is_empty() || raw.iter().any(|probe| probe.face_size != expected_edge) {
+        return Err(format!(
+            "CPU reflection readback did not match the {quality} capture"
+        ));
     }
-    probe_payload(
-        edge,
+    let payload = probe_payload(
+        expected_edge,
         raw.len(),
         raw.iter()
             .map(crate::engine::render::ProbeFaceReadback::packaged_mips),
         points,
         blobs,
-    )
+    )?;
+    let report = ReflectionPrefilterReport {
+        quality: quality.into(),
+        backend: "cpu".into(),
+        face_edge: payload.face_edge,
+        probes: payload.count,
+        gpu_written_texels: 0,
+        gpu_filtered_texels: 0,
+        readback_batches: payload.count.saturating_mul(6),
+        fallback_reason,
+    };
+    Ok((payload, report))
+}
+
+fn encode_gpu_probe_payload(
+    filtered: crate::engine::render::PrefilteredProbes,
+    backend: wgpu::Backend,
+    quality: &str,
+    points: &[[f32; 3]],
+    blobs: &mut BlobMap,
+) -> Result<(ProbePayload, ReflectionPrefilterReport), String> {
+    let payload = probe_payload(
+        filtered.face_edge,
+        filtered.chains.len(),
+        filtered.chains.into_iter().map(Ok),
+        points,
+        blobs,
+    )?;
+    let report = ReflectionPrefilterReport {
+        quality: quality.into(),
+        backend: backend.to_str().into(),
+        face_edge: payload.face_edge,
+        probes: payload.count,
+        gpu_written_texels: filtered.written_texels,
+        gpu_filtered_texels: filtered.filtered_texels,
+        readback_batches: 1,
+        fallback_reason: None,
+    };
+    Ok((payload, report))
 }
 
 fn profile_readback(stage: &str, probes: &[crate::engine::render::ProbeFaceReadback]) {
@@ -2153,6 +2290,7 @@ fn build_variant(
             }
         }),
         rtx_bake,
+        reflection_prefilter: Vec::new(),
         mesh_ranges: build.mesh.ranges.len(),
         mesh_vertices: build.mesh.vertex_count,
         prop_batches: build.batches.len(),

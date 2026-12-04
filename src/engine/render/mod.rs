@@ -89,6 +89,8 @@ pub use wgpu::reflections::{PROBE_FACE_SIZE_FULL, PROBE_FACE_SIZE_MEDIUM, ProbeF
 pub(crate) struct PrefilteredProbes {
     pub(crate) face_edge: u32,
     pub(crate) chains: Vec<Vec<[Vec<u8>; 6]>>,
+    pub(crate) written_texels: u32,
+    pub(crate) filtered_texels: u32,
 }
 
 // The surface creation and ownership contract lives in `render::wgpu::surface`:
