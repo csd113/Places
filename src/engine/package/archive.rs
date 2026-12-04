@@ -15,7 +15,9 @@ mod read_trace;
 mod receive;
 mod staging;
 pub(crate) use compressed::CompressedRecord;
-pub(crate) use receive::{InstallLocation, InstallRoot, SessionArchive};
+pub(crate) use receive::{
+    InstallLocation, InstallRoot, RETAINED_DOWNLOADS, SessionArchive, visit_retained_downloads,
+};
 pub(crate) use staging::OwnedStaging;
 
 use super::{MAX_ENTRIES, MAX_PROJECT_TOTAL_BYTES, MAX_TOTAL_BYTES, OpenError, hash, project};

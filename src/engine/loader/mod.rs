@@ -54,6 +54,8 @@ pub struct LevelEntry {
     pub author: String,
     pub source_type: LevelSourceType,
     pub path: PathBuf,
+    /// File identity captured by guarded discovery of a retained LAN archive.
+    pub(crate) retained_file: Option<Arc<crate::engine::package::world::PackageFileIdentity>>,
 }
 
 /// A validated, fully loaded level ready for gameplay.

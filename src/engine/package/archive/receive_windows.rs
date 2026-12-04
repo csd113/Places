@@ -15,7 +15,8 @@ const READ_ATTRIBUTES: u32 = 0x80;
 const TRAVERSE: u32 = 0x20;
 const DELETE: u32 = 0x0001_0000;
 const SYNCHRONIZE: u32 = 0x0010_0000;
-const GENERIC_READ_WRITE: u32 = 0xC000_0000;
+const GENERIC_READ: u32 = 0x8000_0000;
+const GENERIC_WRITE: u32 = 0x4000_0000;
 const SHARE_READ_WRITE: u32 = 0x3;
 const SHARE_ALL: u32 = 0x7;
 const REPARSE_POINT: u32 = 0x400;
@@ -36,6 +37,7 @@ pub(super) enum Object {
     OwnedDirectory,
     InspectDirectory,
     StagingFile,
+    RetainedFile,
     CleanupFile,
 }
 
@@ -131,10 +133,11 @@ pub(super) fn open(
         Object::OwnedDirectory => (DIRECTORY_ACCESS | DELETE, SHARE_READ_WRITE, DIRECTORY_FILE),
         Object::InspectDirectory => (DIRECTORY_ACCESS, SHARE_ALL, DIRECTORY_FILE),
         Object::StagingFile => (
-            GENERIC_READ_WRITE | DELETE | SYNCHRONIZE,
+            GENERIC_READ | GENERIC_WRITE | DELETE | SYNCHRONIZE,
             0,
             NON_DIRECTORY_FILE,
         ),
+        Object::RetainedFile => (GENERIC_READ | SYNCHRONIZE, SHARE_ALL, NON_DIRECTORY_FILE),
         Object::CleanupFile => (
             DELETE | READ_ATTRIBUTES | SYNCHRONIZE,
             0,

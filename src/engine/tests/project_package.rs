@@ -184,6 +184,95 @@ fn check_default_menu(fixture: &Fixture) -> Result<(), String> {
     Ok(())
 }
 
+// Exercise the same disk layout as LAN joins and the real Explore refresh.
+// An existing tiny project fixture supplies two members and no prepared GPU data.
+#[test]
+fn explore_loads_retained_but_not_session_packages() -> Result<(), String> {
+    use crate::engine::loader::LevelManager;
+    use std::io::Write as _;
+
+    let fixture = fixture_with_menu_policy(true)?;
+    let package = fixture.write()?;
+    let bytes = fs::read(&package).map_err(|error| error.to_string())?;
+    let name = format!("{}.placesmap", hash::sha256_hex(&bytes));
+    let levels = fixture.root.join("levels");
+    let bundled = fixture.root.join("bundled");
+    fs::create_dir(&levels).map_err(|error| error.to_string())?;
+    fs::create_dir(&bundled).map_err(|error| error.to_string())?;
+    let storage = archive::InstallLocation::capture(&levels, &bundled)?.open()?;
+    let fresh =
+        || LevelManager::with_paths(bundled.clone(), levels.clone(), fixture.root.join("import"));
+    let mut manager = fresh();
+
+    let mut session = storage.stage_session(&name, "visiting")?;
+    session
+        .file()
+        .write_all(&bytes)
+        .map_err(|error| error.to_string())?;
+    session.verify(world::validate_import_file)?;
+    let visiting = session
+        .publish(|| Ok(()))?
+        .temporary
+        .ok_or("Missing session owner")?;
+    manager.refresh();
+    assert!(
+        manager.menu_entries().is_empty(),
+        "session downloads are invisible even with a live lease"
+    );
+
+    let mut retained = storage.stage(archive::RETAINED_DOWNLOADS, &name, "keeping")?;
+    retained
+        .file()
+        .write_all(&bytes)
+        .map_err(|error| error.to_string())?;
+    retained.verify(world::validate_import_file)?;
+    let kept = retained.publish(|| Ok(()))?;
+    manager.refresh();
+    assert_eq!(manager.menu_entries().len(), 1);
+    let menu = manager
+        .get_menu_entry(0)
+        .ok_or("Retained map missing in Explore")?;
+    assert_eq!(menu.path, kept.path);
+    assert_eq!(manager.load_level(menu)?.level.id, "second");
+    assert_eq!(
+        fresh().menu_entries(),
+        manager.menu_entries(),
+        "restart shows the same retained entry"
+    );
+
+    let original = kept.path.with_extension("original");
+    fs::rename(&kept.path, &original).map_err(|error| error.to_string())?;
+    let _replacement = fs::copy(&package, &kept.path).map_err(|error| error.to_string())?;
+    assert!(
+        world::PackageRevision::inspect_entry(menu).is_err(),
+        "a catalog selection must refuse a new file before reading its world"
+    );
+    assert!(
+        manager.load_level(menu).is_err(),
+        "even a valid byte-identical file replacement needs a fresh Explore selection"
+    );
+    fs::remove_file(&kept.path).map_err(|error| error.to_string())?;
+    fs::rename(original, &kept.path).map_err(|error| error.to_string())?;
+
+    let ordinary = levels.join("ordinary.placesmap");
+    let _copied = fs::copy(&package, ordinary).map_err(|error| error.to_string())?;
+    manager.refresh();
+    assert_eq!(manager.menu_entries().len(), 1);
+    let direct = manager
+        .get_menu_entry(0)
+        .ok_or("Ordinary map hidden by retained copy")?;
+    assert_ne!(
+        direct.path, kept.path,
+        "the ordinary installation wins a collision"
+    );
+    drop(visiting);
+    assert!(
+        kept.path.is_file(),
+        "session cleanup cannot remove the retained archive"
+    );
+    Ok(())
+}
+
 #[test]
 fn entry_only_menu_retains_internal_routes_diagnostics_and_import_conflicts() -> Result<(), String>
 {
