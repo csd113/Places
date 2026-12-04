@@ -1,0 +1,20 @@
+{
+  "package_version": "1.0.0",
+  "schema": "places-project",
+  "project_format": 1,
+  "id": "room_1796361104654",
+  "name": "Backrooms LAN Test",
+  "entry_level": "room_1796361104654",
+  "levels": [
+    {
+      "id": "room_1796361104654",
+      "source": "levels/room_1796361104654.json",
+      "display_name": "Switch Hall"
+    },
+    {
+      "id": "mirror-office",
+      "source": "levels/mirror-office.json",
+      "display_name": "Mirror Office"
+    }
+  ]
+}
