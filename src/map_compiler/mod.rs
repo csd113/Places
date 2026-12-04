@@ -1328,6 +1328,7 @@ impl CaptureContext {
             entry: crate::engine::loader::LevelEntry {
                 id: level.id.clone(),
                 name: level.name.clone(),
+                retained_file: None,
                 author: level.author.clone(),
                 source_type: crate::engine::loader::LevelSourceType::Bundled,
                 path: PathBuf::new(),

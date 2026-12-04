@@ -4987,7 +4987,7 @@ impl FrameLoop<'_> {
         self.ui_state.current_map = self
             .current_level
             .as_ref()
-            .map(|world| world.level.name.clone());
+            .map(|world| world.display_name().to_owned());
         self.update_local_game_description();
         // The first committed world is the menu background; the normal menu
         // may be revealed from now on. It is also the fallback a later
@@ -5894,6 +5894,7 @@ fn menu_entry() -> Result<loader::LevelEntry, String> {
     Ok(loader::LevelEntry {
         id: "places_menu".to_string(),
         name: "A few places, all at once".to_string(),
+        retained_file: None,
         author: "Places".to_string(),
         source_type: loader::LevelSourceType::Bundled,
         path: crate::engine::paths::assets()?.join("shared/menu/scene.bin"),

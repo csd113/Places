@@ -1,6 +1,7 @@
 //! Installed-level discovery, material resolution and transactional import.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -13,7 +14,7 @@ use crate::engine::materials::{
     MaterialTable, PackMaterials, RawImage, TextureCache, resolve_materials,
 };
 use crate::engine::package::archive::{cleanup_failed_write, create_temporary};
-use crate::engine::package::world::OpenedPackage;
+use crate::engine::package::world::{self, OpenedPackage};
 use crate::engine::props::catalog::PropCatalog;
 
 #[cfg(test)]
@@ -110,8 +111,91 @@ struct MetadataReceipt {
 const MAX_METADATA_RECEIPTS: usize = 64;
 const MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
 type MetadataCache = std::collections::BTreeMap<PathBuf, Arc<MetadataReceipt>>;
-type DiscoveryOwners =
-    std::collections::BTreeMap<(String, Option<String>), std::collections::BTreeSet<PathBuf>>;
+type PackageScope = (String, Option<String>);
+type DiscoveryOwners = std::collections::BTreeMap<PackageScope, BTreeSet<PathBuf>>;
+
+struct DiscoveredMap {
+    path: PathBuf,
+    scope: PackageScope,
+    entries: Vec<(LevelEntry, bool)>,
+    metadata: MetadataReceipt,
+}
+
+impl DiscoveredMap {
+    fn new(
+        path: PathBuf,
+        source_type: LevelSourceType,
+        result: world::DiscoveredPackage,
+        retained_file: Option<Arc<world::PackageFileIdentity>>,
+    ) -> Self {
+        let (opened, package_index, identity) = result;
+        let scope = (
+            opened.manifest.package_id.to_ascii_lowercase(),
+            package_index
+                .is_none()
+                .then(|| opened.manifest.id.to_ascii_lowercase()),
+        );
+        let entry = LevelEntry {
+            id: opened.level.id,
+            name: opened.level.name,
+            author: opened.level.author,
+            source_type,
+            path: path.clone(),
+            retained_file,
+        };
+        let project = package_index.map(|index| index.project);
+        let entries = if let Some(index) = &project {
+            index
+                .levels
+                .iter()
+                .map(|level| {
+                    let mut item = entry.clone();
+                    item.id.clone_from(&level.id);
+                    item.name = if level.id == index.entry_level {
+                        index.name.clone()
+                    } else {
+                        let name = if level.display_name.is_empty() {
+                            &level.id
+                        } else {
+                            &level.display_name
+                        };
+                        format!("{} / {name}", index.name)
+                    };
+                    (
+                        item,
+                        !index.menu_entry_only || level.id == index.entry_level,
+                    )
+                })
+                .collect()
+        } else {
+            vec![(entry, true)]
+        };
+        Self {
+            path,
+            scope,
+            entries,
+            metadata: MetadataReceipt {
+                identity,
+                version: opened.manifest.package_version,
+                project,
+            },
+        }
+    }
+
+    fn record(
+        self,
+        discovered: &mut Vec<(LevelEntry, bool)>,
+        receipts: &mut MetadataCache,
+        owners: &mut DiscoveryOwners,
+    ) {
+        let _inserted = owners
+            .entry(self.scope)
+            .or_default()
+            .insert(self.path.clone());
+        LevelManager::retain_metadata(receipts, &self.path, &Arc::new(self.metadata));
+        discovered.extend(self.entries);
+    }
+}
 
 /// Unified level loader and package manager.
 pub struct LevelManager {
@@ -372,10 +456,9 @@ impl LevelManager {
     /// an explicit request and stays actionable. A package that does not open
     /// or validate is skipped with one warning naming the file and the reason.
     ///
-    /// Precedence: a bundled package in `assets/levels/` wins over an installed
-    /// package with the same level id, and within one directory the
-    /// deterministic `(name, id)` order decides. A duplicate id is reported,
-    /// never silently replacing a row.
+    /// Bundled and directly installed maps keep their usual precedence.
+    /// Retained LAN downloads fill gaps in the catalog, preferring the newest
+    /// release and using the digest path to break a tie.
     pub fn refresh(&mut self) {
         if let Err(error) = self.refresh_checked() {
             crate::engine::logging::info(format!("[levels] discovery stopped: {error}"));
@@ -401,6 +484,7 @@ impl LevelManager {
             &mut receipts,
             &mut owners,
         )?;
+        self.add_retained_downloads(&mut discovered, &mut receipts, &mut owners)?;
         crate::engine::resources::checkpoint()?;
         discovered.sort_by(|a, b| {
             source_rank(a.0.source_type)
@@ -484,60 +568,106 @@ impl LevelManager {
             if !crate::engine::package::is_package_path(&path) {
                 continue;
             }
-            match crate::engine::package::world::discover(&path) {
-                Ok((opened, project, identity)) => {
-                    let scope = (
-                        opened.manifest.package_id.to_ascii_lowercase(),
-                        project
-                            .is_none()
-                            .then(|| opened.manifest.id.to_ascii_lowercase()),
-                    );
-                    let _inserted = owners.entry(scope).or_default().insert(path.clone());
-                    let meta = LevelEntry {
-                        id: opened.level.id,
-                        name: opened.level.name,
-                        author: opened.level.author,
-                        source_type,
-                        path: path.clone(),
-                    };
-                    let receipt = Arc::new(MetadataReceipt {
-                        identity,
-                        version: opened.manifest.package_version,
-                        project: project.as_ref().map(|index| index.project.clone()),
-                    });
-                    Self::retain_metadata(receipts, &path, &receipt);
-                    if let Some(index) = project {
-                        for level in &index.project.levels {
-                            let mut item = meta.clone();
-                            item.id.clone_from(&level.id);
-                            item.name = if level.id == index.project.entry_level {
-                                index.project.name.clone()
-                            } else {
-                                format!(
-                                    "{} / {}",
-                                    index.project.name,
-                                    if level.display_name.is_empty() {
-                                        &level.id
-                                    } else {
-                                        &level.display_name
-                                    }
-                                )
-                            };
-                            discovered.push((
-                                item,
-                                !index.project.menu_entry_only
-                                    || level.id == index.project.entry_level,
-                            ));
-                        }
-                    } else {
-                        discovered.push((meta, true));
-                    }
-                }
+            match world::discover(&path) {
+                Ok(package) => DiscoveredMap::new(path, source_type, package, None)
+                    .record(discovered, receipts, owners),
                 Err(error) => {
                     crate::engine::resources::checkpoint()?;
                     Self::report_skipped_level(&path, &error);
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn add_retained_downloads(
+        &self,
+        discovered: &mut Vec<(LevelEntry, bool)>,
+        receipts: &mut MetadataCache,
+        owners: &mut DiscoveryOwners,
+    ) -> Result<(), String> {
+        use crate::engine::package::archive::{RETAINED_DOWNLOADS, visit_retained_downloads};
+        use crate::engine::resources::{self, DecodeBudget};
+        use std::time::Duration;
+
+        const MAX_RETAINED_ROWS: usize = 1024;
+        const MAX_RETAINED_DECODED: u64 = 128 * 1024 * 1024;
+        const MAX_RETAINED_SCAN_TIME: Duration = Duration::from_secs(2);
+
+        let budget = DecodeBudget::for_catalog_scan(MAX_RETAINED_SCAN_TIME, MAX_RETAINED_DECODED);
+        let mut rows = 0_usize;
+        let mut retained = Vec::new();
+        let result = {
+            let _scope = resources::enter(Some(Arc::clone(&budget)));
+            visit_retained_downloads(&self.levels_dir, |path, file| {
+                if budget.scan_budget_exhausted() {
+                    return Ok(false);
+                }
+                match world::discover_retained(file) {
+                    Ok((package, identity)) if !budget.scan_budget_exhausted() => {
+                        let candidate = DiscoveredMap::new(
+                            path,
+                            LevelSourceType::Installed,
+                            package,
+                            Some(identity),
+                        );
+                        rows = rows.saturating_add(candidate.entries.len());
+                        if rows > MAX_RETAINED_ROWS {
+                            return Ok(false);
+                        }
+                        retained.push(candidate);
+                    }
+                    Ok(_) => return Ok(false),
+                    Err(_) if budget.scan_budget_exhausted() => return Ok(false),
+                    Err(error) => {
+                        resources::checkpoint()?;
+                        Self::report_skipped_level(&path, &error);
+                    }
+                }
+                Ok(true)
+            })
+        };
+        let directory = self.levels_dir.join(RETAINED_DOWNLOADS);
+        match result {
+            Ok(true) => Self::report_skipped_level(
+                &directory,
+                "Retained map listing reached its scan limit",
+            ),
+            Ok(false) => {}
+            Err(error) => {
+                resources::checkpoint()?;
+                Self::report_skipped_level(&directory, &error);
+                return Ok(());
+            }
+        }
+        // Keep one complete package per ownership scope. In particular a LAN
+        // copy must not make an existing ordinary project ambiguous.
+        retained.sort_by(|a, b| {
+            b.metadata
+                .version
+                .cmp(&a.metadata.version)
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        let mut used_ids: BTreeSet<_> = discovered
+            .iter()
+            .map(|(entry, _)| entry.id.to_ascii_lowercase())
+            .collect();
+        for candidate in retained {
+            if owners.contains_key(&candidate.scope)
+                || candidate
+                    .entries
+                    .iter()
+                    .any(|(entry, _)| used_ids.contains(&entry.id.to_ascii_lowercase()))
+            {
+                continue;
+            }
+            used_ids.extend(
+                candidate
+                    .entries
+                    .iter()
+                    .map(|(entry, _)| entry.id.to_ascii_lowercase()),
+            );
+            candidate.record(discovered, receipts, owners);
         }
         Ok(())
     }
@@ -686,12 +816,13 @@ impl LevelManager {
     /// Returns a message when the package cannot be opened, its manifest or
     /// semantics fail validation, or the entry names a missing file.
     pub fn load_level(&self, entry: &LevelEntry) -> Result<LoadedLevel, String> {
-        let result = match entry.source_type {
-            LevelSourceType::Bundled | LevelSourceType::Installed => {
-                crate::engine::package::world::open_level(&entry.path, &entry.id)
-                    .and_then(|opened| self.assembled_level(entry.clone(), opened))
-            }
+        let opened = if entry.retained_file.is_some() {
+            world::PackageRevision::inspect_entry(entry)
+                .and_then(|(revision, _)| revision.open_level(&entry.path, &entry.id))
+        } else {
+            world::open_level(&entry.path, &entry.id)
         };
+        let result = opened.and_then(|package| self.assembled_level(entry.clone(), package));
         // Resolution has finished (or failed); only bounded optional cache
         // ownership remains. A successful level keeps its own image Arcs.
         self.texture_cache.borrow_mut().begin_level();
@@ -824,6 +955,7 @@ impl LevelManager {
                 author: opened.level.author,
                 source_type: LevelSourceType::Installed,
                 path: plan.target,
+                retained_file: None,
             },
             outcome: plan.outcome,
         })

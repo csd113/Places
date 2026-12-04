@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 const MIB: u64 = 1024 * 1024;
 
@@ -53,6 +54,7 @@ pub struct DecodeBudget {
     refused: AtomicBool,
     reserved: AtomicU64,
     limit: u64,
+    scan_limits: Option<(Instant, Duration, u64)>,
     #[cfg(test)]
     measured_usage: Option<u64>,
 }
@@ -64,8 +66,32 @@ impl DecodeBudget {
             refused: AtomicBool::new(false),
             reserved: AtomicU64::new(0),
             limit: cpu_budget(),
+            scan_limits: None,
             #[cfg(test)]
             measured_usage: None,
+        })
+    }
+
+    pub(crate) fn for_catalog_scan(time: Duration, decoded: u64) -> Arc<Self> {
+        let cancelled = current().map_or_else(
+            || Arc::new(AtomicBool::new(false)),
+            |budget| Arc::clone(&budget.cancelled),
+        );
+        Arc::new(Self {
+            cancelled,
+            decoded: AtomicU64::new(0),
+            refused: AtomicBool::new(false),
+            reserved: AtomicU64::new(0),
+            limit: cpu_budget(),
+            scan_limits: Some((Instant::now(), time, decoded)),
+            #[cfg(test)]
+            measured_usage: None,
+        })
+    }
+
+    pub(crate) fn scan_budget_exhausted(&self) -> bool {
+        self.scan_limits.is_some_and(|(started, time, bytes)| {
+            started.elapsed() >= time || self.decoded.load(Ordering::Relaxed) >= bytes
         })
     }
 
@@ -77,6 +103,7 @@ impl DecodeBudget {
             refused: AtomicBool::new(false),
             reserved: AtomicU64::new(0),
             limit,
+            scan_limits: None,
             measured_usage: Some(0),
         })
     }
@@ -113,6 +140,7 @@ pub fn checkpoint() -> Result<(), String> {
     CURRENT.with(|current| {
         if let Some(budget) = current.borrow().as_ref() {
             if budget.cancelled.load(Ordering::Relaxed) { return Err("Map preparation cancelled".into()); }
+            if budget.scan_budget_exhausted() { return Err("Retained map scan reached its discovery budget".into()); }
             if budget.refused.load(Ordering::Relaxed) { return Err("Map memory budget exceeded; the current map is preserved. Return to the menu before retrying.".into()); }
         }
         Ok(())

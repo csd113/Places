@@ -13,6 +13,7 @@ fn shared_reservations_refuse_overflow_and_release_on_drop() -> Result<(), Strin
         refused: AtomicBool::new(false),
         reserved: AtomicU64::new(0),
         limit: 1024,
+        scan_limits: None,
         measured_usage: None,
     });
     budget.reserve(128, 896)?;
@@ -99,6 +100,7 @@ fn nested_semantic_allocations_refuse_without_losing_outer_cancellation() {
         refused: AtomicBool::new(false),
         reserved: AtomicU64::new(0),
         limit: 4096,
+        scan_limits: None,
         measured_usage: Some(0),
     });
     let _scope = enter(Some(Arc::clone(&budget)));
@@ -119,4 +121,21 @@ fn nested_semantic_allocations_refuse_without_losing_outer_cancellation() {
         super::checkpoint().is_err(),
         "refusal remains sticky in the worker"
     );
+}
+
+// A catalog's decoded-byte limit stops subsequent parser work without
+// exhausting the surrounding regular-world budget or using wall-clock waits.
+#[test]
+fn bounded_catalog_decode_does_not_leak_into_ordinary_admission() -> Result<(), String> {
+    let _normal = enter(Some(DecodeBudget::with_test_limit(1024)));
+    {
+        let scan = DecodeBudget::for_catalog_scan(std::time::Duration::MAX, 8);
+        let _catalog = enter(Some(Arc::clone(&scan)));
+        super::decoded(7);
+        super::checkpoint()?;
+        super::decoded(1);
+        assert!(scan.scan_budget_exhausted());
+        assert!(super::checkpoint().is_err());
+    }
+    super::checkpoint()
 }
