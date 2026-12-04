@@ -13,6 +13,7 @@ pub(super) fn read(source: Option<&Value>, field: Field) -> Value {
         | Target::Health
         | Target::Tools
         | Target::GameMode
+        | Target::ZombieHorde
         | Target::Map
         | Target::Spawn
         | Target::Defaults
@@ -70,14 +71,21 @@ pub(super) fn parse(field: Field, text: &str) -> Result<Value, String> {
                 .map_err(|_error| "Enter a list of quoted NPC IDs in brackets")?;
             serde_json::to_value(ids).map_err(|error| error.to_string())
         }
-        Kind::WholeNumber => text
-            .parse::<u16>()
-            .map(Value::from)
-            .map_err(|_error| "Enter a whole HP amount from 0 to 65535".into()),
+        Kind::WholeNumber => text.parse::<u16>().map(Value::from).map_err(|_error| {
+            if field.target == Target::ZombieHorde && field.key == "zombies_per_round" {
+                "Enter a whole number from 1 to 256".into()
+            } else {
+                "Enter a whole HP amount from 0 to 65535".into()
+            }
+        }),
         Kind::Number => {
             let number: f32 = text.parse().map_err(|_error| "Enter a finite number")?;
             if !number.is_finite() {
                 return Err("Enter a finite number".into());
+            }
+            if field.target == Target::ZombieHorde {
+                return serde_json::from_str(&number.to_string())
+                    .map_err(|_error| "Enter a finite number".into());
             }
             Ok(Value::from(number))
         }
@@ -124,6 +132,7 @@ pub(super) fn record_mut(
         | Target::Health
         | Target::Tools
         | Target::GameMode
+        | Target::ZombieHorde
         | Target::Map
         | Target::Spawn
         | Target::Defaults
