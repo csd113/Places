@@ -1187,17 +1187,16 @@ fn select_bake_backend(request: &BuildRequest) -> Result<BakeBackend, String> {
         #[cfg(target_os = "macos")]
         {
             if !request.force
-                || request.variants.as_slice() != [LightmapQuality::Full]
+                || full_bake_backend_key(request, backend).is_none()
                 || !request.capture_probes
             {
                 return Err(
-                    "metal-full-required needs --force, only the Full variant and reflection capture"
+                    "metal-full-required needs --force, the Full variant and reflection capture"
                         .into(),
                 );
             }
             progress::check_cancelled()?;
             crate::engine::lighting::transport::diagnostics::validate_bake_options(backend)?;
-            return Err(rtx_bake::strict_metal_blocker());
         }
     }
     if backend == BakeBackend::RtxFullRequired {
@@ -1447,6 +1446,7 @@ enum CapturePrefilter {
     Gpu {
         backend: wgpu::Backend,
         required: bool,
+        capture_only: bool,
     },
 }
 
@@ -1459,46 +1459,46 @@ impl CapturePrefilter {
         if requested == BakeBackend::Cpu {
             return Ok(Self::Cpu);
         }
-        if quality == LightmapQuality::Full && requested == BakeBackend::MetalFullRequired {
-            // The top-level strict Metal guard still rejects incomplete bakes before preparation.
-            return Ok(Self::Gpu {
-                backend: wgpu::Backend::Metal,
-                required: true,
-            });
-        }
-        let required =
-            quality == LightmapQuality::Full && requested == BakeBackend::RtxFullRequired;
-        if stats
-            .rtx_bake
-            .as_ref()
-            .is_some_and(RtxBakeReport::used_full_gpu)
+        let required = match (quality, requested) {
+            (LightmapQuality::Full, BakeBackend::MetalFullRequired) => Some(wgpu::Backend::Metal),
+            (LightmapQuality::Full, BakeBackend::RtxFullRequired) => Some(wgpu::Backend::Dx12),
+            _ => None,
+        };
+        let actual = match stats.lighting_backend {
+            Some(
+                LightingBakeBackend::MetalFull
+                | LightingBakeBackend::MetalFullWithCpu
+                | LightingBakeBackend::MetalCertified,
+            ) => Some(wgpu::Backend::Metal),
+            Some(LightingBakeBackend::RtxFull | LightingBakeBackend::RtxFullWithCpu) => {
+                Some(wgpu::Backend::Dx12)
+            }
+            _ => None,
+        };
+        if let Some(expected) = required
+            && actual != Some(expected)
         {
-            return Ok(Self::Gpu {
-                backend: wgpu::Backend::Dx12,
-                required,
-            });
+            return Err(format!(
+                "required {expected:?} Full reflection prefilter was not active"
+            ));
         }
-        if required {
-            return Err("required RTX full reflection prefilter was not active".into());
-        }
-        if matches!(
-            stats.lighting_backend,
-            Some(LightingBakeBackend::MetalCertified)
-        ) {
-            return Ok(Self::Gpu {
-                backend: wgpu::Backend::Metal,
-                required: false,
-            });
-        }
-        Ok(Self::Cpu)
+        Ok(actual.map_or(Self::Cpu, |backend| Self::Gpu {
+            backend,
+            required: required.is_some(),
+            capture_only: !matches!(
+                stats.lighting_backend,
+                Some(LightingBakeBackend::MetalCertified)
+            ),
+        }))
     }
 
-    const fn uses_rtx_capture(self) -> bool {
+    const fn uses_compiler_capture(self) -> bool {
         matches!(
             self,
             Self::Gpu {
-                backend: wgpu::Backend::Dx12,
+                backend: _,
                 required: _,
+                capture_only: true,
             }
         )
     }
@@ -1595,7 +1595,7 @@ impl CaptureContext {
             .as_mut()
             .ok_or("capture device is unavailable")?;
         timer.step("device");
-        renderer.set_compiler_probe_only(prefilter.uses_rtx_capture());
+        renderer.set_compiler_probe_only(prefilter.uses_compiler_capture());
         renderer.set_quality(QualityLevel::High);
         progress::stage("uploading prepared reflection scene");
         renderer.set_lightmap_quality(quality);
@@ -1653,7 +1653,12 @@ fn encode_probe_capture(
         ReflectionQuality::Off => return Err("cannot prefilter with reflections off".into()),
     };
     let mut fallback_reason = None;
-    if let CapturePrefilter::Gpu { backend, required } = prefilter {
+    if let CapturePrefilter::Gpu {
+        backend,
+        required,
+        capture_only: _,
+    } = prefilter
+    {
         let (log, device_name) = if backend == wgpu::Backend::Metal {
             ("bake-metal-capture", "Metal")
         } else {
@@ -2114,8 +2119,10 @@ fn prepare_compiler_lightmaps(
                     "[bake-backend] Full CPU fallback: {reason}"
                 ));
                 report.record_cpu_rebuild(reason);
-                if cfg!(target_os = "windows") && retry {
-                    progress::stage("preparing and baking lightmaps on CPU after RTX fallback");
+                if retry {
+                    progress::stage(
+                        "preparing and baking lightmaps on CPU after hardware fallback",
+                    );
                     drop(result);
                     result = attempt();
                 }
@@ -2151,7 +2158,7 @@ fn hardware_fill_failure<'a>(
             outcome,
             LightmapFillOutcome::Failed(LightmapFailure::RtxRequired)
         )
-        .then_some("an RTX lighting stage failed")
+        .then_some("a Full hardware lighting stage failed")
     })
 }
 
@@ -2291,11 +2298,22 @@ fn build_variant(
         }
     }
 
-    if quality == LightmapQuality::Full
-        && bake_backend == BakeBackend::RtxFullRequired
-        && build.lightmaps.is_none()
-    {
-        return Err("required RTX Full bake produced no lightmap pages".into());
+    if quality == LightmapQuality::Full && build.lightmaps.is_none() {
+        match bake_backend {
+            BakeBackend::RtxFullRequired => {
+                return Err("required RTX Full bake produced no lightmap pages".into());
+            }
+            BakeBackend::MetalFullRequired => {
+                return Err("required Metal Full bake produced no lightmap pages".into());
+            }
+            BakeBackend::Auto
+            | BakeBackend::Cpu
+            | BakeBackend::Rtx
+            | BakeBackend::RtxUnchecked
+            | BakeBackend::RtxFull => {}
+            #[cfg(target_os = "macos")]
+            BakeBackend::Metal => {}
+        }
     }
     let material_state = crate::engine::render::MaterialRenderState::from_table(materials);
     progress::check_cancelled()?;

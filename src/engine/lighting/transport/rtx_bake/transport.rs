@@ -423,24 +423,6 @@ fn transport_pipeline(gpu: &wgpu::Device, entry: &'static str) -> wgpu::ComputeP
     })
 }
 
-#[cfg(target_os = "macos")]
-pub(super) fn check_direct_pipeline(report: &mut RtxBakeReport) -> Result<(), String> {
-    let (gpu, _queue, failed) = device::open_device(report)?;
-    let validation = gpu.push_error_scope(wgpu::ErrorFilter::Validation);
-    let _pipeline = transport_pipeline(&gpu, "direct_stencil");
-    if let Some(error) = pollster::block_on(validation.pop()) {
-        return Err(format!("required Metal Full direct pipeline: {error}"));
-    }
-    if failed.load(Ordering::Relaxed) {
-        return Err("Metal device failed during Full direct pipeline creation".into());
-    }
-    crate::engine::logging::info(format_args!(
-        "[bake-metal-full] native direct pipeline ready: {}",
-        report.adapter.as_deref().unwrap_or_default()
-    ));
-    Ok(())
-}
-
 impl Compute {
     fn new(
         prepared: &[GpuReceiver],

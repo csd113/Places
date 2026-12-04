@@ -67,7 +67,8 @@ OPTIONS:
   --force             Rebuild even when the existing package is current.
   --json              Machine-readable result on stdout.
   PLACES_BAKE_BACKEND (environment): auto (default), cpu, rtx-full-required,
-                       metal-full-required, or diagnostics rtx, rtx-unchecked, rtx-full.
+                       metal-full-required, or diagnostics metal-certified (Mac),
+                       rtx, rtx-unchecked and rtx-full.
   --events            build/export/import/check/optimize: versioned NDJSON progress/result on stdout.
                       Stdin accepts {\"command\":\"cancel\"}; EOF cancels safely.
   --progress <mode>   Build feedback on stderr (default: auto). Auto redraws on
