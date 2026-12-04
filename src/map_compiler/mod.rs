@@ -89,8 +89,8 @@ use crate::engine::package::{FORMAT_VERSION, PACKAGE_EXTENSION};
 use crate::engine::quality::LightmapQuality;
 use crate::engine::quality::{QualityLevel, ReflectionQuality};
 use crate::engine::render::{
-    GEOMETRY_REVISION, LightmapBuildOptions, LightmapFillOutcome, fill_lightmaps_cancellable,
-    prepare_compiled_level_geometry,
+    GEOMETRY_REVISION, LightmapBuildOptions, LightmapFillOutcome, PreparedLightmapBuild,
+    fill_lightmaps_cancellable, prepare_compiled_level_geometry,
 };
 
 /// The compiler's product identity, for `created_by`.
@@ -2029,59 +2029,128 @@ fn check_dependencies(manifest: &Manifest, warnings: &mut Vec<String>) {
 /// `(blob name, (bytes, role))` for one variant's prepared records.
 type BlobMap = BTreeMap<String, (Vec<u8>, String)>;
 
-fn fill_compiler_lightmaps(
-    fill: impl Fn() -> LightmapFillOutcome,
+struct CompilerLightmapBuild {
+    prepared: PreparedLightmapBuild,
+    outcome: Option<LightmapFillOutcome>,
+    receipt: Option<RtxBakeReport>,
+    backend: LightingBakeBackend,
+}
+
+fn prepare_compiler_lightmaps(
+    mut prepare: impl FnMut() -> Result<PreparedLightmapBuild, String>,
     quality: LightmapQuality,
     backend: BakeBackend,
-) -> Result<
-    (
-        LightmapFillOutcome,
-        Option<RtxBakeReport>,
-        LightingBakeBackend,
-    ),
-    String,
-> {
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<CompilerLightmapBuild, String> {
     #[cfg(target_os = "macos")]
     if quality == LightmapQuality::Full && backend == BakeBackend::Metal {
+        let prepared = prepare()?;
+        report_preparation(quality, &prepared.build);
         let (outcome, actual_backend) =
-            crate::engine::lighting::transport::metal_bake::with_compiler_request(fill);
-        return Ok((outcome, None, actual_backend));
+            prepared
+                .fill
+                .as_ref()
+                .map_or((None, LightingBakeBackend::Cpu), |fill| {
+                    let (filled, actual) =
+                        crate::engine::lighting::transport::metal_bake::with_compiler_request(
+                            || fill_lightmaps_cancellable(fill, cancelled),
+                        );
+                    (Some(filled), actual)
+                });
+        return Ok(CompilerLightmapBuild {
+            prepared,
+            outcome,
+            receipt: None,
+            backend: actual_backend,
+        });
     }
 
-    let (mut outcome, mut receipt) =
-        rtx_bake::with_full_request(backend, quality == LightmapQuality::Full, &fill);
-    if let Some(report) = receipt.as_mut()
-        && !matches!(outcome, LightmapFillOutcome::Cancelled)
-    {
-        report.finish_full_transport();
-        let rtx_failure = matches!(
-            outcome,
-            LightmapFillOutcome::Failed(LightmapFailure::RtxRequired)
-        );
-        let failed_stage = report
-            .full_transport_failure()
-            .or_else(|| rtx_failure.then_some("an RTX lighting stage failed"));
+    let mut attempt = || {
+        let prepared = prepare()?;
+        report_preparation(quality, &prepared.build);
+        let outcome = prepared
+            .fill
+            .as_ref()
+            .map(|fill| fill_lightmaps_cancellable(fill, cancelled));
+        Ok::<_, String>((prepared, outcome))
+    };
+    // Probe phase geometry is prepared before the atlas fill reads the scene.
+    let (mut result, mut receipt) =
+        rtx_bake::with_full_request(backend, quality == LightmapQuality::Full, &mut attempt);
+    if let Some(report) = receipt.as_mut() {
+        let failed_stage = match &result {
+            Err(_) => report.probe_phase_failure(),
+            Ok((_, Some(outcome))) => hardware_fill_failure(report, outcome),
+            Ok(_) => None,
+        }
+        .map(str::to_owned);
         if let Some(reason) = failed_stage {
-            if backend == BakeBackend::RtxFullRequired {
-                return Err(format!("required RTX Full bake failed: {reason}"));
+            progress::check_cancelled()?;
+            if matches!(
+                backend,
+                BakeBackend::RtxFullRequired | BakeBackend::MetalFullRequired
+            ) {
+                let label = if backend == BakeBackend::MetalFullRequired {
+                    "Metal"
+                } else {
+                    "RTX"
+                };
+                return Err(format!("required {label} Full bake failed: {reason}"));
             }
             if backend == BakeBackend::Auto {
-                let retry = rtx_failure
-                    || matches!(&outcome, LightmapFillOutcome::Filled(product) if !product.lightmaps.pages.is_empty());
+                let retry = match &result {
+                    Err(_)
+                    | Ok((_, Some(LightmapFillOutcome::Failed(LightmapFailure::RtxRequired)))) => {
+                        true
+                    }
+                    Ok((_, Some(LightmapFillOutcome::Filled(product)))) => {
+                        !product.lightmaps.pages.is_empty()
+                    }
+                    Ok(_) => false,
+                };
                 crate::engine::logging::warn(format_args!(
                     "[bake-backend] Full CPU fallback: {reason}"
                 ));
-                report.record_cpu_rebuild(reason.to_string());
+                report.record_cpu_rebuild(reason);
                 if cfg!(target_os = "windows") && retry {
-                    progress::check_cancelled()?;
-                    progress::stage("baking lightmaps on CPU after RTX fallback");
-                    drop(outcome);
-                    outcome = fill();
+                    progress::stage("preparing and baking lightmaps on CPU after RTX fallback");
+                    drop(result);
+                    result = attempt();
                 }
             }
         }
     }
-    Ok((outcome, receipt, LightingBakeBackend::Cpu))
+    let (prepared, outcome) = result?;
+    let retained_receipt = outcome.as_ref().and(receipt);
+    Ok(CompilerLightmapBuild {
+        prepared,
+        outcome,
+        receipt: retained_receipt,
+        backend: LightingBakeBackend::Cpu,
+    })
+}
+
+fn hardware_fill_failure<'a>(
+    report: &'a mut RtxBakeReport,
+    outcome: &LightmapFillOutcome,
+) -> Option<&'a str> {
+    if matches!(outcome, LightmapFillOutcome::Cancelled) {
+        return None;
+    }
+    if let LightmapFillOutcome::Filled(product) = outcome
+        && !product.lightmaps.pages.is_empty()
+        && let Some(field) = product.probes.as_ref()
+    {
+        report.require_probe_phase_for_output(field.probes.len(), field.switchable_indirect.len());
+    }
+    report.finish_full_transport();
+    report.full_transport_failure().or_else(|| {
+        matches!(
+            outcome,
+            LightmapFillOutcome::Failed(LightmapFailure::RtxRequired)
+        )
+        .then_some("an RTX lighting stage failed")
+    })
 }
 
 #[expect(clippy::too_many_arguments, reason = "one cohesive variant build")] // one cohesive variant build
@@ -2106,23 +2175,27 @@ fn build_variant(
     // bytes; an edited model can never reuse stale boxes.
     let _preparation_assets =
         crate::engine::lighting::preparation_assets_scope(catalog.clone(), assets.clone());
-    let prepared =
-        prepare_compiled_level_geometry(level, catalog, assets, materials, options, cache)
-            .map_err(|error| format!("{} {error}", quality.name()))?;
+    let CompilerLightmapBuild {
+        prepared,
+        outcome: fill_outcome,
+        receipt: rtx_bake,
+        backend: cpu_or_metal,
+    } = prepare_compiler_lightmaps(
+        || {
+            prepare_compiled_level_geometry(level, catalog, assets, materials, options, cache)
+                .map_err(|error| format!("{} {error}", quality.name()))
+        },
+        quality,
+        bake_backend,
+        cancelled,
+    )?;
     let mut build = prepared.build;
     let mut capture_colours = None;
-    report_preparation(quality, &build);
     let mut lightmap_failure = None;
-    let mut rtx_bake = None;
-    let mut cpu_or_metal = LightingBakeBackend::Cpu;
-    if let Some(fill) = prepared.fill {
-        let (outcome, receipt, backend) = fill_compiler_lightmaps(
-            || fill_lightmaps_cancellable(&fill, cancelled),
-            quality,
-            bake_backend,
-        )?;
-        rtx_bake = receipt;
-        cpu_or_metal = backend;
+    if let Some(outcome) = fill_outcome {
+        let fill = prepared
+            .fill
+            .ok_or("lightmap product has no prepared request")?;
         match outcome {
             LightmapFillOutcome::Filled(product) if product.lightmaps.pages.is_empty() => {
                 // Nothing in the level wanted a chart (an empty world, or a

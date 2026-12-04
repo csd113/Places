@@ -66,6 +66,8 @@ struct SurfaceTexel {
 @group(0) @binding(9) var<storage, read_write> filtered: array<SurfaceTexel>;
 @group(0) @binding(10) var<storage, read> direct_tile: array<Light>;
 @group(0) @binding(11) var<storage, read_write> probe_activation: array<vec4<f32>>;
+@group(0) @binding(12) var<storage, read> phase_candidates: array<vec4<f32>>;
+@group(0) @binding(13) var<storage, read_write> phase_rooms: array<u32>;
 
 // Per-lane counts incur only one atomic update per receiver and category.
 var<private> counts: vec4<u32>;
@@ -1110,6 +1112,45 @@ fn probe_near_surface(point: vec3<f32>) -> u32 {
     return NEAR_ERROR;
 }
 
+fn probe_geometry_clear(origin: vec3<f32>) -> bool {
+    let near = probe_near_surface(origin);
+    atomicAdd(&counters[3], 1u);
+    if near == NEAR_ERROR {
+        atomicAdd(&counters[5], 1u);
+        return false;
+    }
+    if near == NEAR_BLOCKED {
+        atomicAdd(&counters[4], 1u);
+        return false;
+    }
+    let closed = probe_in_closed_solid(origin);
+    atomicAdd(&counters[1], 6u);
+    if closed {
+        atomicAdd(&counters[2], 1u);
+    }
+    return !closed;
+}
+
+@compute @workgroup_size(64)
+fn classify_probe_phase(@builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32) {
+    let count = params.dispatch.y;
+    if id.x >= count {
+        return;
+    }
+    let point = phase_candidates[params.dispatch.x + id.x];
+    let room = bitcast<u32>(point.w);
+    var placed = 0u;
+    if room != 0u && probe_geometry_clear(point.xyz) {
+        placed = room;
+        atomicAdd(&counters[6], 1u);
+    }
+    phase_rooms[params.recovery.w + id.x] = placed;
+    if lane == 0u {
+        atomicAdd(&counters[0], min(64u, count - id.x));
+    }
+}
+
 @compute @workgroup_size(64)
 fn prepare_probe_activation(@builtin(global_invocation_id) id: vec3<u32>,
     @builtin(local_invocation_index) lane: u32) {
@@ -1119,26 +1160,12 @@ fn prepare_probe_activation(@builtin(global_invocation_id) id: vec3<u32>,
     }
     let receiver = receivers[params.dispatch.x + id.x];
     var eligible = receiver.rotation_2.w > 0.0;
-    var fault = false;
-    if eligible {
-        let near = probe_near_surface(receiver.origin.xyz);
-        atomicAdd(&counters[3], 1u);
-        if near == NEAR_BLOCKED {
-            atomicAdd(&counters[4], 1u);
-        }
-        fault = near == NEAR_ERROR;
-        eligible = near == NEAR_CLEAR;
-    }
-    if eligible {
-        let closed = probe_in_closed_solid(receiver.origin.xyz);
-        atomicAdd(&counters[1], 6u);
-        if closed {
-            atomicAdd(&counters[2], 1u);
-            eligible = false;
-        }
+    // A selected phase already ran both geometry checks at this exact lattice position.
+    if eligible && params.selected.w == 0u {
+        eligible = probe_geometry_clear(receiver.origin.xyz);
     }
     let attenuation = water_at(receiver.origin.xyz);
-    if fault || !all(attenuation >= vec3(0.0)) || !all(attenuation <= vec3(1.0)) {
+    if !all(attenuation >= vec3(0.0)) || !all(attenuation <= vec3(1.0)) {
         atomicAdd(&counters[5], 1u);
     }
     if eligible {
