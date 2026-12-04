@@ -66,6 +66,8 @@ OPTIONS:
   --compact           build/export-project/optimize-storage: smaller lossless delivery archive.
   --force             Rebuild even when the existing package is current.
   --json              Machine-readable result on stdout.
+  PLACES_BAKE_BACKEND (environment): auto (default), cpu, rtx-full-required
+                       or the diagnostic modes rtx, rtx-unchecked, rtx-full.
   --events            build/export/import/check/optimize: versioned NDJSON progress/result on stdout.
                       Stdin accepts {\"command\":\"cancel\"}; EOF cancels safely.
   --progress <mode>   Build feedback on stderr (default: auto). Auto redraws on
@@ -524,6 +526,16 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                         variant.lightmap_pages
                     );
                 }
+                if let Some(backend) = report.full_bake_backend() {
+                    println!("  Full lighting: {}", backend.label());
+                }
+                for member in &report.project_full_lighting {
+                    println!(
+                        "  {} Full lighting: {}",
+                        member.level,
+                        member.backend.label()
+                    );
+                }
                 for warning in &report.warnings {
                     println!("  note: {warning}");
                 }
@@ -616,6 +628,9 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                         if report.rebuilt { "built" } else { "current" },
                         report.out
                     );
+                    if let Some(backend) = report.full_bake_backend() {
+                        println!("  Full lighting: {}", backend.label());
+                    }
                 }
             }
             Ok(())
@@ -651,6 +666,9 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                                 report.source,
                                 report.out
                             );
+                            if let Some(backend) = report.full_bake_backend() {
+                                println!("  Full lighting: {}", backend.label());
+                            }
                             for decision in &report.cache_decisions {
                                 println!(
                                     "  cache {} {}: {}",

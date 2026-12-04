@@ -280,7 +280,7 @@ pub(super) fn open_device(
         label: Some("Places offline RTX lightmap visibility"),
         required_features: wgpu::Features::EXPERIMENTAL_RAY_QUERY,
         required_limits: limits,
-        // SAFETY: this opt-in path exclusively uses wgpu's validated ray query
+        // SAFETY: this path exclusively uses wgpu's validated ray query
         // and safe acceleration-structure APIs. No raw driver handles,
         // unchecked modules or user-provided shader code cross this boundary.
         experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
