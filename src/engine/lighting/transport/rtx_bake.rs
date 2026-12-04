@@ -40,6 +40,15 @@ impl HardwareBackend {
             Self::Metal => cfg!(target_os = "macos"),
         }
     }
+
+    const fn full_result(self, cpu_fallback: bool) -> LightingBakeBackend {
+        match (self, cpu_fallback) {
+            (Self::Metal, false) => LightingBakeBackend::MetalFull,
+            (Self::Metal, true) => LightingBakeBackend::MetalFullWithCpu,
+            (Self::Vulkan, false) => LightingBakeBackend::RtxFull,
+            (Self::Vulkan, true) => LightingBakeBackend::RtxFullWithCpu,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
@@ -187,13 +196,11 @@ pub const BACKEND_ENV: &str = "PLACES_BAKE_BACKEND";
 
 impl BakeBackend {
     pub(crate) fn selected() -> Result<Self, String> {
-        #[cfg(target_os = "macos")]
-        let automatic = Self::Metal;
-        #[cfg(not(target_os = "macos"))]
-        let automatic = Self::Auto;
         match std::env::var(BACKEND_ENV).as_deref() {
-            Ok("" | "auto") | Err(std::env::VarError::NotPresent) => Ok(automatic),
+            Ok("" | "auto") | Err(std::env::VarError::NotPresent) => Ok(Self::Auto),
             Ok("cpu") => Ok(Self::Cpu),
+            #[cfg(target_os = "macos")]
+            Ok("metal-certified") => Ok(Self::Metal),
             Ok("rtx") => Ok(Self::Rtx),
             Ok("rtx-unchecked") => Ok(Self::RtxUnchecked),
             Ok("rtx-full") => Ok(Self::RtxFull),
@@ -207,6 +214,7 @@ impl BakeBackend {
     pub(crate) const fn cache_key(self) -> &'static str {
         match self {
             Self::Auto if cfg!(target_os = "windows") => "auto-windows-vulkan",
+            Self::Auto if cfg!(target_os = "macos") => "auto-macos-metal-full",
             Self::Auto => "auto-cpu-platform",
             Self::Cpu => "cpu",
             #[cfg(target_os = "macos")]
@@ -228,6 +236,10 @@ pub enum LightingBakeBackend {
     #[default]
     CpuFallback,
     MetalCertified,
+    #[serde(rename = "metal-ray-query-full")]
+    MetalFull,
+    #[serde(rename = "metal-ray-query-full+cpu")]
+    MetalFullWithCpu,
     #[serde(rename = "vulkan-rtx-ray-query-full")]
     RtxFull,
     #[serde(rename = "vulkan-rtx-ray-query-full+cpu")]
@@ -246,6 +258,8 @@ impl LightingBakeBackend {
             Self::Cpu => "CPU",
             Self::CpuFallback => "CPU fallback",
             Self::MetalCertified => "Metal certified direct + CPU",
+            Self::MetalFull => "Metal Full GPU transport",
+            Self::MetalFullWithCpu => "Metal Full GPU transport with CPU fallback",
             Self::RtxFull => "RTX GPU",
             Self::RtxFullWithCpu => "RTX GPU with CPU fallback",
             Self::RtxChecked => "RTX checked + CPU",
@@ -345,12 +359,6 @@ impl RtxBakeReport {
         if let Some(reason) = self.chart_water_failure.as_deref() {
             return Some(reason);
         }
-        if self.hardware == HardwareBackend::Metal {
-            if !self.has_required_probe_phase() {
-                return Some("required Metal probes have no complete applied GPU phase receipt");
-            }
-            return Some(METAL_FULL_PENDING);
-        }
         [
             &self.full_direct_fallbacks,
             &self.diffuse_fallbacks,
@@ -364,23 +372,27 @@ impl RtxBakeReport {
         .or_else(|| self.preparation_failure())
         .or(self.fallback_reason.as_deref())
         .or_else(|| {
+            (!self.has_required_probe_phase())
+                .then_some("required Metal probes have no complete applied GPU phase receipt")
+        })
+        .or_else(|| {
             self.probes
                 .iter()
                 .any(|pass| pass.probe_activation.as_ref().is_none_or(|stage| stage.gpu_water_probes == 0))
-                .then_some("RTX probes have incomplete GPU activation receipts")
+                .then_some("Full probes have incomplete GPU activation receipts")
         })
         .or_else(|| {
             self.probes
                 .iter()
                 .any(|pass| pass.probe_compression.as_ref().is_none_or(|stage| stage.gpu_pairs == 0))
-                .then_some("RTX probes have incomplete GPU compression receipts")
+                .then_some("Full probes have incomplete GPU compression receipts")
         })
         .or_else(|| {
             (self.full_direct.is_empty()
                 || self.full_direct.len() != self.indirect.len()
                 || self.full_direct.len() != self.surface_post.len()
                 || self.surface_post.len() != self.atlases.len())
-            .then_some("RTX direct, indirect, surface post and atlas receipts do not cover the same layers")
+            .then_some("Full direct, indirect, surface post and atlas receipts do not cover the same layers")
         })
         .or_else(|| {
             let traced = self.full_direct.iter().any(|layer| layer.rays > 0)
@@ -393,7 +405,7 @@ impl RtxBakeReport {
                     .surface_post
                     .iter()
                     .any(|pass| pass.denoise_rays > 0 || pass.fill_rays > 0);
-            (!traced).then_some("RTX Full lighting traced no hardware rays")
+            (!traced).then_some("Full hardware lighting traced no rays")
         })
     }
 
@@ -433,13 +445,13 @@ impl RtxBakeReport {
     pub(crate) fn finish_full_transport(&mut self) {
         if self.full_transport {
             self.backend_used = if self.full_transport_failure().is_none() {
-                LightingBakeBackend::RtxFull
+                self.hardware.full_result(false)
             } else if !self.full_direct.is_empty()
                 || !self.diffuse.is_empty()
                 || !self.probes.is_empty()
                 || !self.surface_post.is_empty()
             {
-                LightingBakeBackend::RtxFullWithCpu
+                self.hardware.full_result(true)
             } else if matches!(
                 self.backend_used,
                 LightingBakeBackend::RtxChecked | LightingBakeBackend::RtxUnchecked
@@ -475,20 +487,13 @@ impl RtxBakeReport {
     }
 
     pub(crate) fn record_reflection_fallback(&mut self, quality: &str, error: &str) {
-        self.backend_used = LightingBakeBackend::RtxFullWithCpu;
+        self.backend_used = self.hardware.full_result(true);
         self.reflection_prefilter_fallbacks
             .push(format!("{quality}: {error}"));
     }
 
     pub(crate) const fn backend_used(&self) -> LightingBakeBackend {
         self.backend_used
-    }
-
-    pub(crate) const fn used_full_gpu(&self) -> bool {
-        matches!(
-            self.backend_used,
-            LightingBakeBackend::RtxFull | LightingBakeBackend::RtxFullWithCpu
-        )
     }
 }
 
@@ -537,9 +542,6 @@ pub(super) fn prepare_chart_water(
     record(report);
     result
 }
-
-const METAL_FULL_PENDING: &str = "CPU lighting remains in shadow-density planning, receiver \
-    preparation and water attenuation, authored probe placement and targets, and vertex relighting";
 
 /// Record when the renderer's ordinary atlas plan accepts the candidate.
 pub(in crate::engine) fn note_wall_refinement() {
@@ -663,21 +665,6 @@ pub(in crate::engine::lighting) fn prepare_material_albedo(
     result
 }
 
-/// Check the native Full pipeline before refusing publication from CPU-backed preparation.
-#[cfg(target_os = "macos")]
-pub fn strict_metal_blocker() -> String {
-    let mut report = RtxBakeReport {
-        hardware: HardwareBackend::Metal,
-        full_transport: true,
-        require_full: true,
-        ..RtxBakeReport::default()
-    };
-    match transport::check_direct_pipeline(&mut report) {
-        Ok(()) => format!("required Metal Full bake cannot publish: {METAL_FULL_PENDING}"),
-        Err(error) => format!("required Metal Full device check failed: {error}"),
-    }
-}
-
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub(super) struct DirectReport {
     pub(super) rays: usize,
@@ -716,10 +703,14 @@ pub fn with_full_request<T>(
     full: bool,
     operation: impl FnOnce() -> T,
 ) -> (T, Option<RtxBakeReport>) {
-    if !full || (backend == BakeBackend::Auto && !cfg!(target_os = "windows")) {
+    if !full
+        || (backend == BakeBackend::Auto && !cfg!(any(target_os = "macos", target_os = "windows")))
+    {
         return (operation(), None);
     }
-    let hardware = if backend == BakeBackend::MetalFullRequired {
+    let hardware = if backend == BakeBackend::MetalFullRequired
+        || (backend == BakeBackend::Auto && cfg!(target_os = "macos"))
+    {
         HardwareBackend::Metal
     } else {
         HardwareBackend::Vulkan
@@ -737,7 +728,10 @@ pub fn with_full_request<T>(
     let reason = if hardware.is_native() {
         "no eligible Full base-direct stencil"
     } else {
-        "Vulkan RTX lightmap baking is only enabled on Windows"
+        match hardware {
+            HardwareBackend::Metal => "Metal Full lightmap baking is only enabled on macOS",
+            HardwareBackend::Vulkan => "Vulkan RTX lightmap baking is only enabled on Windows",
+        }
     };
     let restore = Restore(ACTIVE.with(|state| {
         state.replace(Some(RtxBakeReport {
