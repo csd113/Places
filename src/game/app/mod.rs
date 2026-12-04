@@ -12,6 +12,7 @@ pub(super) mod flashlight;
 mod item_input;
 mod item_runtime;
 mod loading;
+mod local_join;
 mod mannequin_bowling;
 mod map_import;
 mod multiplayer;
@@ -813,6 +814,7 @@ impl FrameLoop<'_> {
             self.frame();
         }
         self.stop_local_host();
+        self.stop_local_session(false);
         self.close_local_games();
         self.audio.system.clear_world();
         self.trace.record(
@@ -830,6 +832,7 @@ impl FrameLoop<'_> {
             .record("shutdown_requested", self.load_generation, "");
         while !self.loader.is_finished()
             || !self.map_import.is_finished()
+            || !self.local_session_finished()
             || self
                 .actions
                 .as_ref()
@@ -1041,9 +1044,9 @@ impl FrameLoop<'_> {
             self.apply_window_action(action);
         }
         self.apply_pending_settings();
+        self.poll_local_multiplayer();
         self.advance_loading();
         self.poll_map_import();
-        self.poll_local_multiplayer();
         // An asynchronous graphics transition (an uncached lightmap fill) can
         // finish on any frame, so the subtle status hint is refreshed every
         // frame; it is two enum checks when nothing is in flight.
@@ -1482,11 +1485,23 @@ impl FrameLoop<'_> {
 
     fn start_world_transition(&mut self, transition: &LevelTransition) -> bool {
         let level = transition.level();
-        let Some(index) = self.current_level.as_ref().and_then(|loaded| {
+        let Some(entry) = self.current_level.as_ref().and_then(|loaded| {
             self.level_manager
                 .entries()
                 .iter()
-                .position(|entry| entry.path == loaded.entry.path && entry.id == level)
+                .find(|entry| entry.path == loaded.entry.path && entry.id == level)
+                .cloned()
+                .or_else(|| {
+                    (self.multiplayer.joined_archive.as_deref()
+                        == Some(loaded.entry.path.as_path()))
+                    .then(|| {
+                        // A downloaded revision may coexist with a different Explore
+                        // package. The loader verifies this member in the active archive.
+                        let mut member = loaded.entry.clone();
+                        level.clone_into(&mut member.id);
+                        member
+                    })
+                })
         }) else {
             self.game.entities_mut().recover_elevators();
             logging::warn(format!(
@@ -1502,7 +1517,8 @@ impl FrameLoop<'_> {
                 return false;
             }
         }
-        self.load_level_at(index)
+        self.checkpoints.resume = None;
+        self.try_request_load(loading::Source::entry(entry), LoadIntent::Play)
     }
 
     /// Applies the entity runtime's render and audio commands.
@@ -3367,6 +3383,9 @@ impl FrameLoop<'_> {
             self.ui_state.pointer.invalidate();
             return;
         }
+        if self.join_menu_nav(nav) {
+            return;
+        }
         match nav {
             MenuNavEvent::Up | MenuNavEvent::Down => {
                 let up = matches!(nav, MenuNavEvent::Up);
@@ -3515,6 +3534,10 @@ impl FrameLoop<'_> {
 
     /// Activates the selected item on the current menu.
     fn activate(&mut self) {
+        if self.ui_state.local_games.join.is_some() {
+            self.activate_join_dialog();
+            return;
+        }
         if self.ui_state.resume_offer.is_some() {
             self.activate_checkpoint_offer();
             return;
@@ -3637,7 +3660,9 @@ impl FrameLoop<'_> {
     }
 
     fn unload_world_for_menu(&mut self) {
+        self.stop_local_session(self.is_local_guest());
         self.stop_local_host();
+        self.multiplayer.joined_archive = None;
         self.effective_camera = None;
         self.elevator_cargo = elevator_cargo::Ledger::default();
         self.renderer.end_transition();
@@ -3942,6 +3967,7 @@ impl FrameLoop<'_> {
         // An unload retry would then discard the live cargo and use the map spawn.
         let retry = (matches!(intent, LoadIntent::Play)
             && self.checkpoints.resume.is_none()
+            && self.multiplayer.pending_join.is_none()
             && self.elevator_arrival.is_none()
             && error.can_retry_after_unload())
         .then(|| self.load_source.clone())
@@ -4762,10 +4788,12 @@ impl FrameLoop<'_> {
         let Some(pending) = self.pending_commit.take() else {
             return;
         };
+        let generation = pending.id;
         let guard = self.checkpoints.resume.take().map(|resume| resume.package);
         game::checkpoint::PackageGuard::through_commit(guard, || {
             self.install_loaded_world(pending);
         });
+        self.local_world_committed(generation);
     }
 
     fn install_live_level(
@@ -4776,6 +4804,12 @@ impl FrameLoop<'_> {
     ) {
         // Graphics-only installs keep the provenance of the running game.
         if !matches!(intent, LoadIntent::Graphics) {
+            if self.current_level.as_ref().is_some_and(|current| {
+                current.entry.path != loaded.entry.path || current.entry.id != loaded.entry.id
+            }) || self.checkpoints.live_revision.as_ref() != Some(&revision)
+            {
+                self.cancel_pending_host_join();
+            }
             self.checkpoints.live_revision = Some(revision);
         }
         *self.current_level = Some(loaded);
@@ -5891,7 +5925,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let interrupted = diagnostics::start();
-    let result = run_player(interrupted);
+    let result = run_player(interrupted, game::multiplayer::LocalMultiplayer::new());
     let error = result.as_ref().err().map(ToString::to_string);
     if let Some(message) = error.as_deref() {
         diagnostics::show_notice("Places could not continue", message);
@@ -5923,7 +5957,10 @@ fn log_ready_catalog(manager: &loader::LevelManager) {
     perf::startup_mark("asset catalog");
 }
 
-fn run_player(interrupted: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn run_player(
+    interrupted: bool,
+    multiplayer: game::multiplayer::LocalMultiplayer,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut trace = begin_player_trace();
     let (sdl_context, video_subsystem, mut window, mut settings, mut bench) = bootstrap()?;
     diagnostics::previous_session_notice(interrupted);
@@ -6001,7 +6038,7 @@ fn run_player(interrupted: bool) -> Result<(), Box<dyn std::error::Error>> {
         fatal_error: None,
         loader: started.loader,
         map_import: map_import::MapImport::default(),
-        multiplayer: game::multiplayer::LocalMultiplayer::default(),
+        multiplayer,
         load_intent: None,
         elevator_arrival: None,
         elevator_cargo: elevator_cargo::Ledger::default(),

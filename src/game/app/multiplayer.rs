@@ -2,12 +2,17 @@
 
 use super::{AppState, Event, FrameLoop, Instant, Keycode};
 use crate::engine::logging;
-use crate::game::multiplayer::{Discovery, Host, PlayerName};
+use crate::game::multiplayer::{Discovery, Host, PlayerName, Role};
 use crate::game::ui::{LocalGames, LocalHostStatus};
 use sdl3::keyboard::Mod;
 
 impl FrameLoop<'_> {
     pub(super) fn toggle_local_host(&mut self) {
+        if self.is_local_guest() {
+            self.stop_local_session(true);
+            self.goto(AppState::MainMenu);
+            return;
+        }
         if self.multiplayer.host.is_some() {
             self.stop_local_host();
             return;
@@ -34,6 +39,15 @@ impl FrameLoop<'_> {
 
     pub(super) fn stop_local_host(&mut self) {
         self.multiplayer.host = None;
+        if self
+            .multiplayer
+            .session
+            .as_ref()
+            .is_some_and(|session| session.role() == Role::Host)
+        {
+            let graceful = matches!(self.ui_state.local_host_status, LocalHostStatus::Hosting(_));
+            self.stop_local_session(graceful);
+        }
         self.ui_state.local_host_status = LocalHostStatus::Closed;
     }
 
@@ -67,11 +81,13 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn activate_local_game(&mut self) {
+        if self.ui_state.local_games.join.is_some() {
+            self.activate_join_dialog();
+            return;
+        }
         let games = &self.ui_state.local_games;
         match games.selection.cmp(&games.entries.len()) {
-            std::cmp::Ordering::Less => self
-                .ui_state
-                .set_status("Joining will be available in a later build.", false),
+            std::cmp::Ordering::Less => self.start_local_join(),
             std::cmp::Ordering::Equal => self.search_local_games(),
             std::cmp::Ordering::Greater => self.goto(AppState::LevelSelect),
         }
@@ -79,14 +95,24 @@ impl FrameLoop<'_> {
 
     pub(super) fn poll_local_multiplayer(&mut self) {
         let now = Instant::now();
-        if let Some(host) = &mut self.multiplayer.host
-            && let Err(error) = host.poll(now)
+        let source = if self.load_intent.is_none() {
+            self.current_level
+                .as_ref()
+                .zip(self.checkpoints.live_revision.as_ref())
+                .map(|(loaded, revision)| (&loaded.entry, revision, loaded.level.name.as_str()))
+        } else {
+            None
+        };
+        if let Err(error) = self
+            .multiplayer
+            .poll_host(now, source, &self.settings.multiplayer_name)
         {
             self.stop_local_host();
             let message = format!("Local multiplayer stopped: {error}");
             logging::warn(&message);
             self.ui_state.local_host_status = LocalHostStatus::Stopped(message);
         }
+        self.poll_join_session();
         if let Some(search) = &mut self.multiplayer.discovery {
             let games = &mut self.ui_state.local_games;
             let previous_count = games.entries.len();

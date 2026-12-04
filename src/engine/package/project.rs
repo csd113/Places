@@ -330,7 +330,7 @@ pub fn validate(path: &Path, check: &impl Fn() -> Result<(), String>) -> Result<
     let (mut reader, project_index) =
         PackageReader::new_indexed(super::archive::open_file(path)?).map_err(|e| e.to_string())?;
     if let Some(index) = &project_index {
-        validate_contents(&mut reader, index, path, check)?;
+        validate_contents(&mut reader, index, check)?;
     }
     Ok(())
 }
@@ -338,11 +338,10 @@ pub fn validate(path: &Path, check: &impl Fn() -> Result<(), String>) -> Result<
 pub(super) fn validate_contents<R: Read + Seek>(
     reader: &mut PackageReader<R>,
     index: &ProjectPackage,
-    path: &Path,
     check: &impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
     super::release::admit_places_version(&index.places_version)?;
-    validate_sources(reader, index, Some(path), check)?;
+    validate_sources(reader, index, SourceAdmission::Playable, check)?;
     verify_records(reader, check)
 }
 
@@ -411,10 +410,16 @@ fn recovery_member<R: Read + Seek>(
     super::semantics::parse(text)
 }
 
+#[derive(Clone, Copy)]
+enum SourceAdmission {
+    Playable,
+    EditorRecovery,
+}
+
 fn validate_sources<R: Read + Seek>(
     reader: &mut PackageReader<R>,
     index: &ProjectPackage,
-    package_path: Option<&Path>,
+    admission: SourceAdmission,
     check: &impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
     let mut files = BTreeMap::new();
@@ -496,10 +501,11 @@ fn validate_sources<R: Read + Seek>(
             }
         }
         crate::engine::scripting::check_level(&level)?;
-        let compiled = if let Some(path) = package_path {
-            super::world::open_level(path, &record.id)?.level
-        } else {
-            recovery_member(reader, index, &record.id)?
+        let compiled = match admission {
+            SourceAdmission::Playable => {
+                super::world::admit_project_member(reader, index, &record.id)?
+            }
+            SourceAdmission::EditorRecovery => recovery_member(reader, index, &record.id)?,
         };
         validate_runtime_rules(&compiled, &level)?;
     }
@@ -708,10 +714,10 @@ fn recover_inner(
         };
         if editor {
             editor_target(&index)?;
-            validate_sources(&mut reader, &index, None, check)?;
+            validate_sources(&mut reader, &index, SourceAdmission::EditorRecovery, check)?;
             verify_records(&mut reader, check)?;
         } else {
-            validate_contents(&mut reader, &index, &staged, check)?;
+            validate_contents(&mut reader, &index, check)?;
         }
         let fingerprint = index_fingerprint(&mut reader)?;
         crate::engine::progress::stage("recovering editable source files");

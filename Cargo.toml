@@ -68,6 +68,8 @@ sha2 = "0.11.2"
 # Browser builds retain the identical serial work without native threads.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rayon = "1.12.0"
+# OS-generated, one-use invitations for LAN session admission.
+getrandom = "0.4.3"
 # Static, preloaded WAV playback; the browser target uses the engine's silent
 # backend. No streaming decoder or general-purpose async runtime is enabled.
 kira = { version = "0.12.6", default-features = false, features = ["wav", "pcm"] }
