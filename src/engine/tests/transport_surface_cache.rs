@@ -33,7 +33,7 @@ fn cached_surface_preserves_hit_coordinates_at_boundaries() -> Result<(), String
             height: 5,
         },
     )];
-    let prepared = ReceiverSet::new(&scene, &charts).map_err(|e| e.name().to_string())?;
+    let prepared = ReceiverSet::new(&scene, &charts, None).map_err(|e| e.name().to_string())?;
     let values: Vec<_> = prepared
         .receivers
         .iter()
