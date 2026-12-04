@@ -39,13 +39,34 @@ Run these passes in order, then continue with items 71 and 72. Measure live game
 
 **Failed and closed.** The Windows shop-light preflight at GPT‑6.2 Sol High produced identical edits and one-step Undo/Redo, but the paired API used 684,406 whole-task tokens versus 308,293 for Desktop Computer Use. The optimized rerun measured the Desktop arm at 306,802 tokens. Its API attempt ended before pairing or editing and spent 422,346 tokens, so it did not yield a valid optimized pair. No formal cohort ran. The API and its planned follow-ups are retired; native editor workflows remain supported.
 
-## Research only, then multiplayer
+## Research only
 
 ### Follow-up: Rust 1.100 feature review
 **Research only.** Verify the exact Rust 1.100 stability and platform/toolchain requirements for the never type (`!`), allocator-aware collections (`Allocator`, `Vec`, `Box`), and the proposed `core::mem::DropGuard` helper against official release notes and API stability attributes. Check the latest Places toolchain pin and only recommend APIs actually usable on it. Identify concrete call sites, compare existing patterns, and explain what to adopt, defer, or skip. Favor simplification for impossible branches and cleanup paths. For custom allocation, identify measured allocation pressure and assess ownership, failure behavior, portability, and maintenance before recommending a prototype. Do not refactor, change the Rust pin, add dependencies or start a rollout from this review.
 
-### 30. [GitHub #15: Multiplayer and in-session text chat](https://github.com/csd113/Places/issues/15)
-**Deferred.** The in-game performance passes above take priority. Leave GitHub #15 open. The first multiplayer demos use the saved Mall project as the test map. Finish and validate the Mall in the editor now, but keep it unexported and do not run a full Mall light bake. This entry does not start multiplayer work. Define a bounded join/host/leave and reconnect flow, synchronize movement and visible players, choose and document the shared interactions and world state, and add in-session text chat. Validate two players together and cleanup/reconnect under latency or disconnection. Do not broaden into unrelated engine or account work.
+## Multiplayer and editor polish before demo captures
+
+Run these as separate items after Metal verification, the RTX merge and GPU-default integration. Verify each change in the native game or editor and follow the review and push steps above. Record results in chat with native PNG captures.
+
+### Multiplayer Wave
+
+Add a rebindable Wave action in Controls with an unused default binding. Play the standard `wave` clip (`Waving_Both_Arms`) once per press during active gameplay, with text entry and menus taking priority. On native Mac and Razer in the same LAN session, verify that the host and guest can each see the other player's wave on the actual player model. Check that a wave only appears within the current map and that linked travel and reconnect clear any prior wave without preventing new ones.
+
+### Explicit asset actions
+
+Keep asset browsing and tile selection separate from authored changes. Provide clear Place, Apply and Replace actions for props, materials, fixtures and doors. Show the target and any prerequisites beside the action. Verify that browsing preserves placements, Undo restores each authored change, and the editor guide matches the controls.
+
+### Build and export clarity
+
+Describe the scope and output of quick Test, Final Build and complete Export. Show field validation near its input and retain full actionable compiler errors. Verify cancellation and preservation of the original package on failure.
+
+### Complete selected names and values
+
+Show full names and numeric values for selected or focused tiles and fields. Verify keyboard and pointer access in narrow windows and at scaled UI sizes. Preserve the existing editor typography and keyboard navigation outside these controls.
+
+### Basic and Advanced control
+
+Move the existing Basic and Advanced switch to one consistently visible editor toolbar or dock location. Verify both modes and retain the existing Basic workflow.
 
 ## Documentation and standalone showcase
 
