@@ -17,6 +17,7 @@ mod local_floor;
 mod member_publication;
 pub(crate) mod room_resize;
 pub(crate) mod wall_edit;
+pub(super) mod zombie_horde;
 pub(super) use objects::array_mut as record_array_mut;
 #[cfg(test)]
 #[path = "tests/construction_generators.rs"]

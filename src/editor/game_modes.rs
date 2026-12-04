@@ -150,6 +150,26 @@ impl App {
                 }
                 .into();
             }
+            Action::SetHordeWindow {
+                wall,
+                opening,
+                exterior,
+            } => {
+                if self.selected != Some(super::document::ObjectId::Wall(wall)) {
+                    return Err("Select the window's wall again".into());
+                }
+                self.document
+                    .as_mut()
+                    .ok_or("Open a project")?
+                    .set_horde_window(wall, opening, exterior)?;
+                self.changed();
+                self.status = if exterior.is_some() {
+                    "Horde window designated."
+                } else {
+                    "Designation removed. Linked spawns are unassigned."
+                }
+                .into();
+            }
             Action::NewGameMode => {
                 let doc = self.document.as_mut().ok_or("Open a project")?;
                 let mut mode = GameMode::from_level(doc.level());
