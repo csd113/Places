@@ -48,9 +48,9 @@ fn zombie_horde_links_follow_opening_identity_and_leave_ordinary_windows_unchang
     let opening = north.openings.last_mut().ok_or("missing window")?;
     opening.offset = 1.25;
     assert!(!same_authored_links(&source, &read(&reordered)?));
-    let north = reordered.walls.last_mut().ok_or("missing wall")?;
-    let opening = north.openings.last_mut().ok_or("missing window")?;
-    opening.horde_entry = None;
+    let unlinked_wall = reordered.walls.last_mut().ok_or("missing wall")?;
+    let unlinked_opening = unlinked_wall.openings.last_mut().ok_or("missing window")?;
+    unlinked_opening.horde_entry = None;
     let error = read(&reordered).err().ok_or("dangling link was accepted")?;
     assert!(error.contains("links to unknown entry 'north'"), "{error}");
     Ok(())
@@ -153,25 +153,28 @@ fn zombie_horde_invalid_ids_use_bounded_diagnostics() -> Result<(), String> {
 fn zombie_horde_recovery_rejects_duplicate_and_ineligible_designations() -> Result<(), String> {
     let (_, editable) = read_level_source(LEVEL.as_bytes())?;
     let mut recovered = editable.clone();
-    let wall = recovered.walls.first_mut().ok_or("missing wall")?;
-    let target = wall.openings.first().ok_or("missing designated window")?;
-    wall.openings.push(target.clone());
+    let duplicate_wall = recovered.walls.first_mut().ok_or("missing wall")?;
+    let designated = duplicate_wall
+        .openings
+        .first()
+        .ok_or("missing designated window")?;
+    duplicate_wall.openings.push(designated.clone());
     assert!(!same_authored_links(&recovered, &editable));
     let wall = recovered.walls.first_mut().ok_or("missing wall")?;
     drop(wall.openings.pop());
-    let target = wall
+    let glazed_window = wall
         .openings
         .first_mut()
         .ok_or("missing designated window")?;
-    target.glass = Some("core:glass".into());
+    glazed_window.glass = Some("core:glass".into());
     assert!(!same_authored_links(&recovered, &editable));
-    let target = recovered
+    let arched_window = recovered
         .walls
         .first_mut()
-        .and_then(|wall| wall.openings.first_mut())
+        .and_then(|candidate| candidate.openings.first_mut())
         .ok_or("missing designated window")?;
-    target.glass = None;
-    target.shape = crate::engine::level::OpeningShape::Arch;
+    arched_window.glass = None;
+    arched_window.shape = crate::engine::level::OpeningShape::Arch;
     assert!(!same_authored_links(&recovered, &editable));
     Ok(())
 }

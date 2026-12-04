@@ -205,21 +205,8 @@ impl Document {
                 .or_insert_with(|| json!({}))
                 .as_object_mut()
                 .ok_or("Invalid map settings")?,
-            Target::Presentation | Target::Fog => raw
-                .as_object_mut()
-                .ok_or("Invalid map")?
-                .entry("environment")
-                .or_insert_with(|| json!({}))
-                .as_object_mut()
-                .ok_or("Invalid environment")?
-                .entry(if field.target == Target::Fog {
-                    "fog"
-                } else {
-                    "presentation"
-                })
-                .or_insert_with(|| json!({}))
-                .as_object_mut()
-                .ok_or("Invalid atmosphere")?,
+            Target::Presentation => atmosphere_record(&mut raw, "presentation")?,
+            Target::Fog => atmosphere_record(&mut raw, "fog")?,
             Target::Identity
             | Target::Object
             | Target::Physics
@@ -398,6 +385,22 @@ impl Document {
         drop(sources.remove(index));
         self.accept_edit(raw)
     }
+}
+
+fn atmosphere_record<'a>(
+    raw: &'a mut Value,
+    key: &str,
+) -> Result<&'a mut serde_json::Map<String, Value>, String> {
+    raw.as_object_mut()
+        .ok_or("Invalid map")?
+        .entry("environment")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or("Invalid environment")?
+        .entry(key)
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| "Invalid atmosphere".into())
 }
 
 fn set_field_value(
