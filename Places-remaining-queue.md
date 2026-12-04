@@ -50,29 +50,27 @@ Complete this immediately after the reviewed RTX merge and GPU-first preference,
 
 Build fresh packages on Mac from representative editor-authored fixtures. Verify Static and Full loading, compare matching in-game captures and GPU stage receipts, and run one final regression of the exact implementation on the Razer.
 
-## Multiplayer and editor polish before demo captures
+## [Zombie Horde map maker · GitHub #61](https://github.com/csd113/Places/issues/61)
 
-Run these as separate items after the Metal parity milestone and before demo captures. Verify each change in the native game or editor and follow the review and push steps above. Record results in chat with native PNG captures.
+Run after Metal parity and before Multiplayer Wave. Give each checkpoint one focused implementation pass and an independent Sol 6.2 Medium review of its exact diff. Verify the combined item on the Mac through the native editor and game.
+
+- [ ] Add the opt-in mode, defaults, round settings validation, and source round-trip.
+- [ ] Add Basic authoring for exterior spawns linked to designated empty window cutouts. Show the links and validate the approach and inside landing before export.
+- [ ] Add authored board slots, zombie blocking, and loose pickup-able boards that reuse the prop systems.
+- [ ] Add zombie approach, board removal, clamber and landing, one reservation per window, and a return to attacking if repair closes the gap before commitment.
+- [ ] Add inside-only snap preview and atomic repair with the same loose board. Reject invalid attempts without consuming or duplicating it.
+- [ ] Add the round controller, per-round spawn total, and authored speed and health progression and caps.
+- [ ] Give the main asset dock and contextual chooser explicit Place, Apply and Replace actions for props, materials, fixtures and doors. Keep browsing separate from authored changes and placement drafts. Show targets and prerequisites, verify Undo, and check the map authoring guide matches the controls.
+- [ ] Clarify what Test, Final Build and complete Export produce. Show field errors near their controls, retain actionable build errors, and report any partial saves accurately. Verify cancellation and package preservation.
+- [ ] Show full names and numeric values for selected or focused tiles and inspector fields. Verify keyboard and pointer access in narrow windows and at scaled UI sizes. Preserve typography and keyboard navigation outside the affected controls.
+- [ ] Move the workspace Basic and Advanced switch to one consistently visible location. Preserve both modes and the inspector’s own disclosure.
+- [ ] Author one small test scene in the native editor with both a barricaded entry and an ordinary window. Verify save, reopen, Quick Test, export and play, including repair, concurrent entry, round limits and caps, and reset. Have the independent reviewer check the native evidence.
+
+## Multiplayer before demo captures
 
 ### Multiplayer Wave
 
 Add a rebindable Wave action in Controls with an unused default binding. Play the standard `wave` clip (`Waving_Both_Arms`) once per press during active gameplay, with text entry and menus taking priority. On native Mac and Razer in the same LAN session, verify that the host and guest can each see the other player's wave on the actual player model. Check that a wave only appears within the current map and that linked travel and reconnect clear any prior wave without preventing new ones.
-
-### Explicit asset actions
-
-Keep asset browsing and tile selection separate from authored changes. Provide clear Place, Apply and Replace actions for props, materials, fixtures and doors. Show the target and any prerequisites beside the action. Verify that browsing preserves placements, Undo restores each authored change, and the editor guide matches the controls.
-
-### Build and export clarity
-
-Describe the scope and output of quick Test, Final Build and complete Export. Show field validation near its input and retain full actionable compiler errors. Verify cancellation and preservation of the original package on failure.
-
-### Complete selected names and values
-
-Show full names and numeric values for selected or focused tiles and fields. Verify keyboard and pointer access in narrow windows and at scaled UI sizes. Preserve the existing editor typography and keyboard navigation outside these controls.
-
-### Basic and Advanced control
-
-Move the existing Basic and Advanced switch to one consistently visible editor toolbar or dock location. Verify both modes and retain the existing Basic workflow.
 
 ## Documentation and standalone showcase
 
