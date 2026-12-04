@@ -1,14 +1,19 @@
 //! Reliable gameplay controls and replaceable poses on the active LAN link.
 
 use super::super::play::{ChatText, PeerPose, Pose, RegroupGrant, Visit};
+use super::super::shared_world::{Intent, MemberWorld, WorldPacket};
+use super::super::sight::MemberSight;
 use super::super::transport::PlayMessage;
 use super::{Command, Connection, Control, Role, SessionEvent, SourceMap, Worker};
-use std::sync::Mutex;
+use crate::engine::entities::SharedLighting;
+use std::collections::{BTreeSet, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const HEARTBEAT: Duration = Duration::from_secs(2);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(12);
 const POSE_INTERVAL: Duration = Duration::from_millis(33);
+const WORLD_INTERVAL: Duration = Duration::from_millis(30);
 
 #[derive(Default)]
 pub(super) struct Poses {
@@ -61,6 +66,9 @@ impl Worker {
     ) -> Result<(), String> {
         let mut game = ActiveGame::new(role, package);
         connection.use_gameplay_poll()?;
+        if role == Role::Host {
+            game.peer_world_entered(self)?;
+        }
         let mut contact = Instant::now();
         let mut ping = contact;
         while contact.elapsed() < IDLE_TIMEOUT {
@@ -88,10 +96,15 @@ struct ActiveGame<'a> {
     local: Visit,
     peer: Visit,
     last_pose: Instant,
+    last_world: Instant,
     regroup: RegroupGrant,
     all_frames: Rate,
     chat_frames: Rate,
     travel_frames: Rate,
+    world_controls: Rate,
+    world_bulk: Rate,
+    member_layouts: BTreeSet<String>,
+    sight_cache: VecDeque<(String, Arc<MemberSight>)>,
 }
 
 impl ActiveGame<'_> {
@@ -103,10 +116,15 @@ impl ActiveGame<'_> {
             local: Visit::new(member.clone()),
             peer: Visit::new(member.clone()),
             last_pose: Instant::now(),
+            last_world: Instant::now(),
             regroup: RegroupGrant::Idle,
             all_frames: Rate::new(96),
             chat_frames: Rate::new(5),
             travel_frames: Rate::new(8),
+            world_controls: Rate::new(12),
+            world_bulk: Rate::new(48),
+            member_layouts: BTreeSet::new(),
+            sight_cache: VecDeque::new(),
         }
     }
 
@@ -132,6 +150,12 @@ impl ActiveGame<'_> {
                 connection.play(PlayMessage::Pose { pose })?;
                 self.last_pose = Instant::now();
             }
+        }
+        if self.last_world.elapsed() >= WORLD_INTERVAL
+            && let Ok(command) = worker.world_requests.try_recv()
+        {
+            self.send_command(worker, connection, command)?;
+            self.last_world = Instant::now();
         }
         Ok(true)
     }
@@ -165,11 +189,42 @@ impl ActiveGame<'_> {
             Command::DeclineRegroup if self.role == Role::Guest && self.regroup.decline() => {
                 PlayMessage::RegroupDeclined
             }
+            Command::WorldIntent { member, intent }
+                if self.role == Role::Guest && self.local.settled() == Some(member.as_str()) =>
+            {
+                PlayMessage::World {
+                    packet: WorldPacket::Intent {
+                        epoch: self.local.epoch(),
+                        intent,
+                    },
+                }
+            }
+            Command::WorldState {
+                member,
+                epoch,
+                frame,
+            } if self.role == Role::Host
+                && self.peer.settled() == Some(member.as_str())
+                && self.peer.epoch() == epoch =>
+            {
+                PlayMessage::World {
+                    packet: WorldPacket::State { epoch, frame },
+                }
+            }
             Command::Download(_)
             | Command::Ready
             | Command::Leave
             | Command::Regroup
-            | Command::DeclineRegroup => return Ok(()),
+            | Command::DeclineRegroup
+            | Command::WorldIntent {
+                member: _,
+                intent: _,
+            }
+            | Command::WorldState {
+                member: _,
+                epoch: _,
+                frame: _,
+            } => return Ok(()),
         };
         connection.play(event)
     }
@@ -180,7 +235,14 @@ impl ActiveGame<'_> {
         connection: &mut Connection<'_>,
         control: Control,
     ) -> Result<bool, String> {
-        self.all_frames.accept()?;
+        if !matches!(
+            control,
+            Control::Play {
+                event: PlayMessage::World { packet: _ }
+            }
+        ) {
+            self.all_frames.accept()?;
+        }
         match control {
             Control::Play { event } => self.receive_event(worker, connection, event)?,
             Control::Ping => connection.send(&Control::Pong)?,
@@ -250,10 +312,16 @@ impl ActiveGame<'_> {
                 }
                 worker.poses.replace_peer(None);
                 self.peer.depart(self.package, member, regroup)?;
+                if self.role == Role::Host {
+                    worker.emit(SessionEvent::WorldDeparted)?;
+                }
             }
             PlayMessage::Arrived { member } => {
                 self.travel_frames.accept()?;
                 self.peer.arrive(member)?;
+                if self.role == Role::Host {
+                    self.peer_world_entered(worker)?;
+                }
             }
             PlayMessage::Regroup if self.role == Role::Host => {
                 self.travel_frames.accept()?;
@@ -280,6 +348,7 @@ impl ActiveGame<'_> {
                     .receive_reply(member.as_deref(), self.peer.settled())?;
                 worker.emit(SessionEvent::Regroup(member))?;
             }
+            PlayMessage::World { packet } => self.receive_world(worker, packet)?,
             PlayMessage::Regroup
             | PlayMessage::RegroupTo { member: _ }
             | PlayMessage::RegroupDeclined => {
@@ -287,6 +356,94 @@ impl ActiveGame<'_> {
             }
         }
         Ok(())
+    }
+
+    fn receive_world(&mut self, worker: &Worker, packet: WorldPacket) -> Result<(), String> {
+        match packet {
+            WorldPacket::Intent { epoch, intent }
+                if self.role == Role::Host && epoch == self.peer.epoch() && intent.valid() =>
+            {
+                if matches!(
+                    intent,
+                    Intent::Motion {
+                        slot: _,
+                        version: _,
+                        body: _,
+                        released: false
+                    }
+                ) {
+                    self.world_bulk.accept()?;
+                } else {
+                    self.world_controls.accept()?;
+                }
+                let member = self
+                    .peer
+                    .settled()
+                    .ok_or("Shared interaction during travel")?;
+                worker.emit(SessionEvent::WorldIntent {
+                    member: member.into(),
+                    intent,
+                })
+            }
+            WorldPacket::State { epoch, frame }
+                if self.role == Role::Guest && epoch <= self.local.epoch() && frame.valid() =>
+            {
+                if frame.is_snapshot_or_delta() {
+                    self.world_bulk.accept()?;
+                } else {
+                    self.world_controls.accept()?;
+                }
+                if epoch == self.local.epoch()
+                    && let Some(member) = self.local.settled()
+                {
+                    worker.emit(SessionEvent::WorldState {
+                        member: member.into(),
+                        epoch,
+                        frame,
+                    })?;
+                }
+                Ok(())
+            }
+            WorldPacket::Intent {
+                epoch: _,
+                intent: _,
+            }
+            | WorldPacket::State { epoch: _, frame: _ } => {
+                Err("Invalid shared multiplayer world packet".into())
+            }
+        }
+    }
+
+    fn peer_world_entered(&mut self, worker: &Worker) -> Result<(), String> {
+        let member = self.peer.settled().ok_or("A shared map is not ready")?;
+        let (layout, sight) =
+            if let Some((_, sight)) = self.sight_cache.iter().find(|(name, _)| name == member) {
+                (None, Arc::clone(sight))
+            } else {
+                let opened = self
+                    .package
+                    .revision
+                    .open_related_level(&self.package.entry.path, member)?;
+                let (lighting, targets) = SharedLighting::inspect_interactions(&opened.level);
+                let sight = Arc::new(MemberSight::prepare(&opened.level, &lighting, targets)?);
+                let layout = if self.member_layouts.insert(member.into()) {
+                    Some(Box::new(MemberWorld::new(&opened.level, lighting)?))
+                } else {
+                    None
+                };
+                if self.sight_cache.len() >= 2 {
+                    drop(self.sight_cache.pop_front());
+                }
+                self.sight_cache
+                    .push_back((member.into(), Arc::clone(&sight)));
+                (layout, sight)
+            };
+        worker.emit(SessionEvent::WorldEntered {
+            member: member.into(),
+            epoch: self.peer.epoch(),
+            layout,
+            sight,
+        })
     }
 
     fn accept_regroup(&mut self, member: &str) -> Result<(), String> {

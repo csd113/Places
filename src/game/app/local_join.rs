@@ -20,6 +20,7 @@ impl FrameLoop<'_> {
         );
         match result {
             Ok(()) => {
+                self.multiplayer.world.local_epoch = 0;
                 self.ui_state.local_games.searching = false;
                 self.ui_state.clear_status();
                 self.show_join_stage(JoinStage::Contacting);
@@ -111,7 +112,9 @@ impl FrameLoop<'_> {
         if let Some(session) = &mut self.multiplayer.session
             && !session.stopping()
         {
+            let role = session.role();
             session.stop(graceful);
+            self.shared_link_closed(role);
         }
         self.multiplayer.presence.clear(self.renderer);
     }
@@ -180,16 +183,11 @@ impl FrameLoop<'_> {
             SessionEvent::Connected(peer) if !stopping => {
                 let name = peer.name.clone();
                 self.multiplayer.presence.peer = Some(peer);
-                self.ui_state.local_host_status = match role {
-                    Role::Host => LocalHostStatus::Hosting(name),
-                    Role::Guest => {
-                        self.close_local_games();
-                        self.goto(AppState::Playing);
-                        LocalHostStatus::Guest(name)
-                    }
-                };
-                logging::info("[multiplayer] local guest joined");
-                self.trace_world("multiplayer_connected");
+                if role == Role::Host {
+                    self.ui_state.local_host_status = LocalHostStatus::Hosting(name);
+                    logging::info("[multiplayer] local guest joined");
+                    self.trace_world("multiplayer_connected");
+                }
             }
             SessionEvent::Chat(text) if !stopping => {
                 self.multiplayer.presence.chat_received(&text);
@@ -198,12 +196,54 @@ impl FrameLoop<'_> {
             SessionEvent::Regroup(member) if !stopping => {
                 self.apply_local_regroup(member.as_deref());
             }
+            SessionEvent::WorldIntent { member, intent } if !stopping => {
+                self.apply_shared_intent(&member, intent);
+            }
+            SessionEvent::WorldState {
+                member,
+                epoch,
+                frame,
+            } if !stopping => {
+                self.apply_shared_frame(member, epoch, frame);
+            }
+            SessionEvent::WorldEntered {
+                member,
+                epoch,
+                layout,
+                sight,
+            } if !stopping => {
+                match self
+                    .multiplayer
+                    .world
+                    .arrival(member, epoch, layout.map(|world| *world))
+                {
+                    Ok(()) => self.multiplayer.world.guest_sight = Some(sight),
+                    Err(error) => self.local_gameplay_error(error),
+                }
+            }
+            SessionEvent::WorldDeparted if !stopping => self.shared_departed_guest(),
             SessionEvent::Consent(_)
             | SessionEvent::Verifying
             | SessionEvent::Package(_)
             | SessionEvent::Connected(_)
             | SessionEvent::Chat(_)
-            | SessionEvent::Regroup(_) => {}
+            | SessionEvent::Regroup(_)
+            | SessionEvent::WorldIntent {
+                member: _,
+                intent: _,
+            }
+            | SessionEvent::WorldState {
+                member: _,
+                epoch: _,
+                frame: _,
+            }
+            | SessionEvent::WorldEntered {
+                member: _,
+                epoch: _,
+                layout: _,
+                sight: _,
+            }
+            | SessionEvent::WorldDeparted => {}
         }
     }
 
@@ -259,6 +299,7 @@ impl FrameLoop<'_> {
 
     fn local_session_ended(&mut self, role: Role, stopping: bool, result: Result<(), String>) {
         self.multiplayer.session = None;
+        self.shared_link_closed(role);
         let traveling_guest = role == Role::Guest && self.multiplayer.presence.travel.is_some();
         self.multiplayer.presence.clear(self.renderer);
         let was_loading = self.multiplayer.pending_join.take().is_some();
@@ -290,6 +331,31 @@ impl FrameLoop<'_> {
                     }
                 }
             }
+        }
+    }
+
+    fn shared_link_closed(&mut self, role: Role) {
+        match role {
+            Role::Host => self.shared_departed_guest(),
+            Role::Guest => self.clear_shared_guest_world(),
+        }
+    }
+
+    pub(super) fn shared_guest_ready(&mut self) {
+        if !matches!(self.ui_state.local_host_status, LocalHostStatus::Joining) {
+            return;
+        }
+        if let Some(name) = self
+            .multiplayer
+            .presence
+            .peer
+            .as_ref()
+            .map(|peer| peer.name.clone())
+        {
+            self.close_local_games();
+            self.goto(AppState::Playing);
+            self.ui_state.local_host_status = LocalHostStatus::Guest(name);
+            self.trace_world("multiplayer_connected");
         }
     }
 

@@ -26,9 +26,21 @@ impl FrameLoop<'_> {
             self.ui_state.set_status("Load a map before hosting.", true);
             return;
         };
+        let layout = match self.shared_host_layout(&loaded.level) {
+            Ok(world) => world,
+            Err(error) => {
+                self.ui_state.set_status(error, true);
+                return;
+            }
+        };
         match Host::open(&self.settings.multiplayer_name, &loaded.level.name) {
             Ok(host) => {
                 self.multiplayer.host = Some(host);
+                let _previous = self
+                    .multiplayer
+                    .world
+                    .members
+                    .insert(loaded.level.id.clone(), layout);
                 self.ui_state.local_host_status = LocalHostStatus::Open;
             }
             Err(error) => self
@@ -38,7 +50,7 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn stop_local_host(&mut self) {
-        self.multiplayer.host = None;
+        let was_hosting = self.multiplayer.host.take().is_some();
         if self
             .multiplayer
             .session
@@ -47,6 +59,10 @@ impl FrameLoop<'_> {
         {
             let graceful = matches!(self.ui_state.local_host_status, LocalHostStatus::Hosting(_));
             self.stop_local_session(graceful);
+        }
+        if was_hosting {
+            self.shared_departed_guest();
+            self.multiplayer.world.members.clear();
         }
         self.ui_state.local_host_status = LocalHostStatus::Closed;
     }

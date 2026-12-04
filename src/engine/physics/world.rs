@@ -1,8 +1,10 @@
 //! Bounded rigid-body solver ownership.
 
 pub mod prop_fracture;
+mod shared;
+pub use shared::{SharedBody, SharedFixedShape, SharedPickupShape};
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 use std::time::Instant;
@@ -346,6 +348,7 @@ pub(super) struct Runtime {
     pending_fracture_queries: Option<bool>,
     capture_trigger_paths: bool,
     pub entries: BTreeMap<u64, BodyEntry>,
+    shared_releases: BTreeSet<u64>,
     break_fragment_count: usize,
     pub ragdolls: BTreeMap<String, super::ragdoll::Ragdoll>,
     pub contact_aliases: std::collections::HashMap<ColliderHandle, u64>,
@@ -611,6 +614,7 @@ impl ItemWorld {
                 pending_fracture_queries: None,
                 capture_trigger_paths: self.capture_trigger_paths,
                 entries: BTreeMap::new(),
+                shared_releases: BTreeSet::new(),
                 break_fragment_count: 0,
                 ragdolls: BTreeMap::new(),
                 contact_aliases: std::collections::HashMap::new(),
@@ -1440,6 +1444,7 @@ impl ItemWorld {
         runtime.update_player(player);
         runtime.update_doors(doors, interval <= 0.0);
         runtime.refresh_dirty_queries();
+        runtime.resume_shared_releases();
         if interval > 0.0 {
             runtime.activate_player_contacts();
             runtime.activate_tread_contacts();

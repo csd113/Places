@@ -47,6 +47,8 @@ mod guest_sensing;
 mod health;
 pub mod id;
 mod light_power;
+mod shared_lights;
+pub(crate) use shared_lights::{SharedLight, SharedLighting};
 pub mod npc_pistol;
 pub mod passengers;
 mod posed_actor_reset;
