@@ -103,10 +103,12 @@ impl FrameLoop<'_> {
         } else {
             None
         };
-        if let Err(error) = self
-            .multiplayer
-            .poll_host(now, source, &self.settings.multiplayer_name)
-        {
+        if let Err(error) = self.multiplayer.poll_host(
+            now,
+            source,
+            &self.settings.multiplayer_name,
+            self.settings.player_colour,
+        ) {
             self.stop_local_host();
             let message = format!("Local multiplayer stopped: {error}");
             logging::warn(&message);

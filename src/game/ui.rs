@@ -201,6 +201,12 @@ pub(super) enum LocalHostStatus {
     Stopped(String),
 }
 
+impl LocalHostStatus {
+    pub(super) const fn can_regroup(&self) -> bool {
+        matches!(self, Self::Guest(_))
+    }
+}
+
 #[derive(Debug, Clone, Hash)]
 pub(super) enum JoinStage {
     Contacting,
@@ -293,6 +299,14 @@ pub struct UiState {
 }
 
 impl UiState {
+    pub(super) const fn pause_action_count(&self) -> usize {
+        if self.local_host_status.can_regroup() {
+            PAUSE_ACTION_COUNT.saturating_add(1)
+        } else {
+            PAUSE_ACTION_COUNT
+        }
+    }
+
     #[must_use]
     pub fn new() -> Self {
         Self::default()

@@ -29,6 +29,7 @@ impl DownloadRetention {
     }
 }
 
+#[derive(Clone)]
 pub(in crate::game) struct SourceMap {
     pub(in crate::game) entry: LevelEntry,
     pub(in crate::game) revision: world::PackageRevision,

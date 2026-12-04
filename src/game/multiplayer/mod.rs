@@ -2,16 +2,21 @@
 
 mod discovery;
 mod package;
+mod play;
+mod presence;
 mod protocol;
 mod session;
 mod transport;
 
 pub(super) use discovery::{Discovery, Host};
 pub(super) use package::{DownloadRetention, ReadyPackage};
+pub(super) use play::{ChatText, Pose};
+pub(super) use presence::{Presence, RegroupRequest};
 pub(super) use protocol::LocalGame;
 pub(super) use session::{Command, Role, Session, SessionEvent};
 pub(super) use transport::PackageOffer;
 
+use super::player_colour::PlayerColour;
 use serde::{Deserialize, Serialize};
 
 pub(super) struct LocalMultiplayer {
@@ -22,6 +27,7 @@ pub(super) struct LocalMultiplayer {
     pub(super) pending_join: Option<(u64, ReadyPackage)>,
     pub(super) joined_archive: Option<JoinedArchive>,
     pub(super) end_notice: Option<(u64, String)>,
+    pub(super) presence: Presence,
 }
 
 pub(super) struct JoinedArchive {
@@ -62,10 +68,16 @@ impl LocalMultiplayer {
             pending_join: None,
             joined_archive: None,
             end_notice: None,
+            presence: Presence::default(),
         }
     }
 
-    pub(super) fn start_guest(&mut self, game: LocalGame, name: PlayerName) -> Result<(), String> {
+    pub(super) fn start_guest(
+        &mut self,
+        game: LocalGame,
+        name: PlayerName,
+        colour: PlayerColour,
+    ) -> Result<(), String> {
         if self.session.is_some() {
             return Err("The previous local connection is closing. Try again shortly.".into());
         }
@@ -74,7 +86,7 @@ impl LocalMultiplayer {
             .as_ref()
             .map_err(Clone::clone)?
             .clone();
-        self.session = Some(Session::guest(game, name, location)?);
+        self.session = Some(Session::guest(game, name, colour, location)?);
         self.discovery = None;
         Ok(())
     }
@@ -88,6 +100,7 @@ impl LocalMultiplayer {
             &str,
         )>,
         name: &PlayerName,
+        colour: PlayerColour,
     ) -> Result<(), String> {
         if let Some(host) = &mut self.host
             && let Some(incoming) = host
@@ -101,7 +114,7 @@ impl LocalMultiplayer {
                 entry: offered,
                 revision: revision.clone(),
             };
-            self.session = Some(Session::host(incoming, name.clone(), map)?);
+            self.session = Some(Session::host(incoming, name.clone(), colour, map)?);
         }
         Ok(())
     }

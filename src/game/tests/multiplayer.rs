@@ -1,8 +1,10 @@
 use super::PlayerName;
+use super::play::{CHAT_BYTES, ChatText, Colours, RegroupGrant, Visit};
 use super::protocol::{
     LocalGame, PACKET_BYTES, decode_offer, decode_probe, encode_offer, encode_probe,
 };
-use super::transport::is_frame_length_valid;
+use super::transport::{PlayMessage, is_frame_length_valid};
+use crate::game::player_colour::PlayerColour;
 use std::net::{Ipv4Addr, SocketAddrV4};
 
 // A fixed-size datagram fixture protects version matching, request correlation
@@ -48,4 +50,86 @@ fn session_frame_sizes_are_bounded_before_reading() {
         "empty data could stall the transfer"
     );
     assert!(!is_frame_length_valid(0, 1), "unknown frame kind accepted");
+}
+
+// Beyond the frame length, bytes from an active peer must stay within the
+// game's glyph set and the mannequin's finite world-space presentation budget.
+#[test]
+fn active_peer_chat_and_pose_respect_gameplay_bounds() -> Result<(), String> {
+    let chat = "x".repeat(CHAT_BYTES);
+    assert!(ChatText::parse(&chat).is_some());
+    assert!(ChatText::parse(&format!("{chat}!")).is_none());
+    assert!(ChatText::parse("one\ntwo").is_none());
+    assert!(ChatText::parse("   ").is_none());
+
+    let decode = |height: f32| -> Result<bool, String> {
+        let packet = serde_json::json!({"kind":"pose", "pose": {
+            "feet":[0.0_f32, height, 2.0_f32], "yaw":0.5_f32, "speed":2.0_f32, "stance":"walking"
+        }});
+        let event = serde_json::from_value(packet).map_err(|error| error.to_string())?;
+        let PlayMessage::Pose { pose } = event else {
+            return Err("test pose did not decode".into());
+        };
+        Ok(pose.valid())
+    };
+    assert!(decode(0.0)?);
+    assert!(!decode(100_001.0)?);
+    Ok(())
+}
+
+// Matching preferences are ordinary on two clean installs. Negotiation must
+// produce distinct ephemeral tints while accepting a visible saved contrast.
+#[test]
+fn host_assigns_distinct_effective_colours() -> Result<(), String> {
+    let saved = PlayerColour::default();
+    let twins = Colours::choose(saved, saved);
+    assert_eq!(twins.host, saved);
+    assert_ne!(twins.guest, saved);
+    let pale = PlayerColour::parse("#D1CCBC").ok_or("fixture tint is invalid")?;
+    let pair = Colours::choose(saved, pale);
+    assert_eq!(pair.host, saved);
+    assert_eq!(pair.guest, pale);
+    Ok(())
+}
+
+// A second click can arrive on either side of the reply. Neither may replace
+// the grant before the frame loop consumes it, and a decline releases it.
+#[test]
+fn repeated_regroup_keeps_the_first_grant_until_use_or_decline() {
+    let mut grant = RegroupGrant::default();
+    assert!(grant.request());
+    assert!(!grant.request());
+    grant = RegroupGrant::Approved("annex".into());
+    assert!(!grant.request());
+    assert!(!grant.use_for("lobby"));
+    assert!(grant.use_for("annex"));
+    assert!(!grant.use_for("annex"));
+    assert!(grant.request());
+    grant = RegroupGrant::Approved("lobby".into());
+    assert!(grant.decline());
+    assert!(!grant.decline());
+    assert!(grant.request());
+}
+
+// Independent travel can reach the target before a host's regroup reply.
+// Declining that reply must still release the host's grant so a retry works.
+#[test]
+fn arrival_crossing_a_regroup_reply_can_still_release_the_host_grant() -> Result<(), String> {
+    let mut guest_grant = RegroupGrant::default();
+    assert!(guest_grant.request());
+    let mut host_grant = RegroupGrant::Approved("annex".into());
+    let arrived_guest = Visit::new("annex".into());
+    let target = Some("annex");
+    guest_grant.receive_reply(target, target)?;
+    assert_eq!(arrived_guest.settled(), target);
+    assert!(
+        guest_grant.decline(),
+        "the already-present guest must send its decline"
+    );
+    assert!(
+        host_grant.decline(),
+        "the host must accept another request after the decline"
+    );
+    assert!(guest_grant.request());
+    Ok(())
 }
