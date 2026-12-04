@@ -67,7 +67,9 @@ fn finite_filter_preserves_affine_energy_at_edges_and_across_chart_splits() -> R
             .ok_or("scene")?
             .with_chart_sample_density(vec![1.0; charts.len()])
             .ok_or("density")?;
-        let receivers = scene.receivers(&charts).map_err(|e| e.name().to_string())?;
+        let receivers = scene
+            .receivers(&charts, None)
+            .map_err(|e| e.name().to_string())?;
         for slope in [0.0, 0.25] {
             let values: Vec<_> = receivers
                 .iter()
@@ -128,7 +130,9 @@ fn balanced_filter_smooths_indirect_noise_without_spreading_direct() -> Result<(
         .ok_or("scene")?
         .with_chart_sample_density(vec![1.0])
         .ok_or("density")?;
-    let receivers = scene.receivers(&charts).map_err(|e| e.name().to_string())?;
+    let receivers = scene
+        .receivers(&charts, None)
+        .map_err(|e| e.name().to_string())?;
     let light = |energy| Accumulator {
         irradiance: [energy; 3],
         surface_light: [energy; 3],
