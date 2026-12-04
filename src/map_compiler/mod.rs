@@ -1168,6 +1168,7 @@ fn admit_build_level(
     }
     prepare_level(level, catalog.assets(), None);
     crate::engine::project::validate_level_assets(level, catalog.assets())?;
+    drop(crate::engine::level::zombie_horde::resolve_passages(level)?);
     if let Some(issue) = crate::engine::structure::clearances(level).first() {
         return Err(format!(
             "Structural clearance: room {} ceiling and room {} floor leave {:.3} m; need at least {:.2} m. Review in editor Safety; move no room automatically.",
