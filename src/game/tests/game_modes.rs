@@ -13,6 +13,7 @@ fn game_modes_override_player_speed_without_enabling_health_or_leaking_on_reset(
     custom.game_mode = Some(ModeInfo {
         name: "Fast walking".into(),
         walk_speed: 6.0,
+        ..ModeInfo::default()
     });
     let spawn = Vec3::new(15.0, EYE_HEIGHT, 30.0);
     let mut game = Game::new(spawn, 0.0, CollisionWorld::from_level(&custom));
