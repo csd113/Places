@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 use super::{LevelDef, LevelSurfaces, WallAxis, WallDef, WallOpeningDef};
 use crate::engine::entities::spawn::MAX_LEVEL_SPAWN_POINTS;
 
+mod traversal;
+pub(crate) use traversal::resolve_passages;
+
 /// Exterior face along the thickness axis (Z on X walls, X on Z walls).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -157,11 +160,7 @@ fn on_exterior(wall: &WallDef, side: ExteriorSide, [x, _, z]: [f32; 3]) -> bool 
 
 /// Called after authoring validation, at the boundary to build or play.
 pub(crate) fn validate_playable(level: &LevelDef) -> Result<(), String> {
-    if level
-        .game_mode
-        .as_ref()
-        .is_none_or(|mode| mode.zombie_horde.is_none())
-    {
+    if !enabled(level) {
         return Ok(());
     }
     if level.zombie_horde_spawns.is_empty() {
@@ -178,6 +177,13 @@ pub(crate) fn validate_playable(level: &LevelDef) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+fn enabled(level: &LevelDef) -> bool {
+    level
+        .game_mode
+        .as_ref()
+        .is_some_and(|mode| mode.zombie_horde.is_some())
 }
 
 #[derive(PartialEq)]
