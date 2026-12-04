@@ -14,6 +14,7 @@ mod item_runtime;
 mod loading;
 mod mannequin_bowling;
 mod map_import;
+mod multiplayer;
 mod ragdoll_runtime;
 mod startup;
 mod tools;
@@ -58,9 +59,6 @@ const STATE_LOG_INTERVAL: u64 = 5;
 const MAIN_MENU_ITEM_COUNT: usize = 4;
 static MENU_SHUFFLE_COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 static LAST_MENU_VIGNETTE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
-
-/// Items in the fixed pause menu: Resume, Settings, Return to Main Menu.
-const PAUSE_MENU_ITEM_COUNT: usize = 3;
 
 /// Previous index in a `len`-item cyclic list, wrapping to the last item.
 const fn menu_prev(index: usize, len: usize) -> usize {
@@ -731,6 +729,7 @@ struct FrameLoop<'a> {
     fatal_error: Option<String>,
     loader: loading::Loader,
     map_import: map_import::MapImport,
+    multiplayer: game::multiplayer::LocalMultiplayer,
     load_intent: Option<LoadIntent>,
     elevator_arrival: Option<super::elevator_transport::Arrival>,
     elevator_cargo: elevator_cargo::Ledger,
@@ -790,7 +789,8 @@ struct FrameLoop<'a> {
 
 impl FrameLoop<'_> {
     /// Requests the first world and runs the frame loop to completion.
-    fn start(&mut self, initial_entry: Option<loader::LevelEntry>, direct: bool) {
+    fn start(&mut self) {
+        let (initial_entry, direct) = initial_level(self.level_manager);
         if let Some(entry) = initial_entry {
             self.request_load(
                 loading::Source::entry(entry),
@@ -812,6 +812,8 @@ impl FrameLoop<'_> {
         while self.game.is_running() {
             self.frame();
         }
+        self.stop_local_host();
+        self.close_local_games();
         self.audio.system.clear_world();
         self.trace.record(
             "audio_shutdown",
@@ -1041,6 +1043,7 @@ impl FrameLoop<'_> {
         self.apply_pending_settings();
         self.advance_loading();
         self.poll_map_import();
+        self.poll_local_multiplayer();
         // An asynchronous graphics transition (an uncached lightmap fill) can
         // finish on any frame, so the subtle status hint is refreshed every
         // frame; it is two enum checks when nothing is in flight.
@@ -1341,7 +1344,10 @@ impl FrameLoop<'_> {
             && self.window_focused
             && matches!(
                 self.game.app_state(),
-                AppState::MainMenu | AppState::LevelSelect | AppState::Settings
+                AppState::MainMenu
+                    | AppState::LevelSelect
+                    | AppState::LocalGames
+                    | AppState::Settings
             )
     }
     fn simulation_active(&self) -> bool {
@@ -2423,7 +2429,8 @@ impl FrameLoop<'_> {
                 .set_relative_mouse_mode(self.window, desired);
         }
         let text_input = self.video_subsystem.text_input();
-        let wants_text = self.console.is_open() && self.window_focused;
+        let wants_text = (self.console.is_open() || self.ui_state.multiplayer_name_draft.is_some())
+            && self.window_focused;
         if text_input.is_active(self.window) != wants_text {
             if wants_text {
                 text_input.start(self.window);
@@ -2560,8 +2567,10 @@ impl FrameLoop<'_> {
                 }) {
                     self.ui_state.scroll_details(step);
                 } else if hit.is_some()
-                    || (matches!(state, AppState::Settings | AppState::PauseSettings)
-                        && layout.contains_scroll_area(point))
+                    || (matches!(
+                        state,
+                        AppState::Settings | AppState::PauseSettings | AppState::LocalGames
+                    ) && layout.contains_scroll_area(point))
                 {
                     self.ui_state.scroll_menu(state, step);
                 }
@@ -2672,6 +2681,10 @@ impl FrameLoop<'_> {
                 self.ui_state.scroll_menu(self.game.app_state(), direction);
             }
             ui::MenuIntent::Activate | ui::MenuIntent::Adjust(_) => {
+                if self.ui_state.multiplayer_name_draft.is_some() {
+                    self.finish_multiplayer_name_edit(clicked.index == 0);
+                    return;
+                }
                 self.ui_state
                     .select_menu_index(self.game.app_state(), clicked.index);
                 if let ui::MenuIntent::Adjust(direction) = clicked.intent {
@@ -3016,7 +3029,8 @@ impl FrameLoop<'_> {
             return true;
         }
 
-        if self.handle_graphics_key_release(event)
+        if self.handle_multiplayer_name_event(event)
+            || self.handle_graphics_key_release(event)
             || self.handle_console_event(event)
             || self.handle_menu_details_key(event)
         {
@@ -3362,22 +3376,23 @@ impl FrameLoop<'_> {
                     self.cycle_selection(up);
                 }
             }
-            MenuNavEvent::Left => {
-                if self.game.app_state() == AppState::LevelSelect {
-                    self.cycle_selection(true);
+            MenuNavEvent::Left | MenuNavEvent::Right => {
+                let left = matches!(nav, MenuNavEvent::Left);
+                if matches!(
+                    self.game.app_state(),
+                    AppState::LevelSelect | AppState::LocalGames
+                ) {
+                    self.cycle_selection(left);
                 } else {
-                    self.adjust_settings(-1);
-                }
-            }
-            MenuNavEvent::Right => {
-                if self.game.app_state() == AppState::LevelSelect {
-                    self.cycle_selection(false);
-                } else {
-                    self.adjust_settings(1);
+                    self.adjust_settings(if left { -1 } else { 1 });
                 }
             }
             MenuNavEvent::Activate => self.activate(),
             MenuNavEvent::Back => {
+                if self.game.app_state() == AppState::LocalGames {
+                    self.goto(AppState::LevelSelect);
+                    return;
+                }
                 let in_settings = matches!(
                     self.game.app_state(),
                     AppState::Settings | AppState::PauseSettings
@@ -3397,7 +3412,7 @@ impl FrameLoop<'_> {
             .ui_state
             .level_entries
             .len()
-            .saturating_add(ui::LEVEL_IMPORT_ACTIONS.len());
+            .saturating_add(ui::EXPLORE_ACTION_COUNT);
         match (self.game.app_state(), up) {
             (AppState::MainMenu, true) => {
                 self.ui_state.main_menu_idx =
@@ -3415,13 +3430,22 @@ impl FrameLoop<'_> {
                 self.ui_state.level_select_idx =
                     menu_next(self.ui_state.level_select_idx, level_count);
             }
+            (AppState::LocalGames, _) => {
+                let games = &mut self.ui_state.local_games;
+                let count = games.item_count();
+                games.selection = if up {
+                    menu_prev(games.selection, count)
+                } else {
+                    menu_next(games.selection, count)
+                };
+            }
             (AppState::Paused, true) => {
                 self.ui_state.pause_menu_idx =
-                    menu_prev(self.ui_state.pause_menu_idx, PAUSE_MENU_ITEM_COUNT);
+                    menu_prev(self.ui_state.pause_menu_idx, ui::PAUSE_ACTION_COUNT);
             }
             (AppState::Paused, false) => {
                 self.ui_state.pause_menu_idx =
-                    menu_next(self.ui_state.pause_menu_idx, PAUSE_MENU_ITEM_COUNT);
+                    menu_next(self.ui_state.pause_menu_idx, ui::PAUSE_ACTION_COUNT);
             }
             (AppState::Settings | AppState::PauseSettings, true) => {
                 let count = self
@@ -3465,6 +3489,7 @@ impl FrameLoop<'_> {
 
     /// Persists settings after a change, surfacing a failure to the player.
     fn save_settings(&mut self) {
+        self.update_local_game_description();
         if let Err(error) = self.settings.save() {
             self.ui_state
                 .set_status(settings_save_problem(&error), true);
@@ -3497,6 +3522,7 @@ impl FrameLoop<'_> {
         match self.game.app_state() {
             AppState::MainMenu => self.activate_main_menu(),
             AppState::LevelSelect => self.activate_level_select(),
+            AppState::LocalGames => self.activate_local_game(),
             AppState::Paused => self.activate_pause_menu(),
             AppState::Settings | AppState::PauseSettings => self.activate_settings(),
             AppState::Playing => {}
@@ -3523,6 +3549,7 @@ impl FrameLoop<'_> {
         );
         match action {
             SettingsAction::Save => self.save_settings(),
+            SettingsAction::EditMultiplayerName => self.edit_multiplayer_name(),
             SettingsAction::Open(next) => {
                 self.ui_state.settings_page = next;
                 self.ui_state.settings_idx = 0;
@@ -3564,6 +3591,10 @@ impl FrameLoop<'_> {
         if self.game.app_state() != state {
             self.ui_state.cancel_restore_defaults();
             self.ui_state.clear_status();
+            self.ui_state.multiplayer_name_draft = None;
+            if self.game.app_state() == AppState::LocalGames {
+                self.close_local_games();
+            }
         }
         if state == AppState::MainMenu
             && matches!(
@@ -3606,6 +3637,7 @@ impl FrameLoop<'_> {
     }
 
     fn unload_world_for_menu(&mut self) {
+        self.stop_local_host();
         self.effective_camera = None;
         self.elevator_cargo = elevator_cargo::Ledger::default();
         self.renderer.end_transition();
@@ -3677,7 +3709,7 @@ impl FrameLoop<'_> {
             self.ui_state
                 .level_entries
                 .len()
-                .saturating_add(ui::LEVEL_IMPORT_ACTIONS.len().saturating_sub(1)),
+                .saturating_add(ui::EXPLORE_ACTION_COUNT.saturating_sub(1)),
         );
         self.ui_state.keep_selection_visible(AppState::LevelSelect);
     }
@@ -3699,6 +3731,9 @@ impl FrameLoop<'_> {
                 if let Err(error) = open_import_folder() {
                     self.ui_state.set_status(error, true);
                 }
+            }
+            Ordering::Greater if selected == num_levels.saturating_add(ui::SEARCH_LOCAL_ACTION) => {
+                self.search_local_games();
             }
             Ordering::Greater => self.goto(AppState::MainMenu),
         }
@@ -4848,6 +4883,7 @@ impl FrameLoop<'_> {
             .current_level
             .as_ref()
             .map(|world| world.level.name.clone());
+        self.update_local_game_description();
         // The first committed world is the menu background; the normal menu
         // may be revealed from now on. It is also the fallback a later
         // replacement can be cancelled back to.
@@ -4939,7 +4975,7 @@ impl FrameLoop<'_> {
         }
     }
 
-    /// Pause menu: resume, open settings, or return to the main menu.
+    /// Pause menu actions for the current visit.
     fn activate_pause_menu(&mut self) {
         match self.ui_state.pause_menu_idx {
             0 => {
@@ -4955,6 +4991,7 @@ impl FrameLoop<'_> {
                 self.goto(AppState::PauseSettings);
             }
             2 => self.goto(AppState::MainMenu),
+            3 => self.toggle_local_host(),
             _ => {}
         }
     }
@@ -5287,7 +5324,10 @@ impl FrameLoop<'_> {
                 && self.startup == StartupPhase::Ready
                 && matches!(
                     self.game.app_state(),
-                    AppState::MainMenu | AppState::LevelSelect | AppState::Settings
+                    AppState::MainMenu
+                        | AppState::LevelSelect
+                        | AppState::LocalGames
+                        | AppState::Settings
                 ));
         if capture_ready {
             self.ready_frames = self.ready_frames.saturating_add(1);
@@ -5457,7 +5497,10 @@ impl FrameLoop<'_> {
                     },
                     |camera| (camera.position, camera.yaw, camera.pitch),
                 ),
-            AppState::MainMenu | AppState::LevelSelect | AppState::Settings => {
+            AppState::MainMenu
+            | AppState::LevelSelect
+            | AppState::LocalGames
+            | AppState::Settings => {
                 // Static menu background camera
                 (
                     *self.spawn_pos,
@@ -5899,7 +5942,6 @@ fn run_player(interrupted: bool) -> Result<(), Box<dyn std::error::Error>> {
     let mut game = Game::new(spawn_pos, spawn_yaw, CollisionWorld::default());
     let mut current_level = None;
     let mut display_status = DisplayStatus::default();
-    let (initial_entry, direct) = initial_level(&level_manager);
 
     // `PLACES_STATE_LOG=file.csv` records `frame,x,y,z,yaw,pitch` while the
     // game runs, so control and movement checks can assert real input results
@@ -5959,6 +6001,7 @@ fn run_player(interrupted: bool) -> Result<(), Box<dyn std::error::Error>> {
         fatal_error: None,
         loader: started.loader,
         map_import: map_import::MapImport::default(),
+        multiplayer: game::multiplayer::LocalMultiplayer::default(),
         load_intent: None,
         elevator_arrival: None,
         elevator_cargo: elevator_cargo::Ledger::default(),
@@ -5986,7 +6029,7 @@ fn run_player(interrupted: bool) -> Result<(), Box<dyn std::error::Error>> {
         effective_camera: None,
         cinematic_token: None,
     };
-    frame_loop.start(initial_entry, direct);
+    frame_loop.start();
 
     finish_player(frame_loop.fatal_error.take(), &mut bench)
 }

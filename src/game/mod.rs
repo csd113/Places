@@ -13,6 +13,7 @@ pub mod gameplay_actions;
 pub mod gameplay_runtime;
 mod health;
 pub mod input;
+mod multiplayer;
 pub mod perf_overlay;
 pub mod pickup_catalog;
 pub(crate) mod pistol;
@@ -191,6 +192,7 @@ fn player_support_top(
 pub enum AppState {
     MainMenu,
     LevelSelect,
+    LocalGames,
     Settings,
     Playing,
     Paused,
@@ -1101,6 +1103,7 @@ impl Game {
             AppState::Paused => {
                 self.set_app_state(AppState::Playing);
             }
+            AppState::LocalGames => self.set_app_state(AppState::LevelSelect),
             AppState::LevelSelect | AppState::Settings => {
                 self.set_app_state(AppState::MainMenu);
             }

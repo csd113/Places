@@ -84,13 +84,18 @@ fn large_explore_collections_keep_actions_and_selected_card_reachable() {
     );
     assert_eq!(
         empty.rows.len(),
-        4,
-        "empty collections retain the picker, folder actions and Back"
+        5,
+        "empty collections retain local search, the picker, folder actions and Back"
     );
     assert_eq!(
         empty.hit_test([40.0, 225.0]).map(|hit| hit.index),
         Some(0),
         "the visible picker must activate the first trailing action"
+    );
+    assert_eq!(
+        empty.hit_test([260.0, 36.0]).map(|hit| hit.index),
+        Some(SEARCH_LOCAL_ACTION),
+        "local search must be reachable without an installed map"
     );
 }
 
@@ -194,7 +199,7 @@ fn card_titles_and_previews_fit_and_details_retain_the_full_name() {
     assert!(
         vertices.iter().all(|v| v.pos[0] >= 30.0
             && v.pos[0] <= 458.0
-            && v.pos[1] >= 50.0
+            && v.pos[1] >= 28.0
             && v.pos[1] <= 236.0)
     );
     assert!(ui.place_details().starts_with(&name));
@@ -236,11 +241,14 @@ fn odd_grid_rows_reach_pinned_actions_and_scroll_the_selected_card() {
     assert!(ui.level_scroll > 0);
     ui.level_select_idx = 1;
     ui.move_level_row(true);
-    assert_eq!(ui.level_select_idx, 8);
+    assert_eq!(
+        ui.level_select_idx,
+        5_usize.saturating_add(SEARCH_LOCAL_ACTION)
+    );
     ui.level_entries.clear();
     ui.level_select_idx = 0;
     ui.move_level_row(true);
-    assert_eq!(ui.level_select_idx, 3);
+    assert_eq!(ui.level_select_idx, SEARCH_LOCAL_ACTION);
 }
 
 // The long warning must remain reachable and must not cover the Back button.

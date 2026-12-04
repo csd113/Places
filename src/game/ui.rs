@@ -5,6 +5,7 @@ use crate::engine::font::{get_char_uv, get_white_uv};
 use crate::engine::render::{DrawableSize, Vertex};
 use crate::game::AppState;
 use crate::game::display::{DisplayStatus, resolution_label, step_resolution};
+use crate::game::multiplayer::LocalGame;
 use crate::game::settings::{AudioVolume, KeyBindings, Settings, WindowMode};
 
 mod health;
@@ -13,7 +14,10 @@ pub use health::{
     append_flashlight_status, append_pistol_ammo, append_player_health, flashlight_status,
 };
 mod menu;
-pub(crate) use menu::{CapturedVolumeMotion, LEVEL_IMPORT_ACTIONS, level_icon_bounds};
+pub(crate) use menu::{
+    CapturedVolumeMotion, EXPLORE_ACTION_COUNT, PAUSE_ACTION_COUNT, SEARCH_LOCAL_ACTION,
+    level_icon_bounds,
+};
 mod subtitles;
 pub(crate) use subtitles::Subtitles;
 mod pointer;
@@ -67,7 +71,7 @@ impl SettingsPage {
     pub const fn item_count(self, advanced_expanded: bool) -> usize {
         match self {
             Self::Root | Self::Audio => 7,
-            Self::Player => 2,
+            Self::Display | Self::Player => 3,
             Self::Graphics => {
                 if advanced_expanded {
                     11
@@ -75,7 +79,6 @@ impl SettingsPage {
                     8
                 }
             }
-            Self::Display => 3,
             Self::Controls => KeyBindings::ACTIONS.len().saturating_add(8),
         }
     }
@@ -105,6 +108,8 @@ pub enum SettingsRowKind {
     Advanced,
     /// A player-rebindable gameplay binding.
     Binding(&'static str),
+    /// Edit the name shown to other local players.
+    MultiplayerName,
     /// A section entry that opens another page.
     Open(SettingsPage),
     /// Restore every persisted preference to its default.
@@ -151,6 +156,8 @@ pub enum SettingsAction {
     Back,
     /// Open another Settings page.
     Open(SettingsPage),
+    /// Open the Multiplayer Name editor.
+    EditMultiplayerName,
 }
 
 /// The row owns the gesture until release or focus loss, regardless of hover.
@@ -158,6 +165,28 @@ pub enum SettingsAction {
 pub(crate) struct VolumeDrag {
     control: AudioVolume,
     initial: f32,
+}
+
+#[derive(Debug, Clone, Default, Hash)]
+pub(super) struct LocalGames {
+    pub(super) entries: Vec<LocalGame>,
+    pub(super) selection: usize,
+    pub(super) searching: bool,
+    scroll: usize,
+}
+
+impl LocalGames {
+    pub(super) const fn item_count(&self) -> usize {
+        self.entries.len().saturating_add(2)
+    }
+}
+
+#[derive(Debug, Clone, Default, Hash)]
+pub(super) enum LocalHostStatus {
+    #[default]
+    Closed,
+    Open,
+    Stopped(String),
 }
 
 /// Menu selection state across screens.
@@ -206,6 +235,9 @@ pub struct UiState {
     /// The active reset prompt's selection, with Cancel as the initial choice.
     pub(crate) restore_confirmation: Option<bool>,
     pub observed_menu_beat: Option<i64>,
+    pub(super) local_games: LocalGames,
+    pub(super) local_host_status: LocalHostStatus,
+    pub(super) multiplayer_name_draft: Option<String>,
 }
 
 impl UiState {
@@ -315,6 +347,7 @@ const fn app_state_tag(state: AppState) -> u8 {
         AppState::Playing => 3,
         AppState::Paused => 4,
         AppState::PauseSettings => 5,
+        AppState::LocalGames => 6,
     }
 }
 
@@ -351,6 +384,9 @@ fn ui_signature(
     ui_state.import_directory.hash(&mut hasher);
     ui_state.current_map.hash(&mut hasher);
     ui_state.level_scroll.hash(&mut hasher);
+    ui_state.local_games.hash(&mut hasher);
+    ui_state.local_host_status.hash(&mut hasher);
+    ui_state.multiplayer_name_draft.hash(&mut hasher);
     ui_state.settings_scroll.hash(&mut hasher);
     ui_state.pointer.hover.hash(&mut hasher);
     ui_state.loading_map.hash(&mut hasher);
@@ -363,6 +399,7 @@ fn ui_signature(
     version.hash(&mut hasher);
 
     settings.player_colour.hash(&mut hasher);
+    settings.multiplayer_name.hash(&mut hasher);
     let b = &settings.bindings;
     b.forward.hash(&mut hasher);
     b.backward.hash(&mut hasher);
@@ -796,6 +833,11 @@ fn player_rows(settings: &Settings) -> Vec<SettingsRow> {
             kind: SettingsRowKind::Value(SettingsValue::PlayerColour),
         },
         SettingsRow {
+            label: "Multiplayer Name".into(),
+            value: settings.multiplayer_name.as_str().into(),
+            kind: SettingsRowKind::MultiplayerName,
+        },
+        SettingsRow {
             label: "Back".into(),
             value: String::new(),
             kind: SettingsRowKind::Back,
@@ -1056,6 +1098,7 @@ pub fn activate_settings_item(
             SettingsAction::None
         }
         SettingsRowKind::Open(section) => SettingsAction::Open(*section),
+        SettingsRowKind::MultiplayerName => SettingsAction::EditMultiplayerName,
         SettingsRowKind::RestoreDefaults => {
             ui_state.clear_status();
             ui_state.restore_confirmation = Some(false);

@@ -1,0 +1,179 @@
+//! Native menu and world lifecycle hooks for the multiplayer runtime.
+
+use super::{AppState, Event, FrameLoop, Instant, Keycode};
+use crate::engine::logging;
+use crate::game::multiplayer::{Discovery, Host, PlayerName};
+use crate::game::ui::{LocalGames, LocalHostStatus};
+use sdl3::keyboard::Mod;
+
+impl FrameLoop<'_> {
+    pub(super) fn toggle_local_host(&mut self) {
+        if self.multiplayer.host.is_some() {
+            self.stop_local_host();
+            return;
+        }
+        if self.load_intent.is_some() || self.menu_world() {
+            self.ui_state
+                .set_status("Wait until your map has loaded.", true);
+            return;
+        }
+        let Some(loaded) = self.current_level.as_ref() else {
+            self.ui_state.set_status("Load a map before hosting.", true);
+            return;
+        };
+        match Host::open(&self.settings.multiplayer_name, &loaded.level.name) {
+            Ok(host) => {
+                self.multiplayer.host = Some(host);
+                self.ui_state.local_host_status = LocalHostStatus::Open;
+            }
+            Err(error) => self
+                .ui_state
+                .set_status(format!("Could not open local multiplayer: {error}"), true),
+        }
+    }
+
+    pub(super) fn stop_local_host(&mut self) {
+        self.multiplayer.host = None;
+        self.ui_state.local_host_status = LocalHostStatus::Closed;
+    }
+
+    pub(super) fn update_local_game_description(&mut self) {
+        if let (Some(host), Some(loaded)) =
+            (&mut self.multiplayer.host, self.current_level.as_ref())
+        {
+            host.update_description(&self.settings.multiplayer_name, &loaded.level.name);
+        }
+    }
+
+    pub(super) fn search_local_games(&mut self) {
+        self.goto(AppState::LocalGames);
+        self.close_local_games();
+        self.ui_state.clear_status();
+        match Discovery::start(Instant::now()) {
+            Ok(search) => {
+                self.multiplayer.discovery = Some(search);
+                self.ui_state.local_games.searching = true;
+            }
+            Err(error) => self
+                .ui_state
+                .set_status(format!("Could not search for local games: {error}"), true),
+        }
+    }
+
+    pub(super) fn close_local_games(&mut self) {
+        self.multiplayer.discovery = None;
+        self.ui_state.local_games = LocalGames::default();
+        self.ui_state.pointer.invalidate();
+    }
+
+    pub(super) fn activate_local_game(&mut self) {
+        let games = &self.ui_state.local_games;
+        match games.selection.cmp(&games.entries.len()) {
+            std::cmp::Ordering::Less => self
+                .ui_state
+                .set_status("Joining will be available in a later build.", false),
+            std::cmp::Ordering::Equal => self.search_local_games(),
+            std::cmp::Ordering::Greater => self.goto(AppState::LevelSelect),
+        }
+    }
+
+    pub(super) fn poll_local_multiplayer(&mut self) {
+        let now = Instant::now();
+        if let Some(host) = &mut self.multiplayer.host
+            && let Err(error) = host.poll(now)
+        {
+            self.stop_local_host();
+            let message = format!("Local multiplayer stopped: {error}");
+            logging::warn(&message);
+            self.ui_state.local_host_status = LocalHostStatus::Stopped(message);
+        }
+        if let Some(search) = &mut self.multiplayer.discovery {
+            let games = &mut self.ui_state.local_games;
+            let previous_count = games.entries.len();
+            let result = search.poll(now, &mut games.entries);
+            if games.selection >= previous_count {
+                let added = games.entries.len().saturating_sub(previous_count);
+                games.selection = games.selection.saturating_add(added);
+            }
+            match result {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.multiplayer.discovery = None;
+                    games.searching = false;
+                }
+                Err(error) => {
+                    self.multiplayer.discovery = None;
+                    games.searching = false;
+                    self.ui_state
+                        .set_status(format!("Local game search stopped: {error}"), true);
+                }
+            }
+        }
+    }
+
+    pub(super) fn edit_multiplayer_name(&mut self) {
+        self.ui_state.clear_status();
+        self.ui_state.multiplayer_name_draft =
+            Some(self.settings.multiplayer_name.as_str().to_owned());
+        self.ui_state.pointer.invalidate();
+    }
+
+    pub(super) fn finish_multiplayer_name_edit(&mut self, save: bool) {
+        if !save {
+            self.ui_state.multiplayer_name_draft = None;
+        } else if let Some(name) = self
+            .ui_state
+            .multiplayer_name_draft
+            .as_deref()
+            .and_then(PlayerName::parse)
+        {
+            self.ui_state.multiplayer_name_draft = None;
+            if name != self.settings.multiplayer_name {
+                self.settings.multiplayer_name = name;
+                self.save_settings();
+            }
+        }
+    }
+
+    pub(super) fn handle_multiplayer_name_event(&mut self, event: &Event) -> bool {
+        let Some(draft) = &mut self.ui_state.multiplayer_name_draft else {
+            return false;
+        };
+        if let Event::TextInput {
+            text,
+            timestamp: _,
+            window_id: _,
+        } = event
+        {
+            PlayerName::append_input(draft, text);
+        }
+        if let Event::KeyDown {
+            keycode: Some(key),
+            keymod,
+            repeat,
+            timestamp: _,
+            window_id: _,
+            scancode: _,
+            which: _,
+            raw: _,
+        } = event
+        {
+            let command =
+                keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD | Mod::LGUIMOD | Mod::RGUIMOD);
+            if *key == Keycode::A && command {
+                draft.clear();
+            } else if *key == Keycode::V && command {
+                if let Ok(text) = self.video_subsystem.clipboard().clipboard_text() {
+                    PlayerName::append_input(draft, &text);
+                }
+            } else if *key == Keycode::Backspace {
+                let _removed = draft.pop();
+            } else if !repeat && matches!(*key, Keycode::Return | Keycode::KpEnter) {
+                self.finish_multiplayer_name_edit(true);
+            } else if !repeat && *key == Keycode::Escape {
+                self.finish_multiplayer_name_edit(false);
+            }
+        }
+        true
+    }
+}
