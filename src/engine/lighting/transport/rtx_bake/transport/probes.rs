@@ -1,8 +1,8 @@
 //! Irradiance probes use the same GPU secondary lighting and chart cache as
-//! the surface diffuse solve. Host placement and the saved probe format stay shared.
+//! the surface diffuse solve. Activation still needs the host's near-surface check.
 use super::super::super::{
-    BakedProbe, LightmapTexel, PROBE_BAKE_RAYS, ProbeLattice, ProbeLighting, ProbeSample,
-    probe_direction,
+    BVH_MAX_DEPTH, BakedProbe, LightmapTexel, PROBE_BAKE_RAYS, ProbeLattice, ProbeLighting,
+    ProbeSample, probe_direction,
 };
 use super::super::{ProbeActivationReport, ProbeCompressionReport};
 use super::{
@@ -63,7 +63,7 @@ pub(in super::super::super) fn solve(
             *slot = GpuLight::from(value);
         }
     }
-    append_probe_receivers(scene, lighting.base, lattice, cancel, &mut receivers)?;
+    let candidates = append_probe_receivers(scene, lighting.base, lattice, cancel, &mut receivers)?;
     let compute = Compute::new(
         &receivers,
         &lights,
@@ -79,14 +79,12 @@ pub(in super::super::super) fn solve(
         .probe_activation
         .as_ref()
         .ok_or("missing GPU probe activation buffer")?;
-    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-        return Err("GPU probe activation cancelled".into());
-    }
-    let gpu_water_probes = prepare_activation(&compute, activation, &params, first_index, count)?;
     let mut stats = DiffuseReport {
         setup_ms: elapsed_ms(started),
         ..DiffuseReport::default()
     };
+    let mut applied =
+        prepare_activation(&compute, activation, &params, first_index, count, cancel)?;
     let start_dispatch = Instant::now();
     let [group, _] = &compute.groups;
     for start in (0..count).step_by(usize::try_from(RECEIVERS_PER_DISPATCH).unwrap_or(1024)) {
@@ -112,7 +110,7 @@ pub(in super::super::super) fn solve(
     let (baked, compression) = compress_fields(&compute, first, count)?;
     stats.probe_compression = Some(compression);
     let activations = compute.download::<[f32; 4]>(activation)?;
-    let applied = activation_report(&activations, gpu_water_probes, count)?;
+    validate_activation(&activations, &mut applied, candidates)?;
     stats.receiver_rays = applied.active_probes.saturating_mul(PROBE_BAKE_RAYS);
     stats.probe_activation = Some(applied);
     assign_counts(&compute.download::<u32>(&compute.counters)?, &mut stats)?;
@@ -122,7 +120,16 @@ pub(in super::super::super) fn solve(
     {
         return Err("RTX probe coverage failed validation".into());
     }
+    let clearance = lighting.base.then(|| {
+        activations
+            .iter()
+            .map(|state| state[3] > 0.0)
+            .collect::<std::sync::Arc<[bool]>>()
+    });
     let output = unpack_probes(baked, activations, lattice.count())?;
+    if let Some(mask) = clearance {
+        report.base_probe_clearance = Some(mask);
+    }
     Ok((output, stats))
 }
 
@@ -166,28 +173,28 @@ fn prepare_activation(
     params: &Parameters,
     first: u32,
     count: u32,
-) -> Result<u32, String> {
+    cancel: Option<&AtomicBool>,
+) -> Result<ProbeActivationReport, String> {
+    let started = Instant::now();
     let gpu = &compute.device;
     let queue = &compute.queue;
-    let groups = count.div_ceil(ACTIVATION_WORKGROUP_SIZE);
+    let batch_size = count.min(RECEIVERS_PER_DISPATCH);
+    let groups = batch_size.div_ceil(ACTIVATION_WORKGROUP_SIZE);
     let end = first.checked_add(count).ok_or("GPU probe range overflow")?;
     let end_bytes = u64::from(end).saturating_mul(bytes::<GpuReceiver>(1));
     if count == 0
         || end_bytes > compute.receivers.size()
+        || u64::from(count).saturating_mul(bytes::<[f32; 4]>(1)) > activation.size()
         || groups > gpu.limits().max_compute_workgroups_per_dimension
     {
         return Err("GPU probe activation range is unavailable".into());
     }
-    let configuration = Parameters {
-        dispatch: [first, count, 0, 0],
-        ..*params
-    };
     let memory = gpu.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let validation = gpu.push_error_scope(wgpu::ErrorFilter::Validation);
     let pipeline = transport_pipeline(gpu, "prepare_probe_activation");
     let written = device::storage(
         gpu,
-        bytes::<u32>(1),
+        bytes::<u32>(3),
         "Probe activation count",
         Usage::STORAGE | Usage::COPY_SRC,
     );
@@ -195,6 +202,10 @@ fn prepare_activation(
         label: Some("Probe activation"),
         layout: &pipeline.get_bind_group_layout(0),
         entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: compute.acceleration.as_binding(),
+            },
             buffer_binding(1, &compute.receivers),
             buffer_binding(2, &compute.scene),
             buffer_binding(5, &compute.params),
@@ -202,17 +213,30 @@ fn prepare_activation(
             buffer_binding(11, activation),
         ],
     });
-    queue.write_buffer(&compute.params, 0, bytemuck::bytes_of(&configuration));
-    let mut encoder = gpu.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-        pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(groups, 1, 1);
+    for offset in (0..count).step_by(usize::try_from(RECEIVERS_PER_DISPATCH).unwrap_or(1024)) {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            break;
+        }
+        let batch_count = count.saturating_sub(offset).min(batch_size);
+        let mut batch = *params;
+        batch.dispatch[0] = first.saturating_add(offset);
+        batch.dispatch[1] = batch_count;
+        batch.recovery[3] = offset;
+        queue.write_buffer(&compute.params, 0, bytemuck::bytes_of(&batch));
+        let mut encoder = gpu.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(batch_count.div_ceil(ACTIVATION_WORKGROUP_SIZE), 1, 1);
+        }
+        let _submitted = queue.submit([encoder.finish()]);
     }
-    let _submitted = queue.submit([encoder.finish()]);
     let validation_error = pollster::block_on(validation.pop());
     let memory_error = pollster::block_on(memory.pop());
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err("GPU probe activation cancelled".into());
+    }
     if let Some(error) = validation_error.or(memory_error) {
         return Err(error.to_string());
     }
@@ -220,23 +244,30 @@ fn prepare_activation(
     if compute.failed.load(Ordering::Relaxed) {
         return Err("GPU device failed during probe activation".into());
     }
-    let [gpu_water_probes] = coverage.as_slice() else {
+    let &[gpu_water_probes, gpu_outward_checks, gpu_closed_probes] = coverage.as_slice() else {
         return Err("GPU probe activation count is missing".into());
     };
-    if *gpu_water_probes != count {
+    if gpu_water_probes != count {
         return Err(format!(
             "GPU probe activation wrote {gpu_water_probes} of {count} records"
         ));
     }
-    Ok(*gpu_water_probes)
+    Ok(ProbeActivationReport {
+        gpu_water_probes,
+        cpu_near_probes: count,
+        gpu_outward_checks,
+        gpu_closed_probes,
+        milliseconds: elapsed_ms(started),
+        ..ProbeActivationReport::default()
+    })
 }
 
-fn activation_report(
+fn validate_activation(
     activations: &[[f32; 4]],
-    gpu_water_probes: u32,
-    count: u32,
-) -> Result<ProbeActivationReport, String> {
-    if index(activations.len())? != count {
+    report: &mut ProbeActivationReport,
+    candidates: u32,
+) -> Result<(), String> {
+    if index(activations.len())? != report.gpu_water_probes {
         return Err("GPU probe activation readback has an incorrect record count".into());
     }
     let mut active_probes = 0_usize;
@@ -253,12 +284,14 @@ fn activation_report(
         attenuated_probes = attenuated_probes
             .saturating_add(usize::from(attenuation.iter().any(|value| *value < 1.0)));
     }
-    Ok(ProbeActivationReport {
-        gpu_water_probes,
-        cpu_clearance_probes: count,
-        active_probes,
-        attenuated_probes,
-    })
+    if report.gpu_outward_checks != candidates.saturating_mul(6)
+        || index(active_probes)?.saturating_add(report.gpu_closed_probes) != candidates
+    {
+        return Err("GPU outward probe clearance coverage failed validation".into());
+    }
+    report.active_probes = active_probes;
+    report.attenuated_probes = attenuated_probes;
+    Ok(())
 }
 
 fn compress_fields(
@@ -383,18 +416,20 @@ fn append_probe_receivers(
     lattice: ProbeLattice,
     cancel: Option<&AtomicBool>,
     receivers: &mut Vec<GpuReceiver>,
-) -> Result<(), String> {
+) -> Result<u32, String> {
+    let mut candidates = 0_u32;
     for i in 0..lattice.count() {
         if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
             return Err("RTX probe placement cancelled".into());
         }
         let point = lattice.position(i);
-        let eligible = scene.probe_is_clear(point)
+        let eligible = scene.probe_is_away_from_surfaces(point)
             && (scene.probe_target.is_empty()
                 || scene
                     .probe_target
                     .get(i)
                     .is_some_and(|target| target.room >= 0_i32));
+        candidates = candidates.saturating_add(u32::from(eligible));
         let target = if base {
             scene
                 .probe_target
@@ -410,7 +445,56 @@ fn append_probe_receivers(
             ..GpuReceiver::zeroed()
         });
     }
-    Ok(())
+    Ok(candidates)
+}
+
+fn pack_outward_order(packed: &mut SceneData, scene: &TransportScene) -> Result<[u32; 2], String> {
+    let bounds = packed.append(scene.nodes.iter().flat_map(|node| {
+        [
+            vector(node.min, f32::from_bits(node.first)),
+            vector(node.max, f32::from_bits(node.right)),
+        ]
+    }))?;
+    // Two path words cover the canonical BVH's maximum of forty child edges.
+    let mut ranks = vec![[0_u32; 4]; scene.triangles.len()];
+    let mut pending = vec![(0_u32, 0_u32, [0_u32; 2])];
+    while let Some((node_index, depth, path)) = pending.pop() {
+        let node = scene
+            .nodes
+            .get(usize::try_from(node_index).map_err(|error| error.to_string())?)
+            .ok_or("missing probe BVH node")?;
+        if node.count > 0 {
+            let first = usize::try_from(node.first).map_err(|error| error.to_string())?;
+            let end = usize::try_from(node.first.saturating_add(node.count))
+                .map_err(|error| error.to_string())?;
+            let entries = scene
+                .order
+                .get(first..end)
+                .ok_or("missing probe BVH triangles")?;
+            for (slot, &surface) in entries.iter().enumerate() {
+                let rank = ranks
+                    .get_mut(usize::try_from(surface).map_err(|error| error.to_string())?)
+                    .ok_or("missing probe BVH surface")?;
+                *rank = [path[0], path[1], node_index, index(slot)?];
+            }
+            continue;
+        }
+        if depth >= BVH_MAX_DEPTH {
+            return Err("probe BVH ordering exceeded its depth budget".into());
+        }
+        let [high, low] = path;
+        let bit = 1_u32 << 31_u32.saturating_sub(depth % 32);
+        let right = if depth < 32 {
+            [high | bit, low]
+        } else {
+            [high, low | bit]
+        };
+        let child_depth = depth.saturating_add(1);
+        pending.push((node.right, child_depth, right));
+        pending.push((node.first, child_depth, path));
+    }
+    let order = packed.append(ranks.into_iter().map(|rank| rank.map(f32::from_bits)))?;
+    Ok([bounds, order])
 }
 
 fn pack(
@@ -442,10 +526,12 @@ fn pack(
     };
     let [water, water_count, sky, _] = packed.add_water(scene, lighting.base)?;
     let materials = geometry.pack(&mut packed)?;
+    let [bounds, order] = pack_outward_order(&mut packed, scene)?;
     let directions =
         packed.append((0..PROBE_BAKE_RAYS).map(|i| vector(probe_direction(i), 0.0)))?;
     let [x, y, z] = cache.dims;
     let params = Parameters {
+        dispatch: [0, 0, bounds, order],
         surfaces,
         sources,
         selected,
@@ -466,7 +552,6 @@ fn pack(
         ],
         min_cell: vector(cache.min, cache.cell),
         sky: vector(scene.sky_radiance, 0.0),
-        ..Parameters::default()
     };
     Ok((packed, params))
 }

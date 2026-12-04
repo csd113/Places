@@ -812,6 +812,96 @@ fn probe_ray(r: Receiver, direction: vec3<f32>, scale: f32) -> vec3<f32> {
     return scene[tri + 5u].xyz * radiance * scale * r.attenuation.xyz * throughput;
 }
 
+fn legacy_box_entry(node: u32, origin: vec3<f32>, inverse: vec3<f32>) -> f32 {
+    let record = params.dispatch.z + node * 2u;
+    let a = (scene[record].xyz - origin) * inverse;
+    let b = (scene[record + 1u].xyz - origin) * inverse;
+    let low = min(a, b);
+    let high = max(a, b);
+    let entry = max(0.0, max(low.x, max(low.y, low.z)));
+    return select(FAR, entry, entry <= min(high.x, min(high.y, high.z)));
+}
+
+fn legacy_precedes(candidate: vec4<u32>, incumbent: vec4<u32>,
+    origin: vec3<f32>, inverse: vec3<f32>) -> bool {
+    if candidate.z == incumbent.z {
+        return candidate.w < incumbent.w;
+    }
+    // Find the first fork. The original tree visits the nearer child first,
+    // with left winning equal slab entries and the original order within a leaf.
+    var node = 0u;
+    for (var depth = 0u; depth < 40u; depth += 1u) {
+        let word = depth / 32u;
+        let shift = 31u - depth % 32u;
+        let a = (candidate[word] >> shift) & 1u;
+        let b = (incumbent[word] >> shift) & 1u;
+        let record = params.dispatch.z + node * 2u;
+        let left = bitcast<u32>(scene[record].w);
+        let right = bitcast<u32>(scene[record + 1u].w);
+        if a != b {
+            let left_first = legacy_box_entry(left, origin, inverse)
+                <= legacy_box_entry(right, origin, inverse);
+            return (a == 0u) == left_first;
+        }
+        node = select(left, right, a != 0u);
+    }
+    return false;
+}
+
+fn nearest_probe_face(origin: vec3<f32>, direction: vec3<f32>) -> u32 {
+    let inverse = select(direction, vec3(1.0e20), direction == vec3(0.0));
+    var distance = FAR;
+    var surface = MISS;
+    var rank = vec4<u32>(0u);
+    var query_state: ray_query;
+    // Visit opaque and alpha candidates in the same query without committing an
+    // intersection. Hardware candidate order cannot decide a coincident hit.
+    rayQueryInitialize(&query_state, geometry,
+        RayDesc(RAY_FLAG_FORCE_NO_OPAQUE, 0xffu, 0.0, FAR, origin, direction));
+    while rayQueryProceed(&query_state) {
+        let hit = rayQueryGetCandidateIntersection(&query_state);
+        if hit.kind != RAY_QUERY_INTERSECTION_TRIANGLE || hit.t <= 0.0 || hit.t > distance {
+            continue;
+        }
+        var candidate = MISS;
+        if hit.geometry_index == 0u {
+            candidate = bitcast<u32>(scene[params.materials.x + hit.primitive_index].x);
+        } else {
+            let base = material_base(hit);
+            if !is_blend(base) && alpha_coverage(hit, base) >= scene[base + 2u].w {
+                candidate = bitcast<u32>(scene[base].x);
+            }
+        }
+        if candidate == MISS {
+            continue;
+        }
+        let candidate_rank = bitcast<vec4<u32>>(scene[params.dispatch.w + candidate]);
+        if legacy_box_entry(candidate_rank.z, origin, inverse) == FAR {
+            continue;
+        }
+        if surface == MISS || hit.t < distance
+            || legacy_precedes(candidate_rank, rank, origin, inverse) {
+            distance = hit.t;
+            surface = candidate;
+            rank = candidate_rank;
+        }
+    }
+    return surface;
+}
+
+fn probe_in_closed_solid(origin: vec3<f32>) -> bool {
+    var outward = true;
+    for (var axis = 0u; axis < 6u; axis += 1u) {
+        var direction = vec3(0.0);
+        direction[axis / 2u] = select(1.0, -1.0, axis % 2u != 0u);
+        let surface = nearest_probe_face(origin, direction);
+        if surface == MISS || dot(scene[triangle_at(surface) + 1u].xyz, direction) <= 0.0 {
+            outward = false;
+        }
+    }
+    return outward;
+}
+
 @compute @workgroup_size(64)
 fn prepare_probe_activation(@builtin(global_invocation_id) id: vec3<u32>,
     @builtin(local_invocation_index) lane: u32) {
@@ -820,7 +910,17 @@ fn prepare_probe_activation(@builtin(global_invocation_id) id: vec3<u32>,
         return;
     }
     let receiver = receivers[params.dispatch.x + id.x];
-    probe_activation[id.x] = vec4(water_at(receiver.origin.xyz), receiver.rotation_2.w);
+    var eligible = receiver.rotation_2.w > 0.0;
+    if eligible {
+        let closed = probe_in_closed_solid(receiver.origin.xyz);
+        atomicAdd(&counters[1], 6u);
+        if closed {
+            atomicAdd(&counters[2], 1u);
+            eligible = false;
+        }
+    }
+    probe_activation[params.recovery.w + id.x] = vec4(water_at(receiver.origin.xyz),
+        select(0.0, 1.0, eligible));
     if lane == 0u {
         atomicAdd(&counters[0], min(64u, count - id.x));
     }
