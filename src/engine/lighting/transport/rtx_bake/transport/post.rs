@@ -5,15 +5,18 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use super::super::super::{
-    Chart, LightmapPatch, LightmapTexel, SolvedChart, chart_fill_eligibility, filter,
+    Chart, LightmapFailure, LightmapPatch, LightmapTexel, SolvedChart, chart_fill_eligibility,
+    filter,
 };
-use super::super::{SurfacePostReport, record, request};
+use super::super::{SurfacePostReport, full_transport_required, record, request};
 use super::{
-    Accumulator, AtomicBool, GpuLight, GpuReceiver, Instant, Ordering, Parameters, Pod,
+    Accumulator, Arc, AtomicBool, GpuLight, GpuReceiver, Instant, Ordering, Parameters, Pod,
     RtxBakeReport, SceneData, TransportReceiver, TransportScene, Usage, Zeroable, buffer_binding,
     bytes, device, download, elapsed_ms, index, map_copies, pipeline_and_acceleration, upload,
     vector, xyz,
 };
+
+const TEXELS_PER_TILE: usize = 65_536;
 
 mod atlas;
 pub(in crate::engine::lighting) use atlas::assemble_resident_atlas;
@@ -87,6 +90,7 @@ pub(in super::super::super) struct Resident {
     queue: wgpu::Queue,
     texels: wgpu::Buffer,
     count: usize,
+    failed: Arc<AtomicBool>,
 }
 
 fn key(charts: &[SolvedChart]) -> Option<usize> {
@@ -101,10 +105,14 @@ pub(in super::super::super) fn retain(charts: &[SolvedChart], resident: Resident
     }
 }
 
+type PostResult = (Vec<LightmapTexel>, Resident, f64, f64);
+
 pub(in super::super::super) fn process(
     input: &PostInput<'_>,
-) -> Option<(Vec<LightmapTexel>, Resident, f64, f64)> {
-    let mut report = request().filter(|report| report.full_transport)?;
+) -> Result<Option<PostResult>, LightmapFailure> {
+    let Some(mut report) = request().filter(|report| report.full_transport) else {
+        return Ok(None);
+    };
     let output = match execute(input, &mut report) {
         Ok((values, resident, stats)) => {
             let denoise = stats.planning_ms + stats.setup_ms + stats.denoise_ms;
@@ -127,7 +135,10 @@ pub(in super::super::super) fn process(
         }
     };
     record(report);
-    output
+    if output.is_none() && full_transport_required() {
+        return Err(LightmapFailure::RtxRequired);
+    }
+    Ok(output)
 }
 
 fn execute(
@@ -141,77 +152,70 @@ fn execute(
     if count == 0 || count != input.indirect.len() || count != input.direct.len() {
         return Err("unaligned RTX filter input".into());
     }
-    let (vertices, _) = device::ProofIndex::transport_geometry(input.scene)?;
-    let plan = filter::plan_taps(
-        input.scene,
-        input.charts,
-        input.receivers,
-        input.workers,
-        input.cancel,
-    )
-    .map_err(|error| error.name().to_owned())?;
-    let taps = plan
-        .into_iter()
-        .flatten()
-        .map(GpuTap::from_tap)
-        .collect::<Vec<_>>();
+    let geometry = super::materials::MaterialGeometry::new(input.scene, report)?;
+    let stencil = filter::SurfaceFilter::new(input.scene, input.charts, input.receivers);
     let mut stats = SurfacePostReport {
         planning_ms: elapsed_ms(start),
         ..SurfacePostReport::default()
     };
     let setup = Instant::now();
     let apply_fill = input.apply_fill && input.scene.receiver_target.len() == count;
-    let (packed, parameters) = pack_recovery(input, apply_fill)?;
+    let (mut packed, mut parameters) = pack_recovery(input, apply_fill)?;
+    parameters.materials = geometry.pack(&mut packed)?;
     let (device, queue, failed) = device::open_device(report)?;
-    let lights = input
-        .indirect
-        .iter()
-        .chain(input.direct)
-        .map(GpuLight::from)
-        .collect::<Vec<_>>();
-    let receivers = input
-        .receivers
-        .iter()
-        .map(|receiver| GpuReceiver {
-            position_surface: vector(receiver.position, 0.0),
-            origin: vector(receiver.ray_origin, 0.0),
-            normal: vector(receiver.normal, 0.0),
-            attenuation: vector(receiver.attenuation, 0.0),
-            ..GpuReceiver::zeroed()
-        })
-        .collect::<Vec<_>>();
-    let buffers = PostBuffers::new(&device, &packed, &lights, &receivers, &taps)?;
+    let buffers = PostBuffers::new(&device, &packed, count)?;
     let (denoise, acceleration) =
-        pipeline_and_acceleration(&device, &queue, &vertices, "denoise_surfaces")?;
-    let recovery_program = apply_fill.then(|| recovery_pipeline(&device)).transpose()?;
+        pipeline_and_acceleration(&device, &queue, &geometry, "denoise_surfaces")?;
+    drop((packed, geometry));
+    let recovery = apply_fill.then(|| recovery_pipeline(&device)).transpose()?;
+    let denoise_group = buffers.bind(&device, &denoise, &acceleration, true)?;
+    let recovery_group = recovery
+        .as_ref()
+        .map(|pipeline| buffers.bind(&device, pipeline, &acceleration, false))
+        .transpose()?;
+    buffers.upload_indirect(&device, &queue, input.indirect, input.cancel)?;
     stats.setup_ms = elapsed_ms(setup);
-    let start_denoise = Instant::now();
-    crate::engine::progress::stage("RTX filtering indirect light");
-    buffers.run(
-        &device,
-        &queue,
-        &denoise,
-        &acceleration,
-        count,
-        parameters,
-        input.cancel,
-        true,
-    )?;
-    stats.denoise_ms = elapsed_ms(start_denoise);
-    if let Some(recovery) = recovery_program.as_ref() {
-        crate::engine::progress::stage("RTX receiver recovery");
-        let start_fill = Instant::now();
-        buffers.run(
-            &device,
-            &queue,
-            recovery,
-            &acceleration,
-            count,
-            parameters,
-            input.cancel,
-            false,
-        )?;
-        stats.fill_ms = elapsed_ms(start_fill);
+    for (tile_index, receiver_tile) in input.receivers.chunks(TEXELS_PER_TILE).enumerate() {
+        check_cancel(input.cancel)?;
+        let first = tile_index.saturating_mul(TEXELS_PER_TILE);
+        let end = first.saturating_add(receiver_tile.len());
+        crate::engine::progress::stage(format!(
+            "RTX lightmap post tile {}/{}",
+            tile_index.saturating_add(1),
+            count.div_ceil(TEXELS_PER_TILE)
+        ));
+        let plan_started = Instant::now();
+        let plan = stencil
+            .plan_taps(first, receiver_tile.len(), input.workers, input.cancel)
+            .map_err(|error| error.name().to_owned())?;
+        let taps = plan
+            .into_iter()
+            .flatten()
+            .map(GpuTap::from_tap)
+            .collect::<Vec<_>>();
+        let direct = input
+            .direct
+            .get(first..end)
+            .ok_or("RTX direct tile outside input")?;
+        buffers.upload_tile(&queue, receiver_tile, direct, &taps);
+        stats.planning_ms += elapsed_ms(plan_started);
+        let mut dispatch = parameters;
+        let tile_count = index(receiver_tile.len())?;
+        dispatch.dispatch = [index(first)?, tile_count, 0, 0];
+        queue.write_buffer(&buffers.parameters, 0, bytemuck::bytes_of(&dispatch));
+        let start_denoise = Instant::now();
+        PostBuffers::run(&device, &queue, &denoise, &denoise_group, tile_count)?;
+        stats.denoise_ms += elapsed_ms(start_denoise);
+        if let Some((pipeline, group)) = recovery.as_ref().zip(recovery_group.as_ref()) {
+            let start_fill = Instant::now();
+            PostBuffers::run(&device, &queue, pipeline, group, tile_count)?;
+            stats.fill_ms += elapsed_ms(start_fill);
+        }
+        if failed.load(Ordering::Relaxed) {
+            return Err(format!(
+                "Vulkan device failed on lightmap post tile {tile_index}"
+            ));
+        }
     }
     let readback = Instant::now();
     let values = buffers.finish(&device, &queue, count, &mut stats)?;
@@ -226,6 +230,7 @@ fn execute(
             queue,
             texels: buffers.texels,
             count,
+            failed,
         },
         stats,
     ))
@@ -249,10 +254,7 @@ fn pack_recovery(
     apply_fill: bool,
 ) -> Result<(SceneData, Parameters), String> {
     let mut packed = SceneData::default();
-    let mut parameters = Parameters {
-        grid: [0, 0, 0, index(input.receivers.len())?],
-        ..Parameters::default()
-    };
+    let mut parameters = Parameters::default();
     if apply_fill {
         parameters.sources =
             packed.add_sources(input.scene, &baseline_emitters(input.scene), false, 3)?;
@@ -306,6 +308,7 @@ struct PostBuffers {
     scene: wgpu::Buffer,
     receivers: wgpu::Buffer,
     lights: wgpu::Buffer,
+    direct: wgpu::Buffer,
     taps: wgpu::Buffer,
     parameters: wgpu::Buffer,
     texels: wgpu::Buffer,
@@ -313,34 +316,56 @@ struct PostBuffers {
 }
 
 impl PostBuffers {
-    fn new(
-        gpu: &wgpu::Device,
-        scene: &SceneData,
-        lights: &[GpuLight],
-        receivers: &[GpuReceiver],
-        taps: &[GpuTap],
-    ) -> Result<Self, String> {
-        let count = receivers.len();
-        let limit = gpu.limits().max_storage_buffer_binding_size;
-        if [
-            bytes::<[f32; 4]>(scene.0.len()),
-            bytes::<GpuLight>(lights.len()),
-            bytes::<GpuReceiver>(count),
-            bytes::<GpuTap>(taps.len()),
-            bytes::<GpuTexel>(count),
-        ]
-        .into_iter()
-        .any(|size| size > limit)
-        {
-            return Err("RTX post-processing input exceeds the storage binding limit".into());
-        }
+    fn new(gpu: &wgpu::Device, scene: &SceneData, count: usize) -> Result<Self, String> {
+        let tile = count.min(TEXELS_PER_TILE);
+        let texel_bytes = bytes::<GpuTexel>(count);
+        device::check_storage(
+            gpu,
+            "surface-post",
+            &[
+                (
+                    "scene and recovery targets",
+                    bytes::<[f32; 4]>(scene.0.len()),
+                ),
+                (
+                    "indirect light including cross-tile neighbors",
+                    bytes::<GpuLight>(count),
+                ),
+                ("receiver tile", bytes::<GpuReceiver>(tile)),
+                ("direct tile", bytes::<GpuLight>(tile)),
+                ("filter taps", bytes::<GpuTap>(tile.saturating_mul(4))),
+                ("processed texels", texel_bytes),
+            ],
+            texel_bytes,
+        )?;
         let memory = gpu.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = gpu.push_error_scope(wgpu::ErrorFilter::Validation);
         let loaded = Self {
             scene: upload(gpu, "RTX post scene", &scene.0, Usage::STORAGE),
-            receivers: upload(gpu, "RTX post receivers", receivers, Usage::STORAGE),
-            lights: upload(gpu, "RTX post incoming light", lights, Usage::STORAGE),
-            taps: upload(gpu, "RTX post stencil samples", taps, Usage::STORAGE),
+            receivers: device::storage(
+                gpu,
+                bytes::<GpuReceiver>(tile),
+                "RTX post receiver tile",
+                Usage::STORAGE | Usage::COPY_DST,
+            ),
+            lights: device::storage(
+                gpu,
+                bytes::<GpuLight>(count),
+                "RTX post indirect light",
+                Usage::STORAGE | Usage::COPY_DST,
+            ),
+            direct: device::storage(
+                gpu,
+                bytes::<GpuLight>(tile),
+                "RTX post direct light tile",
+                Usage::STORAGE | Usage::COPY_DST,
+            ),
+            taps: device::storage(
+                gpu,
+                bytes::<GpuTap>(tile.saturating_mul(4)),
+                "RTX post stencil sample tile",
+                Usage::STORAGE | Usage::COPY_DST,
+            ),
             parameters: device::storage(
                 gpu,
                 bytes::<Parameters>(1),
@@ -368,21 +393,59 @@ impl PostBuffers {
         Ok(loaded)
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "The two kernels share buffers and cancellation, with distinct layouts and dispatch parameters."
-    )]
-    fn run(
+    fn upload_indirect(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        input: &[Accumulator],
+        cancel: Option<&AtomicBool>,
+    ) -> Result<(), String> {
+        // Chart seams can address texels anywhere in the source atlas. Keep the
+        // complete indirect field resident instead of clipping the stencil at
+        // tile boundaries. Only the receiver, direct and tap data are tiled.
+        for (tile, values) in input.chunks(TEXELS_PER_TILE).enumerate() {
+            check_cancel(cancel)?;
+            let packed = values.iter().map(GpuLight::from).collect::<Vec<_>>();
+            queue.write_buffer(
+                &self.lights,
+                bytes::<GpuLight>(tile.saturating_mul(TEXELS_PER_TILE)),
+                bytemuck::cast_slice(&packed),
+            );
+            device::wait(device, queue.submit([]))?;
+        }
+        Ok(())
+    }
+
+    fn upload_tile(
+        &self,
+        queue: &wgpu::Queue,
+        input: &[TransportReceiver],
+        direct: &[Accumulator],
+        taps: &[GpuTap],
+    ) {
+        let receivers = input
+            .iter()
+            .map(|receiver| GpuReceiver {
+                position_surface: vector(receiver.position, 0.0),
+                origin: vector(receiver.ray_origin, 0.0),
+                normal: vector(receiver.normal, 0.0),
+                attenuation: vector(receiver.attenuation, 0.0),
+                ..GpuReceiver::zeroed()
+            })
+            .collect::<Vec<_>>();
+        let packed_direct = direct.iter().map(GpuLight::from).collect::<Vec<_>>();
+        queue.write_buffer(&self.receivers, 0, bytemuck::cast_slice(&receivers));
+        queue.write_buffer(&self.direct, 0, bytemuck::cast_slice(&packed_direct));
+        queue.write_buffer(&self.taps, 0, bytemuck::cast_slice(taps));
+    }
+
+    fn bind(
+        &self,
+        device: &wgpu::Device,
         pipeline: &wgpu::ComputePipeline,
         acceleration: &wgpu::Tlas,
-        receivers: usize,
-        mut parameters: Parameters,
-        cancel: Option<&AtomicBool>,
         denoise: bool,
-    ) -> Result<(), String> {
+    ) -> Result<wgpu::BindGroup, String> {
         let layout = pipeline.get_bind_group_layout(0);
         let mut entries = vec![
             wgpu::BindGroupEntry {
@@ -390,6 +453,7 @@ impl PostBuffers {
                 resource: acceleration.as_binding(),
             },
             buffer_binding(1, &self.receivers),
+            buffer_binding(2, &self.scene),
             buffer_binding(5, &self.parameters),
             buffer_binding(6, &self.counters),
             buffer_binding(9, &self.texels),
@@ -398,9 +462,8 @@ impl PostBuffers {
             entries.extend([
                 buffer_binding(3, &self.lights),
                 buffer_binding(8, &self.taps),
+                buffer_binding(10, &self.direct),
             ]);
-        } else {
-            entries.push(buffer_binding(2, &self.scene));
         }
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -411,23 +474,24 @@ impl PostBuffers {
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(error.to_string());
         }
-        let count = index(receivers)?;
-        for first in (0..count).step_by(65_536) {
-            check_cancel(cancel)?;
-            let batch = count.saturating_sub(first).min(65_536);
-            parameters.dispatch = [first, batch, 0, 0];
-            queue.write_buffer(&self.parameters, 0, bytemuck::bytes_of(&parameters));
-            let mut encoder =
-                device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-                pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, &group, &[]);
-                pass.dispatch_workgroups(batch.div_ceil(64), 1, 1);
-            }
-            device::wait(device, queue.submit([encoder.finish()]))?;
+        Ok(group)
+    }
+
+    fn run(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pipeline: &wgpu::ComputePipeline,
+        group: &wgpu::BindGroup,
+        count: u32,
+    ) -> Result<(), String> {
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, group, &[]);
+            pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
         }
-        Ok(())
+        device::wait(device, queue.submit([encoder.finish()]))
     }
 
     fn finish(
