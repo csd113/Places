@@ -775,6 +775,15 @@ pub(super) fn record(report: RtxBakeReport) {
     });
 }
 
+pub(super) fn strict_metal_active() -> bool {
+    ACTIVE.with(|state| {
+        state
+            .borrow()
+            .as_ref()
+            .is_some_and(|report| report.hardware == HardwareBackend::Metal && report.require_full)
+    })
+}
+
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(in crate::engine::lighting) fn full_transport_required() -> bool {
     ACTIVE.with(|state| {

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::rtx_bake::{self, BakeBackend};
 use super::{
     Chart, LightmapPatch, LightmapTexel, TransportReceiver, TransportScene, length, scale,
 };
@@ -20,6 +21,45 @@ use crate::engine::lighting::lightmap::{LIGHTMAP_ATLAS_MAX_PAGES, LightmapPage, 
 /// Destination directory for compiler diagnostics. Use one directory per map
 /// and quality variant, and `--force` to bypass a prepared-package cache hit.
 pub const DUMP_ENV: &str = "PLACES_LIGHTING_DUMP_DIR";
+const CPU_PROFILE_ENV: &str = "PLACES_SOLVER_CPU_PROFILE";
+const GPU_PROBE_ENV: &str = "PLACES_SOLVER_GPU_PROBE";
+const ATLAS_DUMP_ENV: &str = "PLACES_DUMP_LIGHTMAPS";
+
+#[cfg(test)]
+#[path = "../../tests/strict_metal_audits.rs"]
+mod strict_metal_tests;
+
+#[cfg(target_os = "macos")]
+pub(crate) fn validate_bake_options(backend: BakeBackend) -> Result<(), String> {
+    if let Some(option) = requested_cpu_diagnostic(backend, std::env::var_os) {
+        return Err(format!(
+            "required Metal Full bake cannot run CPU lighting diagnostic {option}"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn requested_cpu_diagnostic(
+    backend: BakeBackend,
+    mut setting: impl FnMut(&'static str) -> Option<std::ffi::OsString>,
+) -> Option<&'static str> {
+    if backend != BakeBackend::MetalFullRequired {
+        return None;
+    }
+    [
+        DUMP_ENV,
+        super::probe_audit::DUMP_ENV,
+        CPU_PROFILE_ENV,
+        GPU_PROBE_ENV,
+    ]
+    .into_iter()
+    .find(|&name| setting(name).is_some())
+    .or_else(|| {
+        (setting(ATLAS_DUMP_ENV).as_deref() == Some(std::ffi::OsStr::new("1")))
+            .then_some(ATLAS_DUMP_ENV)
+    })
+}
 
 thread_local! {
     // Compiler scopes are installed before preparation and consumed on its
@@ -31,6 +71,7 @@ struct VariantDirectory {
     quality: String,
     lighting: bool,
     probes: bool,
+    backend: BakeBackend,
 }
 
 /// Restores the previous diagnostic scope when one compiler variant ends.
@@ -46,14 +87,32 @@ pub(crate) fn scope_variant(
     quality: crate::engine::quality::LightmapQuality,
     lighting: bool,
     probes: bool,
+    backend: BakeBackend,
 ) -> DumpScope {
     DumpScope(VARIANT_SCOPE.with(|scope| {
         scope.borrow_mut().replace(VariantDirectory {
             quality: quality.name().to_string(),
             lighting,
             probes,
+            backend,
         })
     }))
+}
+
+// The compiler's diagnostic scope outlives the hardware attempt and follows
+// the variant into labeling and capture. The request also covers direct solves.
+pub(super) fn cpu_audits_allowed() -> bool {
+    !rtx_bake::strict_metal_active()
+        && VARIANT_SCOPE.with(|scope| {
+            scope
+                .borrow()
+                .as_ref()
+                .is_none_or(|variant| variant.backend != BakeBackend::MetalFullRequired)
+        })
+}
+
+pub(in crate::engine) fn atlas_dump_requested() -> bool {
+    std::env::var(ATLAS_DUMP_ENV).as_deref() == Ok("1") && cpu_audits_allowed()
 }
 
 /// Selects a quality-scoped compiler directory, or the historical unscoped
@@ -64,6 +123,9 @@ pub(crate) fn directory(environment: &str) -> Option<PathBuf> {
 }
 
 fn scoped_directory(root: &Path, environment: &str) -> Option<PathBuf> {
+    if !cpu_audits_allowed() {
+        return None;
+    }
     VARIANT_SCOPE.with(|scope| {
         scope.borrow().as_ref().map_or_else(
             || Some(root.to_path_buf()),
@@ -676,7 +738,10 @@ pub(super) fn dump_gpu_probe(
     scene: &TransportScene,
     charts: &[(LightmapPatch, Chart)],
 ) -> Result<(), String> {
-    let Some(path) = std::env::var_os("PLACES_SOLVER_GPU_PROBE") else {
+    if !cpu_audits_allowed() {
+        return Ok(());
+    }
+    let Some(path) = std::env::var_os(GPU_PROBE_ENV) else {
         return Ok(());
     };
     let triangles: Vec<_> = scene

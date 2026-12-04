@@ -12,8 +12,10 @@ pub(in super::super) fn profile_cpu(
     cancel: Option<&AtomicBool>,
     worker_budget: usize,
 ) -> Result<(), String> {
-    let Some(directory) =
-        std::env::var_os("PLACES_SOLVER_CPU_PROFILE").map(std::path::PathBuf::from)
+    if !super::cpu_audits_allowed() {
+        return Ok(());
+    }
+    let Some(directory) = std::env::var_os(super::CPU_PROFILE_ENV).map(std::path::PathBuf::from)
     else {
         return Ok(());
     };
