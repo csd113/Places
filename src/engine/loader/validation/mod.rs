@@ -55,6 +55,7 @@ pub fn validate_level(level: &LevelDef) -> Result<(), String> {
     validate_water(level)?;
     validate_ladders(level)?;
     validate_walls(level)?;
+    crate::engine::level::zombie_horde::validate_authoring(level)?;
     crate::engine::level::construction::validate(level)?;
     timing.step("rooms-walls-construction");
     validate_architecture(level)?;
