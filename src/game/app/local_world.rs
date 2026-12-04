@@ -1,0 +1,810 @@
+//! Native item/fixture adapters for the host's per-member LAN state.
+
+use super::{FrameLoop, LoadIntent};
+use crate::engine::entities::{SharedLight, SharedLighting};
+use crate::engine::level::LevelDef;
+use crate::engine::physics::SharedBody;
+use crate::game::multiplayer::{
+    Command, Role,
+    shared_world::{Aim, Intent, MemberWorld, SharedItem, WorldFrame},
+};
+use glam::Vec3;
+use std::time::{Duration, Instant};
+
+impl FrameLoop<'_> {
+    pub(super) fn shared_role(&self) -> Option<Role> {
+        if self.multiplayer.host.is_some() {
+            return Some(Role::Host);
+        }
+        self.multiplayer
+            .session
+            .as_ref()
+            .filter(|session| session.role() == Role::Guest && !session.stopping())
+            .map(|_| Role::Guest)
+    }
+
+    fn shared_member(&self) -> Option<&str> {
+        self.current_level
+            .as_ref()
+            .map(|loaded| loaded.entry.id.as_str())
+    }
+
+    fn shared_live_member(&self) -> Option<&str> {
+        if matches!(self.load_intent, None | Some(LoadIntent::Graphics)) {
+            self.shared_member()
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn shared_host_layout(&self, level: &LevelDef) -> Result<MemberWorld, String> {
+        let mut layout = MemberWorld::new(
+            level,
+            SharedLighting::from_world(self.game.entities(), level),
+        )?;
+        self.seed_shared_props(&mut layout)?;
+        Ok(layout)
+    }
+
+    fn seed_shared_props(&self, layout: &mut MemberWorld) -> Result<(), String> {
+        let held = self.items.world.held();
+        let mut initial_holder = None;
+        for item in layout.items.values_mut() {
+            if let Some(body) = self.items.world.sample_shared_body(item.native_key) {
+                item.body = body;
+            }
+            if held == Some(item.native_key) {
+                initial_holder = Some((item.slot, item.version));
+            }
+        }
+        if let Some((slot, version)) = initial_holder {
+            let _claim = layout
+                .claim(Role::Host, slot, version)
+                .ok_or("Could not keep the held multiplayer prop")?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_shared_admission(
+        &mut self,
+        id: u64,
+        intent: LoadIntent,
+        level: &LevelDef,
+    ) -> Result<(), String> {
+        self.multiplayer.world.pending_layout = None;
+        if matches!(intent, LoadIntent::Play)
+            && let Some(role) = self.shared_role()
+        {
+            let layout = MemberWorld::new(level, SharedLighting::inspect(level))?;
+            if role == Role::Host
+                && let Some(previous) = self.multiplayer.world.members.get(&level.id)
+            {
+                previous.check_resident_layout(&layout)?;
+            }
+            self.multiplayer.world.pending_layout = Some((id, role, layout));
+        }
+        Ok(())
+    }
+
+    pub(super) fn install_shared_layout(&mut self, generation: u64) -> Result<(), String> {
+        let Some((prepared, role, mut initial)) = self.multiplayer.world.pending_layout.take()
+        else {
+            return Ok(());
+        };
+        if prepared != generation || self.shared_role() != Some(role) {
+            return Ok(());
+        }
+        let member_id = self
+            .shared_member()
+            .ok_or("The shared map was not installed")?
+            .to_owned();
+        match role {
+            Role::Host => {
+                if let Some(member) = self.multiplayer.world.members.get_mut(&member_id) {
+                    member.bind_resident(initial, self.game.entities_mut())?;
+                    for item in member.items.values().copied() {
+                        if item.driver == Role::Host && item.holder.is_none() {
+                            let _applied = self
+                                .items
+                                .world
+                                .restore_shared_release(item.native_key, item.body);
+                        } else {
+                            let _applied = self.items.world.apply_shared_body(
+                                item.native_key,
+                                item.body,
+                                item.driver != Role::Host,
+                            );
+                        }
+                    }
+                } else {
+                    self.seed_shared_props(&mut initial)?;
+                    let _previous = self.multiplayer.world.members.insert(member_id, initial);
+                }
+            }
+            Role::Guest => {
+                self.multiplayer.world.replica = Some(initial);
+                self.multiplayer.world.reset_baseline();
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn shared_departed_guest(&mut self) {
+        let was_resident = self
+            .multiplayer
+            .world
+            .guest
+            .as_deref()
+            .is_some_and(|guest| self.shared_member() == Some(guest));
+        let restored = self.multiplayer.world.departed();
+        if was_resident {
+            for item in restored {
+                self.put_shared_body(item, Role::Host);
+            }
+        }
+    }
+
+    pub(super) fn clear_shared_guest_world(&mut self) {
+        if let Some(replica) = self.multiplayer.world.replica.take() {
+            let _released = self.items.world.release_held_for_reset();
+            for item in replica.items.into_values() {
+                if item.driver != Role::Guest {
+                    let _applied = self.items.world.apply_shared_body(
+                        item.native_key,
+                        item.body.at_rest(),
+                        false,
+                    );
+                }
+            }
+        }
+        self.multiplayer.world.reset_baseline();
+    }
+
+    pub(super) fn shared_pickup(&mut self, body_key: u64) -> bool {
+        let Some(role) = self.shared_role() else {
+            return false;
+        };
+        let Some(member) = self.shared_member().map(str::to_owned) else {
+            return false;
+        };
+        let found = match role {
+            Role::Host => self.multiplayer.world.members.get(&member),
+            Role::Guest => self.multiplayer.world.replica.as_ref(),
+        }
+        .and_then(|world| {
+            world
+                .items
+                .values()
+                .find(|item| item.native_key == body_key)
+        })
+        .copied();
+        let Some(item) = found else {
+            return false;
+        };
+        if item.holder.is_some() {
+            return true;
+        }
+        let aim = self.local_aim();
+        match role {
+            Role::Host => {
+                let hand_free = self
+                    .multiplayer
+                    .world
+                    .members
+                    .get(&member)
+                    .is_some_and(|world| {
+                        world
+                            .items
+                            .values()
+                            .all(|record| record.holder != Some(Role::Host))
+                    });
+                if hand_free
+                    && self.items.world.pickup(
+                        body_key,
+                        aim.eye(),
+                        aim.direction(),
+                        self.game.player_yaw,
+                    )
+                    && let Some(world) = self.multiplayer.world.members.get_mut(&member)
+                    && world.claim(Role::Host, item.slot, item.version).is_some()
+                {
+                    self.play_item_sound(body_key);
+                    self.trace_world("shared_item_picked_up");
+                }
+            }
+            Role::Guest
+                if self.multiplayer.world.ready
+                    && self.multiplayer.world.pending_pickup.is_none() =>
+            {
+                let ticket = self.multiplayer.world.next_ticket.saturating_add(1);
+                let intent = Intent::PickUp {
+                    slot: item.slot,
+                    version: item.version,
+                    ticket,
+                    aim,
+                };
+                if self
+                    .session_request(Command::WorldIntent { member, intent })
+                    .is_ok()
+                {
+                    self.multiplayer.world.next_ticket = ticket;
+                    self.multiplayer.world.pending_pickup = Some((ticket, item.slot));
+                }
+            }
+            Role::Guest => {}
+        }
+        true
+    }
+
+    pub(super) fn shared_switch(&mut self, index: usize) -> bool {
+        let Some(role) = self.shared_role() else {
+            return false;
+        };
+        let Some(member) = self.shared_member().map(str::to_owned) else {
+            return false;
+        };
+        let Some(target) = self.game.interactables().get(index) else {
+            return false;
+        };
+        let schema = match role {
+            Role::Host => self.multiplayer.world.members.get(&member),
+            Role::Guest => self.multiplayer.world.replica.as_ref(),
+        };
+        let Some((slot, version)) = schema.and_then(|world| {
+            world
+                .lights
+                .switch_slot(&target.id)
+                .map(|slot| (slot, world.light_version))
+        }) else {
+            return false;
+        };
+        match role {
+            Role::Host => self.host_switch(&member, slot, None),
+            Role::Guest if self.multiplayer.world.ready => {
+                let intent = Intent::Switch {
+                    slot,
+                    version,
+                    aim: self.local_aim(),
+                };
+                drop(self.session_request(Command::WorldIntent { member, intent }));
+            }
+            Role::Guest => {}
+        }
+        true
+    }
+
+    fn local_aim(&self) -> Aim {
+        Aim::new(self.game.player_position, self.game.view_direction())
+    }
+
+    pub(super) fn apply_shared_intent(&mut self, member: &str, intent: Intent) {
+        if self.multiplayer.world.guest.as_deref() != Some(member) {
+            return;
+        }
+        match intent {
+            Intent::PickUp {
+                slot,
+                version,
+                ticket,
+                aim,
+            } => {
+                let item = self.grant_shared_pickup(member, slot, version, aim);
+                if let Err(error) = self.multiplayer.world.pickup_reply(ticket, item) {
+                    self.local_gameplay_error(error);
+                }
+            }
+            Intent::Switch { slot, version, aim } => {
+                if self.guest_can_use_switch(member, slot, aim) {
+                    self.host_switch(member, slot, Some(version));
+                }
+            }
+            Intent::Motion {
+                slot,
+                version,
+                body,
+                released,
+            } => self.accept_guest_motion(member, slot, version, body, released),
+            Intent::Abandon { slot, version } => {
+                let item = self
+                    .multiplayer
+                    .world
+                    .members
+                    .get_mut(member)
+                    .and_then(|world| world.reclaimed(Role::Guest, slot, version));
+                if self.shared_member() == Some(member)
+                    && let Some(record) = item
+                {
+                    self.put_shared_body(record, Role::Host);
+                }
+            }
+        }
+    }
+
+    fn grant_shared_pickup(
+        &mut self,
+        member: &str,
+        slot: u64,
+        version: u32,
+        aim: Aim,
+    ) -> Option<SharedItem> {
+        let peer = self.multiplayer.session.as_ref()?.peer_pose(member)?;
+        let current = self
+            .multiplayer
+            .world
+            .members
+            .get(member)?
+            .items
+            .get(&slot)?;
+        if !aim.matches(&peer)
+            || aim
+                .eye()
+                .distance_squared(Vec3::from_array(current.body.position))
+                > 12.25
+        {
+            return None;
+        }
+        let native_key = current.native_key;
+        let resident = self.shared_live_member() == Some(member);
+        if resident {
+            self.synchronize_physical_player();
+            if self.items.world.pickup_at_ray(aim.eye(), aim.direction()) != Some(native_key) {
+                return None;
+            }
+        } else {
+            let layout = self.multiplayer.world.members.get(member)?;
+            let sight = self.multiplayer.world.guest_sight.as_ref()?;
+            if !sight.pickup_visible(aim, slot, layout.items.values().copied()) {
+                return None;
+            }
+        }
+        let record =
+            self.multiplayer
+                .world
+                .members
+                .get_mut(member)?
+                .claim(Role::Guest, slot, version)?;
+        if resident {
+            self.put_shared_body(record, Role::Host);
+        }
+        Some(record)
+    }
+
+    fn guest_can_use_switch(&self, member: &str, slot: u64, aim: Aim) -> bool {
+        let Some(peer) = self
+            .multiplayer
+            .session
+            .as_ref()
+            .and_then(|session| session.peer_pose(member))
+        else {
+            return false;
+        };
+        let Some(layout) = self.multiplayer.world.members.get(member) else {
+            return false;
+        };
+        let Some(target) = layout.lights.switch_target(slot) else {
+            return false;
+        };
+        if !aim.matches(&peer) {
+            return false;
+        }
+        if self.shared_live_member() != Some(member) {
+            return self
+                .multiplayer
+                .world
+                .guest_sight
+                .as_ref()
+                .is_some_and(|sight| {
+                    sight.switch_visible(aim, slot, layout.items.values().copied())
+                });
+        }
+        crate::engine::interact::nearest_target_indexed(
+            aim.eye(),
+            aim.direction(),
+            self.game.interactables().items(),
+            self.game.collision_index(),
+            self.game.walls(),
+            self.game.door_colliders(),
+        )
+        .and_then(|index| self.game.interactables().get(index))
+        .filter(|item| item.id == target.id)
+        .and_then(|item| {
+            crate::engine::interact::target_distance(
+                aim.eye(),
+                aim.direction(),
+                item,
+                self.game.door_colliders(),
+            )
+        })
+        .is_some_and(|reach| {
+            self.items
+                .world
+                .first_body_hit(aim.eye(), aim.direction(), reach)
+                .is_none()
+        })
+    }
+
+    fn host_switch(&mut self, member: &str, slot: u64, expected: Option<u32>) {
+        let resident = self.shared_live_member() == Some(member);
+        let Some(world) = self.multiplayer.world.members.get_mut(member) else {
+            return;
+        };
+        if resident {
+            world.observe_lights(self.game.entities());
+        }
+        let changed = world.switch(slot, expected.unwrap_or(world.light_version));
+        if resident {
+            for state in changed {
+                let _applied = world.lights.apply(self.game.entities_mut(), state);
+            }
+        }
+    }
+
+    fn accept_guest_motion(
+        &mut self,
+        member: &str,
+        slot: u64,
+        version: u32,
+        body: SharedBody,
+        released: bool,
+    ) {
+        let Some(layout) = self.multiplayer.world.members.get(member) else {
+            return;
+        };
+        let Some(current) = layout
+            .items
+            .get(&slot)
+            .copied()
+            .filter(|item| item.driver == Role::Guest && item.version == version)
+        else {
+            return;
+        };
+        let position = Vec3::from_array(body.position);
+        let in_range = layout.motion_allowed(slot, version, body)
+            && (current.holder.is_none()
+                || self
+                    .multiplayer
+                    .session
+                    .as_ref()
+                    .and_then(|session| session.peer_pose(member))
+                    .is_some_and(|peer| {
+                        peer.received.elapsed() < Duration::from_secs(1)
+                            && position.distance_squared(peer.pose.feet()) < 16.0
+                    }));
+        let resident = self.shared_live_member() == Some(member);
+        let clear = in_range
+            && if resident {
+                self.items
+                    .world
+                    .shared_motion_clear(current.native_key, current.body, body)
+            } else {
+                self.multiplayer
+                    .world
+                    .guest_sight
+                    .as_ref()
+                    .is_some_and(|sight| {
+                        sight.motion_clear(slot, current.body, body, layout.items.values().copied())
+                    })
+            };
+        let accepted = if clear {
+            body
+        } else if released && current.holder == Some(Role::Guest) {
+            current.body.at_rest()
+        } else {
+            if in_range
+                && !resident
+                && let Some(world) = self.multiplayer.world.members.get_mut(member)
+            {
+                let _reclaimed = world.reclaimed(Role::Guest, slot, version);
+            }
+            return;
+        };
+        let can_continue = resident
+            && self
+                .items
+                .world
+                .shared_body_clear(current.native_key, accepted);
+        let Some(world) = self.multiplayer.world.members.get_mut(member) else {
+            return;
+        };
+        let Some(changed) = world.motion(Role::Guest, slot, version, accepted, released) else {
+            return;
+        };
+        let state = if changed.holder.is_none() && (can_continue || (!resident && accepted.resting))
+        {
+            world.finish_remote_drop(slot, !resident).unwrap_or(changed)
+        } else {
+            changed
+        };
+        if resident {
+            self.put_shared_body(state, Role::Host);
+        }
+    }
+
+    pub(super) fn apply_shared_frame(&mut self, member: String, epoch: u32, frame: WorldFrame) {
+        if self.shared_live_member() != Some(&member) || self.multiplayer.world.local_epoch != epoch
+        {
+            return;
+        }
+        match frame {
+            WorldFrame::Records {
+                items,
+                lights,
+                light_version,
+                ready,
+            } => {
+                if !self
+                    .multiplayer
+                    .world
+                    .validate_frame(&items, &lights, ready)
+                {
+                    self.local_gameplay_error(
+                        "The host sent an incomplete or invalid shared map state".into(),
+                    );
+                    return;
+                }
+                for item in items {
+                    let _applied = self.store_guest_item(item);
+                }
+                self.apply_guest_lights(lights, light_version);
+                self.multiplayer.world.ready |= ready;
+                if ready {
+                    self.shared_guest_ready();
+                }
+            }
+            WorldFrame::Pickup { ticket, item } => self.accept_pickup_reply(ticket, item, member),
+        }
+    }
+
+    fn apply_guest_lights(&mut self, lights: Vec<SharedLight>, version: u32) {
+        if let Some(world) = self
+            .multiplayer
+            .world
+            .replica
+            .as_mut()
+            .filter(|world| version >= world.light_version)
+        {
+            for light in lights {
+                let _applied = world.lights.apply(self.game.entities_mut(), light);
+            }
+            world.light_version = version;
+        }
+    }
+
+    pub(super) fn reconcile_guest_shared_lights(&mut self) {
+        if self.shared_role() == Some(Role::Guest)
+            && self.shared_live_member().is_some()
+            && self.multiplayer.world.ready
+            && let Some(replica) = &self.multiplayer.world.replica
+        {
+            replica.lights.reconcile_replica(self.game.entities_mut());
+        }
+    }
+
+    fn accept_pickup_reply(&mut self, ticket: u32, item: Option<SharedItem>, member: String) {
+        let Some((pending, slot)) = self.multiplayer.world.pending_pickup else {
+            return;
+        };
+        if pending != ticket {
+            return;
+        }
+        self.multiplayer.world.pending_pickup = None;
+        if let Some(record) =
+            item.filter(|record| record.slot == slot && record.holder == Some(Role::Guest))
+            && let Some(native_key) = self.store_guest_item(record)
+        {
+            self.synchronize_physical_player();
+            let aim = self.local_aim();
+            if self
+                .items
+                .world
+                .pickup(native_key, aim.eye(), aim.direction(), self.game.player_yaw)
+            {
+                self.play_item_sound(native_key);
+                self.trace_world("shared_item_picked_up");
+            } else {
+                let intent = Intent::Abandon {
+                    slot,
+                    version: record.version,
+                };
+                if let Err(error) = self.session_request(Command::WorldIntent { member, intent }) {
+                    self.local_gameplay_error(error);
+                }
+            }
+        }
+    }
+
+    fn store_guest_item(&mut self, mut item: SharedItem) -> Option<u64> {
+        let previous = self
+            .multiplayer
+            .world
+            .replica
+            .as_mut()
+            .and_then(|world| world.items.get_mut(&item.slot))?;
+        if item.version < previous.version {
+            return None;
+        }
+        let apply = item.driver != Role::Guest || previous.driver != Role::Guest;
+        if previous.version != item.version {
+            let _removed = self
+                .multiplayer
+                .world
+                .released
+                .remove(&(item.slot, previous.version));
+        }
+        item.native_key = previous.native_key;
+        let revoked = previous.holder == Some(Role::Guest) && item.holder.is_none();
+        *previous = item;
+        if revoked && self.items.world.held() == Some(item.native_key) {
+            let _released = self.items.world.release_held_for_reset();
+        }
+        if apply {
+            self.put_shared_body(item, Role::Guest);
+        }
+        Some(item.native_key)
+    }
+
+    fn put_shared_body(&mut self, item: SharedItem, role: Role) {
+        if item.driver == role && item.holder.is_none() {
+            let _applied = self
+                .items
+                .world
+                .restore_shared_release(item.native_key, item.body);
+            return;
+        }
+        let _applied =
+            self.items
+                .world
+                .apply_shared_body(item.native_key, item.body, item.driver != role);
+    }
+
+    pub(super) fn sync_shared_world(&mut self) {
+        let Some(role) = self.shared_role() else {
+            return;
+        };
+        if self
+            .multiplayer
+            .world
+            .last_motion
+            .is_none_or(|last| last.elapsed() >= Duration::from_millis(100))
+        {
+            self.multiplayer.world.last_motion = Some(Instant::now());
+            if self.shared_live_member().is_some() {
+                self.sample_shared_world(role);
+            }
+            if role == Role::Host {
+                self.finish_expired_remote_drops();
+            }
+        }
+        if role == Role::Host
+            && let Some((member, epoch, frame)) = self.multiplayer.world.outgoing()
+            && self
+                .session_request(Command::WorldState {
+                    member,
+                    epoch,
+                    frame: frame.clone(),
+                })
+                .is_err()
+        {
+            self.multiplayer.world.retry(frame);
+        }
+    }
+
+    fn finish_expired_remote_drops(&mut self) {
+        let Some(member) = self.multiplayer.world.guest.clone() else {
+            return;
+        };
+        let resident = self.shared_live_member() == Some(&member);
+        let Some(world) = self.multiplayer.world.members.get_mut(&member) else {
+            return;
+        };
+        let finished: Vec<_> = world.expired_motion().map(|item| item.slot).collect();
+        for slot in finished {
+            if let Some(item) = world.finish_remote_drop(slot, true)
+                && resident
+            {
+                let _applied = self
+                    .items
+                    .world
+                    .restore_shared_release(item.native_key, item.body);
+            }
+        }
+    }
+
+    fn sample_shared_world(&mut self, role: Role) {
+        let Some(member) = self.shared_member().map(str::to_owned) else {
+            return;
+        };
+        if role == Role::Host
+            && let Some(world) = self.multiplayer.world.members.get_mut(&member)
+        {
+            world.observe_lights(self.game.entities());
+        }
+        let selected_world = match role {
+            Role::Host => self.multiplayer.world.members.get(&member),
+            Role::Guest => self
+                .multiplayer
+                .world
+                .replica
+                .as_ref()
+                .filter(|_| self.multiplayer.world.ready),
+        };
+        let Some(world) = selected_world else {
+            return;
+        };
+        let held = self.items.world.held();
+        let samples: Vec<_> = world
+            .items
+            .values()
+            .filter(|item| item.driver == role)
+            .filter_map(|item| {
+                let sample = self.items.world.sample_shared_body(item.native_key)?;
+                let released = item.holder == Some(role) && held != Some(item.native_key);
+                (sample != item.body || released).then_some((*item, sample, released))
+            })
+            .collect();
+        for (item, sample, released) in samples {
+            match role {
+                Role::Host => {
+                    if let Some(local) = self.multiplayer.world.members.get_mut(&member) {
+                        let _committed =
+                            local.motion(role, item.slot, item.version, sample, released);
+                    }
+                }
+                Role::Guest => self.send_guest_motion(&member, item, sample, released),
+            }
+        }
+    }
+
+    fn send_guest_motion(
+        &mut self,
+        member: &str,
+        item: SharedItem,
+        body: SharedBody,
+        released: bool,
+    ) {
+        if self
+            .multiplayer
+            .world
+            .released
+            .contains(&(item.slot, item.version))
+        {
+            return;
+        }
+        let intent = Intent::Motion {
+            slot: item.slot,
+            version: item.version,
+            body,
+            released,
+        };
+        if self
+            .session_request(Command::WorldIntent {
+                member: member.into(),
+                intent,
+            })
+            .is_ok()
+            && released
+        {
+            let _inserted = self
+                .multiplayer
+                .world
+                .released
+                .insert((item.slot, item.version));
+        }
+    }
+
+    pub(super) fn shared_before_departure(&mut self) {
+        let Some(role) = self.shared_role() else {
+            return;
+        };
+        if let Some(held) = self.items.world.held()
+            && let Some(level) = self.current_level.as_ref()
+            && level.level.props.iter().enumerate().any(|(index, prop)| {
+                crate::game::multiplayer::shared_world::shareable(prop)
+                    && crate::engine::physics::prop_fracture::authored_item_key(index) == held
+            })
+        {
+            let _released = self.items.world.release_held_for_reset();
+        }
+        self.sample_shared_world(role);
+    }
+}

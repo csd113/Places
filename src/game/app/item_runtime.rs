@@ -923,6 +923,9 @@ impl FrameLoop<'_> {
         let eye = self.game.player_position;
         let view = self.game.view_direction();
         if let Some(InteractionTarget::Item { key, distance: _ }) = self.items.target {
+            if self.shared_pickup(key) {
+                return true;
+            }
             let picked = self
                 .items
                 .world

@@ -263,6 +263,7 @@ fn electrical_panel_does_not_broaden_trigger_or_local_light_controls() -> Result
           {"on":"enter_volume","actions":[{"action":"set_light","target":"isolated","on":false}]}]}]
     }"#).map_err(|error| error.to_string())?;
     crate::engine::loader::validate_level(&level)?;
+    check_shared_fixture_circuit(&level)?;
     let eye = Vec3::new(2.0, EYE_HEIGHT, 2.55);
     let mut game = Game::new(eye, 0.0, CollisionWorld::from_level(&level));
     game.set_app_state(AppState::Playing);
@@ -331,6 +332,64 @@ fn electrical_panel_does_not_broaden_trigger_or_local_light_controls() -> Result
         read(&resumed),
         [true, true, false, false, false],
         "restoring the panel cannot repower an independent circuit or fixture"
+    );
+    Ok(())
+}
+
+// A replicated switch updates the same logical circuit as a local click. A
+// receiver can click it again without replaying panel or arbitrary bindings.
+fn check_shared_fixture_circuit(level: &LevelDef) -> Result<(), String> {
+    use crate::engine::entities::{EntityWorld, SharedLighting};
+    let mut authority = SharedLighting::inspect(level);
+    assert!(authority.switch_slot("panel").is_none());
+    let local = authority
+        .switch_slot("local_switch")
+        .ok_or("Missing shared wall switch")?;
+    let mut receiver = EntityWorld::from_level(level);
+    let mut layout = SharedLighting::from_world(&receiver, level);
+    for state in authority.toggle(local) {
+        assert!(layout.apply(&mut receiver, state));
+    }
+    assert_eq!(
+        receiver.light_states(),
+        vec![(0, true), (1, true), (2, false), (3, false), (4, true)]
+    );
+    let local_index = receiver
+        .interactables()
+        .index_of("local_switch")
+        .ok_or("Missing native wall switch")?;
+    let _used = receiver
+        .dispatch_interaction(Some(local_index))
+        .ok_or("Native switch refused")?;
+    assert!(
+        receiver
+            .light_states()
+            .into_iter()
+            .all(|(_, enabled)| enabled)
+    );
+    assert_eq!(
+        authority.observe(&receiver).len(),
+        1,
+        "a native circuit change publishes only its authored group"
+    );
+    assert!(
+        authority.observe(&receiver).is_empty(),
+        "an unchanged circuit needs no second publication"
+    );
+    layout.reconcile_replica(&mut receiver);
+    assert_eq!(
+        receiver.light_states(),
+        vec![(0, true), (1, true), (2, false), (3, false), (4, true)]
+    );
+    let _used_again = receiver
+        .dispatch_interaction(Some(local_index))
+        .ok_or("Reconciled native switch refused")?;
+    assert!(
+        receiver
+            .light_states()
+            .into_iter()
+            .all(|(_, enabled)| enabled),
+        "reconciliation restored power as well as the fixture output"
     );
     Ok(())
 }

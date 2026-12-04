@@ -6,6 +6,8 @@ mod play;
 mod presence;
 mod protocol;
 mod session;
+pub(super) mod shared_world;
+mod sight;
 mod transport;
 
 pub(super) use discovery::{Discovery, Host};
@@ -28,6 +30,7 @@ pub(super) struct LocalMultiplayer {
     pub(super) joined_archive: Option<JoinedArchive>,
     pub(super) end_notice: Option<(u64, String)>,
     pub(super) presence: Presence,
+    pub(super) world: shared_world::SharedWorld,
 }
 
 pub(super) struct JoinedArchive {
@@ -69,6 +72,7 @@ impl LocalMultiplayer {
             joined_archive: None,
             end_notice: None,
             presence: Presence::default(),
+            world: shared_world::SharedWorld::default(),
         }
     }
 

@@ -5,6 +5,7 @@ use super::discovery::Incoming;
 use super::package::{self, DownloadRetention, ReadyPackage, SourceMap};
 use super::play::{ChatText, Colours, Peer, PeerPose, Pose};
 use super::protocol::LocalGame;
+use super::shared_world::{Intent, MemberWorld, WorldFrame};
 use super::transport::{Connection, Control, PackageOffer, VERSION};
 use crate::engine::{
     package::archive::{InstallLocation, InstallRoot},
@@ -25,7 +26,8 @@ const PREPARE_TIMEOUT: Duration = Duration::from_secs(180);
 #[path = "active.rs"]
 mod active;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(in crate::game) enum Role {
     Host,
     Guest,
@@ -36,11 +38,49 @@ pub(in crate::game) enum Command {
     Download(DownloadRetention),
     Ready,
     Leave,
-    Travel { member: String, regroup: bool },
+    Travel {
+        member: String,
+        regroup: bool,
+    },
     Arrived(String),
     Regroup,
     DeclineRegroup,
     Chat(ChatText),
+    WorldIntent {
+        member: String,
+        intent: Intent,
+    },
+    WorldState {
+        member: String,
+        epoch: u32,
+        frame: WorldFrame,
+    },
+}
+
+impl Command {
+    const fn is_world_bulk(&self) -> bool {
+        matches!(
+            self,
+            Self::WorldIntent {
+                member: _,
+                intent: Intent::Motion {
+                    slot: _,
+                    version: _,
+                    body: _,
+                    released: false
+                }
+            } | Self::WorldState {
+                member: _,
+                epoch: _,
+                frame: WorldFrame::Records {
+                    items: _,
+                    lights: _,
+                    light_version: _,
+                    ready: _
+                }
+            }
+        )
+    }
 }
 
 pub(in crate::game) enum SessionEvent {
@@ -50,12 +90,29 @@ pub(in crate::game) enum SessionEvent {
     Connected(Peer),
     Chat(ChatText),
     Regroup(Option<String>),
+    WorldIntent {
+        member: String,
+        intent: Intent,
+    },
+    WorldState {
+        member: String,
+        epoch: u32,
+        frame: WorldFrame,
+    },
+    WorldEntered {
+        member: String,
+        epoch: u32,
+        layout: Option<Box<MemberWorld>>,
+        sight: Arc<super::sight::MemberSight>,
+    },
+    WorldDeparted,
     Ended(Result<(), String>),
 }
 
 pub(in crate::game) struct Session {
     role: Role,
     commands: mpsc::SyncSender<Command>,
+    world_commands: mpsc::SyncSender<Command>,
     events: mpsc::Receiver<SessionEvent>,
     outcome: Arc<Mutex<Option<Result<(), String>>>>,
     poses: Arc<active::Poses>,
@@ -93,6 +150,7 @@ impl Session {
         run: impl FnOnce(&Worker) -> Result<(), String> + Send + 'static,
     ) -> Result<Self, String> {
         let (commands, requests) = mpsc::sync_channel(8);
+        let (world_commands, world_requests) = mpsc::sync_channel(8);
         let (updates, events) = mpsc::sync_channel(16);
         let cancelled = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(AtomicU64::new(0));
@@ -104,6 +162,7 @@ impl Session {
             poses: Arc::clone(&poses),
             updates,
             requests,
+            world_requests,
         };
         let result_slot = Arc::clone(&outcome);
         let thread = thread::Builder::new()
@@ -121,6 +180,7 @@ impl Session {
         Ok(Self {
             role,
             commands,
+            world_commands,
             events,
             outcome,
             poses,
@@ -169,7 +229,12 @@ impl Session {
     }
 
     pub(in crate::game) fn request(&self, command: Command) -> Result<(), String> {
-        self.commands
+        let sender = if command.is_world_bulk() {
+            &self.world_commands
+        } else {
+            &self.commands
+        };
+        sender
             .try_send(command)
             .map_err(|error| format!("Could not signal the multiplayer session: {error}"))
     }
@@ -194,6 +259,7 @@ struct Worker {
     poses: Arc<active::Poses>,
     updates: mpsc::SyncSender<SessionEvent>,
     requests: mpsc::Receiver<Command>,
+    world_requests: mpsc::Receiver<Command>,
 }
 
 impl Worker {

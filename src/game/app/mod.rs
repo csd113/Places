@@ -14,6 +14,7 @@ mod item_runtime;
 mod loading;
 mod local_join;
 mod local_play;
+mod local_world;
 mod mannequin_bowling;
 mod map_import;
 mod multiplayer;
@@ -1084,11 +1085,17 @@ impl FrameLoop<'_> {
         // Fixture switches are gameplay state too: hand the renderer any state
         // that changed this frame (usually none) so it can re-light the
         // affected charts and scale the fixture's own face emission.
-        self.sync_fixture_state();
+        let guest_fixtures = self.shared_role() == Some(game::multiplayer::Role::Guest);
+        if !guest_fixtures {
+            self.sync_fixture_state();
+        }
         // The entity runtime's spawn/despawn/move/material/audio commands are
         // applied before this frame draws, so a spawn requested by a trigger
         // or interaction is visible on the frame it happened.
         self.apply_live_scene_commands();
+        if guest_fixtures {
+            self.sync_fixture_state();
+        }
         self.reconcile_cinematic_input();
         // Advance the dynamic objects (the demonstration drum and any other
         // spawned object) once per frame: transform only, never a geometry or
@@ -1227,6 +1234,7 @@ impl FrameLoop<'_> {
         let player_visual_delta = self.visual_delta_seconds();
         let visual_delta = self.game.scale_world_delta(player_visual_delta);
         self.sync_local_avatar(player_visual_delta);
+        self.sync_shared_world();
         let _representation_synced = self.console_runtime.representation.sync(
             self.renderer,
             Vec3::new(
@@ -1459,6 +1467,9 @@ impl FrameLoop<'_> {
         else {
             return;
         };
+        if self.shared_switch(index) {
+            return;
+        }
         let Some(report) = self.game.dispatch_interaction_at(Some(index)) else {
             return;
         };
@@ -1517,6 +1528,7 @@ impl FrameLoop<'_> {
             }
         }
         self.checkpoints.resume = None;
+        self.shared_before_departure();
         let accepted = self.try_request_load(destination, LoadIntent::Play);
         if accepted {
             self.begin_local_travel(level, false);
@@ -3654,6 +3666,7 @@ impl FrameLoop<'_> {
     }
 
     fn sync_fixture_state(&mut self) {
+        self.reconcile_guest_shared_lights();
         let toggles = self.game.take_light_toggles();
         if !toggles.is_empty() {
             self.audio.light_toggles(&toggles);
@@ -4037,6 +4050,7 @@ impl FrameLoop<'_> {
         if matches!(self.load_intent, Some(LoadIntent::Graphics)) {
             return;
         }
+        self.multiplayer.world.pending_layout = None;
         self.discard_local_end_notice(self.load_generation);
         self.renderer.end_transition();
         self.elevator_arrival = None;
@@ -4139,7 +4153,7 @@ impl FrameLoop<'_> {
                         return;
                     };
                     self.trace_preparation_result(id, &prepared);
-                    if let Err(error) = self.renderer.check_prepared_atlas(&prepared.build) {
+                    if let Err(error) = self.check_prepared_admission(id, intent, &prepared) {
                         self.recover_from_preparation_failure(id, &error);
                         return;
                     }
@@ -4213,6 +4227,16 @@ impl FrameLoop<'_> {
         }
         self.advance_prepared_upload();
         self.update_loading_progress();
+    }
+
+    fn check_prepared_admission(
+        &mut self,
+        id: u64,
+        intent: LoadIntent,
+        prepared: &loading::PreparedWorld,
+    ) -> Result<(), String> {
+        self.renderer.check_prepared_atlas(&prepared.build)?;
+        self.check_shared_admission(id, intent, &prepared.loaded.level)
     }
 
     fn advance_prepared_upload(&mut self) {
@@ -4310,6 +4334,7 @@ impl FrameLoop<'_> {
     /// remembered so the reconciliation does not retry it every frame. A
     /// failed *level* preparation still reveals the previous screen.
     fn recover_from_preparation_failure(&mut self, id: u64, error: &str) {
+        self.multiplayer.world.pending_layout = None;
         let disconnect = self.take_local_end_notice(id);
         self.checkpoints.resume = None;
         let interrupted_play = self.renderer.transition_frozen();
@@ -4827,6 +4852,11 @@ impl FrameLoop<'_> {
         game::checkpoint::PackageGuard::through_commit(guard, || {
             self.install_loaded_world(pending);
         });
+        if let Err(error) = self.install_shared_layout(generation) {
+            self.multiplayer.pending_join = None;
+            self.local_gameplay_error(error);
+            return;
+        }
         self.local_world_committed(generation);
         self.finish_local_travel(generation);
     }

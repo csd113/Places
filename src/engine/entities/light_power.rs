@@ -1,11 +1,24 @@
 //! Power gating composes existing prepared circuit contributions with flicker.
 use super::{ActionDef, EntityHandle, EntityWorld, EventKind, LevelDef};
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Power {
     InitiallyOff,
     On,
     Off,
+}
+
+impl Power {
+    pub(super) const fn change(self, requested: &mut bool, set: Option<bool>) -> Self {
+        match (set, self) {
+            (None | Some(true), Self::InitiallyOff) => {
+                *requested = true;
+                Self::On
+            }
+            (Some(true), Self::Off | Self::On) | (None, Self::Off) => Self::On,
+            (Some(false), _) | (None, Self::On) => Self::Off,
+        }
+    }
 }
 
 pub(super) struct CircuitPower {
@@ -145,14 +158,7 @@ impl EntityWorld {
         else {
             return false;
         };
-        circuit.power = match (set, circuit.power) {
-            (None | Some(true), Power::InitiallyOff) => {
-                circuit.requested = true;
-                Power::On
-            }
-            (Some(true), Power::Off | Power::On) | (None, Power::Off) => Power::On,
-            (Some(false), _) | (None, Power::On) => Power::Off,
-        };
+        circuit.power = circuit.power.change(&mut circuit.requested, set);
         let on = matches!(circuit.power, Power::On) && circuit.requested;
         let members = circuit.members.clone();
         for member in members {

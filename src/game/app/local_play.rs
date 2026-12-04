@@ -214,6 +214,11 @@ impl FrameLoop<'_> {
             return;
         }
         self.multiplayer.presence.travel = None;
+        if self.shared_role() == Some(crate::game::multiplayer::Role::Guest) {
+            self.multiplayer.world.local_epoch =
+                self.multiplayer.world.local_epoch.saturating_add(1);
+            self.multiplayer.world.reset_baseline();
+        }
         if let Some(loaded) = self.current_level.as_ref()
             && let Err(error) = self.session_request(Command::Arrived(loaded.entry.id.clone()))
         {
@@ -279,6 +284,7 @@ impl FrameLoop<'_> {
             .exact_local_destination(target, true)?
             .ok_or("The shared package is unavailable")?;
         self.checkpoints.resume = None;
+        self.shared_before_departure();
         if self.try_request_load(source, LoadIntent::Play) {
             self.begin_local_travel(target, true);
             return Ok(true);

@@ -2,6 +2,7 @@
 
 use super::play::Pose;
 use super::protocol::{Invitation, map_display_name};
+use super::shared_world::WorldPacket;
 use crate::engine::package::archive::MAX_PROJECT_TRANSPORT_BYTES;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read as _, Write as _};
@@ -9,7 +10,7 @@ use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-pub(super) const VERSION: u16 = 3;
+pub(super) const VERSION: u16 = 4;
 pub(super) const CHUNK_BYTES: usize = 64 * 1024;
 const CONTROL_BYTES: usize = 4096;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
@@ -88,6 +89,7 @@ pub(super) enum PlayMessage {
     Regroup,
     RegroupTo { member: Option<String> },
     RegroupDeclined,
+    World { packet: WorldPacket },
 }
 
 pub(super) struct Connection<'a> {

@@ -777,14 +777,21 @@ impl PackageRevision {
     }
 
     pub(crate) fn linked_members(&self, path: &Path, id: &str) -> Result<Vec<String>, String> {
+        Ok(self.open_related_level(path, id)?.level.transitions)
+    }
+
+    pub(crate) fn open_related_level(
+        &self,
+        path: &Path,
+        id: &str,
+    ) -> Result<OpenedPackage, String> {
         read_package_file(path, Some(&self.file), |file| {
-            let opened = open_selected(
+            open_selected(
                 PackageReader::new(file).map_err(|error| error.to_string())?,
                 id,
-            )?;
-            Ok(opened.level.transitions)
+            )
         })
-        .map(|(links, _)| links)
+        .map(|(opened, _)| opened)
     }
 
     /// Pin the verified archive through the checkpoint's final step. Unix
