@@ -10101,6 +10101,45 @@ impl<'a> LevelSurfaces<'a> {
         self.wall_slices(wall, WallSliceDetail::Mesh)
     }
 
+    /// Whether a new rectangular cut fits the wall's supported height across its full width.
+    pub(crate) fn wall_contains_rectangular_opening(
+        &self,
+        wall: &WallDef,
+        opening: &WallOpeningDef,
+    ) -> bool {
+        if !opening.shape.is_rectangle() {
+            return false;
+        }
+        let length = wall.length();
+        let breaks = self.wall_profile_breaks(wall);
+        let top_at = |offset| wall_top_at(wall, || self.clear_ceiling_height_along(wall, offset));
+        let base = wall_slice_base(wall.y, length, &breaks, &top_at);
+        let Some(cutout) = clamp_wall_opening(opening, length, base, &top_at) else {
+            return false;
+        };
+        let required_top = cutout.bottom + opening.height;
+        if cutout.end - cutout.start + WALL_SLICE_EPS < opening.width
+            || cutout.top + WALL_SLICE_EPS < required_top
+        {
+            return false;
+        }
+        let mut start = cutout.start;
+        for end in breaks
+            .into_iter()
+            .filter(|at| *at > cutout.start && *at < cutout.end)
+            .chain(std::iter::once(cutout.end))
+        {
+            let [left, right] = self
+                .wall_span_tops(wall, start, end)
+                .unwrap_or_else(|| [top_at(start), top_at(end)]);
+            if left.min(right) + WALL_SLICE_EPS < required_top {
+                return false;
+            }
+            start = end;
+        }
+        true
+    }
+
     fn wall_slices(&self, wall: &WallDef, detail: WallSliceDetail) -> Vec<WallSlice> {
         let breaks = self.wall_profile_breaks(wall);
         wall_solid_slices_with_span_maximum(
@@ -10108,29 +10147,33 @@ impl<'a> LevelSurfaces<'a> {
             |offset| self.clear_ceiling_height_along(wall, offset),
             &breaks,
             |start, end| {
-                if let Some(height) = wall.height {
-                    return Some(wall.y + height);
-                }
-                let room = self.wall_ceiling_room(wall, f32::midpoint(start, end))?;
-                let floor = if room.floor_y.is_finite() {
-                    room.floor_y
-                } else {
-                    0.0
-                };
-                let top_at = |offset| {
-                    let (x, z) = wall_point(wall, offset);
-                    let clear = room.ceiling_y_at(x, z) - floor;
-                    wall.y
-                        + if clear.is_finite() && clear > 0.0 {
-                            clear
-                        } else {
-                            DEFAULT_CEILING_HEIGHT_M
-                        }
-                };
-                Some(top_at(start).max(top_at(end)))
+                self.wall_span_tops(wall, start, end)
+                    .map(|[left, right]| left.max(right))
             },
             detail,
         )
+    }
+
+    fn wall_span_tops(&self, wall: &WallDef, start: f32, end: f32) -> Option<[f32; 2]> {
+        if let Some(height) = wall.height {
+            return Some([wall.y + height; 2]);
+        }
+        let room = self.wall_ceiling_room(wall, f32::midpoint(start, end))?;
+        let floor = if room.floor_y.is_finite() {
+            room.floor_y
+        } else {
+            0.0
+        };
+        Some([start, end].map(|offset| {
+            let (x, z) = wall_point(wall, offset);
+            let clear = room.ceiling_y_at(x, z) - floor;
+            wall.y
+                + if clear.is_finite() && clear > 0.0 {
+                    clear
+                } else {
+                    DEFAULT_CEILING_HEIGHT_M
+                }
+        }))
     }
 
     /// World Y of the ceiling above a point given as a distance along a wall.

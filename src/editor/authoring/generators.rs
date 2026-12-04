@@ -1,6 +1,7 @@
 //! Source forms for construction attachments; ordinary preview/history owns admission.
 use super::{App, Draft, Field, Kind, Tool, Value, flag, number, text};
 use crate::editor::document::ObjectId;
+use crate::engine::level::{LevelDef, LevelSurfaces, WALL_SLICE_EPS, WallOpeningDef};
 
 pub(super) fn fields(tool: Tool) -> Vec<Field> {
     match tool {
@@ -27,6 +28,12 @@ pub(super) fn fields(tool: Tool) -> Vec<Field> {
             ),
         ],
         Tool::Glazing => glazing_fields(),
+        Tool::EmptyWindow => vec![
+            number("/offset", "Along wall / near edge m", "0.5"),
+            number("/width", "Opening width m", "1.2"),
+            number("/height", "Opening height m", "1.2"),
+            number("/sill", "Sill above wall base m", "0.6"),
+        ],
         Tool::Surround => vec![
             number("/surround/width", "Frame width m", "0.07"),
             number("/surround/projection", "Frame projection m", "0.025"),
@@ -147,7 +154,7 @@ fn glazing_fields() -> Vec<Field> {
 
 pub(super) fn owner(app: &App, tool: Tool) -> Result<Option<usize>, String> {
     match tool {
-        Tool::Recess | Tool::Surround | Tool::Glazing => match app.selected {
+        Tool::Recess | Tool::Surround | Tool::Glazing | Tool::EmptyWindow => match app.selected {
             Some(ObjectId::Wall(i)) => Ok(Some(i)),
             _ => Err("Select the carrier wall first".into()),
         },
@@ -220,6 +227,49 @@ pub(super) fn collection_mut(
 pub(super) fn glazable(record: &Value) -> bool {
     record.get("kind").and_then(Value::as_str) == Some("window")
         && record.get("recess").is_none_or(Value::is_null)
+}
+
+pub(super) fn check_empty_window(
+    level: &LevelDef,
+    owner: Option<usize>,
+    index: usize,
+) -> Result<(), String> {
+    let wall = owner
+        .and_then(|wall| level.walls.get(wall))
+        .ok_or("Select the carrier wall first")?;
+    let opening = wall
+        .openings
+        .get(index)
+        .ok_or("Missing new window opening")?;
+    if !LevelSurfaces::new(level).wall_contains_rectangular_opening(wall, opening) {
+        return Err(
+            "The empty window must fit entirely inside the wall. Adjust its dimensions or sill."
+                .into(),
+        );
+    }
+    let overlaps = wall
+        .openings
+        .iter()
+        .enumerate()
+        .any(|(other_index, other)| other_index != index && overlaps_window(opening, other));
+    if overlaps {
+        return Err(
+            "This window overlaps an existing opening. Adjust its position or size.".into(),
+        );
+    }
+    Ok(())
+}
+
+fn overlaps_window(window: &WallOpeningDef, other: &WallOpeningDef) -> bool {
+    let start = window.offset.max(other.offset);
+    let end = window.end().min(other.end());
+    if start + WALL_SLICE_EPS >= end || other.sill + WALL_SLICE_EPS >= window.sill + window.height {
+        return false;
+    }
+    // The faceted arch rises to its crown and then falls. The flat top of
+    // a rectangular opening has the same clearance anywhere within its span.
+    let highest = f32::midpoint(other.offset, other.end()).clamp(start, end);
+    other.sill + other.clearance_at(highest) > window.sill + WALL_SLICE_EPS
 }
 
 pub(super) fn initialize(
