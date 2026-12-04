@@ -29,7 +29,7 @@ use crate::engine::lighting::transport::{
     TransportWaterBody, receiver_targets,
 };
 use crate::engine::lighting::transport_surfaces::{
-    alpha_surface, is_water_surface, material_albedo, triangle_albedo,
+    AlbedoResolution, SceneAlbedo, alpha_surface, is_water_surface,
 };
 use crate::engine::materials::{MaterialTable, RawImage};
 use crate::engine::render::{LevelMesh, MATERIAL_NONE, PropMeshBatch, SurfaceKey, SurfaceKind};
@@ -74,6 +74,7 @@ struct SurfaceAttributes {
     materials: Vec<u32>,
     identities: BTreeMap<SurfaceMaterial, u32>,
     unknown_batches: usize,
+    albedo: SceneAlbedo,
 }
 
 impl SurfaceAttributes {
@@ -136,8 +137,31 @@ pub fn build_surface_scene(
     batches: &[PropMeshBatch],
     materials: &MaterialTable,
 ) -> Option<std::sync::Arc<TransportScene>> {
+    build_surface_scene_with_albedo(level, mesh, batches, materials, SceneAlbedo::Cpu)
+}
+
+/// Shadow-density sampling needs occlusion and alpha, with no diffuse colors.
+pub(super) fn build_shadow_scene(
+    level: &LevelDef,
+    mesh: &LevelMesh,
+    batches: &[PropMeshBatch],
+    materials: &MaterialTable,
+) -> Option<std::sync::Arc<TransportScene>> {
+    build_surface_scene_with_albedo(level, mesh, batches, materials, SceneAlbedo::Visibility)
+}
+
+fn build_surface_scene_with_albedo(
+    level: &LevelDef,
+    mesh: &LevelMesh,
+    batches: &[PropMeshBatch],
+    materials: &MaterialTable,
+    albedo: SceneAlbedo,
+) -> Option<std::sync::Arc<TransportScene>> {
     let mut triangles = Vec::new();
-    let mut surfaces = SurfaceAttributes::default();
+    let mut surfaces = SurfaceAttributes {
+        albedo,
+        ..SurfaceAttributes::default()
+    };
     let mut stats = TransportSceneStats::default();
     let mut owners = Vec::new();
     let water = WaterVolumes::from_level(level);
@@ -181,10 +205,6 @@ pub fn build_transport_scene(
     lighting: &LevelLighting,
     charts: &[(LightmapPatch, Chart)],
 ) -> Option<(TransportScene, TransportSceneStats)> {
-    let mut stats = TransportSceneStats::default();
-    let mut triangles: Vec<TransportTriangle> = Vec::new();
-    let mut surfaces = SurfaceAttributes::default();
-    let mut owners = Vec::new();
     // Water bodies transmit and attenuate; the drawn surface triangles are
     // matched against the same resolved volumes the player swims in. A dry
     // level must not pay for the floor resolution the water emitter also skips.
@@ -193,22 +213,50 @@ pub fn build_transport_scene(
     } else {
         WaterVolumes::from_level(level)
     };
-    append_architecture_triangles(
-        mesh,
-        materials,
-        &water,
-        &mut triangles,
-        &mut surfaces,
-        &mut stats,
-        &mut owners,
-    );
-    append_prop_triangles(
-        batches,
-        &mut triangles,
-        &mut surfaces,
-        &mut stats,
-        &mut owners,
-    );
+    let collect = |albedo| {
+        let mut stats = TransportSceneStats::default();
+        let mut triangles = Vec::new();
+        let mut surfaces = SurfaceAttributes {
+            albedo,
+            ..SurfaceAttributes::default()
+        };
+        let mut owners = Vec::new();
+        append_architecture_triangles(
+            mesh,
+            materials,
+            &water,
+            &mut triangles,
+            &mut surfaces,
+            &mut stats,
+            &mut owners,
+        );
+        append_prop_triangles(
+            batches,
+            &mut triangles,
+            &mut surfaces,
+            &mut stats,
+            &mut owners,
+        );
+        (triangles, surfaces, stats, owners)
+    };
+    let (mut candidate_faces, mut candidate_attributes, candidate_stats, candidate_owners) =
+        collect(SceneAlbedo::for_transport(!charts.is_empty()));
+    let (triangles, surfaces, mut stats, owners) =
+        match std::mem::take(&mut candidate_attributes.albedo).resolve(&mut candidate_faces) {
+            AlbedoResolution::Complete => (
+                candidate_faces,
+                candidate_attributes,
+                candidate_stats,
+                candidate_owners,
+            ),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            AlbedoResolution::RetryOnCpu => {
+                drop((candidate_faces, candidate_attributes, candidate_owners));
+                collect(SceneAlbedo::Cpu)
+            }
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            AlbedoResolution::RequiredFailure => return None,
+        };
 
     let Emitters {
         sources: emitters,
@@ -274,15 +322,8 @@ fn append_architecture_triangles(
             continue;
         }
         let first = triangles.len();
-        let material = if range.key.material == MATERIAL_NONE {
-            [0.8; 3]
-        } else {
-            materials
-                .entry(range.key.material)
-                .map_or([0.8; 3], |entry| {
-                    material_albedo(entry.tint, entry.image.as_deref())
-                })
-        };
+        let entry = materials.entry(range.key.material);
+        let material = surfaces.albedo.architecture_color(entry);
         let material_id = material_id(materials, range.key.material);
         let identity = surfaces.material(SurfaceMaterial::Architecture(range.key));
         for chunk in range.indices.as_chunks::<3>().0 {
@@ -314,10 +355,10 @@ fn append_architecture_triangles(
                         if water_surface {
                             None
                         } else {
-                            materials.entry(range.key.material).and_then(|entry| {
+                            entry.and_then(|resolved| {
                                 alpha_surface(
-                                    entry.alpha,
-                                    entry.image.clone(),
+                                    resolved.alpha,
+                                    resolved.image.clone(),
                                     [va.uv, vb.uv, vc.uv],
                                     [va.color[3], vb.color[3], vc.color[3]],
                                     TransportTextureAddress::Repeat,
@@ -328,6 +369,11 @@ fn append_architecture_triangles(
                 }
                 None => stats.skipped_triangles = stats.skipped_triangles.saturating_add(1),
             }
+        }
+        if !fixture_housing {
+            surfaces
+                .albedo
+                .architecture_faces(range.key.material, entry, first..triangles.len());
         }
         if crate::engine::lighting::transport::diagnostics::enabled() {
             owners.push(
@@ -386,8 +432,7 @@ fn append_prop_triangles(
             let end = start.saturating_add(count);
             let image = submesh
                 .texture
-                .and_then(|index| batch.textures.get(usize::from(index)))
-                .map(AsRef::as_ref);
+                .and_then(|index| batch.textures.get(usize::from(index)));
             let mut index = start;
             while index < end {
                 let Some(chunk) = batch.indices.get(index..index.saturating_add(3)) else {
@@ -405,25 +450,23 @@ fn append_prop_triangles(
                 ) else {
                     continue;
                 };
-                let albedo = triangle_albedo(
-                    [1.0; 3],
-                    [va.color, vb.color, vc.color],
-                    [va.uv, vb.uv, vc.uv],
-                    image,
-                );
+                let colors = [va.color, vb.color, vc.color];
+                let uv = [va.uv, vb.uv, vc.uv];
+                let albedo = surfaces
+                    .albedo
+                    .prop_color(colors, uv, image.map(AsRef::as_ref));
                 match TransportTriangle::new(va.pos, vb.pos, vc.pos, albedo) {
                     Some(triangle) => {
+                        let face = triangles.len();
                         triangles
                             .push(triangle.with_shading_normals([va.normal, vb.normal, vc.normal]));
+                        surfaces.albedo.prop_face(face, colors, uv, image);
                         surfaces.push(
                             identity,
                             alpha_surface(
                                 submesh.alpha,
-                                submesh
-                                    .texture
-                                    .and_then(|texture| batch.textures.get(usize::from(texture)))
-                                    .cloned(),
-                                [va.uv, vb.uv, vc.uv],
+                                image.cloned(),
+                                uv,
                                 [va.color[3], vb.color[3], vc.color[3]],
                                 TransportTextureAddress::Clamp,
                             ),

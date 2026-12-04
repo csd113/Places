@@ -14,6 +14,7 @@ use super::{DiffuseReport, RtxBakeReport, device};
 
 pub(in super::super) mod direct;
 pub(in super::super) mod indirect;
+pub(super) mod material_albedo;
 mod materials;
 pub(in crate::engine::lighting) mod post;
 pub(in super::super) mod probes;
