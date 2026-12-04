@@ -2,7 +2,7 @@
 //! fully occluded walls. A half-plane blocker and under 100 visibility rays
 //! distinguish these cases without an editor export or a map bake.
 
-use super::charts_with_shadow_edges;
+use super::{VisibilityWindow, charts_with_shadow_edges, patch_normal, trace_cpu};
 use crate::engine::lighting::light::LightFalloff;
 use crate::engine::lighting::lightmap::{ChartAllocator, LightmapConfig, LightmapPatch, PatchKind};
 use crate::engine::lighting::transport::{
@@ -55,8 +55,47 @@ fn only_wall_crossed_by_shadow_gets_finer_receivers() -> Result<(), String> {
         charts.push((patch, chart));
     }
 
+    let (split_patch, _) = charts.get(1).ok_or("split wall patch missing")?;
+    let point = TransportEmitter {
+        shape: EmitterShape::Point,
+        ..source
+    };
+    let mut window = VisibilityWindow {
+        candidates: Vec::new(),
+        origins: Vec::new(),
+        candidate_budget: 3,
+        ray_budget: 3,
+    };
+    window.fill(
+        &[point, source, source],
+        split_patch,
+        patch_normal(split_patch),
+    );
+    let before_edge = trace_cpu(&scene, &window);
     assert_eq!(
-        charts_with_shadow_edges(&scene, &[source], &charts, config),
+        (
+            before_edge.candidates,
+            before_edge.rays,
+            before_edge.crosses
+        ),
+        (2, 3, false)
+    );
+
+    window.ray_budget = 4;
+    let at_edge = trace_cpu(&scene, &window);
+    assert_eq!(
+        (at_edge.candidates, at_edge.rays, at_edge.crosses),
+        (2, 4, true)
+    );
+
+    assert_eq!(
+        charts_with_shadow_edges(
+            || Some(std::sync::Arc::new(scene)),
+            &[source],
+            &charts,
+            config
+        )
+        .map_err(|error| error.name().to_owned())?,
         [1]
     );
     Ok(())

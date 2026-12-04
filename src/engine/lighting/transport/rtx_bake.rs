@@ -3,7 +3,11 @@
 use std::cell::RefCell;
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-use super::{AtomicBool, LightmapFailure, Ordering, TransportReceiver, TransportScene};
+use super::{
+    AtomicBool, LightmapFailure, Ordering, TransportEmitter, TransportReceiver, TransportScene,
+};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use crate::engine::lighting::lightmap::{Chart, LightmapConfig, LightmapPatch};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use crate::engine::lighting::transport_surfaces::{AlbedoResolution, albedo::AlbedoJobs};
 
@@ -69,6 +73,27 @@ pub(super) struct ChartWaterReport {
     readback_batches: usize,
     // Installed into the shared receivers and retained by the compiler attempt.
     applied: bool,
+}
+
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum WallShadowSkip {
+    NoRectangleSources,
+    NoReceiverRays,
+}
+
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+struct WallShadowReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skipped: Option<WallShadowSkip>,
+    considered_charts: usize,
+    candidate_emitters: usize,
+    selected_charts: usize,
+    gpu_rays: usize,
+    hardware_queries: u64,
+    readback_batches: usize,
+    applied: bool,
+    refinement_adopted: bool,
 }
 
 #[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
@@ -261,6 +286,10 @@ pub struct RtxBakeReport {
     chart_water: Option<ChartWaterReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     chart_water_failure: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wall_shadows: Option<WallShadowReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wall_shadows_failure: Option<String>,
     #[serde(skip)]
     strict_phase_output_rows: usize,
     #[serde(skip)]
@@ -309,6 +338,9 @@ impl RtxBakeReport {
     pub(crate) fn full_transport_failure(&self) -> Option<&str> {
         if !self.full_transport {
             return None;
+        }
+        if let Some(reason) = self.wall_shadows_failure.as_deref() {
+            return Some(reason);
         }
         if let Some(reason) = self.chart_water_failure.as_deref() {
             return Some(reason);
@@ -368,6 +400,7 @@ impl RtxBakeReport {
     pub(crate) fn preparation_failure(&self) -> Option<&str> {
         self.material_albedo_failure
             .as_deref()
+            .or(self.wall_shadows_failure.as_deref())
             .or(self.probe_phase_failure.as_deref())
     }
 
@@ -430,6 +463,10 @@ impl RtxBakeReport {
         }
         if let Some(water) = self.chart_water.as_mut() {
             water.applied = false;
+        }
+        if let Some(walls) = self.wall_shadows.as_mut() {
+            walls.applied = false;
+            walls.refinement_adopted = false;
         }
     }
 
@@ -503,6 +540,93 @@ pub(super) fn prepare_chart_water(
 
 const METAL_FULL_PENDING: &str = "CPU lighting remains in shadow-density planning, receiver \
     preparation and water attenuation, authored probe placement and targets, and vertex relighting";
+
+/// Record when the renderer's ordinary atlas plan accepts the candidate.
+pub(in crate::engine) fn note_wall_refinement() {
+    ACTIVE.with(|state| {
+        if let Some(walls) = state
+            .borrow_mut()
+            .as_mut()
+            .and_then(|report| report.wall_shadows.as_mut())
+            && walls.applied
+        {
+            walls.refinement_adopted = true;
+        }
+    });
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(in crate::engine::lighting) fn prepare_wall_shadows(
+    scene: Option<&TransportScene>,
+    emitters: &[TransportEmitter],
+    charts: &[(LightmapPatch, Chart)],
+    config: LightmapConfig,
+    has_rectangles: bool,
+) -> Result<Option<Vec<usize>>, LightmapFailure> {
+    let Some(mut report) = request().filter(|report| report.full_transport) else {
+        return Ok(None);
+    };
+    if !has_rectangles {
+        report.wall_shadows = Some(WallShadowReport {
+            skipped: Some(WallShadowSkip::NoRectangleSources),
+            ..WallShadowReport::default()
+        });
+        crate::engine::logging::info("[bake-wall-detail] execution=no-rectangle-sources");
+        record(report);
+        return Ok(Some(Vec::new()));
+    }
+    let input = transport::wall_shadows::Input {
+        scene,
+        emitters,
+        charts,
+        config,
+    };
+    let output = match transport::wall_shadows::solve(&input, &mut report) {
+        Ok(result) => {
+            let stage = WallShadowReport {
+                skipped: (result.dispatches == 0).then_some(WallShadowSkip::NoReceiverRays),
+                considered_charts: result.selection.considered_charts,
+                candidate_emitters: result.selection.candidates,
+                selected_charts: result.selection.charts.len(),
+                gpu_rays: result.selection.rays,
+                hardware_queries: result.traversals,
+                readback_batches: result.dispatches,
+                applied: result.dispatches > 0,
+                refinement_adopted: false,
+            };
+            let execution = if stage.applied {
+                "gpu"
+            } else {
+                "no-receiver-rays"
+            };
+            crate::engine::logging::info(format_args!(
+                "[bake-wall-detail] execution={execution} charts={} candidates={} rays={} selected={} hardware_queries={} readback_batches={}",
+                stage.considered_charts,
+                stage.candidate_emitters,
+                stage.gpu_rays,
+                stage.selected_charts,
+                stage.hardware_queries,
+                stage.readback_batches,
+            ));
+            report.wall_shadows = Some(stage);
+            Ok(Some(result.selection.charts))
+        }
+        Err(reason) => {
+            let failure = format!("wall-shadow chart density: {reason}");
+            crate::engine::logging::warn(format_args!("[bake-wall-detail] {failure}"));
+            report.wall_shadows_failure = Some(failure);
+            if crate::engine::progress::check_cancelled().is_err() {
+                Err(LightmapFailure::FillSize)
+            } else if report.require_full {
+                Err(LightmapFailure::RtxRequired)
+            } else {
+                Ok(None)
+            }
+        }
+    };
+    record(report);
+    output
+}
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(in crate::engine::lighting) fn prepare_material_albedo(
