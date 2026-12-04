@@ -434,22 +434,25 @@ Save validated authoring documents atomically, then invoke `places-map-compiler 
 discovery works without `--asset-root`. `BuildRequest.asset_root` should come from
 the same resolver. The default output still uses `project::output_path`.
 
-### Experimental Windows RTX Full bake
+### Windows RTX Full bake
 
-On the experimental branch, launch the compiler with `PLACES_BAKE_BACKEND` set to
-`rtx` to use the NVIDIA Vulkan ray-query device for supported opaque shadow
-rays in the base direct-light stencil. For a fresh comparison, use the same
-editor-saved project and `--variants full --force --json` with a new output and the same
-worker count for both backends. A cache hit runs no lightmap backend.
+On the experimental branch, the editor's Build command and the map compiler try
+the Vulkan RTX backend for fresh Full lightmap bakes on supported Windows NVIDIA
+hardware. An unavailable adapter or transport or atlas failure selects a CPU
+lightmap bake. Reflection prefiltering can fall back separately, in which case a
+successful RTX lightmap bake is reported as using CPU fallback as well.
 
-The CPU is the default. The CPU certifies each hardware blocker,
-and handles misses, unsupported materials, fine-stencil refinement, other
-light layers, bounces and irradiance. An unsupported device or a failed batch
-retires the hardware path and recomputes the phase on the CPU. The separate
-DirectX 12 reflection capture and the exported package format are unchanged.
-The compiler's JSON includes `variant_stats[].rtx_bake` if the opt-in was
-active for a fresh Full bake. Check `backend_used`, the accepted
-blocker count, phase timings, and any fallback reason before interpreting a run.
+Set `PLACES_BAKE_BACKEND=cpu` before launching the editor or compiler to select
+CPU lightmap baking. Use `PLACES_BAKE_BACKEND=rtx-full-required` with a compiler
+invocation that includes `--variants full --force` to require GPU lighting and
+reflection prefiltering. The original `rtx`, `rtx-unchecked` and `rtx-full`
+diagnostic modes remain available.
+
+For a fresh comparison, use the same editor-saved project and `--variants full
+--force --json` with a new output and the same worker count for both backends.
+`variant_stats[].lighting_backend` identifies the actual Full bake result, and
+`variant_stats[].rtx_bake` records hardware attempts and fallback details. A
+cache hit uses prepared lighting and runs no fresh bake.
 
 The [native editor guide](EDITOR.md), included with authoring installs, covers
 source editing and save/build/play.

@@ -7,11 +7,10 @@ use crate::engine::package::{PackageReader, archive, hash, project as package_pr
 use crate::engine::project::{ProjectFolder, ProjectManifest};
 
 use super::{
-    AssetInputs, BuildInputs, LightmapQuality, Manifest, VerifyReport, check_cached_lighting,
-    collect_dependencies, compiler_tool_sha256, fingerprint, fingerprint_with_build_inputs,
-    lighting_stage_fingerprint, open_package, package_input_differences, probe_inputs_match,
-    probes, progress, project, read_build_inputs_from, validate_appearance_textures,
-    verify_entry_hashes,
+    AssetInputs, LightmapQuality, Manifest, VerifyReport, check_cached_lighting,
+    collect_dependencies, fingerprint, lighting_stage_fingerprint, open_package,
+    package_fingerprint, package_input_differences, prepare_build_inputs, probe_inputs_match,
+    progress, project, read_build_inputs_from, validate_appearance_textures, verify_entry_hashes,
 };
 
 /// Recomputes the build fingerprint of `source` and compares it with a package.
@@ -168,25 +167,23 @@ impl Verification<'_> {
                 _ => None,
             })
             .collect();
-        let build_inputs = BuildInputs {
-            revision: 2,
-            catalog_inputs: Some(self.assets.catalog_inputs(&level)?),
-            compiler_code_sha256: Some(env!("PLACES_COMPILER_CODE_SHA256").into()),
-            source_sha256: hash::sha256_hex(&snapshot.identity),
-            catalog_sha256: self.assets.catalog_hash().into(),
-            tool_sha256: compiler_tool_sha256()?.to_string(),
-            capture_probes: self.capture_probes,
-            probe_sky_sha256: self
-                .capture_probes
-                .then(|| probes::sky_fingerprint(&level, catalog.assets(), &dependencies))
-                .transpose()?,
-            compact: false,
-        };
-        let current_fingerprint = fingerprint_with_build_inputs(
+        let previous = read_build_inputs_from(reader, &manifest);
+        let mut build_inputs = prepare_build_inputs(
+            &level,
+            self.assets,
+            &dependencies,
+            &hash::sha256_hex(&snapshot.identity),
+            self.capture_probes,
+        )?;
+        // Verification uses the package's original backend preference.
+        build_inputs.full_bake_backend = previous
+            .as_ref()
+            .ok()
+            .and_then(|record| record.full_bake_backend.clone());
+        let current_fingerprint = package_fingerprint(
             &fingerprint(&build_inputs.source_sha256, &variants, &dependencies),
             &build_inputs,
         );
-        let previous = read_build_inputs_from(reader, &manifest);
         let mut differences = warnings
             .into_iter()
             .filter(|warning| warning.starts_with("dependency "))

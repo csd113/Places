@@ -59,7 +59,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod alpha;
 mod bvh;
 pub(crate) mod rtx_bake;
-pub use rtx_bake::RtxBakeReport;
+pub use rtx_bake::{LightingBakeBackend, RtxBakeReport};
 pub(crate) mod probe_audit;
 pub mod runtime_visibility;
 mod surface_cache;
@@ -4367,11 +4367,15 @@ fn solve_probe_lighting(
 ) -> Result<(Vec<BakedProbe>, bool), LightmapFailure> {
     #[cfg(target_os = "windows")]
     {
-        if audit && rtx_bake::full_transport_required() {
-            crate::engine::logging::warn(
-                "[bake-rtx] required GPU probes cannot run with the CPU probe audit",
-            );
-            return Err(LightmapFailure::RtxRequired);
+        if audit
+            && let Some(mut report) = rtx_bake::request().filter(|report| report.full_transport)
+        {
+            let reason = "GPU probes cannot run with the CPU probe audit";
+            report.probe_fallbacks.push(reason.into());
+            rtx_bake::record(report);
+            if rtx_bake::full_transport_required() {
+                return Err(LightmapFailure::RtxRequired);
+            }
         }
         if !audit && let Some(field) = bake_rtx_probes(scene, lighting, lattice, cancel)? {
             return Ok((field, true));

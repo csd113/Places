@@ -14,7 +14,7 @@
 //! 2. Resolve the level's logical materials and the content dependencies it
 //!    names (placed and runtime-template models, surface and fixture textures), with SHA-256
 //!    identities.
-//! 3. For every requested lightmap quality, run the proven CPU preparation:
+//! 3. For every requested lightmap quality, prepare geometry and lighting:
 //!    the lighting bake, geometry emission with a lightmap plan, the atlas
 //!    fill, prop instancing and reflection routing. Emit the prepared geometry,
 //!    props, baked lighting, lightmap atlas and static collision as package
@@ -27,7 +27,7 @@
 //! preparation-source identity and capture mode. It is deliberately *not* a runtime validity check; a package whose
 //! fingerprint is stale still loads if its records satisfy the format.
 //!
-//! Reflection probe *captures* are the one part of the build that needs a GPU:
+//! Reflection probe *captures* need a GPU even with CPU lightmap baking:
 //! they are produced by the headless capture step, which reads the prepared
 //! package, renders each probe with the installed renderer and rewrites the
 //! package with the captured cubemaps. A package without captures is refused by
@@ -70,6 +70,9 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 use crate::engine::level::LevelDef;
+use crate::engine::lighting::lightmap::LightmapFailure;
+use crate::engine::lighting::transport::rtx_bake::{self, BakeBackend};
+use crate::engine::lighting::transport::{LightingBakeBackend, RtxBakeReport};
 use crate::engine::materials::{MaterialTable, TextureCache};
 use crate::engine::package::archive::PendingEntry;
 use crate::engine::package::collision::{CompiledCollision, write_collision};
@@ -86,7 +89,7 @@ use crate::engine::package::{FORMAT_VERSION, PACKAGE_EXTENSION};
 use crate::engine::quality::LightmapQuality;
 use crate::engine::quality::{QualityLevel, ReflectionQuality};
 use crate::engine::render::{
-    GEOMETRY_REVISION, LightmapBuildOptions, fill_lightmaps_cancellable,
+    GEOMETRY_REVISION, LightmapBuildOptions, LightmapFillOutcome, fill_lightmaps_cancellable,
     prepare_compiled_level_geometry,
 };
 
@@ -152,6 +155,35 @@ pub struct BuildReport {
     /// Validated cache decisions, with actionable input or integrity reasons.
     #[serde(default)]
     pub cache_decisions: Vec<CacheDecision>,
+    /// Full lighting outcomes for each member of a project export.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project_full_lighting: Vec<ProjectMemberLighting>,
+}
+
+/// Full lighting outcome for a single exported level.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProjectMemberLighting {
+    /// Level ID in the project manifest.
+    pub level: String,
+    /// Backend used, or reuse when the existing lighting was verified.
+    pub backend: LightingBakeBackend,
+}
+
+impl BuildReport {
+    pub(crate) fn full_bake_backend(&self) -> Option<LightingBakeBackend> {
+        self.variant_stats
+            .iter()
+            .find(|variant| variant.lightmap_quality == LightmapQuality::Full.name())
+            .and_then(|variant| variant.lighting_backend)
+            .or_else(|| {
+                (!self.rebuilt
+                    && self
+                        .variants
+                        .iter()
+                        .any(|name| name == LightmapQuality::Full.name()))
+                .then_some(LightingBakeBackend::Reused)
+            })
+    }
 }
 
 /// A hit, miss or explicit bypass of one existing compiler cache stage.
@@ -181,6 +213,8 @@ struct BuildInputs {
     probe_sky_sha256: Option<String>,
     #[serde(default)]
     compact: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    full_bake_backend: Option<String>,
 }
 
 const BUILD_INPUTS_ENTRY: &str = "build-inputs.json";
@@ -211,9 +245,12 @@ fn record_phase(phases: &mut Vec<BuildPhase>, phase: impl Into<String>, started:
 pub struct VariantStats {
     /// `off`, `medium` or `full`.
     pub lightmap_quality: String,
-    /// Explicit experimental backend receipt; absent on ordinary or cache-hit bakes.
+    /// The actual Full bake backend, or reuse when no new lighting ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rtx_bake: Option<crate::engine::lighting::transport::RtxBakeReport>,
+    pub lighting_backend: Option<LightingBakeBackend>,
+    /// Diagnostics for a fresh Full bake that selected a hardware path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rtx_bake: Option<RtxBakeReport>,
     /// Static ranges.
     pub mesh_ranges: usize,
     /// Static vertices.
@@ -336,19 +373,7 @@ fn build_inner(
     progress::check_cancelled()?;
     let started = Instant::now();
     let mut phases = Vec::new();
-    if crate::engine::lighting::transport::rtx_bake::full_required_selected() {
-        if !cfg!(target_os = "windows") {
-            return Err("required RTX Full bake needs the Windows Vulkan hardware backend".into());
-        }
-        if !request.force
-            || !request.variants.contains(&LightmapQuality::Full)
-            || !request.capture_probes
-        {
-            return Err(
-                "rtx-full-required needs --force, the Full variant and reflection capture".into(),
-            );
-        }
-    }
+    let bake_backend = select_bake_backend(request)?;
     if request.workers == 0 {
         return Err("--workers must be at least 1".to_string());
     }
@@ -388,10 +413,17 @@ fn build_inner(
     record_phase(&mut phases, "load_validate_prepare_dependencies", started);
     let tool_started = Instant::now();
     progress::stage("hashing compiler identity");
-    let build_inputs = build_inputs(&level, asset_inputs, &dependencies, &source_hash, request)?;
+    let build_inputs = build_inputs(
+        &level,
+        asset_inputs,
+        &dependencies,
+        &source_hash,
+        request,
+        bake_backend,
+    )?;
     record_phase(&mut phases, "compiler_tool_identity", tool_started);
     let phase_started = Instant::now();
-    let fingerprint = fingerprint_with_build_inputs(
+    let fingerprint = package_fingerprint(
         &fingerprint(&source_hash, &request.variants, &dependencies),
         &build_inputs,
     );
@@ -447,6 +479,7 @@ fn build_inner(
             variant_stats: Vec::new(),
             phases,
             cache_decisions,
+            project_full_lighting: Vec::new(),
         });
     }
     if let Err(reasons) = current {
@@ -545,6 +578,8 @@ fn build_inner(
         for mut variant in reused_variants {
             variant.entries.navigation.clone_from(&navigation_name);
             variant_stats.push(VariantStats {
+                lighting_backend: (variant.lightmap_quality == LightmapQuality::Full.name())
+                    .then_some(LightingBakeBackend::Reused),
                 lightmap_quality: variant.lightmap_quality.clone(),
                 rtx_bake: None,
                 mesh_ranges: 0,
@@ -652,12 +687,13 @@ fn build_inner(
                 },
                 *quality,
             );
-            let (mut variant, stats, build) = build_variant(
+            let (mut variant, mut stats, build) = build_variant(
                 &level,
                 catalog,
                 &mut assets,
                 &materials,
                 *quality,
+                bake_backend,
                 &mut cache,
                 &cancelled,
                 &mut blobs,
@@ -665,9 +701,6 @@ fn build_inner(
                 &navigation_name,
                 &navigation_report,
             )?;
-            if let Some(scope) = &diagnostic_scope {
-                scope.finish(&variant, &stats);
-            }
             record_phase(
                 &mut phases,
                 format!("prepare_encode_{}", quality.name()),
@@ -683,11 +716,12 @@ fn build_inner(
                         "[compiler-progress] capturing {}",
                         quality.name()
                     ));
-                    let gpu_post = stats.rtx_bake.as_ref().is_some_and(
-                        crate::engine::lighting::transport::RtxBakeReport::used_full_gpu,
-                    );
+                    let gpu_post = stats
+                        .rtx_bake
+                        .as_mut()
+                        .filter(|report| report.used_full_gpu());
                     let require_gpu_post = quality == &LightmapQuality::Full
-                        && crate::engine::lighting::transport::rtx_bake::full_required_selected();
+                        && bake_backend == BakeBackend::RtxFullRequired;
                     variant.entries.probes = capture_context.capture_variant(
                         &assets,
                         *quality,
@@ -696,12 +730,20 @@ fn build_inner(
                         gpu_post,
                         require_gpu_post,
                     )?;
+                    if let Some(report) = stats.rtx_bake.as_ref()
+                        && stats.lightmap_pages > 0
+                    {
+                        stats.lighting_backend = Some(report.backend_used());
+                    }
                     record_phase(
                         &mut phases,
                         format!("capture_{}", quality.name()),
                         capture_started,
                     );
                 }
+            }
+            if let Some(scope) = &diagnostic_scope {
+                scope.finish(&variant, &stats);
             }
             variants.push(variant);
             variant_stats.push(stats);
@@ -1027,6 +1069,7 @@ fn build_inner(
         variant_stats,
         phases,
         cache_decisions,
+        project_full_lighting: Vec::new(),
     })
 }
 
@@ -1052,12 +1095,57 @@ fn admit_build_level(
     Ok(())
 }
 
+fn select_bake_backend(request: &BuildRequest) -> Result<BakeBackend, String> {
+    let backend = BakeBackend::selected()?;
+    if backend == BakeBackend::RtxFullRequired {
+        if !cfg!(target_os = "windows") {
+            return Err("required RTX Full bake needs the Windows Vulkan hardware backend".into());
+        }
+        if !request.force
+            || full_bake_backend_key(request, backend).is_none()
+            || !request.capture_probes
+        {
+            return Err(
+                "rtx-full-required needs --force, the Full variant and reflection capture".into(),
+            );
+        }
+    }
+    Ok(backend)
+}
+
+fn full_bake_backend_key(request: &BuildRequest, backend: BakeBackend) -> Option<&'static str> {
+    request
+        .variants
+        .contains(&LightmapQuality::Full)
+        .then(|| backend.cache_key())
+}
+
 fn build_inputs(
     level: &LevelDef,
     assets: &AssetInputs,
     dependencies: &[PackageDependency],
     source_hash: &str,
     request: &BuildRequest,
+    bake_backend: BakeBackend,
+) -> Result<BuildInputs, String> {
+    let mut inputs = prepare_build_inputs(
+        level,
+        assets,
+        dependencies,
+        source_hash,
+        request.capture_probes,
+    )?;
+    inputs.compact = request.compact;
+    inputs.full_bake_backend = full_bake_backend_key(request, bake_backend).map(str::to_owned);
+    Ok(inputs)
+}
+
+fn prepare_build_inputs(
+    level: &LevelDef,
+    assets: &AssetInputs,
+    dependencies: &[PackageDependency],
+    source_hash: &str,
+    capture_probes: bool,
 ) -> Result<BuildInputs, String> {
     Ok(BuildInputs {
         revision: 2,
@@ -1066,12 +1154,12 @@ fn build_inputs(
         source_sha256: source_hash.into(),
         catalog_sha256: assets.catalog_hash().into(),
         tool_sha256: compiler_tool_sha256()?.into(),
-        capture_probes: request.capture_probes,
-        probe_sky_sha256: request
-            .capture_probes
+        capture_probes,
+        probe_sky_sha256: capture_probes
             .then(|| probes::sky_fingerprint(level, assets.catalog().assets(), dependencies))
             .transpose()?,
-        compact: request.compact,
+        compact: false,
+        full_bake_backend: None,
     })
 }
 
@@ -1315,7 +1403,7 @@ impl CaptureContext {
         quality: LightmapQuality,
         build: crate::engine::render::LevelBuild,
         blobs: &mut BlobMap,
-        gpu_post: bool,
+        mut gpu_post: Option<&mut RtxBakeReport>,
         require_gpu_post: bool,
     ) -> Result<Vec<ProbePayload>, String> {
         let probe_points = crate::engine::render::routing_from_mesh(
@@ -1340,7 +1428,7 @@ impl CaptureContext {
             .as_mut()
             .ok_or("capture device is unavailable")?;
         timer.step("device");
-        renderer.set_compiler_probe_only(gpu_post);
+        renderer.set_compiler_probe_only(gpu_post.is_some());
         renderer.set_quality(QualityLevel::High);
         progress::stage("uploading prepared reflection scene");
         renderer.set_lightmap_quality(quality);
@@ -1362,7 +1450,7 @@ impl CaptureContext {
             renderer,
             &probe_points,
             blobs,
-            gpu_post,
+            gpu_post.as_deref_mut(),
             require_gpu_post,
             "full",
         )?;
@@ -1389,12 +1477,12 @@ fn encode_probe_capture(
     renderer: &mut crate::engine::render::Renderer,
     points: &[[f32; 3]],
     blobs: &mut BlobMap,
-    gpu_post: bool,
+    gpu_post: Option<&mut RtxBakeReport>,
     require_gpu_post: bool,
     quality: &str,
 ) -> Result<ProbePayload, String> {
     progress::stage("prefiltering and reading reflection faces");
-    if gpu_post {
+    if let Some(report) = gpu_post {
         match renderer.read_back_prefiltered_probes() {
             Ok(filtered) => {
                 let count = filtered.chains.len();
@@ -1414,9 +1502,12 @@ fn encode_probe_capture(
                     "required RTX {quality} reflection prefilter failed: {error}"
                 ));
             }
-            Err(error) => crate::engine::logging::warn(format_args!(
-                "[rtx-bake-capture] quality={quality} cpu_prefilter_fallback={error}"
-            )),
+            Err(error) => {
+                report.record_reflection_fallback(quality, &error);
+                crate::engine::logging::warn(format_args!(
+                    "[rtx-bake-capture] quality={quality} cpu_prefilter_fallback={error}"
+                ));
+            }
         }
     }
     if require_gpu_post {
@@ -1720,6 +1811,47 @@ fn check_dependencies(manifest: &Manifest, warnings: &mut Vec<String>) {
 /// `(blob name, (bytes, role))` for one variant's prepared records.
 type BlobMap = BTreeMap<String, (Vec<u8>, String)>;
 
+fn fill_compiler_lightmaps(
+    fill: impl Fn() -> LightmapFillOutcome,
+    quality: LightmapQuality,
+    backend: BakeBackend,
+) -> Result<(LightmapFillOutcome, Option<RtxBakeReport>), String> {
+    let (mut outcome, mut receipt) =
+        rtx_bake::with_full_request(backend, quality == LightmapQuality::Full, &fill);
+    if let Some(report) = receipt.as_mut()
+        && !matches!(outcome, LightmapFillOutcome::Cancelled)
+    {
+        report.finish_full_transport();
+        let rtx_failure = matches!(
+            outcome,
+            LightmapFillOutcome::Failed(LightmapFailure::RtxRequired)
+        );
+        let failed_stage = report
+            .full_transport_failure()
+            .or_else(|| rtx_failure.then_some("an RTX lighting stage failed"));
+        if let Some(reason) = failed_stage {
+            if backend == BakeBackend::RtxFullRequired {
+                return Err(format!("required RTX Full bake failed: {reason}"));
+            }
+            if backend == BakeBackend::Auto {
+                let retry = rtx_failure
+                    || matches!(&outcome, LightmapFillOutcome::Filled(product) if !product.lightmaps.pages.is_empty());
+                crate::engine::logging::warn(format_args!(
+                    "[bake-backend] Full CPU fallback: {reason}"
+                ));
+                report.record_cpu_rebuild(reason.to_string());
+                if cfg!(target_os = "windows") && retry {
+                    progress::check_cancelled()?;
+                    progress::stage("baking lightmaps on CPU after RTX fallback");
+                    drop(outcome);
+                    outcome = fill();
+                }
+            }
+        }
+    }
+    Ok((outcome, receipt))
+}
+
 #[expect(clippy::too_many_arguments, reason = "one cohesive variant build")] // one cohesive variant build
 #[expect(clippy::too_many_lines, reason = "one cohesive variant build")] // one cohesive variant build
 fn build_variant(
@@ -1728,6 +1860,7 @@ fn build_variant(
     assets: &mut crate::engine::props::PropAssets,
     materials: &MaterialTable,
     quality: LightmapQuality,
+    bake_backend: BakeBackend,
     cache: &mut crate::engine::lighting::lightmap::LightmapCache,
     cancelled: &std::sync::atomic::AtomicBool,
     blobs: &mut BlobMap,
@@ -1750,24 +1883,14 @@ fn build_variant(
     let mut lightmap_failure = None;
     let mut rtx_bake = None;
     if let Some(fill) = prepared.fill {
-        let (outcome, receipt) = crate::engine::lighting::transport::rtx_bake::with_full_request(
-            quality == LightmapQuality::Full,
+        let (outcome, receipt) = fill_compiler_lightmaps(
             || fill_lightmaps_cancellable(&fill, cancelled),
-        );
-        if let Some(reason) = receipt
-            .as_ref()
-            .and_then(crate::engine::lighting::transport::RtxBakeReport::required_failure)
-        {
-            return Err(format!(
-                "{} required RTX bake failed: {reason}",
-                quality.name()
-            ));
-        }
+            quality,
+            bake_backend,
+        )?;
         rtx_bake = receipt;
         match outcome {
-            crate::engine::render::LightmapFillOutcome::Filled(product)
-                if product.lightmaps.pages.is_empty() =>
-            {
+            LightmapFillOutcome::Filled(product) if product.lightmaps.pages.is_empty() => {
                 // Nothing in the level wanted a chart (an empty world, or a
                 // fully vertex-lit surface set), so this successful variant
                 // has no atlas to store.
@@ -1780,7 +1903,7 @@ fn build_variant(
                     None,
                 );
             }
-            crate::engine::render::LightmapFillOutcome::Filled(mut product) => {
+            LightmapFillOutcome::Filled(mut product) => {
                 // Label the prepared moving-object field: a probe in no room or
                 // inside a wall is never sampled, which is what stops light
                 // from bleeding through a floor or a full-height wall.
@@ -1843,21 +1966,21 @@ fn build_variant(
                     );
                 }
             }
-            crate::engine::render::LightmapFillOutcome::Failed(failure) => {
+            LightmapFillOutcome::Failed(failure) => {
                 return Err(format!(
                     "{} lighting bake failed: {}",
                     quality.name(),
                     failure.name()
                 ));
             }
-            crate::engine::render::LightmapFillOutcome::Cancelled => {
+            LightmapFillOutcome::Cancelled => {
                 return Err("lightmap fill was cancelled".to_string());
             }
         }
     }
 
     if quality == LightmapQuality::Full
-        && crate::engine::lighting::transport::rtx_bake::full_required_selected()
+        && bake_backend == BakeBackend::RtxFullRequired
         && build.lightmaps.is_none()
     {
         return Err("required RTX Full bake produced no lightmap pages".into());
@@ -1920,6 +2043,15 @@ fn build_variant(
 
     let stats = VariantStats {
         lightmap_quality: quality.name().to_string(),
+        lighting_backend: (quality == LightmapQuality::Full).then(|| {
+            if pages == 0 {
+                LightingBakeBackend::NoLightmaps
+            } else {
+                rtx_bake
+                    .as_ref()
+                    .map_or(LightingBakeBackend::Cpu, RtxBakeReport::backend_used)
+            }
+        }),
         rtx_bake,
         mesh_ranges: build.mesh.ranges.len(),
         mesh_vertices: build.mesh.vertex_count,
@@ -2520,6 +2652,15 @@ fn fingerprint_with_build_inputs(input: &str, inputs: &BuildInputs) -> String {
     )
 }
 
+fn package_fingerprint(input: &str, inputs: &BuildInputs) -> String {
+    let base = fingerprint_with_build_inputs(input, inputs);
+    if let Some(backend) = inputs.full_bake_backend.as_deref() {
+        sha256_hex(format!("{base}\nfull_bake_backend {backend}\n").as_bytes())
+    } else {
+        base
+    }
+}
+
 /// Celestial visual bindings are independent of the illumination solve.
 /// Keep each light and any disc image that also serves as a world texture.
 /// Variants containing reflected sky must also match the probe sky identity.
@@ -2773,6 +2914,8 @@ fn reuse_prepared_lighting(
         requested
             .iter()
             .any(|quality| quality.name() == variant.lightmap_quality)
+            && (variant.lightmap_quality != LightmapQuality::Full.name()
+                || previous_inputs.full_bake_backend == expected_inputs.full_bake_backend)
             && probe_inputs_match(&previous_inputs, expected_inputs, &variant.entries.probes)
             && crate::engine::package::world::validate_cached_lighting(&mut reader, variant).is_ok()
     });
@@ -3102,6 +3245,10 @@ fn package_input_differences(
                 (
                     previous.capture_probes != inputs.capture_probes,
                     "reflection capture mode changed",
+                ),
+                (
+                    previous.full_bake_backend != inputs.full_bake_backend,
+                    "Full lighting backend selection changed",
                 ),
                 (
                     manifest.variants.iter().any(|variant| {
