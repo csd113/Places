@@ -65,6 +65,7 @@ struct SurfaceTexel {
 @group(0) @binding(8) var<storage, read> filter_taps: array<FilterTap>;
 @group(0) @binding(9) var<storage, read_write> filtered: array<SurfaceTexel>;
 @group(0) @binding(10) var<storage, read> direct_tile: array<Light>;
+@group(0) @binding(11) var<storage, read_write> probe_activation: array<vec4<f32>>;
 
 // Per-lane counts incur only one atomic update per receiver and category.
 var<private> counts: vec4<u32>;
@@ -306,13 +307,16 @@ fn origin_contact(origin: vec3<f32>, direction: vec3<f32>, limit: f32) -> bool {
 }
 
 fn water_at(point: vec3<f32>) -> vec3<f32> {
+    if any((bitcast<vec3<u32>>(point) & vec3(0x7f800000u)) == vec3(0x7f800000u)) {
+        return vec3(1.0);
+    }
     var transmission = vec3(1.0);
     for (var i = 0u; i < params.volume.y; i++) {
         let body = params.volume.x + 3u * i;
         let box = scene[body];
         let depth = scene[body + 1u];
         let footprint = point.xz;
-        if point.y > depth.x || any(footprint < box.xz) || any(footprint > box.yw) {
+        if point.y > depth.x {
             continue;
         }
         if depth.z > 0.0 {
@@ -320,9 +324,13 @@ fn water_at(point: vec3<f32>) -> vec3<f32> {
             if fma(delta.x, delta.x, delta.y * delta.y) >= depth.z * depth.z {
                 continue;
             }
+        } else if any(footprint < box.xz) || any(footprint > box.yw) {
+            continue;
         }
         let reach = clamp(depth.x - point.y, 0.0, max(depth.x - depth.y, 0.0));
-        transmission *= exp(-scene[body + 2u].xyz * reach);
+        if reach > 0.0 {
+            transmission *= exp(-max(scene[body + 2u].xyz, vec3(0.0)) * reach);
+        }
     }
     return transmission;
 }
@@ -804,12 +812,28 @@ fn probe_ray(r: Receiver, direction: vec3<f32>, scale: f32) -> vec3<f32> {
     return scene[tri + 5u].xyz * radiance * scale * r.attenuation.xyz * throughput;
 }
 
+@compute @workgroup_size(64)
+fn prepare_probe_activation(@builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32) {
+    let count = params.dispatch.y;
+    if id.x >= count {
+        return;
+    }
+    let receiver = receivers[params.dispatch.x + id.x];
+    probe_activation[id.x] = vec4(water_at(receiver.origin.xyz), receiver.rotation_2.w);
+    if lane == 0u {
+        atomicAdd(&counters[0], min(64u, count - id.x));
+    }
+}
+
 @compute @workgroup_size(32)
 fn probe(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
     let index = params.dispatch.x + group.x;
-    let r = receivers[index];
+    var r = receivers[index];
+    let activation = probe_activation[index - params.dispatch.w];
+    r.attenuation = vec4(activation.xyz, 0.0);
     let ambient_normal = vec3(0.0);
-    let enabled = r.rotation_2.w > 0.0;
+    let enabled = activation.w > 0.0;
     var value = empty_light();
     if enabled {
         let scale = 2.0 / f32(params.dispatch.z);

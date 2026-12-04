@@ -60,7 +60,17 @@ pub(super) struct DiffuseReport {
     pub(super) misses: u64,
     pub(super) shadow_and_connectivity_rays: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) probe_activation: Option<ProbeActivationReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) probe_compression: Option<ProbeCompressionReport>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub(super) struct ProbeActivationReport {
+    pub(super) gpu_water_probes: u32,
+    pub(super) cpu_clearance_probes: u32,
+    pub(super) active_probes: usize,
+    pub(super) attenuated_probes: usize,
 }
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
@@ -237,6 +247,12 @@ impl RtxBakeReport {
         .into_iter()
         .find_map(|reasons| reasons.first().map(String::as_str))
         .or(self.fallback_reason.as_deref())
+        .or_else(|| {
+            self.probes
+                .iter()
+                .any(|pass| pass.probe_activation.as_ref().is_none_or(|stage| stage.gpu_water_probes == 0))
+                .then_some("RTX probes have incomplete GPU water receipts")
+        })
         .or_else(|| {
             self.probes
                 .iter()
