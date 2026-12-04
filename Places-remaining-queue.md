@@ -44,9 +44,17 @@ Run these passes in order, then continue with items 71 and 72. Measure live game
 ### Follow-up: Rust 1.100 feature review
 **Research only.** Verify the exact Rust 1.100 stability and platform/toolchain requirements for the never type (`!`), allocator-aware collections (`Allocator`, `Vec`, `Box`), and the proposed `core::mem::DropGuard` helper against official release notes and API stability attributes. Check the latest Places toolchain pin and only recommend APIs actually usable on it. Identify concrete call sites, compare existing patterns, and explain what to adopt, defer, or skip. Favor simplification for impossible branches and cleanup paths. For custom allocation, identify measured allocation pressure and assess ownership, failure behavior, portability, and maintenance before recommending a prototype. Do not refactor, change the Rust pin, add dependencies or start a rollout from this review.
 
+## Full GPU lighting bakes on Mac
+
+Complete this immediately after the reviewed RTX merge and GPU-first preference, before Zombie Horde. The current Metal path accelerates coarse direct visibility and uses CPU lighting for the remaining work.
+
+Use the native Metal compiler backend for all active lighting calculations, including direct and bounced transport, irradiance and reflection probes, filtering, atlas preparation, and supported complex materials and optional lighting modes. The CPU handles orchestration, file I/O and package assembly. A separate CPU fallback reports the reason and actual backend. Provide a strict GPU-only check that fails if any active lighting stage performs CPU lighting or a CPU correctness recheck.
+
+Verify fresh Full packages and native in-game captures on representative editor-authored fixtures. Record which stages and features actually ran and specify any remaining native API or driver limits. Keep this item open until a strict GPU-only Full bake demonstrates the required coverage.
+
 ## Multiplayer and editor polish before demo captures
 
-Run these as separate items after Metal verification, the RTX merge and GPU-default integration. Verify each change in the native game or editor and follow the review and push steps above. Record results in chat with native PNG captures.
+Run these as separate items after the full Metal milestone and before demo captures. Verify each change in the native game or editor and follow the review and push steps above. Record results in chat with native PNG captures.
 
 ### Multiplayer Wave
 
