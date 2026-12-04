@@ -6,11 +6,9 @@ use glam::{Vec2, Vec3};
 use crate::engine::{
     collision::{
         CONTACT_EPS, CROUCH_HEIGHT, HorizontalWorld, STEP_EPS, WallAabb, disc_segment_blocked,
-        door_segment_blocked, dynamic_disc_segment_blocked, index::CollisionIndex,
+        door_segment_blocked, dynamic_disc_segment_blocked,
     },
-    door::Doors,
     nav::{NAV_MOVE_SUBSTEP_M, reference_class},
-    package::collision::CompiledCollision,
     progress::check_cancelled,
 };
 
@@ -18,7 +16,8 @@ use super::{ExteriorSide, LevelDef, LevelSurfaces, WallAxis, WallDef, enabled, e
 use crate::engine::level::WallSlice;
 
 /// Standing approach and landing with the feet height used for crossing in a crouch.
-pub(crate) struct Passage {
+#[derive(Clone, Copy)]
+pub struct Passage {
     pub(crate) approach: Vec3,
     pub(crate) crossing_y: f32,
     pub(crate) landing: Vec3,
@@ -36,7 +35,10 @@ mod tests;
 
 /// Resolves each linked, designated opening once from already validated level
 /// geometry. Source edits can keep incomplete links until build or play.
-pub(crate) fn resolve_passages(level: &LevelDef) -> Result<BTreeMap<&str, Vec<Passage>>, String> {
+pub(super) fn resolve_passages<'a>(
+    level: &'a LevelDef,
+    world: &HorizontalWorld<'_>,
+) -> Result<BTreeMap<&'a str, Vec<Passage>>, String> {
     let mut passages = BTreeMap::new();
     if !enabled(level) {
         return Ok(passages);
@@ -51,17 +53,6 @@ pub(crate) fn resolve_passages(level: &LevelDef) -> Result<BTreeMap<&str, Vec<Pa
     }
     check_cancelled()?;
     let surfaces = LevelSurfaces::new(level);
-    let collision = CompiledCollision::from_level(level);
-    let index = CollisionIndex::build(&collision.walls);
-    let doors = Doors::from_level(level).colliders();
-    let world = HorizontalWorld {
-        index: &index,
-        walls: &collision.walls,
-        doors: &doors,
-        ceiling: &collision.ceiling,
-        floor: &collision.floor,
-        debug: false,
-    };
     for (wall, opening, entry) in entries(level) {
         if !targets.contains(entry.id.as_str()) {
             continue;
@@ -71,7 +62,7 @@ pub(crate) fn resolve_passages(level: &LevelDef) -> Result<BTreeMap<&str, Vec<Pa
             .wall_openings_at_centres(wall)
             .find_map(|(cutout, slice)| std::ptr::eq(cutout, opening).then_some(slice))
             .ok_or_else(|| format!("Zombie Horde entry '{}' has no resolved opening", entry.id))?;
-        let viable = resolve_passage(level, &world, wall, aperture, entry.exterior)
+        let viable = resolve_passage(level, world, wall, aperture, entry.exterior)
             .map_err(|error| format!("Zombie Horde entry '{}': {error}", entry.id))?;
         drop(passages.insert(entry.id.as_str(), viable));
     }
@@ -93,9 +84,8 @@ fn resolve_passage(
         return Err("wall is deeper than one humanoid body length for a single clamber".into());
     }
     let highest_crossing = aperture.top - CROUCH_HEIGHT;
-    if aperture.end - aperture.start < class.radius + class.radius
-        || highest_crossing < aperture.bottom
-    {
+    let body_width = class.radius * 2.0;
+    if aperture.end - aperture.start < body_width || highest_crossing < aperture.bottom {
         return Err("clear opening must fit the humanoid crouched body".into());
     }
     let [outside, inside] = faces(wall, aperture, exterior);
@@ -234,7 +224,12 @@ fn floor_headroom(world: &HorizontalWorld<'_>, point: Vec2, feet: f32, height: f
         .is_none_or(|underside| underside >= feet + height - CONTACT_EPS)
 }
 
-fn open_column(world: &HorizontalWorld<'_>, point: Vec2, feet: f32, height: f32) -> bool {
+pub(super) fn open_column(
+    world: &HorizontalWorld<'_>,
+    point: Vec2,
+    feet: f32,
+    height: f32,
+) -> bool {
     let radius = reference_class().radius;
     let mut ceiling_blocked = false;
     world
@@ -327,11 +322,11 @@ impl Crossing {
                 blocked = blocked || self.hits(barrier);
             });
         check_cancelled()?;
+        let direction = Vec2::new(self.to.x - self.from.x, self.to.y - self.from.y);
         world
             .floor
             .for_each_terrain_barrier(feet, CROUCH_HEIGHT, 0.0, |barrier, outward| {
-                blocked =
-                    blocked || ((self.to - self.from).dot(outward) < 0.0 && self.hits(barrier));
+                blocked = blocked || (direction.dot(outward) < 0.0 && self.hits(barrier));
             });
         check_cancelled()?;
         world.floor.for_each_boundary(|boundary, surface| {
