@@ -4,6 +4,9 @@ use super::transport::{TransportAlphaSurface, TransportTextureAddress};
 use crate::engine::level::WaterVolumes;
 use crate::engine::materials::{AlphaMode, RawImage};
 
+pub(super) mod albedo;
+pub(in crate::engine) use albedo::{AlbedoResolution, SceneAlbedo};
+
 const WATER_SURFACE_EPS_M: f32 = 1.0e-3;
 
 pub(in crate::engine) fn alpha_surface(

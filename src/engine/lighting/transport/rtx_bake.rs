@@ -3,6 +3,12 @@
 use std::cell::RefCell;
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
+use crate::engine::lighting::transport_surfaces::{AlbedoResolution, albedo::AlbedoJobs};
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(in crate::engine::lighting) const FULL_TRIANGLE_LIMIT: usize = 524_288;
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) mod device;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) mod transport;
@@ -96,6 +102,20 @@ pub(super) struct ProbePhaseReport {
     pub(super) gpu_rows: u64,
     pub(super) gpu_near_checks: u64,
     pub(super) gpu_outward_checks: u64,
+    pub(super) milliseconds: f64,
+}
+
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub(super) struct MaterialAlbedoReport {
+    pub(super) applied: bool,
+    pub(super) destinations: usize,
+    pub(super) image_groups: usize,
+    pub(super) batches: usize,
+    pub(super) gpu_material_rows: u64,
+    pub(super) gpu_prop_rows: u64,
+    pub(super) gpu_mean_samples: u64,
+    pub(super) gpu_prop_reads: u64,
     pub(super) milliseconds: f64,
 }
 
@@ -220,6 +240,10 @@ pub struct RtxBakeReport {
     pub(super) probe_phase: Option<ProbePhaseReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) probe_phase_failure: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) material_albedo: Option<MaterialAlbedoReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    material_albedo_failure: Option<String>,
     #[serde(skip)]
     strict_phase_output_rows: usize,
     #[serde(skip)]
@@ -285,7 +309,7 @@ impl RtxBakeReport {
         ]
         .into_iter()
         .find_map(|reasons| reasons.first().map(String::as_str))
-        .or_else(|| self.probe_phase_failure())
+        .or_else(|| self.preparation_failure())
         .or(self.fallback_reason.as_deref())
         .or_else(|| {
             self.probes
@@ -321,8 +345,10 @@ impl RtxBakeReport {
         })
     }
 
-    pub(crate) fn probe_phase_failure(&self) -> Option<&str> {
-        self.probe_phase_failure.as_deref()
+    pub(crate) fn preparation_failure(&self) -> Option<&str> {
+        self.material_albedo_failure
+            .as_deref()
+            .or(self.probe_phase_failure.as_deref())
     }
 
     pub(crate) fn require_probe_phase_for_output(&mut self, rows: usize, switchable_layers: usize) {
@@ -379,6 +405,9 @@ impl RtxBakeReport {
         if let Some(phase) = self.probe_phase.as_mut() {
             phase.applied = false;
         }
+        if let Some(material) = self.material_albedo.as_mut() {
+            material.applied = false;
+        }
     }
 
     pub(crate) fn base_probe_clearance(&self) -> Option<&[bool]> {
@@ -403,8 +432,43 @@ impl RtxBakeReport {
     }
 }
 
-const METAL_FULL_PENDING: &str = "CPU lighting remains in receiver and material preparation, \
-    authored probe placement and targets, and vertex relighting";
+const METAL_FULL_PENDING: &str = "CPU lighting remains in shadow-density planning, receiver \
+    preparation and water attenuation, authored probe placement and targets, and vertex relighting";
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(in crate::engine::lighting) fn prepare_material_albedo(
+    jobs: &AlbedoJobs,
+    triangles: &mut [super::TransportTriangle],
+) -> AlbedoResolution {
+    let Some(mut report) = request().filter(|report| report.full_transport) else {
+        return AlbedoResolution::RequiredFailure;
+    };
+    let outcome = jobs.validate(triangles.len()).and_then(|destinations| {
+        if destinations == 0 {
+            return Ok(None);
+        }
+        transport::material_albedo::solve(jobs, triangles, destinations, &mut report).map(Some)
+    });
+    let result = match outcome {
+        Ok(stage) => {
+            report.material_albedo = stage;
+            AlbedoResolution::Complete
+        }
+        Err(error) => {
+            crate::engine::logging::warn(format_args!(
+                "[bake-material-albedo] GPU failure: {error}"
+            ));
+            report.material_albedo_failure = Some(error);
+            if report.require_full {
+                AlbedoResolution::RequiredFailure
+            } else {
+                AlbedoResolution::RetryOnCpu
+            }
+        }
+    };
+    record(report);
+    result
+}
 
 /// Check the native Full pipeline before refusing publication from CPU-backed preparation.
 #[cfg(target_os = "macos")]
@@ -529,7 +593,7 @@ pub(in crate::engine::lighting) fn full_transport_required() -> bool {
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-pub(super) fn full_transport_requested() -> bool {
+pub(in crate::engine::lighting) fn full_transport_requested() -> bool {
     ACTIVE.with(|state| {
         state
             .borrow()

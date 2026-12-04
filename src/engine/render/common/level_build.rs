@@ -966,7 +966,7 @@ fn wall_shadows(
     {
         return Vec::new();
     }
-    let Some(scene) = super::light_transport::build_surface_scene(level, mesh, batches, materials)
+    let Some(scene) = super::light_transport::build_shadow_scene(level, mesh, batches, materials)
     else {
         return Vec::new();
     };

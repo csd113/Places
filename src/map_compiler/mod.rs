@@ -2079,7 +2079,7 @@ fn prepare_compiler_lightmaps(
         rtx_bake::with_full_request(backend, quality == LightmapQuality::Full, &mut attempt);
     if let Some(report) = receipt.as_mut() {
         let failed_stage = match &result {
-            Err(_) => report.probe_phase_failure(),
+            Err(_) => report.preparation_failure(),
             Ok((_, Some(outcome))) => hardware_fill_failure(report, outcome),
             Ok(_) => None,
         }

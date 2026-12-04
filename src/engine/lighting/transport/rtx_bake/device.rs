@@ -24,11 +24,10 @@ use super::super::{
 };
 #[cfg(target_os = "windows")]
 use super::RayDecision;
-use super::{HardwareBackend, RtxBakeReport};
+use super::{FULL_TRIANGLE_LIMIT, HardwareBackend, RtxBakeReport};
 
 #[cfg(target_os = "windows")]
 const TRIANGLE_LIMIT: usize = 131_072;
-const FULL_TRIANGLE_LIMIT: usize = 524_288;
 const LEGACY_BUFFER_BUDGET: u64 = 512 << 20;
 const FULL_BUFFER_BUDGET: u64 = 1 << 30;
 const PHASE_STORAGE_BUDGET: u64 = 4 << 30;
