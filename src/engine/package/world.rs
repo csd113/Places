@@ -157,18 +157,18 @@ pub fn open(path: &Path) -> Result<OpenedPackage, String> {
 
 /// Discovery validates semantics/dependencies and captures project metadata on
 /// the same archive handle. The receipt never authorizes a later world load.
-pub(crate) fn discover(
-    path: &Path,
-) -> Result<
-    (
-        OpenedPackage,
-        Option<super::project::ProjectPackage>,
-        String,
-    ),
+pub(crate) fn discover(path: &Path) -> Result<DiscoveredPackage, String> {
+    discover_reader(super::archive::open_file(path)?)
+}
+
+pub(crate) type DiscoveredPackage = (
+    OpenedPackage,
+    Option<super::project::ProjectPackage>,
     String,
-> {
-    let mut reader =
-        PackageReader::new(super::archive::open_file(path)?).map_err(|error| error.to_string())?;
+);
+
+fn discover_reader(file: impl std::io::Read + std::io::Seek) -> Result<DiscoveredPackage, String> {
+    let mut reader = PackageReader::new(file).map_err(|error| error.to_string())?;
     let project = super::project::read_index(&mut reader)?;
     if let Some(index) = &project {
         let _member = super::project::select_index(&mut reader, index, None)?;
@@ -176,6 +176,18 @@ pub(crate) fn discover(
     let opened = open_reader(reader)?;
     let identity = metadata_identity(&opened.manifest, project.as_ref())?;
     Ok((opened, project, identity))
+}
+
+/// Binds a retained catalog row to the same file handle that supplied its metadata.
+pub(crate) fn discover_retained(
+    mut file: File,
+) -> Result<(DiscoveredPackage, Arc<PackageFileIdentity>), String> {
+    let before = PackageFileIdentity::from_file(&file)?;
+    let discovered = discover_reader(&mut file)?;
+    if before != PackageFileIdentity::from_file(&file)? {
+        return Err(revision_changed());
+    }
+    Ok((discovered, Arc::new(before)))
 }
 
 /// Fresh metadata identity; no path/size/timestamp validity assumption. The
@@ -672,7 +684,7 @@ pub(crate) struct PackageRevision {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct PackageFileIdentity {
+pub(crate) struct PackageFileIdentity {
     bytes: u64,
     modified: std::time::SystemTime,
     #[cfg(unix)]
@@ -739,7 +751,21 @@ fn read_package_file<T>(
 
 impl PackageRevision {
     pub(crate) fn inspect(path: &Path, id: &str) -> Result<(Self, Manifest), String> {
-        let (manifest, file) = read_package_file(path, None, |file| {
+        Self::inspect_file(path, id, None)
+    }
+
+    pub(crate) fn inspect_entry(
+        entry: &crate::engine::loader::LevelEntry,
+    ) -> Result<(Self, Manifest), String> {
+        Self::inspect_file(&entry.path, &entry.id, entry.retained_file.as_deref())
+    }
+
+    fn inspect_file(
+        path: &Path,
+        id: &str,
+        expected: Option<&PackageFileIdentity>,
+    ) -> Result<(Self, Manifest), String> {
+        let (manifest, file) = read_package_file(path, expected, |file| {
             inspect_selected(
                 PackageReader::new(file).map_err(|error| error.to_string())?,
                 id,

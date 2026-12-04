@@ -49,34 +49,103 @@ pub struct InstallRoot {
     directory: Arc<platform::Root>,
 }
 
+pub const RETAINED_DOWNLOADS: &str = "multiplayer";
+const MAX_RETAINED_DIRECTORY_ENTRIES: usize = 4096;
+const MAX_RETAINED_ARCHIVES: usize = 64;
+
+fn open_levels(path: &Path) -> Result<(PathBuf, platform::Root), String> {
+    let actual = fs::symlink_metadata(path)
+        .map_err(|error| format!("Cannot inspect the Places Levels directory: {error}"))?;
+    if !actual.is_dir() || platform::redirect(&actual) {
+        return Err(
+            "The configured Places Levels directory cannot be a link or reparse point".into(),
+        );
+    }
+    // Permit normal platform and user aliases for the data directory (for
+    // example /var on macOS), without resolving away the final Levels name.
+    let parent = path.parent().ok_or("Places Levels has no data directory")?;
+    let data = fs::canonicalize(parent)
+        .map_err(|error| format!("Cannot resolve the Places data directory: {error}"))?;
+    let leaf = path
+        .file_name()
+        .ok_or("Places Levels has no directory name")?;
+    let named = data.join(leaf);
+    let directory = platform::Root::open(&named)?;
+    let canonical = fs::canonicalize(&named)
+        .map_err(|error| format!("Cannot resolve the Places Levels directory: {error}"))?;
+    if canonical.parent() != Some(data.as_path()) {
+        return Err("Places Levels must stay under the configured data directory".into());
+    }
+    directory.verify(&canonical)?;
+    Ok((canonical, directory))
+}
+
+/// Visits only published digest-named archives in the one persistent LAN
+/// directory. The directory and each opened package are handle-relative.
+pub fn visit_retained_downloads(
+    levels: &Path,
+    mut visit: impl FnMut(PathBuf, File) -> Result<bool, String>,
+) -> Result<bool, String> {
+    let directory_path = levels.join(RETAINED_DOWNLOADS);
+    match fs::symlink_metadata(&directory_path) {
+        Ok(metadata) if metadata.is_dir() && !platform::redirect(&metadata) => {}
+        Ok(_) => return Err("Retained downloads must be in an ordinary directory".into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.to_string()),
+    }
+    let (levels_path, root) = open_levels(levels)?;
+    let directory = root
+        .child(&levels_path, RETAINED_DOWNLOADS, false)?
+        .ok_or("Retained downloads directory disappeared")?;
+    let canonical = levels_path.join(RETAINED_DOWNLOADS);
+    platform::verify_child(&root, &directory, &canonical, RETAINED_DOWNLOADS)?;
+    let mut leaves = Vec::new();
+    let entries = fs::read_dir(&canonical).map_err(|error| error.to_string())?;
+    for (position, result) in entries.enumerate() {
+        if position >= MAX_RETAINED_DIRECTORY_ENTRIES {
+            return Err("Retained downloads directory exceeds the catalog entry limit".into());
+        }
+        crate::engine::resources::checkpoint()?;
+        let item = result.map_err(|error| error.to_string())?;
+        if let Ok(name) = item.file_name().into_string()
+            && is_retained_name(&name)
+        {
+            leaves.push(name);
+        }
+    }
+    leaves.sort_unstable();
+    let mut limited = leaves.len() > MAX_RETAINED_ARCHIVES;
+    for leaf in leaves.into_iter().take(MAX_RETAINED_ARCHIVES) {
+        if let Ok(file) = platform::open_retained(&directory, &leaf)
+            && let Ok(metadata) = file.metadata()
+            && metadata.is_file()
+            && metadata.len() <= super::MAX_PROJECT_TRANSPORT_BYTES
+            && !visit(canonical.join(&leaf), file)?
+        {
+            limited = true;
+            break;
+        }
+    }
+    root.verify(&levels_path)?;
+    platform::verify_child(&root, &directory, &canonical, RETAINED_DOWNLOADS)?;
+    Ok(limited)
+}
+
+fn is_retained_name(name: &str) -> bool {
+    name.strip_suffix(".placesmap").is_some_and(|digest| {
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
+}
+
 impl InstallRoot {
     fn open_configured(path: &Path, resources: &Path) -> Result<Self, String> {
-        let actual = fs::symlink_metadata(path)
-            .map_err(|error| format!("Cannot inspect the Places Levels directory: {error}"))?;
-        if !actual.is_dir() || platform::redirect(&actual) {
-            return Err(
-                "The configured Places Levels directory cannot be a link or reparse point".into(),
-            );
+        let (canonical, directory) = open_levels(path)?;
+        if canonical.starts_with(resources) || resources.starts_with(&canonical) {
+            return Err("Places Levels must stay outside installed assets".into());
         }
-        // Permit normal platform and user aliases for the data directory (for
-        // example /var on macOS), without resolving away the final Levels name.
-        let parent = path.parent().ok_or("Places Levels has no data directory")?;
-        let data = fs::canonicalize(parent)
-            .map_err(|error| format!("Cannot resolve the Places data directory: {error}"))?;
-        let leaf = path
-            .file_name()
-            .ok_or("Places Levels has no directory name")?;
-        let named = data.join(leaf);
-        let directory = platform::Root::open(&named)?;
-        let canonical = fs::canonicalize(&named)
-            .map_err(|error| format!("Cannot resolve the Places Levels directory: {error}"))?;
-        if canonical.parent() != Some(data.as_path())
-            || canonical.starts_with(resources)
-            || resources.starts_with(&canonical)
-        {
-            return Err("Places Levels must stay under the configured data directory and outside installed assets".into());
-        }
-        directory.verify(&canonical)?;
         Ok(Self {
             path: canonical,
             directory: Arc::new(directory),
@@ -444,6 +513,13 @@ mod platform {
         check_identity(&current, &named).map_err(|error| error.to_string())
     }
 
+    pub(super) fn open_retained(directory: &File, leaf: &str) -> io::Result<File> {
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        at::openat(directory, leaf, flags, Mode::empty())
+            .map(File::from)
+            .map_err(io::Error::from)
+    }
+
     pub(super) fn create(directory: &File, leaf: &str) -> Result<File, String> {
         at::openat(
             directory,
@@ -663,6 +739,10 @@ mod platform {
             return Err("Package storage identity changed".into());
         }
         Ok(())
+    }
+
+    pub(super) fn open_retained(directory: &File, leaf: &str) -> io::Result<File> {
+        windows::open(directory, leaf, Disposition::Open, Object::RetainedFile)
     }
 
     pub(super) fn create(directory: &File, leaf: &str) -> Result<File, String> {

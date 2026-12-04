@@ -435,6 +435,7 @@ fn prepare_scene(
     let entry = LevelEntry {
         id: level.id.clone(),
         name: level.name.clone(),
+        retained_file: None,
         author: level.author.clone(),
         source_type: LevelSourceType::Installed,
         path: std::path::PathBuf::new(),

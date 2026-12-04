@@ -101,6 +101,7 @@ fn package_fixture(label: &str) -> Result<(std::path::PathBuf, LevelEntry), Stri
     let entry = LevelEntry {
         id: "checkpoint".into(),
         name: "Checkpoint".into(),
+        retained_file: None,
         author: String::new(),
         source_type: LevelSourceType::Installed,
         path: folder.join("selected.placesmap"),
