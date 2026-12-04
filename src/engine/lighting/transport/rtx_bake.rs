@@ -65,12 +65,17 @@ pub(super) struct DiffuseReport {
     pub(super) probe_compression: Option<ProbeCompressionReport>,
 }
 
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
 pub(super) struct ProbeActivationReport {
     pub(super) gpu_water_probes: u32,
-    pub(super) cpu_clearance_probes: u32,
+    /// CPU near-surface checks for the activation batch. Phase selection is separate.
+    pub(super) cpu_near_probes: u32,
+    pub(super) gpu_outward_checks: u32,
+    pub(super) gpu_closed_probes: u32,
     pub(super) active_probes: usize,
     pub(super) attenuated_probes: usize,
+    pub(super) milliseconds: f64,
 }
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
@@ -190,6 +195,8 @@ pub struct RtxBakeReport {
     pub(super) full_direct: Vec<DirectReport>,
     pub(super) full_direct_fallbacks: Vec<String>,
     pub(super) probes: Vec<DiffuseReport>,
+    #[serde(skip)]
+    pub(super) base_probe_clearance: Option<std::sync::Arc<[bool]>>,
     pub(super) probe_fallbacks: Vec<String>,
     pub(super) surface_post: Vec<SurfacePostReport>,
     pub(super) surface_post_fallbacks: Vec<String>,
@@ -305,6 +312,11 @@ impl RtxBakeReport {
     pub(crate) fn record_cpu_rebuild(&mut self, reason: String) {
         self.backend_used = LightingBakeBackend::CpuFallback;
         self.fallback_reason = Some(reason);
+        self.base_probe_clearance = None;
+    }
+
+    pub(crate) fn base_probe_clearance(&self) -> Option<&[bool]> {
+        self.base_probe_clearance.as_deref()
     }
 
     pub(crate) fn record_reflection_fallback(&mut self, quality: &str, error: &str) {
@@ -326,7 +338,8 @@ impl RtxBakeReport {
 }
 
 const METAL_FULL_PENDING: &str = "CPU lighting remains in receiver and material preparation, \
-    probe clearance and targets, and vertex relighting";
+    probe near-surface checks, six-ray probe phase selection, placement and targets, \
+    and vertex relighting";
 
 /// Check the native Full pipeline before refusing publication from CPU-backed preparation.
 #[cfg(target_os = "macos")]

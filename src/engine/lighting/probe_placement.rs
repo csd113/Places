@@ -7,11 +7,24 @@ use crate::engine::lighting::transport::{PROBE_CLEARANCE_M, TransportScene};
 
 #[must_use]
 pub fn placement_at(
-    [x, y, z]: [f32; 3],
+    position: [f32; 3],
     surfaces: &LevelSurfaces<'_>,
     lighting: &LevelLighting,
     scene: &TransportScene,
     walls: &[WallAabb],
+) -> (Option<usize>, &'static str) {
+    placement_with_clearance(position, surfaces, lighting, walls, || {
+        scene.probe_is_clear(position)
+    })
+}
+
+#[must_use]
+pub fn placement_with_clearance(
+    [x, y, z]: [f32; 3],
+    surfaces: &LevelSurfaces<'_>,
+    lighting: &LevelLighting,
+    walls: &[WallAabb],
+    geometry_clear: impl FnOnce() -> bool,
 ) -> (Option<usize>, &'static str) {
     if ![x, y, z].iter().all(|value| value.is_finite()) {
         return (None, "nonfinite-position");
@@ -44,7 +57,7 @@ pub fn placement_at(
     }) {
         return (None, "authored-wall-clearance");
     }
-    if !scene.probe_is_clear([x, y, z]) {
+    if !geometry_clear() {
         return (None, "opaque-surface-clearance-or-closed-solid");
     }
     (Some(room), "valid-air")

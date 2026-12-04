@@ -240,14 +240,21 @@ impl ProbeField {
     /// position in no room or inside solid geometry. An unlabelled probe is
     /// never sampled, so a probe baked in a wall or outside the level cannot
     /// leak its values to a moving object.
+    pub fn assign_rooms<F>(&mut self, room_of: F)
+    where
+        F: Fn([f32; 3]) -> Option<usize>,
+    {
+        self.assign_rooms_by_index(|_, position| room_of(position));
+    }
+
     #[expect(
         clippy::cast_precision_loss,
         clippy::as_conversions,
         reason = "Indices come from u32 dimensions. Serialized axes are capped at 64 and convert exactly; a larger programmatically constructed field retains its finite rounded f32 world coordinates."
     )]
-    pub fn assign_rooms<F>(&mut self, room_of: F)
+    pub(crate) fn assign_rooms_by_index<F>(&mut self, room_of: F)
     where
-        F: Fn([f32; 3]) -> Option<usize>,
+        F: Fn(usize, [f32; 3]) -> Option<usize>,
     {
         if !self.is_consistent() {
             return;
@@ -265,7 +272,7 @@ impl ProbeField {
                         lattice_axis_centre(self.min[2], z as f32, self.cell_m),
                     ];
                     if let Some(probe) = self.probes.get_mut(index) {
-                        probe.room = room_of(position)
+                        probe.room = room_of(index, position)
                             .map_or(-1_i32, |room| i32::try_from(room).unwrap_or(i32::MAX));
                     }
                 }
