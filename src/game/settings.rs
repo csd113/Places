@@ -25,6 +25,7 @@
 //! action always beats a launch switch, and the override never silently
 //! overwrites the saved file.
 
+pub use super::multiplayer::PlayerName;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
@@ -497,6 +498,8 @@ impl SettingsApply {
 pub struct Settings {
     /// Per-player mannequin tint; sRGB hex, never a map or texture mutation.
     pub player_colour: super::player_colour::PlayerColour,
+    /// Name shared with players who search for this game's local host.
+    pub multiplayer_name: PlayerName,
     pub bindings: KeyBindings,
     #[serde(default = "default_look_speed_h")]
     pub look_speed_h: f32, // deg/s
@@ -722,6 +725,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             player_colour: super::player_colour::PlayerColour::default(),
+            multiplayer_name: PlayerName::default(),
             bindings: KeyBindings::default(),
             look_speed_h: default_look_speed_h(),
             look_speed_v: default_look_speed_v(),
