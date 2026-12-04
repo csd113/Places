@@ -173,6 +173,15 @@ pub(crate) fn read_index_metadata<R: Read + Seek>(
 }
 
 impl ProjectPackage {
+    pub(super) fn map_display_name(&self, id: &str) -> Option<&str> {
+        self.project
+            .levels
+            .iter()
+            .find(|level| level.id == id)
+            .map(|level| level.display_name.as_str())
+            .filter(|name| !name.trim().is_empty())
+    }
+
     /// Whole-distribution identity, invariant under ZIP compression or ordering.
     /// # Errors
     /// Returns an index serialization error.

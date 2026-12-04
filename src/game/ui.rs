@@ -480,6 +480,7 @@ fn ui_signature(
     b.crouch.hash(&mut hasher);
     b.interact.hash(&mut hasher);
     b.flashlight.hash(&mut hasher);
+    b.console.hash(&mut hasher);
     settings.look_speed_h.to_bits().hash(&mut hasher);
     settings.look_speed_v.to_bits().hash(&mut hasher);
     settings.mouse_sensitivity.to_bits().hash(&mut hasher);
@@ -695,6 +696,21 @@ pub fn fit_text(text: &str, max_width: f32, scale: f32) -> String {
     format!("{kept}...")
 }
 
+pub(super) fn fit_middle(text: &str, characters: usize) -> String {
+    let length = text.chars().count();
+    if length <= characters {
+        return text.to_owned();
+    }
+    if characters <= 3 {
+        return ".".repeat(characters);
+    }
+    let visible = characters.saturating_sub(3);
+    let tail = visible / 3;
+    let start: String = text.chars().take(visible.saturating_sub(tail)).collect();
+    let end: String = text.chars().skip(length.saturating_sub(tail)).collect();
+    format!("{start}...{end}")
+}
+
 /// Appends five small translucent white dots about the exact view centre.
 /// Geometry only: target eligibility and all gameplay remain unchanged.
 pub fn append_crosshair(vertices: &mut Vec<Vertex>, drawable: crate::engine::render::DrawableSize) {
@@ -895,11 +911,7 @@ fn player_rows(settings: &Settings) -> Vec<SettingsRow> {
     vec![
         SettingsRow {
             label: "Body colour".into(),
-            value: format!(
-                "{} {}",
-                settings.player_colour.label(),
-                settings.player_colour.hex()
-            ),
+            value: settings.player_colour.label().into(),
             kind: SettingsRowKind::Value(SettingsValue::PlayerColour),
         },
         SettingsRow {

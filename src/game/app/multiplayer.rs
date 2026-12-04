@@ -33,7 +33,7 @@ impl FrameLoop<'_> {
                 return;
             }
         };
-        match Host::open(&self.settings.multiplayer_name, &loaded.level.name) {
+        match Host::open(&self.settings.multiplayer_name, loaded.display_name()) {
             Ok(host) => {
                 self.multiplayer.host = Some(host);
                 let _previous = self
@@ -71,7 +71,7 @@ impl FrameLoop<'_> {
         if let (Some(host), Some(loaded)) =
             (&mut self.multiplayer.host, self.current_level.as_ref())
         {
-            host.update_description(&self.settings.multiplayer_name, &loaded.level.name);
+            host.update_description(&self.settings.multiplayer_name, loaded.display_name());
         }
     }
 
@@ -115,7 +115,7 @@ impl FrameLoop<'_> {
             self.current_level
                 .as_ref()
                 .zip(self.checkpoints.live_revision.as_ref())
-                .map(|(loaded, revision)| (&loaded.entry, revision, loaded.level.name.as_str()))
+                .map(|(loaded, revision)| (&loaded.entry, revision, loaded.display_name()))
         } else {
             None
         };
@@ -131,23 +131,40 @@ impl FrameLoop<'_> {
             self.ui_state.local_host_status = LocalHostStatus::Stopped(message);
         }
         self.poll_join_session();
-        if let Some(search) = &mut self.multiplayer.discovery {
+        self.refresh_local_games(now);
+    }
+
+    fn refresh_local_games(&mut self, now: Instant) {
+        if self.game.app_state() == AppState::LocalGames
+            && self.load_intent.is_none()
+            && let Some(search) = &mut self.multiplayer.discovery
+            && self.ui_state.local_games.join.is_none()
+        {
             let games = &mut self.ui_state.local_games;
-            let previous_count = games.entries.len();
+            let before = games.entries.len();
+            let previous = games.entries.get(games.selection).map(|game| game.endpoint);
+            let back_selected = games.selection > before;
             let result = search.poll(now, &mut games.entries);
-            if games.selection >= previous_count {
-                let added = games.entries.len().saturating_sub(previous_count);
-                games.selection = games.selection.saturating_add(added);
+            let total = games.entries.len();
+            games.selection = if let Some(endpoint) = previous {
+                games
+                    .entries
+                    .iter()
+                    .position(|game| game.endpoint == endpoint)
+                    .unwrap_or(total)
+            } else {
+                total.saturating_add(usize::from(back_selected))
+            };
+            if total != before {
+                self.ui_state.pointer.invalidate();
             }
             match result {
-                Ok(true) => {}
-                Ok(false) => {
-                    self.multiplayer.discovery = None;
-                    games.searching = false;
-                }
+                Ok(searching) => games.searching = searching,
                 Err(error) => {
                     self.multiplayer.discovery = None;
                     games.searching = false;
+                    games.entries.clear();
+                    games.selection = 0;
                     self.ui_state
                         .set_status(format!("Local game search stopped: {error}"), true);
                 }

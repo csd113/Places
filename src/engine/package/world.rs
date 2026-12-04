@@ -51,6 +51,8 @@ struct CatalogBuildInput {
 /// the validated semantic level.
 #[derive(Clone, Debug)]
 pub struct OpenedPackage {
+    /// Optional authored display title for this exact member in its project.
+    pub project_map_name: Option<String>,
     /// Declared project identity from the same selected archive handle.
     pub project_id: Option<String>,
     /// Package manifest.
@@ -222,9 +224,14 @@ fn open_selected<R: std::io::Read + std::io::Seek>(
     if let Some(index) = &project {
         let _member = super::project::select_index(&mut reader, index, Some(id))?;
     }
+    let project_map_name = project
+        .as_ref()
+        .and_then(|index| index.map_display_name(id))
+        .map(str::to_owned);
     let project_id = project.map(|index| index.project.id);
     let mut opened = open_reader(reader)?;
     opened.project_id = project_id;
+    opened.project_map_name = project_map_name;
     if opened.level.id != id {
         return Err(format!("Package does not contain requested level '{id}'"));
     }
@@ -318,6 +325,7 @@ fn open_reader_with_asset_root<R: std::io::Read + std::io::Seek>(
     check_dependencies(&manifest, root)?;
     Ok(OpenedPackage {
         project_id: None,
+        project_map_name: None,
         manifest,
         level,
     })
@@ -774,6 +782,26 @@ impl PackageRevision {
             manifest_sha256: manifest_identity(&manifest)?,
             file,
         })
+    }
+
+    /// Reads the authored name from the same verified archive as this revision.
+    pub(crate) fn related_title(&self, path: &Path, id: &str) -> Result<String, String> {
+        read_package_file(path, Some(&self.file), |file| {
+            let mut reader = PackageReader::new(file).map_err(|error| error.to_string())?;
+            if let Some(index) = super::project::read_index(&mut reader)? {
+                let _member = super::project::select_index(&mut reader, &index, Some(id))?;
+                if let Some(title) = index.map_display_name(id) {
+                    return Ok(title.to_owned());
+                }
+            }
+            let manifest = read_manifest(&mut reader)?;
+            let level = read_semantic_level(&mut reader, &manifest)?;
+            if manifest.id != id || level.id != id {
+                return Err(format!("Package does not contain requested level '{id}'"));
+            }
+            Ok(level.name)
+        })
+        .map(|(title, _)| title)
     }
 
     pub(crate) fn linked_members(&self, path: &Path, id: &str) -> Result<Vec<String>, String> {

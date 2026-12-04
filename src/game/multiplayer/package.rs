@@ -168,7 +168,7 @@ fn make_entry(
 ) -> LevelEntry {
     LevelEntry {
         id: opened.level.id,
-        name: opened.level.name,
+        name: opened.project_map_name.unwrap_or(opened.level.name),
         author: opened.level.author,
         path,
         source_type,

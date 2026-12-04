@@ -68,6 +68,8 @@ pub struct LevelEntry {
 pub struct LoadedLevel {
     /// Project scope captured with the loaded semantics, never inferred from a replacement file.
     pub project_id: Option<String>,
+    /// Optional authored map title from the admitted project index.
+    pub project_map_name: Option<String>,
     /// Canonical manifest identity read with these semantics. Compiler capture
     /// worlds have no package yet; runtime worlds always carry this identity.
     pub package_identity: Option<String>,
@@ -76,6 +78,12 @@ pub struct LoadedLevel {
     pub materials: MaterialTable,
     pub light_sheets: Vec<ResolvedFixtureSheet>,
     pub entry: LevelEntry,
+}
+
+impl LoadedLevel {
+    pub(crate) fn display_name(&self) -> &str {
+        self.project_map_name.as_deref().unwrap_or(&self.level.name)
+    }
 }
 
 /// Parses `#rrggbb` (or bare `rrggbb`) into 0..1 RGB components.

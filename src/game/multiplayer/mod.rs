@@ -1,5 +1,6 @@
 //! Local multiplayer identity and session discovery.
 
+mod computer_name;
 mod discovery;
 mod package;
 mod play;
@@ -13,8 +14,8 @@ mod transport;
 pub(super) use discovery::{Discovery, Host};
 pub(super) use package::{DownloadRetention, ReadyPackage};
 pub(super) use play::{ChatText, Pose};
-pub(super) use presence::{Presence, RegroupRequest};
-pub(super) use protocol::LocalGame;
+pub(super) use presence::{Presence, RegroupRequest, roster_key};
+pub(super) use protocol::{Availability, LocalGame};
 pub(super) use session::{Command, Role, Session, SessionEvent};
 pub(super) use transport::PackageOffer;
 
@@ -91,7 +92,6 @@ impl LocalMultiplayer {
             .map_err(Clone::clone)?
             .clone();
         self.session = Some(Session::guest(game, name, colour, location)?);
-        self.discovery = None;
         Ok(())
     }
 
@@ -106,9 +106,22 @@ impl LocalMultiplayer {
         name: &PlayerName,
         colour: PlayerColour,
     ) -> Result<(), String> {
+        let (availability, here) = if self.presence.peer.is_some() {
+            let guest_elsewhere = source
+                .as_ref()
+                .zip(self.session.as_ref().and_then(Session::peer_visit))
+                .is_some_and(|((entry, _, _), visit)| !visit.is_here(&entry.id));
+            (Availability::Full, guest_elsewhere.then_some(1))
+        } else if source.is_none() {
+            (Availability::Unavailable, None)
+        } else if self.session.is_some() {
+            (Availability::Joining, None)
+        } else {
+            (Availability::Open, None)
+        };
         if let Some(host) = &mut self.host
             && let Some(incoming) = host
-                .poll(now, self.session.is_none() && source.is_some())
+                .poll(now, availability, here)
                 .map_err(|error| error.to_string())?
             && let Some((entry, revision, title)) = source
         {

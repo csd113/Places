@@ -324,6 +324,19 @@ fn project_recovers_exact_sources_and_refuses_existing_destination() -> Result<(
         "second",
         "entry selection follows the explicit manifest rather than declaration order"
     );
+    // The exact session member uses its project title, with the ordinary
+    // semantic name for a member that has no authored display override.
+    let (revision, _) = world::PackageRevision::inspect(&package, "second")?;
+    let opened = revision.open_related_level(&package, "entry")?;
+    assert_eq!(
+        opened.project_map_name.as_deref(),
+        Some("Friendly inactive map")
+    );
+    assert_eq!(
+        revision.related_title(&package, "entry")?,
+        "Friendly inactive map"
+    );
+    assert_eq!(revision.related_title(&package, "second")?, "second");
     let restored = fixture.root.join("restored");
     project::recover(&package, &restored, &|| Ok(()))?;
     for (path, record) in &fixture.index.sources {

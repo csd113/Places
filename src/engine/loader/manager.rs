@@ -606,6 +606,7 @@ impl LevelManager {
         let light_sheets = self.resolve_level_fixture_sheets(&level, None, &materials)?;
         Ok(LoadedLevel {
             project_id: opened.project_id,
+            project_map_name: opened.project_map_name,
             catalog: Arc::clone(&self.prop_catalog),
             level,
             materials,

@@ -1319,6 +1319,7 @@ impl CaptureContext {
         )?;
         let loaded = crate::engine::loader::LoadedLevel {
             project_id: None,
+            project_map_name: None,
             package_identity: None,
             catalog: Arc::new(catalog.clone()),
             level: level.clone(),
