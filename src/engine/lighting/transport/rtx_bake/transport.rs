@@ -127,15 +127,19 @@ impl SceneData {
         )
     }
 
+    fn add_surface_triangles(&mut self, scene: &TransportScene) -> Result<u32, String> {
+        self.append(scene.triangles.iter().flat_map(|tri| {
+            let [a, b, c] = tri.shading_normals;
+            [tri.p0, tri.normal, a, b, c, tri.albedo].map(|data| vector(data, 0.0))
+        }))
+    }
+
     fn add_surfaces(
         &mut self,
         scene: &TransportScene,
         cache: &RadianceCache,
     ) -> Result<[u32; 4], String> {
-        let triangles = self.append(scene.triangles.iter().flat_map(|tri| {
-            let [a, b, c] = tri.shading_normals;
-            [tri.p0, tri.normal, a, b, c, tri.albedo].map(|data| vector(data, 0.0))
-        }))?;
+        let triangles = self.add_surface_triangles(scene)?;
         let surface = cache
             .surface
             .as_ref()

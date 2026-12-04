@@ -232,7 +232,7 @@ pub fn build_transport_scene(
                 .collect(),
         )
         .with_receiver_target(receiver_targets(lighting, charts))
-        .with_validated_probe_targets(level, lighting, charts)
+        .with_validated_probe_targets(level, lighting, charts)?
         .with_sky(crate::engine::lighting::sky_radiance(level));
     let lit_scene = scene.with_global_lights(
         level

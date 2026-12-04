@@ -9,6 +9,10 @@ pub(super) mod transport;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(in crate::engine::lighting) use transport::post::assemble_resident_atlas;
 
+#[cfg(test)]
+#[path = "../../tests/rtx_probe_phase.rs"]
+mod tests;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(super) enum HardwareBackend {
@@ -72,10 +76,26 @@ pub(super) struct ProbeActivationReport {
     /// GPU near-surface checks for activation. Compiler phase selection is separate.
     pub(super) gpu_near_probes: u32,
     pub(super) gpu_near_blocked_probes: u32,
+    /// Rows whose geometry was already checked while selecting the lattice phase.
+    pub(super) gpu_phase_reused_probes: u32,
     pub(super) gpu_outward_checks: u32,
     pub(super) gpu_closed_probes: u32,
     pub(super) active_probes: usize,
     pub(super) attenuated_probes: usize,
+    pub(super) milliseconds: f64,
+}
+
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub(super) struct ProbePhaseReport {
+    pub(super) applied: bool,
+    pub(super) evaluated_phases: usize,
+    pub(super) selected_phase: usize,
+    pub(super) centered_rooms: usize,
+    pub(super) selected_rooms: usize,
+    pub(super) gpu_rows: u64,
+    pub(super) gpu_near_checks: u64,
+    pub(super) gpu_outward_checks: u64,
     pub(super) milliseconds: f64,
 }
 
@@ -196,6 +216,14 @@ pub struct RtxBakeReport {
     pub(super) full_direct: Vec<DirectReport>,
     pub(super) full_direct_fallbacks: Vec<String>,
     pub(super) probes: Vec<DiffuseReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) probe_phase: Option<ProbePhaseReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) probe_phase_failure: Option<String>,
+    #[serde(skip)]
+    strict_phase_output_rows: usize,
+    #[serde(skip)]
+    strict_phase_output_layers: usize,
     #[serde(skip)]
     pub(super) base_probe_clearance: Option<std::sync::Arc<[bool]>>,
     pub(super) probe_fallbacks: Vec<String>,
@@ -242,6 +270,9 @@ impl RtxBakeReport {
             return None;
         }
         if self.hardware == HardwareBackend::Metal {
+            if !self.has_required_probe_phase() {
+                return Some("required Metal probes have no complete applied GPU phase receipt");
+            }
             return Some(METAL_FULL_PENDING);
         }
         [
@@ -254,6 +285,7 @@ impl RtxBakeReport {
         ]
         .into_iter()
         .find_map(|reasons| reasons.first().map(String::as_str))
+        .or_else(|| self.probe_phase_failure())
         .or(self.fallback_reason.as_deref())
         .or_else(|| {
             self.probes
@@ -289,6 +321,36 @@ impl RtxBakeReport {
         })
     }
 
+    pub(crate) fn probe_phase_failure(&self) -> Option<&str> {
+        self.probe_phase_failure.as_deref()
+    }
+
+    pub(crate) fn require_probe_phase_for_output(&mut self, rows: usize, switchable_layers: usize) {
+        if self.hardware == HardwareBackend::Metal && self.require_full {
+            self.strict_phase_output_rows = rows;
+            self.strict_phase_output_layers = switchable_layers.saturating_add(1);
+        }
+    }
+
+    fn has_required_probe_phase(&self) -> bool {
+        let rows = self.strict_phase_output_rows;
+        if rows == 0 {
+            return true;
+        }
+        self.probe_phase.as_ref().is_some_and(|phase| {
+            let expected = u64::try_from(rows.saturating_mul(phase.evaluated_phases));
+            phase.applied
+                && phase.selected_phase < phase.evaluated_phases
+                && phase.evaluated_phases <= 64
+                && expected == Ok(phase.gpu_rows)
+        }) && self.probes.len() == self.strict_phase_output_layers
+            && self.probes.iter().all(|pass| {
+                pass.probe_activation.as_ref().is_some_and(|activation| {
+                    usize::try_from(activation.gpu_phase_reused_probes) == Ok(rows)
+                })
+            })
+    }
+
     pub(crate) fn finish_full_transport(&mut self) {
         if self.full_transport {
             self.backend_used = if self.full_transport_failure().is_none() {
@@ -314,6 +376,9 @@ impl RtxBakeReport {
         self.backend_used = LightingBakeBackend::CpuFallback;
         self.fallback_reason = Some(reason);
         self.base_probe_clearance = None;
+        if let Some(phase) = self.probe_phase.as_mut() {
+            phase.applied = false;
+        }
     }
 
     pub(crate) fn base_probe_clearance(&self) -> Option<&[bool]> {
@@ -339,8 +404,7 @@ impl RtxBakeReport {
 }
 
 const METAL_FULL_PENDING: &str = "CPU lighting remains in receiver and material preparation, \
-    near-surface and six-ray checks during probe phase selection, placement and targets, \
-    and vertex relighting";
+    authored probe placement and targets, and vertex relighting";
 
 /// Check the native Full pipeline before refusing publication from CPU-backed preparation.
 #[cfg(target_os = "macos")]

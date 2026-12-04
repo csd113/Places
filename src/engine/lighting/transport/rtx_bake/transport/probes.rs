@@ -12,6 +12,8 @@ use super::{
     transport_pipeline, vector, xyz,
 };
 
+pub(in super::super::super) mod phase;
+
 const ACTIVATION_WORKGROUP_SIZE: u32 = 64;
 const COMPRESSION_WORKGROUP_SIZE: u32 = 64;
 const PROBE_LEAF: u32 = 0x4000_0000;
@@ -93,7 +95,12 @@ pub(in super::super::super) fn solve(
         count,
         cancel,
     )?;
-    let applied = activation_report(&coverage, count, candidates)?;
+    let applied = activation_report(
+        &coverage,
+        count,
+        candidates,
+        scene.probe_phase_rooms().is_some(),
+    )?;
     let start_dispatch = Instant::now();
     let [group, _] = &compute.groups;
     for start in (0..count).step_by(usize::try_from(RECEIVERS_PER_DISPATCH).unwrap_or(1024)) {
@@ -201,12 +208,7 @@ fn prepare_activation(
         return Err("GPU probe activation range is unavailable".into());
     }
     let mut batch = Parameters {
-        selected: [
-            index(scene.nodes.len())?,
-            index(scene.triangles.len())?,
-            PROBE_CLEARANCE_M.to_bits(),
-            0,
-        ],
+        selected: probe_clearance_parameters(scene, scene.probe_phase_rooms().is_some())?,
         ..*params
     };
     let memory = gpu.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -280,6 +282,7 @@ fn activation_report(
     coverage: &ActivationCoverage,
     count: u32,
     candidates: u32,
+    reused: bool,
 ) -> Result<ProbeActivationReport, String> {
     let [
         gpu_water_probes,
@@ -294,11 +297,14 @@ fn activation_report(
     let near_clear = gpu_near_probes
         .checked_sub(gpu_near_blocked_probes)
         .ok_or("GPU probe activation rejected more probes than it checked")?;
+    let expected_near = if reused { 0 } else { candidates };
+    let expected_active = if reused { candidates } else { near_clear };
     if errors != 0
         || gpu_water_probes != count
-        || gpu_near_probes != candidates
+        || gpu_near_probes != expected_near
         || gpu_outward_checks != near_clear.saturating_mul(6)
-        || active.saturating_add(gpu_closed_probes) != near_clear
+        || active.saturating_add(gpu_closed_probes) != expected_active
+        || (reused && gpu_closed_probes != 0)
         || attenuated > count
     {
         return Err(format!(
@@ -312,6 +318,7 @@ fn activation_report(
         gpu_water_probes,
         gpu_near_probes,
         gpu_near_blocked_probes,
+        gpu_phase_reused_probes: if reused { count } else { 0 },
         gpu_outward_checks,
         gpu_closed_probes,
         active_probes: usize::try_from(active).map_err(|error| error.to_string())?,
@@ -449,11 +456,16 @@ fn append_probe_receivers(
             return Err("RTX probe placement cancelled".into());
         }
         let point = lattice.position(i);
-        let eligible = scene.probe_target.is_empty()
-            || scene
-                .probe_target
-                .get(i)
-                .is_some_and(|target| target.room >= 0_i32);
+        let eligible = scene.probe_phase_rooms().map_or_else(
+            || {
+                scene.probe_target.is_empty()
+                    || scene
+                        .probe_target
+                        .get(i)
+                        .is_some_and(|target| target.room >= 0_i32)
+            },
+            |rooms| rooms.get(i).is_some_and(|room| *room != 0),
+        );
         candidates = candidates.saturating_add(u32::from(eligible));
         let target = if base {
             scene
@@ -471,6 +483,33 @@ fn append_probe_receivers(
         });
     }
     Ok(candidates)
+}
+
+fn probe_clearance_parameters(
+    scene: &TransportScene,
+    reuse_phase: bool,
+) -> Result<[u32; 4], String> {
+    Ok([
+        index(scene.nodes.len())?,
+        index(scene.triangles.len())?,
+        PROBE_CLEARANCE_M.to_bits(),
+        u32::from(reuse_phase),
+    ])
+}
+
+fn pack_probe_clearance(
+    packed: &mut SceneData,
+    scene: &TransportScene,
+    geometry: &super::materials::MaterialGeometry<'_>,
+    params: &mut Parameters,
+) -> Result<(), String> {
+    params.materials = geometry.pack(packed)?;
+    let [bounds, order] = pack_probe_bvh(packed, scene)?;
+    params.dispatch[2] = bounds;
+    params.dispatch[3] = order;
+    let tags = geometry.probe_material_tags(params.materials[1], scene.triangles.len())?;
+    params.grid[2] = pack_probe_leaf_entries(packed, scene, &tags)?;
+    Ok(())
 }
 
 fn pack_probe_bvh(packed: &mut SceneData, scene: &TransportScene) -> Result<[u32; 2], String> {
@@ -583,21 +622,15 @@ fn pack(
         [0; 4]
     };
     let [water, water_count, sky, _] = packed.add_water(scene, lighting.base)?;
-    let materials = geometry.pack(&mut packed)?;
-    let [bounds, order] = pack_probe_bvh(&mut packed, scene)?;
-    let tags = geometry.probe_material_tags(materials[1], scene.triangles.len())?;
-    let leaves = pack_probe_leaf_entries(&mut packed, scene, &tags)?;
     let directions =
         packed.append((0..PROBE_BAKE_RAYS).map(|i| vector(probe_direction(i), 0.0)))?;
     let [x, y, z] = cache.dims;
-    let params = Parameters {
-        dispatch: [0, 0, bounds, order],
+    let mut params = Parameters {
         surfaces,
         sources,
         selected,
         recovery,
-        grid: [cells, representatives, leaves, directions],
-        materials,
+        grid: [cells, representatives, 0, directions],
         dimensions: [
             index(x)?,
             index(y)?,
@@ -612,6 +645,12 @@ fn pack(
         ],
         min_cell: vector(cache.min, cache.cell),
         sky: vector(scene.sky_radiance, 0.0),
+        ..Parameters::default()
     };
+    if scene.probe_phase_rooms().is_some() {
+        params.materials = geometry.pack(&mut packed)?;
+    } else {
+        pack_probe_clearance(&mut packed, scene, geometry, &mut params)?;
+    }
     Ok((packed, params))
 }

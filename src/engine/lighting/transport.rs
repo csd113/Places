@@ -1292,6 +1292,8 @@ pub struct TransportScene {
     /// Original receiver layout and its validated phase. Both remain fixed
     /// across target preparation and the solve; legacy callers use the centre.
     probe_layout: Option<(ProbeLattice, ProbeLattice)>,
+    /// Winning GPU placement, in lattice order. Zero denotes an unplaced probe.
+    probe_phase_rooms: Option<std::sync::Arc<[u32]>>,
     /// (Scene emitter slot, stable compiled source ID) for direct energy
     /// replaced by runtime receiver evaluation. Unselected sources stay baked.
     runtime_direct_lights: Vec<(usize, u32)>,
@@ -1690,59 +1692,79 @@ fn choose_probe_phase(
     valid_air: impl Fn([f32; 3]) -> Option<usize>,
 ) -> ProbeLattice {
     let baseline = probe_room_coverage(original, room_count, &owner, &valid_air);
-    let baseline_count = baseline.iter().filter(|value| **value).count();
-    if baseline_count == room_count {
+    let mut balance = ProbePhaseBalance::new(&baseline);
+    if balance.baseline_count == room_count {
         return original;
     }
-    let mut best_count = baseline_count;
-    let mut best_balance = Vec::new();
     let mut best = original;
-    // The original plus 63 distinct phases; there is no spacing/cap change.
-    // Equal scores keep the earlier phase, including the unchanged original.
-    let phases = [0.0, -0.25, 0.25, -0.5];
-    for x in phases {
-        for y in phases {
-            for z in phases {
-                if x == 0.0 && y == 0.0 && z == 0.0 {
-                    continue;
-                }
-                #[expect(
-                    clippy::suboptimal_flops,
-                    reason = "Rounding the phase shift before addition preserves probe positions and room-coverage ties."
-                )]
-                let candidate = ProbeLattice {
-                    min: [
-                        original.min[0] + x * original.cell,
-                        original.min[1] + y * original.cell,
-                        original.min[2] + z * original.cell,
-                    ],
-                    ..original
-                };
-                let mut counts = probe_room_counts(candidate, room_count, &owner, &valid_air);
-                if baseline
-                    .iter()
-                    .zip(&counts)
-                    .any(|(required, count)| *required && *count == 0)
-                {
-                    continue;
-                }
-                let count = counts.iter().filter(|value| **value > 0).count();
-                if count <= baseline_count {
-                    continue;
-                }
-                // Balance the smallest room populations first. A boundary
-                // singleton cannot beat interior coverage because a huge
-                // outdoor room gains many unrelated probes.
-                counts.sort_unstable();
-                if count > best_count || (count == best_count && counts > best_balance) {
-                    best = candidate;
-                    best_count = count;
-                    best_balance = counts;
-                }
-            }
+    for candidate in probe_phase_candidates(original) {
+        let counts = probe_room_counts(candidate, room_count, &owner, &valid_air);
+        if balance.improves(counts) {
+            best = candidate;
         }
     }
     best
+}
+
+fn probe_phase_candidates(original: ProbeLattice) -> impl Iterator<Item = ProbeLattice> {
+    // The original plus 63 distinct phases; there is no spacing/cap change.
+    const PHASES: [f32; 4] = [0.0, -0.25, 0.25, -0.5];
+    PHASES.into_iter().flat_map(|x| {
+        PHASES.into_iter().flat_map(move |y| PHASES.into_iter().map(move |z| [x, y, z]))
+    }).skip(1).map(move |shift| {
+        #[expect(
+            clippy::suboptimal_flops,
+            reason = "Rounding the phase shift before addition preserves probe positions and room-coverage ties."
+        )]
+        let min = [
+            original.min[0] + shift[0] * original.cell,
+            original.min[1] + shift[1] * original.cell,
+            original.min[2] + shift[2] * original.cell,
+        ];
+        ProbeLattice { min, ..original }
+    })
+}
+
+struct ProbePhaseBalance<'a> {
+    baseline: &'a [bool],
+    baseline_count: usize,
+    best_count: usize,
+    best_balance: Vec<usize>,
+}
+
+impl<'a> ProbePhaseBalance<'a> {
+    fn new(baseline: &'a [bool]) -> Self {
+        let baseline_count = baseline.iter().filter(|value| **value).count();
+        Self {
+            baseline,
+            baseline_count,
+            best_count: baseline_count,
+            best_balance: Vec::new(),
+        }
+    }
+
+    fn improves(&mut self, mut counts: Vec<usize>) -> bool {
+        if self
+            .baseline
+            .iter()
+            .zip(&counts)
+            .any(|(required, count)| *required && *count == 0)
+        {
+            return false;
+        }
+        let count = counts.iter().filter(|value| **value > 0).count();
+        if count <= self.baseline_count {
+            return false;
+        }
+        // Balance the least populated rooms first. Equal scores keep the earlier phase.
+        counts.sort_unstable();
+        if count > self.best_count || (count == self.best_count && counts > self.best_balance) {
+            self.best_count = count;
+            self.best_balance = counts;
+            return true;
+        }
+        false
+    }
 }
 
 /// The origin, cell size and counts of the probe lattice a receiver set
@@ -1909,6 +1931,7 @@ impl TransportScene {
             receiver_target: Vec::new(),
             probe_target: Vec::new(),
             probe_layout: None,
+            probe_phase_rooms: None,
             runtime_direct_lights: Vec::new(),
             sky_radiance: [0.0; 3],
         })
@@ -1945,6 +1968,7 @@ impl TransportScene {
         self.chart_sample_density = density;
         self.probe_target.clear();
         self.probe_layout = None;
+        self.probe_phase_rooms = None;
         self
     }
 
@@ -2195,7 +2219,19 @@ impl TransportScene {
     pub fn with_probe_target(mut self, target: Vec<ProbeTarget>) -> Self {
         self.probe_target = target;
         self.probe_layout = None;
+        self.probe_phase_rooms = None;
         self
+    }
+
+    pub(crate) fn probe_phase_rooms(&self) -> Option<&[u32]> {
+        self.probe_phase_rooms.as_deref()
+    }
+
+    fn probe_is_clear_in_lattice(&self, index: usize, position: [f32; 3]) -> bool {
+        self.probe_phase_rooms().map_or_else(
+            || self.probe_is_clear(position),
+            |rooms| rooms.get(index).is_some_and(|room| *room != 0),
+        )
     }
 
     /// Keep the centred lattice when every room has valid air support. If a
@@ -2211,12 +2247,41 @@ impl TransportScene {
         level: &crate::engine::level::LevelDef,
         lighting: &LevelLighting,
         charts: &[(LightmapPatch, Chart)],
-    ) -> Self {
+    ) -> Option<Self> {
         let Some(original) = chart_probe_lattice(charts) else {
-            return self;
+            return Some(self);
         };
         let surfaces = crate::engine::level::LevelSurfaces::new(level);
         let walls = level.collision_aabbs();
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if let Some(mut report) = rtx_bake::request().filter(|report| report.full_transport) {
+            match rtx_bake::transport::probes::phase::select(
+                &self,
+                original,
+                &surfaces,
+                lighting,
+                &walls,
+                &mut report,
+            ) {
+                Ok((selected, rooms)) => {
+                    self.probe_target = lattice_probe_targets(lighting, selected);
+                    self.probe_layout = Some((original, selected));
+                    self.probe_phase_rooms = Some(rooms.into());
+                    rtx_bake::record(report);
+                    return Some(self);
+                }
+                Err(error) => {
+                    crate::engine::logging::warn(format_args!(
+                        "[bake-probe-phase] GPU failure: {error}"
+                    ));
+                    report.probe_phase_failure = Some(error);
+                    rtx_bake::record(report);
+                    if rtx_bake::full_transport_required() {
+                        return None;
+                    }
+                }
+            }
+        }
         let selected = choose_probe_phase(
             original,
             lighting.rooms().len(),
@@ -2230,7 +2295,7 @@ impl TransportScene {
         );
         self.probe_target = lattice_probe_targets(lighting, selected);
         self.probe_layout = Some((original, selected));
-        self
+        Some(self)
     }
 
     /// Selects a bounded, globally stable set of always-on source coefficients.
@@ -3535,10 +3600,12 @@ impl TransportScene {
         if self.probe_target.len() != baked.len() {
             return;
         }
-        for (target, (probe, attenuation)) in self.probe_target.iter().zip(baked.iter_mut()) {
+        for (index, (target, (probe, attenuation))) in
+            self.probe_target.iter().zip(baked.iter_mut()).enumerate()
+        {
             if target.room < 0_i32
                 || target.target.iter().all(|channel| *channel <= 0.0)
-                || !self.probe_is_clear(target.position)
+                || !self.probe_is_clear_in_lattice(index, target.position)
             {
                 continue;
             }
@@ -4371,6 +4438,12 @@ fn bake_probe_field(
     if !scene.probe_target.is_empty() && scene.probe_target.len() != count {
         return Err(LightmapFailure::FillSize);
     }
+    if scene
+        .probe_phase_rooms()
+        .is_some_and(|rooms| rooms.len() != count)
+    {
+        return Err(LightmapFailure::FillSize);
+    }
     if scene.probe_layout.is_some()
         && scene
             .probe_target
@@ -4696,7 +4769,7 @@ fn bake_probe(
         .probe_target
         .get(index)
         .map_or(-1_i32, |target| target.room);
-    let clear = scene.probe_is_clear(position);
+    let clear = scene.probe_is_clear_in_lattice(index, position);
     let skip = !clear || (!scene.probe_target.is_empty() && target_room < 0_i32);
     if skip {
         return (

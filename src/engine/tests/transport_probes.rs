@@ -3,6 +3,18 @@
 //! plus analytic sky/closed controls; no assets, filesystem, GPU or map bake.
 use super::*;
 
+#[test]
+fn probe_phase_preserves_centered_rooms_and_breaks_ties_by_balance_then_order() {
+    // Hardware and CPU use this same scorer. A shifted phase must add rooms
+    // without losing any centered room, even if another shift has more probes.
+    let mut score = ProbePhaseBalance::new(&[true, true, false, false]);
+    assert!(!score.improves(vec![0, 25, 25, 25]));
+    assert!(!score.improves(vec![25, 25, 0, 0]));
+    assert!(score.improves(vec![9, 25, 9, 0]));
+    assert!(score.improves(vec![17, 25, 25, 0]));
+    assert!(!score.improves(vec![25, 17, 25, 0]));
+}
+
 fn fixture(
     albedo: f32,
     sealed: bool,

@@ -57,21 +57,44 @@ pub(super) fn label(
     clearance: Option<&[bool]>,
 ) -> Result<(), String> {
     let surfaces = LevelSurfaces::new(level);
-    if let Some(mask) = clearance {
-        if mask.len() != field.probes.len() {
-            return Err("GPU probe clearance mask does not match the compiled lattice".into());
+    let phase = scene.probe_phase_rooms();
+    if phase.is_some_and(|rooms| rooms.len() != field.probes.len())
+        || clearance.is_some_and(|mask| mask.len() != field.probes.len())
+    {
+        return Err("GPU probe clearance mask does not match the compiled lattice".into());
+    }
+    let placement = |id, position| {
+        if let Some(rooms) = phase {
+            let room = rooms
+                .get(id)
+                .copied()
+                .and_then(|entry: u32| entry.checked_sub(1))
+                .and_then(|entry| usize::try_from(entry).ok());
+            return (
+                room,
+                if room.is_some() {
+                    "valid-air"
+                } else {
+                    "gpu-placement-rejected"
+                },
+            );
         }
-        field.assign_rooms_by_index(|index, position| {
-            placement_with_clearance(position, &surfaces, lighting, walls, || {
-                mask.get(index).copied().unwrap_or(false)
-            })
-            .0
-        });
+        clearance.map_or_else(
+            || placement_at(position, &surfaces, lighting, scene, walls),
+            |mask| {
+                placement_with_clearance(position, &surfaces, lighting, walls, || {
+                    mask.get(id).copied().unwrap_or(false)
+                })
+            },
+        )
+    };
+    if phase.is_some() || clearance.is_some() {
+        field.assign_rooms_by_index(|index, position| placement(index, position).0);
     } else {
         field.assign_rooms(|position| placement_at(position, &surfaces, lighting, scene, walls).0);
     }
     if crate::engine::lighting::transport::probe_audit::enabled() {
-        let placements = placements(field, &surfaces, lighting, scene, walls, clearance);
+        let placements = placements(field, placement);
         if let Err(error) =
             crate::engine::lighting::transport::probe_audit::dump_validity(quality, &placements)
         {
@@ -115,11 +138,7 @@ struct Placement {
 
 fn placements(
     field: &ProbeField,
-    surfaces: &LevelSurfaces<'_>,
-    lighting: &LevelLighting,
-    scene: &TransportScene,
-    walls: &[WallAabb],
-    clearance: Option<&[bool]>,
+    placement: impl Fn(usize, [f32; 3]) -> (Option<usize>, &'static str),
 ) -> Vec<Placement> {
     field
         .probes
@@ -127,14 +146,7 @@ fn placements(
         .enumerate()
         .filter_map(|(id, _)| {
             let position = field.probe_position(id)?;
-            let (room, status) = clearance.map_or_else(
-                || placement_at(position, surfaces, lighting, scene, walls),
-                |mask| {
-                    placement_with_clearance(position, surfaces, lighting, walls, || {
-                        mask.get(id).copied().unwrap_or(false)
-                    })
-                },
-            );
+            let (room, status) = placement(id, position);
             Some(Placement {
                 id,
                 position,
