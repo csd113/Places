@@ -18,6 +18,7 @@ pub enum Target {
     Health,
     Tools,
     GameMode,
+    ZombieHorde,
     Spawn,
     Defaults,
     Presentation,
@@ -113,6 +114,7 @@ impl Document {
             Target::Health => self.raw().get("health"),
             Target::Tools => self.raw().get("tools"),
             Target::GameMode => self.raw().get("game_mode"),
+            Target::ZombieHorde => self.raw().pointer("/game_mode/zombie_horde"),
             Target::Spawn => self.raw().get("spawn"),
             Target::Defaults => self.raw().get("defaults"),
             Target::Presentation => self
@@ -167,6 +169,7 @@ impl Document {
                 | Target::Health
                 | Target::Tools
                 | Target::GameMode
+                | Target::ZombieHorde
                 | Target::Spawn
                 | Target::Defaults
                 | Target::Presentation
@@ -177,6 +180,10 @@ impl Document {
         }
         let record = match field.target {
             Target::Map => raw.as_object_mut().ok_or("Invalid map")?,
+            Target::ZombieHorde => raw
+                .pointer_mut("/game_mode/zombie_horde")
+                .and_then(Value::as_object_mut)
+                .ok_or("Enable Zombie Horde before editing round rules")?,
             Target::Health
             | Target::Tools
             | Target::GameMode

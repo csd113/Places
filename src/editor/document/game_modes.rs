@@ -34,7 +34,11 @@ pub(super) fn verify_saved_copy(
         crate::engine::game_mode::MAX_MODE_BYTES,
     )?)
 }
-use crate::engine::{game_mode::GameMode, level::LevelDef};
+use crate::engine::{
+    game_mode::{GameMode, ModeInfo},
+    level::{LevelDef, zombie_horde},
+};
+use serde_json::{Value, json};
 
 impl Document {
     /// Applies a copied preset in one normal undoable edit.
@@ -50,6 +54,43 @@ impl Document {
             ("tools", serde_json::to_value(mode.tools)),
         ] {
             drop(object.insert(key.into(), value.map_err(|error| error.to_string())?));
+        }
+        self.accept_edit(raw)
+    }
+
+    /// Changes round rules without editing the map's other mode settings or placements.
+    pub(in crate::editor) fn set_zombie_horde_enabled(
+        &mut self,
+        enabled: bool,
+    ) -> Result<(), String> {
+        if zombie_horde::enabled(self.level()) == enabled {
+            return Ok(());
+        }
+        let mut raw = self.raw().clone();
+        let root = raw.as_object_mut().ok_or("Invalid level")?;
+        if enabled {
+            let mode = root.entry("game_mode").or_insert(Value::Null);
+            if mode.is_null() {
+                *mode = json!({});
+            } else if mode
+                .as_object()
+                .is_some_and(|settings| settings.keys().all(|key| key == "zombie_horde"))
+            {
+                // An existing mode with no explicit motion fields still uses the mode defaults.
+                *mode =
+                    serde_json::to_value(ModeInfo::default()).map_err(|error| error.to_string())?;
+            }
+            let settings = mode.as_object_mut().ok_or("Invalid game mode")?;
+            drop(settings.insert("zombie_horde".into(), json!({})));
+        } else {
+            let settings = root
+                .get_mut("game_mode")
+                .and_then(Value::as_object_mut)
+                .ok_or("Invalid game mode")?;
+            drop(settings.remove("zombie_horde"));
+            if settings.is_empty() {
+                drop(root.remove("game_mode"));
+            }
         }
         self.accept_edit(raw)
     }
