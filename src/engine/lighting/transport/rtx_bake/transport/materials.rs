@@ -99,6 +99,36 @@ impl<'a> MaterialGeometry<'a> {
             u32::from(blend),
         ])
     }
+
+    pub(super) fn probe_material_tags(
+        &self,
+        alpha_base: u32,
+        surface_count: usize,
+    ) -> Result<Vec<u32>, String> {
+        // Transmissive and blend surfaces keep the skip tag. A cutout names
+        // the exact same numeric-alpha record used by the hardware ray.
+        let mut tags = vec![0_u32; surface_count];
+        for &surface in &self.opaque_surfaces {
+            let tag = tags
+                .get_mut(usize::try_from(surface).map_err(|error| error.to_string())?)
+                .ok_or("missing opaque probe BVH surface")?;
+            *tag = 1;
+        }
+        for (primitive, &(surface, alpha)) in self.alpha_surfaces.iter().enumerate() {
+            if alpha.alpha.mode == AlphaMode::Blend {
+                continue;
+            }
+            let tag = tags
+                .get_mut(usize::try_from(surface).map_err(|error| error.to_string())?)
+                .ok_or("missing cutout probe BVH surface")?;
+            *tag = index(primitive)?
+                .checked_mul(4)
+                .and_then(|entry| entry.checked_add(alpha_base))
+                .and_then(|record| record.checked_add(2))
+                .ok_or("probe BVH cutout record overflow")?;
+        }
+        Ok(tags)
+    }
 }
 
 fn image_entry(
