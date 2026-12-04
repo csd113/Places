@@ -1722,7 +1722,14 @@ fn build_variant(
     report_preparation(quality, &build);
     let mut lightmap_failure = None;
     if let Some(fill) = prepared.fill {
-        match fill_lightmaps_cancellable(&fill, cancelled) {
+        let outcome = {
+            #[cfg(target_os = "macos")]
+            let _metal = crate::engine::lighting::transport::metal_bake::compiler_scope(
+                quality == LightmapQuality::Full,
+            );
+            fill_lightmaps_cancellable(&fill, cancelled)
+        };
+        match outcome {
             crate::engine::render::LightmapFillOutcome::Filled(product)
                 if product.lightmaps.pages.is_empty() =>
             {
