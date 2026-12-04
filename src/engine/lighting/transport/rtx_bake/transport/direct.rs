@@ -1,4 +1,6 @@
 //! Bounded receiver stencil batches for the all-RTX direct integrator.
+use crate::engine::lighting::transport::{COARSE_RECT_AXIS, FINE_RECT_AXIS};
+
 use super::{
     Accumulator, Arc, AtomicBool, GpuLight, GpuReceiver, Ordering, Parameters, RtxBakeReport,
     SceneData, TransportReceiver, TransportScene, Usage, Zeroable, bytes, device, download, index,
@@ -24,6 +26,7 @@ pub(in super::super::super) struct DirectReceiver {
     pub light: Accumulator,
     pub refined: bool,
     pub rays: usize,
+    pub fine_rect_rays: usize,
 }
 
 const fn packed_receiver(receiver: &TransportReceiver) -> GpuReceiver {
@@ -34,6 +37,36 @@ const fn packed_receiver(receiver: &TransportReceiver) -> GpuReceiver {
         attenuation: vector(receiver.attenuation, 0.0),
         rotation_01: [0.0; 4],
         rotation_2: [0.0; 4],
+    }
+}
+
+fn pack_fine_sources(
+    packed: &mut SceneData,
+    scene: &TransportScene,
+    emitters: &[usize],
+) -> Result<u32, String> {
+    let mut offsets = Vec::with_capacity(emitters.len());
+    for &id in emitters {
+        let prepared = scene
+            .prepared_emitters
+            .get(id)
+            .ok_or("missing RTX direct emitter")?;
+        let offset = match prepared.fine_rect_samples.len() {
+            0 => 0,
+            count if count == FINE_RECT_AXIS.pow(2) => packed.append(
+                prepared
+                    .fine_rect_samples
+                    .iter()
+                    .map(|&sample| vector(sample, 0.0)),
+            )?,
+            _ => return Err("invalid RTX fine rectangle stencil".into()),
+        };
+        offsets.push(offset);
+    }
+    if offsets.iter().any(|&offset| offset != 0) {
+        packed.append_indices(offsets)
+    } else {
+        Ok(0)
     }
 }
 
@@ -49,6 +82,11 @@ impl DirectTransport {
         let (device, queue, failed) = device::open_device(report)?;
         let mut packed = SceneData::default();
         let sources = packed.add_sources(scene, emitters, global, taps)?;
+        let fine_sources = if taps == COARSE_RECT_AXIS {
+            pack_fine_sources(&mut packed, scene, emitters)?
+        } else {
+            0
+        };
         let materials = geometry.pack(&mut packed)?;
         device::check_storage(
             &device,
@@ -68,6 +106,7 @@ impl DirectTransport {
             packed.0.len(),
         ));
         let config = Parameters {
+            dispatch: [0, 0, 0, fine_sources],
             sources,
             materials,
             ..Parameters::default()
@@ -91,8 +130,8 @@ impl DirectTransport {
         );
         let metrics = device::storage(
             &device,
-            bytes::<[u32; 2]>(TILE),
-            "Direct visibility edge and ray counts",
+            bytes::<[u32; 3]>(TILE),
+            "Direct visibility edge, total and fine rectangle rays",
             Usage::STORAGE | Usage::COPY_SRC,
         );
         let parameters = device::storage(
@@ -160,7 +199,7 @@ impl DirectTransport {
         }
         let count = index(rows.len())?;
         let settings = Parameters {
-            dispatch: [0, count, index(stride)?, 0],
+            dispatch: [0, count, index(stride)?, self.config.dispatch[3]],
             ..self.config
         };
         self.queue
@@ -186,20 +225,23 @@ impl DirectTransport {
             &self.light,
             bytes::<GpuLight>(rows.len()),
         )?;
-        let metrics = download::<[u32; 2]>(
+        let metrics = download::<[u32; 3]>(
             &self.device,
             &self.queue,
             &self.metrics,
-            bytes::<[u32; 2]>(rows.len()),
+            bytes::<[u32; 3]>(rows.len()),
         )?;
         let field = light
             .into_iter()
             .zip(metrics)
-            .map(|(packed_light, [edge, rays])| DirectReceiver {
-                light: packed_light.into(),
-                refined: edge != 0,
-                rays: usize::try_from(rays).unwrap_or(0),
-            })
+            .map(
+                |(packed_light, [edge, rays, fine_rect_rays])| DirectReceiver {
+                    light: packed_light.into(),
+                    refined: edge != 0,
+                    rays: usize::try_from(rays).unwrap_or(0),
+                    fine_rect_rays: usize::try_from(fine_rect_rays).unwrap_or(0),
+                },
+            )
             .collect::<Vec<_>>();
         if field.len() != rows.len() || field.iter().any(|value| !value.light.is_finite()) {
             return Err("RTX direct result failed finite-light validation".into());

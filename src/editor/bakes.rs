@@ -5,9 +5,16 @@ use super::{
     actions::Popup,
     ui::{self, Action, Hit},
 };
-use crate::{engine::render::Vertex, map_compiler::VerifyReport};
+use crate::{
+    engine::{lighting::transport::rtx_bake::BACKEND_ENV, paths, render::Vertex},
+    map_compiler::VerifyReport,
+};
 use std::{
-    path::PathBuf,
+    ffi::OsStr,
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    process::Command,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -15,6 +22,104 @@ use std::{
     },
     thread,
 };
+
+#[cfg(test)]
+#[path = "tests/bake_preferences.rs"]
+mod tests;
+
+const PREFERENCES_FILE: &str = "editor-settings.json";
+const MAX_PREFERENCES_BYTES: u64 = 16_384;
+
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub(super) struct Preferences {
+    use_gpu_for_lighting_bakes: bool,
+    #[serde(skip)]
+    inherited_cpu: bool,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            use_gpu_for_lighting_bakes: true,
+            inherited_cpu: false,
+        }
+    }
+}
+
+impl Preferences {
+    pub fn load() -> Self {
+        Self::path()
+            .and_then(|path| Self::read(&path))
+            .unwrap_or_else(|error| {
+                crate::engine::logging::warn(format_args!("Editor bake settings: {error}"));
+                Self::default()
+            })
+            .with_inherited(std::env::var_os(BACKEND_ENV).as_deref())
+    }
+
+    pub fn toggle(&mut self) -> Result<(), String> {
+        self.toggle_at(&Self::path()?)
+    }
+
+    pub fn configure(self, command: &mut Command) {
+        let _configured = command.env(
+            BACKEND_ENV,
+            if self.use_gpu_for_lighting_bakes && !self.inherited_cpu {
+                "auto"
+            } else {
+                "cpu"
+            },
+        );
+    }
+
+    fn with_inherited(mut self, backend: Option<&OsStr>) -> Self {
+        self.inherited_cpu = backend == Some(OsStr::new("cpu"));
+        self
+    }
+
+    fn path() -> Result<PathBuf, String> {
+        Ok(paths::user()?.config.join(PREFERENCES_FILE))
+    }
+
+    fn read(path: &Path) -> Result<Self, String> {
+        if !preferences_exist(path)? {
+            return Ok(Self::default());
+        }
+        let mut bytes = Vec::new();
+        let bytes_read = fs::File::open(path)
+            .and_then(|file| file.take(MAX_PREFERENCES_BYTES + 1).read_to_end(&mut bytes))
+            .map_err(|error| format!("Could not read editor settings: {error}"))?;
+        if u64::try_from(bytes_read).unwrap_or(u64::MAX) > MAX_PREFERENCES_BYTES {
+            return Err("Editor settings file is too large".into());
+        }
+        serde_json::from_slice(&bytes).map_err(|error| format!("Invalid editor settings: {error}"))
+    }
+
+    fn toggle_at(&mut self, path: &Path) -> Result<(), String> {
+        let updated = Self {
+            use_gpu_for_lighting_bakes: !self.use_gpu_for_lighting_bakes,
+            ..*self
+        };
+        let bytes = serde_json::to_vec_pretty(&updated).map_err(|error| error.to_string())?;
+        if preferences_exist(path)? {
+            super::document::persistence::atomic_replace(path, &bytes)?;
+        } else {
+            super::document::persistence::atomic_create(path, &bytes)?;
+        }
+        *self = updated;
+        Ok(())
+    }
+}
+
+fn preferences_exist(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(true),
+        Ok(_) => Err("Editor settings path must be a regular file".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("Could not inspect editor settings: {error}")),
+    }
+}
 
 struct Update {
     id: String,
@@ -282,6 +387,16 @@ pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         ui::INK,
         100,
     );
+    if app.bake_preferences.inherited_cpu {
+        ui::text(
+            vertices,
+            "CPU via PLACES_BAKE_BACKEND=cpu",
+            292.0,
+            36.0,
+            ui::MUTED,
+            40,
+        );
+    }
     ui::text(
         vertices,
         if app.bakes.busy() {
@@ -339,12 +454,18 @@ pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
             106,
         );
     }
-    for (x, label, action) in [
-        (25.0, "Check saved", Action::BakeStatus),
-        (175.0, "Cancel check", Action::BakeCancel),
-        (385.0, "Close", Action::ClosePopup),
+    let gpu = if app.bake_preferences.use_gpu_for_lighting_bakes {
+        "[x] Use GPU for lighting bakes"
+    } else {
+        "[ ] Use GPU for lighting bakes"
+    };
+    for (x, width, label, action) in [
+        (25.0, 72.0, "Check saved", Action::BakeStatus),
+        (175.0, 72.0, "Cancel check", Action::BakeCancel),
+        (253.0, 126.0, gpu, Action::ToggleGpuLightingBakes),
+        (385.0, 72.0, "Close", Action::ClosePopup),
     ] {
-        ui::popup_button(vertices, hits, [x, 225.0, 72.0, 11.0], label, action);
+        ui::popup_button(vertices, hits, [x, 225.0, width, 11.0], label, action);
     }
 }
 

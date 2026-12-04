@@ -458,29 +458,35 @@ the same resolver. The default output still uses `project::output_path`.
 
 ### Offline GPU lighting bakes
 
-Windows uses CPU lightmap baking by default. Set `PLACES_BAKE_BACKEND=auto`
-before launching the editor or compiler to try Vulkan RTX on supported NVIDIA
-hardware for a fresh Full bake. If the adapter is unavailable or transport or
-atlas work fails, the compiler bakes lightmaps on the CPU. Reflection
-prefiltering can fall back separately, so a successful RTX lightmap bake can
-also report CPU fallback.
+Fresh Full bakes use available hardware by default. On Windows, the compiler
+tries Vulkan RTX on supported NVIDIA hardware. If the adapter is unavailable
+or transport or atlas work fails, it bakes lightmaps on the CPU. Reflection
+prefiltering can fall back separately. On macOS, Metal ray queries assist
+direct lighting when the CPU verifies that a GPU hit blocks the exact shadow
+segment. The rest of the lighting solve runs on the CPU. Other platforms use
+the CPU solver.
 
-Set `PLACES_BAKE_BACKEND=cpu` before launching the editor or compiler to select
-CPU lightmap baking. Use `PLACES_BAKE_BACKEND=rtx-full-required` with a compiler
-invocation that includes `--variants full --force` to require GPU lighting and
-reflection prefiltering. The original `rtx`, `rtx-unchecked` and `rtx-full`
-diagnostic modes remain available.
+In the editor, **Project > Bake status / reuse > Use GPU for lighting bakes**
+starts checked. The editor saves this preference for Final Build, Build & Play,
+complete Export and updates to opened packages. Uncheck it to use the CPU
+solver and CPU reflection prefilter. Launching the editor with
+`PLACES_BAKE_BACKEND=cpu` also forces CPU baking for that session. The bake
+panel shows this override and the checkbox keeps its saved state.
+The existing renderer still rasterizes reflection faces during probe capture.
 
-On macOS, set `PLACES_BAKE_METAL=1` before launching the editor or compiler to
-enable Metal ray queries for Full direct lighting. The solver uses a Metal result
-only when the CPU verifies that it blocks the exact shadow segment.
-`PLACES_BAKE_BACKEND=cpu` takes precedence over this opt-in.
+For the compiler CLI, `PLACES_BAKE_BACKEND=auto` is the default.
+`PLACES_BAKE_BACKEND=cpu` forces the CPU solver and prefilter, including with
+the legacy `PLACES_BAKE_METAL=1` setting. On Windows,
+`PLACES_BAKE_BACKEND=rtx-full-required` with `--variants full --force` requires
+GPU lighting and reflection prefiltering. The `rtx`, `rtx-unchecked` and
+`rtx-full` diagnostic modes remain available.
 
 For a fresh comparison, use the same editor-saved project and `--variants full
 --force --json` with a new output and the same worker count for both backends.
 `variant_stats[].lighting_backend` identifies the actual Full bake result, and
-`variant_stats[].rtx_bake` records hardware attempts and fallback details. A
-cache hit uses prepared lighting and runs no fresh bake.
+`variant_stats[].rtx_bake` records hardware attempts and fallback details,
+including `full_direct[].fine_rect_rays` from Windows GPU shadow queries.
+A cache hit uses prepared lighting and runs no fresh bake.
 
 The [native editor guide](EDITOR.md), included with authoring installs, covers
 source editing and save/build/play.
