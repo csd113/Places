@@ -315,6 +315,7 @@ struct Compute {
     params: wgpu::Buffer,
     receivers: wgpu::Buffer,
     scene: wgpu::Buffer,
+    acceleration: wgpu::Tlas,
     probe_activation: Option<wgpu::Buffer>,
     total: wgpu::Buffer,
     auxiliary: wgpu::Buffer,
@@ -322,6 +323,7 @@ struct Compute {
     failed: Arc<AtomicBool>,
 }
 
+#[derive(Clone, Copy)]
 enum ComputePass {
     Bounce,
     Probe(usize),
@@ -528,6 +530,7 @@ impl Compute {
             params,
             receivers,
             scene,
+            acceleration,
             probe_activation,
             total,
             auxiliary,
@@ -663,7 +666,8 @@ pub(in super::super) fn diffuse(
         sky: vector(input.scene.sky_radiance, 0.0),
         ..Parameters::default()
     };
-    let count = index(input.receivers.len())?;
+    let receiver_count = input.receivers.len();
+    let count = index(receiver_count)?;
     let samples = input.options.gather_samples.clamp(1, DIRECTIONS_PER_ORDER);
     let receivers = input
         .receivers
@@ -724,15 +728,13 @@ pub(in super::super) fn diffuse(
         .map(Accumulator::from)
         .collect::<Vec<_>>();
     assign_counts(&compute.download::<u32>(&compute.counters)?, &mut stats)?;
-    stats.receiver_rays = input
-        .receivers
-        .len()
+    stats.receiver_rays = receiver_count
         .saturating_mul(samples)
         .saturating_mul(usize::from(input.options.bounces));
     stats.readback_ms = elapsed_ms(readback);
     if stats.gpu_rays == 0
         || stats.gpu_rays != stats.hits.saturating_add(stats.misses)
-        || result.len() != input.receivers.len()
+        || result.len() != receiver_count
         || result.iter().any(|value| !value.is_finite())
     {
         return Err("RTX diffuse result failed coverage or finite-light validation".into());

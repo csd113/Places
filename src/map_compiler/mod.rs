@@ -2012,7 +2012,10 @@ fn build_variant(
                         &fill.transport,
                         &compiled_collision.walls,
                         quality.name(),
-                    );
+                        rtx_bake
+                            .as_ref()
+                            .and_then(RtxBakeReport::base_probe_clearance),
+                    )?;
                     probes::append_coverage_warnings(
                         &field,
                         build.lighting.rooms().len(),
