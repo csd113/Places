@@ -1011,7 +1011,7 @@ fn elapsed_millis(started: std::time::Instant) -> f64 {
 /// A developer dump, not a shipping path; the write failure is a one-line
 /// diagnostic because there is no logger here to route it through.
 fn dump_lightmaps_if_requested(level: &LevelDef, lightmaps: &LevelLightmaps) {
-    if std::env::var("PLACES_DUMP_LIGHTMAPS").as_deref() != Ok("1") {
+    if !crate::engine::lighting::transport::diagnostics::atlas_dump_requested() {
         return;
     }
     let id: String = level

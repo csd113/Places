@@ -770,6 +770,7 @@ fn build_inner(
                     materials: &materials,
                 },
                 *quality,
+                bake_backend,
             );
             let (mut variant, mut stats, build) = build_variant(
                 &level,
@@ -1195,6 +1196,7 @@ fn select_bake_backend(request: &BuildRequest) -> Result<BakeBackend, String> {
                 );
             }
             progress::check_cancelled()?;
+            crate::engine::lighting::transport::diagnostics::validate_bake_options(backend)?;
             return Err(rtx_bake::strict_metal_blocker());
         }
     }

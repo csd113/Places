@@ -9,7 +9,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::engine::lighting::lightmap::{LevelLightmaps, LightmapPage};
 use crate::engine::lighting::probes::ProbeField;
-use crate::engine::lighting::transport::{self, diagnostics as dump};
+use crate::engine::lighting::transport::{self, diagnostics as dump, rtx_bake::BakeBackend};
 use crate::engine::package::manifest::{Manifest, PackageDependency, Variant};
 use crate::engine::quality::LightmapQuality;
 
@@ -35,7 +35,14 @@ pub(super) struct VariantDump {
 pub(super) fn begin_variant(
     identity: &BuildIdentity<'_>,
     quality: LightmapQuality,
+    backend: BakeBackend,
 ) -> Option<VariantDump> {
+    if backend == BakeBackend::MetalFullRequired {
+        return Some(VariantDump {
+            _scope: dump::scope_variant(quality, false, false, backend),
+            directories: Vec::new(),
+        });
+    }
     if std::env::var_os(dump::DUMP_ENV).is_none()
         && std::env::var_os(transport::probe_audit::DUMP_ENV).is_none()
     {
@@ -76,6 +83,7 @@ pub(super) fn begin_variant(
             quality,
             active.first().copied().unwrap_or(false),
             active.get(1).copied().unwrap_or(false),
+            backend,
         ),
         directories,
     })

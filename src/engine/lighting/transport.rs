@@ -3964,6 +3964,11 @@ fn audit_stage(
     receivers: &[TransportReceiver],
     values: impl Iterator<Item = LightmapTexel>,
 ) {
+    // Iterating can compress and reconstruct lighting even when no files are
+    // requested: verbose CPU metrics are separate from hardware receipts.
+    if !diagnostics::cpu_audits_allowed() {
+        return;
+    }
     if dump && diagnostics::enabled() {
         let collected_values = values.collect::<Vec<_>>();
         if let Err(error) =
