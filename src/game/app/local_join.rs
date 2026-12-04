@@ -2,7 +2,9 @@
 
 use super::{AppState, FrameLoop, LoadIntent, MenuNavEvent, loading};
 use crate::engine::logging;
-use crate::game::multiplayer::{Command, ReadyPackage, Role, Session, SessionEvent};
+use crate::game::multiplayer::{
+    Command, DownloadRetention, JoinedArchive, ReadyPackage, Role, Session, SessionEvent,
+};
 use crate::game::ui::{JoinDialog, JoinStage, LocalHostStatus};
 
 impl FrameLoop<'_> {
@@ -42,7 +44,11 @@ impl FrameLoop<'_> {
 
     pub(super) fn activate_join_dialog(&mut self) {
         let Some(JoinDialog {
-            stage: JoinStage::Consent(offer),
+            stage:
+                JoinStage::Consent {
+                    offer,
+                    retention: _,
+                },
             download_selected: true,
         }) = &self.ui_state.local_games.join
         else {
@@ -50,7 +56,8 @@ impl FrameLoop<'_> {
             return;
         };
         let confirmed = offer.clone();
-        match self.session_request(Command::Download) {
+        let retention = DownloadRetention::from_preference(self.settings.keep_downloaded_maps);
+        match self.session_request(Command::Download(retention)) {
             Ok(()) => self.show_join_stage(JoinStage::Downloading {
                 offer: confirmed,
                 received: 0,
@@ -82,6 +89,8 @@ impl FrameLoop<'_> {
         self.ui_state.pointer.invalidate();
         if awaiting {
             self.goto(AppState::MainMenu);
+        } else if self.game.app_state() == AppState::LocalGames {
+            self.multiplayer.joined_archive = None;
         }
     }
 
@@ -158,7 +167,9 @@ impl FrameLoop<'_> {
         match event {
             SessionEvent::Ended(result) => self.local_session_ended(role, stopping, result),
             SessionEvent::Consent(offer) if !stopping => {
-                self.show_join_stage(JoinStage::Consent(offer));
+                let retention =
+                    DownloadRetention::from_preference(self.settings.keep_downloaded_maps);
+                self.show_join_stage(JoinStage::Consent { offer, retention });
             }
             SessionEvent::Verifying if !stopping => self.show_join_stage(JoinStage::Verifying),
             SessionEvent::Package(package) if !stopping => self.load_join_package(*package),
@@ -187,11 +198,16 @@ impl FrameLoop<'_> {
         );
         self.checkpoints.resume = None;
         self.ui_state.local_games.join = None;
+        self.multiplayer.joined_archive = Some(JoinedArchive {
+            path: package.source.entry.path.clone(),
+            temporary: package.temporary.clone(),
+        });
         if self.try_request_load(source, LoadIntent::Play) {
             self.multiplayer.pending_join = Some((self.load_generation, package));
             self.ui_state.local_host_status = LocalHostStatus::Joining;
         } else {
             self.stop_local_session(false);
+            self.multiplayer.joined_archive = None;
         }
     }
 
@@ -207,12 +223,12 @@ impl FrameLoop<'_> {
             self.close_local_games();
             self.game.set_app_state(AppState::Paused);
             self.show_join_stage(JoinStage::AwaitingHost);
-            if let Err(error) = self.session_request(Command::Ready) {
-                self.local_guest_offline(error);
-            }
+            let ready = self.session_request(Command::Ready);
             if let Some((_, package)) = verified_package {
-                self.multiplayer.joined_archive = Some(package.source.entry.path);
                 drop(package.guard);
+            }
+            if let Err(error) = ready {
+                self.local_guest_offline(error);
             }
         }
     }
@@ -242,6 +258,9 @@ impl FrameLoop<'_> {
             }
             Role::Guest => {
                 self.close_local_games();
+                if self.game.app_state() == AppState::LocalGames {
+                    self.multiplayer.joined_archive = None;
+                }
                 if !stopping {
                     let notice = result
                         .err()
@@ -258,8 +277,44 @@ impl FrameLoop<'_> {
 
     fn local_guest_offline(&mut self, notice: String) {
         self.close_local_games();
+        if self.multiplayer.active_temporary().is_some() {
+            self.goto(AppState::MainMenu);
+            if matches!(self.load_intent, Some(LoadIntent::Background)) {
+                self.multiplayer.end_notice = Some((self.load_generation, notice));
+            } else if self.ui_state.status_message.is_none() {
+                self.ui_state.set_status(notice, true);
+            }
+            return;
+        }
         self.goto(AppState::Paused);
         self.ui_state.pause_menu_idx = 0;
         self.ui_state.local_host_status = LocalHostStatus::Offline(notice);
+    }
+
+    pub(super) fn world_loaded_status(&mut self, intent: LoadIntent, generation: u64) {
+        self.ui_state.clear_status();
+        if let Some((expected, notice)) = self.multiplayer.end_notice.take()
+            && matches!(intent, LoadIntent::Background)
+            && expected == generation
+        {
+            self.ui_state.set_status(notice, true);
+        }
+    }
+
+    pub(super) fn discard_local_end_notice(&mut self, generation: u64) {
+        if self
+            .multiplayer
+            .end_notice
+            .as_ref()
+            .is_some_and(|(expected, _)| *expected == generation)
+        {
+            self.multiplayer.end_notice = None;
+        }
+    }
+
+    pub(super) fn release_local_download_owners(&mut self) {
+        self.multiplayer.session = None;
+        self.multiplayer.pending_join = None;
+        self.multiplayer.joined_archive = None;
     }
 }

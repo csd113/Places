@@ -185,6 +185,8 @@ pub struct Request {
     pub source: Source,
     pub lightmaps: LightmapQuality,
     pub cargo: super::elevator_cargo::Visit,
+    /// Pins a session-owned package while any worker may open it.
+    pub(super) temporary_archive: Option<Arc<crate::engine::package::archive::SessionArchive>>,
 }
 
 /// Keeps all decoded records of a pending or displayed world reusable through
@@ -779,6 +781,8 @@ fn prepare_world(
     identities: &mut std::collections::VecDeque<(PackageKey, std::sync::Weak<PreparedRecords>)>,
     delay: u64,
 ) -> Result<Option<PreparedWorld>, String> {
+    // The request's readers and scoped decode threads finish before this drops.
+    let _temporary_archive = request.temporary_archive;
     let _decode_scope = crate::engine::resources::enter(Some(Arc::clone(&control.budget)));
     let started = std::time::Instant::now();
     // Retire optional prior owners before admitting new allocations. Displayed
