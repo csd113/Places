@@ -1,13 +1,13 @@
 //! Small reference-space layouts shared by rendering and pointer input.
 use super::{
-    SettingsPage, SettingsRowKind, SettingsValue, UiState, add_rect, add_rect_rgba, draw_text,
-    fit_text, row_y, settings_rows, text_width,
+    LocalHostStatus, SettingsPage, SettingsRowKind, SettingsValue, UiState, add_rect,
+    add_rect_rgba, draw_text, fit_text, row_y, settings_rows, text_width,
 };
 use crate::{
     engine::render::{DrawableSize, Vertex},
     game::AppState,
     game::display::DisplayStatus,
-    game::settings::{AudioVolume, Settings, WindowMode},
+    game::settings::{AudioVolume, PlayerName, Settings, WindowMode},
 };
 use sdl3::event::Event;
 use std::hash::{Hash, Hasher};
@@ -18,6 +18,7 @@ const ACCENT: [f32; 3] = [1.0, 0.86, 0.25];
 const LEFT: f32 = 36.0;
 const RIGHT: f32 = 444.0;
 const SETTINGS_VISIBLE_ROWS: usize = 7;
+const LOCAL_GAME_VISIBLE_ROWS: usize = 5;
 const VOLUME_LEFT: f32 = 324.0;
 const VOLUME_RIGHT: f32 = 420.0;
 const VOLUME_WIDTH: f32 = VOLUME_RIGHT - VOLUME_LEFT;
@@ -26,6 +27,9 @@ pub(super) fn volume_at(x: f32) -> f32 {
     (((x - VOLUME_LEFT) / VOLUME_WIDTH).clamp(0.0, 1.0) * 100.0).round() / 100.0
 }
 pub const LEVEL_IMPORT_ACTIONS: [&str; 4] = ["Import file", "Scan folder", "Open folder", "Back"];
+pub const SEARCH_LOCAL_ACTION: usize = LEVEL_IMPORT_ACTIONS.len();
+pub const EXPLORE_ACTION_COUNT: usize = SEARCH_LOCAL_ACTION.saturating_add(1);
+pub const PAUSE_ACTION_COUNT: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MenuRect {
@@ -272,6 +276,14 @@ pub fn menu_layout(
     settings: &Settings,
     display: &DisplayStatus,
 ) -> MenuLayout {
+    if let Some(draft) = &ui.multiplayer_name_draft {
+        let mut save = row(0, "Save".into(), String::new(), 139.0, 22.0);
+        save.enabled = PlayerName::parse(draft).is_some();
+        return MenuLayout {
+            rows: vec![save, row(1, "Cancel".into(), String::new(), 166.0, 22.0)],
+            ..MenuLayout::default()
+        };
+    }
     if matches!(state, AppState::Settings | AppState::PauseSettings)
         && ui.restore_confirmation.is_some()
         && !ui.loading_map
@@ -308,10 +320,14 @@ pub fn menu_layout(
             }
         }
         AppState::Paused => {
-            for (index, label) in ["Resume", "Settings", "Return to main menu"]
-                .into_iter()
-                .enumerate()
-            {
+            let multiplayer = if matches!(ui.local_host_status, LocalHostStatus::Open) {
+                "Close Local Multiplayer"
+            } else {
+                "Open Map to Local Multiplayer"
+            };
+            let actions: [&str; PAUSE_ACTION_COUNT] =
+                ["Resume", "Settings", "Return to main menu", multiplayer];
+            for (index, label) in actions.into_iter().enumerate() {
                 layout.rows.push(row(
                     index,
                     label.to_string(),
@@ -321,51 +337,107 @@ pub fn menu_layout(
                 ));
             }
         }
-        AppState::LevelSelect => {
-            let total = ui.level_entries.len();
-            let offset = visible_offset(ui.level_scroll, ui.level_select_idx, total, 4);
-            for (position, (index, label)) in ui
-                .level_entries
-                .iter()
-                .enumerate()
-                .skip(offset)
-                .take(4)
-                .enumerate()
-            {
-                let col = f32::from(u8::try_from(position % 2).unwrap_or(0));
-                let line = f32::from(u8::try_from(position / 2).unwrap_or(0));
-                let mut entry = row(
-                    index,
-                    label.clone(),
-                    String::new(),
-                    line.mul_add(76.0, 66.0),
-                    66.0,
-                );
-                entry.bounds.left = col.mul_add(208.0, 30.0);
-                entry.bounds.right = entry.bounds.left + 196.0;
-                layout.rows.push(entry);
-            }
-            for (position, label) in LEVEL_IMPORT_ACTIONS.into_iter().enumerate() {
-                let mut entry = row(
-                    total.saturating_add(position),
-                    label.to_string(),
-                    String::new(),
-                    218.0,
-                    18.0,
-                );
-                entry.bounds.left = row_y(position, 104.0, 30.0);
-                entry.bounds.right = entry.bounds.left + 98.0;
-                layout.rows.push(entry);
-            }
-            if total > 4 {
-                layout.scroll = Some((offset, 4, total));
-            }
-        }
+        AppState::LevelSelect => level_select_layout(&mut layout, ui),
+        AppState::LocalGames => local_games_layout(&mut layout, ui),
         AppState::Settings | AppState::PauseSettings => {
             settings_layout(&mut layout, ui, settings, display);
         }
     }
     layout
+}
+
+fn level_select_layout(layout: &mut MenuLayout, ui: &UiState) {
+    let total = ui.level_entries.len();
+    let offset = visible_offset(ui.level_scroll, ui.level_select_idx, total, 4);
+    let mut search = row(
+        total.saturating_add(SEARCH_LOCAL_ACTION),
+        "Search for Local Games".into(),
+        String::new(),
+        28.0,
+        18.0,
+    );
+    search.bounds.left = 250.0;
+    layout.rows.push(search);
+    for (position, (index, label)) in ui
+        .level_entries
+        .iter()
+        .enumerate()
+        .skip(offset)
+        .take(4)
+        .enumerate()
+    {
+        let col = f32::from(u8::try_from(position % 2).unwrap_or(0));
+        let line = f32::from(u8::try_from(position / 2).unwrap_or(0));
+        let mut entry = row(
+            index,
+            label.clone(),
+            String::new(),
+            line.mul_add(76.0, 66.0),
+            66.0,
+        );
+        entry.bounds.left = col.mul_add(208.0, 30.0);
+        entry.bounds.right = entry.bounds.left + 196.0;
+        layout.rows.push(entry);
+    }
+    for (position, label) in LEVEL_IMPORT_ACTIONS.into_iter().enumerate() {
+        let mut entry = row(
+            total.saturating_add(position),
+            label.to_string(),
+            String::new(),
+            218.0,
+            18.0,
+        );
+        entry.bounds.left = row_y(position, 104.0, 30.0);
+        entry.bounds.right = entry.bounds.left + 98.0;
+        layout.rows.push(entry);
+    }
+    if total > 4 {
+        layout.scroll = Some((offset, 4, total));
+    }
+}
+
+fn local_games_layout(layout: &mut MenuLayout, ui: &UiState) {
+    let games = &ui.local_games;
+    let total = games.entries.len();
+    let offset = visible_offset(
+        games.scroll,
+        games.selection,
+        total,
+        LOCAL_GAME_VISIBLE_ROWS,
+    );
+    for (position, (index, game)) in games
+        .entries
+        .iter()
+        .enumerate()
+        .skip(offset)
+        .take(LOCAL_GAME_VISIBLE_ROWS)
+        .enumerate()
+    {
+        layout.rows.push(row(
+            index,
+            game.map.clone(),
+            game.host.as_str().into(),
+            row_y(position, 24.0, 70.0),
+            22.0,
+        ));
+    }
+    layout.rows.push(row(
+        total,
+        "Search again".into(),
+        String::new(),
+        192.0,
+        20.0,
+    ));
+    layout.rows.push(row(
+        total.saturating_add(1),
+        "Back".into(),
+        String::new(),
+        214.0,
+        20.0,
+    ));
+    if total > LOCAL_GAME_VISIBLE_ROWS {
+        layout.scroll = Some((offset, LOCAL_GAME_VISIBLE_ROWS, total));
+    }
 }
 
 fn settings_layout(
@@ -413,6 +485,7 @@ fn settings_layout(
             SettingsRowKind::Value(_)
             | SettingsRowKind::Advanced
             | SettingsRowKind::Binding(_)
+            | SettingsRowKind::MultiplayerName
             | SettingsRowKind::Open(_)
             | SettingsRowKind::RestoreDefaults
             | SettingsRowKind::Back => true,
@@ -428,12 +501,16 @@ fn settings_layout(
 }
 
 fn selected_index(state: AppState, ui: &UiState) -> usize {
+    if ui.multiplayer_name_draft.is_some() {
+        return ui.pointer.hover.map_or(0, |hit| hit.index);
+    }
     if ui.resume_offer.is_some() {
         return ui.resume_index;
     }
     match state {
         AppState::MainMenu => ui.main_menu_idx,
         AppState::LevelSelect => ui.level_select_idx,
+        AppState::LocalGames => ui.local_games.selection,
         AppState::Paused => ui.pause_menu_idx,
         AppState::Settings | AppState::PauseSettings => {
             ui.restore_confirmation.map_or(ui.settings_idx, usize::from)
@@ -524,6 +601,19 @@ fn draw_rows(vertices: &mut Vec<Vertex>, layout: &MenuLayout, state: AppState, u
                 [0.08, 0.10, 0.11, 0.95],
             );
         }
+        if state == AppState::LevelSelect
+            && entry.index == ui.level_entries.len().saturating_add(SEARCH_LOCAL_ACTION)
+            && ui.resume_offer.is_none()
+        {
+            add_rect_rgba(
+                vertices,
+                bounds.left,
+                bounds.top,
+                bounds.right,
+                bounds.bottom,
+                [0.18, 0.17, 0.12, 0.95],
+            );
+        }
         if active {
             add_rect_rgba(
                 vertices,
@@ -557,28 +647,10 @@ fn draw_rows(vertices: &mut Vec<Vertex>, layout: &MenuLayout, state: AppState, u
             && ui.resume_offer.is_none()
             && entry.index < ui.level_entries.len();
         if has_icon {
-            draw_icon_fallback(vertices, entry);
-        }
-        if has_icon {
-            let left = bounds.left + 100.0;
-            let width = bounds.right - left - 8.0;
-            let lines = wrap(&entry.label, 14);
-            for (line, text) in lines.iter().take(3).enumerate() {
-                let fitted_title = if line == 2 && lines.len() > 3 {
-                    fit_text(&lines.get(2..).unwrap_or_default().join(" "), width, 0.75)
-                } else {
-                    fit_text(text, width, 0.75)
-                };
-                draw_text(
-                    vertices,
-                    &fitted_title,
-                    left,
-                    row_y(line, 10.0, bounds.top + 18.0),
-                    0.75,
-                    color,
-                );
-            }
-        } else {
+            draw_level_card(vertices, entry, color);
+        } else if !matches!(state, AppState::Settings | AppState::PauseSettings)
+            || !draw_warning_label(vertices, entry, color)
+        {
             let main = state == AppState::MainMenu;
             let width = if main {
                 140.0
@@ -589,10 +661,6 @@ fn draw_rows(vertices: &mut Vec<Vertex>, layout: &MenuLayout, state: AppState, u
             } else {
                 236.0
             };
-            if draw_warning_label(vertices, entry, color) {
-                draw_value(vertices, entry, ui, color);
-                continue;
-            }
             let scale = if main { 1.4 } else { 1.0 };
             draw_text(
                 vertices,
@@ -606,6 +674,29 @@ fn draw_rows(vertices: &mut Vec<Vertex>, layout: &MenuLayout, state: AppState, u
         draw_value(vertices, entry, ui, color);
     }
     draw_scroll(vertices, layout, ui);
+}
+
+fn draw_level_card(vertices: &mut Vec<Vertex>, entry: &MenuRow, color: [f32; 3]) {
+    draw_icon_fallback(vertices, entry);
+    let bounds = entry.bounds;
+    let left = bounds.left + 100.0;
+    let width = bounds.right - left - 8.0;
+    let lines = wrap(&entry.label, 14);
+    for (line, text) in lines.iter().take(3).enumerate() {
+        let fitted_title = if line == 2 && lines.len() > 3 {
+            fit_text(&lines.get(2..).unwrap_or_default().join(" "), width, 0.75)
+        } else {
+            fit_text(text, width, 0.75)
+        };
+        draw_text(
+            vertices,
+            &fitted_title,
+            left,
+            row_y(line, 10.0, bounds.top + 18.0),
+            0.75,
+            color,
+        );
+    }
 }
 /// Keep the complete opt-in warning on two lines inside its taller hit target.
 fn draw_warning_label(vertices: &mut Vec<Vertex>, entry: &MenuRow, color: [f32; 3]) -> bool {
@@ -707,16 +798,18 @@ fn draw_value(vertices: &mut Vec<Vertex>, entry: &MenuRow, ui: &UiState, color: 
         return;
     }
     if !entry.value.is_empty() {
-        let clean = entry
-            .value
-            .strip_prefix("< ")
-            .and_then(|value| value.split_once(" >"))
-            .map_or_else(
-                || entry.value.clone(),
-                |(value, marker)| format!("{value}{marker}"),
-            );
+        let adjusted = if entry.adjustable {
+            entry
+                .value
+                .strip_prefix("< ")
+                .and_then(|value| value.split_once(" >"))
+                .map(|(value, marker)| format!("{value}{marker}"))
+        } else {
+            None
+        };
+        let clean = adjusted.as_deref().unwrap_or(&entry.value);
         if entry.adjustable && entry.enabled {
-            let value = fit_text(&clean, 96.0, 0.875);
+            let value = fit_text(clean, 96.0, 0.875);
             draw_text(
                 vertices,
                 &value,
@@ -747,7 +840,7 @@ fn draw_value(vertices: &mut Vec<Vertex>, entry: &MenuRow, ui: &UiState, color: 
                 draw_text(vertices, symbol, x, bounds.top + 5.0, 1.0, color);
             }
         } else {
-            let value = fit_text(&clean, 140.0, 0.875);
+            let value = fit_text(clean, 140.0, 0.875);
             draw_text(
                 vertices,
                 &value,
@@ -781,12 +874,8 @@ fn description(
             1 => "Graphics, display, audio, controls and player appearance.",
             _ => "Close Places.",
         },
-        AppState::Paused => match ui.pause_menu_idx {
-            0 => "Continue from where you paused.",
-            1 => "Adjust preferences while your place stays paused.",
-            _ => "Leave this visit and choose another place.",
-        },
-        AppState::LevelSelect | AppState::Playing => "",
+        AppState::Paused => pause_description(ui),
+        AppState::LevelSelect | AppState::LocalGames | AppState::Playing => "",
         AppState::Settings | AppState::PauseSettings => {
             let rows = settings_rows(ui.settings_page, settings, display, ui.advanced_expanded);
             match rows.get(ui.settings_idx).map(|row| &row.kind) {
@@ -802,7 +891,10 @@ fn description(
                 Some(SettingsRowKind::Open(SettingsPage::Controls)) => {
                     "Key bindings, mouse look and movement."
                 }
-                Some(SettingsRowKind::Open(SettingsPage::Player)) => "Your mannequin colour.",
+                Some(SettingsRowKind::Open(SettingsPage::Player)) => {
+                    "Your mannequin colour and multiplayer name."
+                }
+                Some(SettingsRowKind::MultiplayerName) => "Name shown to local players.",
                 Some(SettingsRowKind::RestoreDefaults) => {
                     "Restore all preferences, including audio and controls."
                 }
@@ -871,6 +963,18 @@ fn description(
     }
 }
 
+const fn pause_description(ui: &UiState) -> &'static str {
+    match ui.pause_menu_idx {
+        0 => "Continue from where you paused.",
+        1 => "Adjust preferences while your place stays paused.",
+        2 => "Leave this visit and choose another place.",
+        _ if matches!(ui.local_host_status, LocalHostStatus::Open) => {
+            "Your map is visible in Search for Local Games."
+        }
+        _ => "Make this map visible to players on your local network.",
+    }
+}
+
 fn checkpoint_geometry(
     state: AppState,
     ui: &UiState,
@@ -914,6 +1018,16 @@ fn screen_titles(state: AppState, ui: &UiState) -> (&str, &str) {
             ui.current_map.as_deref().unwrap_or("Your current visit"),
         ),
         AppState::LevelSelect => ("EXPLORE", "Choose a place. Tab: details."),
+        AppState::LocalGames => (
+            "LOCAL GAMES",
+            if ui.local_games.searching {
+                "Searching your local network..."
+            } else if ui.local_games.entries.is_empty() {
+                "No games found. Ask your host to open their map."
+            } else {
+                "Map"
+            },
+        ),
         AppState::Settings | AppState::PauseSettings => (
             ui.settings_page.title(),
             match ui.settings_page {
@@ -958,6 +1072,9 @@ pub(super) fn geometry(
         return checkpoint_geometry(state, ui, settings, display);
     }
     let layout = menu_layout(state, ui, settings, display);
+    if let Some(draft) = &ui.multiplayer_name_draft {
+        return multiplayer_name_geometry(draft, &layout, state, ui);
+    }
     if matches!(state, AppState::Settings | AppState::PauseSettings)
         && ui.restore_confirmation.is_some()
     {
@@ -978,6 +1095,12 @@ pub(super) fn geometry(
     }
     let (title, subtitle) = screen_titles(state, ui);
     panel(&mut vertices, title, subtitle, state == AppState::MainMenu);
+    if state == AppState::LocalGames
+        && !ui.local_games.searching
+        && !ui.local_games.entries.is_empty()
+    {
+        draw_text(&mut vertices, "Host", 296.0, 50.0, 0.875, MUTED);
+    }
     draw_rows(&mut vertices, &layout, state, ui);
     draw_empty_state(&mut vertices, state, ui);
     if state == AppState::LevelSelect && ui.level_select_idx < ui.level_entries.len() {
@@ -994,7 +1117,7 @@ pub(super) fn geometry(
         draw_description(&mut vertices, ui);
         return vertices;
     }
-    let help_y = if state == AppState::LevelSelect {
+    let help_y = if matches!(state, AppState::LevelSelect | AppState::LocalGames) {
         0.0
     } else {
         226.0
@@ -1007,18 +1130,7 @@ pub(super) fn geometry(
             MUTED,
         );
     }
-    if let Some(message) = &ui.status_message {
-        if !ui.status_is_modal() {
-            draw_status(&mut vertices, message, false);
-        }
-    } else if state == AppState::MainMenu {
-        small_line(&mut vertices, &format!("v{version}"), 238.0, MUTED);
-    } else if ui.settings_page == SettingsPage::Graphics
-        && matches!(state, AppState::Settings | AppState::PauseSettings)
-        && super::any_graphics_override(settings)
-    {
-        small_line(&mut vertices, "* Startup override", 238.0, MUTED);
-    }
+    draw_menu_status(&mut vertices, state, ui, settings, version);
     let legend = if state == AppState::MainMenu {
         "Click / Enter: select   W/S or arrows: move"
     } else if state == AppState::Paused {
@@ -1038,6 +1150,58 @@ pub(super) fn geometry(
         draw_error(&mut vertices, ui);
     }
 
+    vertices
+}
+
+fn draw_menu_status(
+    vertices: &mut Vec<Vertex>,
+    state: AppState,
+    ui: &UiState,
+    settings: &Settings,
+    version: &str,
+) {
+    if let Some(message) = &ui.status_message {
+        if !ui.status_is_modal() {
+            draw_status(vertices, message, false);
+        }
+    } else if state == AppState::Paused
+        && let LocalHostStatus::Stopped(message) = &ui.local_host_status
+    {
+        draw_status(vertices, message, true);
+    } else if state == AppState::MainMenu {
+        small_line(vertices, &format!("v{version}"), 238.0, MUTED);
+    } else if ui.settings_page == SettingsPage::Graphics
+        && matches!(state, AppState::Settings | AppState::PauseSettings)
+        && super::any_graphics_override(settings)
+    {
+        small_line(vertices, "* Startup override", 238.0, MUTED);
+    }
+}
+
+fn multiplayer_name_geometry(
+    draft: &str,
+    layout: &MenuLayout,
+    state: AppState,
+    ui: &UiState,
+) -> Vec<Vertex> {
+    let mut vertices = Vec::new();
+    panel(
+        &mut vertices,
+        "Multiplayer Name",
+        "Enter up to 24 letters, numbers, spaces or punctuation.",
+        false,
+    );
+    add_rect(&mut vertices, LEFT, 91.0, RIGHT, 119.0, [0.08, 0.08, 0.07]);
+    draw_text(
+        &mut vertices,
+        &format!("{draft}_"),
+        44.0,
+        101.0,
+        1.0,
+        ACCENT,
+    );
+    draw_rows(&mut vertices, layout, state, ui);
+    small_line(&mut vertices, "Enter: save   Esc: cancel", 250.0, MUTED);
     vertices
 }
 
@@ -1245,11 +1409,11 @@ impl UiState {
     pub(crate) fn move_level_row(&mut self, up: bool) {
         let total = self.level_entries.len();
         let selected = self.level_select_idx;
-        let back = LEVEL_IMPORT_ACTIONS.len().saturating_sub(1);
+        let search = total.saturating_add(SEARCH_LOCAL_ACTION);
         self.level_select_idx = if total == 0 {
             if up {
-                selected.checked_sub(1).unwrap_or(back)
-            } else if selected < back {
+                selected.checked_sub(1).unwrap_or(search)
+            } else if selected < search {
                 selected.saturating_add(1)
             } else {
                 0
@@ -1260,7 +1424,7 @@ impl UiState {
             if selected >= 2 {
                 selected.saturating_sub(2)
             } else {
-                total.saturating_add(back)
+                search
             }
         } else {
             selected.saturating_add(2).min(total)
@@ -1280,6 +1444,9 @@ impl UiState {
         }
     }
     pub const fn select_menu_index(&mut self, state: AppState, index: usize) {
+        if self.multiplayer_name_draft.is_some() {
+            return;
+        }
         if self.resume_offer.is_some() {
             self.resume_index = if index > 2 { 2 } else { index };
             return;
@@ -1287,6 +1454,7 @@ impl UiState {
         match state {
             AppState::MainMenu => self.main_menu_idx = index,
             AppState::LevelSelect => self.level_select_idx = index,
+            AppState::LocalGames => self.local_games.selection = index,
             AppState::Paused => self.pause_menu_idx = index,
             AppState::Settings | AppState::PauseSettings => {
                 if self.restore_confirmation.is_some() {
@@ -1306,6 +1474,14 @@ impl UiState {
                 self.level_select_idx,
                 self.level_entries.len(),
                 4,
+            );
+        } else if state == AppState::LocalGames {
+            let games = &mut self.local_games;
+            games.scroll = visible_offset(
+                games.scroll,
+                games.selection,
+                games.entries.len(),
+                LOCAL_GAME_VISIBLE_ROWS,
             );
         } else if matches!(state, AppState::Settings | AppState::PauseSettings) {
             self.settings_scroll = visible_offset(
@@ -1352,6 +1528,14 @@ impl UiState {
                 &mut self.level_select_idx,
                 self.level_entries.len(),
                 4,
+            )
+        } else if state == AppState::LocalGames {
+            let games = &mut self.local_games;
+            (
+                &mut games.scroll,
+                &mut games.selection,
+                games.entries.len(),
+                LOCAL_GAME_VISIBLE_ROWS,
             )
         } else if matches!(state, AppState::Settings | AppState::PauseSettings) {
             let total = self
@@ -1400,9 +1584,13 @@ impl UiState {
             super::app_state_tag(state),
             self.settings_page,
             self.advanced_expanded,
-            (self.rebinding_action, self.restore_confirmation.is_some()),
-            self.level_entries.len(),
-            self.level_scroll,
+            (
+                self.rebinding_action,
+                self.restore_confirmation.is_some(),
+                self.multiplayer_name_draft.is_some(),
+            ),
+            (self.level_entries.len(), self.local_games.entries.len()),
+            (self.level_scroll, self.local_games.scroll),
             self.settings_scroll,
             (self.loading_map, self.details_open),
             (self.credits, self.status_is_error),
