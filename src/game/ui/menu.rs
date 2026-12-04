@@ -12,6 +12,9 @@ use crate::{
 use sdl3::event::Event;
 use std::hash::{Hash, Hasher};
 
+#[path = "lan.rs"]
+mod lan;
+
 const TEXT: [f32; 3] = [1.0, 0.95, 0.84];
 const MUTED: [f32; 3] = [0.65, 0.65, 0.59];
 const ACCENT: [f32; 3] = [1.0, 0.86, 0.25];
@@ -284,6 +287,13 @@ pub fn menu_layout(
             ..MenuLayout::default()
         };
     }
+    if let Some(join) = &ui.local_games.join
+        && !ui.loading_map
+    {
+        let mut layout = MenuLayout::default();
+        lan::dialog_layout(&mut layout, join);
+        return layout;
+    }
     if matches!(state, AppState::Settings | AppState::PauseSettings)
         && ui.restore_confirmation.is_some()
         && !ui.loading_map
@@ -320,13 +330,13 @@ pub fn menu_layout(
             }
         }
         AppState::Paused => {
-            let multiplayer = if matches!(ui.local_host_status, LocalHostStatus::Open) {
-                "Close Local Multiplayer"
-            } else {
-                "Open Map to Local Multiplayer"
-            };
-            let actions: [&str; PAUSE_ACTION_COUNT] =
-                ["Resume", "Settings", "Return to main menu", multiplayer];
+            let multiplayer = lan::pause_action(&ui.local_host_status);
+            let actions: [&str; PAUSE_ACTION_COUNT] = [
+                lan::resume_action(&ui.local_host_status),
+                "Settings",
+                "Return to main menu",
+                multiplayer,
+            ];
             for (index, label) in actions.into_iter().enumerate() {
                 layout.rows.push(row(
                     index,
@@ -501,6 +511,9 @@ fn settings_layout(
 }
 
 fn selected_index(state: AppState, ui: &UiState) -> usize {
+    if let Some(join) = &ui.local_games.join {
+        return usize::from(!join.download_selected);
+    }
     if ui.multiplayer_name_draft.is_some() {
         return ui.pointer.hover.map_or(0, |hit| hit.index);
     }
@@ -971,6 +984,16 @@ const fn pause_description(ui: &UiState) -> &'static str {
         _ if matches!(ui.local_host_status, LocalHostStatus::Open) => {
             "Your map is visible in Search for Local Games."
         }
+        _ if matches!(ui.local_host_status, LocalHostStatus::Hosting(_)) => {
+            "End this local session and keep playing."
+        }
+        _ if matches!(
+            ui.local_host_status,
+            LocalHostStatus::Joining | LocalHostStatus::Guest(_)
+        ) =>
+        {
+            "Leave this local session and return to the main menu."
+        }
         _ => "Make this map visible to players on your local network.",
     }
 }
@@ -1072,6 +1095,9 @@ pub(super) fn geometry(
         return checkpoint_geometry(state, ui, settings, display);
     }
     let layout = menu_layout(state, ui, settings, display);
+    if let Some(dialog) = &ui.local_games.join {
+        return lan::dialog_geometry(dialog, &layout, ui);
+    }
     if let Some(draft) = &ui.multiplayer_name_draft {
         return multiplayer_name_geometry(draft, &layout, state, ui);
     }
@@ -1164,10 +1190,8 @@ fn draw_menu_status(
         if !ui.status_is_modal() {
             draw_status(vertices, message, false);
         }
-    } else if state == AppState::Paused
-        && let LocalHostStatus::Stopped(message) = &ui.local_host_status
-    {
-        draw_status(vertices, message, true);
+    } else if state == AppState::Paused {
+        lan::draw_session_status(vertices, &ui.local_host_status);
     } else if state == AppState::MainMenu {
         small_line(vertices, &format!("v{version}"), 238.0, MUTED);
     } else if ui.settings_page == SettingsPage::Graphics
@@ -1447,6 +1471,10 @@ impl UiState {
         if self.multiplayer_name_draft.is_some() {
             return;
         }
+        if let Some(join) = &mut self.local_games.join {
+            join.download_selected = join.can_download() && index == 0;
+            return;
+        }
         if self.resume_offer.is_some() {
             self.resume_index = if index > 2 { 2 } else { index };
             return;
@@ -1589,7 +1617,14 @@ impl UiState {
                 self.restore_confirmation.is_some(),
                 self.multiplayer_name_draft.is_some(),
             ),
-            (self.level_entries.len(), self.local_games.entries.len()),
+            (
+                self.level_entries.len(),
+                self.local_games.entries.len(),
+                self.local_games
+                    .join
+                    .as_ref()
+                    .map(super::JoinDialog::can_download),
+            ),
             (self.level_scroll, self.local_games.scroll),
             self.settings_scroll,
             (self.loading_map, self.details_open),

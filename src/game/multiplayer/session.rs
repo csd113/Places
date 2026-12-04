@@ -1,0 +1,381 @@
+//! Cancellable, single-peer LAN session and join handshake.
+
+use super::PlayerName;
+use super::discovery::Incoming;
+use super::package::{self, ReadyPackage, SourceMap};
+use super::protocol::LocalGame;
+use super::transport::{Connection, Control, PackageOffer, VERSION};
+use crate::engine::{
+    package::archive::{InstallLocation, InstallRoot},
+    resources,
+};
+use std::net::{SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
+const HELLO_TIMEOUT: Duration = Duration::from_secs(6);
+const OFFER_TIMEOUT: Duration = Duration::from_secs(45);
+const CONSENT_TIMEOUT: Duration = Duration::from_secs(120);
+const PREPARE_TIMEOUT: Duration = Duration::from_secs(180);
+const HEARTBEAT: Duration = Duration::from_secs(2);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(12);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::game) enum Role {
+    Host,
+    Guest,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::game) enum Command {
+    Download,
+    Ready,
+    Leave,
+}
+
+pub(in crate::game) enum SessionEvent {
+    Consent(PackageOffer),
+    Verifying,
+    Package(Box<ReadyPackage>),
+    Connected(PlayerName),
+    Ended(Result<(), String>),
+}
+
+pub(in crate::game) struct Session {
+    role: Role,
+    commands: mpsc::SyncSender<Command>,
+    events: mpsc::Receiver<SessionEvent>,
+    cancelled: Arc<AtomicBool>,
+    progress: Arc<AtomicU64>,
+    thread: JoinHandle<()>,
+    stopping: bool,
+}
+
+impl Session {
+    pub(super) fn host(
+        incoming: Incoming,
+        name: PlayerName,
+        map: SourceMap,
+    ) -> Result<Self, String> {
+        Self::spawn(Role::Host, move |worker| {
+            worker.host(&incoming, &name, &map)
+        })
+    }
+
+    pub(super) fn guest(
+        game: LocalGame,
+        name: PlayerName,
+        location: InstallLocation,
+    ) -> Result<Self, String> {
+        Self::spawn(Role::Guest, move |worker| {
+            worker.guest(&game, &name, &location.open()?)
+        })
+    }
+
+    fn spawn(
+        role: Role,
+        run: impl FnOnce(&Worker) -> Result<(), String> + Send + 'static,
+    ) -> Result<Self, String> {
+        let (commands, requests) = mpsc::sync_channel(2);
+        let (updates, events) = mpsc::sync_channel(8);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(AtomicU64::new(0));
+        let worker = Worker {
+            cancelled: Arc::clone(&cancelled),
+            progress: Arc::clone(&progress),
+            updates,
+            requests,
+        };
+        let thread = thread::Builder::new()
+            .name("places-lan".into())
+            .spawn(move || {
+                let _budget = resources::enter(Some(resources::DecodeBudget::new(Arc::clone(
+                    &worker.cancelled,
+                ))));
+                let result = run(&worker);
+                drop(worker.updates.send(SessionEvent::Ended(result)));
+            })
+            .map_err(|error| format!("Could not start local multiplayer: {error}"))?;
+        Ok(Self {
+            role,
+            commands,
+            events,
+            cancelled,
+            progress,
+            thread,
+            stopping: false,
+        })
+    }
+
+    pub(in crate::game) fn poll(&self) -> Option<SessionEvent> {
+        match self.events.try_recv() {
+            Ok(event) => Some(event),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(SessionEvent::Ended(Err(
+                "The local multiplayer worker stopped".into(),
+            ))),
+        }
+    }
+
+    pub(in crate::game) const fn role(&self) -> Role {
+        self.role
+    }
+
+    pub(in crate::game) const fn stopping(&self) -> bool {
+        self.stopping
+    }
+
+    pub(in crate::game) fn bytes_received(&self) -> u64 {
+        self.progress.load(Ordering::Acquire)
+    }
+
+    pub(in crate::game) fn has_finished(&self) -> bool {
+        self.thread.is_finished()
+    }
+
+    pub(in crate::game) fn request(&self, command: Command) -> Result<(), String> {
+        self.commands
+            .try_send(command)
+            .map_err(|error| format!("Could not signal the multiplayer session: {error}"))
+    }
+
+    pub(in crate::game) fn stop(&mut self, graceful: bool) {
+        self.stopping = true;
+        if !graceful || self.request(Command::Leave).is_err() {
+            self.cancelled.store(true, Ordering::Release);
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+}
+
+struct Worker {
+    cancelled: Arc<AtomicBool>,
+    progress: Arc<AtomicU64>,
+    updates: mpsc::SyncSender<SessionEvent>,
+    requests: mpsc::Receiver<Command>,
+}
+
+impl Worker {
+    fn emit(&self, event: SessionEvent) -> Result<(), String> {
+        self.updates.send(event).map_err(|error| error.to_string())
+    }
+
+    fn host(&self, incoming: &Incoming, name: &PlayerName, map: &SourceMap) -> Result<(), String> {
+        let stream = incoming.stream().map_err(|error| error.to_string())?;
+        let mut connection =
+            Connection::new(stream, &self.cancelled).map_err(|error| error.to_string())?;
+        let Control::Hello {
+            version: VERSION,
+            invitation,
+            name: peer_name,
+        } = connection.wait_control(HELLO_TIMEOUT)?
+        else {
+            return Err("Incompatible local multiplayer session".into());
+        };
+        if !incoming.claim(invitation) {
+            connection.send(&Control::InvitationExpired)?;
+            return Err("The multiplayer invitation expired".into());
+        }
+        let peer = PlayerName::parse(&peer_name).ok_or("The guest provided an invalid name")?;
+        let (package, mut file) = match package::host_offer(map) {
+            Ok(offer) => offer,
+            Err(error) => {
+                connection.send(&Control::PackageUnavailable)?;
+                return Err(error);
+            }
+        };
+        connection.send(&Control::Offer {
+            version: VERSION,
+            package: package.clone(),
+        })?;
+        if !Self::host_prepare_guest(&mut connection, &package, &mut file)? {
+            return Ok(());
+        }
+        drop(file);
+        let received = connection.wait_control(PREPARE_TIMEOUT)?;
+        if matches!(received, Control::Leave) {
+            return Ok(());
+        }
+        if !matches!(received, Control::Ready { digest, member } if digest == package.digest && member == package.member)
+        {
+            return Err("The guest did not confirm the offered package and map".into());
+        }
+        connection.send(&Control::Joined {
+            name: name.as_str().into(),
+        })?;
+        self.emit(SessionEvent::Connected(peer))?;
+        self.active(&mut connection)
+    }
+
+    fn host_prepare_guest(
+        connection: &mut Connection<'_>,
+        package: &PackageOffer,
+        file: &mut std::fs::File,
+    ) -> Result<bool, String> {
+        let response = connection.wait_control(CONSENT_TIMEOUT)?;
+        let preparing = if matches!(response, Control::Download) {
+            package::send_package(connection, file, package.bytes)?;
+            connection.wait_control(PREPARE_TIMEOUT)?
+        } else {
+            response
+        };
+        if matches!(preparing, Control::Leave) {
+            return Ok(false);
+        }
+        if !matches!(preparing, Control::Preparing) {
+            return Err("The guest did not choose a package preparation action".into());
+        }
+        Ok(true)
+    }
+
+    fn guest(
+        &self,
+        game: &LocalGame,
+        name: &PlayerName,
+        levels: &InstallRoot,
+    ) -> Result<(), String> {
+        let stream = TcpStream::connect_timeout(&SocketAddr::V4(game.endpoint), CONNECT_TIMEOUT)
+            .map_err(|error| {
+                format!(
+                    "Could not reach the local host: {error}. Search again to refresh the list."
+                )
+            })?;
+        let mut connection =
+            Connection::new(stream, &self.cancelled).map_err(|error| error.to_string())?;
+        connection.send(&Control::Hello {
+            version: VERSION,
+            invitation: game.invitation,
+            name: name.as_str().into(),
+        })?;
+        let response = connection.wait_control(OFFER_TIMEOUT).map_err(|error| {
+            format!("Could not join the local host: {error}. Search again for available games.")
+        })?;
+        if matches!(response, Control::InvitationExpired) {
+            return Err("The invitation expired. Search again and select the host.".into());
+        }
+        if matches!(response, Control::PackageUnavailable) {
+            return Err("The host's current map package is unavailable".into());
+        }
+        let Control::Offer {
+            version: VERSION,
+            package: mut offer,
+        } = response
+        else {
+            return Err("Incompatible response from the local host".into());
+        };
+        offer.validate()?;
+        let package = self.guest_package(&mut connection, &offer, levels)?;
+        connection.send(&Control::Preparing)?;
+        self.emit(SessionEvent::Package(Box::new(package)))?;
+        self.wait_command(&mut connection, Command::Ready, PREPARE_TIMEOUT)?;
+        connection.send(&Control::Ready {
+            digest: offer.digest,
+            member: offer.member,
+        })?;
+        let Control::Joined { name: host_name } = connection.wait_control(HELLO_TIMEOUT)? else {
+            return Err("The host did not complete the join".into());
+        };
+        let host = PlayerName::parse(&host_name).ok_or("The host provided an invalid name")?;
+        self.emit(SessionEvent::Connected(host))?;
+        self.active(&mut connection)
+    }
+
+    fn guest_package(
+        &self,
+        connection: &mut Connection<'_>,
+        offer: &PackageOffer,
+        levels: &InstallRoot,
+    ) -> Result<ReadyPackage, String> {
+        if let Some(package) = package::find_local(offer, levels)? {
+            return Ok(package);
+        }
+        self.emit(SessionEvent::Consent(offer.clone()))?;
+        self.wait_command(connection, Command::Download, CONSENT_TIMEOUT)?;
+        resources::checkpoint()?;
+        connection.send(&Control::Download)?;
+        package::receive_package(connection, offer, levels, &self.progress, || {
+            self.emit(SessionEvent::Verifying)
+        })
+    }
+
+    fn wait_command(
+        &self,
+        connection: &mut Connection<'_>,
+        expected: Command,
+        timeout: Duration,
+    ) -> Result<(), String> {
+        let started = Instant::now();
+        while started.elapsed() < timeout {
+            let command = self.requests.try_recv().ok();
+            if command == Some(Command::Leave) {
+                connection.send(&Control::Leave)?;
+                return Err("Local multiplayer cancelled".into());
+            }
+            if command == Some(expected) {
+                return Ok(());
+            }
+            if connection.poll_control()?.is_some() {
+                return Err(
+                    "The other player changed or closed the join before it was ready".into(),
+                );
+            }
+        }
+        Err("The local multiplayer join timed out".into())
+    }
+
+    fn active(&self, connection: &mut Connection<'_>) -> Result<(), String> {
+        let mut contact = Instant::now();
+        let mut ping = contact;
+        while contact.elapsed() < IDLE_TIMEOUT {
+            if self.requests.try_recv().ok() == Some(Command::Leave) {
+                connection.send(&Control::Leave)?;
+                return Ok(());
+            }
+            if ping.elapsed() >= HEARTBEAT {
+                connection.send(&Control::Ping)?;
+                ping = Instant::now();
+            }
+            match connection.poll_control()? {
+                Some(Control::Ping) => {
+                    connection.send(&Control::Pong)?;
+                    contact = Instant::now();
+                }
+                Some(Control::Pong) => contact = Instant::now(),
+                Some(Control::Leave) => return Ok(()),
+                Some(
+                    Control::Hello {
+                        version: _,
+                        invitation: _,
+                        name: _,
+                    }
+                    | Control::Offer {
+                        version: _,
+                        package: _,
+                    }
+                    | Control::InvitationExpired
+                    | Control::PackageUnavailable
+                    | Control::Download
+                    | Control::DownloadFinished
+                    | Control::Preparing
+                    | Control::Ready {
+                        digest: _,
+                        member: _,
+                    }
+                    | Control::Joined { name: _ },
+                ) => {
+                    return Err("Unexpected message in an active local multiplayer session".into());
+                }
+                None => {}
+            }
+        }
+        Err("The other player stopped responding".into())
+    }
+}

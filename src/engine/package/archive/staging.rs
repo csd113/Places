@@ -2,6 +2,13 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
+pub(super) fn open_trusted_directory(path: &Path) -> Result<std::fs::File, String> {
+    // SAFETY: geteuid returns the effective identity of this process.
+    let owner = unsafe { libc::geteuid() };
+    unix::trusted_directory(path, owner)
+}
+
 pub struct OwnedStaging {
     path: PathBuf,
     #[cfg(unix)]
@@ -290,7 +297,7 @@ mod unix {
         Ok((canonical, directory))
     }
 
-    fn trusted_directory(path: &Path, owner: libc::uid_t) -> Result<File, String> {
+    pub(super) fn trusted_directory(path: &Path, owner: libc::uid_t) -> Result<File, String> {
         let mut parts = path.components();
         if parts.next() != Some(Component::RootDir) {
             return Err("Project staging parent must be absolute".into());

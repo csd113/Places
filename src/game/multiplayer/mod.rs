@@ -1,17 +1,86 @@
 //! Local multiplayer identity and session discovery.
 
 mod discovery;
+mod package;
 mod protocol;
+mod session;
+mod transport;
 
 pub(super) use discovery::{Discovery, Host};
+pub(super) use package::ReadyPackage;
 pub(super) use protocol::LocalGame;
+pub(super) use session::{Command, Role, Session, SessionEvent};
+pub(super) use transport::PackageOffer;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Default)]
 pub(super) struct LocalMultiplayer {
+    install_location: Result<crate::engine::package::archive::InstallLocation, String>,
     pub(super) host: Option<Host>,
     pub(super) discovery: Option<Discovery>,
+    pub(super) session: Option<Session>,
+    pub(super) pending_join: Option<(u64, ReadyPackage)>,
+    pub(super) joined_archive: Option<std::path::PathBuf>,
+}
+
+impl LocalMultiplayer {
+    pub(super) fn new() -> Self {
+        let install_location = crate::engine::paths::user().and_then(|storage| {
+            crate::engine::package::archive::InstallLocation::capture(
+                &storage.levels(),
+                crate::engine::paths::assets()?,
+            )
+        });
+        Self {
+            install_location,
+            host: None,
+            discovery: None,
+            session: None,
+            pending_join: None,
+            joined_archive: None,
+        }
+    }
+
+    pub(super) fn start_guest(&mut self, game: LocalGame, name: PlayerName) -> Result<(), String> {
+        if self.session.is_some() {
+            return Err("The previous local connection is closing. Try again shortly.".into());
+        }
+        let location = self
+            .install_location
+            .as_ref()
+            .map_err(Clone::clone)?
+            .clone();
+        self.session = Some(Session::guest(game, name, location)?);
+        self.discovery = None;
+        Ok(())
+    }
+
+    pub(super) fn poll_host(
+        &mut self,
+        now: std::time::Instant,
+        source: Option<(
+            &crate::engine::loader::LevelEntry,
+            &crate::engine::package::world::PackageRevision,
+            &str,
+        )>,
+        name: &PlayerName,
+    ) -> Result<(), String> {
+        if let Some(host) = &mut self.host
+            && let Some(incoming) = host
+                .poll(now, self.session.is_none() && source.is_some())
+                .map_err(|error| error.to_string())?
+            && let Some((entry, revision, title)) = source
+        {
+            let mut offered = entry.clone();
+            title.clone_into(&mut offered.name);
+            let map = package::SourceMap {
+                entry: offered,
+                revision: revision.clone(),
+            };
+            self.session = Some(Session::host(incoming, name.clone(), map)?);
+        }
+        Ok(())
+    }
 }
 
 /// A local multiplayer display name supported by the game's UI font.

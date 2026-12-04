@@ -37,7 +37,7 @@ use crate::engine::quality::LightmapQuality;
 use crate::engine::render::{LevelMesh, PropMeshBatch};
 
 #[cfg(windows)]
-mod windows_identity;
+pub(super) mod windows_identity;
 
 #[derive(Deserialize)]
 struct CatalogBuildInput {
@@ -205,6 +205,15 @@ pub fn open_level(path: &Path, id: &str) -> Result<OpenedPackage, String> {
     open_selected(reader, id)
 }
 
+pub(crate) fn open_level_file(file: &mut File, id: &str) -> Result<OpenedPackage, String> {
+    use std::io::Seek as _;
+    file.rewind().map_err(|error| error.to_string())?;
+    open_selected(
+        PackageReader::new(file).map_err(|error| error.to_string())?,
+        id,
+    )
+}
+
 fn open_selected<R: std::io::Read + std::io::Seek>(
     mut reader: PackageReader<R>,
     id: &str,
@@ -236,14 +245,19 @@ pub fn open_bytes(bytes: &[u8]) -> Result<OpenedPackage, String> {
 /// # Errors
 /// Rejects payload hash/length disagreement without allocating prepared worlds.
 pub(crate) fn validate_import(path: &Path) -> Result<(), String> {
+    validate_import_file(&mut super::archive::open_file(path)?)
+}
+
+pub(crate) fn validate_import_file(file: &mut File) -> Result<(), String> {
+    use std::io::Seek as _;
     let _scope = crate::engine::resources::admission_scope();
-    let (mut reader, project_index) = PackageReader::new_indexed(super::archive::open_file(path)?)
-        .map_err(|error| error.to_string())?;
+    file.rewind().map_err(|error| error.to_string())?;
+    let (mut reader, project_index) =
+        PackageReader::new_indexed(file).map_err(|error| error.to_string())?;
     if let Some(index) = &project_index {
         return super::project::validate_contents(
             &mut reader,
             index,
-            path,
             &crate::engine::resources::checkpoint,
         );
     }
@@ -270,22 +284,37 @@ fn package_reader(bytes: &[u8]) -> Result<PackageReader<std::io::Cursor<&[u8]>>,
 }
 
 fn open_reader<R: std::io::Read + std::io::Seek>(
-    reader: PackageReader<R>,
+    mut reader: PackageReader<R>,
 ) -> Result<OpenedPackage, String> {
     let root = crate::engine::assets::resolve_asset_root();
-    open_reader_with_asset_root(reader, root.as_deref())
+    open_reader_with_asset_root(&mut reader, root.as_deref())
+}
+
+pub(super) fn admit_project_member<R: std::io::Read + std::io::Seek>(
+    reader: &mut PackageReader<R>,
+    index: &super::project::ProjectPackage,
+    id: &str,
+) -> Result<LevelDef, String> {
+    let root = crate::engine::assets::resolve_asset_root();
+    let opened = reader.with_project_member(index, id, |member| {
+        open_reader_with_asset_root(member, root.as_deref())
+    })?;
+    if opened.level.id != id {
+        return Err(format!("Package does not contain requested level '{id}'"));
+    }
+    Ok(opened.level)
 }
 
 fn open_reader_with_asset_root<R: std::io::Read + std::io::Seek>(
-    mut reader: PackageReader<R>,
+    reader: &mut PackageReader<R>,
     root: Option<&Path>,
 ) -> Result<OpenedPackage, String> {
     // CLI import and menu discovery need the same admission as worker loads.
     let _scope = crate::engine::resources::admission_scope();
-    let manifest = read_manifest(&mut reader)?;
-    let level = read_semantic_level(&mut reader, &manifest)?;
-    validate_semantics(&reader, &manifest, &level)?;
-    check_catalog_build_input(&mut reader, &manifest, &level, root)?;
+    let manifest = read_manifest(reader)?;
+    let level = read_semantic_level(reader, &manifest)?;
+    validate_semantics(reader, &manifest, &level)?;
+    check_catalog_build_input(reader, &manifest, &level, root)?;
     check_dependencies(&manifest, root)?;
     Ok(OpenedPackage {
         project_id: None,

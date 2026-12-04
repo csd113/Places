@@ -8,14 +8,16 @@ pub(super) const PACKET_BYTES: usize = 192;
 const MAP_BYTES: usize = 128;
 // Keep both message kinds on the same protocol version. The token correlates
 // responses to an open search socket and carries no authentication claims.
-const PROBE: &[u8] = b"PLACES-LAN\x01Q";
-const OFFER: &[u8] = b"PLACES-LAN\x01A";
+const PROBE: &[u8] = b"PLACES-LAN\x02Q";
+const OFFER: &[u8] = b"PLACES-LAN\x02A";
+pub(super) type Invitation = [u8; 16];
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(in crate::game) struct LocalGame {
     pub(in crate::game) endpoint: SocketAddrV4,
     pub(in crate::game) host: PlayerName,
     pub(in crate::game) map: String,
+    pub(super) invitation: Invitation,
 }
 
 impl LocalGame {
@@ -24,6 +26,7 @@ impl LocalGame {
             endpoint,
             host: host.clone(),
             map: map_display_name(map),
+            invitation: [0; 16],
         }
     }
 
@@ -33,7 +36,7 @@ impl LocalGame {
     }
 }
 
-fn map_display_name(map: &str) -> String {
+pub(super) fn map_display_name(map: &str) -> String {
     let display: String = map
         .trim()
         .chars()
@@ -60,11 +63,12 @@ pub(super) fn decode_probe(packet: &[u8]) -> Option<u64> {
     padding.iter().all(|byte| *byte == 0).then_some(token)
 }
 
-pub(super) fn encode_offer(token: u64, game: &LocalGame) -> Vec<u8> {
+pub(super) fn encode_offer(token: u64, game: &LocalGame, invitation: Invitation) -> Vec<u8> {
     let mut packet = Vec::with_capacity(PACKET_BYTES);
     packet.extend_from_slice(OFFER);
     packet.extend(token.to_be_bytes());
     packet.extend(game.endpoint.port().to_be_bytes());
+    packet.extend(invitation);
     packet.extend_from_slice(game.host.as_str().as_bytes());
     packet.push(0);
     packet.extend_from_slice(game.map.as_bytes());
@@ -77,8 +81,9 @@ pub(super) fn decode_offer(packet: &[u8], expected: u64, source: Ipv4Addr) -> Op
     if token != expected {
         return None;
     }
-    let (port_bytes, names) = offer_bytes.split_first_chunk()?;
+    let (port_bytes, remaining) = offer_bytes.split_first_chunk()?;
     let port = NonZeroU16::new(u16::from_be_bytes(*port_bytes))?;
+    let (invitation, names) = remaining.split_first_chunk()?;
     let (host, map_and_padding) = take_text(names)?;
     let (map_bytes, padding) = take_text(map_and_padding)?;
     let map = std::str::from_utf8(map_bytes).ok()?;
@@ -93,6 +98,7 @@ pub(super) fn decode_offer(packet: &[u8], expected: u64, source: Ipv4Addr) -> Op
         endpoint: SocketAddrV4::new(source, port.get()),
         host: PlayerName::parse(std::str::from_utf8(host).ok()?)?,
         map: map.to_owned(),
+        invitation: *invitation,
     })
 }
 

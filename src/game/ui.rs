@@ -5,7 +5,7 @@ use crate::engine::font::{get_char_uv, get_white_uv};
 use crate::engine::render::{DrawableSize, Vertex};
 use crate::game::AppState;
 use crate::game::display::{DisplayStatus, resolution_label, step_resolution};
-use crate::game::multiplayer::LocalGame;
+use crate::game::multiplayer::{LocalGame, PackageOffer, PlayerName};
 use crate::game::settings::{AudioVolume, KeyBindings, Settings, WindowMode};
 
 mod health;
@@ -173,6 +173,7 @@ pub(super) struct LocalGames {
     pub(super) selection: usize,
     pub(super) searching: bool,
     scroll: usize,
+    pub(super) join: Option<JoinDialog>,
 }
 
 impl LocalGames {
@@ -186,7 +187,39 @@ pub(super) enum LocalHostStatus {
     #[default]
     Closed,
     Open,
+    Hosting(PlayerName),
+    Joining,
+    Guest(PlayerName),
+    Offline(String),
     Stopped(String),
+}
+
+#[derive(Debug, Clone, Hash)]
+pub(super) enum JoinStage {
+    Contacting,
+    Consent(PackageOffer),
+    Downloading { offer: PackageOffer, received: u64 },
+    Verifying,
+    AwaitingHost,
+}
+
+#[derive(Debug, Clone, Hash)]
+pub(super) struct JoinDialog {
+    pub(super) stage: JoinStage,
+    pub(super) download_selected: bool,
+}
+
+impl JoinDialog {
+    pub(super) const fn new(stage: JoinStage) -> Self {
+        Self {
+            stage,
+            download_selected: false,
+        }
+    }
+
+    pub(super) const fn can_download(&self) -> bool {
+        matches!(self.stage, JoinStage::Consent(_))
+    }
 }
 
 /// Menu selection state across screens.
