@@ -153,7 +153,7 @@ impl FrameLoop<'_> {
         let saved =
             checkpoint::read(&target.identity)?.ok_or("No checkpoint exists for this level")?;
         entry.path.clone_from(&target.installation.canonical);
-        let source = loading::Source::checkpoint(entry, target.revision.clone());
+        let source = loading::Source::exact(entry, target.revision.clone());
         let mut resume = Resume {
             target,
             snapshot: saved.snapshot,

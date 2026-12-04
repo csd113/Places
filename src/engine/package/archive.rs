@@ -12,8 +12,10 @@ mod ordinary_snapshot;
 #[cfg(unix)]
 pub(crate) use ordinary_snapshot::snapshot_ordinary_file;
 mod read_trace;
+mod receive;
 mod staging;
 pub(crate) use compressed::CompressedRecord;
+pub(crate) use receive::{InstallLocation, InstallRoot};
 pub(crate) use staging::OwnedStaging;
 
 use super::{MAX_ENTRIES, MAX_PROJECT_TOTAL_BYTES, MAX_TOTAL_BYTES, OpenError, hash, project};
@@ -182,6 +184,24 @@ impl<R: Read + Seek> PackageReader<R> {
         self.names = aliases.keys().cloned().collect();
         self.view = Some(aliases);
         self.project_ids = Some(ids);
+    }
+
+    /// Validate a virtual member on this open archive, then restore the
+    /// caller's namespace so the physical package records remain available.
+    pub(crate) fn with_project_member<T>(
+        &mut self,
+        index: &project::ProjectPackage,
+        id: &str,
+        read: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let names = std::mem::take(&mut self.names);
+        let view = self.view.take();
+        let ids = self.project_ids.take();
+        let result = project::select_index(self, index, Some(id)).and_then(|_| read(self));
+        self.names = names;
+        self.view = view;
+        self.project_ids = ids;
+        result
     }
 
     pub(crate) fn permits_project_level(&self, id: &str) -> bool {
