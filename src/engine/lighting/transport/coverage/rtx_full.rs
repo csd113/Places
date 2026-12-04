@@ -9,7 +9,7 @@ use super::super::rtx_bake::{
 };
 use super::super::{MAX_TRANSPORT_WORKERS, add_scaled};
 use super::{
-    AtomicBool, DirectSample, Footprint, FootprintPass, LightmapFailure, TransportReceiver,
+    AtomicBool, DirectSample, Footprint, FootprintGeometry, FootprintPass, LightmapFailure,
     stencil_offset,
 };
 
@@ -60,6 +60,7 @@ fn run(
     let work = crate::engine::progress::Work::current(pass.receivers.len());
     let mut refined_receivers = 0_usize;
     let mut fine_rect_rays = 0_usize;
+    let mut gpu_water_taps = 0_usize;
     let mut output = Vec::with_capacity(pass.receivers.len());
     let base_axis = pass.base_axis();
     for first in (0..pass.receivers.len()).step_by(TILE) {
@@ -102,11 +103,13 @@ fn run(
                 add_scaled(&mut sample.light, &fine.light, 0.8);
                 sample.rays = sample.rays.saturating_add(fine.rays);
                 sample.fine_rect_rays = sample.fine_rect_rays.saturating_add(fine.fine_rect_rays);
+                sample.water_taps = sample.water_taps.saturating_add(fine.water_taps);
                 refined_receivers = refined_receivers.saturating_add(1);
             }
         }
         output.extend(base.into_iter().map(|value| {
             fine_rect_rays = fine_rect_rays.saturating_add(value.fine_rect_rays);
+            gpu_water_taps = gpu_water_taps.saturating_add(value.water_taps);
             DirectSample {
                 light: value.light,
                 rays: value.rays,
@@ -116,6 +119,10 @@ fn run(
         work.advance(footprints.len());
     }
     work.finish();
+    crate::engine::logging::info(format_args!(
+        "[bake-receiver-water] stage=direct gpu_water_taps={gpu_water_taps} receivers={}",
+        output.len(),
+    ));
     let rays = output
         .iter()
         .fold(0_usize, |total, sample| total.saturating_add(sample.rays));
@@ -135,7 +142,7 @@ fn prepare(
     footprints: &[Option<Footprint<'_>>],
     axis: u16,
     executor: &crate::engine::runtime_work::RuntimeWork,
-) -> Vec<Vec<TransportReceiver>> {
+) -> Vec<Vec<FootprintGeometry>> {
     let mut rows = footprints
         .iter()
         .copied()
@@ -143,7 +150,7 @@ fn prepare(
         .collect::<Vec<_>>();
     executor.for_each_mut(&mut rows, 16, |(footprint, samples)| match footprint {
         None => {}
-        Some(Footprint::Point(receiver)) => samples.push(**receiver),
+        Some(Footprint::Point(receiver)) => samples.push(FootprintGeometry::from(*receiver)),
         Some(Footprint::Area {
             domain,
             receiver,
@@ -152,7 +159,7 @@ fn prepare(
             let mut intervals = Vec::with_capacity(8);
             for v in 0..axis {
                 for u in 0..axis {
-                    samples.push(pass.footprint_receiver(
+                    samples.push(pass.footprint_geometry(
                         domain,
                         receiver,
                         *point,

@@ -706,11 +706,14 @@ fn direct_stencil(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoca
     var value = empty_light();
     var first_visibility = 0u;
     var other_visibility = 0u;
+    var water_taps = 0u;
     for (var tap = lane; tap < count; tap += 32u) {
         let r = receivers[first + tap];
         visibility = 2166136261u;
+        let attenuation = water_at(r.position_surface.xyz);
         let sample_light = direct(r.position_surface.xyz, r.origin.xyz, r.normal.xyz,
-            r.attenuation.xyz / f32(count), true, params.sources, params.dispatch.w);
+            attenuation / f32(count), true, params.sources, params.dispatch.w);
+        water_taps += 1u;
         value = add_light(value, sample_light);
         if tap < 32u {
             first_visibility = visibility;
@@ -725,12 +728,13 @@ fn direct_stencil(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoca
     workgroupBarrier();
     let edge = u32((lane < count && first_visibility != baseline)
         || (lane + 32u < count && other_visibility != baseline));
-    gathered_counts[lane] = vec4(fine_rect_rays, 0u, edge, counts.w);
+    gathered_counts[lane] = vec4(fine_rect_rays, water_taps, edge, counts.w);
     workgroupBarrier();
     for (var half = 16u; half > 0u; half >>= 1u) {
         if lane < half {
             gathered[lane] = add_light(gathered[lane], gathered[lane + half]);
             gathered_counts[lane].x += gathered_counts[lane + half].x;
+            gathered_counts[lane].y += gathered_counts[lane + half].y;
             gathered_counts[lane].z += gathered_counts[lane + half].z;
             gathered_counts[lane].w += gathered_counts[lane + half].w;
         }
@@ -738,9 +742,10 @@ fn direct_stencil(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoca
     }
     if lane == 0u {
         output[group.x] = gathered[0];
-        atomicStore(&counters[group.x * 3u], gathered_counts[0].z);
-        atomicStore(&counters[group.x * 3u + 1u], gathered_counts[0].w);
-        atomicStore(&counters[group.x * 3u + 2u], gathered_counts[0].x);
+        atomicStore(&counters[group.x * 4u], gathered_counts[0].z);
+        atomicStore(&counters[group.x * 4u + 1u], gathered_counts[0].w);
+        atomicStore(&counters[group.x * 4u + 2u], gathered_counts[0].x);
+        atomicStore(&counters[group.x * 4u + 3u], gathered_counts[0].y);
     }
 }
 
