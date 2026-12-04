@@ -99,9 +99,7 @@ impl SourceIdentity {
 
     fn check_revision(&self, revision: &PackageRevision) -> Result<(), String> {
         if self.exact && self.revision.as_ref() != Some(revision) {
-            return Err(
-                "Checkpoint package changed before preparation; select the level again".into(),
-            );
+            return Err("Map package changed before preparation; select the level again".into());
         }
         Ok(())
     }
@@ -126,7 +124,7 @@ impl Source {
         Self::Entry(entry, identity)
     }
 
-    pub(super) const fn checkpoint(entry: LevelEntry, revision: PackageRevision) -> Self {
+    pub(super) const fn exact(entry: LevelEntry, revision: PackageRevision) -> Self {
         Self::Entry(
             entry,
             SourceIdentity {

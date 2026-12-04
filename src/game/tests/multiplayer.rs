@@ -2,6 +2,7 @@ use super::PlayerName;
 use super::protocol::{
     LocalGame, PACKET_BYTES, decode_offer, decode_probe, encode_offer, encode_probe,
 };
+use super::transport::is_frame_length_valid;
 use std::net::{Ipv4Addr, SocketAddrV4};
 
 // A fixed-size datagram fixture protects version matching, request correlation
@@ -11,21 +12,40 @@ fn discovery_rejects_incompatible_and_malformed_datagrams() -> Result<(), String
     let token = 42_u64;
     let ip = Ipv4Addr::new(192, 168, 1, 10);
     let host = PlayerName::parse("Host").ok_or("fixture name is invalid")?;
-    let game = LocalGame::new(SocketAddrV4::new(ip, 39210), &host, "The map");
+    let mut game = LocalGame::new(SocketAddrV4::new(ip, 39210), &host, "The map");
     let mut probe = encode_probe(token);
     assert_eq!(decode_probe(&probe), Some(token));
     let version = probe.get_mut(10).ok_or("probe version missing")?;
     *version = 0;
     assert_eq!(decode_probe(&probe), None);
 
-    let mut offer = encode_offer(token, &game);
+    game.invitation = [7; 16];
+    let mut offer = encode_offer(token, &game, game.invitation);
     assert_eq!(decode_offer(&offer, token, ip), Some(game));
     assert_eq!(decode_offer(&offer, 43, ip), None);
     offer.push(0);
     assert_eq!(decode_offer(&offer, token, ip), None);
     offer.truncate(PACKET_BYTES);
-    let name = offer.get_mut(22).ok_or("offer name missing")?;
+    let name = offer.get_mut(38).ok_or("offer name missing")?;
     *name = b'\n';
     assert_eq!(decode_offer(&offer, token, ip), None);
     Ok(())
+}
+
+// Reject an oversized length before allocating or reading a network frame.
+// Covers both wire frame kinds using only their untrusted size fields.
+#[test]
+fn session_frame_sizes_are_bounded_before_reading() {
+    assert!(is_frame_length_valid(1, 4096), "control boundary rejected");
+    assert!(
+        !is_frame_length_valid(1, 4097),
+        "oversized control accepted"
+    );
+    assert!(is_frame_length_valid(2, 65536), "data boundary rejected");
+    assert!(!is_frame_length_valid(2, 65537), "oversized data accepted");
+    assert!(
+        !is_frame_length_valid(2, 0),
+        "empty data could stall the transfer"
+    );
+    assert!(!is_frame_length_valid(0, 1), "unknown frame kind accepted");
 }
