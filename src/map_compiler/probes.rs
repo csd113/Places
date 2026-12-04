@@ -4,7 +4,7 @@ use crate::engine::assets::AssetCatalog;
 use crate::engine::collision::WallAabb;
 use crate::engine::level::{LevelDef, LevelSurfaces};
 use crate::engine::lighting::LevelLighting;
-use crate::engine::lighting::probe_placement::placement_at;
+use crate::engine::lighting::probe_placement::{placement_at, placement_with_clearance};
 use crate::engine::lighting::probes::ProbeField;
 use crate::engine::lighting::transport::TransportScene;
 use crate::engine::package::{DependencyKind, PackageDependency, hash::sha256_hex};
@@ -54,17 +54,31 @@ pub(super) fn label(
     scene: &TransportScene,
     walls: &[WallAabb],
     quality: &str,
-) {
+    clearance: Option<&[bool]>,
+) -> Result<(), String> {
     let surfaces = LevelSurfaces::new(level);
-    field.assign_rooms(|position| room_at(position, &surfaces, lighting, scene, walls));
+    if let Some(mask) = clearance {
+        if mask.len() != field.probes.len() {
+            return Err("GPU probe clearance mask does not match the compiled lattice".into());
+        }
+        field.assign_rooms_by_index(|index, position| {
+            placement_with_clearance(position, &surfaces, lighting, walls, || {
+                mask.get(index).copied().unwrap_or(false)
+            })
+            .0
+        });
+    } else {
+        field.assign_rooms(|position| placement_at(position, &surfaces, lighting, scene, walls).0);
+    }
     if crate::engine::lighting::transport::probe_audit::enabled() {
-        let placements = placements(field, &surfaces, lighting, scene, walls);
+        let placements = placements(field, &surfaces, lighting, scene, walls, clearance);
         if let Err(error) =
             crate::engine::lighting::transport::probe_audit::dump_validity(quality, &placements)
         {
             crate::engine::logging::warn(format_args!("[probe-diagnostics] {error}"));
         }
     }
+    Ok(())
 }
 
 pub(super) fn append_coverage_warnings(
@@ -105,6 +119,7 @@ fn placements(
     lighting: &LevelLighting,
     scene: &TransportScene,
     walls: &[WallAabb],
+    clearance: Option<&[bool]>,
 ) -> Vec<Placement> {
     field
         .probes
@@ -112,7 +127,14 @@ fn placements(
         .enumerate()
         .filter_map(|(id, _)| {
             let position = field.probe_position(id)?;
-            let (room, status) = placement_at(position, surfaces, lighting, scene, walls);
+            let (room, status) = clearance.map_or_else(
+                || placement_at(position, surfaces, lighting, scene, walls),
+                |mask| {
+                    placement_with_clearance(position, surfaces, lighting, walls, || {
+                        mask.get(id).copied().unwrap_or(false)
+                    })
+                },
+            );
             Some(Placement {
                 id,
                 position,
@@ -121,14 +143,4 @@ fn placements(
             })
         })
         .collect()
-}
-
-fn room_at(
-    [x, y, z]: [f32; 3],
-    surfaces: &LevelSurfaces<'_>,
-    lighting: &LevelLighting,
-    scene: &TransportScene,
-    walls: &[WallAabb],
-) -> Option<usize> {
-    placement_at([x, y, z], surfaces, lighting, scene, walls).0
 }

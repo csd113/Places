@@ -2721,11 +2721,7 @@ impl TransportScene {
     /// on the compiler's authored floor, ceiling and wall-volume checks.
     #[must_use]
     pub fn probe_is_clear(&self, position: [f32; 3]) -> bool {
-        if !position.iter().all(|value| value.is_finite())
-            || self
-                .near_surface(position, PROBE_CLEARANCE_M, true, None)
-                .is_some()
-        {
+        if !self.probe_is_away_from_surfaces(position) {
             return false;
         }
         let directions = [
@@ -2741,6 +2737,13 @@ impl TransportScene {
                 .and_then(|(_, index)| self.triangles.get(index))
                 .is_some_and(|triangle| dot(triangle.normal, *direction) > 0.0)
         })
+    }
+
+    fn probe_is_away_from_surfaces(&self, position: [f32; 3]) -> bool {
+        position.iter().all(|value| value.is_finite())
+            && self
+                .near_surface(position, PROBE_CLEARANCE_M, true, None)
+                .is_none()
     }
 
     /// Convenience wrapper returning only the nearest triangle's albedo.
