@@ -2,7 +2,8 @@
 
 use super::PlayerName;
 use super::protocol::{
-    Invitation, LocalGame, PACKET_BYTES, decode_offer, decode_probe, encode_offer, encode_probe,
+    Availability, Invitation, LocalGame, PACKET_BYTES, Probe, decode_offer, decode_probe,
+    encode_offer, encode_probe,
 };
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::sync::{Arc, Mutex};
@@ -17,6 +18,11 @@ const PACKETS_PER_POLL: usize = 16;
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 const SEARCH_INTERVAL: Duration = Duration::from_millis(500);
 const SEARCH_DURATION: Duration = Duration::from_secs(2);
+const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
+const SAMPLE_AGE: Duration = Duration::from_secs(3);
+const STALE_AGE: Duration = Duration::from_secs(6);
+const REMOVE_AGE: Duration = Duration::from_secs(12);
+const RECENT_PROBES: usize = 8;
 const MAX_RESULTS: usize = 32;
 const MAX_INVITATIONS: usize = 64;
 const INVITATION_TTL: Duration = Duration::from_secs(90);
@@ -55,6 +61,9 @@ impl Tickets {
         }
         let mut invitation = [0; 16];
         getrandom::fill(&mut invitation).map_err(io::Error::other)?;
+        if invitation == [0; 16] {
+            return Err(io::Error::other("The LAN invitation was empty"));
+        }
         self.0.push_back(Ticket {
             source,
             token,
@@ -118,11 +127,13 @@ impl Host {
         responses.set_ttl(1)?;
 
         let endpoint = SocketAddrV4::new(ip, listener.local_addr()?.port());
+        let mut game = LocalGame::new(endpoint, player, map);
+        game.computer = super::computer_name::local();
         Ok(Self {
             probes,
             responses,
             listener,
-            game: LocalGame::new(endpoint, player, map),
+            game,
             last_poll: None,
             tickets: Arc::default(),
         })
@@ -132,29 +143,41 @@ impl Host {
         self.game.update(player, map);
     }
 
-    pub(super) fn poll(&mut self, now: Instant, available: bool) -> io::Result<Option<Incoming>> {
+    pub(super) fn poll(
+        &mut self,
+        now: Instant,
+        availability: Availability,
+        here: Option<u8>,
+    ) -> io::Result<Option<Incoming>> {
         if !poll_due(&mut self.last_poll, now, POLL_INTERVAL) {
             return Ok(None);
         }
-        self.poll_probes(now, available)?;
-        self.poll_incoming(now, available)
+        self.game.availability = availability;
+        self.game.here = here;
+        self.poll_probes(now)?;
+        self.poll_incoming(now, availability == Availability::Open)
     }
 
-    fn poll_probes(&self, now: Instant, available: bool) -> io::Result<()> {
+    fn poll_probes(&self, now: Instant) -> io::Result<()> {
         for _ in 0..PACKETS_PER_POLL {
             let mut packet = [0; PACKET_BYTES.saturating_add(1)];
             match self.probes.recv_from(&mut packet) {
-                Ok((PACKET_BYTES, SocketAddr::V4(source))) if available && is_lan(*source.ip()) => {
-                    if let Some(token) = packet.get(..PACKET_BYTES).and_then(decode_probe) {
-                        let invitation = self
-                            .tickets
-                            .lock()
-                            .map_err(|error| io::Error::other(error.to_string()))?
-                            .issue(*source.ip(), token, now)?;
+                Ok((PACKET_BYTES, SocketAddr::V4(source))) if is_lan(*source.ip()) => {
+                    if let Some(probe) = packet.get(..PACKET_BYTES).and_then(decode_probe) {
+                        let invitation = if self.game.availability == Availability::Open {
+                            Some(
+                                self.tickets
+                                    .lock()
+                                    .map_err(|error| io::Error::other(error.to_string()))?
+                                    .issue(*source.ip(), probe.search, now)?,
+                            )
+                        } else {
+                            None
+                        };
                         // A bad or unreachable peer must not shut down the host.
                         drop(
                             self.responses
-                                .send_to(&encode_offer(token, &self.game, invitation), source),
+                                .send_to(&encode_offer(probe, &self.game, invitation), source),
                         );
                     }
                 }
@@ -198,9 +221,41 @@ impl Host {
     }
 }
 
+struct Observation {
+    endpoint: SocketAddrV4,
+    sample: u64,
+    received: Instant,
+    times: VecDeque<(Instant, u16)>,
+}
+
+impl Observation {
+    fn record(&mut self, sample: u64, sent: Instant, received: Instant) -> u16 {
+        self.times
+            .retain(|(when, _)| received.saturating_duration_since(*when) < STALE_AGE);
+        if self.times.len() >= 3 {
+            let _oldest = self.times.pop_front();
+        }
+        self.sample = sample;
+        self.received = received;
+        let elapsed = received.saturating_duration_since(sent).as_millis();
+        self.times
+            .push_back((received, u16::try_from(elapsed).unwrap_or(u16::MAX)));
+        let mut times = [0; 3];
+        for (slot, (_, time)) in times.iter_mut().zip(&self.times) {
+            *slot = *time;
+        }
+        let filled = times.get_mut(..self.times.len()).unwrap_or_default();
+        filled.sort_unstable();
+        filled.get(filled.len() / 2).copied().unwrap_or(0)
+    }
+}
+
 pub(in crate::game) struct Discovery {
     socket: UdpSocket,
-    token: u64,
+    search: u64,
+    next_sample: u64,
+    pending: VecDeque<(u64, Instant)>,
+    observed: Vec<Observation>,
     started: Instant,
     last_probe: Option<Instant>,
     last_poll: Option<Instant>,
@@ -211,43 +266,71 @@ impl Discovery {
         let socket = UdpSocket::bind((lan_interface()?, 0))?;
         socket.set_multicast_ttl_v4(1)?;
         socket.set_nonblocking(true)?;
-        let token = getrandom::u64().map_err(io::Error::other)?;
-        let _sent = socket.send_to(&encode_probe(token), DISCOVERY_ADDR)?;
-        Ok(Self {
+        let mut discovery = Self {
             socket,
-            token,
+            search: getrandom::u64().map_err(io::Error::other)?,
+            next_sample: 0,
+            pending: VecDeque::with_capacity(RECENT_PROBES),
+            observed: Vec::with_capacity(MAX_RESULTS),
             started: now,
             last_probe: Some(now),
             last_poll: None,
-        })
+        };
+        discovery.send_probe()?;
+        Ok(discovery)
     }
 
-    /// Adds valid game offers in arrival order and returns whether search is active.
+    fn send_probe(&mut self) -> io::Result<()> {
+        let probe = Probe {
+            search: self.search,
+            sample: self.next_sample,
+        };
+        let sent = Instant::now();
+        let _bytes = self.socket.send_to(&encode_probe(probe), DISCOVERY_ADDR)?;
+        self.next_sample = self.next_sample.saturating_add(1);
+        if self.pending.len() >= RECENT_PROBES {
+            let _oldest = self.pending.pop_front();
+        }
+        self.pending.push_back((probe.sample, sent));
+        Ok(())
+    }
+
+    /// Keeps bounded, live offers up to date while the browser is open.
     pub(in crate::game) fn poll(
         &mut self,
         now: Instant,
         games: &mut Vec<LocalGame>,
     ) -> io::Result<bool> {
-        let active = now.saturating_duration_since(self.started) < SEARCH_DURATION;
-        if active && !poll_due(&mut self.last_poll, now, POLL_INTERVAL) {
-            return Ok(true);
+        let searching = now.saturating_duration_since(self.started) < SEARCH_DURATION;
+        if !poll_due(&mut self.last_poll, now, POLL_INTERVAL) {
+            return Ok(searching);
         }
+        self.receive_offers(games)?;
+        self.expire(now, games);
+        let interval = if searching {
+            SEARCH_INTERVAL
+        } else {
+            REFRESH_INTERVAL
+        };
+        if poll_due(&mut self.last_probe, now, interval)
+            && let Err(error) = self.send_probe()
+            && error.kind() != io::ErrorKind::WouldBlock
+        {
+            return Err(error);
+        }
+        Ok(searching)
+    }
+
+    fn receive_offers(&mut self, games: &mut Vec<LocalGame>) -> io::Result<()> {
         for _ in 0..PACKETS_PER_POLL {
             let mut packet = [0; PACKET_BYTES.saturating_add(1)];
             match self.socket.recv_from(&mut packet) {
                 Ok((PACKET_BYTES, SocketAddr::V4(source))) if is_lan(*source.ip()) => {
-                    let offer = packet
+                    if let Some((sample, offer)) = packet
                         .get(..PACKET_BYTES)
-                        .and_then(|bytes| decode_offer(bytes, self.token, *source.ip()));
-                    if let Some(game) = offer {
-                        if let Some(entry) = games
-                            .iter_mut()
-                            .find(|entry| entry.endpoint == game.endpoint)
-                        {
-                            *entry = game;
-                        } else if games.len() < MAX_RESULTS {
-                            games.push(game);
-                        }
+                        .and_then(|bytes| decode_offer(bytes, self.search, *source.ip()))
+                    {
+                        self.record_offer(games, offer, sample, Instant::now());
                     }
                 }
                 Ok(_) => {}
@@ -256,17 +339,68 @@ impl Discovery {
                 Err(error) => return Err(error),
             }
         }
-        if active && poll_due(&mut self.last_probe, now, SEARCH_INTERVAL) {
-            match self
-                .socket
-                .send_to(&encode_probe(self.token), DISCOVERY_ADDR)
-            {
-                Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-                Err(error) => return Err(error),
+        Ok(())
+    }
+
+    fn record_offer(
+        &mut self,
+        games: &mut Vec<LocalGame>,
+        mut game: LocalGame,
+        sample: u64,
+        now: Instant,
+    ) {
+        let Some((_, sent)) = self.pending.iter().find(|(known, time)| {
+            *known == sample && now.saturating_duration_since(*time) <= SAMPLE_AGE
+        }) else {
+            return;
+        };
+        if let Some(observation) = self
+            .observed
+            .iter_mut()
+            .find(|offer| offer.endpoint == game.endpoint)
+        {
+            if sample <= observation.sample {
+                return;
             }
+            game.latency_ms = Some(observation.record(sample, *sent, now));
+            if let Some(entry) = games
+                .iter_mut()
+                .find(|entry| entry.endpoint == game.endpoint)
+            {
+                *entry = game;
+            }
+        } else if self.observed.len() < MAX_RESULTS {
+            let mut observation = Observation {
+                endpoint: game.endpoint,
+                sample,
+                received: now,
+                times: VecDeque::with_capacity(3),
+            };
+            game.latency_ms = Some(observation.record(sample, *sent, now));
+            self.observed.push(observation);
+            games.push(game);
         }
-        Ok(active)
+    }
+
+    fn expire(&mut self, now: Instant, games: &mut Vec<LocalGame>) {
+        self.observed
+            .retain(|offer| now.saturating_duration_since(offer.received) < REMOVE_AGE);
+        games.retain_mut(|game| {
+            let Some(offer) = self
+                .observed
+                .iter()
+                .find(|offer| offer.endpoint == game.endpoint)
+            else {
+                return false;
+            };
+            if now.saturating_duration_since(offer.received) >= STALE_AGE {
+                game.availability = Availability::Stale;
+                game.here = None;
+                game.latency_ms = None;
+                game.invitation = None;
+            }
+            true
+        });
     }
 }
 

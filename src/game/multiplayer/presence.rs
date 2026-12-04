@@ -1,6 +1,7 @@
 //! Session-only presentation of the remote mannequin and recent chat.
 
-use super::play::{ChatText, Peer, PeerPose};
+use super::play::{ChatText, Peer, PeerPose, PeerVisit};
+use super::session::Role;
 use crate::engine::collision::{PLAYER_HEIGHT, ray_aabb_entry};
 use crate::engine::interact::clear_line_of_sight_indexed;
 use crate::engine::package::world::PackageRevision;
@@ -8,15 +9,19 @@ use crate::engine::physics::ItemWorld;
 use crate::engine::render::{DrawableSize, RenderCamera, Renderer, Vertex};
 use crate::game::player_colour::PlayerColour;
 use crate::game::player_model::MannequinFit;
-use crate::game::{Game, ui, world_labels};
+use crate::game::{Game, settings::KeyBindings, ui, world_labels};
 use glam::{Quat, Vec3};
+use sdl3::keyboard::Keycode;
 use std::collections::VecDeque;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 const MODEL: &str = "@multiplayer-peer";
 const CHAT_LINES: usize = 5;
-const CHAT_VISIBLE: Duration = Duration::from_secs(12);
+const CHAT_VISIBLE: Duration = Duration::from_secs(9);
+const CHAT_WIDTH: usize = 38;
+const CHAT_STEP: f32 = 8.0;
+const CHAT_SCALE: f32 = 0.7;
 const CHAT_COOLDOWN: Duration = Duration::from_millis(350);
 const STALE_POSE: Duration = Duration::from_millis(750);
 
@@ -26,6 +31,7 @@ pub(in crate::game) struct Presence {
     pub(in crate::game) draft: Option<String>,
     pub(in crate::game) travel: Option<u64>,
     pub(in crate::game) regroup: RegroupRequest,
+    pub(in crate::game) roster: Option<Keycode>,
     last_message: Option<Instant>,
     messages: VecDeque<ChatLine>,
     avatar: Option<Avatar>,
@@ -44,6 +50,7 @@ pub(in crate::game) enum RegroupRequest {
 
 struct ChatLine {
     text: String,
+    wrapped: Vec<String>,
     when: Instant,
 }
 
@@ -76,39 +83,136 @@ impl Presence {
 
     pub(in crate::game) fn chat_sent(&mut self, text: &str) {
         self.last_message = Some(Instant::now());
-        self.push_chat(format!("You: {text}"));
+        self.push_chat("You", text);
     }
 
     pub(in crate::game) fn chat_received(&mut self, text: &ChatText) {
         if let Some(peer) = &self.peer {
-            self.push_chat(format!("{}: {}", peer.name.as_str(), text.as_str()));
+            let sender = peer.name.as_str().to_owned();
+            self.push_chat(&sender, text.as_str());
         }
     }
 
-    fn push_chat(&mut self, text: String) {
+    fn push_chat(&mut self, sender: &str, body: &str) {
         if self.messages.len() >= CHAT_LINES {
             drop(self.messages.pop_front());
         }
+        let text = format!("{sender}: {body}");
+        let wrapped = wrap_chat(&text, sender.len().saturating_add(1));
         self.messages.push_back(ChatLine {
+            wrapped,
             text,
             when: Instant::now(),
         });
     }
 
     pub(in crate::game) fn draw_chat(&self, vertices: &mut Vec<Vertex>) {
-        let visible = self
+        let mut y = 216.0;
+        if let Some(text) = &self.draft {
+            let draft = format!("Say: {text}_");
+            for bytes in draft.as_bytes().chunks(CHAT_WIDTH).rev() {
+                if let Ok(line) = std::str::from_utf8(bytes) {
+                    chat_line(vertices, line, y, [1.0; 3]);
+                    y -= CHAT_STEP;
+                }
+            }
+            y -= 4.0;
+        }
+        let mut remaining = if self.draft.is_some() { usize::MAX } else { 6 };
+        for message in self
             .messages
             .iter()
-            .filter(|message| self.draft.is_some() || message.when.elapsed() < CHAT_VISIBLE);
-        let mut y = 156.0;
-        for message in visible {
-            chat_line(vertices, &message.text, y, [0.94, 0.95, 1.0]);
-            y += 12.0;
+            .rev()
+            .filter(|message| self.draft.is_some() || message.when.elapsed() < CHAT_VISIBLE)
+        {
+            if message.wrapped.len() > remaining {
+                break;
+            }
+            for line in message.wrapped.iter().rev() {
+                chat_line(vertices, line, y, [0.96, 0.94, 0.83]);
+                y -= CHAT_STEP;
+            }
+            remaining = remaining.saturating_sub(message.wrapped.len());
         }
-        if let Some(text) = &self.draft {
-            chat_line(vertices, &format!("Say: {text}_"), 220.0, [1.0; 3]);
-        } else if self.peer.is_some() {
-            ui::draw_text(vertices, "T  Chat", 16.0, 220.0, 0.75, [0.78, 0.82, 0.85]);
+    }
+
+    pub(in crate::game) fn draw_roster(
+        &self,
+        vertices: &mut Vec<Vertex>,
+        local_name: &str,
+        title: &str,
+        member: &str,
+        role: Role,
+        visit: Option<&PeerVisit>,
+    ) {
+        const LEFT: f32 = 230.0;
+        const RIGHT: f32 = 468.0;
+        const TEXT: [f32; 3] = [1.0, 0.95, 0.84];
+        const MUTED: [f32; 3] = [0.72, 0.71, 0.65];
+        let count = 1_u8.saturating_add(u8::from(self.peer.is_some()));
+        let here = if visit.is_some_and(|peer| !peer.is_here(member)) {
+            "   1 here"
+        } else {
+            ""
+        };
+        let bottom = if count == 2 { 95.0 } else { 73.0 };
+        ui::add_rect_rgba(
+            vertices,
+            LEFT,
+            11.0,
+            RIGHT,
+            bottom,
+            [0.07, 0.067, 0.057, 0.96],
+        );
+        ui::draw_text(
+            vertices,
+            "LOCAL MULTIPLAYER",
+            240.0,
+            19.0,
+            0.875,
+            [1.0, 0.86, 0.25],
+        );
+        ui::draw_text(
+            vertices,
+            &format!("{count}/2 players{here}"),
+            240.0,
+            31.0,
+            0.75,
+            MUTED,
+        );
+        ui::add_rect(
+            vertices,
+            240.0,
+            42.0,
+            RIGHT - 10.0,
+            43.0,
+            [0.25, 0.24, 0.19],
+        );
+        roster_row(
+            vertices,
+            local_name,
+            if role == Role::Host {
+                "Host / You"
+            } else {
+                "You"
+            },
+            &super::protocol::map_display_name(title),
+            48.0,
+            TEXT,
+            MUTED,
+        );
+        if let Some(peer) = &self.peer {
+            let peer_title = visit.map_or(peer.source.entry.name.as_str(), PeerVisit::title);
+            let label = if role == Role::Guest { "Host" } else { "" };
+            roster_row(
+                vertices,
+                peer.name.as_str(),
+                label,
+                peer_title,
+                70.0,
+                TEXT,
+                MUTED,
+            );
         }
     }
 
@@ -199,8 +303,14 @@ impl Presence {
                 )
             })
         {
-            world_labels::draw_world_label(vertices, peer.name.as_str(), x, y);
-            self.name_visible = true;
+            let crown = Vec3::new(head.x, head.y + 0.12, head.z);
+            let crown_y = world_labels::project_to_reference(projection, drawable, crown)
+                .map_or(y, |(_, height)| height);
+            let top = (y - 4.0).min(crown_y - 13.0);
+            if top >= 6.0 {
+                world_labels::draw_world_label(vertices, peer.name.as_str(), x, top);
+                self.name_visible = true;
+            }
         }
     }
 
@@ -217,6 +327,7 @@ impl Presence {
             "remote_feet": self.avatar.as_ref().map(|avatar| avatar.feet),
             "name_visible": self.name_visible,
             "chat": messages,
+            "roster_visible": self.roster.is_some(),
         })
     }
 }
@@ -269,16 +380,98 @@ fn aimed_at_avatar(camera: RenderCamera, feet: Vec3, head_y: f32) -> Option<(Vec
     Some((forward, distance))
 }
 
+/// Wrap the validated ASCII chat line, preferring spaces when its width
+/// budget can still hold the whole message and its sender.
+pub(super) fn wrap_chat(text: &str, sender_bytes: usize) -> Vec<String> {
+    let line_count = text.len().div_ceil(CHAT_WIDTH);
+    let mut lines = Vec::with_capacity(line_count);
+    let mut remaining = text;
+    for index in 1..line_count {
+        let hard_cut = CHAT_WIDTH;
+        let following_capacity = line_count.saturating_sub(index).saturating_mul(CHAT_WIDTH);
+        let mut minimum = remaining.len().saturating_sub(following_capacity);
+        if index == 1 {
+            minimum = minimum.max(sender_bytes);
+        }
+        let cut = remaining
+            .get(..hard_cut)
+            .and_then(|prefix| prefix.rfind(' '))
+            .map(|space| space.saturating_add(1))
+            .filter(|position| *position >= minimum)
+            .unwrap_or(hard_cut);
+        let Some((line, rest)) = remaining.split_at_checked(cut) else {
+            break;
+        };
+        lines.push(line.to_owned());
+        remaining = rest;
+    }
+    lines.push(remaining.to_owned());
+    lines
+}
+
 fn chat_line(vertices: &mut Vec<Vertex>, text: &str, y: f32, colour: [f32; 3]) {
-    let scale = (406.0 / ui::text_width(text, 1.0).max(1.0)).min(0.85);
-    let right = ui::text_width(text, scale) + 21.0;
+    const LEFT: f32 = 9.0;
+    let right = ui::text_width(text, CHAT_SCALE) + LEFT + 7.0;
     ui::add_rect_rgba(
         vertices,
-        12.0,
+        LEFT,
         y - 1.0,
         right,
-        y + 9.0,
-        [0.03, 0.04, 0.05, 0.74],
+        y + 7.0,
+        [0.04, 0.04, 0.035, 0.88],
     );
-    ui::draw_text(vertices, text, 16.0, y, scale, colour);
+    ui::draw_text(vertices, text, LEFT + 3.0, y, CHAT_SCALE, colour);
+}
+
+fn roster_row(
+    vertices: &mut Vec<Vertex>,
+    name: &str,
+    role: &str,
+    title: &str,
+    y: f32,
+    text: [f32; 3],
+    muted: [f32; 3],
+) {
+    ui::draw_text(vertices, name, 240.0, y, 0.75, text);
+    ui::draw_text(
+        vertices,
+        role,
+        458.0 - ui::text_width(role, 0.7),
+        y,
+        0.7,
+        muted,
+    );
+    ui::draw_text(
+        vertices,
+        &ui::fit_middle(title, 37),
+        240.0,
+        y + 10.0,
+        0.72,
+        muted,
+    );
+}
+
+pub(in crate::game) fn roster_key(bindings: &KeyBindings) -> (Keycode, &'static str) {
+    // There are more eligible keys than bindable actions, and none of the
+    // fallbacks are shell, chat or tool shortcuts during gameplay.
+    const KEYS: [(Keycode, &str); 15] = [
+        (Keycode::Tab, "Tab"),
+        (Keycode::F2, "F2"),
+        (Keycode::F3, "F3"),
+        (Keycode::F4, "F4"),
+        (Keycode::F5, "F5"),
+        (Keycode::F6, "F6"),
+        (Keycode::F7, "F7"),
+        (Keycode::F9, "F9"),
+        (Keycode::F10, "F10"),
+        (Keycode::F11, "F11"),
+        (Keycode::F12, "F12"),
+        (Keycode::P, "P"),
+        (Keycode::L, "L"),
+        (Keycode::O, "O"),
+        (Keycode::U, "U"),
+    ];
+    KEYS.into_iter()
+        .find(|(_, label)| bindings.check_conflict("", label).is_none())
+        .unwrap_or((Keycode::Tab, "Tab"))
 }

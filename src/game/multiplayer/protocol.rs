@@ -1,23 +1,67 @@
-//! Fixed-size, versioned discovery datagrams. The reply cannot amplify a probe.
+//! Fixed-size, versioned discovery datagrams. A reply cannot amplify its probe.
 
 use super::{PlayerName, display_character};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::num::NonZeroU16;
 
 pub(super) const PACKET_BYTES: usize = 192;
-const MAP_BYTES: usize = 128;
-// Keep both message kinds on the same protocol version. The token correlates
-// responses to an open search socket and carries no authentication claims.
-const PROBE: &[u8] = b"PLACES-LAN\x04Q";
-const OFFER: &[u8] = b"PLACES-LAN\x04A";
+const MAP_BYTES: usize = 93;
+pub(super) const COMPUTER_BYTES: usize = 24;
+const PROBE: &[u8] = b"PLACES-LAN\x05Q";
+const OFFER: &[u8] = b"PLACES-LAN\x05A";
 pub(super) type Invitation = [u8; 16];
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(in crate::game) enum Availability {
+    Open,
+    Joining,
+    Full,
+    Unavailable,
+    Stale,
+}
+
+impl Availability {
+    pub(in crate::game) const fn label(self) -> &'static str {
+        match self {
+            Self::Open => "1/2 Open",
+            Self::Joining => "1/2 Joining",
+            Self::Full => "2/2 Full",
+            Self::Unavailable => "1/2 Unavailable",
+            Self::Stale => "No response",
+        }
+    }
+
+    const fn code(self) -> u8 {
+        match self {
+            Self::Open => 1,
+            Self::Joining => 2,
+            Self::Full => 3,
+            Self::Unavailable => 4,
+            Self::Stale => 5,
+        }
+    }
+
+    const fn decode(code: u8) -> Option<Self> {
+        match code {
+            1 => Some(Self::Open),
+            2 => Some(Self::Joining),
+            3 => Some(Self::Full),
+            4 => Some(Self::Unavailable),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(in crate::game) struct LocalGame {
     pub(in crate::game) endpoint: SocketAddrV4,
     pub(in crate::game) host: PlayerName,
+    pub(in crate::game) computer: String,
     pub(in crate::game) map: String,
-    pub(super) invitation: Invitation,
+    pub(in crate::game) availability: Availability,
+    pub(in crate::game) here: Option<u8>,
+    pub(in crate::game) latency_ms: Option<u16>,
+    pub(super) invitation: Option<Invitation>,
 }
 
 impl LocalGame {
@@ -25,8 +69,12 @@ impl LocalGame {
         Self {
             endpoint,
             host: host.clone(),
+            computer: String::new(),
             map: map_display_name(map),
-            invitation: [0; 16],
+            availability: Availability::Open,
+            here: None,
+            latency_ms: None,
+            invitation: None,
         }
     }
 
@@ -34,85 +82,136 @@ impl LocalGame {
         self.host.clone_from(host);
         self.map = map_display_name(map);
     }
+
+    pub(in crate::game) const fn joinable(&self) -> bool {
+        matches!(self.availability, Availability::Open) && self.invitation.is_some()
+    }
 }
 
 pub(super) fn map_display_name(map: &str) -> String {
     let display: String = map
         .trim()
         .chars()
-        .take(MAP_BYTES)
         .map(|ch| if display_character(ch) { ch } else { '?' })
         .collect();
     if display.is_empty() {
         "Untitled map".into()
-    } else {
+    } else if display.len() <= MAP_BYTES {
         display
+    } else {
+        let start: String = display.chars().take(56).collect();
+        let end = display
+            .get(display.len().saturating_sub(34)..)
+            .unwrap_or_default();
+        format!("{start}...{end}")
     }
 }
 
-pub(super) fn encode_probe(token: u64) -> Vec<u8> {
-    let mut packet = Vec::with_capacity(PACKET_BYTES);
-    packet.extend_from_slice(PROBE);
-    packet.extend(token.to_be_bytes());
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Probe {
+    pub(super) search: u64,
+    pub(super) sample: u64,
+}
+
+impl Probe {
+    fn header(self, kind: &[u8]) -> Vec<u8> {
+        let mut packet = Vec::with_capacity(PACKET_BYTES);
+        packet.extend_from_slice(kind);
+        packet.extend(self.search.to_be_bytes());
+        packet.extend(self.sample.to_be_bytes());
+        packet
+    }
+}
+
+pub(super) fn encode_probe(probe: Probe) -> Vec<u8> {
+    let mut packet = probe.header(PROBE);
     packet.resize(PACKET_BYTES, 0);
     packet
 }
 
-pub(super) fn decode_probe(packet: &[u8]) -> Option<u64> {
-    let (token, padding) = read_header(packet, PROBE)?;
-    padding.iter().all(|byte| *byte == 0).then_some(token)
+pub(super) fn decode_probe(packet: &[u8]) -> Option<Probe> {
+    let (probe, padding) = read_header(packet, PROBE)?;
+    padding.iter().all(|byte| *byte == 0).then_some(probe)
 }
 
-pub(super) fn encode_offer(token: u64, game: &LocalGame, invitation: Invitation) -> Vec<u8> {
-    let mut packet = Vec::with_capacity(PACKET_BYTES);
-    packet.extend_from_slice(OFFER);
-    packet.extend(token.to_be_bytes());
+pub(super) fn encode_offer(probe: Probe, game: &LocalGame, ticket: Option<Invitation>) -> Vec<u8> {
+    let mut packet = probe.header(OFFER);
     packet.extend(game.endpoint.port().to_be_bytes());
-    packet.extend(invitation);
-    packet.extend_from_slice(game.host.as_str().as_bytes());
-    packet.push(0);
-    packet.extend_from_slice(game.map.as_bytes());
+    packet.extend([game.availability.code(), game.here.unwrap_or_default()]);
+    packet.extend(ticket.unwrap_or_default());
+    for field in [game.host.as_str(), &game.computer, &game.map] {
+        packet.extend_from_slice(field.as_bytes());
+        packet.push(0);
+    }
     packet.resize(PACKET_BYTES, 0);
     packet
 }
 
-pub(super) fn decode_offer(packet: &[u8], expected: u64, source: Ipv4Addr) -> Option<LocalGame> {
-    let (token, offer_bytes) = read_header(packet, OFFER)?;
-    if token != expected {
+pub(super) fn decode_offer(
+    packet: &[u8],
+    expected: u64,
+    source: Ipv4Addr,
+) -> Option<(u64, LocalGame)> {
+    let (probe, offer_bytes) = read_header(packet, OFFER)?;
+    if probe.search != expected {
         return None;
     }
-    let (port_bytes, remaining) = offer_bytes.split_first_chunk()?;
+    let (port_bytes, state_and_ticket) = offer_bytes.split_first_chunk()?;
     let port = NonZeroU16::new(u16::from_be_bytes(*port_bytes))?;
-    let (invitation, names) = remaining.split_first_chunk()?;
-    let (host, map_and_padding) = take_text(names)?;
-    let (map_bytes, padding) = take_text(map_and_padding)?;
-    let map = std::str::from_utf8(map_bytes).ok()?;
+    let ([state, map_count], secured_fields) = state_and_ticket.split_first_chunk()?;
+    let (ticket, names) = secured_fields.split_first_chunk()?;
+    let availability = Availability::decode(*state)?;
+    let here = *map_count;
+    let invitation = (*ticket != [0; 16]).then_some(*ticket);
+    if invitation.is_some() != (availability == Availability::Open)
+        || (here != 0 && (availability != Availability::Full || here != 1))
+    {
+        return None;
+    }
+    let (host, computer_and_map) = take_text(names)?;
+    let (computer, map_and_padding) = take_text(computer_and_map)?;
+    let (map, padding) = take_text(map_and_padding)?;
     if map.trim_matches(' ').is_empty()
         || map.len() > MAP_BYTES
-        || !map.chars().all(display_character)
+        || computer.len() > COMPUTER_BYTES
+        || !map.chars().chain(computer.chars()).all(display_character)
         || padding.iter().any(|byte| *byte != 0)
     {
         return None;
     }
-    Some(LocalGame {
-        endpoint: SocketAddrV4::new(source, port.get()),
-        host: PlayerName::parse(std::str::from_utf8(host).ok()?)?,
-        map: map.to_owned(),
-        invitation: *invitation,
-    })
+    Some((
+        probe.sample,
+        LocalGame {
+            endpoint: SocketAddrV4::new(source, port.get()),
+            host: PlayerName::parse(host)?,
+            computer: computer.to_owned(),
+            map: map.to_owned(),
+            availability,
+            here: (here != 0).then_some(here),
+            latency_ms: None,
+            invitation,
+        },
+    ))
 }
 
-fn take_text(payload: &[u8]) -> Option<(&[u8], &[u8])> {
+fn take_text(payload: &[u8]) -> Option<(&str, &[u8])> {
     let length = payload.iter().position(|byte| *byte == 0)?;
-    let (text, delimiter) = payload.split_at_checked(length)?;
+    let (field, delimiter) = payload.split_at_checked(length)?;
     let (_, remaining) = delimiter.split_first()?;
-    Some((text, remaining))
+    Some((std::str::from_utf8(field).ok()?, remaining))
 }
 
-fn read_header<'a>(packet: &'a [u8], kind: &[u8]) -> Option<(u64, &'a [u8])> {
+fn read_header<'a>(packet: &'a [u8], kind: &[u8]) -> Option<(Probe, &'a [u8])> {
     if packet.len() != PACKET_BYTES {
         return None;
     }
-    let (token, payload) = packet.strip_prefix(kind)?.split_first_chunk()?;
-    Some((u64::from_be_bytes(*token), payload))
+    let (search, remaining) = packet.strip_prefix(kind)?.split_first_chunk()?;
+    let (sample, payload) = remaining.split_first_chunk()?;
+    Some((
+        Probe {
+            search: u64::from_be_bytes(*search),
+            sample: u64::from_be_bytes(*sample),
+        },
+        payload,
+    ))
 }

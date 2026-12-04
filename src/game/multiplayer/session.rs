@@ -3,7 +3,7 @@
 use super::PlayerName;
 use super::discovery::Incoming;
 use super::package::{self, DownloadRetention, ReadyPackage, SourceMap};
-use super::play::{ChatText, Colours, Peer, PeerPose, Pose};
+use super::play::{ChatText, Colours, Peer, PeerPose, PeerVisit, Pose};
 use super::protocol::LocalGame;
 use super::shared_world::{Intent, MemberWorld, WorldFrame};
 use super::transport::{Connection, Control, PackageOffer, VERSION};
@@ -140,6 +140,9 @@ impl Session {
         colour: PlayerColour,
         location: InstallLocation,
     ) -> Result<Self, String> {
+        if !game.joinable() {
+            return Err("That local game cannot be joined right now.".into());
+        }
         Self::spawn(Role::Guest, move |worker| {
             worker.guest(&game, &name, colour, &location.open()?)
         })
@@ -210,6 +213,10 @@ impl Session {
 
     pub(in crate::game) fn peer_pose(&self, member: &str) -> Option<PeerPose> {
         self.poses.peer(member)
+    }
+
+    pub(in crate::game) fn peer_visit(&self) -> Option<PeerVisit> {
+        self.poses.visit.lock().ok()?.clone()
     }
 
     pub(in crate::game) const fn role(&self) -> Role {
@@ -370,7 +377,7 @@ impl Worker {
             Connection::new(stream, &self.cancelled).map_err(|error| error.to_string())?;
         connection.send(&Control::Hello {
             version: VERSION,
-            invitation: game.invitation,
+            invitation: game.invitation.ok_or("The LAN invitation is missing")?,
             name: name.as_str().into(),
             preferred_colour: colour.hex(),
         })?;

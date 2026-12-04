@@ -21,7 +21,7 @@ const ACCENT: [f32; 3] = [1.0, 0.86, 0.25];
 const LEFT: f32 = 36.0;
 const RIGHT: f32 = 444.0;
 const SETTINGS_VISIBLE_ROWS: usize = 7;
-const LOCAL_GAME_VISIBLE_ROWS: usize = 5;
+const LOCAL_GAME_VISIBLE_ROWS: usize = 4;
 const VOLUME_LEFT: f32 = 324.0;
 const VOLUME_RIGHT: f32 = 420.0;
 const VOLUME_WIDTH: f32 = VOLUME_RIGHT - VOLUME_LEFT;
@@ -432,13 +432,15 @@ fn local_games_layout(layout: &mut MenuLayout, ui: &UiState) {
         .take(LOCAL_GAME_VISIBLE_ROWS)
         .enumerate()
     {
-        layout.rows.push(row(
+        let mut entry = row(
             index,
-            game.map.clone(),
-            game.host.as_str().into(),
-            row_y(position, 24.0, 70.0),
-            22.0,
-        ));
+            String::new(),
+            String::new(),
+            row_y(position, 30.0, 68.0),
+            28.0,
+        );
+        entry.enabled = game.joinable();
+        layout.rows.push(entry);
     }
     layout.rows.push(row(
         total,
@@ -666,6 +668,13 @@ fn draw_rows(vertices: &mut Vec<Vertex>, layout: &MenuLayout, state: AppState, u
         } else {
             TEXT
         };
+        if state == AppState::LocalGames
+            && ui.local_games.join.is_none()
+            && let Some(game) = ui.local_games.entries.get(entry.index)
+        {
+            lan::draw_game(vertices, bounds, game, color);
+            continue;
+        }
         let has_icon = state == AppState::LevelSelect
             && ui.resume_offer.is_none()
             && entry.index < ui.level_entries.len();
@@ -975,9 +984,7 @@ fn description(
                         "Enable testing commands. Press backtick during play."
                     }
                     SettingsValue::WalkSpeed => "Your movement speed while walking.",
-                    SettingsValue::PlayerColour => {
-                        "Choose a colour for your mannequin. First person keeps the body hidden."
-                    }
+                    SettingsValue::PlayerColour => "Choose a colour for your mannequin.",
                     SettingsValue::Fov => "How much of your surroundings you can see.",
                 },
                 Some(SettingsRowKind::Back | SettingsRowKind::Open(SettingsPage::Root)) | None => {
@@ -1061,7 +1068,7 @@ fn screen_titles(state: AppState, ui: &UiState) -> (&str, &str) {
             } else if ui.local_games.entries.is_empty() {
                 "No games found. Ask your host to open their map."
             } else {
-                "Map"
+                "Map / Host"
             },
         ),
         AppState::Settings | AppState::PauseSettings => (
@@ -1139,7 +1146,7 @@ pub(super) fn geometry(
         && !ui.local_games.searching
         && !ui.local_games.entries.is_empty()
     {
-        draw_text(&mut vertices, "Host", 296.0, 50.0, 0.875, MUTED);
+        draw_text(&mut vertices, "Session", 329.0, 50.0, 0.875, MUTED);
     }
     draw_rows(&mut vertices, &layout, state, ui);
     draw_empty_state(&mut vertices, state, ui);
@@ -1200,12 +1207,19 @@ fn draw_menu_status(
     settings: &Settings,
     version: &str,
 ) {
+    if matches!(state, AppState::Settings | AppState::PauseSettings)
+        && ui.settings_page == SettingsPage::Player
+    {
+        let hex = settings.player_colour.hex();
+        let x = text_width(&hex, 0.75).mul_add(-0.5, 372.0);
+        draw_text(vertices, &hex, x, 91.0, 0.75, MUTED);
+    }
     if let Some(message) = &ui.status_message {
         if !ui.status_is_modal() {
             draw_status(vertices, message, false);
         }
     } else if state == AppState::Paused {
-        lan::draw_session_status(vertices, &ui.local_host_status);
+        lan::draw_session_status(vertices, &ui.local_host_status, &settings.bindings);
     } else if state == AppState::MainMenu {
         small_line(vertices, &format!("v{version}"), 238.0, MUTED);
     } else if ui.settings_page == SettingsPage::Graphics
@@ -1648,6 +1662,12 @@ impl UiState {
             interactive,
         )
             .hash(&mut hasher);
+        if state == AppState::LocalGames {
+            for game in &self.local_games.entries {
+                game.endpoint.hash(&mut hasher);
+                game.joinable().hash(&mut hasher);
+            }
+        }
         self.pointer.sync_context(hasher.finish());
     }
 }

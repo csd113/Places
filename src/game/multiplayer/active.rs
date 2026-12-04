@@ -1,6 +1,6 @@
 //! Reliable gameplay controls and replaceable poses on the active LAN link.
 
-use super::super::play::{ChatText, PeerPose, Pose, RegroupGrant, Visit};
+use super::super::play::{ChatText, PeerPose, PeerVisit, Pose, RegroupGrant, Visit};
 use super::super::shared_world::{Intent, MemberWorld, WorldPacket};
 use super::super::sight::MemberSight;
 use super::super::transport::PlayMessage;
@@ -19,6 +19,7 @@ const WORLD_INTERVAL: Duration = Duration::from_millis(30);
 pub(super) struct Poses {
     local: Mutex<Option<(String, Pose)>>,
     peer: Mutex<Option<PeerPose>>,
+    pub(super) visit: Mutex<Option<PeerVisit>>,
 }
 
 impl Poses {
@@ -44,6 +45,12 @@ impl Poses {
             .cloned()
     }
 
+    fn set_visit(&self, visit: PeerVisit) {
+        if let Ok(mut slot) = self.visit.lock() {
+            *slot = Some(visit);
+        }
+    }
+
     fn clear_local(&self) {
         if let Ok(mut slot) = self.local.lock() {
             *slot = None;
@@ -65,6 +72,10 @@ impl Worker {
         package: &SourceMap,
     ) -> Result<(), String> {
         let mut game = ActiveGame::new(role, package);
+        self.poses.set_visit(PeerVisit::Settled {
+            member: package.entry.id.clone(),
+            title: game.peer_title.clone(),
+        });
         connection.use_gameplay_poll()?;
         if role == Role::Host {
             game.peer_world_entered(self)?;
@@ -95,6 +106,7 @@ struct ActiveGame<'a> {
     package: &'a SourceMap,
     local: Visit,
     peer: Visit,
+    peer_title: String,
     last_pose: Instant,
     last_world: Instant,
     regroup: RegroupGrant,
@@ -115,6 +127,7 @@ impl ActiveGame<'_> {
             package,
             local: Visit::new(member.clone()),
             peer: Visit::new(member.clone()),
+            peer_title: super::super::protocol::map_display_name(&package.entry.name),
             last_pose: Instant::now(),
             last_world: Instant::now(),
             regroup: RegroupGrant::Idle,
@@ -179,7 +192,7 @@ impl ActiveGame<'_> {
                 PlayMessage::Travel { member, regroup }
             }
             Command::Arrived(member) => {
-                self.local.arrive(member.clone())?;
+                let _changed = self.local.arrive(member.clone())?;
                 worker.poses.clear_local();
                 PlayMessage::Arrived { member }
             }
@@ -312,13 +325,26 @@ impl ActiveGame<'_> {
                 }
                 worker.poses.replace_peer(None);
                 self.peer.depart(self.package, member, regroup)?;
+                worker.poses.set_visit(PeerVisit::Travelling);
                 if self.role == Role::Host {
                     worker.emit(SessionEvent::WorldDeparted)?;
                 }
             }
             PlayMessage::Arrived { member } => {
                 self.travel_frames.accept()?;
-                self.peer.arrive(member)?;
+                if self.peer.arrive(member.clone())? {
+                    let title = self
+                        .package
+                        .revision
+                        .related_title(&self.package.entry.path, &member);
+                    self.peer_title = super::super::protocol::map_display_name(
+                        title.as_deref().unwrap_or(&member),
+                    );
+                }
+                worker.poses.set_visit(PeerVisit::Settled {
+                    member,
+                    title: self.peer_title.clone(),
+                });
                 if self.role == Role::Host {
                     self.peer_world_entered(worker)?;
                 }
