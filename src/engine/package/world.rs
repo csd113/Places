@@ -384,6 +384,7 @@ pub(crate) fn validate_semantics_for_project(
         }
     }
     crate::engine::loader::validate_level(level)?;
+    crate::engine::level::zombie_horde::validate_playable(level)?;
     if crate::engine::props::extractor_hood::present(level) {
         use crate::engine::props::extractor_hood::{BODY_PATH, DUCT_PATH};
         for path in [BODY_PATH, DUCT_PATH] {

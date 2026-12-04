@@ -532,6 +532,12 @@ fn validate_runtime_rules(
     compiled: &crate::engine::level::LevelDef,
     level: &crate::engine::level::LevelDef,
 ) -> Result<(), String> {
+    if !crate::engine::level::zombie_horde::same_authored_links(compiled, level) {
+        return Err(format!(
+            "Editable/runtime Zombie Horde placement mismatch in '{}'",
+            level.id
+        ));
+    }
     if crate::engine::game_mode::GameMode::from_level(compiled)
         != crate::engine::game_mode::GameMode::from_level(level)
         || compiled.game_mode != level.game_mode
