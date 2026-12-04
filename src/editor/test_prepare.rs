@@ -18,6 +18,7 @@ pub(super) struct PreparedTest {
 pub(super) fn validate(level: &LevelDef, catalog: &AssetCatalog) -> Result<(), String> {
     crate::engine::resources::checkpoint()?;
     crate::engine::loader::validate_level(level)?;
+    crate::engine::level::zombie_horde::validate_playable(level)?;
     crate::engine::project::validate_level_assets(level, catalog)?;
     crate::engine::scripting::check_level(level)?;
     crate::engine::resources::checkpoint()

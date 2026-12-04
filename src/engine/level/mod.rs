@@ -17,6 +17,7 @@ pub use runtime_collision::{
 pub(crate) use runtime_collision::{MeshClearance, PhysicalPatch};
 pub(crate) mod structure;
 mod water_motion;
+pub(crate) mod zombie_horde;
 pub use water_motion::WaterMotionDef;
 
 use serde::{Deserialize, Serialize};
@@ -4106,6 +4107,9 @@ impl TryFrom<u8> for GlassFrosting {
 /// A cutout through a wall's thickness: doorway, window, passage, vent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WallOpeningDef {
+    /// Level-owned Zombie Horde designation on this specific opening.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub horde_entry: Option<zombie_horde::WindowEntry>,
     #[serde(default, skip_serializing_if = "OpeningShape::is_rectangle")]
     pub shape: OpeningShape,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -7805,6 +7809,9 @@ pub struct LevelDef {
     /// Copied rules identity and movement override; absent on legacy maps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game_mode: Option<crate::engine::game_mode::ModeInfo>,
+    /// Authored placements and links belong to this level, outside portable mode rules.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zombie_horde_spawns: Vec<zombie_horde::Spawn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encounter: Option<crate::engine::entities::encounter::EncounterDef>,
     /// Map-dependent inventory; tools remain distinct from carried physics props.
