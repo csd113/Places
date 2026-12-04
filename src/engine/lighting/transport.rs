@@ -58,6 +58,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 mod alpha;
 mod bvh;
+#[cfg(target_os = "macos")]
+pub(crate) mod metal_bake;
 pub(crate) mod probe_audit;
 pub mod runtime_visibility;
 mod surface_cache;
@@ -816,6 +818,35 @@ impl TransportEmitter {
         attenuation: [f32; 3],
         taps: DirectEmitterTaps,
     ) -> (u64, usize) {
+        self.accumulate_direct_with(
+            prepared,
+            scene,
+            accumulator,
+            point,
+            ray_origin,
+            normal,
+            attenuation,
+            taps,
+            &mut |origin, sample| scene.transmittance(origin, sample),
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Only the coarse finite visibility callback varies; emitter accumulation and fine taps remain canonical."
+    )]
+    fn accumulate_direct_with(
+        &self,
+        prepared: &PreparedEmitter,
+        scene: &TransportScene,
+        accumulator: &mut Accumulator,
+        point: [f32; 3],
+        ray_origin: [f32; 3],
+        normal: Option<[f32; 3]>,
+        attenuation: [f32; 3],
+        taps: DirectEmitterTaps,
+        coarse_visibility: &mut impl FnMut([f32; 3], [f32; 3]) -> f32,
+    ) -> (u64, usize) {
         let Some((samples, strength)) = self.direct_support(prepared, point, taps.axis()) else {
             return (0, 0);
         };
@@ -830,7 +861,7 @@ impl TransportEmitter {
             let transmissions: [f32; COARSE_RECT_COUNT] = std::array::from_fn(|index| {
                 samples
                     .get(index)
-                    .map_or(0.0, |&sample| scene.transmittance(ray_origin, sample))
+                    .map_or(0.0, |&sample| coarse_visibility(ray_origin, sample))
             });
             let [first, rest @ ..] = transmissions;
             if rest.iter().any(|value| value.to_bits() != first.to_bits()) {
@@ -850,7 +881,13 @@ impl TransportEmitter {
                 .as_ref()
                 .and_then(|transmissions| transmissions.get(index))
                 .copied()
-                .unwrap_or_else(|| scene.transmittance(ray_origin, sample));
+                .unwrap_or_else(|| {
+                    if index < samples.len() {
+                        coarse_visibility(ray_origin, sample)
+                    } else {
+                        scene.transmittance(ray_origin, sample)
+                    }
+                });
             // The original source taps still drive receiver-stencil refinement.
             if index < samples.len() {
                 signature = coverage::visibility_key(signature, index, throughput.to_bits());
@@ -2055,6 +2092,45 @@ impl TransportScene {
         global: bool,
         taps: u8,
     ) -> DirectLightingSample {
+        self.direct_sample_with(receiver, emitters, global, taps, &mut |origin, sample| {
+            self.transmittance(origin, sample)
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn coarse_shadow_segments(
+        &self,
+        receiver: &TransportReceiver,
+        emitters: &[usize],
+        taps: u8,
+        mut visit: impl FnMut([f32; 3], [f32; 3]),
+    ) {
+        for index in emitters {
+            let (Some(emitter), Some(prepared)) = (
+                self.emitters.get(*index),
+                self.prepared_emitters.get(*index),
+            ) else {
+                continue;
+            };
+            if let Some((samples, strength)) =
+                emitter.direct_support(prepared, receiver.position, taps)
+                && strength.is_finite()
+            {
+                for &sample in samples {
+                    visit(receiver.ray_origin, sample);
+                }
+            }
+        }
+    }
+
+    fn direct_sample_with(
+        &self,
+        receiver: &TransportReceiver,
+        emitters: &[usize],
+        global: bool,
+        taps: u8,
+        coarse_visibility: &mut impl FnMut([f32; 3], [f32; 3]) -> f32,
+    ) -> DirectLightingSample {
         let mut result = DirectLightingSample::default();
         for index in emitters {
             let (Some(emitter), Some(prepared)) = (
@@ -2063,7 +2139,7 @@ impl TransportScene {
             ) else {
                 continue;
             };
-            let (signature, rays) = emitter.accumulate_direct(
+            let (signature, rays) = emitter.accumulate_direct_with(
                 prepared,
                 self,
                 &mut result.light,
@@ -2076,6 +2152,7 @@ impl TransportScene {
                 } else {
                     DirectEmitterTaps::Standard(taps)
                 },
+                coarse_visibility,
             );
             result.visibility =
                 coverage::visibility_key(result.visibility, *index, 0) ^ signature.rotate_left(7);
@@ -2248,24 +2325,8 @@ impl TransportScene {
     /// lying on its own face does not shadow itself after ray normalization.
     #[must_use]
     pub fn occluded(&self, a: [f32; 3], b: [f32; 3]) -> bool {
-        let direction = sub(b, a);
-        let distance = length(direction);
-        if !distance.is_finite() || distance <= RAY_EPS_M {
-            return false;
-        }
-        let unit = scale(direction, 1.0 / distance);
-        let endpoint_scale = b
-            .iter()
-            .fold(distance.max(1.0), |scale, value| scale.max(value.abs()));
-        #[expect(
-            clippy::suboptimal_flops,
-            reason = "The endpoint guard rounds the offset before subtraction to preserve ray acceptance at the segment end."
-        )]
-        let max_t = distance - SURFACE_OFFSET_M * endpoint_scale;
-        if max_t <= 0.0 {
-            return false;
-        }
-        self.any_hit(a, unit, max_t)
+        ShadowSegment::between(a, b)
+            .is_some_and(|ray| self.any_hit(ray.origin, ray.direction, ray.limit))
     }
 
     /// Any triangle hit along `origin + t * direction` for `t` in
@@ -5543,6 +5604,38 @@ fn point_box_distance_squared(point: [f32; 3], min: [f32; 3], max: [f32; 3]) -> 
         sum += delta * delta;
     }
     sum
+}
+
+/// The precise finite input shared by the CPU shadow ray and hardware candidates.
+#[derive(Clone, Copy)]
+struct ShadowSegment {
+    origin: [f32; 3],
+    direction: [f32; 3],
+    limit: f32,
+}
+
+impl ShadowSegment {
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "The endpoint guard preserves the CPU segment's separate rounding before subtraction."
+    )]
+    fn between(origin: [f32; 3], endpoint: [f32; 3]) -> Option<Self> {
+        let direction = sub(endpoint, origin);
+        let distance = length(direction);
+        if !distance.is_finite() || distance <= RAY_EPS_M {
+            return None;
+        }
+        let unit = scale(direction, 1.0 / distance);
+        let endpoint_scale = endpoint
+            .iter()
+            .fold(distance.max(1.0), |scale, value| scale.max(value.abs()));
+        let limit = distance - SURFACE_OFFSET_M * endpoint_scale;
+        (limit > 0.0).then_some(Self {
+            origin,
+            direction: unit,
+            limit,
+        })
+    }
 }
 
 /// Double-sided watertight ray/triangle test. Translate before projecting onto
