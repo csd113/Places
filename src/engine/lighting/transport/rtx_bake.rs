@@ -59,6 +59,14 @@ pub(super) struct DiffuseReport {
     pub(super) hits: u64,
     pub(super) misses: u64,
     pub(super) shadow_and_connectivity_rays: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) probe_compression: Option<ProbeCompressionReport>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub(super) struct ProbeCompressionReport {
+    pub(super) gpu_pairs: u32,
+    pub(super) milliseconds: f64,
 }
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
@@ -230,6 +238,12 @@ impl RtxBakeReport {
         .find_map(|reasons| reasons.first().map(String::as_str))
         .or(self.fallback_reason.as_deref())
         .or_else(|| {
+            self.probes
+                .iter()
+                .any(|pass| pass.probe_compression.as_ref().is_none_or(|stage| stage.gpu_pairs == 0))
+                .then_some("RTX probes have incomplete GPU compression receipts")
+        })
+        .or_else(|| {
             (self.full_direct.is_empty()
                 || self.full_direct.len() != self.indirect.len()
                 || self.full_direct.len() != self.surface_post.len()
@@ -296,7 +310,7 @@ impl RtxBakeReport {
 }
 
 const METAL_FULL_PENDING: &str = "CPU lighting remains in receiver and material preparation, \
-    probe clearance and compression, and vertex relighting";
+    probe clearance and targets, and vertex relighting";
 
 /// Check the native Full pipeline before refusing publication from CPU-backed preparation.
 #[cfg(target_os = "macos")]
