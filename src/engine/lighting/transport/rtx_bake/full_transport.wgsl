@@ -840,6 +840,31 @@ fn probe(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_inde
     }
 }
 
+fn compress_probe(value: Light) -> SurfaceTexel {
+    // Preserve the channel order and neutral reserved axis of the saved format.
+    var direction = vec3(0.0);
+    direction += value.red.xyz;
+    direction += value.green.xyz;
+    direction += value.blue.xyz;
+    return SurfaceTexel(vec4(value.irradiance.xyz, 0.5), vec4(direction, 0.5));
+}
+
+@compute @workgroup_size(64)
+fn compress_probes(@builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32) {
+    let count = params.dispatch.y;
+    if id.x >= count {
+        return;
+    }
+    let source = params.dispatch.x + id.x;
+    let destination = 2u * id.x;
+    filtered[destination] = compress_probe(previous[source]);
+    filtered[destination + 1u] = compress_probe(direct_tile[source]);
+    if lane == 0u {
+        atomicAdd(&counters[0], min(64u, count - id.x));
+    }
+}
+
 fn sum_channels(color: vec3<f32>) -> f32 {
     return color.x + color.y + color.z;
 }

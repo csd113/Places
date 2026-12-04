@@ -1,14 +1,44 @@
 //! Irradiance probes use the same GPU secondary lighting and chart cache as
 //! the surface diffuse solve. Host placement and the saved probe format stay shared.
 use super::super::super::{
-    BakedProbe, PROBE_BAKE_RAYS, ProbeLattice, ProbeLighting, ProbeSample, compress,
+    BakedProbe, LightmapTexel, PROBE_BAKE_RAYS, ProbeLattice, ProbeLighting, ProbeSample,
     probe_direction,
 };
+use super::super::ProbeCompressionReport;
 use super::{
-    Accumulator, AtomicBool, Compute, DiffuseReport, GpuLight, GpuReceiver, Instant, Ordering,
-    Parameters, RECEIVERS_PER_DISPATCH, RtxBakeReport, SceneData, TransportScene, Zeroable,
-    assign_counts, elapsed_ms, index, vector,
+    AtomicBool, Compute, DiffuseReport, GpuLight, GpuReceiver, Instant, Ordering, Parameters, Pod,
+    RECEIVERS_PER_DISPATCH, RtxBakeReport, SceneData, TransportScene, Usage, Zeroable,
+    assign_counts, buffer_binding, bytes, device, elapsed_ms, index, map_copies,
+    transport_pipeline, vector, xyz,
 };
+
+const COMPRESSION_WORKGROUP_SIZE: u32 = 64;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct CompressedProbe {
+    irradiance: [f32; 4],
+    moment: [f32; 4],
+}
+
+impl From<CompressedProbe> for LightmapTexel {
+    fn from(probe: CompressedProbe) -> Self {
+        let [_, _, _, axis_x] = probe.irradiance;
+        let [_, _, _, axis_y] = probe.moment;
+        Self {
+            irradiance: xyz(probe.irradiance),
+            direction: xyz(probe.moment),
+            axis: [axis_x, axis_y],
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct CompressedProbePair {
+    ambient: CompressedProbe,
+    local_direct: CompressedProbe,
+}
 
 pub(in super::super::super) fn solve(
     scene: &TransportScene,
@@ -58,9 +88,13 @@ pub(in super::super::super) fn solve(
         compute.dispatch(&params, group)?;
     }
     stats.dispatch_ms = elapsed_ms(start_dispatch);
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err("GPU probe compression cancelled".into());
+    }
+    // The compact readback includes on-device compression of both fields.
     let readback = Instant::now();
-    let baked = compute.download::<GpuLight>(&compute.total)?;
-    let selected_lights = compute.download::<GpuLight>(&compute.auxiliary)?;
+    let (baked, compression) = compress_fields(&compute, first, count)?;
+    stats.probe_compression = Some(compression);
     assign_counts(&compute.download::<u32>(&compute.counters)?, &mut stats)?;
     stats.readback_ms = elapsed_ms(readback);
     if stats.gpu_rays != u64::try_from(stats.receiver_rays).unwrap_or(u64::MAX)
@@ -70,11 +104,9 @@ pub(in super::super::super) fn solve(
     }
     let output = baked
         .into_iter()
-        .zip(selected_lights)
-        .zip(receivers)
-        .skip(first)
-        .map(|((light, sidecar), receiver)| {
-            let texel = compress(&Accumulator::from(light));
+        .zip(receivers.into_iter().skip(first))
+        .map(|(pair, receiver)| {
+            let texel = LightmapTexel::from(pair.ambient);
             let sample = ProbeSample {
                 irradiance: texel.irradiance,
                 direction: texel.direction,
@@ -84,7 +116,7 @@ pub(in super::super::super) fn solve(
             (
                 sample,
                 super::xyz(receiver.attenuation),
-                compress(&Accumulator::from(sidecar)),
+                LightmapTexel::from(pair.local_direct),
                 None,
             )
         })
@@ -97,6 +129,122 @@ pub(in super::super::super) fn solve(
         return Err("RTX probes failed finite-light validation".into());
     }
     Ok((output, stats))
+}
+
+fn compress_fields(
+    compute: &Compute,
+    first: usize,
+    count: u32,
+) -> Result<(Vec<CompressedProbePair>, ProbeCompressionReport), String> {
+    let started = Instant::now();
+    let count_usize = usize::try_from(count).map_err(|error| error.to_string())?;
+    let end = first
+        .checked_add(count_usize)
+        .ok_or("GPU probe range overflow")?;
+    let input_bytes = bytes::<GpuLight>(end);
+    let groups = count.div_ceil(COMPRESSION_WORKGROUP_SIZE);
+    if count == 0
+        || input_bytes > compute.total.size()
+        || input_bytes > compute.auxiliary.size()
+        || groups > compute.device.limits().max_compute_workgroups_per_dimension
+    {
+        return Err("GPU probe compression range is unavailable".into());
+    }
+
+    let size = bytes::<CompressedProbePair>(count_usize);
+    let counter_size = bytes::<u32>(1);
+    let gpu = &compute.device;
+    let queue = &compute.queue;
+    device::check_storage(
+        gpu,
+        "probe compression",
+        &[
+            ("compressed probe pairs", size),
+            ("pair count", counter_size),
+        ],
+        size.saturating_add(counter_size),
+    )?;
+    let params = Parameters {
+        dispatch: [index(first)?, count, 0, 0],
+        ..Parameters::default()
+    };
+    let memory = gpu.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let validation = gpu.push_error_scope(wgpu::ErrorFilter::Validation);
+    let pipeline = transport_pipeline(gpu, "compress_probes");
+    let compressed = device::storage(
+        gpu,
+        size,
+        "Compressed probe pairs",
+        Usage::STORAGE | Usage::COPY_SRC,
+    );
+    let pairs = device::storage(
+        gpu,
+        counter_size,
+        "Compressed probe count",
+        Usage::STORAGE | Usage::COPY_SRC,
+    );
+    let layout = pipeline.get_bind_group_layout(0);
+    let group = gpu.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Probe compression"),
+        layout: &layout,
+        entries: &[
+            buffer_binding(3, &compute.total),
+            buffer_binding(5, &compute.params),
+            buffer_binding(6, &pairs),
+            buffer_binding(9, &compressed),
+            buffer_binding(10, &compute.auxiliary),
+        ],
+    });
+    queue.write_buffer(&compute.params, 0, bytemuck::bytes_of(&params));
+    let mut encoder = gpu.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(groups, 1, 1);
+    }
+    let _submitted = queue.submit([encoder.finish()]);
+    let validation_error = pollster::block_on(validation.pop());
+    let memory_error = pollster::block_on(memory.pop());
+    if let Some(error) = validation_error.or(memory_error) {
+        return Err(error.to_string());
+    }
+    let (output, gpu_pairs) = map_copies(
+        gpu,
+        queue,
+        &[(&compressed, size), (&pairs, counter_size)],
+        |mapped| read_compressed(mapped, size, count),
+    )?;
+    if compute.failed.load(Ordering::Relaxed) {
+        return Err("GPU device failed during probe compression".into());
+    }
+    Ok((
+        output,
+        ProbeCompressionReport {
+            gpu_pairs,
+            milliseconds: elapsed_ms(started),
+        },
+    ))
+}
+
+fn read_compressed(
+    mapped: &[u8],
+    output_bytes: u64,
+    expected: u32,
+) -> Result<(Vec<CompressedProbePair>, u32), String> {
+    let split = usize::try_from(output_bytes).map_err(|error| error.to_string())?;
+    let (packed, counter) = mapped
+        .split_at_checked(split)
+        .ok_or("GPU probe compression readback was incomplete")?;
+    let gpu_pairs = *bytemuck::try_from_bytes::<u32>(counter).map_err(|error| error.to_string())?;
+    if gpu_pairs != expected {
+        return Err(format!(
+            "GPU probe compression wrote {gpu_pairs} of {expected} pairs"
+        ));
+    }
+    let values = bytemuck::try_cast_slice::<u8, CompressedProbePair>(packed)
+        .map_err(|error| error.to_string())?;
+    Ok((values.to_vec(), gpu_pairs))
 }
 
 fn append_probe_receivers(
