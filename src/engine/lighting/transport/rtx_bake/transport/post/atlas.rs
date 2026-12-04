@@ -40,6 +40,10 @@ pub(in crate::engine::lighting) fn assemble_resident_atlas(
     let cached =
         key(solved).and_then(|key| RESIDENT.with(|buffers| buffers.borrow_mut().remove(&key)));
     let Some(resident) = cached else {
+        report
+            .atlas_fallbacks
+            .push("missing resident RTX post layer".into());
+        record(report);
         if full_transport_required() {
             crate::engine::logging::warn("[bake-rtx-atlas] missing required resident post layer");
             return Err(LightmapFailure::RtxRequired);

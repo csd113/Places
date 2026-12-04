@@ -57,6 +57,7 @@ fn write_fixture(
             capture_probes: true,
             probe_sky_sha256: None,
             compact: false,
+            full_bake_backend: None,
         })
         .map_err(|e| e.to_string())?;
         let blob = hash::blob_name(&inputs, ".record");

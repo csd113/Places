@@ -1,5 +1,5 @@
-//! Compiler-scoped opt-in for opaque hardware visibility. Publishing is
-//! still owned by the map compiler. No runtime renderer state is used.
+//! Compiler-scoped Vulkan ray queries and Full bake diagnostics. The live
+//! renderer and editor previews do not select this backend.
 use std::cell::RefCell;
 
 #[cfg(target_os = "windows")]
@@ -44,12 +44,82 @@ pub(super) struct DiffuseReport {
     pub(super) shadow_and_connectivity_rays: u64,
 }
 
-/// Receipt for the optional Full direct-light backend, independent of the
-/// serialized lighting format and of the reflection probe renderer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BakeBackend {
+    Auto,
+    Cpu,
+    Rtx,
+    RtxUnchecked,
+    RtxFull,
+    RtxFullRequired,
+}
+
+impl BakeBackend {
+    pub(crate) fn selected() -> Result<Self, String> {
+        match std::env::var("PLACES_BAKE_BACKEND").as_deref() {
+            Ok("" | "auto") | Err(std::env::VarError::NotPresent) => Ok(Self::Auto),
+            Ok("cpu") => Ok(Self::Cpu),
+            Ok("rtx") => Ok(Self::Rtx),
+            Ok("rtx-unchecked") => Ok(Self::RtxUnchecked),
+            Ok("rtx-full") => Ok(Self::RtxFull),
+            Ok("rtx-full-required") => Ok(Self::RtxFullRequired),
+            Ok(value) => Err(format!("unknown PLACES_BAKE_BACKEND value: {value}")),
+            Err(error) => Err(format!("could not read PLACES_BAKE_BACKEND: {error}")),
+        }
+    }
+
+    pub(crate) const fn cache_key(self) -> &'static str {
+        match self {
+            Self::Auto if cfg!(target_os = "windows") => "auto-windows-vulkan",
+            Self::Auto => "auto-cpu-platform",
+            Self::Cpu => "cpu",
+            Self::Rtx => "rtx",
+            Self::RtxUnchecked => "rtx-unchecked",
+            Self::RtxFull => "rtx-full",
+            Self::RtxFullRequired => "rtx-full-required",
+        }
+    }
+}
+
+/// Actual result of a Full lighting build or reuse decision.
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LightingBakeBackend {
+    Cpu,
+    #[default]
+    CpuFallback,
+    #[serde(rename = "vulkan-rtx-ray-query-full")]
+    RtxFull,
+    #[serde(rename = "vulkan-rtx-ray-query-full+cpu")]
+    RtxFullWithCpu,
+    #[serde(rename = "vulkan-rtx-ray-query+cpu")]
+    RtxChecked,
+    #[serde(rename = "vulkan-rtx-ray-query-unchecked+cpu")]
+    RtxUnchecked,
+    NoLightmaps,
+    Reused,
+}
+
+impl LightingBakeBackend {
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Cpu => "CPU",
+            Self::CpuFallback => "CPU fallback",
+            Self::RtxFull => "RTX GPU",
+            Self::RtxFullWithCpu => "RTX GPU with CPU fallback",
+            Self::RtxChecked => "RTX checked + CPU",
+            Self::RtxUnchecked => "RTX unchecked direct + CPU",
+            Self::NoLightmaps => "no lightmap charts",
+            Self::Reused => "reused lighting",
+        }
+    }
+}
+
+/// Hardware attempt and its fallback diagnostics for a fresh Full build.
 #[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct RtxBakeReport {
-    backend_used: String,
+    backend_used: LightingBakeBackend,
     pub(super) unchecked: bool,
     pub(super) full_transport: bool,
     require_full: bool,
@@ -63,6 +133,8 @@ pub struct RtxBakeReport {
     pub(super) surface_post_fallbacks: Vec<String>,
     pub(super) atlases: Vec<AtlasReport>,
     pub(super) atlas_fallbacks: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    reflection_prefilter_fallbacks: Vec<String>,
     fallback_reason: Option<String>,
     adapter: Option<String>,
     device_and_pipeline_ms: f64,
@@ -95,8 +167,8 @@ pub struct RtxBakeReport {
 }
 
 impl RtxBakeReport {
-    pub(crate) fn required_failure(&self) -> Option<&str> {
-        if !self.require_full {
+    pub(crate) fn full_transport_failure(&self) -> Option<&str> {
+        if !self.full_transport {
             return None;
         }
         [
@@ -110,20 +182,67 @@ impl RtxBakeReport {
         .find_map(|reasons| reasons.first().map(String::as_str))
         .or(self.fallback_reason.as_deref())
         .or_else(|| {
-            (self.backend_used != "vulkan-rtx-ray-query-full"
-                || self.full_direct.is_empty()
+            (self.full_direct.is_empty()
                 || self.full_direct.len() != self.surface_post.len()
                 || self.surface_post.len() != self.atlases.len())
             .then_some("RTX direct, surface post and atlas receipts do not cover the same layers")
         })
+        .or_else(|| {
+            let traced = self.full_direct.iter().any(|layer| layer.rays > 0)
+                || self
+                    .diffuse
+                    .iter()
+                    .chain(&self.probes)
+                    .any(|pass| pass.gpu_rays > 0)
+                || self
+                    .surface_post
+                    .iter()
+                    .any(|pass| pass.denoise_rays > 0 || pass.fill_rays > 0);
+            (!traced).then_some("RTX Full lighting traced no hardware rays")
+        })
+    }
+
+    pub(crate) fn finish_full_transport(&mut self) {
+        if self.full_transport {
+            self.backend_used = if self.full_transport_failure().is_none() {
+                LightingBakeBackend::RtxFull
+            } else if !self.full_direct.is_empty()
+                || !self.diffuse.is_empty()
+                || !self.probes.is_empty()
+                || !self.surface_post.is_empty()
+            {
+                LightingBakeBackend::RtxFullWithCpu
+            } else if matches!(
+                self.backend_used,
+                LightingBakeBackend::RtxChecked | LightingBakeBackend::RtxUnchecked
+            ) {
+                self.backend_used
+            } else {
+                LightingBakeBackend::CpuFallback
+            };
+        }
+    }
+
+    pub(crate) fn record_cpu_rebuild(&mut self, reason: String) {
+        self.backend_used = LightingBakeBackend::CpuFallback;
+        self.fallback_reason = Some(reason);
+    }
+
+    pub(crate) fn record_reflection_fallback(&mut self, quality: &str, error: &str) {
+        self.backend_used = LightingBakeBackend::RtxFullWithCpu;
+        self.reflection_prefilter_fallbacks
+            .push(format!("{quality}: {error}"));
+    }
+
+    pub(crate) const fn backend_used(&self) -> LightingBakeBackend {
+        self.backend_used
     }
 
     pub(crate) const fn used_full_gpu(&self) -> bool {
-        self.full_transport
-            && (!self.full_direct.is_empty()
-                || !self.diffuse.is_empty()
-                || !self.probes.is_empty()
-                || !self.surface_post.is_empty())
+        matches!(
+            self.backend_used,
+            LightingBakeBackend::RtxFull | LightingBakeBackend::RtxFullWithCpu
+        )
     }
 }
 
@@ -157,35 +276,29 @@ impl Drop for Restore {
     }
 }
 
-pub fn full_required_selected() -> bool {
-    std::env::var("PLACES_BAKE_BACKEND").as_deref() == Ok("rtx-full-required")
-}
-
-/// Activate the experimental backend only within a single compiler Full build.
-/// The environment toggle is never consulted by the live renderer or preview.
+/// Scope hardware state to one attempt at a compiler Full lightmap fill.
 pub fn with_full_request<T>(
+    backend: BakeBackend,
     full: bool,
     operation: impl FnOnce() -> T,
 ) -> (T, Option<RtxBakeReport>) {
-    if !full {
+    if !full || (backend == BakeBackend::Auto && !cfg!(target_os = "windows")) {
         return (operation(), None);
     }
-    let requested = std::env::var("PLACES_BAKE_BACKEND");
-    let require_full = requested.as_deref() == Ok("rtx-full-required");
-    let (unchecked, full_transport) = match requested.as_deref() {
-        Ok("rtx") => (false, false),
-        Ok("rtx-unchecked") => (true, false),
-        Ok("rtx-full" | "rtx-full-required") => (true, true),
-        _ => return (operation(), None),
+    let (unchecked, full_transport, require_full) = match backend {
+        BakeBackend::Auto | BakeBackend::RtxFullRequired => (true, true, true),
+        BakeBackend::RtxFull => (true, true, false),
+        BakeBackend::RtxUnchecked => (true, false, false),
+        BakeBackend::Rtx => (false, false, false),
+        BakeBackend::Cpu => return (operation(), None),
     };
     let reason = if cfg!(target_os = "windows") {
         "no eligible Full base-direct stencil"
     } else {
-        "the experimental hardware lightmap path is only enabled on Windows"
+        "Vulkan RTX lightmap baking is only enabled on Windows"
     };
     let restore = Restore(ACTIVE.with(|state| {
         state.replace(Some(RtxBakeReport {
-            backend_used: "cpu-fallback".into(),
             unchecked,
             full_transport,
             require_full,
@@ -247,7 +360,6 @@ pub(super) fn used_full_surface_transport() -> bool {
 pub(super) fn record_gpu_direct(stats: DirectReport) {
     ACTIVE.with(|state| {
         if let Some(report) = state.borrow_mut().as_mut() {
-            report.backend_used = "vulkan-rtx-ray-query-full".into();
             report.fallback_reason = None;
             report.full_direct.push(stats);
         }
@@ -257,7 +369,7 @@ pub(super) fn record_gpu_direct(stats: DirectReport) {
 #[cfg(target_os = "windows")]
 impl RtxBakeReport {
     pub(super) fn fallback(&mut self, reason: impl Into<String>) {
-        self.backend_used = "cpu-fallback".into();
+        self.backend_used = LightingBakeBackend::CpuFallback;
         self.fallback_reason = Some(reason.into());
         // Partial work was abandoned. No ray from it contributed to the output.
         self.certified_blockers = 0;
@@ -274,12 +386,12 @@ impl RtxBakeReport {
                 .saturating_add(self.accepted_gpu_misses)
                 > 0
         {
-            self.backend_used = "vulkan-rtx-ray-query-unchecked+cpu".into();
+            self.backend_used = LightingBakeBackend::RtxUnchecked;
             self.fallback_reason = None;
         } else if self.certified_blockers == 0 {
             self.fallback("hardware produced no exact opaque blocker certificates");
         } else {
-            self.backend_used = "vulkan-rtx-ray-query+cpu".into();
+            self.backend_used = LightingBakeBackend::RtxChecked;
             self.fallback_reason = None;
         }
     }

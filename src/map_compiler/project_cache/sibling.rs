@@ -127,11 +127,13 @@ fn verify_current_inputs(
     let mut warnings = Vec::new();
     let dependencies = compiler::collect_dependencies(level, assets, &mut warnings)?;
     compiler::validate_appearance_textures(level, catalog, assets.root())?;
-    let inputs = compiler::build_inputs(level, assets, &dependencies, &source_hash, request)?;
+    let backend = compiler::select_bake_backend(request)?;
+    let inputs =
+        compiler::build_inputs(level, assets, &dependencies, &source_hash, request, backend)?;
     if previous != inputs || manifest.dependencies != dependencies || !warnings.is_empty() {
         return Err("Compiler provenance or asset dependencies changed".into());
     }
-    let fingerprint = compiler::fingerprint_with_build_inputs(
+    let fingerprint = compiler::package_fingerprint(
         &compiler::fingerprint(&source_hash, &request.variants, &dependencies),
         &inputs,
     );
