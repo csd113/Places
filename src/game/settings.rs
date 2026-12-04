@@ -500,6 +500,8 @@ pub struct Settings {
     pub player_colour: super::player_colour::PlayerColour,
     /// Name shared with players who search for this game's local host.
     pub multiplayer_name: PlayerName,
+    /// Keep freshly downloaded LAN maps after leaving the session.
+    pub keep_downloaded_maps: bool,
     pub bindings: KeyBindings,
     #[serde(default = "default_look_speed_h")]
     pub look_speed_h: f32, // deg/s
@@ -726,6 +728,7 @@ impl Default for Settings {
         Self {
             player_colour: super::player_colour::PlayerColour::default(),
             multiplayer_name: PlayerName::default(),
+            keep_downloaded_maps: true,
             bindings: KeyBindings::default(),
             look_speed_h: default_look_speed_h(),
             look_speed_v: default_look_speed_v(),

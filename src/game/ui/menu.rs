@@ -461,12 +461,12 @@ fn settings_layout(
     let visible = total.min(SETTINGS_VISIBLE_ROWS);
     let offset = visible_offset(ui.settings_scroll, ui.settings_idx, total, visible);
     let height = if ui.settings_page == SettingsPage::Root {
-        22.0
+        18.0
     } else {
         16.0
     };
     let spacing = if ui.settings_page == SettingsPage::Root {
-        23.0
+        19.0
     } else {
         17.0
     };
@@ -496,6 +496,7 @@ fn settings_layout(
             | SettingsRowKind::Advanced
             | SettingsRowKind::Binding(_)
             | SettingsRowKind::MultiplayerName
+            | SettingsRowKind::KeepDownloadedMaps
             | SettingsRowKind::Open(_)
             | SettingsRowKind::RestoreDefaults
             | SettingsRowKind::Back => true,
@@ -904,10 +905,12 @@ fn description(
                 Some(SettingsRowKind::Open(SettingsPage::Controls)) => {
                     "Key bindings, mouse look and movement."
                 }
-                Some(SettingsRowKind::Open(SettingsPage::Player)) => {
-                    "Your mannequin colour and multiplayer name."
+                Some(SettingsRowKind::Open(SettingsPage::Player)) => "Your mannequin colour.",
+                Some(SettingsRowKind::Open(SettingsPage::Multiplayer)) => {
+                    "Local player name and download preferences."
                 }
                 Some(SettingsRowKind::MultiplayerName) => "Name shown to local players.",
+                Some(SettingsRowKind::KeepDownloadedMaps) => "Applies to future downloads.",
                 Some(SettingsRowKind::RestoreDefaults) => {
                     "Restore all preferences, including audio and controls."
                 }
@@ -1059,6 +1062,7 @@ fn screen_titles(state: AppState, ui: &UiState) -> (&str, &str) {
                 SettingsPage::Display => "Settings / Display",
                 SettingsPage::Audio => "Settings / Audio",
                 SettingsPage::Player => "Settings / Player",
+                SettingsPage::Multiplayer => "Settings / Multiplayer",
                 SettingsPage::Controls => {
                     if ui.settings_idx < 11 {
                         "Key bindings"
