@@ -13,9 +13,11 @@ impl FrameLoop<'_> {
         let Some(game) = games.entries.get(games.selection).cloned() else {
             return;
         };
-        let result = self
-            .multiplayer
-            .start_guest(game, self.settings.multiplayer_name.clone());
+        let result = self.multiplayer.start_guest(
+            game,
+            self.settings.multiplayer_name.clone(),
+            self.settings.player_colour,
+        );
         match result {
             Ok(()) => {
                 self.ui_state.local_games.searching = false;
@@ -111,6 +113,7 @@ impl FrameLoop<'_> {
         {
             session.stop(graceful);
         }
+        self.multiplayer.presence.clear(self.renderer);
     }
 
     pub(super) fn cancel_pending_host_join(&mut self) {
@@ -133,6 +136,7 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn poll_join_session(&mut self) {
+        self.reconcile_local_regroup();
         let stale_load = self
             .multiplayer
             .pending_join
@@ -173,7 +177,9 @@ impl FrameLoop<'_> {
             }
             SessionEvent::Verifying if !stopping => self.show_join_stage(JoinStage::Verifying),
             SessionEvent::Package(package) if !stopping => self.load_join_package(*package),
-            SessionEvent::Connected(name) if !stopping => {
+            SessionEvent::Connected(peer) if !stopping => {
+                let name = peer.name.clone();
+                self.multiplayer.presence.peer = Some(peer);
                 self.ui_state.local_host_status = match role {
                     Role::Host => LocalHostStatus::Hosting(name),
                     Role::Guest => {
@@ -183,11 +189,21 @@ impl FrameLoop<'_> {
                     }
                 };
                 logging::info("[multiplayer] local guest joined");
+                self.trace_world("multiplayer_connected");
+            }
+            SessionEvent::Chat(text) if !stopping => {
+                self.multiplayer.presence.chat_received(&text);
+                self.trace_world("multiplayer_chat_received");
+            }
+            SessionEvent::Regroup(member) if !stopping => {
+                self.apply_local_regroup(member.as_deref());
             }
             SessionEvent::Consent(_)
             | SessionEvent::Verifying
             | SessionEvent::Package(_)
-            | SessionEvent::Connected(_) => {}
+            | SessionEvent::Connected(_)
+            | SessionEvent::Chat(_)
+            | SessionEvent::Regroup(_) => {}
         }
     }
 
@@ -233,7 +249,7 @@ impl FrameLoop<'_> {
         }
     }
 
-    fn session_request(&self, command: Command) -> Result<(), String> {
+    pub(super) fn session_request(&self, command: Command) -> Result<(), String> {
         self.multiplayer
             .session
             .as_ref()
@@ -243,8 +259,10 @@ impl FrameLoop<'_> {
 
     fn local_session_ended(&mut self, role: Role, stopping: bool, result: Result<(), String>) {
         self.multiplayer.session = None;
+        let traveling_guest = role == Role::Guest && self.multiplayer.presence.travel.is_some();
+        self.multiplayer.presence.clear(self.renderer);
         let was_loading = self.multiplayer.pending_join.take().is_some();
-        if was_loading && self.load_intent.is_some() {
+        if (was_loading || traveling_guest) && self.load_intent.is_some() {
             self.cancel_loading();
         }
         match role {
@@ -275,6 +293,17 @@ impl FrameLoop<'_> {
         }
     }
 
+    pub(super) fn local_gameplay_error(&mut self, error: String) {
+        let guest = self.is_local_guest();
+        self.stop_local_session(false);
+        if guest {
+            self.local_guest_offline(error);
+        } else {
+            self.ui_state.local_host_status = LocalHostStatus::Open;
+            logging::warn(format!("[multiplayer] {error}"));
+        }
+    }
+
     fn local_guest_offline(&mut self, notice: String) {
         self.close_local_games();
         if self.multiplayer.active_temporary().is_some() {
@@ -302,13 +331,19 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn discard_local_end_notice(&mut self, generation: u64) {
+        drop(self.take_local_end_notice(generation));
+    }
+
+    pub(super) fn take_local_end_notice(&mut self, generation: u64) -> Option<String> {
         if self
             .multiplayer
             .end_notice
             .as_ref()
             .is_some_and(|(expected, _)| *expected == generation)
         {
-            self.multiplayer.end_notice = None;
+            self.multiplayer.end_notice.take().map(|(_, notice)| notice)
+        } else {
+            None
         }
     }
 

@@ -52,12 +52,64 @@ enum Life {
 pub struct PlayerModel {
     serial: Option<(u64, u64)>,
     spawned: bool,
-    scale: f32,
-    anchor: Vec3,
+    pose: MannequinFit,
     colour: Option<PlayerColour>,
     life: Life,
     head: Option<Mat4>,
     camera: Option<RenderCamera>,
+}
+
+#[derive(Default)]
+pub(super) struct MannequinFit {
+    scale: f32,
+    anchor: Vec3,
+}
+
+impl MannequinFit {
+    pub(super) fn spawn(
+        renderer: &mut Renderer,
+        id: &str,
+        feet: Vec3,
+        facing: f32,
+    ) -> Result<Self, String> {
+        let info = renderer.runtime_model_info("mannequin")?;
+        let [x0, y0, z0] = info.bounds.0;
+        let [x1, y1, z1] = info.bounds.1;
+        let height = y1 - y0;
+        if !height.is_finite() || height <= 0.0 {
+            return Err("The player mannequin has invalid measured bounds".into());
+        }
+        let scale = crate::engine::collision::PLAYER_HEIGHT / height;
+        if !(0.25..=3.0).contains(&scale) {
+            return Err("The player mannequin is outside the supported humanoid scale".into());
+        }
+        let fit = Self {
+            scale,
+            anchor: Vec3::new(
+                f32::midpoint(x0, x1) * scale,
+                y0 * scale,
+                f32::midpoint(z0, z1) * scale,
+            ),
+        };
+        let (position, yaw) = fit.world_pose(feet, facing);
+        renderer.spawn_runtime_character(
+            id,
+            "mannequin",
+            position.to_array(),
+            yaw.to_degrees(),
+            fit.scale,
+        )?;
+        Ok(fit)
+    }
+
+    pub(super) fn world_pose(&self, feet: Vec3, facing: f32) -> (Vec3, f32) {
+        let yaw = std::f32::consts::PI - facing;
+        let anchor = Quat::from_rotation_y(yaw).mul_vec3(self.anchor);
+        (
+            Vec3::new(feet.x - anchor.x, feet.y - anchor.y, feet.z - anchor.z),
+            yaw,
+        )
+    }
 }
 
 impl PlayerModel {
@@ -70,46 +122,14 @@ impl PlayerModel {
     }
 
     fn spawn(&mut self, game: &Game, renderer: &mut Renderer) -> Result<(), String> {
-        let info = renderer.runtime_model_info("mannequin")?;
-        let [x0, y0, z0] = info.bounds.0;
-        let [x1, y1, z1] = info.bounds.1;
-        let height = y1 - y0;
-        if !height.is_finite() || height <= 0.0 {
-            return Err("The player mannequin has invalid measured bounds".into());
-        }
-        self.scale = crate::engine::collision::PLAYER_HEIGHT / height;
-        if !(0.25..=3.0).contains(&self.scale) {
-            return Err("The player mannequin is outside the supported humanoid scale".into());
-        }
-        self.anchor = Vec3::new(
-            f32::midpoint(x0, x1) * self.scale,
-            y0 * self.scale,
-            f32::midpoint(z0, z1) * self.scale,
-        );
-        let (position, yaw) = self.pose(game);
-        renderer.spawn_runtime_character(
-            PLAYER_MODEL_ID,
-            "mannequin",
-            position.to_array(),
-            yaw.to_degrees(),
-            self.scale,
-        )?;
+        self.pose = MannequinFit::spawn(renderer, PLAYER_MODEL_ID, feet(game), game.player_yaw)?;
         self.spawned = true;
         self.colour = None;
         Ok(())
     }
 
     fn pose(&self, game: &Game) -> (Vec3, f32) {
-        let yaw = std::f32::consts::PI - game.player_yaw;
-        let anchor = Quat::from_rotation_y(yaw).mul_vec3(self.anchor);
-        (
-            Vec3::new(
-                game.player_position.x - anchor.x,
-                game.feet_y() - anchor.y,
-                game.player_position.z - anchor.z,
-            ),
-            yaw,
-        )
+        self.pose.world_pose(feet(game), game.player_yaw)
     }
 
     /// Runs before the shared solver. Normal movement retains its own body;
@@ -199,6 +219,14 @@ impl PlayerModel {
     pub fn snapshot(&self) -> serde_json::Value {
         serde_json::json!({"id":PLAYER_MODEL_ID,"model":"mannequin","spawned":self.spawned,"colour":self.colour,"ragdoll":matches!(self.life,Life::Ragdoll(_)),"head":self.head,"camera":self.camera.map(|camera|serde_json::json!({"position":camera.position,"yaw":camera.yaw,"pitch":camera.pitch,"up":camera.up}))})
     }
+}
+
+const fn feet(game: &Game) -> Vec3 {
+    Vec3::new(
+        game.player_position.x,
+        game.feet_y(),
+        game.player_position.z,
+    )
 }
 
 #[cfg(test)]

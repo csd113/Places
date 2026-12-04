@@ -346,6 +346,15 @@ pub fn menu_layout(
                     24.0,
                 ));
             }
+            if ui.local_host_status.can_regroup() {
+                layout.rows.push(row(
+                    PAUSE_ACTION_COUNT,
+                    "Regroup with Host".into(),
+                    String::new(),
+                    row_y(PAUSE_ACTION_COUNT, 30.0, 88.0),
+                    24.0,
+                ));
+            }
         }
         AppState::LevelSelect => level_select_layout(&mut layout, ui),
         AppState::LocalGames => local_games_layout(&mut layout, ui),
@@ -984,6 +993,7 @@ const fn pause_description(ui: &UiState) -> &'static str {
         0 => "Continue from where you paused.",
         1 => "Adjust preferences while your place stays paused.",
         2 => "Leave this visit and choose another place.",
+        4 if ui.local_host_status.can_regroup() => "Travel to the host's current map.",
         _ if matches!(ui.local_host_status, LocalHostStatus::Open) => {
             "Your map is visible in Search for Local Games."
         }

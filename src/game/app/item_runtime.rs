@@ -807,15 +807,7 @@ impl FrameLoop<'_> {
             0.0
         };
         self.advance_tool_strike();
-        if let Err(problem) = self.console_runtime.player_model.sync(
-            self.game,
-            self.settings.player_colour,
-            delta,
-            self.renderer,
-            &mut self.items.world,
-        ) {
-            crate::engine::logging::warn_once("player-model", format!("Player model: {problem}"));
-        }
+        self.sync_player_mannequin(delta);
         let started = Instant::now();
         let context = self.physical_player_context();
         self.items.world.sync_water(&self.game.water);

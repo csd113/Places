@@ -221,7 +221,7 @@ fn pixel_f32(value: u32) -> f32 {
 }
 
 /// Draws one floating label centred at `(x, y)` with a readable backing plate.
-fn draw_world_label(vertices: &mut Vec<Vertex>, text: &str, x: f32, y: f32) {
+pub(super) fn draw_world_label(vertices: &mut Vec<Vertex>, text: &str, x: f32, y: f32) {
     // Reference-space layout arithmetic: fixed, bounded pixel offsets.
     let width = crate::game::ui::text_width(text, LABEL_TEXT_SCALE);
     let left = width.mul_add(-0.5, x);

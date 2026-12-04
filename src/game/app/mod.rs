@@ -13,6 +13,7 @@ mod item_input;
 mod item_runtime;
 mod loading;
 mod local_join;
+mod local_play;
 mod mannequin_bowling;
 mod map_import;
 mod multiplayer;
@@ -1054,6 +1055,7 @@ impl FrameLoop<'_> {
         self.refresh_graphics_status_hint();
         self.refresh_display_status();
         self.reconcile_console();
+        self.reconcile_local_chat();
         self.sync_menu_pointer();
         self.sync_mouse_capture();
         if self.game.frame_count() == 1 {
@@ -1224,6 +1226,7 @@ impl FrameLoop<'_> {
     fn update_world_presentation(&mut self) {
         let player_visual_delta = self.visual_delta_seconds();
         let visual_delta = self.game.scale_world_delta(player_visual_delta);
+        self.sync_local_avatar(player_visual_delta);
         let _representation_synced = self.console_runtime.representation.sync(
             self.renderer,
             Vec3::new(
@@ -1486,30 +1489,23 @@ impl FrameLoop<'_> {
 
     fn start_world_transition(&mut self, transition: &LevelTransition) -> bool {
         let level = transition.level();
-        let Some(entry) = self.current_level.as_ref().and_then(|loaded| {
-            self.level_manager
-                .entries()
-                .iter()
-                .find(|entry| entry.path == loaded.entry.path && entry.id == level)
-                .cloned()
-                .or_else(|| {
-                    self.multiplayer
-                        .joined_archive
-                        .as_ref()
-                        .is_some_and(|archive| archive.path == loaded.entry.path)
-                        .then(|| {
-                            // A downloaded revision may coexist with a different Explore
-                            // package. The loader verifies this member in the active archive.
-                            let mut member = loaded.entry.clone();
-                            level.clone_into(&mut member.id);
-                            member
-                        })
-                })
-        }) else {
+        let source = self.exact_local_destination(level, false).map(|exact| {
+            exact.or_else(|| {
+                let loaded = self.current_level.as_ref()?;
+                self.level_manager
+                    .entries()
+                    .iter()
+                    .find(|entry| entry.path == loaded.entry.path && entry.id == level)
+                    .cloned()
+                    .map(loading::Source::entry)
+            })
+        });
+        let Ok(Some(destination)) = source else {
             self.game.entities_mut().recover_elevators();
-            logging::warn(format!(
-                "Transition destination '{level}' is unavailable in this package"
-            ));
+            let problem = source.err().unwrap_or_else(|| {
+                format!("Transition destination '{level}' is unavailable in this package")
+            });
+            self.elevator_notice(&problem);
             return false;
         };
         match self.game.transition_elevator_arrival(transition) {
@@ -1521,7 +1517,11 @@ impl FrameLoop<'_> {
             }
         }
         self.checkpoints.resume = None;
-        self.try_request_load(loading::Source::entry(entry), LoadIntent::Play)
+        let accepted = self.try_request_load(destination, LoadIntent::Play);
+        if accepted {
+            self.begin_local_travel(level, false);
+        }
+        accepted
     }
 
     /// Applies the entity runtime's render and audio commands.
@@ -2434,7 +2434,9 @@ impl FrameLoop<'_> {
     /// focus change, an OS capture change), and the mode is re-asserted on the
     /// next frame whenever it differs from the desired one.
     fn sync_mouse_capture(&mut self) {
+        let chatting = self.multiplayer.presence.draft.is_some();
         let desired = !self.console.is_open()
+            && !chatting
             && ((self.load_intent.is_none() && self.game.app_state() == AppState::Playing)
                 || self.renderer.transition_frozen())
             && self.window_focused;
@@ -2448,8 +2450,9 @@ impl FrameLoop<'_> {
                 .set_relative_mouse_mode(self.window, desired);
         }
         let text_input = self.video_subsystem.text_input();
-        let wants_text = (self.console.is_open() || self.ui_state.multiplayer_name_draft.is_some())
-            && self.window_focused;
+        let wants_text =
+            (chatting || self.console.is_open() || self.ui_state.multiplayer_name_draft.is_some())
+                && self.window_focused;
         if text_input.is_active(self.window) != wants_text {
             if wants_text {
                 text_input.start(self.window);
@@ -3049,6 +3052,7 @@ impl FrameLoop<'_> {
         }
 
         if self.handle_multiplayer_name_event(event)
+            || self.handle_local_chat(event)
             || self.handle_graphics_key_release(event)
             || self.handle_console_event(event)
             || self.handle_menu_details_key(event)
@@ -3187,6 +3191,7 @@ impl FrameLoop<'_> {
     }
 
     fn handle_outcome_event(&mut self, event: &Event) -> bool {
+        self.reconcile_local_chat();
         if crate::game::input::pressed_key(event) == Some(Keycode::Escape)
             && self.game.app_state() == AppState::Playing
             && self.message.is_none()
@@ -3206,6 +3211,7 @@ impl FrameLoop<'_> {
             && self.game.app_state() == AppState::Playing
             && self.outcome.is_none()
             && self.message.is_none()
+            && self.multiplayer.presence.draft.is_none()
             && !self.gameplay_controls_blocked()
         {
             self.subtitles.guidance_requested = Some(());
@@ -3218,6 +3224,7 @@ impl FrameLoop<'_> {
             && self.message.is_none()
             && self.outcome.is_none()
             && !self.console.is_open()
+            && self.multiplayer.presence.draft.is_none()
             && crate::game::input::pressed_key(event)
                 .is_some_and(|key| self.subtitles.navigate(key, cinematic))
         {
@@ -3423,6 +3430,7 @@ impl FrameLoop<'_> {
                     // A sub-page stepped back to the Settings root.
                 } else {
                     self.game.handle_escape();
+                    self.reconcile_local_regroup();
                 }
             }
         }
@@ -3462,12 +3470,16 @@ impl FrameLoop<'_> {
                 };
             }
             (AppState::Paused, true) => {
-                self.ui_state.pause_menu_idx =
-                    menu_prev(self.ui_state.pause_menu_idx, ui::PAUSE_ACTION_COUNT);
+                self.ui_state.pause_menu_idx = menu_prev(
+                    self.ui_state.pause_menu_idx,
+                    self.ui_state.pause_action_count(),
+                );
             }
             (AppState::Paused, false) => {
-                self.ui_state.pause_menu_idx =
-                    menu_next(self.ui_state.pause_menu_idx, ui::PAUSE_ACTION_COUNT);
+                self.ui_state.pause_menu_idx = menu_next(
+                    self.ui_state.pause_menu_idx,
+                    self.ui_state.pause_action_count(),
+                );
             }
             (AppState::Settings | AppState::PauseSettings, true) => {
                 let count = self
@@ -3605,6 +3617,7 @@ impl FrameLoop<'_> {
     /// field backs every screen's status line.
     fn goto(&mut self, state: AppState) {
         self.close_console();
+        self.close_local_chat();
         if self.load_intent.is_some() && state == AppState::Playing {
             return;
         }
@@ -3637,6 +3650,7 @@ impl FrameLoop<'_> {
             }
         }
         self.game.set_app_state(state);
+        self.reconcile_local_regroup();
     }
 
     fn sync_fixture_state(&mut self) {
@@ -3796,6 +3810,7 @@ impl FrameLoop<'_> {
         }
         self.retry_source = None;
         self.close_console();
+        self.close_local_chat();
         // An outstanding preparation for the same world and effective lightmap
         // quality is promoted instead of restarted: the startup background
         // world must survive the player selecting that same level, and a
@@ -3974,6 +3989,7 @@ impl FrameLoop<'_> {
             && self.checkpoints.resume.is_none()
             && self.multiplayer.pending_join.is_none()
             && self.multiplayer.active_temporary().is_none()
+            && self.multiplayer.presence.travel != Some(id)
             && self.elevator_arrival.is_none()
             && error.can_retry_after_unload())
         .then(|| self.load_source.clone())
@@ -4051,6 +4067,7 @@ impl FrameLoop<'_> {
         self.game.reset_timing();
         self.game.set_app_state(self.load_return_state);
         self.ui_state.clear_status();
+        self.finish_local_travel(self.load_generation);
         self.trace.record("cancel", self.load_generation, "");
         self.trace_world("load_cancelled");
     }
@@ -4108,8 +4125,11 @@ impl FrameLoop<'_> {
                     self.trace
                         .record("cpu_ready", id, &prepared.loaded.level.id);
                     if prepared.lightmaps != self.requested_graphics().lightmaps {
-                        if let Some(source) = self.load_source.clone() {
-                            self.request_load(source, intent);
+                        if let Some(source) = self.load_source.clone()
+                            && self.try_request_load(source, intent)
+                            && self.multiplayer.presence.travel == Some(id)
+                        {
+                            self.multiplayer.presence.travel = Some(self.load_generation);
                         }
                         return;
                     }
@@ -4290,7 +4310,7 @@ impl FrameLoop<'_> {
     /// remembered so the reconciliation does not retry it every frame. A
     /// failed *level* preparation still reveals the previous screen.
     fn recover_from_preparation_failure(&mut self, id: u64, error: &str) {
-        self.discard_local_end_notice(id);
+        let disconnect = self.take_local_end_notice(id);
         self.checkpoints.resume = None;
         let interrupted_play = self.renderer.transition_frozen();
         self.renderer.end_transition();
@@ -4327,6 +4347,11 @@ impl FrameLoop<'_> {
                 ),
                 true,
             );
+        } else if let Some(notice) = disconnect {
+            self.ui_state.set_status(
+                format!("{notice}. Could not load the menu background: {error}"),
+                true,
+            );
         } else {
             self.ui_state
                 .set_status(format!("Could not load level: {error}"), true);
@@ -4350,6 +4375,7 @@ impl FrameLoop<'_> {
         self.game.set_app_state(self.load_return_state);
         self.clear_loading_inputs(graphics);
         self.game.reset_timing();
+        self.finish_local_travel(id);
     }
 
     fn notify_upload(&mut self) -> Result<(), String> {
@@ -4524,7 +4550,7 @@ impl FrameLoop<'_> {
         });
         if let Some(fields) = state.as_object_mut() {
             self.trace_runtime_snapshot_fields(fields);
-            self.trace_health_state(fields);
+            self.trace_gameplay_state(fields);
             drop(fields.insert("crosshair_visible".into(), self.crosshair_visible().into()));
             drop(fields.insert(
                 "crosshair_override".into(),
@@ -4802,6 +4828,7 @@ impl FrameLoop<'_> {
             self.install_loaded_world(pending);
         });
         self.local_world_committed(generation);
+        self.finish_local_travel(generation);
     }
 
     fn install_live_level(
@@ -5034,6 +5061,7 @@ impl FrameLoop<'_> {
             }
             2 => self.goto(AppState::MainMenu),
             3 => self.toggle_local_host(),
+            4 if self.ui_state.local_host_status.can_regroup() => self.request_local_regroup(),
             _ => {}
         }
     }
@@ -5262,6 +5290,15 @@ impl FrameLoop<'_> {
             if show_labels {
                 self.append_play_labels(drawable, cam_pos, cam_yaw, cam_pitch);
                 self.subtitles.append(self.ui_scratch);
+                self.draw_local_play(
+                    render::RenderCamera::new(
+                        cam_pos,
+                        cam_yaw,
+                        cam_pitch,
+                        self.settings.fov_degrees,
+                    ),
+                    drawable,
+                );
             }
             if self.perf_overlay.is_visible() {
                 self.ui_scratch
@@ -5287,7 +5324,10 @@ impl FrameLoop<'_> {
         }
     }
 
-    fn trace_health_state(&self, fields: &mut serde_json::Map<String, serde_json::Value>) {
+    fn trace_gameplay_state(&self, fields: &mut serde_json::Map<String, serde_json::Value>) {
+        if self.multiplayer.presence.peer.is_some() {
+            drop(fields.insert("multiplayer".into(), self.multiplayer.presence.snapshot()));
+        }
         drop(fields.insert(
             "encounter".into(),
             self.game.entities().encounter_snapshot(),

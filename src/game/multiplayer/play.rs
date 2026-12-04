@@ -1,0 +1,263 @@
+//! Bounded gameplay values and archive-scoped peer travel.
+
+use super::{PlayerName, display_character, package::SourceMap};
+use crate::engine::scene::{LocomotionSnapshot, LocomotionState};
+use crate::game::{Game, player_colour::PlayerColour};
+use glam::Vec3;
+use serde::{Deserialize, Serialize};
+use std::time::Instant;
+
+pub(in crate::game) const CHAT_BYTES: usize = 120;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::game) struct ChatText(String);
+
+impl ChatText {
+    pub(in crate::game) fn parse(text: &str) -> Option<Self> {
+        let trimmed = text.trim_matches(' ');
+        (!trimmed.is_empty()
+            && trimmed.len() <= CHAT_BYTES
+            && trimmed.chars().all(display_character))
+        .then(|| Self(trimmed.to_owned()))
+    }
+
+    pub(in crate::game) fn append(draft: &mut String, text: &str) {
+        draft.extend(
+            text.chars()
+                .filter(|ch| display_character(*ch))
+                .take(CHAT_BYTES.saturating_sub(draft.len())),
+        );
+    }
+
+    pub(in crate::game) fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub(super) fn into_string(self) -> String {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Colours {
+    pub(super) host: PlayerColour,
+    pub(super) guest: PlayerColour,
+}
+
+impl Colours {
+    pub(super) fn choose(host: PlayerColour, preferred_guest: PlayerColour) -> Self {
+        let distance = |colour: PlayerColour| {
+            Vec3::from_array(host.linear_rgb())
+                .distance_squared(Vec3::from_array(colour.linear_rgb()))
+        };
+        let guest = if distance(preferred_guest) >= 0.025 {
+            preferred_guest
+        } else {
+            std::iter::successors(Some(host.step(1)), |colour| Some(colour.step(1)))
+                .take(8)
+                .max_by(|a, b| distance(*a).total_cmp(&distance(*b)))
+                .unwrap_or(preferred_guest)
+        };
+        Self { host, guest }
+    }
+}
+
+pub(in crate::game) struct Peer {
+    pub(in crate::game) name: PlayerName,
+    pub(in crate::game) local_colour: PlayerColour,
+    pub(in crate::game) remote_colour: PlayerColour,
+    pub(super) source: SourceMap,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Stance {
+    Idle,
+    Walking,
+    Crouching,
+    CrouchWalking,
+    Airborne,
+    Swimming,
+    SurfaceSwimming,
+}
+
+impl From<LocomotionState> for Stance {
+    fn from(value: LocomotionState) -> Self {
+        match value {
+            LocomotionState::Idle => Self::Idle,
+            LocomotionState::Walking => Self::Walking,
+            LocomotionState::Crouching => Self::Crouching,
+            LocomotionState::CrouchWalking => Self::CrouchWalking,
+            LocomotionState::Airborne => Self::Airborne,
+            LocomotionState::Swimming => Self::Swimming,
+            LocomotionState::SurfaceSwimming => Self::SurfaceSwimming,
+        }
+    }
+}
+
+impl From<Stance> for LocomotionState {
+    fn from(value: Stance) -> Self {
+        match value {
+            Stance::Idle => Self::Idle,
+            Stance::Walking => Self::Walking,
+            Stance::Crouching => Self::Crouching,
+            Stance::CrouchWalking => Self::CrouchWalking,
+            Stance::Airborne => Self::Airborne,
+            Stance::Swimming => Self::Swimming,
+            Stance::SurfaceSwimming => Self::SurfaceSwimming,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::game) struct Pose {
+    feet: [f32; 3],
+    yaw: f32,
+    speed: f32,
+    stance: Stance,
+}
+
+impl Pose {
+    pub(in crate::game) fn from_game(game: &Game) -> Self {
+        let steps = game.locomotion_snapshot();
+        Self {
+            feet: [
+                game.player_position.x,
+                game.feet_y(),
+                game.player_position.z,
+            ],
+            yaw: game.player_yaw.rem_euclid(std::f32::consts::TAU),
+            speed: steps.speed.clamp(0.0, 100.0),
+            stance: steps.state.into(),
+        }
+    }
+
+    pub(super) fn valid(self) -> bool {
+        self.feet.iter().all(|axis| axis.abs() <= 100_000.0)
+            && (0.0..=std::f32::consts::TAU).contains(&self.yaw)
+            && (0.0..=100.0).contains(&self.speed)
+    }
+
+    pub(in crate::game) const fn feet(self) -> Vec3 {
+        Vec3::from_array(self.feet)
+    }
+
+    pub(in crate::game) const fn yaw(self) -> f32 {
+        self.yaw
+    }
+
+    pub(in crate::game) fn locomotion(self) -> LocomotionSnapshot {
+        LocomotionSnapshot {
+            state: self.stance.into(),
+            speed: self.speed,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(in crate::game) struct PeerPose {
+    pub(in crate::game) member: String,
+    pub(in crate::game) pose: Pose,
+    pub(in crate::game) received: Instant,
+}
+
+#[derive(Default)]
+pub(super) enum RegroupGrant {
+    #[default]
+    Idle,
+    Waiting,
+    Approved(String),
+}
+
+impl RegroupGrant {
+    pub(super) fn request(&mut self) -> bool {
+        if matches!(self, Self::Idle) {
+            *self = Self::Waiting;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn receive_reply(
+        &mut self,
+        member: Option<&str>,
+        host_member: Option<&str>,
+    ) -> Result<(), String> {
+        if !matches!(self, Self::Waiting) {
+            return Err("Unexpected multiplayer regroup message".into());
+        }
+        if member != host_member {
+            return Err("The regroup destination is not the host's current map".into());
+        }
+        // The host can still own this grant if we reached the map on our own
+        // while its reply was in transit. The app must consume or decline it.
+        *self = member.map_or(Self::Idle, |target| Self::Approved(target.into()));
+        Ok(())
+    }
+
+    pub(super) fn use_for(&mut self, member: &str) -> bool {
+        matches!(self, Self::Approved(target) if target == member) && self.decline()
+    }
+
+    pub(super) fn decline(&mut self) -> bool {
+        if matches!(self, Self::Approved(_)) {
+            *self = Self::Idle;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// A peer can arrive only at its approved destination or return to the still
+/// resident origin after canceling or failing a load.
+pub(super) struct Visit {
+    member: String,
+    moving: Option<String>,
+}
+
+impl Visit {
+    pub(super) const fn new(member: String) -> Self {
+        Self {
+            member,
+            moving: None,
+        }
+    }
+
+    pub(super) fn settled(&self) -> Option<&str> {
+        self.moving.is_none().then_some(self.member.as_str())
+    }
+
+    pub(super) fn depart(
+        &mut self,
+        package: &SourceMap,
+        member: String,
+        regroup: bool,
+    ) -> Result<(), String> {
+        let origin = self
+            .settled()
+            .ok_or("A multiplayer map change is already in progress")?;
+        if !super::transport::valid_member(&member) || member == origin {
+            return Err("Invalid multiplayer travel destination".into());
+        }
+        let revision = &package.revision;
+        let path = &package.entry.path;
+        if !regroup && !revision.linked_members(path, origin)?.contains(&member) {
+            return Err("Multiplayer travel must follow a link in the shared package".into());
+        }
+        let _revision = revision.inspect_related(path, &member)?;
+        self.moving = Some(member);
+        Ok(())
+    }
+
+    pub(super) fn arrive(&mut self, member: String) -> Result<(), String> {
+        let target = self.moving.take().ok_or("Unexpected multiplayer arrival")?;
+        if member != self.member && member != target {
+            return Err("The player arrived at an unapproved multiplayer map".into());
+        }
+        self.member = member;
+        Ok(())
+    }
+}
