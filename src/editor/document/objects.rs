@@ -661,7 +661,10 @@ pub(super) fn delete(raw: &mut Value, level: &LevelDef, id: ObjectId) -> Result<
     if index >= entries.len() {
         return Err("The selected object no longer exists".into());
     }
-    drop(entries.remove(index));
+    let removed = entries.remove(index);
+    if matches!(id, ObjectId::Wall(_)) {
+        super::zombie_horde::unlink_wall(raw, &removed);
+    }
     Ok(())
 }
 
@@ -698,6 +701,9 @@ pub(super) fn duplicate(
     drop(object.remove("editor_variation"));
     drop(object.remove("editor_surface_detail"));
     drop(object.remove("editor_surface_details"));
+    if matches!(id, ObjectId::Wall(_)) {
+        super::zombie_horde::clear_copied_designations(&mut object);
+    }
     let current = transform(level, id)?;
     let [_, y, _] = current.position;
     let offset = duplicate_offset(level, id, current.position)?;
