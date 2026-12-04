@@ -1162,6 +1162,7 @@ fn admit_build_level(
     variants: &[LightmapQuality],
     catalog: &crate::engine::loader::PropCatalog,
 ) -> Result<(), String> {
+    crate::engine::level::zombie_horde::validate_playable(level)?;
     if level.requires_full_lighting && !variants.contains(&LightmapQuality::Full) {
         return Err("This map requires Full lighting; include full in --variants".into());
     }
