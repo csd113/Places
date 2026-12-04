@@ -5,8 +5,8 @@ mod fields;
 
 use super::{ACCENT, Action, Hit, INK, MUTED, button, text};
 use crate::editor::App;
-use crate::editor::document::ObjectId;
 use crate::editor::document::components::{Field, Kind, Target};
+use crate::editor::document::{Document, ObjectId};
 use crate::engine::render::Vertex;
 use serde_json::Value;
 
@@ -31,6 +31,7 @@ pub(in crate::editor) fn draw(
         2..=4 | 11 => events::draw(app, vertices, hits, section, offset),
         12 => source(app, vertices, hits, offset),
         17 | 18 => super::super::game_modes::draw(app, vertices, hits, page),
+        21 => horde(app, doc, vertices, hits),
         _ => {
             let object = if section == 20 {
                 doc.pistol_component_object(id)
@@ -61,6 +62,7 @@ pub(in crate::editor) fn draw(
                     | Target::Health
                     | Target::Tools
                     | Target::GameMode
+                    | Target::ZombieHorde
                     | Target::Map
                     | Target::Spawn
                     | Target::Defaults
@@ -141,21 +143,52 @@ fn pistol_navigation(
 
 fn section_back(vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>, section: usize) {
     if section != 0 {
+        let modes = matches!(section, 14 | 16 | 18 | 19 | 21);
         button(
             vertices,
             hits,
             [140.0, 83.0, 55.0, 10.0],
-            if matches!(section, 14 | 16 | 18 | 19) {
-                "< Modes"
-            } else {
-                "< Sections"
-            },
-            Action::Components(if matches!(section, 14 | 16 | 18 | 19) {
-                17
-            } else {
-                0
-            }),
+            if modes { "< Modes" } else { "< Sections" },
+            Action::Components(if modes { 17 } else { 0 }),
             true,
+        );
+    }
+}
+
+fn horde(app: &App, doc: &Document, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+    let enabled = crate::engine::level::zombie_horde::enabled(doc.level());
+    button(
+        vertices,
+        hits,
+        [263.0, 83.0, 117.0, 10.0],
+        if enabled {
+            "Disable Zombie Horde"
+        } else {
+            "Enable Zombie Horde"
+        },
+        Action::SetZombieHorde(!enabled),
+        true,
+    );
+    if enabled {
+        for (row, field) in fields::horde().into_iter().enumerate() {
+            field_row(app, vertices, hits, field, row, 97.0, 240.0);
+        }
+        text(
+            vertices,
+            "Undo restores rules after disabling.",
+            140.0,
+            191.0,
+            MUTED,
+            62,
+        );
+    } else {
+        text(
+            vertices,
+            "Enabling starts with default round rules.",
+            140.0,
+            104.0,
+            MUTED,
+            62,
         );
     }
 }
@@ -258,6 +291,7 @@ const fn section_title(section: usize) -> &'static str {
         18 => "SAVED GAME MODES",
         19 => "MODE NAME AND MOVEMENT",
         20 => "NPC PISTOL",
+        21 => "ZOMBIE HORDE",
         11 => "CHOOSE STATE CONDITION",
         12 => "ATTACHED SOURCE",
         13 => "NPC ITEM HANDOFF",
@@ -580,6 +614,9 @@ pub(in crate::editor) fn draw_text(
                 "Shown in Pause. Set the Explore title in Project."
             }
             Kind::Text => "Empty clears an optional value. Cmd/Ctrl A clears.",
+            Kind::WholeNumber | Kind::Number if field.target == Target::ZombieHorde => {
+                fields::horde_hint(field.key)
+            }
             Kind::WholeNumber => "Whole HP: maximum > 0; starting health <= maximum.",
             Kind::Number | Kind::Bool | Kind::Choice(_) => {
                 "Enter a finite number. Cmd/Ctrl A clears."

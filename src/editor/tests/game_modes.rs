@@ -99,6 +99,73 @@ fn game_mode_copies_survive_preset_changes_and_reject_disk_conflicts() -> Result
     Ok(())
 }
 
+#[test]
+fn zombie_horde_editor_round_rules_save_and_undo_without_losing_placements() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!("places-editor-horde-{}", std::process::id()));
+    std::fs::create_dir(&root).map_err(|error| error.to_string())?;
+    let fixture = Fixture(root);
+    let mut doc = Document::create(&fixture.0.join("map"), "map", "Horde rules")?;
+    let mut draft = doc.raw().clone();
+    draft["zombie_horde_spawns"] = serde_json::json!([{
+        "id": "draft-spawn",
+        "position": [0.0_f32, 0.0_f32, 0.0_f32]
+    }]);
+    doc.accept_edit(draft)?;
+    doc.set_zombie_horde_enabled(true)?;
+    doc.set_zombie_horde_enabled(false)?;
+    assert!(doc.level().game_mode.is_none());
+
+    let mut with_null_rules = doc.raw().clone();
+    with_null_rules["game_mode"] = serde_json::json!({"zombie_horde": null});
+    doc.accept_edit(with_null_rules)?;
+    let default_motion = doc.level().game_mode.clone();
+    assert!(default_motion.is_some());
+    doc.set_zombie_horde_enabled(true)?;
+    doc.set_zombie_horde_enabled(false)?;
+    assert_eq!(doc.level().game_mode, default_motion);
+
+    let mut original = GameMode::from_level(doc.level());
+    original.mode.name = "Custom horde map".into();
+    original.mode.walk_speed = 6.0;
+    original.health.enabled = true;
+    original.tools.crowbar = true;
+    doc.apply_game_mode(&original)?;
+    doc.set_zombie_horde_enabled(true)?;
+    let mut expected = original.clone();
+    expected.mode.zombie_horde = Some(crate::engine::game_mode::ZombieHordeSettings::default());
+    assert_eq!(GameMode::from_level(doc.level()), expected);
+
+    let count = Field::new(
+        Target::ZombieHorde,
+        "zombies_per_round",
+        "Zombies per round",
+        Kind::WholeNumber,
+        "20",
+    );
+    let selection = ObjectId::Prop(0);
+    assert!(doc.set_component_field(selection, count, "257").is_err());
+    assert_eq!(GameMode::from_level(doc.level()), expected);
+    doc.set_component_field(selection, count, "24")?;
+    assert_eq!(doc.component_value(selection, count), 24_u16);
+    doc.save_all()?;
+    let mut reopened = Document::open(doc.root())?;
+    assert_eq!(reopened.component_value(selection, count), 24_u16);
+    reopened.set_zombie_horde_enabled(false)?;
+    assert_eq!(GameMode::from_level(reopened.level()), original);
+    assert_eq!(
+        reopened.level().zombie_horde_spawns,
+        doc.level().zombie_horde_spawns
+    );
+    assert!(
+        reopened
+            .set_component_field(selection, count, "25")
+            .is_err()
+    );
+    assert!(reopened.undo());
+    assert_eq!(reopened.component_value(selection, count), 24_u16);
+    Ok(())
+}
+
 fn check_conflict(
     first: &mut Document,
     mode: &GameMode,
