@@ -115,6 +115,7 @@ pub(super) enum Action {
     SaveGameModePreset,
     ApplyGameModePreset(usize),
     NewGameMode,
+    SetZombieHorde(bool),
     ComponentField(super::document::components::Field),
     ComponentApply,
     ComponentAdd(&'static str),

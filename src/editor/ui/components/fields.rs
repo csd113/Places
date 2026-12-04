@@ -568,3 +568,67 @@ pub(super) fn mode() -> Vec<F> {
         ),
     ]
 }
+
+pub(super) const fn horde() -> [F; 7] {
+    let mode = T::ZombieHorde;
+    [
+        F::new(
+            mode,
+            "zombies_per_round",
+            "Zombies per round",
+            K::WholeNumber,
+            "20",
+        ),
+        F::new(
+            mode,
+            "initial_speed_mps",
+            "Starting speed (m/s)",
+            K::Number,
+            "1",
+        ),
+        F::new(
+            mode,
+            "speed_increase_per_round_mps",
+            "Speed gain per round (m/s)",
+            K::Number,
+            "0.1",
+        ),
+        F::new(mode, "speed_cap_mps", "Speed cap (m/s)", K::Number, "5"),
+        F::new(
+            mode,
+            "initial_health_hp",
+            "Starting health (HP)",
+            K::WholeNumber,
+            "18",
+        ),
+        F::new(
+            mode,
+            "health_increase_per_round_hp",
+            "Health gain per round (HP)",
+            K::WholeNumber,
+            "2",
+        ),
+        F::new(
+            mode,
+            "health_cap_hp",
+            "Health cap (HP)",
+            K::WholeNumber,
+            "54",
+        ),
+    ]
+}
+
+pub(super) fn horde_hint(key: &str) -> &'static str {
+    match key {
+        "zombies_per_round" => "Whole number from 1 to 256.",
+        "initial_speed_mps" | "speed_cap_mps" => {
+            "0.1-10 m/s. Starting speed cannot exceed the cap."
+        }
+        "speed_increase_per_round_mps" => "0-10 m/s per round.",
+        "initial_health_hp" | "health_cap_hp" => {
+            "1-1000 whole HP. Starting health cannot exceed the cap."
+        }
+        "health_increase_per_round_hp" => "0-1000 whole HP per round.",
+        _ => "Enter a finite number. Cmd/Ctrl A clears.",
+    }
+}

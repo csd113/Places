@@ -137,6 +137,19 @@ impl App {
                 self.status =
                     "Preset copied to this map. Save the map to keep its independent copy.".into();
             }
+            Action::SetZombieHorde(enabled) => {
+                self.document
+                    .as_mut()
+                    .ok_or("Open a project")?
+                    .set_zombie_horde_enabled(enabled)?;
+                self.changed();
+                self.status = if enabled {
+                    "Zombie Horde enabled with default round rules."
+                } else {
+                    "Zombie Horde disabled. Undo restores its round rules."
+                }
+                .into();
+            }
             Action::NewGameMode => {
                 let doc = self.document.as_mut().ok_or("Open a project")?;
                 let mut mode = GameMode::from_level(doc.level());
@@ -174,6 +187,7 @@ pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>, p
         ("Name and movement speed >", Action::Components(19)),
         ("Health, recovery and display >", Action::Components(14)),
         ("Tools >", Action::Components(16)),
+        ("Zombie Horde >", Action::Components(21)),
         ("Choose saved preset >", Action::Components(18)),
         (
             if app.mode_presets.iter().any(|preset| {
@@ -213,7 +227,7 @@ pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>, p
         vertices,
         "Preset changes never alter existing map copies.",
         140.0,
-        185.0,
+        191.0,
         ui::MUTED,
         68,
     );
