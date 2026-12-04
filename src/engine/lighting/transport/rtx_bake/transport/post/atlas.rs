@@ -1,12 +1,13 @@
 //! Scatter the validated, disjoint chart and gutter rectangles to HDR pages.
 
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 use crate::engine::lighting::lightmap::{LightmapConfig, LightmapPage};
 
 use super::super::super::AtlasReport;
 use super::{
-    AtomicBool, Chart, Instant, LightmapPatch, Pod, Resident, SolvedChart, Usage, Zeroable,
+    AtomicBool, Chart, Instant, LightmapFailure, LightmapPatch, Pod, Resident, SolvedChart, Usage,
+    Zeroable, full_transport_required,
 };
 use super::{
     RESIDENT, buffer_binding, bytes, check_cancel, device, download, elapsed_ms, index, key,
@@ -16,6 +17,7 @@ use super::{
 const LABEL: &str = "Places RTX lightmap atlas";
 const ROW_GROUPS: u32 = 1024;
 const LANES: u32 = 64;
+const ATLAS_BATCH_BYTES: u64 = 256 << 20;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -31,10 +33,19 @@ pub(in crate::engine::lighting) fn assemble_resident_atlas(
     charts: &[(LightmapPatch, Chart)],
     solved: &[SolvedChart],
     cancel: Option<&AtomicBool>,
-) -> Option<Vec<LightmapPage>> {
-    let key = key(solved)?;
-    let resident = RESIDENT.with(|buffers| buffers.borrow_mut().remove(&key))?;
-    let mut report = request()?;
+) -> Result<Option<Vec<LightmapPage>>, LightmapFailure> {
+    let Some(mut report) = request().filter(|report| report.full_transport) else {
+        return Ok(None);
+    };
+    let cached =
+        key(solved).and_then(|key| RESIDENT.with(|buffers| buffers.borrow_mut().remove(&key)));
+    let Some(resident) = cached else {
+        if full_transport_required() {
+            crate::engine::logging::warn("[bake-rtx-atlas] missing required resident post layer");
+            return Err(LightmapFailure::RtxRequired);
+        }
+        return Ok(None);
+    };
     let output = match assemble(&resident, config, page_count, charts, solved, cancel) {
         Ok((pages, stats)) => {
             crate::engine::logging::info(format_args!(
@@ -51,7 +62,10 @@ pub(in crate::engine::lighting) fn assemble_resident_atlas(
         }
     };
     record(report);
-    output
+    if output.is_none() && full_transport_required() {
+        return Err(LightmapFailure::RtxRequired);
+    }
+    Ok(output)
 }
 
 fn assemble(
@@ -77,6 +91,7 @@ fn assemble(
     let batch_capacity = limits
         .max_storage_buffer_binding_size
         .min(limits.max_buffer_size)
+        .min(ATLAS_BATCH_BYTES.max(page_size))
         .checked_div(page_size)
         .and_then(|count| usize::try_from(count).ok())
         .filter(|count| *count > 0)
@@ -280,5 +295,9 @@ fn batch(
     if let Some(error) = memory_error.or(validation_error) {
         return Err(error.to_string());
     }
-    download::<u8>(device, &resident.queue, &output, size)
+    let bytes = download::<u8>(device, &resident.queue, &output, size)?;
+    if resident.failed.load(Ordering::Relaxed) {
+        return Err("Vulkan device failed during RTX atlas assembly".into());
+    }
+    Ok(bytes)
 }

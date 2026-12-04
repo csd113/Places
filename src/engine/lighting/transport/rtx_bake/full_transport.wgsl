@@ -26,13 +26,14 @@ struct Parameters {
     dispatch: vec4<u32>, // first receiver, count, samples, order
     surfaces: vec4<u32>, // triangles, charts, surface ranges, chart indices
     sources: vec4<u32>,  // local lights, local count, global lights, global count
-    grid: vec4<u32>,     // cell ranges, representatives, primitive mapping, directions
+    grid: vec4<u32>,     // cell ranges, representatives, recovery target, directions
     dimensions: vec4<u32>,
     volume: vec4<u32>,   // water records, water count, sky enabled, ray flags
     min_cell: vec4<f32>,
     sky: vec4<f32>,
     selected: vec4<u32>,
     recovery: vec4<u32>, // always-on sources, count, scene without emitters
+    materials: vec4<u32>, // opaque mapping, alpha records, alpha triangles, has blend
 }
 
 struct Hit {
@@ -63,6 +64,7 @@ struct SurfaceTexel {
 
 @group(0) @binding(8) var<storage, read> filter_taps: array<FilterTap>;
 @group(0) @binding(9) var<storage, read_write> filtered: array<SurfaceTexel>;
+@group(0) @binding(10) var<storage, read> direct_tile: array<Light>;
 
 // Per-lane counts incur only one atomic update per receiver and category.
 var<private> counts: vec4<u32>;
@@ -99,70 +101,188 @@ fn air_side(point: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     return fma(normal, vec3(AIR_OFFSET * magnitude(point)), point);
 }
 
-fn closest(origin: vec3<f32>, direction: vec3<f32>) -> Hit {
+fn material_base(hit: RayIntersection) -> u32 {
+    return params.materials.y + hit.primitive_index * 4u;
+}
+
+fn texture_coordinate(value: f32, size: i32, repeat: bool) -> i32 {
+    if repeat {
+        return ((i32(value) % size) + size) % size;
+    }
+    return clamp(i32(value), 0, size - 1);
+}
+
+fn alpha_pixel(image: vec3<u32>, point: vec2<f32>, repeat: bool) -> f32 {
+    let x = u32(texture_coordinate(point.x, i32(image.y), repeat));
+    let y = u32(texture_coordinate(point.y, i32(image.z), repeat));
+    let pixel = y * image.y + x;
+    let words = bitcast<vec4<u32>>(scene[image.x + pixel / 16u]);
+    return f32((words[(pixel / 4u) % 4u] >> ((pixel % 4u) * 8u)) & 255u) / 255.0;
+}
+
+fn sampled_alpha(image: vec3<u32>, coordinates: vec2<f32>, repeat: bool) -> f32 {
+    if image.y == 0u {
+        return 1.0;
+    }
+    let uv = select(clamp(coordinates, vec2(0.0), vec2(1.0)), fract(coordinates), repeat);
+    let at = uv * vec2<f32>(image.yz) - vec2(0.5);
+    let pixel = floor(at);
+    let fraction = at - pixel;
+    let top = mix(alpha_pixel(image, pixel, repeat),
+        alpha_pixel(image, pixel + vec2(1.0, 0.0), repeat), fraction.x);
+    let bottom = mix(alpha_pixel(image, pixel + vec2(0.0, 1.0), repeat),
+        alpha_pixel(image, pixel + vec2(1.0, 1.0), repeat), fraction.x);
+    return mix(top, bottom, fraction.y);
+}
+
+fn alpha_coverage(hit: RayIntersection, base: u32) -> f32 {
+    let header = bitcast<vec4<u32>>(scene[base]);
+    let first = scene[base + 1u];
+    let last = scene[base + 2u];
+    let vertex = scene[base + 3u];
+    let weights = vec3(1.0 - hit.barycentrics.x - hit.barycentrics.y, hit.barycentrics);
+    let uv = first.xy * weights.x + first.zw * weights.y + last.xy * weights.z;
+    let opacity = sampled_alpha(header.yzw, uv, (bitcast<u32>(vertex.w) & 1u) != 0u);
+    return clamp(opacity * dot(vertex.xyz, weights) * last.z, 0.0, 1.0);
+}
+
+fn is_blend(base: u32) -> bool {
+    return (bitcast<u32>(scene[base + 3u].w) & 2u) != 0u;
+}
+
+fn solid_hit(origin: vec3<f32>, direction: vec3<f32>, flags: u32,
+    minimum: f32, maximum: f32) -> RayIntersection {
     var ray: ray_query;
-    rayQueryInitialize(&ray, geometry, RayDesc(0u, 0xffu, 0.0, FAR, origin, direction));
-    let progressed = rayQueryProceed(&ray);
-    let hit = rayQueryGetCommittedIntersection(&ray);
+    rayQueryInitialize(&ray, geometry, RayDesc(flags, 0xffu, minimum, maximum, origin, direction));
+    if params.materials.z == 0u {
+        let progressed = rayQueryProceed(&ray);
+    } else {
+        // Opaque triangles commit in hardware. Cutouts get a candidate
+        // callback; rejected texels leave the traversal open behind them.
+        while rayQueryProceed(&ray) {
+            let hit = rayQueryGetCandidateIntersection(&ray);
+            if hit.kind != RAY_QUERY_INTERSECTION_TRIANGLE || hit.t <= 0.0 {
+                continue;
+            }
+            let base = material_base(hit);
+            if !is_blend(base) && alpha_coverage(hit, base) >= scene[base + 2u].w {
+                rayQueryConfirmIntersection(&ray);
+            }
+        }
+    }
+    return rayQueryGetCommittedIntersection(&ray);
+}
+
+fn blend_throughput(origin: vec3<f32>, direction: vec3<f32>, limit: f32) -> f32 {
+    if params.materials.w == 0u || limit <= 0.0 {
+        return 1.0;
+    }
+    var total = 1.0;
+    var minimum = 0.0;
+    // Select one physical crossing at a time. Multiple triangles with the
+    // same ray distance use the strongest coverage once, including shared edges.
+    while minimum < limit {
+        counts.w += 1u;
+        var ray: ray_query;
+        rayQueryInitialize(&ray, geometry, RayDesc(RAY_FLAG_CULL_OPAQUE, 0xffu,
+            minimum, limit, origin, direction));
+        var nearest = limit;
+        var coverage = 0.0;
+        while rayQueryProceed(&ray) {
+            let hit = rayQueryGetCandidateIntersection(&ray);
+            if hit.kind != RAY_QUERY_INTERSECTION_TRIANGLE || hit.t <= 0.0
+                || hit.t < minimum || hit.t > nearest {
+                continue;
+            }
+            let base = material_base(hit);
+            if is_blend(base) && hit.t < limit {
+                let opacity = alpha_coverage(hit, base);
+                if opacity <= 0.0 {
+                    continue;
+                }
+                if hit.t < nearest {
+                    nearest = hit.t;
+                    coverage = opacity;
+                } else {
+                    coverage = max(coverage, opacity);
+                }
+            }
+        }
+        if nearest == limit {
+            break;
+        }
+        total *= 1.0 - coverage;
+        if total == 0.0 {
+            break;
+        }
+        minimum = bitcast<f32>(bitcast<u32>(nearest) + 1u);
+    }
+    return total;
+}
+
+fn closest(origin: vec3<f32>, direction: vec3<f32>) -> Hit {
+    let hit = solid_hit(origin, direction, 0u, 0.0, FAR);
     if hit.kind == RAY_QUERY_INTERSECTION_TRIANGLE && hit.t > 0.0 {
-        return Hit(bitcast<u32>(scene[params.grid.z + hit.primitive_index].x), hit.t, hit.barycentrics);
+        var surface = 0u;
+        if hit.geometry_index == 0u {
+            surface = bitcast<u32>(scene[params.materials.x + hit.primitive_index].x);
+        } else {
+            surface = bitcast<u32>(scene[material_base(hit)].x);
+        }
+        return Hit(surface, hit.t, hit.barycentrics);
     }
     return Hit(MISS, FAR, vec2(0.0));
 }
 
 fn occluded(origin: vec3<f32>, direction: vec3<f32>, limit: f32) -> bool {
-    var ray: ray_query;
-    rayQueryInitialize(&ray, geometry,
-        RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0xffu, 0.0, limit, origin, direction));
-    let progressed = rayQueryProceed(&ray);
-    let hit = rayQueryGetCommittedIntersection(&ray);
+    let hit = solid_hit(origin, direction, RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0.0, limit);
     return hit.kind == RAY_QUERY_INTERSECTION_TRIANGLE && hit.t > 0.0 && hit.t < limit;
 }
 
 fn visible(origin: vec3<f32>, endpoint: vec3<f32>) -> bool {
-    return visible_segment(origin, endpoint, false);
+    return segment_visibility(origin, endpoint, false, false) > 0.0;
 }
 
 fn visible_post(origin: vec3<f32>, endpoint: vec3<f32>) -> bool {
-    return visible_segment(origin, endpoint, true);
+    return segment_visibility(origin, endpoint, true, false) > 0.0;
 }
 
-fn visible_segment(origin: vec3<f32>, endpoint: vec3<f32>, check_contact: bool) -> bool {
+fn segment_visibility(origin: vec3<f32>, endpoint: vec3<f32>, check_contact: bool,
+    blend: bool) -> f32 {
     let delta = endpoint - origin;
     let distance = length(delta);
     let limit = distance - AIR_OFFSET * max(distance, magnitude(endpoint));
     if limit <= 0.0 {
-        return true;
+        return 1.0;
     }
     let direction = delta / distance;
     counts.w += 1u;
     if occluded(origin, direction, limit) {
-        return false;
+        return 0.0;
     }
     if check_contact {
         counts.w += 1u;
-        return !origin_contact(origin, direction, limit);
+        if origin_contact(origin, direction, limit) {
+            return 0.0;
+        }
     }
-    return true;
+    if blend {
+        return blend_throughput(origin, direction, limit);
+    }
+    return 1.0;
 }
 
 fn origin_contact(origin: vec3<f32>, direction: vec3<f32>, limit: f32) -> bool {
-    // The CPU accepts a zero-distance front-face hit. Hardware can omit that
-    // contact entirely when a sill or join starts exactly on a second plane.
-    // Move the launch point back, then test only the float-rounding interval
-    // around the original origin. The receive-side offset still clears its
-    // own face, and a nearby backface cannot hide a front-facing contact.
+    // On a hard join the original ray can start exactly on an adjacent face.
+    // Move back and test only the floating-point contact interval in front.
     let point_scale = magnitude(origin);
     let tolerance = EPS * point_scale;
     let launch = fma(-direction, vec3(AIR_OFFSET * point_scale), origin);
     let distance_to_origin = dot(origin - launch, direction);
-    var ray: ray_query;
-    rayQueryInitialize(&ray, geometry,
-        RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_CULL_BACK_FACING, 0xffu,
-            max(0.0, distance_to_origin - tolerance),
-            distance_to_origin + min(tolerance, limit), launch, direction));
-    let progressed = rayQueryProceed(&ray);
-    let hit = rayQueryGetCommittedIntersection(&ray);
+    let hit = solid_hit(launch, direction,
+        RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_CULL_BACK_FACING,
+        max(0.0, distance_to_origin - tolerance),
+        distance_to_origin + min(tolerance, limit));
     return hit.kind == RAY_QUERY_INTERSECTION_TRIANGLE && hit.front_face;
 }
 
@@ -188,8 +308,11 @@ fn water_at(point: vec3<f32>) -> vec3<f32> {
     return transmission;
 }
 
-fn mark_visibility(clear: bool, tap: u32) {
-    visibility = (visibility ^ (tap * 2u + u32(clear))) * 16777619u;
+fn mark_visibility(throughput: f32, tap: u32) {
+    visibility = (visibility ^ (tap * 2u + u32(throughput > 0.0))) * 16777619u;
+    if throughput > 0.0 && throughput < 1.0 {
+        visibility = (visibility ^ bitcast<u32>(throughput)) * 16777619u;
+    }
 }
 
 fn direct(point: vec3<f32>, origin: vec3<f32>, normal: vec3<f32>,
@@ -210,7 +333,7 @@ fn direct(point: vec3<f32>, origin: vec3<f32>, normal: vec3<f32>,
         let t = distance / center.w;
         if t >= 1.0 {
             if track {
-                mark_visibility(false, 9u * i + 2u);
+                mark_visibility(0.0, 9u * i + 2u);
             }
             continue;
         }
@@ -230,7 +353,7 @@ fn direct(point: vec3<f32>, origin: vec3<f32>, normal: vec3<f32>,
             let d = length(delta);
             if d <= 0.000001 {
                 if track {
-                    mark_visibility(visible(origin, sample.xyz), 9u * i + tap);
+                    mark_visibility(segment_visibility(origin, sample.xyz, false, true), 9u * i + tap);
                 }
                 continue;
             }
@@ -240,29 +363,32 @@ fn direct(point: vec3<f32>, origin: vec3<f32>, normal: vec3<f32>,
             if !track && !contributes {
                 continue;
             }
-            let clear = visible(origin, sample.xyz);
+            let throughput = segment_visibility(origin, sample.xyz, false, true);
             if track {
-                mark_visibility(clear, 9u * i + tap);
+                mark_visibility(throughput, 9u * i + tap);
             }
-            if contributes && clear {
+            if contributes && throughput > 0.0 {
                 value = add_lobe(value, color.xyz * (color.w * falloff) * emission
-                    * sample.w * attenuation, direction, normal);
+                    * sample.w * attenuation * throughput, direction, normal);
             }
         }
     }
     for (var i = 0u; i < sources.w; i++) {
         let at = sources.z + 2u * i;
         let direction = scene[at];
-        var clear = true;
+        var throughput = 1.0;
         if direction.w != 0.0 {
             counts.w += 1u;
-            clear = !occluded(origin, direction.xyz, FAR);
+            throughput = 0.0;
+            if !occluded(origin, direction.xyz, FAR) {
+                throughput = blend_throughput(origin, direction.xyz, FAR);
+            }
         }
         if track {
-            mark_visibility(clear, 9u * sources.y + i);
+            mark_visibility(throughput, 9u * sources.y + i);
         }
-        if clear {
-            value = add_lobe(value, scene[at + 1u].xyz * attenuation, direction.xyz, normal);
+        if throughput > 0.0 {
+            value = add_lobe(value, scene[at + 1u].xyz * attenuation * throughput, direction.xyz, normal);
         }
     }
     return value;
@@ -464,9 +590,10 @@ fn bounce_ray(r: Receiver, direction: vec3<f32>, scale: f32) -> vec3<f32> {
     }
     counts.x += 1u;
     let hit = closest(r.origin.xyz, direction);
+    let throughput = blend_throughput(r.origin.xyz, direction, hit.distance);
     if hit.surface == MISS {
         counts.z += 1u;
-        return select(vec3(0.0), params.sky.xyz * scale * r.attenuation.xyz,
+        return select(vec3(0.0), params.sky.xyz * scale * r.attenuation.xyz * throughput,
             params.volume.z != 0u && params.dispatch.w == 0u);
     }
     counts.y += 1u;
@@ -482,7 +609,7 @@ fn bounce_ray(r: Receiver, direction: vec3<f32>, scale: f32) -> vec3<f32> {
     } else {
         radiance = cache_light(point, hit.surface);
     }
-    return scene[tri + 5u].xyz * radiance * scale * r.attenuation.xyz;
+    return scene[tri + 5u].xyz * radiance * scale * r.attenuation.xyz * throughput;
 }
 
 @compute @workgroup_size(32)
@@ -583,9 +710,10 @@ fn publish_counts(value: vec4<u32>) {
 fn probe_ray(r: Receiver, direction: vec3<f32>, scale: f32) -> vec3<f32> {
     counts.x += 1u;
     let hit = closest(r.origin.xyz, direction);
+    let throughput = blend_throughput(r.origin.xyz, direction, hit.distance);
     if hit.surface == MISS {
         counts.z += 1u;
-        return select(vec3(0.0), params.sky.xyz * scale * r.attenuation.xyz, params.volume.z != 0u);
+        return select(vec3(0.0), params.sky.xyz * scale * r.attenuation.xyz * throughput, params.volume.z != 0u);
     }
     counts.y += 1u;
     let tri = triangle_at(hit.surface);
@@ -598,7 +726,7 @@ fn probe_ray(r: Receiver, direction: vec3<f32>, scale: f32) -> vec3<f32> {
     if params.dimensions.w != 0u {
         radiance += cache_light(point, hit.surface);
     }
-    return scene[tri + 5u].xyz * radiance * scale * r.attenuation.xyz;
+    return scene[tri + 5u].xyz * radiance * scale * r.attenuation.xyz * throughput;
 }
 
 @compute @workgroup_size(32)
@@ -698,13 +826,13 @@ fn denoise_surfaces(@builtin(global_invocation_id) lane: vec3<u32>) {
         return;
     }
     let index = params.dispatch.x + lane.x;
-    let r = receivers[index];
+    let r = receivers[lane.x];
     var value = previous[index];
     let center = luminance(value.irradiance.xyz);
     var weight_sum = 1.0;
     for (var pair = 0u; pair < 4u; pair += 2u) {
-        let positive = filter_taps[index * 4u + pair];
-        let negative = filter_taps[index * 4u + pair + 1u];
+        let positive = filter_taps[lane.x * 4u + pair];
+        let negative = filter_taps[lane.x * 4u + pair + 1u];
         if positive.indices.x == MISS || negative.indices.x == MISS {
             continue;
         }
@@ -721,7 +849,7 @@ fn denoise_surfaces(@builtin(global_invocation_id) lane: vec3<u32>) {
         value = add_light(value, scale_light(a, weight));
         value = add_light(value, scale_light(b, weight));
     }
-    value = add_light(scale_light(value, 1.0 / weight_sum), previous[params.grid.w + index]);
+    value = add_light(scale_light(value, 1.0 / weight_sum), direct_tile[lane.x]);
     let texel = surface_fit(value, r.normal.xyz);
     if !all(abs(light_at(texel, r.normal.xyz) - value.surface.xyz)
         <= 1.0e-5 + 1.0e-4 * abs(value.surface.xyz)) {
@@ -760,7 +888,7 @@ fn emitter_support(point: vec3<f32>, origin: vec3<f32>, sources: vec2<u32>, empt
         if falloff <= best {
             continue;
         }
-        var visible_taps = 0u;
+        var transmitted = 0.0;
         var total_taps = 0u;
         for (var tap = 0u; tap < 9u; tap++) {
             let sample_point = scene[base + 3u + tap];
@@ -768,11 +896,11 @@ fn emitter_support(point: vec3<f32>, origin: vec3<f32>, sources: vec2<u32>, empt
                 break;
             }
             total_taps += 1u;
-            if visible_post(origin, sample_point.xyz) && distance_squared(sample_point.xyz, point) > 1.0e-12 {
-                visible_taps += 1u;
+            if distance_squared(sample_point.xyz, point) > 1.0e-12 {
+                transmitted += segment_visibility(origin, sample_point.xyz, true, true);
             }
         }
-        best = max(best, falloff * (f32(visible_taps) / f32(max(total_taps, 1u))));
+        best = max(best, falloff * (transmitted / f32(max(total_taps, 1u))));
     }
     return best;
 }
@@ -806,7 +934,7 @@ fn recover_surfaces(@builtin(global_invocation_id) lane: vec3<u32>) {
         return;
     }
     atomicAdd(&counters[5], 1u);
-    let r = receivers[index];
+    let r = receivers[lane.x];
     let support = emitter_support(r.position_surface.xyz, r.origin.xyz, params.sources.xy,
         params.volume.x != 0u);
     var texel = filtered[index];

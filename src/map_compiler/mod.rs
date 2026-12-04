@@ -336,6 +336,19 @@ fn build_inner(
     progress::check_cancelled()?;
     let started = Instant::now();
     let mut phases = Vec::new();
+    if crate::engine::lighting::transport::rtx_bake::full_required_selected() {
+        if !cfg!(target_os = "windows") {
+            return Err("required RTX Full bake needs the Windows Vulkan hardware backend".into());
+        }
+        if !request.force
+            || !request.variants.contains(&LightmapQuality::Full)
+            || !request.capture_probes
+        {
+            return Err(
+                "rtx-full-required needs --force, the Full variant and reflection capture".into(),
+            );
+        }
+    }
     if request.workers == 0 {
         return Err("--workers must be at least 1".to_string());
     }
@@ -673,8 +686,16 @@ fn build_inner(
                     let gpu_post = stats.rtx_bake.as_ref().is_some_and(
                         crate::engine::lighting::transport::RtxBakeReport::used_full_gpu,
                     );
-                    variant.entries.probes = capture_context
-                        .capture_variant(&assets, *quality, build, &mut blobs, gpu_post)?;
+                    let require_gpu_post = quality == &LightmapQuality::Full
+                        && crate::engine::lighting::transport::rtx_bake::full_required_selected();
+                    variant.entries.probes = capture_context.capture_variant(
+                        &assets,
+                        *quality,
+                        build,
+                        &mut blobs,
+                        gpu_post,
+                        require_gpu_post,
+                    )?;
                     record_phase(
                         &mut phases,
                         format!("capture_{}", quality.name()),
@@ -1295,6 +1316,7 @@ impl CaptureContext {
         build: crate::engine::render::LevelBuild,
         blobs: &mut BlobMap,
         gpu_post: bool,
+        require_gpu_post: bool,
     ) -> Result<Vec<ProbePayload>, String> {
         let probe_points = crate::engine::render::routing_from_mesh(
             &build.mesh,
@@ -1336,12 +1358,26 @@ impl CaptureContext {
         }
         timer.step("upload-and-render-full");
         progress::check_cancelled()?;
-        let full = encode_probe_capture(renderer, &probe_points, blobs, gpu_post, "full")?;
+        let full = encode_probe_capture(
+            renderer,
+            &probe_points,
+            blobs,
+            gpu_post,
+            require_gpu_post,
+            "full",
+        )?;
         timer.step("prefilter-readback-encode-full");
         renderer.reprepare_reflection_probes(ReflectionQuality::Medium);
         timer.step("render-medium");
         progress::check_cancelled()?;
-        let medium = encode_probe_capture(renderer, &probe_points, blobs, gpu_post, "medium")?;
+        let medium = encode_probe_capture(
+            renderer,
+            &probe_points,
+            blobs,
+            gpu_post,
+            require_gpu_post,
+            "medium",
+        )?;
         timer.step("prefilter-readback-encode-medium");
         // Keep the device, but release this variant before the next CPU solve.
         renderer.unload_level();
@@ -1354,6 +1390,7 @@ fn encode_probe_capture(
     points: &[[f32; 3]],
     blobs: &mut BlobMap,
     gpu_post: bool,
+    require_gpu_post: bool,
     quality: &str,
 ) -> Result<ProbePayload, String> {
     progress::stage("prefiltering and reading reflection faces");
@@ -1372,10 +1409,20 @@ fn encode_probe_capture(
                     blobs,
                 );
             }
+            Err(error) if require_gpu_post => {
+                return Err(format!(
+                    "required RTX {quality} reflection prefilter failed: {error}"
+                ));
+            }
             Err(error) => crate::engine::logging::warn(format_args!(
                 "[rtx-bake-capture] quality={quality} cpu_prefilter_fallback={error}"
             )),
         }
+    }
+    if require_gpu_post {
+        return Err(format!(
+            "required RTX {quality} reflection prefilter was not active"
+        ));
     }
     let raw = renderer.read_back_probe_faces()?;
     profile_readback(quality, &raw);
@@ -1707,6 +1754,15 @@ fn build_variant(
             quality == LightmapQuality::Full,
             || fill_lightmaps_cancellable(&fill, cancelled),
         );
+        if let Some(reason) = receipt
+            .as_ref()
+            .and_then(crate::engine::lighting::transport::RtxBakeReport::required_failure)
+        {
+            return Err(format!(
+                "{} required RTX bake failed: {reason}",
+                quality.name()
+            ));
+        }
         rtx_bake = receipt;
         match outcome {
             crate::engine::render::LightmapFillOutcome::Filled(product)
@@ -1800,6 +1856,12 @@ fn build_variant(
         }
     }
 
+    if quality == LightmapQuality::Full
+        && crate::engine::lighting::transport::rtx_bake::full_required_selected()
+        && build.lightmaps.is_none()
+    {
+        return Err("required RTX Full bake produced no lightmap pages".into());
+    }
     let material_state = crate::engine::render::MaterialRenderState::from_table(materials);
     progress::check_cancelled()?;
     progress::stage("encoding prepared records and Static circuit state");

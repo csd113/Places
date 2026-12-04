@@ -3126,7 +3126,7 @@ impl TransportScene {
                 workers,
                 apply_fill,
                 cancel,
-            })
+            })?
         {
             let solved = assemble_solved_charts(charts, receivers, &filtered)?;
             rtx_bake::transport::post::retain(&solved, resident);
@@ -3223,6 +3223,9 @@ impl TransportScene {
                     ));
                     report.diffuse_fallbacks.push(reason);
                     rtx_bake::record(report);
+                    if rtx_bake::full_transport_required() {
+                        return Err(LightmapFailure::RtxRequired);
+                    }
                 }
             }
         }
@@ -4363,8 +4366,16 @@ fn solve_probe_lighting(
     audit: bool,
 ) -> Result<(Vec<BakedProbe>, bool), LightmapFailure> {
     #[cfg(target_os = "windows")]
-    if !audit && let Some(field) = bake_rtx_probes(scene, lighting, lattice, cancel)? {
-        return Ok((field, true));
+    {
+        if audit && rtx_bake::full_transport_required() {
+            crate::engine::logging::warn(
+                "[bake-rtx] required GPU probes cannot run with the CPU probe audit",
+            );
+            return Err(LightmapFailure::RtxRequired);
+        }
+        if !audit && let Some(field) = bake_rtx_probes(scene, lighting, lattice, cancel)? {
+            return Ok((field, true));
+        }
     }
     parallel_map(lattice.count(), workers, cancel, |index| {
         bake_probe(scene, lighting, lattice.position(index), index, audit)
@@ -4400,6 +4411,9 @@ fn bake_rtx_probes(
             }
         };
     rtx_bake::record(report);
+    if result.is_none() && rtx_bake::full_transport_required() {
+        return Err(LightmapFailure::RtxRequired);
+    }
     Ok(result)
 }
 

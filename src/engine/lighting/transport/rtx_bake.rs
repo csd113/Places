@@ -52,6 +52,7 @@ pub struct RtxBakeReport {
     backend_used: String,
     pub(super) unchecked: bool,
     pub(super) full_transport: bool,
+    require_full: bool,
     pub(super) diffuse: Vec<DiffuseReport>,
     pub(super) diffuse_fallbacks: Vec<String>,
     pub(super) full_direct: Vec<DirectReport>,
@@ -75,6 +76,8 @@ pub struct RtxBakeReport {
     pub(super) base_direct_ms: f64,
     triangles: usize,
     excluded_triangles: usize,
+    alpha_cutout_triangles: usize,
+    alpha_blend_triangles: usize,
     batches: usize,
     query_rays: usize,
     gpu_traced_rays: usize,
@@ -92,6 +95,29 @@ pub struct RtxBakeReport {
 }
 
 impl RtxBakeReport {
+    pub(crate) fn required_failure(&self) -> Option<&str> {
+        if !self.require_full {
+            return None;
+        }
+        [
+            &self.full_direct_fallbacks,
+            &self.diffuse_fallbacks,
+            &self.probe_fallbacks,
+            &self.surface_post_fallbacks,
+            &self.atlas_fallbacks,
+        ]
+        .into_iter()
+        .find_map(|reasons| reasons.first().map(String::as_str))
+        .or(self.fallback_reason.as_deref())
+        .or_else(|| {
+            (self.backend_used != "vulkan-rtx-ray-query-full"
+                || self.full_direct.is_empty()
+                || self.full_direct.len() != self.surface_post.len()
+                || self.surface_post.len() != self.atlases.len())
+            .then_some("RTX direct, surface post and atlas receipts do not cover the same layers")
+        })
+    }
+
     pub(crate) const fn used_full_gpu(&self) -> bool {
         self.full_transport
             && (!self.full_direct.is_empty()
@@ -131,6 +157,10 @@ impl Drop for Restore {
     }
 }
 
+pub fn full_required_selected() -> bool {
+    std::env::var("PLACES_BAKE_BACKEND").as_deref() == Ok("rtx-full-required")
+}
+
 /// Activate the experimental backend only within a single compiler Full build.
 /// The environment toggle is never consulted by the live renderer or preview.
 pub fn with_full_request<T>(
@@ -140,10 +170,12 @@ pub fn with_full_request<T>(
     if !full {
         return (operation(), None);
     }
-    let (unchecked, full_transport) = match std::env::var("PLACES_BAKE_BACKEND").as_deref() {
+    let requested = std::env::var("PLACES_BAKE_BACKEND");
+    let require_full = requested.as_deref() == Ok("rtx-full-required");
+    let (unchecked, full_transport) = match requested.as_deref() {
         Ok("rtx") => (false, false),
         Ok("rtx-unchecked") => (true, false),
-        Ok("rtx-full") => (true, true),
+        Ok("rtx-full" | "rtx-full-required") => (true, true),
         _ => return (operation(), None),
     };
     let reason = if cfg!(target_os = "windows") {
@@ -156,6 +188,7 @@ pub fn with_full_request<T>(
             backend_used: "cpu-fallback".into(),
             unchecked,
             full_transport,
+            require_full,
             fallback_reason: Some(reason.into()),
             ..RtxBakeReport::default()
         }))
@@ -178,6 +211,16 @@ pub(super) fn record(report: RtxBakeReport) {
     ACTIVE.with(|state| {
         let _previous = state.replace(Some(report));
     });
+}
+
+#[cfg(target_os = "windows")]
+pub(in crate::engine::lighting) fn full_transport_required() -> bool {
+    ACTIVE.with(|state| {
+        state
+            .borrow()
+            .as_ref()
+            .is_some_and(|report| report.require_full)
+    })
 }
 
 #[cfg(target_os = "windows")]

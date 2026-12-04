@@ -925,7 +925,7 @@ impl LightmapAtlas {
         #[cfg(target_os = "windows")]
         if let Some(pages) = crate::engine::lighting::transport::rtx_bake::assemble_resident_atlas(
             config, page_count, charts, solved, cancel,
-        ) {
+        )? {
             return Ok(Self { pages });
         }
         Self::assemble_pages(
