@@ -9,12 +9,25 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(600);
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(60);
 const LAN_DIRECTORY: &str = "multiplayer";
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(in crate::game) enum DownloadRetention {
+    Keep,
+    Session,
+}
+
+impl DownloadRetention {
+    pub(in crate::game) const fn from_preference(keep: bool) -> Self {
+        if keep { Self::Keep } else { Self::Session }
+    }
+}
 
 pub(in crate::game) struct SourceMap {
     pub(in crate::game) entry: LevelEntry,
@@ -25,6 +38,12 @@ pub(in crate::game) struct ReadyPackage {
     pub(in crate::game) source: SourceMap,
     // Keep the verified file available to the game's loader through commit.
     pub(in crate::game) guard: File,
+    pub(in crate::game) temporary: Option<Arc<archive::SessionArchive>>,
+}
+
+pub(super) struct LocalPackageLookup {
+    pub(super) ready: Option<ReadyPackage>,
+    pub(super) retained_error: Option<String>,
 }
 
 pub(super) fn host_offer(map: &SourceMap) -> Result<(PackageOffer, File), String> {
@@ -49,7 +68,7 @@ pub(super) fn host_offer(map: &SourceMap) -> Result<(PackageOffer, File), String
 pub(super) fn find_local(
     offer: &PackageOffer,
     levels: &archive::InstallRoot,
-) -> Result<Option<ReadyPackage>, String> {
+) -> Result<LocalPackageLookup, String> {
     let cached = levels
         .find(LAN_DIRECTORY, &file_name(offer))
         .and_then(|found| {
@@ -59,7 +78,12 @@ pub(super) fn find_local(
                 .ok_or_else(|| "The saved multiplayer package disagrees with its file name".into())
         });
     let cache_error = match cached {
-        Ok(Some(package)) => return Ok(Some(package)),
+        Ok(Some(package)) => {
+            return Ok(LocalPackageLookup {
+                ready: Some(package),
+                retained_error: None,
+            });
+        }
         Ok(None) => None,
         Err(error) => Some(error),
     };
@@ -71,10 +95,16 @@ pub(super) fn find_local(
     ] {
         if let Some(package) = find_in_directory(path, offer, kind, started)? {
             levels.verify()?;
-            return Ok(Some(package));
+            return Ok(LocalPackageLookup {
+                ready: Some(package),
+                retained_error: None,
+            });
         }
     }
-    cache_error.map_or(Ok(None), Err)
+    Ok(LocalPackageLookup {
+        ready: None,
+        retained_error: cache_error,
+    })
 }
 
 fn find_in_directory(
@@ -126,6 +156,7 @@ fn open_matching(
             revision,
         },
         guard,
+        temporary: None,
     }))
 }
 
@@ -157,15 +188,17 @@ pub(super) fn receive_package(
     offer: &PackageOffer,
     levels: &archive::InstallRoot,
     progress: &AtomicU64,
+    retention: DownloadRetention,
     verifying: impl FnOnce() -> Result<(), String>,
 ) -> Result<ReadyPackage, String> {
     resources::checkpoint()?;
     let nonce = getrandom::u64().map_err(|error| error.to_string())?;
-    let mut temporary = levels.stage(
-        LAN_DIRECTORY,
-        &file_name(offer),
-        &format!("lan-{nonce:016x}"),
-    )?;
+    let name = file_name(offer);
+    let token = format!("{nonce:016x}");
+    let mut temporary = match retention {
+        DownloadRetention::Keep => levels.stage(LAN_DIRECTORY, &name, &token)?,
+        DownloadRetention::Session => levels.stage_session(&name, &token)?,
+    };
     let output = temporary.file();
     let started = Instant::now();
     let mut buffer = vec![0; CHUNK_BYTES];
@@ -208,9 +241,11 @@ pub(super) fn receive_package(
     }
     // Publication is the commit point. Once a validated package is saved,
     // cancelling the join preserves that complete file.
-    let destination = temporary.publish(resources::checkpoint)?;
-    open_matching(&destination, offer, LevelSourceType::Installed)?
-        .ok_or_else(|| "The multiplayer package destination contains different data".into())
+    let published = temporary.publish(resources::checkpoint)?;
+    let mut package = open_matching(&published.path, offer, LevelSourceType::Installed)?
+        .ok_or("The multiplayer package destination contains different data")?;
+    package.temporary = published.temporary.map(Arc::new);
+    Ok(package)
 }
 
 fn file_name(offer: &PackageOffer) -> String {

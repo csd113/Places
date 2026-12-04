@@ -3,6 +3,51 @@
 use super::*;
 use crate::game::ui::{SettingsAction, activate_settings_item};
 
+// A legacy profile reaches the new checkbox with its old name. The rendered
+// checkbox uses the normal menu action and the changed value survives JSON.
+#[test]
+fn multiplayer_page_preserves_legacy_name_and_persists_download_preference() -> Result<(), String> {
+    let mut settings: Settings = serde_json::from_str(r#"{"multiplayer_name":"Blue Guest"}"#)
+        .map_err(|error| error.to_string())?;
+    let display = DisplayStatus::default();
+    let mut ui = UiState::new();
+    ui.settings_page = SettingsPage::Multiplayer;
+    let layout = menu_layout(AppState::Settings, &ui, &settings, &display);
+    let check = layout
+        .rows
+        .iter()
+        .find(|row| row.label == "Keep downloaded maps")
+        .ok_or("Missing checkbox")?;
+    assert_eq!(check.value, "[x]");
+    assert_eq!(
+        layout.rows.first().map(|row| row.value.as_str()),
+        Some("Blue Guest")
+    );
+    let hit = layout
+        .hit_test([430.0, check.bounds.top + 4.0])
+        .ok_or("Checkbox has no hit target")?;
+    assert_eq!(hit.intent, MenuIntent::Activate);
+    assert_eq!(
+        activate_settings_item(
+            SettingsPage::Multiplayer,
+            hit.index,
+            &mut ui,
+            &mut settings,
+            &display,
+            0
+        ),
+        SettingsAction::Save
+    );
+    let saved = serde_json::to_string(&settings).map_err(|error| error.to_string())?;
+    let restored = serde_json::from_str(&saved).map_err(|error| error.to_string())?;
+    let unchecked = menu_layout(AppState::Settings, &ui, &restored, &display);
+    assert_eq!(
+        unchecked.rows.get(hit.index).map(|row| row.value.as_str()),
+        Some("[ ]")
+    );
+    Ok(())
+}
+
 #[test]
 fn full_error_pages_retain_long_unicode_paths_and_own_input() {
     let message = format!(

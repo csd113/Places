@@ -5,7 +5,7 @@ use crate::engine::font::{get_char_uv, get_white_uv};
 use crate::engine::render::{DrawableSize, Vertex};
 use crate::game::AppState;
 use crate::game::display::{DisplayStatus, resolution_label, step_resolution};
-use crate::game::multiplayer::{LocalGame, PackageOffer, PlayerName};
+use crate::game::multiplayer::{DownloadRetention, LocalGame, PackageOffer, PlayerName};
 use crate::game::settings::{AudioVolume, KeyBindings, Settings, WindowMode};
 
 mod health;
@@ -32,7 +32,7 @@ pub use pointer::MenuPointer;
 /// `AppState`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum SettingsPage {
-    /// Graphics / Display / Audio / Controls, Restore Defaults and Back.
+    /// Settings sections, Restore Defaults and Back.
     #[default]
     Root,
     /// Rendering and visual-quality options.
@@ -45,6 +45,8 @@ pub enum SettingsPage {
     Controls,
     /// Personal mannequin appearance.
     Player,
+    /// Local multiplayer identity and download preferences.
+    Multiplayer,
 }
 
 impl SettingsPage {
@@ -58,6 +60,7 @@ impl SettingsPage {
             Self::Audio => "AUDIO",
             Self::Controls => "CONTROLS",
             Self::Player => "PLAYER",
+            Self::Multiplayer => "MULTIPLAYER",
         }
     }
 
@@ -70,8 +73,10 @@ impl SettingsPage {
     #[must_use]
     pub const fn item_count(self, advanced_expanded: bool) -> usize {
         match self {
-            Self::Root | Self::Audio => 7,
-            Self::Display | Self::Player => 3,
+            Self::Root => SETTINGS_SECTIONS.len().saturating_add(2),
+            Self::Audio => 7,
+            Self::Display | Self::Multiplayer => 3,
+            Self::Player => 2,
             Self::Graphics => {
                 if advanced_expanded {
                     11
@@ -110,6 +115,8 @@ pub enum SettingsRowKind {
     Binding(&'static str),
     /// Edit the name shown to other local players.
     MultiplayerName,
+    /// Toggle whether new multiplayer downloads are retained.
+    KeepDownloadedMaps,
     /// A section entry that opens another page.
     Open(SettingsPage),
     /// Restore every persisted preference to its default.
@@ -197,8 +204,14 @@ pub(super) enum LocalHostStatus {
 #[derive(Debug, Clone, Hash)]
 pub(super) enum JoinStage {
     Contacting,
-    Consent(PackageOffer),
-    Downloading { offer: PackageOffer, received: u64 },
+    Consent {
+        offer: PackageOffer,
+        retention: DownloadRetention,
+    },
+    Downloading {
+        offer: PackageOffer,
+        received: u64,
+    },
     Verifying,
     AwaitingHost,
 }
@@ -218,7 +231,13 @@ impl JoinDialog {
     }
 
     pub(super) const fn can_download(&self) -> bool {
-        matches!(self.stage, JoinStage::Consent(_))
+        matches!(
+            self.stage,
+            JoinStage::Consent {
+                offer: _,
+                retention: _
+            }
+        )
     }
 }
 
@@ -433,6 +452,7 @@ fn ui_signature(
 
     settings.player_colour.hash(&mut hasher);
     settings.multiplayer_name.hash(&mut hasher);
+    settings.keep_downloaded_maps.hash(&mut hasher);
     let b = &settings.bindings;
     b.forward.hash(&mut hasher);
     b.backward.hash(&mut hasher);
@@ -753,12 +773,13 @@ fn row_y(index: usize, line_h: f32, start_y: f32) -> f32 {
 }
 
 /// The section entries the Settings root offers, in menu order.
-pub const SETTINGS_SECTIONS: [SettingsPage; 5] = [
+pub const SETTINGS_SECTIONS: [SettingsPage; 6] = [
     SettingsPage::Graphics,
     SettingsPage::Display,
     SettingsPage::Audio,
     SettingsPage::Controls,
     SettingsPage::Player,
+    SettingsPage::Multiplayer,
 ];
 
 impl SettingsPage {
@@ -772,6 +793,7 @@ impl SettingsPage {
             Self::Audio => "Audio",
             Self::Controls => "Controls",
             Self::Player => "Player",
+            Self::Multiplayer => "Multiplayer",
         }
     }
 }
@@ -851,6 +873,7 @@ pub fn settings_rows(
         SettingsPage::Audio => audio_rows(settings),
         SettingsPage::Controls => controls_rows(settings),
         SettingsPage::Player => player_rows(settings),
+        SettingsPage::Multiplayer => multiplayer_rows(settings),
     }
 }
 
@@ -866,9 +889,29 @@ fn player_rows(settings: &Settings) -> Vec<SettingsRow> {
             kind: SettingsRowKind::Value(SettingsValue::PlayerColour),
         },
         SettingsRow {
+            label: "Back".into(),
+            value: String::new(),
+            kind: SettingsRowKind::Back,
+        },
+    ]
+}
+
+fn multiplayer_rows(settings: &Settings) -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
             label: "Multiplayer Name".into(),
             value: settings.multiplayer_name.as_str().into(),
             kind: SettingsRowKind::MultiplayerName,
+        },
+        SettingsRow {
+            label: "Keep downloaded maps".into(),
+            value: if settings.keep_downloaded_maps {
+                "[x]"
+            } else {
+                "[ ]"
+            }
+            .into(),
+            kind: SettingsRowKind::KeepDownloadedMaps,
         },
         SettingsRow {
             label: "Back".into(),
@@ -1132,6 +1175,11 @@ pub fn activate_settings_item(
         }
         SettingsRowKind::Open(section) => SettingsAction::Open(*section),
         SettingsRowKind::MultiplayerName => SettingsAction::EditMultiplayerName,
+        SettingsRowKind::KeepDownloadedMaps => {
+            settings.keep_downloaded_maps = !settings.keep_downloaded_maps;
+            ui_state.clear_status();
+            SettingsAction::Save
+        }
         SettingsRowKind::RestoreDefaults => {
             ui_state.clear_status();
             ui_state.restore_confirmation = Some(false);

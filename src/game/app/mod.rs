@@ -872,6 +872,7 @@ impl FrameLoop<'_> {
         if let Err(error) = self.loader.join_finished() {
             self.fatal_error = Some(error);
         }
+        self.release_local_download_owners();
         if let Err(error) = self.map_import.join_finished() {
             self.fatal_error = Some(error);
         }
@@ -1492,15 +1493,17 @@ impl FrameLoop<'_> {
                 .find(|entry| entry.path == loaded.entry.path && entry.id == level)
                 .cloned()
                 .or_else(|| {
-                    (self.multiplayer.joined_archive.as_deref()
-                        == Some(loaded.entry.path.as_path()))
-                    .then(|| {
-                        // A downloaded revision may coexist with a different Explore
-                        // package. The loader verifies this member in the active archive.
-                        let mut member = loaded.entry.clone();
-                        level.clone_into(&mut member.id);
-                        member
-                    })
+                    self.multiplayer
+                        .joined_archive
+                        .as_ref()
+                        .is_some_and(|archive| archive.path == loaded.entry.path)
+                        .then(|| {
+                            // A downloaded revision may coexist with a different Explore
+                            // package. The loader verifies this member in the active archive.
+                            let mut member = loaded.entry.clone();
+                            level.clone_into(&mut member.id);
+                            member
+                        })
                 })
         }) else {
             self.game.entities_mut().recover_elevators();
@@ -3662,7 +3665,6 @@ impl FrameLoop<'_> {
     fn unload_world_for_menu(&mut self) {
         self.stop_local_session(self.is_local_guest());
         self.stop_local_host();
-        self.multiplayer.joined_archive = None;
         self.effective_camera = None;
         self.elevator_cargo = elevator_cargo::Ledger::default();
         self.renderer.end_transition();
@@ -3687,6 +3689,7 @@ impl FrameLoop<'_> {
             .reset_level(Vec3::ZERO, 0.0, game::CollisionWorld::default());
         self.renderer.unload_level();
         *self.current_level = None;
+        self.multiplayer.joined_archive = None;
         self.checkpoints.live_revision = None;
         self.displayed_lease = None;
         self.flashlight = flashlight::Power::Off;
@@ -3828,6 +3831,7 @@ impl FrameLoop<'_> {
             source: source.clone(),
             lightmaps,
             cargo,
+            temporary_archive: self.multiplayer.temporary_for(&entry.path),
         };
         match self.loader.request(request) {
             Ok(id) => {
@@ -3882,6 +3886,7 @@ impl FrameLoop<'_> {
     }
 
     fn recover_from_load_submission_failure(&mut self, error: String) {
+        self.discard_local_end_notice(self.load_generation);
         self.checkpoints.resume = None;
         self.renderer.end_transition();
         self.elevator_arrival = None;
@@ -3968,6 +3973,7 @@ impl FrameLoop<'_> {
         let retry = (matches!(intent, LoadIntent::Play)
             && self.checkpoints.resume.is_none()
             && self.multiplayer.pending_join.is_none()
+            && self.multiplayer.active_temporary().is_none()
             && self.elevator_arrival.is_none()
             && error.can_retry_after_unload())
         .then(|| self.load_source.clone())
@@ -4015,6 +4021,7 @@ impl FrameLoop<'_> {
         if matches!(self.load_intent, Some(LoadIntent::Graphics)) {
             return;
         }
+        self.discard_local_end_notice(self.load_generation);
         self.renderer.end_transition();
         self.elevator_arrival = None;
         self.game.entities_mut().recover_elevators();
@@ -4283,6 +4290,7 @@ impl FrameLoop<'_> {
     /// remembered so the reconciliation does not retry it every frame. A
     /// failed *level* preparation still reveals the previous screen.
     fn recover_from_preparation_failure(&mut self, id: u64, error: &str) {
+        self.discard_local_end_notice(id);
         self.checkpoints.resume = None;
         let interrupted_play = self.renderer.transition_frozen();
         self.renderer.end_transition();
@@ -4924,7 +4932,7 @@ impl FrameLoop<'_> {
         self.startup = StartupPhase::Ready;
         self.load_source = None;
         self.load_phase = None;
-        self.ui_state.clear_status();
+        self.world_loaded_status(intent, id);
         self.clear_loading_inputs(matches!(intent, LoadIntent::Graphics));
         self.game.reset_timing();
         if !matches!(intent, LoadIntent::Graphics) {

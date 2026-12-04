@@ -3,10 +3,15 @@
 use std::fs::{self, File};
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 #[cfg(all(test, unix))]
 #[path = "../../tests/received_package_publication.rs"]
 mod tests;
+
+#[cfg(windows)]
+#[path = "receive_windows.rs"]
+mod windows;
 
 /// A startup receipt, held without an open directory handle during solo play.
 #[derive(Clone)]
@@ -41,7 +46,7 @@ impl InstallLocation {
 
 pub struct InstallRoot {
     path: PathBuf,
-    directory: platform::Root,
+    directory: Arc<platform::Root>,
 }
 
 impl InstallRoot {
@@ -74,7 +79,7 @@ impl InstallRoot {
         directory.verify(&canonical)?;
         Ok(Self {
             path: canonical,
-            directory,
+            directory: Arc::new(directory),
         })
     }
 
@@ -120,18 +125,51 @@ impl InstallRoot {
             .directory
             .child(&self.path, folder, true)?
             .ok_or("Missing package installation directory")?;
-        let path = self.path.join(folder);
-        platform::verify_child(&self.directory, &directory, &path, folder)?;
+        self.stage_in(folder, target, token, directory, None)
+    }
+
+    pub(crate) fn stage_session(
+        &self,
+        target: &str,
+        token: &str,
+    ) -> Result<IncomingPackage<'_>, String> {
+        check_leaf(target)?;
+        check_leaf(token)?;
+        self.verify()?;
+        let folder = format!(".multiplayer-session-{token}");
+        let directory = self.directory.reserve_child(&folder)?;
+        self.stage_in(
+            &folder,
+            target,
+            token,
+            directory,
+            Some(Arc::clone(&self.directory)),
+        )
+    }
+
+    fn stage_in(
+        &self,
+        folder: &str,
+        target: &str,
+        token: &str,
+        handle: File,
+        temporary_root: Option<Arc<platform::Root>>,
+    ) -> Result<IncomingPackage<'_>, String> {
+        let directory = Arc::new(StageDirectory {
+            handle,
+            path: self.path.join(folder),
+            leaf: folder.into(),
+            temporary_root,
+        });
+        platform::verify_child(&self.directory, &directory.handle, &directory.path, folder)?;
         let temporary = format!(".{token}.partial");
-        let file = platform::create(&directory, &path, &temporary)?;
+        let file = platform::create(&directory.handle, &temporary)?;
         Ok(IncomingPackage {
             root: self,
+            file,
             directory,
-            path,
-            folder: folder.into(),
             temporary,
             target: target.into(),
-            file,
             validated: None,
             published: false,
         })
@@ -153,12 +191,10 @@ fn check_leaf(name: &str) -> Result<(), String> {
 
 pub struct IncomingPackage<'a> {
     root: &'a InstallRoot,
-    directory: File,
-    path: PathBuf,
-    folder: String,
+    file: File,
+    directory: Arc<StageDirectory>,
     temporary: String,
     target: String,
-    file: File,
     validated: Option<FileStamp>,
     published: bool,
 }
@@ -169,7 +205,7 @@ impl IncomingPackage<'_> {
     }
 
     pub(crate) fn path(&self) -> PathBuf {
-        self.path.join(&self.temporary)
+        self.directory.path.join(&self.temporary)
     }
 
     pub(crate) fn verify(
@@ -188,24 +224,91 @@ impl IncomingPackage<'_> {
     pub(crate) fn publish(
         mut self,
         check: impl FnOnce() -> Result<(), String>,
-    ) -> Result<PathBuf, String> {
+    ) -> Result<PublishedPackage, String> {
         self.root.verify()?;
         platform::verify_child(
             &self.root.directory,
-            &self.directory,
-            &self.path,
-            &self.folder,
+            &self.directory.handle,
+            &self.directory.path,
+            &self.directory.leaf,
         )?;
         if self.validated.as_ref() != Some(&FileStamp::read(&self.file)?) {
             return Err("The staged package changed before publication".into());
         }
+        let owned = self
+            .directory
+            .temporary_root
+            .as_ref()
+            .map(|_| platform::published_identity(&self.file))
+            .transpose()
+            .map_err(|error| error.to_string())?;
         check()?;
-        match platform::publish(&self.directory, &self.file, &self.temporary, &self.target) {
+        match platform::publish(
+            &self.directory.handle,
+            &self.file,
+            &self.temporary,
+            &self.target,
+        ) {
             Ok(()) => self.published = true,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) if owned.is_none() && error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(format!("Could not publish multiplayer package: {error}")),
         }
-        Ok(self.path.join(&self.target))
+        let path = self.directory.path.join(&self.target);
+        let temporary = owned.map(|ownership| SessionArchive {
+            directory: Arc::clone(&self.directory),
+            leaf: self.target.clone(),
+            ownership,
+            path: path.clone(),
+        });
+        Ok(PublishedPackage { path, temporary })
+    }
+}
+
+pub struct PublishedPackage {
+    pub(crate) path: PathBuf,
+    pub(crate) temporary: Option<SessionArchive>,
+}
+
+struct StageDirectory {
+    handle: File,
+    path: PathBuf,
+    leaf: String,
+    temporary_root: Option<Arc<platform::Root>>,
+}
+
+impl Drop for StageDirectory {
+    fn drop(&mut self) {
+        if let Some(root) = &self.temporary_root
+            && let Err(error) = root.remove_directory(&self.handle, &self.leaf)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            crate::engine::logging::warn(format!(
+                "Could not remove owned multiplayer directory {}: {error}",
+                self.path.display()
+            ));
+        }
+    }
+}
+
+/// Owns only a package published into a directory reserved for this download.
+pub struct SessionArchive {
+    directory: Arc<StageDirectory>,
+    leaf: String,
+    ownership: platform::PublishedIdentity,
+    path: PathBuf,
+}
+
+impl Drop for SessionArchive {
+    fn drop(&mut self) {
+        if let Err(error) =
+            platform::remove_published(&self.directory.handle, &self.leaf, &self.ownership)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            crate::engine::logging::warn(format!(
+                "Could not remove owned multiplayer package {}: {error}",
+                self.path.display()
+            ));
+        }
     }
 }
 
@@ -234,7 +337,8 @@ impl FileStamp {
 impl Drop for IncomingPackage<'_> {
     fn drop(&mut self) {
         if !self.published
-            && let Err(error) = platform::remove(&self.directory, &self.file, &self.temporary)
+            && let Err(error) =
+                platform::remove(&self.directory.handle, &self.file, &self.temporary)
             && error.kind() != io::ErrorKind::NotFound
         {
             crate::engine::logging::warn(format!(
@@ -259,6 +363,7 @@ mod platform {
 
     pub(super) struct Root(File);
     pub(super) type Identity = (u64, u64);
+    pub(super) type PublishedIdentity = File;
 
     impl Root {
         pub(super) fn open(path: &Path) -> Result<Self, String> {
@@ -266,8 +371,7 @@ mod platform {
         }
 
         pub(super) fn identity(&self) -> Result<Identity, String> {
-            let metadata = self.0.metadata().map_err(|error| error.to_string())?;
-            Ok((metadata.dev(), metadata.ino()))
+            file_identity(&self.0).map_err(|error| error.to_string())
         }
 
         pub(super) fn verify(&self, path: &Path) -> Result<(), String> {
@@ -297,6 +401,25 @@ mod platform {
                 )),
             }
         }
+
+        pub(super) fn reserve_child(&self, name: &str) -> Result<File, String> {
+            at::mkdirat(&self.0, name, Mode::RWXU).map_err(|error| {
+                format!("Could not reserve multiplayer session storage: {error}")
+            })?;
+            at::openat(&self.0, name, FLAGS, Mode::empty())
+                .map(File::from)
+                .map_err(|error| {
+                    format!("Could not open owned multiplayer session storage: {error}")
+                })
+        }
+
+        pub(super) fn remove_directory(&self, directory: &File, name: &str) -> io::Result<()> {
+            check_identity(
+                &at::fstat(directory)?,
+                &at::statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW)?,
+            )?;
+            at::unlinkat(&self.0, name, AtFlags::REMOVEDIR).map_err(io::Error::from)
+        }
     }
 
     pub(super) fn verify_child(
@@ -321,7 +444,7 @@ mod platform {
         check_identity(&current, &named).map_err(|error| error.to_string())
     }
 
-    pub(super) fn create(directory: &File, _path: &Path, leaf: &str) -> Result<File, String> {
+    pub(super) fn create(directory: &File, leaf: &str) -> Result<File, String> {
         at::openat(
             directory,
             leaf,
@@ -365,6 +488,25 @@ mod platform {
         at::unlinkat(directory, source, AtFlags::empty()).map_err(io::Error::from)
     }
 
+    fn file_identity(file: &File) -> io::Result<Identity> {
+        let metadata = file.metadata()?;
+        Ok((metadata.dev(), metadata.ino()))
+    }
+
+    pub(super) fn published_identity(file: &File) -> io::Result<PublishedIdentity> {
+        // Keep the original inode allocated for the full session. A bare
+        // inode number can be reused after a local process unlinks the file.
+        file.try_clone()
+    }
+
+    pub(super) fn remove_published(
+        directory: &File,
+        name: &str,
+        original: &PublishedIdentity,
+    ) -> io::Result<()> {
+        remove(directory, original, name)
+    }
+
     fn verify_file(directory: &File, file: &File, leaf: &str) -> io::Result<()> {
         let expected = at::fstat(file)?;
         let named = at::statat(directory, leaf, AtFlags::SYMLINK_NOFOLLOW)?;
@@ -391,6 +533,7 @@ mod platform {
 
 #[cfg(windows)]
 mod platform {
+    use super::windows::{self, Disposition, Object};
     use super::{File, Path, fs, io};
     use crate::engine::package::world::windows_identity::FileId;
     use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
@@ -399,12 +542,13 @@ mod platform {
     const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const SHARE_READ_WRITE: u32 = 0x0000_0003;
-    const READ_WRITE_DELETE: u32 = 0xC001_0000;
+    const SHARE_ALL: u32 = 0x0000_0007;
 
     pub(super) struct Root {
         pinned: Vec<File>,
     }
     pub(super) type Identity = FileId;
+    pub(super) type PublishedIdentity = FileId;
 
     impl Root {
         pub(super) fn open(path: &Path) -> Result<Self, String> {
@@ -413,7 +557,10 @@ mod platform {
             let mut pinned = Vec::with_capacity(parents.len());
             for component in parents {
                 if component.has_root() {
-                    pinned.push(open_directory(component).map_err(|error| error.to_string())?);
+                    pinned.push(
+                        open_directory(component, SHARE_READ_WRITE)
+                            .map_err(|error| error.to_string())?,
+                    );
                 }
             }
             Ok(Self { pinned })
@@ -442,26 +589,52 @@ mod platform {
             create: bool,
         ) -> Result<Option<File>, String> {
             self.verify(root)?;
-            let path = root.join(name);
-            if create {
-                match fs::create_dir(&path) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                    Err(error) => return Err(error.to_string()),
-                }
-            }
-            match open_directory(&path) {
+            let anchor = self.anchor()?;
+            let disposition = if create {
+                Disposition::OpenOrCreate
+            } else {
+                Disposition::Open
+            };
+            match windows::open(anchor, name, disposition, Object::Directory) {
                 Ok(child) => Ok(Some(child)),
                 Err(error) if error.kind() == io::ErrorKind::NotFound && !create => Ok(None),
                 Err(error) => Err(error.to_string()),
             }
         }
+
+        fn anchor(&self) -> Result<&File, String> {
+            self.pinned
+                .last()
+                .ok_or_else(|| "No pinned Places Levels directory".into())
+        }
+
+        pub(super) fn reserve_child(&self, name: &str) -> Result<File, String> {
+            windows::open(
+                self.anchor()?,
+                name,
+                Disposition::Create,
+                Object::OwnedDirectory,
+            )
+            .map_err(|error| format!("Could not reserve multiplayer session storage: {error}"))
+        }
+
+        pub(super) fn remove_directory(&self, directory: &File, name: &str) -> io::Result<()> {
+            let parent = self.anchor().map_err(io::Error::other)?;
+            let named = windows::open(parent, name, Disposition::Open, Object::InspectDirectory)?;
+            if FileId::from_file(directory)? != FileId::from_file(&named)? {
+                return Err(io::Error::other(
+                    "Owned multiplayer directory identity changed",
+                ));
+            }
+            mark_for_removal(directory)
+        }
     }
 
-    fn open_directory(path: &Path) -> io::Result<File> {
+    fn open_directory(path: &Path, share: u32) -> io::Result<File> {
         let file = fs::OpenOptions::new()
             .read(true)
-            .share_mode(SHARE_READ_WRITE)
+            .access_mode(windows::DIRECTORY_ACCESS)
+            .share_mode(share)
             .custom_flags(OPEN_REPARSE_POINT | BACKUP_SEMANTICS)
             .open(path)?;
         let metadata = file.metadata()?;
@@ -483,7 +656,7 @@ mod platform {
     }
 
     fn verify_named_directory(held: &File, path: &Path) -> Result<(), String> {
-        let fresh = open_directory(path).map_err(|error| error.to_string())?;
+        let fresh = open_directory(path, SHARE_ALL).map_err(|error| error.to_string())?;
         let before = FileId::from_file(held).map_err(|error| error.to_string())?;
         let named = FileId::from_file(&fresh).map_err(|error| error.to_string())?;
         if before != named {
@@ -492,15 +665,8 @@ mod platform {
         Ok(())
     }
 
-    pub(super) fn create(_directory: &File, path: &Path, leaf: &str) -> Result<File, String> {
-        fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .access_mode(READ_WRITE_DELETE)
-            .share_mode(0)
-            .custom_flags(OPEN_REPARSE_POINT)
-            .create_new(true)
-            .open(path.join(leaf))
+    pub(super) fn create(directory: &File, leaf: &str) -> Result<File, String> {
+        windows::open(directory, leaf, Disposition::Create, Object::StagingFile)
             .map_err(|error| format!("Could not stage multiplayer package: {error}"))
     }
 
@@ -546,6 +712,28 @@ mod platform {
     }
 
     pub(super) fn remove(_directory: &File, file: &File, _source: &str) -> io::Result<()> {
+        mark_for_removal(file)
+    }
+
+    pub(super) fn published_identity(file: &File) -> io::Result<PublishedIdentity> {
+        FileId::from_file(file)
+    }
+
+    pub(super) fn remove_published(
+        directory: &File,
+        name: &str,
+        expected: &PublishedIdentity,
+    ) -> io::Result<()> {
+        let file = windows::open(directory, name, Disposition::Open, Object::CleanupFile)?;
+        if &published_identity(&file)? != expected {
+            return Err(io::Error::other(
+                "Owned multiplayer package identity changed",
+            ));
+        }
+        mark_for_removal(&file)
+    }
+
+    fn mark_for_removal(file: &File) -> io::Result<()> {
         set_information(file, 4, &mut 1_u8)
     }
 

@@ -2,7 +2,7 @@
 
 use super::PlayerName;
 use super::discovery::Incoming;
-use super::package::{self, ReadyPackage, SourceMap};
+use super::package::{self, DownloadRetention, ReadyPackage, SourceMap};
 use super::protocol::LocalGame;
 use super::transport::{Connection, Control, PackageOffer, VERSION};
 use crate::engine::{
@@ -31,7 +31,7 @@ pub(in crate::game) enum Role {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::game) enum Command {
-    Download,
+    Download(DownloadRetention),
     Ready,
     Leave,
 }
@@ -275,7 +275,9 @@ impl Worker {
         let package = self.guest_package(&mut connection, &offer, levels)?;
         connection.send(&Control::Preparing)?;
         self.emit(SessionEvent::Package(Box::new(package)))?;
-        self.wait_command(&mut connection, Command::Ready, PREPARE_TIMEOUT)?;
+        if self.wait_command(&mut connection, PREPARE_TIMEOUT)? != Command::Ready {
+            return Err("The multiplayer map was not prepared".into());
+        }
         connection.send(&Control::Ready {
             digest: offer.digest,
             member: offer.member,
@@ -294,14 +296,22 @@ impl Worker {
         offer: &PackageOffer,
         levels: &InstallRoot,
     ) -> Result<ReadyPackage, String> {
-        if let Some(package) = package::find_local(offer, levels)? {
+        let local = package::find_local(offer, levels)?;
+        if let Some(package) = local.ready {
             return Ok(package);
         }
         self.emit(SessionEvent::Consent(offer.clone()))?;
-        self.wait_command(connection, Command::Download, CONSENT_TIMEOUT)?;
+        let Command::Download(retention) = self.wait_command(connection, CONSENT_TIMEOUT)? else {
+            return Err("The multiplayer download was not confirmed".into());
+        };
+        if retention == DownloadRetention::Keep
+            && let Some(error) = local.retained_error
+        {
+            return Err(format!("Could not keep the multiplayer map. {error}"));
+        }
         resources::checkpoint()?;
         connection.send(&Control::Download)?;
-        package::receive_package(connection, offer, levels, &self.progress, || {
+        package::receive_package(connection, offer, levels, &self.progress, retention, || {
             self.emit(SessionEvent::Verifying)
         })
     }
@@ -309,9 +319,8 @@ impl Worker {
     fn wait_command(
         &self,
         connection: &mut Connection<'_>,
-        expected: Command,
         timeout: Duration,
-    ) -> Result<(), String> {
+    ) -> Result<Command, String> {
         let started = Instant::now();
         while started.elapsed() < timeout {
             let command = self.requests.try_recv().ok();
@@ -319,8 +328,8 @@ impl Worker {
                 connection.send(&Control::Leave)?;
                 return Err("Local multiplayer cancelled".into());
             }
-            if command == Some(expected) {
-                return Ok(());
+            if let Some(action) = command {
+                return Ok(action);
             }
             if connection.poll_control()?.is_some() {
                 return Err(

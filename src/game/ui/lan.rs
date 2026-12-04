@@ -6,6 +6,7 @@ use super::{
 };
 use crate::engine::render::Vertex;
 use crate::game::AppState;
+use crate::game::multiplayer::DownloadRetention;
 use crate::game::ui::{
     JoinDialog, JoinStage, LocalHostStatus, UiState, add_rect, draw_text, row_y,
 };
@@ -56,8 +57,15 @@ pub(super) fn dialog_geometry(
             "Contacting the host and checking installed maps...",
             false,
         ),
-        JoinStage::Consent(offer) => {
-            let detail = format!("Save {} in your Places Levels folder?", mb(offer.bytes));
+        JoinStage::Consent { offer, retention } => {
+            let detail = match retention {
+                DownloadRetention::Keep => {
+                    format!("Save {} in your Places Levels folder?", mb(offer.bytes))
+                }
+                DownloadRetention::Session => {
+                    format!("Download {} for this session?", mb(offer.bytes))
+                }
+            };
             panel(&mut vertices, "DOWNLOAD MAP?", &detail, false);
             for (index, line) in wrap(&offer.title, 56).iter().take(3).enumerate() {
                 small_line(&mut vertices, line, row_y(index, 13.0, 77.0), TEXT);
@@ -86,7 +94,7 @@ pub(super) fn dialog_geometry(
         JoinStage::Verifying => panel(
             &mut vertices,
             "VERIFYING MAP",
-            "Checking the received package before saving...",
+            "Checking the received package before joining...",
             false,
         ),
         JoinStage::AwaitingHost => panel(
