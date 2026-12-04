@@ -91,7 +91,7 @@ mod platform {
         // SAFETY: The fixed buffer holds the number of writable UTF-16 units passed in size.
         let copied =
             unsafe { GetComputerNameExW(PHYSICAL_DNS_HOSTNAME, units.as_mut_ptr(), &raw mut size) };
-        if copied == 0 {
+        if copied == 0_i32 {
             return None;
         }
         String::from_utf16(units.get(..usize::try_from(size).ok()?)?).ok()

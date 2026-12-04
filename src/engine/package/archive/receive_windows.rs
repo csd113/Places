@@ -1,4 +1,4 @@
-//! Windows relative creation for the LAN package installer's pinned directories.
+//! Windows handle-relative creation and publication for the LAN package installer.
 
 use std::ffi::c_void;
 use std::fs::File;
@@ -19,6 +19,8 @@ const GENERIC_READ_WRITE: u32 = 0xC000_0000;
 const SHARE_READ_WRITE: u32 = 0x3;
 const SHARE_ALL: u32 = 0x7;
 const REPARSE_POINT: u32 = 0x400;
+const FILE_RENAME_INFORMATION: i32 = 10;
+const MAX_RENAME_UNITS: usize = 128;
 pub(super) const DIRECTORY_ACCESS: u32 = READ_ATTRIBUTES | TRAVERSE | SYNCHRONIZE;
 
 #[derive(Clone, Copy)]
@@ -60,6 +62,18 @@ struct IoStatusBlock {
     information: usize,
 }
 
+// FILE_RENAME_INFORMATION uses a BOOLEAN/ULONG union, a pointer-sized
+// directory handle and a byte count for its inline UTF-16 leaf.
+#[repr(C)]
+struct RenameInformation {
+    flags: u32,
+    root: RawHandle,
+    bytes: u32,
+    // Extra units cover the native header's trailing padding on 32-bit
+    // and 64-bit Windows even at the maximum permitted leaf length.
+    leaf: [u16; MAX_RENAME_UNITS.saturating_add(2)],
+}
+
 #[link(name = "ntdll")]
 unsafe extern "system" {
     fn NtCreateFile(
@@ -74,6 +88,14 @@ unsafe extern "system" {
         options: u32,
         ea_buffer: *const c_void,
         ea_length: u32,
+    ) -> i32;
+
+    fn NtSetInformationFile(
+        file: RawHandle,
+        status: *mut IoStatusBlock,
+        information: *mut c_void,
+        length: u32,
+        class: i32,
     ) -> i32;
 
     fn RtlNtStatusToDosError(status: i32) -> u32;
@@ -146,13 +168,7 @@ pub(super) fn open(
             0,
         )
     };
-    if status < 0 {
-        // SAFETY: this conversion accepts any returned NT status code.
-        let error = unsafe { RtlNtStatusToDosError(status) };
-        return Err(io::Error::from_raw_os_error(
-            i32::try_from(error).map_err(io::Error::other)?,
-        ));
-    }
+    nt_result(status)?;
     if handle.is_null() {
         return Err(io::Error::other(
             "Windows did not return a package storage handle",
@@ -166,4 +182,56 @@ pub(super) fn open(
         ));
     }
     Ok(file)
+}
+
+/// Renames the exclusively opened staged file within its own directory.
+pub(super) fn publish(file: &File, target: &str) -> io::Result<()> {
+    super::check_leaf(target).map_err(io::Error::other)?;
+    let units = target.encode_utf16();
+    let count = units.clone().count();
+    let bytes = count
+        .checked_mul(std::mem::size_of::<u16>())
+        .and_then(|bytes| u32::try_from(bytes).ok())
+        .filter(|_| count <= MAX_RENAME_UNITS)
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let mut rename = RenameInformation {
+        flags: 0,
+        root: std::ptr::null_mut(),
+        bytes,
+        leaf: [0; MAX_RENAME_UNITS.saturating_add(2)],
+    };
+    for (slot, unit) in rename.leaf.iter_mut().zip(units) {
+        *slot = unit;
+    }
+    let mut status_block = IoStatusBlock {
+        status_or_pointer: 0,
+        information: 0,
+    };
+    let length =
+        u32::try_from(std::mem::size_of::<RenameInformation>()).map_err(io::Error::other)?;
+    // SAFETY: The file was opened with DELETE and synchronous I/O. Both
+    // initialized native buffers remain live for the call. A null root and a
+    // simple leaf name use the staged file's own directory, and false
+    // ReplaceIfExists makes the publication atomic without clobbering.
+    let status = unsafe {
+        NtSetInformationFile(
+            file.as_raw_handle(),
+            &raw mut status_block,
+            std::ptr::from_mut(&mut rename).cast(),
+            length,
+            FILE_RENAME_INFORMATION,
+        )
+    };
+    nt_result(status)
+}
+
+fn nt_result(status: i32) -> io::Result<()> {
+    if status >= 0_i32 {
+        return Ok(());
+    }
+    // SAFETY: This conversion accepts any returned NT status code.
+    let error = unsafe { RtlNtStatusToDosError(status) };
+    Err(io::Error::from_raw_os_error(
+        i32::try_from(error).map_err(io::Error::other)?,
+    ))
 }
