@@ -61,6 +61,13 @@ pub(super) struct DiffuseReport {
     pub(super) shadow_and_connectivity_rays: u64,
 }
 
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub(super) struct IndirectReport {
+    pub(super) gpu_texels: usize,
+    pub(super) dispatches: usize,
+    pub(super) milliseconds: f64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BakeBackend {
     Auto,
@@ -158,6 +165,10 @@ pub struct RtxBakeReport {
     require_full: bool,
     pub(super) diffuse: Vec<DiffuseReport>,
     pub(super) diffuse_fallbacks: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) indirect: Vec<IndirectReport>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) indirect_fallbacks: Vec<String>,
     pub(super) full_direct: Vec<DirectReport>,
     pub(super) full_direct_fallbacks: Vec<String>,
     pub(super) probes: Vec<DiffuseReport>,
@@ -210,6 +221,7 @@ impl RtxBakeReport {
         [
             &self.full_direct_fallbacks,
             &self.diffuse_fallbacks,
+            &self.indirect_fallbacks,
             &self.probe_fallbacks,
             &self.surface_post_fallbacks,
             &self.atlas_fallbacks,
@@ -219,9 +231,10 @@ impl RtxBakeReport {
         .or(self.fallback_reason.as_deref())
         .or_else(|| {
             (self.full_direct.is_empty()
+                || self.full_direct.len() != self.indirect.len()
                 || self.full_direct.len() != self.surface_post.len()
                 || self.surface_post.len() != self.atlases.len())
-            .then_some("RTX direct, surface post and atlas receipts do not cover the same layers")
+            .then_some("RTX direct, indirect, surface post and atlas receipts do not cover the same layers")
         })
         .or_else(|| {
             let traced = self.full_direct.iter().any(|layer| layer.rays > 0)
@@ -283,7 +296,7 @@ impl RtxBakeReport {
 }
 
 const METAL_FULL_PENDING: &str = "CPU lighting remains in receiver and material preparation, \
-    indirect fields, probe clearance and compression, and vertex relighting";
+    probe clearance and compression, and vertex relighting";
 
 /// Check the native Full pipeline before refusing publication from CPU-backed preparation.
 #[cfg(target_os = "macos")]

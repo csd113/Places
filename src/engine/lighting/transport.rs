@@ -3159,10 +3159,7 @@ impl TransportScene {
         {
             crate::engine::logging::warn(format_args!("[probe-diagnostics] {error}"));
         }
-        let mut indirect = accumulators;
-        for (value, direct_term) in indirect.iter_mut().zip(direct) {
-            add_scaled(value, direct_term, -1.0);
-        }
+        let indirect = separate_indirect(accumulators, direct, cancel)?;
         let probe_started = std::time::Instant::now();
         if let Some(probe_field) = probes {
             *probe_field = Some(bake_probe_field(
@@ -3964,6 +3961,24 @@ struct Accumulator {
     moment: [[f32; 3]; 3],
     /// Exact cosine integral at the receiver normal, before directional compression.
     surface_light: [f32; 3],
+}
+
+fn separate_indirect(
+    mut combined: Vec<Accumulator>,
+    direct: &[Accumulator],
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<Accumulator>, LightmapFailure> {
+    if combined.len() != direct.len() || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err(LightmapFailure::FillSize);
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    if let Some(indirect) = rtx_bake::transport::indirect::solve(&combined, direct, cancel)? {
+        return Ok(indirect);
+    }
+    for (value, direct_term) in combined.iter_mut().zip(direct) {
+        add_scaled(value, direct_term, -1.0);
+    }
+    Ok(combined)
 }
 
 #[derive(Clone, Copy, Default)]
