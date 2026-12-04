@@ -10,13 +10,20 @@ pub const MAX_MODE_BYTES: u64 = 16 * 1024;
 
 pub(crate) const PLAYER_WALK_SPEED_MPS: RangeInclusive<f32> = 1.0..=10.0;
 
-/// Small inline mode identity and movement override; health/tools keep their
+#[cfg(test)]
+#[path = "../tests/zombie_horde_mode.rs"]
+mod tests;
+
+/// Small inline mode identity and optional rules; health/tools keep their
 /// existing level fields so older source maps retain their exact behavior.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ModeInfo {
     pub name: String,
     pub walk_speed: f32,
+    /// An authored value opts this map into Zombie Horde rules.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zombie_horde: Option<ZombieHordeSettings>,
 }
 
 impl Default for ModeInfo {
@@ -24,13 +31,14 @@ impl Default for ModeInfo {
         Self {
             name: "Custom mode".into(),
             walk_speed: 3.75,
+            zombie_horde: None,
         }
     }
 }
 
 impl ModeInfo {
     /// # Errors
-    /// Rejects blank/oversized names and unsupported movement speeds.
+    /// Rejects invalid mode identity, movement speed or round rules.
     pub fn validate(&self) -> Result<(), String> {
         if self.name.trim().is_empty()
             || self.name.len() > 64
@@ -40,6 +48,74 @@ impl ModeInfo {
         }
         if !PLAYER_WALK_SPEED_MPS.contains(&self.walk_speed) {
             return Err("Walking speed must be between 1 and 10 metres per second".into());
+        }
+        if let Some(rules) = &self.zombie_horde {
+            rules.validate()?;
+        }
+        Ok(())
+    }
+}
+
+/// Reusable round rules. Map-specific spawns and window links are separate.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ZombieHordeSettings {
+    /// Total spawned during one round, independent of the number alive at once.
+    pub zombies_per_round: u16,
+    pub initial_speed_mps: f32,
+    pub speed_increase_per_round_mps: f32,
+    pub speed_cap_mps: f32,
+    pub initial_health_hp: u16,
+    pub health_increase_per_round_hp: u16,
+    pub health_cap_hp: u16,
+}
+
+impl Default for ZombieHordeSettings {
+    fn default() -> Self {
+        Self {
+            zombies_per_round: 20,
+            initial_speed_mps: 1.0,
+            speed_increase_per_round_mps: 0.1,
+            speed_cap_mps: 5.0,
+            initial_health_hp: 3 * super::health::NORMAL_MAX_HP,
+            health_increase_per_round_hp: 2,
+            health_cap_hp: 54,
+        }
+    }
+}
+
+impl ZombieHordeSettings {
+    fn validate(&self) -> Result<(), String> {
+        if !(1..=256).contains(&self.zombies_per_round) {
+            return Err("Zombie Horde zombies per round must be between 1 and 256".into());
+        }
+        let speed = 0.1..=10.0;
+        if !speed.contains(&self.initial_speed_mps) || !speed.contains(&self.speed_cap_mps) {
+            return Err(
+                "Zombie Horde starting speed and cap must be between 0.1 and 10 m/s".into(),
+            );
+        }
+        if self.initial_speed_mps > self.speed_cap_mps {
+            return Err("Zombie Horde starting speed cannot exceed its cap".into());
+        }
+        if !(0.0..=10.0).contains(&self.speed_increase_per_round_mps) {
+            return Err(
+                "Zombie Horde speed increase must be between 0 and 10 m/s per round".into(),
+            );
+        }
+        let health = 1..=1_000;
+        if !health.contains(&self.initial_health_hp) || !health.contains(&self.health_cap_hp) {
+            return Err(
+                "Zombie Horde starting health and cap must be between 1 and 1000 HP".into(),
+            );
+        }
+        if self.initial_health_hp > self.health_cap_hp {
+            return Err("Zombie Horde starting health cannot exceed its cap".into());
+        }
+        if self.health_increase_per_round_hp > 1_000 {
+            return Err(
+                "Zombie Horde health increase must be between 0 and 1000 HP per round".into(),
+            );
         }
         Ok(())
     }
