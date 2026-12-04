@@ -18,7 +18,9 @@ pub(in super::super) fn profile_cpu(
         return Ok(());
     };
     let started = Instant::now();
-    let receivers = scene.receivers(charts).map_err(|e| e.name().to_string())?;
+    let receivers = scene
+        .receivers(charts, cancel)
+        .map_err(|e| e.name().to_string())?;
     let receivers_ms = ms(started);
     let cache_started = Instant::now();
     let cache = RadianceCache::build(&receivers, &scene.triangles);

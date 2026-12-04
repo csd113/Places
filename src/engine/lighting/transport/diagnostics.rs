@@ -698,7 +698,7 @@ pub(super) fn dump_gpu_probe(
     }
     let probe = TransportScene::new(triangles, Vec::new()).ok_or("invalid probe geometry")?;
     let receivers = scene
-        .receivers(charts)
+        .receivers(charts, None)
         .map_err(|error| error.name().to_string())?;
     let count = receivers.len().min(16_384);
     let rays: Vec<_> = (0..count)

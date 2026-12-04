@@ -21,7 +21,7 @@ impl TransportScene {
     ) -> Result<TransportSolve, LightmapFailure> {
         let ((light_index, emitter), remaining) =
             circuits.split_first().ok_or(LightmapFailure::FillSize)?;
-        let prepared = ReceiverSet::new(self, charts)?;
+        let prepared = ReceiverSet::new(self, charts, cancel)?;
         let mut solved = self.solve_pair(
             charts,
             &prepared,

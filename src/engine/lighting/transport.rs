@@ -3075,7 +3075,7 @@ impl TransportScene {
         cache_cells: &mut usize,
         probes: Option<&mut Option<ProbeField>>,
     ) -> Result<Vec<SolvedChart>, LightmapFailure> {
-        let prepared = ReceiverSet::new(self, charts)?;
+        let prepared = ReceiverSet::new(self, charts, cancel)?;
         self.solve_prepared_pass(
             charts,
             &prepared,
@@ -3427,14 +3427,28 @@ impl TransportScene {
         Ok((accumulators, bounce_count, cache_cells))
     }
 
-    /// The receiver list for every chart texel, with albedo resolved from the
-    /// scene and water attenuation resolved from its bodies.
+    /// CPU reference receivers used by the diagnostic and geometry tests.
     fn receivers(
         &self,
         charts: &[(LightmapPatch, Chart)],
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<TransportReceiver>, LightmapFailure> {
+        let mut receivers = self.receiver_geometry(charts, cancel)?;
+        self.apply_cpu_chart_water(&mut receivers, cancel)?;
+        Ok(receivers)
+    }
+
+    /// The shared geometry and albedo before resolving water attenuation.
+    fn receiver_geometry(
+        &self,
+        charts: &[(LightmapPatch, Chart)],
+        cancel: Option<&AtomicBool>,
     ) -> Result<Vec<TransportReceiver>, LightmapFailure> {
         let mut out = Vec::new();
         for (patch, chart) in charts {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                return Err(LightmapFailure::FillSize);
+            }
             let width = usize::try_from(chart.width).unwrap_or(0);
             let height = usize::try_from(chart.height).unwrap_or(0);
             out.reserve(width.saturating_mul(height));
@@ -3475,7 +3489,7 @@ impl TransportScene {
                     albedo,
                     area,
                     surface,
-                    attenuation: self.attenuation_at(position),
+                    attenuation: [1.0; 3],
                 });
             });
         }
@@ -3486,12 +3500,41 @@ impl TransportScene {
                 .chain(&receiver.ray_origin)
                 .chain(&receiver.normal)
                 .chain(&receiver.albedo)
-                .chain(&receiver.attenuation)
                 .all(|value| value.is_finite())
         }) {
             return Err(LightmapFailure::FillNonFinite);
         }
         Ok(out)
+    }
+
+    fn apply_cpu_chart_water(
+        &self,
+        receivers: &mut [TransportReceiver],
+        cancel: Option<&AtomicBool>,
+    ) -> Result<(), LightmapFailure> {
+        if self.water.is_empty() || receivers.is_empty() {
+            return Ok(());
+        }
+        // The private receiver set can contain an incomplete diagnostic GPU
+        // attempt. Rebuild every row before any CPU consumer gets the set.
+        for tile in receivers.chunks_mut(4096) {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                return Err(LightmapFailure::FillSize);
+            }
+            for receiver in tile {
+                let attenuation = self.attenuation_at(receiver.position);
+                if attenuation.iter().any(|value| !value.is_finite()) {
+                    return Err(LightmapFailure::FillNonFinite);
+                }
+                receiver.attenuation = attenuation;
+            }
+        }
+        crate::engine::logging::info(format_args!(
+            "[bake-chart-water] execution=cpu receivers={} bodies={}",
+            receivers.len(),
+            self.water.len(),
+        ));
+        Ok(())
     }
 
     /// Continuous support of the authored emitter ranges, independent of
@@ -4070,11 +4113,19 @@ impl ReceiverSet {
     fn new(
         scene: &TransportScene,
         charts: &[(LightmapPatch, Chart)],
+        cancel: Option<&AtomicBool>,
     ) -> Result<Self, LightmapFailure> {
         let started = std::time::Instant::now();
-        let receivers = scene.receivers(charts)?;
+        let mut receivers = scene.receiver_geometry(charts, cancel)?;
         if !scene.receiver_target.is_empty() && scene.receiver_target.len() != receivers.len() {
             return Err(LightmapFailure::FillSize);
+        }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let gpu_water = rtx_bake::prepare_chart_water(scene, &mut receivers, cancel)?;
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let gpu_water = false;
+        if !gpu_water {
+            scene.apply_cpu_chart_water(&mut receivers, cancel)?;
         }
         let receiver_ms = started.elapsed().as_secs_f64() * 1_000.0_f64;
         if std::env::var_os("PLACES_SOLVER_PROFILE").is_some() {

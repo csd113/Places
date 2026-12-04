@@ -55,7 +55,7 @@ fn prefilter_surface_estimate_matches_production_at_wall_contact() -> Result<(),
         ),
     ];
     let receivers = scene
-        .receivers(&charts)
+        .receivers(&charts, None)
         .map_err(super::super::LightmapFailure::name)?;
     let edge = receivers.first().ok_or("floor wall contact")?;
     let raw_support = scene.baseline_support(edge.position);
