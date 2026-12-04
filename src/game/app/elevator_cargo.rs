@@ -399,6 +399,7 @@ impl Ledger {
         items: &Items,
         frame: &CabinFrame,
         arrival: &str,
+        shared: bool,
     ) -> Result<Transfer, String> {
         refuse_unsupported_occupants(items, frame)?;
         self.refresh(level, game, items)?;
@@ -406,7 +407,9 @@ impl Ledger {
         let mut selected = Vec::new();
         let mut aliases = Vec::new();
         for (prop, id) in level.props.iter().zip(ids) {
-            if stays_in_level(prop) {
+            if stays_in_level(prop)
+                || (shared && crate::game::multiplayer::shared_world::shareable(prop))
+            {
                 continue;
             }
             let Some((min, max)) = body_bounds(game, items, &id) else {
@@ -696,6 +699,7 @@ impl FrameLoop<'_> {
             &self.items,
             &trip.from,
             &trip.target_id,
+            false,
         )?;
         let turn = trip.from.turn_to(&trip.to);
         let mut states = Vec::new();
@@ -806,6 +810,7 @@ impl FrameLoop<'_> {
                     &self.items,
                     &arrival.frame,
                     &arrival.id,
+                    self.shared_role().is_some(),
                 )?);
             } else {
                 ledger.refresh(&loaded.level, self.game, &self.items)?;

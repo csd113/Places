@@ -700,14 +700,18 @@ impl ItemWorld {
     /// Static geometry and other bodies occlude items behind them.
     #[must_use]
     pub fn nearest_pickup(&self, eye: Vec3, direction: Vec3) -> Option<u64> {
+        if self.held().is_some() {
+            return None;
+        }
+        self.pickup_at_ray(eye, direction)
+    }
+
+    pub(crate) fn pickup_at_ray(&self, eye: Vec3, direction: Vec3) -> Option<u64> {
         if !eye.is_finite() || !direction.is_finite() {
             return None;
         }
         let unit_direction = direction.try_normalize()?;
         let runtime = self.runtime.as_ref()?;
-        if runtime.held.is_some() {
-            return None;
-        }
         let ray = Ray::new(vector(eye), vector(unit_direction));
         let filter = query_filter().exclude_collider(runtime.player_collider);
         let (hit, _distance) = runtime.world.cast_ray(&ray, PICKUP_REACH, true, filter)?;

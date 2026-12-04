@@ -30,6 +30,7 @@ pub use world::{
     BodySnapshot, BodyState, ItemPose, ItemWorld, PhysicsStats, PlayerContext, ResetReport,
     SimulationState,
 };
+pub(crate) use world::{SharedBody, SharedFixedShape, SharedPickupShape};
 
 /// Metres per second squared, shared by player and rigid-body gravity.
 pub const GRAVITY: f32 = 9.8;
