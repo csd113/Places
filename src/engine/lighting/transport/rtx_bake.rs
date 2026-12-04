@@ -1,13 +1,30 @@
-//! Compiler-scoped Vulkan ray queries and Full bake diagnostics. The live
+//! Compiler-scoped hardware ray queries and Full bake diagnostics. The live
 //! renderer and editor previews do not select this backend.
 use std::cell::RefCell;
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) mod device;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) mod transport;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(in crate::engine::lighting) use transport::post::assemble_resident_atlas;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum HardwareBackend {
+    #[default]
+    Vulkan,
+    Metal,
+}
+
+impl HardwareBackend {
+    const fn is_native(self) -> bool {
+        match self {
+            Self::Vulkan => cfg!(target_os = "windows"),
+            Self::Metal => cfg!(target_os = "macos"),
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
@@ -54,6 +71,7 @@ pub enum BakeBackend {
     RtxUnchecked,
     RtxFull,
     RtxFullRequired,
+    MetalFullRequired,
 }
 
 pub const BACKEND_ENV: &str = "PLACES_BAKE_BACKEND";
@@ -71,6 +89,7 @@ impl BakeBackend {
             Ok("rtx-unchecked") => Ok(Self::RtxUnchecked),
             Ok("rtx-full") => Ok(Self::RtxFull),
             Ok("rtx-full-required") => Ok(Self::RtxFullRequired),
+            Ok("metal-full-required") => Ok(Self::MetalFullRequired),
             Ok(value) => Err(format!("unknown PLACES_BAKE_BACKEND value: {value}")),
             Err(error) => Err(format!("could not read PLACES_BAKE_BACKEND: {error}")),
         }
@@ -87,6 +106,7 @@ impl BakeBackend {
             Self::RtxUnchecked => "rtx-unchecked",
             Self::RtxFull => "rtx-full",
             Self::RtxFullRequired => "rtx-full-required",
+            Self::MetalFullRequired => "metal-full-required",
         }
     }
 }
@@ -132,6 +152,7 @@ impl LightingBakeBackend {
 #[serde(default)]
 pub struct RtxBakeReport {
     backend_used: LightingBakeBackend,
+    hardware: HardwareBackend,
     pub(super) unchecked: bool,
     pub(super) full_transport: bool,
     require_full: bool,
@@ -182,6 +203,9 @@ impl RtxBakeReport {
     pub(crate) fn full_transport_failure(&self) -> Option<&str> {
         if !self.full_transport {
             return None;
+        }
+        if self.hardware == HardwareBackend::Metal {
+            return Some(METAL_FULL_PENDING);
         }
         [
             &self.full_direct_fallbacks,
@@ -258,6 +282,24 @@ impl RtxBakeReport {
     }
 }
 
+const METAL_FULL_PENDING: &str = "CPU lighting remains in receiver and material preparation, \
+    indirect fields, probe clearance and compression, and vertex relighting";
+
+/// Check the native Full pipeline before refusing publication from CPU-backed preparation.
+#[cfg(target_os = "macos")]
+pub fn strict_metal_blocker() -> String {
+    let mut report = RtxBakeReport {
+        hardware: HardwareBackend::Metal,
+        full_transport: true,
+        require_full: true,
+        ..RtxBakeReport::default()
+    };
+    match transport::check_direct_pipeline(&mut report) {
+        Ok(()) => format!("required Metal Full bake cannot publish: {METAL_FULL_PENDING}"),
+        Err(error) => format!("required Metal Full device check failed: {error}"),
+    }
+}
+
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub(super) struct DirectReport {
     pub(super) rays: usize,
@@ -299,8 +341,14 @@ pub fn with_full_request<T>(
     if !full || (backend == BakeBackend::Auto && !cfg!(target_os = "windows")) {
         return (operation(), None);
     }
+    let hardware = if backend == BakeBackend::MetalFullRequired {
+        HardwareBackend::Metal
+    } else {
+        HardwareBackend::Vulkan
+    };
     let (unchecked, full_transport, require_full) = match backend {
         BakeBackend::Auto | BakeBackend::RtxFullRequired => (true, true, true),
+        BakeBackend::MetalFullRequired => (false, true, true),
         BakeBackend::RtxFull => (true, true, false),
         BakeBackend::RtxUnchecked => (true, false, false),
         BakeBackend::Rtx => (false, false, false),
@@ -308,13 +356,14 @@ pub fn with_full_request<T>(
         #[cfg(target_os = "macos")]
         BakeBackend::Metal => return (operation(), None),
     };
-    let reason = if cfg!(target_os = "windows") {
+    let reason = if hardware.is_native() {
         "no eligible Full base-direct stencil"
     } else {
         "Vulkan RTX lightmap baking is only enabled on Windows"
     };
     let restore = Restore(ACTIVE.with(|state| {
         state.replace(Some(RtxBakeReport {
+            hardware,
             unchecked,
             full_transport,
             require_full,
@@ -322,7 +371,7 @@ pub fn with_full_request<T>(
             ..RtxBakeReport::default()
         }))
     }));
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     let _resident_scope = transport::post::ResidentScope::new();
     let result = operation();
     let report = ACTIVE.with(RefCell::take);
@@ -330,39 +379,45 @@ pub fn with_full_request<T>(
     (result, report)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) fn request() -> Option<RtxBakeReport> {
-    ACTIVE.with(|state| state.borrow().clone())
+    ACTIVE.with(|state| {
+        state
+            .borrow()
+            .as_ref()
+            .filter(|report| report.hardware.is_native())
+            .cloned()
+    })
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) fn record(report: RtxBakeReport) {
     ACTIVE.with(|state| {
         let _previous = state.replace(Some(report));
     });
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(in crate::engine::lighting) fn full_transport_required() -> bool {
     ACTIVE.with(|state| {
         state
             .borrow()
             .as_ref()
-            .is_some_and(|report| report.require_full)
+            .is_some_and(|report| report.hardware.is_native() && report.require_full)
     })
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) fn full_transport_requested() -> bool {
     ACTIVE.with(|state| {
         state
             .borrow()
             .as_ref()
-            .is_some_and(|report| report.full_transport)
+            .is_some_and(|report| report.hardware.is_native() && report.full_transport)
     })
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) fn used_full_surface_transport() -> bool {
     ACTIVE.with(|state| {
         state
@@ -372,7 +427,7 @@ pub(super) fn used_full_surface_transport() -> bool {
     })
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) fn record_gpu_direct(stats: DirectReport) {
     ACTIVE.with(|state| {
         if let Some(report) = state.borrow_mut().as_mut() {

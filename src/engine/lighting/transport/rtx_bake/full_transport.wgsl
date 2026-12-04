@@ -153,25 +153,25 @@ fn is_blend(base: u32) -> bool {
 
 fn solid_hit(origin: vec3<f32>, direction: vec3<f32>, flags: u32,
     minimum: f32, maximum: f32) -> RayIntersection {
-    var ray: ray_query;
-    rayQueryInitialize(&ray, geometry, RayDesc(flags, 0xffu, minimum, maximum, origin, direction));
+    var query_state: ray_query;
+    rayQueryInitialize(&query_state, geometry, RayDesc(flags, 0xffu, minimum, maximum, origin, direction));
     if params.materials.z == 0u {
-        let progressed = rayQueryProceed(&ray);
+        let progressed = rayQueryProceed(&query_state);
     } else {
         // Opaque triangles commit in hardware. Cutouts get a candidate
         // callback; rejected texels leave the traversal open behind them.
-        while rayQueryProceed(&ray) {
-            let hit = rayQueryGetCandidateIntersection(&ray);
+        while rayQueryProceed(&query_state) {
+            let hit = rayQueryGetCandidateIntersection(&query_state);
             if hit.kind != RAY_QUERY_INTERSECTION_TRIANGLE || hit.t <= 0.0 {
                 continue;
             }
             let base = material_base(hit);
             if !is_blend(base) && alpha_coverage(hit, base) >= scene[base + 2u].w {
-                rayQueryConfirmIntersection(&ray);
+                rayQueryConfirmIntersection(&query_state);
             }
         }
     }
-    return rayQueryGetCommittedIntersection(&ray);
+    return rayQueryGetCommittedIntersection(&query_state);
 }
 
 fn blend_throughput(origin: vec3<f32>, direction: vec3<f32>, limit: f32) -> f32 {
@@ -182,15 +182,16 @@ fn blend_throughput(origin: vec3<f32>, direction: vec3<f32>, limit: f32) -> f32 
     var minimum = 0.0;
     // Select one physical crossing at a time. Multiple triangles with the
     // same ray distance use the strongest coverage once, including shared edges.
+    // Keep the query outside the loop so Metal can reinitialize it in place.
+    var query_state: ray_query;
     while minimum < limit {
         counts.w += 1u;
-        var ray: ray_query;
-        rayQueryInitialize(&ray, geometry, RayDesc(RAY_FLAG_CULL_OPAQUE, 0xffu,
+        rayQueryInitialize(&query_state, geometry, RayDesc(RAY_FLAG_CULL_OPAQUE, 0xffu,
             minimum, limit, origin, direction));
         var nearest = limit;
         var coverage = 0.0;
-        while rayQueryProceed(&ray) {
-            let hit = rayQueryGetCandidateIntersection(&ray);
+        while rayQueryProceed(&query_state) {
+            let hit = rayQueryGetCandidateIntersection(&query_state);
             if hit.kind != RAY_QUERY_INTERSECTION_TRIANGLE || hit.t <= 0.0
                 || hit.t < minimum || hit.t > nearest {
                 continue;

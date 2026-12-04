@@ -922,7 +922,7 @@ impl LightmapAtlas {
         solved: &[crate::engine::lighting::transport::SolvedChart],
         cancel: Option<&AtomicBool>,
     ) -> Result<Self, LightmapFailure> {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(pages) = crate::engine::lighting::transport::rtx_bake::assemble_resident_atlas(
             config, page_count, charts, solved, cancel,
         )? {

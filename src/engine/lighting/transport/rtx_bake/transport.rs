@@ -352,19 +352,41 @@ fn pipeline_and_acceleration(
     let scope = gpu.push_error_scope(wgpu::ErrorFilter::Validation);
     let acceleration =
         device::build_as_geometry(gpu, queue, &geometry.vertices, geometry.opaque_vertices)?;
+    let pipeline = transport_pipeline(gpu, entry);
+    if let Some(error) = pollster::block_on(scope.pop()) {
+        return Err(error.to_string());
+    }
+    Ok((pipeline, acceleration))
+}
+
+fn transport_pipeline(gpu: &wgpu::Device, entry: &'static str) -> wgpu::ComputePipeline {
     let module = gpu.create_shader_module(wgpu::include_wgsl!("full_transport.wgsl"));
-    let pipeline = gpu.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("Places RTX lighting transport"),
+    gpu.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("Places offline lighting transport"),
         layout: None,
         module: &module,
         entry_point: Some(entry),
         compilation_options: wgpu::PipelineCompilationOptions::default(),
         cache: None,
-    });
-    if let Some(error) = pollster::block_on(scope.pop()) {
-        return Err(error.to_string());
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn check_direct_pipeline(report: &mut RtxBakeReport) -> Result<(), String> {
+    let (gpu, _queue, failed) = device::open_device(report)?;
+    let validation = gpu.push_error_scope(wgpu::ErrorFilter::Validation);
+    let _pipeline = transport_pipeline(&gpu, "direct_stencil");
+    if let Some(error) = pollster::block_on(validation.pop()) {
+        return Err(format!("required Metal Full direct pipeline: {error}"));
     }
-    Ok((pipeline, acceleration))
+    if failed.load(Ordering::Relaxed) {
+        return Err("Metal device failed during Full direct pipeline creation".into());
+    }
+    crate::engine::logging::info(format_args!(
+        "[bake-metal-full] native direct pipeline ready: {}",
+        report.adapter.as_deref().unwrap_or_default()
+    ));
+    Ok(())
 }
 
 impl Compute {
@@ -489,7 +511,7 @@ impl Compute {
         }
         device::wait(&self.device, self.queue.submit(Some(encoder.finish())))?;
         if self.failed.load(Ordering::Relaxed) {
-            return Err("Vulkan device failed during diffuse transport".into());
+            return Err("GPU device failed during diffuse transport".into());
         }
         Ok(())
     }
