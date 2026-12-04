@@ -342,6 +342,22 @@ enum Footprint<'a> {
     },
 }
 
+pub(super) struct FootprintGeometry {
+    pub(super) position: [f32; 3],
+    pub(super) ray_origin: [f32; 3],
+    pub(super) normal: [f32; 3],
+}
+
+impl From<&TransportReceiver> for FootprintGeometry {
+    fn from(receiver: &TransportReceiver) -> Self {
+        Self {
+            position: receiver.position,
+            ray_origin: receiver.ray_origin,
+            normal: receiver.normal,
+        }
+    }
+}
+
 fn stencil_offset(index: u16, axis: u16, pitch: f32) -> f32 {
     ((f32::from(index) + 0.5) / f32::from(axis) - 0.5) * pitch
 }
@@ -379,6 +395,29 @@ impl FootprintPass<'_> {
         dv: f32,
         intervals: &mut Vec<(f32, f32)>,
     ) -> TransportReceiver {
+        let FootprintGeometry {
+            position,
+            ray_origin,
+            normal,
+        } = self.footprint_geometry(domain, receiver, point, du, dv, intervals);
+        TransportReceiver {
+            position,
+            ray_origin,
+            normal,
+            attenuation: self.scene.attenuation_at(position),
+            ..*receiver
+        }
+    }
+
+    fn footprint_geometry(
+        &self,
+        domain: &Domain<'_>,
+        receiver: &TransportReceiver,
+        point: [f32; 3],
+        du: f32,
+        dv: f32,
+        intervals: &mut Vec<(f32, f32)>,
+    ) -> FootprintGeometry {
         let target = add(
             point,
             add(scale(domain.axes.0, du), scale(domain.axes.1, dv)),
@@ -410,12 +449,10 @@ impl FootprintPass<'_> {
         } else {
             geometric_normal
         };
-        TransportReceiver {
+        FootprintGeometry {
             position,
             ray_origin,
             normal,
-            attenuation: self.scene.attenuation_at(position),
-            ..*receiver
         }
     }
 
