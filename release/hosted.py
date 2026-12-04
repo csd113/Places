@@ -109,14 +109,20 @@ def preflight() -> None:
     print(json.dumps(info, indent=2))
 
 
-def archive_payload(stage: Path, archive: Path) -> None:
-    """Preserve POSIX executable modes and reject redirected payload entries."""
+def archive_payload(stage: Path, archive: Path, *, platform: str) -> None:
+    """Preserve executable modes and reject invalid payload paths."""
+    files = {}
+    for path in sorted(stage.rglob('*')):
+        if path.is_symlink():
+            raise ValueError(f'Unexpected payload symlink: {path}')
+        if path.is_file():
+            files[path.relative_to(stage).as_posix()] = path
+    if platform == 'Windows' and 'Places/places.exe' not in files:
+        raise ValueError('Windows archive must contain Places/places.exe')
+
     with zipfile.ZipFile(archive, 'x', zipfile.ZIP_DEFLATED, compresslevel=6) as output:
-        for path in sorted(stage.rglob('*')):
-            if path.is_symlink():
-                raise ValueError(f'Unexpected payload symlink: {path}')
-            if path.is_file():
-                output.write(path, path.relative_to(stage).as_posix())
+        for name, path in files.items():
+            output.write(path, name)
     with zipfile.ZipFile(archive) as check:
         bad = check.testzip()
         if bad:
@@ -157,7 +163,7 @@ def package() -> None:
         run('codesign', '--verify', '--deep', '--strict', stage / 'Places.app')
     smoke_payload(stage / 'Places')
     archive = uploads / f"Places-{info['version']}-{platform}.zip"
-    archive_payload(stage, archive)
+    archive_payload(stage, archive, platform=platform)
     info.update(platform=platform, archive=archive.name, bytes=archive.stat().st_size,
                 sha256=digest(archive), rust=run('rustc', '-Vv'),
                 menu_sha256=digest(menu), gameplay_maps_included=False,

@@ -3,7 +3,8 @@
 Protect the publication boundary: reject mismatched/corrupt build artifacts,
 reject moved tags/published releases, and refuse clobbering existing assets.
 These are otherwise untested upload decisions; fixtures total a few bytes and
-run in milliseconds. One ZIP fixture checks preservation of executable modes.
+run in milliseconds. ZIP fixtures protect executable modes and the fixed Windows
+launch path across release versions.
 """
 import importlib.util
 import json
@@ -101,10 +102,30 @@ class HostedReleaseTests(unittest.TestCase):
             binary.write_bytes(b'fixture')
             binary.chmod(0o755)
             archive = root / 'payload.zip'
-            hosted.archive_payload(stage.parent, archive)
+            hosted.archive_payload(stage.parent, archive, platform='macOS-arm64')
             with zipfile.ZipFile(archive) as result:
                 self.assertEqual(result.read('Places/places'), b'fixture')
                 self.assertEqual((result.getinfo('Places/places').external_attr >> 16) & 0o777, 0o755)
+
+    def test_windows_archives_keep_same_launch_path_across_versions(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            stage = root / 'stage'
+            payload = stage / 'Places'
+            payload.mkdir(parents=True)
+            for version in ('1.2.3', '1.2.4'):
+                contents = version.encode('ascii')
+                (payload / 'places.exe').write_bytes(contents)
+                archive = root / f'Places-{version}-Windows.zip'
+                hosted.archive_payload(stage, archive, platform='Windows')
+                with zipfile.ZipFile(archive) as result:
+                    self.assertEqual(result.read('Places/places.exe'), contents)
+
+            payload.rename(stage / 'Places-1.2.5')
+            archive = root / 'Places-1.2.5-Windows.zip'
+            with self.assertRaisesRegex(ValueError, 'Places/places[.]exe'):
+                hosted.archive_payload(stage, archive, platform='Windows')
+            self.assertFalse(archive.exists())
 
 
 if __name__ == '__main__':
