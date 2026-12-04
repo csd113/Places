@@ -150,6 +150,7 @@ pub(super) enum Action {
     BakeStatus,
     BakeLevel(usize),
     BakeCancel,
+    ToggleGpuLightingBakes,
     Build,
     Play,
     PlayOptions,

@@ -678,6 +678,7 @@ impl App {
             Action::BakeStatus => self.check_bakes()?,
             Action::BakeLevel(index) => self.build_bake_row(index)?,
             Action::BakeCancel => self.bakes.invalidate(),
+            Action::ToggleGpuLightingBakes => self.bake_preferences.toggle()?,
             Action::New => self.request(Pending::New, window),
             Action::Open => self.request(Pending::Open, window),
             Action::Save => {
@@ -1270,9 +1271,20 @@ impl App {
         let doc = self.document.as_ref().ok_or("Open a project first")?;
         self.compile = Some(if play {
             let output = doc.root().join(format!("{}.placesmap", doc.manifest().id));
-            CompileJob::operation(&self.tools, "export-project", doc.root(), &output)?
+            CompileJob::export_project(
+                &self.tools,
+                doc.root(),
+                &output,
+                None,
+                self.bake_preferences,
+            )?
         } else {
-            CompileJob::start(&self.tools, doc.project(), doc.level_id())?
+            CompileJob::start_with_preferences(
+                &self.tools,
+                doc.project(),
+                doc.level_id(),
+                Some(self.bake_preferences),
+            )?
         });
 
         self.status = "Compiling saved source...".into();
