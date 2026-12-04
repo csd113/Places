@@ -5,6 +5,7 @@ use super::{BuildRequest, navigation::NavBakeReport};
 use crate::engine::level::LevelDef;
 use crate::engine::package::{
     PackageReader,
+    collision::CompiledCollision,
     manifest::Manifest,
     navigation::{self, NavGrid},
 };
@@ -20,7 +21,15 @@ struct Cached {
     warnings: Vec<String>,
 }
 
+#[cfg(any(unix, test))]
 pub(super) fn fingerprint(level: &LevelDef) -> Result<String, String> {
+    fingerprint_with_collision(level, &CompiledCollision::from_level(level))
+}
+
+fn fingerprint_with_collision(
+    level: &LevelDef,
+    collision: &CompiledCollision,
+) -> Result<String, String> {
     let mut value = serde_json::to_value(level).map_err(|e| e.to_string())?;
     let fields = value
         .as_object_mut()
@@ -62,9 +71,7 @@ pub(super) fn fingerprint(level: &LevelDef) -> Result<String, String> {
         super::navigation::DEFAULT_NAV_CELL_M,
         value,
         crate::engine::package::hash::sha256_hex(
-            &crate::engine::package::collision::write_collision(
-                &crate::engine::package::collision::CompiledCollision::from_level(level),
-            )?,
+            &crate::engine::package::collision::write_collision(collision)?,
         ),
     ))?;
     Ok(crate::engine::package::hash::sha256_hex(&bytes))
@@ -173,7 +180,8 @@ pub(super) fn prepare(
     warnings: &mut Vec<String>,
     decisions: &mut Vec<super::CacheDecision>,
 ) -> Result<(Vec<u8>, NavBakeReport, Vec<u8>), String> {
-    let fingerprint = fingerprint(level)?;
+    let collision = CompiledCollision::from_level(level);
+    let fingerprint = fingerprint_with_collision(level, &collision)?;
     if !request.force {
         for path in std::iter::once(request.out.as_path()).chain(exported) {
             let result = (|| {
@@ -185,6 +193,9 @@ pub(super) fn prepare(
                 Ok::<_, String>(current)
             })();
             if let Ok((bytes, cached)) = result {
+                crate::engine::level::zombie_horde::validate_navigation_bytes(
+                    level, &collision, &bytes,
+                )?;
                 warnings.extend(cached.warnings.iter().cloned());
                 let provenance = serde_json::to_vec(&cached).map_err(|e| e.to_string())?;
                 decisions.push(super::CacheDecision {
@@ -204,11 +215,13 @@ pub(super) fn prepare(
         reasons: vec!["Navigation input identity unavailable or changed".into()],
     });
     let mut navigation_warnings = Vec::new();
-    let (bytes, report) = super::bake_navigation(
+    let (bytes, report) = super::bake_navigation_with_collision(
         level,
+        &collision,
         request.workers.min(super::MAX_WORKERS),
         &mut navigation_warnings,
     )?;
+    crate::engine::level::zombie_horde::validate_navigation_bytes(level, &collision, &bytes)?;
     let provenance = serde_json::to_vec(&Cached {
         fingerprint,
         report: report.clone(),

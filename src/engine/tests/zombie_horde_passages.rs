@@ -1,9 +1,29 @@
 //! Small in-memory rooms exercise real cutouts, floor support and collision.
-use super::resolve_passages;
+use super::Passage;
 use crate::engine::{
+    collision::{HorizontalWorld, index::CollisionIndex},
     level::{CeilingProfileDef, LevelDef},
+    package::collision::CompiledCollision,
     project::source::read_level_source,
 };
+
+fn resolve_passages(
+    level: &LevelDef,
+) -> Result<std::collections::BTreeMap<&str, Vec<Passage>>, String> {
+    let collision = CompiledCollision::from_level(level);
+    let index = CollisionIndex::build(&collision.walls);
+    super::resolve_passages(
+        level,
+        &HorizontalWorld {
+            index: &index,
+            walls: &collision.walls,
+            doors: &[],
+            ceiling: &collision.ceiling,
+            floor: &collision.floor,
+            debug: false,
+        },
+    )
+}
 
 const LEVEL: &str = r#"{
     "schema":"places-level","format_version":1,"id":"horde","name":"Horde",

@@ -6,8 +6,9 @@ use serde::{Deserialize, Serialize};
 use super::{LevelDef, LevelSurfaces, WallAxis, WallDef, WallOpeningDef};
 use crate::engine::entities::spawn::MAX_LEVEL_SPAWN_POINTS;
 
+mod routing;
 mod traversal;
-pub(crate) use traversal::resolve_passages;
+pub use routing::{resolve_routes, validate_navigation_bytes};
 
 /// Exterior face along the thickness axis (Z on X walls, X on Z walls).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,7 +63,7 @@ fn validate_id(id: &str, context: &'static str) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn validate_authoring(level: &LevelDef) -> Result<(), String> {
+pub fn validate_authoring(level: &LevelDef) -> Result<(), String> {
     if level.zombie_horde_spawns.len() > MAX_LEVEL_SPAWN_POINTS {
         return Err(format!(
             "Zombie Horde supports at most {MAX_LEVEL_SPAWN_POINTS} spawn points"
@@ -159,7 +160,7 @@ fn on_exterior(wall: &WallDef, side: ExteriorSide, [x, _, z]: [f32; 3]) -> bool 
 }
 
 /// Called after authoring validation, at the boundary to build or play.
-pub(crate) fn validate_playable(level: &LevelDef) -> Result<(), String> {
+pub fn validate_playable(level: &LevelDef) -> Result<(), String> {
     if !enabled(level) {
         return Ok(());
     }
@@ -179,7 +180,7 @@ pub(crate) fn validate_playable(level: &LevelDef) -> Result<(), String> {
     Ok(())
 }
 
-fn enabled(level: &LevelDef) -> bool {
+pub fn enabled(level: &LevelDef) -> bool {
     level
         .game_mode
         .as_ref()
@@ -195,7 +196,7 @@ struct WindowGeometry {
     cutout: [f32; 4],
 }
 
-pub(crate) fn same_authored_links(compiled: &LevelDef, editable: &LevelDef) -> bool {
+pub fn same_authored_links(compiled: &LevelDef, editable: &LevelDef) -> bool {
     fn signatures(level: &LevelDef) -> BTreeMap<&str, WindowGeometry> {
         entries(level)
             .map(|(wall, opening, entry)| {

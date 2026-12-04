@@ -341,6 +341,19 @@ pub(super) fn surface_along(
     index: &CollisionIndex,
     walls: &[WallAabb],
 ) -> Option<f32> {
+    surface_along_checked(body, target, floor, ceiling, index, walls, |_, _| true)
+}
+
+/// Uses ordinary walking support and lets the caller reject each walked segment.
+pub(crate) fn surface_along_checked(
+    body: &AgentMove,
+    target: Vec2,
+    floor: &WalkableFloor,
+    ceiling: &WalkableCeiling,
+    index: &CollisionIndex,
+    walls: &[WallAabb],
+    mut permits: impl FnMut(Vec3, Vec3) -> bool,
+) -> Option<f32> {
     let distance = Vec2::new(body.position.x, body.position.z).distance(target);
     let mut point = body.position;
     let mut travelled = 0.0_f32;
@@ -356,7 +369,11 @@ pub(super) fn surface_along(
             (target.y - body.position.z).mul_add(t, body.position.z),
         );
         let y = support_step(body, point, next, floor, ceiling, index, walls)?;
-        point = Vec3::new(next.x, y, next.z);
+        let supported = Vec3::new(next.x, y, next.z);
+        if !permits(point, supported) {
+            return None;
+        }
+        point = supported;
     }
     None
 }
