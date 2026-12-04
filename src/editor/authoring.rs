@@ -48,6 +48,7 @@ pub(super) enum Tool {
     Recess,
     Surround,
     Glazing,
+    EmptyWindow,
     RailPath,
     Tunnel,
     Column,
@@ -123,6 +124,7 @@ impl Tool {
             Self::Recess => "Wall recess / TV niche",
             Self::Surround => "Door / window surround",
             Self::Glazing => "Glazed window / storefront lite",
+            Self::EmptyWindow => "Add empty window",
             Self::RailPath => "Railing / fence path",
             Self::Tunnel => "Crouch tunnel",
             Self::Column => "Rectangular pillar",
@@ -150,7 +152,7 @@ impl Tool {
         match self {
             Self::Light => "ceiling_lights",
             Self::Elevator => "elevators",
-            Self::Recess | Self::Surround | Self::Glazing => "openings",
+            Self::Recess | Self::Surround | Self::Glazing | Self::EmptyWindow => "openings",
             Self::Tunnel => "tunnels",
             Self::Column => "columns",
             Self::Pillar => "pillars",
@@ -233,9 +235,12 @@ impl Tool {
             Self::Shaft => shaft_fields(),
             Self::Deck => decks::fields(),
             Self::Light => light_fields(),
-            Self::Recess | Self::Surround | Self::Glazing | Self::RailPath | Self::Tunnel => {
-                generators::fields(self)
-            }
+            Self::Recess
+            | Self::Surround
+            | Self::Glazing
+            | Self::EmptyWindow
+            | Self::RailPath
+            | Self::Tunnel => generators::fields(self),
             Self::Column | Self::Pillar | Self::ArcWall => self.pillar_fields(),
             Self::WallTrim => {
                 let mut fields = vec![text(
@@ -377,6 +382,7 @@ impl Tool {
             | Self::Recess
             | Self::Surround
             | Self::Glazing
+            | Self::EmptyWindow
             | Self::RailPath
             | Self::Tunnel
             | Self::Column
@@ -458,7 +464,9 @@ fn form_index(
         };
         room_index
     } else {
-        requested.unwrap_or_else(|| collection.and_then(Value::as_array).map_or(0, Vec::len))
+        requested
+            .filter(|_| tool != Tool::EmptyWindow)
+            .unwrap_or_else(|| collection.and_then(Value::as_array).map_or(0, Vec::len))
     })
 }
 
@@ -623,6 +631,8 @@ impl Draft {
             super::railings::preserve_support(doc.level(), level)?;
         } else if matches!(self.tool, Tool::Rail | Tool::RailPath) {
             super::railings::validate_changed(level, doc.level(), self.index)?;
+        } else if self.tool == Tool::EmptyWindow {
+            generators::check_empty_window(level, self.owner, self.index)?;
         }
         Ok(())
     }
@@ -666,7 +676,9 @@ impl Draft {
         if let Some(prerequisite) = self.glazing_prerequisite() {
             return Err(prerequisite.into());
         }
-        let mut record = if self.tool == Tool::LocalFloor {
+        let mut record = if self.tool == Tool::EmptyWindow {
+            serde_json::json!({"kind":"window"})
+        } else if self.tool == Tool::LocalFloor {
             serde_json::json!({})
         } else {
             self.original
@@ -837,6 +849,8 @@ impl Draft {
             let values = generators::collection_mut(&mut raw, self.tool, self.owner)?;
             if self.index == values.len() {
                 values.push(record);
+            } else if self.tool == Tool::EmptyWindow {
+                return Err("Reopen Add empty window to append a new opening".into());
             } else {
                 *values
                     .get_mut(self.index)
@@ -1134,6 +1148,7 @@ impl App {
                 | Tool::Recess
                 | Tool::Surround
                 | Tool::Glazing
+                | Tool::EmptyWindow
                 | Tool::RailPath
                 | Tool::Tunnel
                 | Tool::WallTrim
@@ -1227,6 +1242,9 @@ impl App {
         let Some(Popup::AuthoringForm(draft)) = &self.popup else {
             return Ok(());
         };
+        if draft.tool == Tool::EmptyWindow {
+            return Err("Cancel to discard the empty-window draft".into());
+        }
         if matches!(
             draft.tool,
             Tool::Ceiling | Tool::LocalFloor | Tool::WallTrim | Tool::Shaft
@@ -1527,6 +1545,10 @@ fn route_header_fields() -> Vec<Field> {
 #[cfg(test)]
 #[path = "tests/stairs_lights.rs"]
 mod stairs_lights_tests;
+
+#[cfg(test)]
+#[path = "tests/empty_window.rs"]
+mod empty_window_tests;
 
 fn shaft_fields() -> Vec<Field> {
     vec![

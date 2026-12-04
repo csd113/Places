@@ -1,6 +1,7 @@
 //! Select an existing window before choosing which face is outside.
 
 use super::{Action, Document, Hit, INK, MUTED, ObjectId, Vertex, button, text};
+use crate::editor::authoring::{Command, Tool};
 use crate::editor::document::wall_edit::WallSide;
 use crate::engine::level::zombie_horde::{ExteriorSide, WindowEntry, is_empty_window};
 
@@ -27,6 +28,14 @@ pub(super) fn draw(
     let Some(wall) = document.level().walls.get(wall_index) else {
         return;
     };
+    button(
+        vertices,
+        hits,
+        [260.0, 83.0, 120.0, 10.0],
+        "Add empty window >",
+        Action::Author(Command::Create(Tool::EmptyWindow)),
+        true,
+    );
     let mut eligible = wall
         .openings
         .iter()
@@ -42,14 +51,6 @@ pub(super) fn draw(
             "This wall has no empty rectangular windows.",
             140.0,
             105.0,
-            MUTED,
-            68,
-        );
-        text(
-            vertices,
-            "Select another wall with a bare window.",
-            140.0,
-            117.0,
             MUTED,
             68,
         );
@@ -108,10 +109,10 @@ fn designation(
     vertices: &mut Vec<Vertex>,
     hits: &mut Vec<Hit>,
     [near_face, far_face]: [WallSide; 2],
-    entry: Option<&WindowEntry>,
+    existing: Option<&WindowEntry>,
     action: impl Fn(Option<ExteriorSide>) -> Action,
 ) {
-    if let Some(entry) = entry {
+    if let Some(entry) = existing {
         let side = match entry.exterior {
             ExteriorSide::Min => near_face,
             ExteriorSide::Max => far_face,

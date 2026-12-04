@@ -187,7 +187,7 @@ fn draw_form_fields(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
 }
 
 fn draw_form_navigation(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
-    if draft.tool == Tool::Elevator {
+    if matches!(draft.tool, Tool::Elevator | Tool::EmptyWindow) {
         return;
     }
     if draft.tool == Tool::WallTrim {
@@ -469,6 +469,8 @@ fn form_hint(tool: Tool) -> &'static str {
         "One flat room; 0.9 m clear landings. Esc cancels."
     } else if tool == Tool::Recess {
         "Solid backing required. More > materials / optional trim."
+    } else if tool == Tool::EmptyWindow {
+        "Fit the window within the wall and clear of other openings."
     } else if tool == Tool::Surround {
         "Follows opening size. Delete removes surround only."
     } else if tool == Tool::RailPath {
