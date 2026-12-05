@@ -2,9 +2,11 @@
 
 use super::super::horde::{Intent as HordeIntent, Scene, SceneUpdate};
 use super::super::play::{ChatText, PeerPose, PeerVisit, Pose, RegroupGrant, Visit};
+use super::super::protocol::Invitation;
 use super::super::shared_world::{Intent, MemberWorld, WorldPacket};
 use super::super::sight::MemberSight;
 use super::super::transport::PlayMessage;
+use super::super::wave::{Actor, Clock, Visits, Wave};
 use super::{Command, Connection, Control, Role, SessionEvent, SourceMap, Worker};
 use crate::engine::entities::SharedLighting;
 use std::collections::{BTreeSet, VecDeque};
@@ -18,21 +20,32 @@ const WORLD_INTERVAL: Duration = Duration::from_millis(30);
 
 #[derive(Default)]
 pub(super) struct Poses {
-    local: Mutex<Option<(String, Pose)>>,
+    local: Mutex<Option<LocalPose>>,
     peer: Mutex<Option<PeerPose>>,
     pub(super) visit: Mutex<Option<PeerVisit>>,
 }
 
+struct LocalPose {
+    member: String,
+    pose: Pose,
+    reset: u64,
+}
+
 impl Poses {
-    pub(super) fn share(&self, member: &str, pose: Pose) {
+    pub(super) fn share(&self, member: &str, pose: Pose, reset: u64) {
         if let Ok(mut slot) = self.local.lock() {
-            if let Some((last_member, last_pose)) = slot.as_mut() {
-                if last_member != member {
-                    member.clone_into(last_member);
+            if let Some(last) = slot.as_mut() {
+                if last.member != member {
+                    member.clone_into(&mut last.member);
                 }
-                *last_pose = pose;
+                last.pose = pose;
+                last.reset = reset;
             } else {
-                *slot = Some((member.into(), pose));
+                *slot = Some(LocalPose {
+                    member: member.into(),
+                    pose,
+                    reset,
+                });
             }
         }
     }
@@ -71,8 +84,10 @@ impl Worker {
         connection: &mut Connection<'_>,
         role: Role,
         package: &SourceMap,
+        invitation: Invitation,
     ) -> Result<(), String> {
-        let mut game = ActiveGame::new(role, package);
+        let mut game = ActiveGame::new(role, package, invitation);
+        game.reset_waves(self, false);
         self.poses.set_visit(PeerVisit::Settled {
             member: package.entry.id.clone(),
             title: game.peer_title.clone(),
@@ -109,6 +124,7 @@ struct ActiveGame<'a> {
     peer: Visit,
     peer_title: String,
     last_pose: Instant,
+    wave_clock: Clock,
     last_world: Instant,
     regroup: RegroupGrant,
     all_frames: Rate,
@@ -124,7 +140,7 @@ struct ActiveGame<'a> {
 }
 
 impl ActiveGame<'_> {
-    fn new(role: Role, package: &SourceMap) -> ActiveGame<'_> {
+    fn new(role: Role, package: &SourceMap, invitation: Invitation) -> ActiveGame<'_> {
         let member = &package.entry.id;
         ActiveGame {
             role,
@@ -133,6 +149,7 @@ impl ActiveGame<'_> {
             peer: Visit::new(member.clone()),
             peer_title: super::super::protocol::map_display_name(&package.entry.name),
             last_pose: Instant::now(),
+            wave_clock: Clock::new(invitation),
             last_world: Instant::now(),
             regroup: RegroupGrant::Idle,
             all_frames: Rate::new(96),
@@ -146,6 +163,23 @@ impl ActiveGame<'_> {
             member_layouts: BTreeSet::new(),
             sight_cache: VecDeque::new(),
         }
+    }
+
+    fn shared_visit(&self) -> Option<(&str, Visits)> {
+        let member = self.local.settled()?;
+        (self.peer.settled() == Some(member)).then_some((
+            member,
+            Visits {
+                local: self.local.epoch(),
+                peer: self.peer.epoch(),
+            },
+        ))
+    }
+
+    fn reset_waves(&mut self, worker: &Worker, local_arrival: bool) {
+        self.wave_clock.clear_visit();
+        let member = self.shared_visit().map(|(member, _)| member);
+        worker.waves.set_member(member, local_arrival);
     }
 
     fn send(&mut self, worker: &Worker, connection: &mut Connection<'_>) -> Result<bool, String> {
@@ -163,11 +197,26 @@ impl ActiveGame<'_> {
                 .lock()
                 .ok()
                 .and_then(|mut slot| slot.take());
-            if let Some((member, pose)) = latest
+            if let Some(LocalPose {
+                member,
+                pose,
+                reset,
+            }) = latest
                 && self.local.settled() == Some(member.as_str())
                 && pose.valid()
             {
-                connection.play(PlayMessage::Pose { pose })?;
+                let now = Instant::now();
+                let stamp = self.wave_clock.issue_pose(reset, now);
+                let wave = self
+                    .shared_visit()
+                    .and_then(|(_, visits)| self.wave_clock.outgoing(visits, now))
+                    .filter(|_| worker.waves.take_request(reset, now));
+                connection.play(PlayMessage::Pose {
+                    pose,
+                    stamp,
+                    reset,
+                    wave,
+                })?;
                 self.last_pose = Instant::now();
             }
         }
@@ -213,11 +262,13 @@ impl ActiveGame<'_> {
                 }
                 self.local.depart(self.package, member.clone(), regroup)?;
                 worker.poses.clear_local();
+                self.reset_waves(worker, false);
                 PlayMessage::Travel { member, regroup }
             }
             Command::Arrived(member) => {
                 let _changed = self.local.arrive(member.clone())?;
                 worker.poses.clear_local();
+                self.reset_waves(worker, true);
                 PlayMessage::Arrived { member }
             }
             Command::Regroup if self.role == Role::Guest && self.regroup.request() => {
@@ -336,18 +387,12 @@ impl ActiveGame<'_> {
         event: PlayMessage,
     ) -> Result<(), String> {
         match event {
-            PlayMessage::Pose { pose } => {
-                let member = self
-                    .peer
-                    .settled()
-                    .filter(|_| pose.valid())
-                    .ok_or("Invalid multiplayer pose")?;
-                worker.poses.replace_peer(Some(PeerPose {
-                    member: member.into(),
-                    pose,
-                    received: Instant::now(),
-                }));
-            }
+            PlayMessage::Pose {
+                pose,
+                stamp,
+                reset,
+                wave,
+            } => self.receive_pose(worker, pose, stamp, reset, wave)?,
             PlayMessage::Chat { message } => {
                 self.chat_frames.accept()?;
                 let text = ChatText::parse(&message).ok_or("Invalid multiplayer chat message")?;
@@ -363,6 +408,7 @@ impl ActiveGame<'_> {
                 }
                 worker.poses.replace_peer(None);
                 self.peer.depart(self.package, member, regroup)?;
+                self.reset_waves(worker, false);
                 worker.poses.set_visit(PeerVisit::Travelling);
                 if self.role == Role::Host {
                     worker.emit(SessionEvent::WorldDeparted)?;
@@ -379,6 +425,7 @@ impl ActiveGame<'_> {
                         title.as_deref().unwrap_or(&member),
                     );
                 }
+                self.reset_waves(worker, false);
                 worker.poses.set_visit(PeerVisit::Settled {
                     member,
                     title: self.peer_title.clone(),
@@ -421,6 +468,41 @@ impl ActiveGame<'_> {
             | PlayMessage::RegroupTo { member: _ }
             | PlayMessage::RegroupDeclined => {
                 return Err("Unexpected multiplayer regroup message".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn receive_pose(
+        &mut self,
+        worker: &Worker,
+        pose: Pose,
+        stamp: u64,
+        reset: u64,
+        wave: Option<Wave>,
+    ) -> Result<(), String> {
+        let member = self
+            .peer
+            .settled()
+            .filter(|_| pose.valid())
+            .ok_or("Invalid multiplayer pose")?;
+        let now = Instant::now();
+        let actor = Actor {
+            visit: self.peer.epoch(),
+            reset,
+        };
+        worker.poses.replace_peer(Some(PeerPose {
+            member: member.into(),
+            pose,
+            received: now,
+            actor,
+        }));
+        if let Some((_, visits)) = self.shared_visit() {
+            self.wave_clock.observe_pose(stamp, now);
+            if let Some(message) = wave
+                && let Some(current) = self.wave_clock.received(visits, message, stamp, actor, now)
+            {
+                worker.waves.receive(current);
             }
         }
         Ok(())

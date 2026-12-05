@@ -2,10 +2,12 @@
 
 use super::play::{ChatText, Peer, PeerPose, PeerVisit};
 use super::session::Role;
+use super::wave::{Actor, PeerWave};
 use crate::engine::collision::{PLAYER_HEIGHT, ray_aabb_entry};
 use crate::engine::interact::clear_line_of_sight_indexed;
 use crate::engine::package::world::PackageRevision;
 use crate::engine::physics::ItemWorld;
+use crate::engine::props::TWO_ARM_WAVE;
 use crate::engine::render::{DrawableSize, RenderCamera, Renderer, Vertex};
 use crate::game::player_colour::PlayerColour;
 use crate::game::player_model::MannequinFit;
@@ -35,6 +37,8 @@ pub(in crate::game) struct Presence {
     last_message: Option<Instant>,
     messages: VecDeque<ChatLine>,
     avatar: Option<Avatar>,
+    wave_view_reset: Option<u64>,
+    avatar_frame_at: Option<Instant>,
     spawn_failed: bool,
     name_visible: bool,
 }
@@ -58,6 +62,7 @@ struct Avatar {
     fit: MannequinFit,
     feet: Vec3,
     yaw: f32,
+    actor: Actor,
 }
 
 impl Presence {
@@ -224,6 +229,9 @@ impl Presence {
         &mut self,
         renderer: &mut Renderer,
         pose: Option<PeerPose>,
+        wave: Option<PeerWave>,
+        reset: u64,
+        waves_active: bool,
         delta: f32,
     ) {
         self.name_visible = false;
@@ -237,20 +245,49 @@ impl Presence {
             return;
         };
         let colour = peer.remote_colour;
-        if self
+        let now = Instant::now();
+        let frame_time = self
+            .avatar_frame_at
+            .replace(now)
+            .map_or(Duration::ZERO, |previous| now.duration_since(previous));
+        let reset_changed = self
+            .wave_view_reset
+            .replace(reset)
+            .is_some_and(|old| old != reset);
+        if !self
             .avatar
             .as_mut()
             .is_some_and(|avatar| avatar.update(renderer, &current, delta))
         {
-            return;
+            self.avatar = None;
+            if !self.spawn_failed {
+                match Avatar::spawn(renderer, &current, colour) {
+                    Ok(avatar) => self.avatar = Some(avatar),
+                    Err(error) => {
+                        self.spawn_failed = true;
+                        crate::engine::logging::warn_once("multiplayer-avatar", error);
+                    }
+                }
+            }
         }
-        self.avatar = None;
-        if !self.spawn_failed {
-            match Avatar::spawn(renderer, &current, colour) {
-                Ok(avatar) => self.avatar = Some(avatar),
-                Err(error) => {
-                    self.spawn_failed = true;
-                    crate::engine::logging::warn_once("multiplayer-avatar", error);
+        if self.avatar.is_some() {
+            if reset_changed || !waves_active {
+                let _cancelled = renderer.set_runtime_character_one_shot(MODEL, None);
+            }
+            if waves_active {
+                let started = wave.is_some_and(|cue| cue.matches(&current))
+                    && MannequinFit::wave(renderer, MODEL);
+                // A background Playing window still presents a live peer.
+                // Keep only the wave clock moving while its game clock is stopped.
+                if delta <= 0.0
+                    && (started || renderer.character_clip_time(MODEL, TWO_ARM_WAVE).is_some())
+                {
+                    let elapsed = if started {
+                        0.0
+                    } else {
+                        frame_time.as_secs_f32()
+                    };
+                    let _clock = renderer.set_runtime_character_frame_delta(MODEL, elapsed);
                 }
             }
         }
@@ -262,6 +299,7 @@ impl Presence {
         }
         self.spawn_failed = false;
         self.name_visible = false;
+        self.avatar_frame_at = None;
     }
 
     pub(in crate::game) fn draw_name(
@@ -349,10 +387,19 @@ impl Avatar {
             let _removed = renderer.despawn_runtime_character(MODEL);
             return Err("The multiplayer mannequin colour could not be applied".into());
         }
-        Ok(Self { fit, feet, yaw })
+        Ok(Self {
+            fit,
+            feet,
+            yaw,
+            actor: current.actor,
+        })
     }
 
     fn update(&mut self, renderer: &mut Renderer, current: &PeerPose, delta: f32) -> bool {
+        if self.actor != current.actor {
+            self.actor = current.actor;
+            let _cancelled = renderer.set_runtime_character_one_shot(MODEL, None);
+        }
         let target = current.pose.feet();
         let weight = if self.feet.distance_squared(target) > 9.0 {
             1.0

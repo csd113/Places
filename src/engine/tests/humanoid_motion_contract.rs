@@ -4,7 +4,7 @@
 use super::CharacterAnimator;
 use crate::engine::{
     assets::{AssetCatalog, AssetType},
-    props::{PropAssets, motion_dependencies, required_humanoid_clips},
+    props::{PropAssets, TWO_ARM_WAVE, motion_dependencies, required_humanoid_clips},
 };
 use glam::Vec3;
 use std::{collections::BTreeSet, path::Path};
@@ -75,11 +75,39 @@ fn catalogued_humanoids_use_the_shared_motion_contract() -> Result<(), String> {
         }
         assert_turn(&mut animator, path, "turn_to_face_left", true)?;
         assert_turn(&mut animator, path, "turn_to_face_right", false)?;
+        if path == "entities/mannequin/model/mannequin.glb" {
+            assert_mannequin_wave(&mut animator)?;
+        }
     }
     assert!(
         seen.contains("entities/feltling/model/feltling.glb"),
         "exercise the maintained catalog rather than an empty fallback"
     );
+    Ok(())
+}
+
+// The older shared mannequin wave moves one arm. Sampling the player rig three
+// times during its existing catalog load distinguishes the two-arm motion.
+fn assert_mannequin_wave(animator: &mut CharacterAnimator) -> Result<(), String> {
+    for (fraction, hands_raised) in [(0.0, false), (0.5, true), (1.0, false)] {
+        assert!(
+            animator.sample_fraction(TWO_ARM_WAVE, fraction),
+            "the player's authored wave must be available"
+        );
+        for (hand, shoulder) in [("hand.L", "upper_arm.L"), ("hand.R", "upper_arm.R")] {
+            let height = |joint| {
+                animator
+                    .node_global(joint)
+                    .map(|pose| pose.w_axis.y)
+                    .ok_or("wave joint is missing")
+            };
+            assert_eq!(
+                height(hand)? > height(shoulder)?,
+                hands_raised,
+                "{hand} should lift and return during the wave"
+            );
+        }
+    }
     Ok(())
 }
 

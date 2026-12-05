@@ -8,6 +8,7 @@ use super::play::{ChatText, Colours, Peer, PeerPose, PeerVisit, Pose};
 use super::protocol::LocalGame;
 use super::shared_world::{Intent, MemberWorld, WorldFrame};
 use super::transport::{Connection, Control, PackageOffer, VERSION};
+use super::wave::{Mailbox, PeerWave};
 use crate::engine::{
     package::archive::{InstallLocation, InstallRoot},
     resources,
@@ -123,6 +124,7 @@ pub(in crate::game) struct Session {
     events: mpsc::Receiver<SessionEvent>,
     outcome: Arc<Mutex<Option<Result<(), String>>>>,
     poses: Arc<active::Poses>,
+    waves: Arc<Mailbox>,
     horde_scenes: Arc<Scenes>,
     cancelled: Arc<AtomicBool>,
     progress: Arc<AtomicU64>,
@@ -166,12 +168,14 @@ impl Session {
         let cancelled = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(AtomicU64::new(0));
         let poses = Arc::new(active::Poses::default());
+        let waves = Arc::new(Mailbox::default());
         let horde_scenes = Arc::new(Scenes::default());
         let outcome = Arc::new(Mutex::new(None));
         let worker = Worker {
             cancelled: Arc::clone(&cancelled),
             progress: Arc::clone(&progress),
             poses: Arc::clone(&poses),
+            waves: Arc::clone(&waves),
             horde_scenes: Arc::clone(&horde_scenes),
             updates,
             requests,
@@ -197,6 +201,7 @@ impl Session {
             events,
             outcome,
             poses,
+            waves,
             horde_scenes,
             cancelled,
             progress,
@@ -218,8 +223,25 @@ impl Session {
         }
     }
 
-    pub(in crate::game) fn share_pose(&self, member: &str, pose: Pose) {
-        self.poses.share(member, pose);
+    pub(in crate::game) fn share_pose(&self, member: &str, pose: Pose, reset: u64) {
+        self.poses.share(member, pose, reset);
+    }
+
+    pub(in crate::game) fn share_wave(&self, member: &str, reset: u64) {
+        if !self.stopping {
+            self.waves.request(member, reset, Instant::now());
+        }
+    }
+
+    pub(in crate::game) fn set_wave_receiving(&self, allowed: bool) {
+        self.waves.set_receiving(allowed && !self.stopping);
+    }
+
+    pub(in crate::game) fn take_peer_wave(&self, member: &str, reset: u64) -> Option<PeerWave> {
+        if self.stopping {
+            return None;
+        }
+        self.waves.take_received(member, reset, Instant::now())
     }
 
     pub(in crate::game) fn share_horde(&self, member: String, epoch: u32, scene: Scene) -> bool {
@@ -271,6 +293,15 @@ impl Session {
     }
 
     pub(in crate::game) fn request(&self, command: Command) -> Result<(), String> {
+        if matches!(
+            command,
+            Command::Travel {
+                member: _,
+                regroup: _
+            }
+        ) {
+            self.waves.depart();
+        }
         let sender = if command.is_world_bulk() {
             &self.world_commands
         } else {
@@ -283,6 +314,7 @@ impl Session {
 
     pub(in crate::game) fn stop(&mut self, graceful: bool) {
         self.stopping = true;
+        self.waves.depart();
         if !graceful || self.request(Command::Leave).is_err() {
             self.cancelled.store(true, Ordering::Release);
         }
@@ -299,6 +331,7 @@ struct Worker {
     cancelled: Arc<AtomicBool>,
     progress: Arc<AtomicU64>,
     poses: Arc<active::Poses>,
+    waves: Arc<Mailbox>,
     horde_scenes: Arc<Scenes>,
     updates: mpsc::SyncSender<SessionEvent>,
     requests: mpsc::Receiver<Command>,
@@ -372,7 +405,7 @@ impl Worker {
             remote_colour: colours.guest,
             source: map.clone(),
         }))?;
-        self.active(&mut connection, Role::Host, map)
+        self.active(&mut connection, Role::Host, map, invitation)
     }
 
     fn host_prepare_guest(
@@ -411,9 +444,10 @@ impl Worker {
             })?;
         let mut connection =
             Connection::new(stream, &self.cancelled).map_err(|error| error.to_string())?;
+        let invitation = game.invitation.ok_or("The LAN invitation is missing")?;
         connection.send(&Control::Hello {
             version: VERSION,
-            invitation: game.invitation.ok_or("The LAN invitation is missing")?,
+            invitation,
             name: name.as_str().into(),
             preferred_colour: colour.hex(),
         })?;
@@ -451,7 +485,7 @@ impl Worker {
             &mut connection,
             &map,
         )?))?;
-        self.active(&mut connection, Role::Guest, &map)
+        self.active(&mut connection, Role::Guest, &map, invitation)
     }
 
     fn guest_package(
