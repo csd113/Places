@@ -20,6 +20,17 @@ pub(in crate::editor) enum Catalog {
     Doors,
 }
 
+impl Catalog {
+    pub(in crate::editor) const fn index(self) -> usize {
+        match self {
+            Self::Materials => 0,
+            Self::Models => 1,
+            Self::Fixtures => 2,
+            Self::Doors => 3,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(in crate::editor) struct State {
     pub tab: Tab,
@@ -28,6 +39,7 @@ pub(in crate::editor) struct State {
     pub search: bool,
     pub advanced: bool,
     pub numeric: bool,
+    pub room_surface: crate::editor::browser::RoomSurface,
 }
 
 pub(super) fn shell(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
@@ -117,7 +129,13 @@ fn toolbar(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
             Action::Workspace,
             open && app.compile.is_none() && app.play.is_none(),
         ),
-        (275.0, 83.0, "Test in editor", Action::Play, idle && open),
+        (
+            275.0,
+            83.0,
+            "Test unsaved scene",
+            Action::Play,
+            idle && open,
+        ),
         (362.0, 43.0, "Here >", Action::PlayOptions, idle && open),
         (
             410.0,
@@ -143,6 +161,14 @@ fn toolbar(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         }
     }
     draw_stop_button(app, v, hits);
+    button(
+        v,
+        hits,
+        [70.0, 2.0, 48.0, 11.0],
+        if app.view.simple { "Basic" } else { "Advanced" },
+        Action::Mode,
+        open,
+    );
 }
 
 fn draw_stop_button(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
@@ -192,31 +218,18 @@ fn left(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     let open = app.document.is_some();
     primary_tools(app, v, hits);
     super::library::draw_dock(app, v, hits);
-    if app.dock.tab == Tab::Assets && app.dock.catalog == Catalog::Models {
-        button(
-            v,
-            hits,
-            [5.0, 185.0, 94.0, 13.0],
-            "Place chosen prop",
-            Action::Add(ObjectKind::Prop),
-            open,
-        );
-        button(
-            v,
-            hits,
-            [5.0, 200.0, 94.0, 13.0],
-            "Physics Prop >",
-            Action::OpenPhysicsProp,
-            open,
-        );
-    }
     if app.compile.is_some() || app.viewport.local_progress().is_some() {
         return;
     }
+    let (scene_top, scene_height) = if app.dock.tab == Tab::Build {
+        (242.0, 10.0)
+    } else {
+        (237.0, 11.0)
+    };
     button(
         v,
         hits,
-        [5.0, 237.0, 45.0, 11.0],
+        [5.0, scene_top, 45.0, scene_height],
         "Scene >",
         Action::SceneSearch,
         open,
@@ -224,7 +237,7 @@ fn left(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     button(
         v,
         hits,
-        [54.0, 237.0, 45.0, 11.0],
+        [54.0, scene_top, 45.0, scene_height],
         "Layers >",
         Action::Layers,
         open,
@@ -307,25 +320,14 @@ fn primary_tools(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
                 }
             }
         }
-        Tab::Lighting => {
-            button(
-                v,
-                hits,
-                [5.0, 56.0, 94.0, 13.0],
-                "Place light fixture",
-                Action::Place(Tool::Light),
-                open,
-            );
-            button(
-                v,
-                hits,
-                [5.0, 73.0, 94.0, 12.0],
-                "Circuits / preview >",
-                Action::Lighting(crate::editor::lighting::Command::Open),
-                open,
-            );
-            text(v, "Apply to selected light", 5.0, 89.0, MUTED, 27);
-        }
+        Tab::Lighting => button(
+            v,
+            hits,
+            [5.0, 55.0, 94.0, 13.0],
+            "Circuits / preview >",
+            Action::Lighting(crate::editor::lighting::Command::Open),
+            open,
+        ),
     }
 }
 
@@ -390,7 +392,32 @@ fn footer(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
             );
         }
     }
-    text(v, &app.visible_status(), 5.0, 265.0, INK, 132);
+    let failure = app.operation_failure.is_some();
+    text(
+        v,
+        &app.visible_status(),
+        5.0,
+        265.0,
+        INK,
+        if failure { 109 } else { 132 },
+    );
+    if failure {
+        let first_vertex = v.len();
+        let first_hit = hits.len();
+        button(
+            v,
+            hits,
+            [399.0, 263.0, 76.0, 9.0],
+            "Error details >",
+            Action::OperationDetails,
+            true,
+        );
+        anchor_right(
+            app,
+            v.get_mut(first_vertex..).unwrap_or_default(),
+            hits.get_mut(first_hit..).unwrap_or_default(),
+        );
+    }
 }
 
 pub(in crate::editor) fn help(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
@@ -398,16 +425,17 @@ pub(in crate::editor) fn help(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     text(v, "EDITOR HELP", 128.0, 59.0, ACCENT, 60);
     for (row, line) in [
         "Build: Room, Elevator, Wall, Door, Stairs and openings.",
-        "Assets: choose a prop, then Place chosen prop.",
-        "To replace a model, use Properties / Replace model.",
+        "Assets: choose a prop, then Place or Replace.",
+        "Choose a surface or fixture, then use Apply.",
         "Select an object for dimensions, surfaces and settings.",
         "Advanced / All tools keeps deeper authoring available.",
         "Right drag orbit / middle drag pan / wheel zoom / F frame",
         "Ctrl/Cmd S save / Z undo / Shift Z redo / D duplicate",
         "Arrows move / Page Up-Down height / R rotate / +/- scale",
         "Tab / Shift Tab focus / Enter activate / Esc cancel",
-        "Test in editor: unbaked gameplay. Here selects spawn.",
-        "Final build: production preparation; Cancel stays visible.",
+        "Test runs the unsaved level with approximate lighting.",
+        "Final build saves edits and bakes the selected level.",
+        "Project > Export packages every level and editable sources.",
     ]
     .into_iter()
     .enumerate()
@@ -416,7 +444,7 @@ pub(in crate::editor) fn help(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
             v,
             line,
             128.0,
-            f32::from(u16::try_from(row).unwrap_or(0)).mul_add(12.0, 78.0),
+            f32::from(u16::try_from(row).unwrap_or(0)).mul_add(11.5, 78.0),
             INK,
             63,
         );

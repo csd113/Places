@@ -137,7 +137,8 @@ impl App {
                 } else {
                     None
                 };
-                self.browser.material_ceiling = false;
+                self.browser.room_surface = super::browser::RoomSurface::Surface;
+                self.browser.popup_choice = None;
                 self.browser.query.clear();
                 self.browser.theme = 0;
                 self.popup = Some(Popup::Library {

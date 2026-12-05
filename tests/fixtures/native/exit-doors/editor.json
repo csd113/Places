@@ -93,6 +93,13 @@
     {
       "delay_ms": 120,
       "action": {
+        "kind": "control",
+        "action": "Asset(Place)"
+      }
+    },
+    {
+      "delay_ms": 120,
+      "action": {
         "kind": "wait_idle"
       }
     },
@@ -121,6 +128,13 @@
       "action": {
         "kind": "control",
         "action": "DockChoose(1)"
+      }
+    },
+    {
+      "delay_ms": 120,
+      "action": {
+        "kind": "control",
+        "action": "Asset(Place)"
       }
     },
     {

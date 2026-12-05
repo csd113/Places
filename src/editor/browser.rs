@@ -60,12 +60,30 @@ pub(super) const DOOR_PREVIEWS: [&str; 6] = [
 
 pub(super) const PAGE_SIZE: usize = 24;
 
+#[derive(Clone, Copy, Default)]
+pub(super) enum RoomSurface {
+    #[default]
+    Surface,
+    Ceiling,
+}
+
+impl RoomSurface {
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Surface => Self::Ceiling,
+            Self::Ceiling => Self::Surface,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Browser {
     pub compact: bool,
     pub query: String,
-    pub material_ceiling: bool,
+    pub room_surface: RoomSurface,
     pub theme: usize,
+    pub popup_choice: Option<String>,
+    dock_choices: [Option<String>; 4],
     themes: Vec<String>,
     // Owned by this immutable catalog's browser. Replacing/reloading the catalog
     // constructs a new browser, including its search index and image cache.
@@ -76,6 +94,16 @@ pub(super) struct Browser {
 }
 
 impl Browser {
+    pub fn dock_choice(&self, catalog: Catalog) -> Option<&str> {
+        self.dock_choices.get(catalog.index())?.as_deref()
+    }
+
+    pub fn choose_dock(&mut self, catalog: Catalog, id: String) {
+        if let Some(choice) = self.dock_choices.get_mut(catalog.index()) {
+            *choice = Some(id);
+        }
+    }
+
     pub fn choices(&self, kind: ChoiceKind) -> Rc<[String]> {
         if let Some(cached) = &*self.choices.borrow()
             && cached.kind == kind
@@ -188,24 +216,23 @@ pub(super) fn tile_bounds(offset: usize, compact: bool) -> [f32; 4] {
     let columns = if compact { 6 } else { 5 };
     let col = f32::from(u16::try_from(offset.checked_rem(columns).unwrap_or(0)).unwrap_or(0));
     let row = f32::from(u16::try_from(offset.checked_div(columns).unwrap_or(0)).unwrap_or(0));
-    let (stride, width, height) = if compact {
-        (57.0, 36.0, 27.0)
+    let (stride, row_stride, height) = if compact {
+        (57.0, 34.0, 26.0)
     } else {
-        (69.0, 50.0, 37.5)
+        (69.0, 45.0, 36.0)
     };
     [
         col.mul_add(stride, 123.0),
-        row.mul_add(if compact { 35.5 } else { 47.0 }, 77.0),
-        width,
+        row.mul_add(row_stride, 75.0),
+        height * (4.0 / 3.0),
         height,
     ]
 }
 
 pub(super) const fn dock_catalog_top(tab: Tab) -> f32 {
     match tab {
-        Tab::Build => 184.0,
-        Tab::Assets => 74.0,
-        Tab::Lighting => 98.0,
+        Tab::Build => 182.0,
+        Tab::Assets | Tab::Lighting => 74.0,
     }
 }
 
@@ -214,9 +241,8 @@ pub(super) fn dock_tile_bounds(offset: usize, tab: Tab) -> [f32; 4] {
     let col = f32::from(u16::try_from(offset.checked_rem(2).unwrap_or(0)).unwrap_or(0));
     let row = f32::from(u16::try_from(offset.checked_div(2).unwrap_or(0)).unwrap_or(0));
     let top = match tab {
-        Tab::Build => return [col.mul_add(48.0, 5.0), 210.0, 40.0, 18.0],
-        Tab::Assets => 100.0,
-        Tab::Lighting => 124.0,
+        Tab::Build => return [col.mul_add(48.0, 5.0), 205.0, 40.0, 10.0],
+        Tab::Assets | Tab::Lighting => 100.0,
     };
     [col.mul_add(48.0, 5.0), row.mul_add(40.0, top), 40.0, 30.0]
 }
@@ -375,6 +401,7 @@ impl App {
                     | Action::ChooseAsset(_)
                     | Action::GameChoose(_, _)
                     | Action::DockChoose(_)
+                    | Action::Asset(_)
                     | Action::Page(_)
             )
         );
@@ -500,8 +527,11 @@ impl App {
     }
 }
 
-pub(super) fn choice_action(choice: Option<GameplayChoice>, index: usize) -> Action {
-    choice.map_or(Action::ChooseAsset(index), |c| Action::GameChoose(c, index))
+pub(super) const fn choice_action(choice: Option<GameplayChoice>, index: usize) -> Action {
+    match choice {
+        None | Some(GameplayChoice::Fixture) => Action::ChooseAsset(index),
+        Some(c) => Action::GameChoose(c, index),
+    }
 }
 
 pub(super) fn door_name(id: &str) -> &str {
@@ -509,9 +539,9 @@ pub(super) fn door_name(id: &str) -> &str {
         "editor:door_interior" => "Interior door",
         "editor:door_sauna" => "Sauna door",
         "editor:door_restroom" => "Restroom door",
-        "core:hollow_metal_exit_door_single" => "Place hollow-metal exit door",
-        "core:hollow_metal_exit_door_double" => "Place hollow-metal exit door pair",
-        "mall:security_shutter" => "Place security shutter",
+        "core:hollow_metal_exit_door_single" => "Hollow-metal exit door",
+        "core:hollow_metal_exit_door_double" => "Hollow-metal exit door pair",
+        "mall:security_shutter" => "Security shutter",
         _ => id,
     }
 }

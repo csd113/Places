@@ -2,13 +2,17 @@
 use super::Session;
 use crate::engine::audio::{AudioSystem, PlayRequest, SourceId, TimeDomain};
 use crate::engine::entities::WorldCommand;
-use crate::engine::render::Renderer;
+use crate::engine::entities::horde::SpawnRejection;
+use crate::engine::render::{DrawableSize, RenderCamera, Renderer, Vertex};
+use crate::game::CarriedItemTarget;
+use crate::game::zombie_horde::RepairTarget;
 
 #[derive(Clone, Copy)]
 enum Target {
     World(usize),
     Pickup(u64),
     Activate(u64),
+    RepairBoard(RepairTarget),
     Drop,
 }
 
@@ -17,16 +21,12 @@ impl Session {
         let eye = self.game.player_position;
         let direction = self.game.view_direction();
         let reach = crate::engine::interact::MAX_INTERACTION_REACH_M;
-        if self.physics.world.held().is_some() {
-            let blocker = self
-                .physics
-                .world
-                .first_unheld_body_hit(eye, direction, reach);
-            return Some(
-                self.game
-                    .carried_door_target(blocker.map(|(_, distance)| distance))
-                    .map_or(Target::Drop, |(index, _)| Target::World(index)),
-            );
+        if let Some(target) = self.game.carried_item_target(&self.physics.world) {
+            return Some(match target {
+                CarriedItemTarget::World { index, distance: _ } => Target::World(index),
+                CarriedItemTarget::Repair(repair) => Target::RepairBoard(repair),
+                CarriedItemTarget::Drop { key: _ } => Target::Drop,
+            });
         }
         let world = self.game.interaction_target().and_then(|index| {
             self.game
@@ -64,6 +64,7 @@ impl Session {
             }
             Some(Target::Pickup(key)) => serde_json::json!({"kind":"pickup", "key":key}),
             Some(Target::Activate(key)) => serde_json::json!({"kind":"activate", "key":key}),
+            Some(Target::RepairBoard(target)) => target.snapshot(),
             Some(Target::Drop) => serde_json::json!({"kind":"drop"}),
             None => serde_json::Value::Null,
         }
@@ -93,6 +94,17 @@ impl Session {
                     "Activated physics item"
                 } else {
                     "Physics activation blocked"
+                }
+                .into();
+            }
+            Some(Target::RepairBoard(target)) => {
+                self.status = if self
+                    .game
+                    .repair_carried_board(&mut self.physics.world, target.key)
+                {
+                    "Reinstalled board"
+                } else {
+                    "Board repair blocked"
                 }
                 .into();
             }
@@ -131,6 +143,46 @@ impl Session {
             None => self.status = "No usable object in reach".into(),
         }
         Ok(())
+    }
+
+    pub(in crate::editor) fn append_board_repair_preview(
+        &self,
+        vertices: &mut Vec<Vertex>,
+        camera: &RenderCamera,
+        drawable: DrawableSize,
+        layout: crate::editor::layout::Layout,
+    ) {
+        if self.physics.world.held_mounted_item().is_none()
+            || self.gameplay_controls_blocked()
+            || self.message_view().is_some()
+        {
+            return;
+        }
+        if let Some(Target::RepairBoard(target)) = self.target() {
+            use crate::editor::ui::{INK, rect, text};
+
+            target.append_outline(vertices, camera, drawable);
+            let prompt_start = vertices.len();
+            let prompt = target.prompt(&self.settings.bindings.interact);
+            let width = crate::game::ui::text_width(&prompt, 0.5);
+            let left = width.mul_add(-0.5, 240.0);
+            let prompt_y = if self.subtitles().is_some() {
+                191.0
+            } else {
+                232.0
+            };
+            rect(
+                vertices,
+                [left - 5.0, prompt_y, width + 10.0, 12.0],
+                [0.06, 0.07, 0.075, 0.9],
+            );
+            text(vertices, &prompt, left, prompt_y + 2.0, INK, 64);
+            for vertex in vertices.iter_mut().skip(prompt_start) {
+                let [x, y] = layout.point([vertex.pos[0], vertex.pos[1]], true);
+                vertex.pos[0] = x;
+                vertex.pos[1] = y;
+            }
+        }
     }
 
     pub(super) fn apply_commands(
@@ -189,7 +241,18 @@ impl Session {
             }
             WorldCommand::SetWaterEnabled { index, enabled } => self.game.set_water_enabled(usize::try_from(index).map_err(|error| error.to_string())?, enabled),
             WorldCommand::SpawnDynamic { entity, model, character_texture, position, yaw_degrees, scale } => {
-                self.spawn_dynamic(entity, &model, character_texture.as_deref(), position.to_array(), yaw_degrees, scale, renderer)?;
+                if self.game.entities().is_horde_spawn(entity)
+                    && renderer.character_count() >= crate::engine::render::MAX_CHARACTERS
+                {
+                    let _deferred = self.game.entities_mut()
+                        .reject_horde_spawn(entity, SpawnRejection::CharacterBudget);
+                    return Ok(());
+                }
+                if let Err(error) = self.spawn_dynamic(entity, &model, character_texture.as_deref(), position.to_array(), yaw_degrees, scale, renderer)
+                    && !self.game.entities_mut().reject_horde_spawn(entity, SpawnRejection::RenderAdmission)
+                {
+                    return Err(error);
+                }
             }
             WorldCommand::DespawnDynamic { entity, instance_id } => {
                 let _removed_ragdoll = self.physics.world.remove_ragdoll(&instance_id);
@@ -270,7 +333,9 @@ impl Session {
             renderer.set_runtime_character_texture(id, texture)?;
             return Ok(());
         }
-        if renderer.spawn_runtime_model(key, model, position, yaw, scale) {
+        if !self.game.entities().is_horde_spawn(key)
+            && renderer.spawn_runtime_model(key, model, position, yaw, scale)
+        {
             Ok(())
         } else {
             Err(format!(

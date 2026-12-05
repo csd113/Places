@@ -1,6 +1,10 @@
 use serde::{Deserialize, Serialize};
 
-use crate::engine::{assets::AssetCatalog, audio::AudioCatalog, level::LevelDef};
+use crate::engine::{
+    assets::AssetCatalog,
+    audio::AudioCatalog,
+    level::{LevelDef, zombie_horde},
+};
 
 /// Kind is separate from identity: an image ID is never accepted as a material.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +71,7 @@ impl BuiltinAssetRef {
 /// Returns an unknown or incompatible built-in reference before baking.
 pub fn validate_level_assets(level: &LevelDef, catalog: &AssetCatalog) -> Result<(), String> {
     use crate::engine::electrical_panel as panel;
+    zombie_horde::validate_runtime_catalog(level, catalog)?;
     if panel::present(level) {
         if catalog
             .placeable(panel::MODEL)

@@ -560,6 +560,14 @@ impl AudioSystem {
         }
     }
 
+    /// Clears prior-run voices and queued starts while retaining map acoustics.
+    pub(crate) fn restart_world_playback(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(audio) = &mut self.native {
+            audio.restart_world_playback();
+        }
+    }
+
     /// Closes playback and releases the decoded library. Safe to call repeatedly.
     pub fn unload(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]

@@ -69,7 +69,7 @@ pub fn append_world_labels_with_hint(
             .get(target)
             .filter(|item| item.id.starts_with("@elevator:"))
         {
-            crate::game::ui::append_elevator_prompt(vertices, &item.prompt);
+            crate::game::ui::append_interaction_prompt(vertices, &item.prompt);
         }
         crate::game::ui::append_interaction_hint(vertices, key);
     }
@@ -175,11 +175,15 @@ pub(crate) fn project_to_reference(
     drawable: DrawableSize,
     world: Vec3,
 ) -> Option<(f32, f32)> {
+    let (x, y) = project_clip_to_reference(view_projection * world.extend(1.0), drawable)?;
+    ((0.0..=pixel_f32(UI_REFERENCE_WIDTH)).contains(&x)
+        && (0.0..=pixel_f32(UI_REFERENCE_HEIGHT)).contains(&y))
+    .then_some((x, y))
+}
+
+fn project_clip_to_reference(clip: glam::Vec4, drawable: DrawableSize) -> Option<(f32, f32)> {
     // Projection and layout maths: bounded `f32` world coordinates through a
     // finite MVP, with behind-camera and NaN checks before any pixel maths.
-    // The operators are the formula; the lint's overflow concern does not
-    // apply to these bounded quantities.
-    let clip = view_projection * world.extend(1.0);
     if clip.w <= f32::EPSILON {
         return None;
     }
@@ -202,12 +206,7 @@ pub(crate) fn project_to_reference(
         * pixel_f32(UI_REFERENCE_WIDTH);
     let y = (pixel_from_top - pixel_f32(u32::try_from(viewport.y).unwrap_or(0))) / viewport_height
         * pixel_f32(UI_REFERENCE_HEIGHT);
-    if !(0.0..=pixel_f32(UI_REFERENCE_WIDTH)).contains(&x)
-        || !(0.0..=pixel_f32(UI_REFERENCE_HEIGHT)).contains(&y)
-    {
-        return None;
-    }
-    Some((x, y))
+    (x.is_finite() && y.is_finite()).then_some((x, y))
 }
 
 /// One drawable or viewport dimension as `f32`.
@@ -269,11 +268,12 @@ pub(crate) fn append_authoring_box(
 ) {
     let (projection, _) = camera.view_projection(drawable);
     let corners = std::array::from_fn::<_, 8, _>(|index| {
-        glam::Vec3::new(
+        projection.mul_vec4(glam::Vec4::new(
             if index & 1 == 0 { min[0] } else { max[0] },
             if index & 2 == 0 { min[1] } else { max[1] },
             if index & 4 == 0 { min[2] } else { max[2] },
-        )
+            1.0,
+        ))
     });
     let uv = crate::engine::font::get_white_uv();
     let color = if accepted {
@@ -287,16 +287,12 @@ pub(crate) fn append_authoring_box(
             if other <= index {
                 continue;
             }
-            let (Some((x0, y0)), Some((x1, y1))) = (
-                project_to_reference(projection, drawable, *corner),
-                corners
-                    .get(other)
-                    .and_then(|point| project_to_reference(projection, drawable, *point)),
-            ) else {
+            let Some(&end) = corners.get(other) else {
                 continue;
             };
-            let from = glam::Vec2::new(x0, y0);
-            let to = glam::Vec2::new(x1, y1);
+            let Some((from, to)) = project_box_edge(*corner, end, drawable) else {
+                continue;
+            };
             let Some(direction) = glam::Vec2::new(to.x - from.x, to.y - from.y).try_normalize()
             else {
                 continue;
@@ -319,4 +315,24 @@ pub(crate) fn append_authoring_box(
             }
         }
     }
+}
+
+fn project_box_edge(
+    mut start: glam::Vec4,
+    mut end: glam::Vec4,
+    drawable: DrawableSize,
+) -> Option<(glam::Vec2, glam::Vec2)> {
+    // OpenGL's homogeneous near plane is z = -w. Keep cropped ends so the
+    // GPU still draws the visible part when the whole board cannot fit.
+    let start_near = start.z + start.w;
+    let end_near = end.z + end.w;
+    match (start_near < 0.0, end_near < 0.0) {
+        (true, true) => return None,
+        (true, false) => start = start.lerp(end, start_near / (start_near - end_near)),
+        (false, true) => end = end.lerp(start, end_near / (end_near - start_near)),
+        (false, false) => {}
+    }
+    let (x0, y0) = project_clip_to_reference(start, drawable)?;
+    let (x1, y1) = project_clip_to_reference(end, drawable)?;
+    Some((glam::Vec2::new(x0, y0), glam::Vec2::new(x1, y1)))
 }

@@ -1,0 +1,423 @@
+//! A catalog selection is presentation state. Only a named action edits the scene.
+
+use super::{
+    App,
+    actions::Popup,
+    browser::RoomSurface,
+    construction::{PlacementAsset, Tool},
+    document::{
+        ObjectId,
+        mounting::{FixturePlacement, fixture_mount},
+        wall_edit::WallSide,
+    },
+    gameplay_actions::GameplayChoice,
+    ui::dock::{Catalog, Tab},
+};
+use crate::engine::level::{DoorKind, LightMount};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Operation {
+    Place,
+    Apply,
+    Replace,
+}
+
+impl Operation {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Place => "Place",
+            Self::Apply => "Apply",
+            Self::Replace => "Replace",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum MaterialTarget {
+    Surface,
+    Ceiling,
+    WallFace(usize, WallSide),
+}
+
+#[derive(Clone, Copy)]
+enum Use {
+    PlaceProp,
+    PlaceFixture,
+    PlaceLeaf(DoorKind),
+    ReplaceProp(ObjectId),
+    ApplyFixture(ObjectId),
+    ApplyLeaf(ObjectId),
+    ApplyMaterial(ObjectId, MaterialTarget),
+}
+
+impl App {
+    pub(super) const fn asset_catalog(&self) -> Option<Catalog> {
+        match self.popup {
+            None => Some(self.dock.catalog),
+            Some(Popup::Library {
+                materials,
+                page: _,
+                wall_side: _,
+            }) => Some(if materials {
+                Catalog::Materials
+            } else {
+                Catalog::Models
+            }),
+            Some(Popup::DoorAssets) => Some(Catalog::Doors),
+            Some(Popup::GameplayChoices {
+                choice: GameplayChoice::Fixture,
+                page: _,
+            }) => Some(Catalog::Fixtures),
+            _ => None,
+        }
+    }
+
+    pub(super) fn chosen_asset(&self) -> Option<&str> {
+        if self.popup.is_none() {
+            self.browser.dock_choice(self.dock.catalog)
+        } else {
+            self.browser.popup_choice.as_deref()
+        }
+    }
+
+    pub(super) fn chosen_prop(&self) -> &str {
+        self.browser
+            .dock_choice(Catalog::Models)
+            .unwrap_or("core:chair")
+    }
+
+    pub(super) fn choose_catalog_tile(&mut self, index: usize) -> Result<(), String> {
+        let catalog = self.asset_catalog().ok_or("Open an asset chooser first")?;
+        let id = self
+            .browser_page()
+            .and_then(|(ids, _)| ids.get(index).cloned())
+            .ok_or("Asset selection expired")?;
+        if self.popup.is_none() {
+            self.browser.choose_dock(catalog, id);
+        } else {
+            self.browser.popup_choice = Some(id);
+        }
+        Ok(())
+    }
+
+    pub(super) const fn material_target(&self) -> MaterialTarget {
+        if let Some(Popup::Library {
+            wall_side: Some((index, side)),
+            materials: _,
+            page: _,
+        }) = self.popup
+        {
+            MaterialTarget::WallFace(index, side)
+        } else if matches!(self.selected, Some(ObjectId::Room(_)))
+            && if self.popup.is_some() {
+                matches!(self.browser.room_surface, RoomSurface::Ceiling)
+            } else {
+                matches!(self.dock.tab, Tab::Assets)
+                    && matches!(self.dock.room_surface, RoomSurface::Ceiling)
+            }
+        {
+            MaterialTarget::Ceiling
+        } else {
+            MaterialTarget::Surface
+        }
+    }
+
+    pub(super) fn asset_operations(&self) -> &'static [Operation] {
+        match self.asset_catalog() {
+            Some(Catalog::Models) => &[Operation::Place, Operation::Replace],
+            Some(Catalog::Materials) => &[Operation::Apply],
+            Some(Catalog::Fixtures) => &[Operation::Place, Operation::Apply],
+            Some(Catalog::Doors) => match self.chosen_asset() {
+                Some(id) if door_style(id).is_none() => &[Operation::Place],
+                _ => &[Operation::Place, Operation::Apply],
+            },
+            None => &[],
+        }
+    }
+
+    pub(super) fn asset_target(&self, operation: Operation) -> Result<String, &'static str> {
+        let (id, use_asset) = self.asset_use(operation)?;
+        let target = match use_asset {
+            Use::PlaceProp => match id {
+                crate::engine::electrical_panel::MODEL => "Solid wall face",
+                crate::engine::escalator::MODEL => "Two landings",
+                _ => "View centre",
+            }
+            .into(),
+            Use::PlaceFixture => if fixture_mount(id) == LightMount::Wall {
+                "Solid wall face"
+            } else {
+                "Room ceiling"
+            }
+            .into(),
+            Use::PlaceLeaf(_) => "Wall or doorway".into(),
+            Use::ReplaceProp(target) | Use::ApplyFixture(target) | Use::ApplyLeaf(target) => {
+                self.asset_object_label(target)?.into()
+            }
+            Use::ApplyMaterial(target, surface) => {
+                let object = self.asset_object_label(target)?;
+                match surface {
+                    MaterialTarget::Surface => object.into(),
+                    MaterialTarget::Ceiling => format!("{object} ceiling"),
+                    MaterialTarget::WallFace(_, side) => format!("{object} {} face", side.label()),
+                }
+            }
+        };
+        Ok(target)
+    }
+
+    pub(super) fn asset_assigned(&self, id: &str) -> bool {
+        let (Some(catalog), Some(selected), Some(doc)) =
+            (self.asset_catalog(), self.selected, &self.document)
+        else {
+            return false;
+        };
+        let (key, record_index) = selected.collection();
+        let Some(record) = doc
+            .raw()
+            .get(key)
+            .and_then(|entries| entries.get(record_index))
+        else {
+            return false;
+        };
+        match (catalog, selected) {
+            (Catalog::Models, ObjectId::Prop(_)) => {
+                record.get("model").and_then(serde_json::Value::as_str) == Some(id)
+            }
+            (Catalog::Fixtures, ObjectId::Light(index)) => doc
+                .level()
+                .ceiling_lights
+                .get(index)
+                .is_some_and(|light| light.fixture == id && light.mount == fixture_mount(id)),
+            (Catalog::Doors, ObjectId::Door(index)) => door_style(id).is_some_and(|style| {
+                doc.level()
+                    .doors
+                    .get(index)
+                    .is_some_and(|door| door.kind == style)
+            }),
+            (Catalog::Materials, _) => {
+                let material = match self.material_target() {
+                    MaterialTarget::Surface => record.get("material"),
+                    MaterialTarget::Ceiling => record.get("ceiling_material"),
+                    MaterialTarget::WallFace(wall, side) if selected == ObjectId::Wall(wall) => {
+                        record.get("faces").and_then(|faces| faces.get(side.key()))
+                    }
+                    MaterialTarget::WallFace(..) => None,
+                };
+                material.and_then(serde_json::Value::as_str) == Some(id)
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn perform_asset_action(&mut self, operation: Operation) -> Result<(), String> {
+        let (id, use_asset) = self.asset_use(operation)?;
+        let choice = id.to_owned();
+        let document = self.document.as_mut().ok_or("Open a project first")?;
+        let message = match use_asset {
+            Use::PlaceProp => return self.place_catalog_prop(&choice),
+            Use::PlaceFixture => {
+                return self.start_asset_placement(
+                    Tool::Light,
+                    PlacementAsset::Fixture(FixturePlacement::new(choice)?),
+                );
+            }
+            Use::PlaceLeaf(style) => {
+                return self.start_asset_placement(Tool::Door, PlacementAsset::DoorStyle(style));
+            }
+            Use::ApplyMaterial(_, MaterialTarget::WallFace(_, _)) => {
+                return self.assign_wall_side_material(Some(&choice));
+            }
+            Use::ReplaceProp(target) => {
+                document.set_gameplay_asset(target, &choice, &self.catalog)?;
+                "Replaced prop model"
+            }
+            Use::ApplyFixture(target) => {
+                document.set_gameplay_asset(target, &choice, &self.catalog)?;
+                "Applied fixture"
+            }
+            Use::ApplyLeaf(target) => {
+                document.set_door_style(
+                    target,
+                    choice
+                        .strip_prefix("editor:door_")
+                        .ok_or("Choose a door style")?,
+                )?;
+                "Applied door style"
+            }
+            Use::ApplyMaterial(target, surface) => {
+                if matches!(surface, MaterialTarget::Ceiling) {
+                    document.set_ceiling_material(target, &choice)?;
+                } else {
+                    document.set_material(target, &choice)?;
+                }
+                "Applied material"
+            }
+        };
+        self.status = format!("{message}. Cmd/Ctrl Z to undo.");
+        if self.popup.is_some() {
+            self.popup = if matches!(use_asset, Use::ApplyFixture(_)) {
+                Some(Popup::Gameplay { page: 0 })
+            } else {
+                None
+            };
+        }
+        self.changed();
+        Ok(())
+    }
+
+    fn asset_use(&self, operation: Operation) -> Result<(&str, Use), &'static str> {
+        let doc = self.document.as_ref().ok_or("Open a project")?;
+        if self.placement.is_some() || self.escalator.is_some() || self.elevators.mode.is_some() {
+            return Err("Finish or cancel draft");
+        }
+        let catalog = self.asset_catalog().ok_or("Open an asset chooser")?;
+        let id = self.chosen_asset().ok_or("Choose an asset")?;
+        if operation == Operation::Place {
+            return self
+                .asset_place(doc, catalog, id)
+                .map(|use_asset| (id, use_asset));
+        }
+        let expected = match catalog {
+            Catalog::Materials => "Select a surface",
+            Catalog::Models => "Select a prop",
+            Catalog::Fixtures => "Select a light",
+            Catalog::Doors => "Select a door",
+        };
+        let target = self.selected.ok_or(expected)?;
+        let _label = self.asset_object_label(target)?;
+        if !self.editable(target) || !self.focus.included(doc.level(), target) {
+            return Err("Show and unlock target");
+        }
+        let use_asset = match (catalog, operation, target) {
+            (Catalog::Materials, Operation::Apply, _) => {
+                if self.catalog.material(id).is_none() {
+                    return Err("Choose a material");
+                }
+                let surface = self.material_target();
+                let eligible = match surface {
+                    MaterialTarget::Surface => super::Document::supports_surface_material(target),
+                    MaterialTarget::Ceiling => matches!(target, ObjectId::Room(_)),
+                    MaterialTarget::WallFace(index, side) => {
+                        target == ObjectId::Wall(index)
+                            && doc.level().walls.get(index).is_some_and(|wall| {
+                                WallSide::length_faces(wall.axis()).contains(&side)
+                            })
+                    }
+                };
+                if !eligible {
+                    return Err(expected);
+                }
+                Use::ApplyMaterial(target, surface)
+            }
+            (Catalog::Models, Operation::Replace, ObjectId::Prop(index)) => {
+                let _entry = doc.prop_replacement_entry(index, id, &self.catalog)?;
+                if id == crate::engine::electrical_panel::MODEL
+                    || id == crate::engine::escalator::MODEL
+                    || crate::engine::animated_door::preset(id).is_some()
+                {
+                    return Err("Use Place for this preset");
+                }
+                if doc
+                    .level()
+                    .props
+                    .get(index)
+                    .is_some_and(|prop| prop.electrical_panel.is_some())
+                {
+                    return Err("Place a new mechanism");
+                }
+                Use::ReplaceProp(target)
+            }
+            (Catalog::Fixtures, Operation::Apply, ObjectId::Light(index))
+                if self
+                    .catalog
+                    .get(id)
+                    .is_some_and(crate::engine::assets::AssetEntry::is_light) =>
+            {
+                if fixture_mount(id) == LightMount::Wall
+                    && doc
+                        .level()
+                        .ceiling_lights
+                        .get(index)
+                        .is_some_and(|light| light.y.is_none())
+                {
+                    return Err("Set the fixture's height");
+                }
+                Use::ApplyFixture(target)
+            }
+            (Catalog::Doors, Operation::Apply, ObjectId::Door(_)) if door_style(id).is_some() => {
+                Use::ApplyLeaf(target)
+            }
+            _ => return Err(expected),
+        };
+        if self.asset_assigned(id) {
+            return Err("Already assigned");
+        }
+        Ok((id, use_asset))
+    }
+
+    fn asset_place(
+        &self,
+        doc: &super::Document,
+        catalog: Catalog,
+        id: &str,
+    ) -> Result<Use, &'static str> {
+        Ok(match catalog {
+            Catalog::Models
+                if id == crate::engine::electrical_panel::MODEL && doc.level().walls.is_empty() =>
+            {
+                return Err("Add a wall");
+            }
+            Catalog::Models
+                if self
+                    .catalog
+                    .placeable(id)
+                    .is_some_and(|entry| entry.size.is_some()) =>
+            {
+                Use::PlaceProp
+            }
+            Catalog::Models => return Err("Choose a placeable prop"),
+            Catalog::Fixtures
+                if self
+                    .catalog
+                    .get(id)
+                    .is_some_and(crate::engine::assets::AssetEntry::is_light) =>
+            {
+                if fixture_mount(id) == LightMount::Wall && doc.level().walls.is_empty() {
+                    return Err("Add a wall");
+                }
+                if fixture_mount(id) == LightMount::Ceiling && doc.level().rooms.is_empty() {
+                    return Err("Add a room");
+                }
+                Use::PlaceFixture
+            }
+            Catalog::Fixtures => return Err("Choose a fixture"),
+            Catalog::Doors
+                if crate::engine::animated_door::preset(id).is_some()
+                    && self.catalog.placeable(id).is_some() =>
+            {
+                Use::PlaceProp
+            }
+            Catalog::Doors if doc.level().walls.is_empty() => return Err("Add a wall"),
+            Catalog::Doors => Use::PlaceLeaf(door_style(id).ok_or("Choose a door style")?),
+            Catalog::Materials => return Err("Apply to a surface"),
+        })
+    }
+
+    fn asset_object_label(&self, id: ObjectId) -> Result<&str, &'static str> {
+        self.document
+            .as_ref()
+            .and_then(|doc| doc.objects().iter().find(|object| object.id == id))
+            .map(|object| object.label.as_str())
+            .ok_or("Target no longer exists")
+    }
+}
+
+fn door_style(id: &str) -> Option<DoorKind> {
+    match id {
+        "editor:door_interior" => Some(DoorKind::Interior),
+        "editor:door_sauna" => Some(DoorKind::Sauna),
+        "editor:door_restroom" => Some(DoorKind::Restroom),
+        _ => None,
+    }
+}

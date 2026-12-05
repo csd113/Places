@@ -17,7 +17,7 @@ use super::collision::{
     subtract, vector,
 };
 use super::world::{ItemWorld, NPC_BODY_GROUP, PLAYER_LOCOMOTION_GROUPS, PlayerContext, Runtime};
-use super::{FIXED_STEP, HOLD_DISTANCE, PICKUP_REACH};
+use super::{BodyMotion, FIXED_STEP, HOLD_DISTANCE, PICKUP_REACH};
 use crate::engine::collision::DoorCollider;
 
 #[cfg(test)]
@@ -270,6 +270,7 @@ fn blocking_player_item(runtime: &Runtime, handle: ColliderHandle, key: u64, fro
         entry.collider == handle
             && (frozen
                 || entry.dormant
+                || (entry.is_mount() && entry.motion == BodyMotion::Fixed)
                 || runtime.held.as_ref().is_some_and(|held| held.key == key))
     })
 }
@@ -717,7 +718,10 @@ impl ItemWorld {
         let (hit, _distance) = runtime.world.cast_ray(&ray, PICKUP_REACH, true, filter)?;
         let key = runtime.key_for_collider(hit)?;
         let entry = runtime.entries.get(&key)?;
-        let fits_reach = HOLD_DISTANCE.max(entry.radius + 0.45) + entry.radius <= PICKUP_REACH;
+        // Long mounted items use the actual first surface hit and the normal
+        // swept hold solver. Their bounding sphere includes the board tips.
+        let fits_reach = entry.is_mount()
+            || HOLD_DISTANCE.max(entry.radius + 0.45) + entry.radius <= PICKUP_REACH;
         (entry.allows_player_pickup() && fits_reach).then_some(key)
     }
 

@@ -25,6 +25,7 @@ mod video;
 
 use crate::engine::diagnostics::journal as diagnostics;
 use crate::engine::entities::LevelTransition;
+use crate::engine::entities::horde::SpawnRejection;
 use crate::engine::package::world::PackageRevision;
 use crate::engine::{level, loader, logging, perf, quality, render};
 use crate::game::perf_overlay::PerfOverlay;
@@ -1160,6 +1161,10 @@ impl FrameLoop<'_> {
     }
 
     fn reconcile_gameplay_reset(&mut self) {
+        self.reconcile_gameplay_reset_with_layout(false);
+    }
+
+    fn reconcile_gameplay_reset_with_layout(&mut self, restore_horde_layout: bool) {
         let held = self.items.world.held();
         self.console_runtime.reconcile_player_reset(
             self.game,
@@ -1177,8 +1182,30 @@ impl FrameLoop<'_> {
             self.items
                 .pistol
                 .reset(self.renderer, &mut self.items.world);
+            if !restore_horde_layout && self.game.barricades.has_boards() {
+                self.synchronize_physical_player();
+                if let Err(problem) = self
+                    .game
+                    .barricades
+                    .reset(&mut self.items.world, self.renderer)
+                {
+                    self.reload_blocked_barricades(&problem);
+                    return;
+                }
+            }
             self.clear_mannequin_pins();
             self.reset_carry_assemblies();
+            if restore_horde_layout && self.fatal_error.is_some() {
+                return;
+            }
+            if restore_horde_layout
+                && let Err(problem) = self
+                    .game
+                    .reset_horde_physics(&mut self.items.world, self.renderer)
+            {
+                self.reload_blocked_barricades(&problem);
+                return;
+            }
             if self.menu_world() {
                 self.reset_menu_items();
             }
@@ -1188,6 +1215,28 @@ impl FrameLoop<'_> {
             self.subtitles.clear();
             self.subtitles.guidance_requested = None;
             self.update_item_triggers(true);
+        }
+    }
+
+    fn reload_blocked_barricades(&mut self, problem: &str) {
+        crate::engine::logging::warn(format!(
+            "Zombie Horde reset will reload the level: {problem}"
+        ));
+        let source = self.current_level.as_ref().map(|loaded| {
+            self.checkpoints.live_revision.as_ref().map_or_else(
+                || loading::Source::retained(loaded.clone()),
+                |revision| loading::Source::exact(loaded.entry.clone(), revision.clone()),
+            )
+        });
+        self.unload_world_for_menu();
+        self.checkpoints.resume = None;
+        self.startup = StartupPhase::Ready;
+        self.game.set_app_state(AppState::MainMenu);
+        if let Some(restart) = source {
+            self.request_load(restart, LoadIntent::Play);
+        } else {
+            self.ui_state
+                .set_status(format!("Zombie Horde run could not reset: {problem}"), true);
         }
     }
 
@@ -1714,6 +1763,14 @@ impl FrameLoop<'_> {
                     // A model with a rig renders through the character path so
                     // it animates; anything else stays a dynamic object. Both
                     // lanes key off the same entity lifecycle.
+                    let horde_spawn = self.game.entities().is_horde_spawn(entity);
+                    if horde_spawn && self.renderer.character_count() >= render::MAX_CHARACTERS {
+                        let _deferred = self
+                            .game
+                            .entities_mut()
+                            .reject_horde_spawn(entity, SpawnRejection::CharacterBudget);
+                        continue;
+                    }
                     let instance_id = self
                         .game
                         .entities()
@@ -1735,6 +1792,9 @@ impl FrameLoop<'_> {
                                     character_id,
                                     character_texture.as_deref(),
                                 ) {
+                                    if horde_spawn {
+                                        spawned_character = false;
+                                    }
                                     crate::engine::logging::warn(format_args!(
                                         "[characters] {error}"
                                     ));
@@ -1757,7 +1817,8 @@ impl FrameLoop<'_> {
                         })
                         .is_some_and(|renderable| renderable.shadow_only);
                     if !spawned_character
-                        && (shadow_only
+                        && (horde_spawn
+                            || shadow_only
                             || !self.renderer.spawn_runtime_model(
                                 entity,
                                 &model,
@@ -1766,14 +1827,17 @@ impl FrameLoop<'_> {
                                 scale,
                             ))
                     {
-                        self.game.entities_mut().note_spawn_failure();
-                        crate::engine::logging::warn_once(
-                            format!("runtime-spawn:{model}"),
-                            format!(
-                                "[entities] runtime spawn of `{model}` failed; the entity exists \
-                                 but draws nothing"
-                            ),
-                        );
+                        let entities = self.game.entities_mut();
+                        entities.note_spawn_failure();
+                        if !entities.reject_horde_spawn(entity, SpawnRejection::RenderAdmission) {
+                            crate::engine::logging::warn_once(
+                                format!("runtime-spawn:{model}"),
+                                format!(
+                                    "[entities] runtime spawn of `{model}` failed; the entity exists \
+                                     but draws nothing"
+                                ),
+                            );
+                        }
                     }
                 }
                 crate::engine::entities::WorldCommand::DespawnDynamic {
@@ -3122,13 +3186,14 @@ impl FrameLoop<'_> {
                 self.input_handler.clear_gameplay_inputs();
                 self.multiplayer.presence.roster = None;
                 self.game.handle_escape(); // Opens Pause menu
-            } else if self.handle_encounter_respawn(event) {
-                self.input_handler.clear_gameplay_inputs();
             } else if !self.gameplay_controls_blocked() {
                 if !self.handle_tool_key(event) {
                     self.input_handler
                         .handle_gameplay_event(event, &self.settings.bindings);
                 }
+            } else if self.game.can_retry_after_death() {
+                self.input_handler
+                    .handle_gameplay_event(event, &self.settings.bindings);
             } else {
                 self.input_handler.clear_gameplay_inputs();
             }
@@ -5205,15 +5270,14 @@ impl FrameLoop<'_> {
         if let Some(subtitle) = self.game.entities().encounter_subtitle() {
             ui::draw_text(self.ui_scratch, subtitle, 160.0, 235.0, 1.0, [1.0; 3]);
         }
-        if self.game.player_is_dead() && self.game.entities().has_encounter() {
-            ui::draw_text(
-                self.ui_scratch,
-                &format!("PRESS {} TO RESPAWN", self.settings.bindings.interact),
-                165.0,
-                155.0,
-                1.0,
-                [1.0, 1.0, 1.0],
-            );
+        if let Some(status) = self.game.horde_status_label() {
+            ui::draw_text(self.ui_scratch, &status, 12.0, 12.0, 0.85, [1.0; 3]);
+        }
+        if let Some(prompt) = self
+            .game
+            .death_retry_prompt(&self.settings.bindings.interact)
+        {
+            ui::draw_text(self.ui_scratch, &prompt, 165.0, 155.0, 1.0, [1.0; 3]);
         }
         if self.gameplay_controls_blocked() {
             return;
@@ -5237,13 +5301,32 @@ impl FrameLoop<'_> {
                 && let Some(item) = self.game.interactables().get(index)
                 && item.id.starts_with("@elevator:")
             {
-                ui::append_elevator_prompt(self.ui_scratch, &item.prompt);
+                ui::append_interaction_prompt(self.ui_scratch, &item.prompt);
             }
             ui::append_interaction_hint(self.ui_scratch, &self.settings.bindings.interact);
         }
         if self.subtitles.active() {
             for vertex in self.ui_scratch.iter_mut().skip(hand_start) {
                 vertex.pos[1] -= 48.0;
+            }
+        }
+        if matches!(
+            self.items.target,
+            Some(item_runtime::InteractionTarget::RepairBoard(_))
+        ) && let Some(game::CarriedItemTarget::Repair(target)) =
+            self.game.carried_item_target(&self.items.world)
+        {
+            let camera = self.frame_camera();
+            target.append_outline(self.ui_scratch, &camera, drawable);
+            let prompt_start = self.ui_scratch.len();
+            ui::append_interaction_prompt(
+                self.ui_scratch,
+                &target.prompt(&self.settings.bindings.interact),
+            );
+            if self.subtitles.active() {
+                for vertex in self.ui_scratch.iter_mut().skip(prompt_start) {
+                    vertex.pos[1] -= 48.0;
+                }
             }
         }
         let release_start = self.ui_scratch.len();
@@ -5368,6 +5451,7 @@ impl FrameLoop<'_> {
             "encounter".into(),
             self.game.entities().encounter_snapshot(),
         ));
+        drop(fields.insert("zombie_horde".into(), self.game.entities().horde_snapshot()));
         drop(fields.insert("tools".into(), self.game.tool_snapshot()));
         drop(fields.insert(
             "player_model".into(),

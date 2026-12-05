@@ -13,7 +13,13 @@ pub(super) struct Draft {
     pub fields: Vec<String>,
     pub active: Option<usize>,
     pub preview: bool,
+    pub error: Option<Error>,
     expected: serde_json::Value,
+}
+
+pub(super) enum Error {
+    Field(usize),
+    Pose(String),
 }
 
 impl Draft {
@@ -36,18 +42,17 @@ impl Draft {
                 .collect(),
             active: None,
             preview: false,
+            error: None,
             expected: document.raw().clone(),
         })
     }
 
-    fn transform(&self) -> Result<Transform, String> {
+    fn transform(&self) -> Result<Transform, usize> {
         let mut values = [0.0_f32; 9];
-        for (value, text) in values.iter_mut().zip(&self.fields) {
-            *value = text
-                .parse::<f32>()
-                .map_err(|_error| "Every transform field needs a number")?;
+        for (index, (value, text)) in values.iter_mut().zip(&self.fields).enumerate() {
+            *value = text.parse::<f32>().map_err(|_error| index)?;
             if !value.is_finite() {
-                return Err("Every transform field must be finite".into());
+                return Err(index);
             }
         }
         let [
@@ -99,9 +104,30 @@ impl App {
                 if document.raw() != &draft.expected {
                     return Err("The scene changed; reopen the transform sheet".into());
                 }
-                let pose = draft.transform()?;
-                let (candidate, preview) = document.transform_candidate(draft.id, pose)?;
-                self.check_focused_edit(&candidate)?;
+                let pose = match draft.transform() {
+                    Ok(pose) => pose,
+                    Err(index) => {
+                        crate::engine::logging::warn(
+                            "Enter a finite number in the highlighted transform field.",
+                        );
+                        self.set_transform_error(Error::Field(index));
+                        return Ok(true);
+                    }
+                };
+                let validated = document.transform_candidate(draft.id, pose).and_then(
+                    |(candidate, preview)| {
+                        self.check_focused_edit(&candidate)?;
+                        Ok((candidate, preview))
+                    },
+                );
+                let (candidate, preview) = match validated {
+                    Ok(candidate_and_preview) => candidate_and_preview,
+                    Err(error) => {
+                        crate::engine::logging::warn(&error);
+                        self.set_transform_error(Error::Pose(error));
+                        return Ok(true);
+                    }
+                };
                 if action == Action::TransformApply {
                     let expected = draft.expected.clone();
                     self.document
@@ -116,6 +142,7 @@ impl App {
                     if let Some(Popup::Transform(preview_draft)) = &mut self.popup {
                         preview_draft.preview = true;
                         preview_draft.active = None;
+                        preview_draft.error = None;
                     }
                     self.status =
                         "Preview only. Apply commits the entire pose; Escape cancels.".into();
@@ -124,6 +151,12 @@ impl App {
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    fn set_transform_error(&mut self, error: Error) {
+        if let Some(Popup::Transform(draft)) = &mut self.popup {
+            draft.error = Some(error);
+        }
     }
 
     #[expect(
@@ -148,6 +181,7 @@ impl App {
             } => {
                 if value.len().saturating_add(text.len()) <= 32 {
                     value.push_str(text);
+                    draft.error = None;
                 }
             }
             Event::KeyDown {
@@ -161,6 +195,7 @@ impl App {
                 raw: _,
             } if keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD | Mod::LGUIMOD | Mod::RGUIMOD) => {
                 value.clear();
+                draft.error = None;
             }
             Event::KeyDown {
                 keycode: Some(Keycode::Backspace),
@@ -173,6 +208,7 @@ impl App {
                 raw: _,
             } => {
                 let _removed = value.pop();
+                draft.error = None;
             }
             Event::KeyDown {
                 keycode: Some(Keycode::Return | Keycode::Tab),

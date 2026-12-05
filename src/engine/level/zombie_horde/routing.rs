@@ -29,8 +29,12 @@ const LEVEL_EXPANSIONS: usize = 1 << 20;
 #[path = "../../tests/zombie_horde_routes.rs"]
 mod tests;
 
-/// The approved clamber and its exact spawn-to-approach waypoints.
-pub type SpawnRoute = (Passage, Vec<Vec3>);
+/// Exact exterior waypoints and the validated connector back onto interior navigation.
+pub struct SpawnRoute {
+    pub passage: Passage,
+    pub exterior: Vec<Vec3>,
+    pub interior_anchor: Vec3,
+}
 
 pub fn validate_navigation_bytes(
     level: &LevelDef,
@@ -80,7 +84,19 @@ pub fn resolve_routes<'a>(
         blockers,
     };
     let bounds: BTreeMap<_, _> = entries(level)
-        .map(|(wall, _, entry)| (entry.id.as_str(), outside_bounds(wall, entry.exterior)))
+        .map(|(wall, _, entry)| {
+            let inside = match entry.exterior {
+                ExteriorSide::Min => ExteriorSide::Max,
+                ExteriorSide::Max => ExteriorSide::Min,
+            };
+            (
+                entry.id.as_str(),
+                [
+                    outside_bounds(wall, entry.exterior),
+                    outside_bounds(wall, inside),
+                ],
+            )
+        })
         .collect();
     let mut search = Search {
         navigation,
@@ -101,11 +117,11 @@ pub fn resolve_routes<'a>(
         let candidates = passages
             .get(id)
             .ok_or("Zombie Horde entry has no resolved approach")?;
-        let region = *bounds
+        let regions = *bounds
             .get(id)
             .ok_or("Zombie Horde entry has no exterior face")?;
         let route = search
-            .find(Vec3::from_array(spawn.position), candidates, region)
+            .find(Vec3::from_array(spawn.position), candidates, regions)
             .map_err(|error| format!("Zombie Horde spawn '{}', entry '{id}': {error}", spawn.id))?;
         drop(routes.insert(spawn.id.as_str(), route));
     }
@@ -128,13 +144,18 @@ impl Search<'_> {
         &mut self,
         spawn: Vec3,
         candidates: &[Passage],
-        bounds: NavBounds,
+        [bounds, interior]: [NavBounds; 2],
     ) -> Result<SpawnRoute, String> {
         let start = self
             .anchor(spawn, bounds)?
             .ok_or("authored spawn has no safe connection to its exterior navigation storey")?;
+        let mut has_interior_anchor = false;
         for &passage in candidates {
             check_cancelled()?;
+            let Some(interior_anchor) = self.anchor(passage.landing, interior)? else {
+                continue;
+            };
+            has_interior_anchor = true;
             let Some(goal) = self.anchor(passage.approach, bounds)? else {
                 continue;
             };
@@ -179,9 +200,18 @@ impl Search<'_> {
             waypoints.extend(self.path.waypoints.iter().copied());
             waypoints.push(passage.approach);
             waypoints.dedup();
-            return Ok((passage, waypoints));
+            return Ok(SpawnRoute {
+                passage,
+                exterior: waypoints,
+                interior_anchor,
+            });
         }
-        Err("no complete exterior route to a supported approach within the search budget".into())
+        Err(if has_interior_anchor {
+            "no complete exterior route to a supported approach within the search budget"
+        } else {
+            "landing has no safe connector to its interior navigation storey"
+        }
+        .into())
     }
 
     fn anchor(&self, feet: Vec3, bounds: NavBounds) -> Result<Option<Vec3>, String> {

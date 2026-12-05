@@ -920,6 +920,9 @@ fn build_inner(
     if level.game_mode.is_some() {
         required.push("game-modes-v1".into());
     }
+    if crate::engine::level::zombie_horde::enabled(&level) {
+        required.push(crate::engine::level::zombie_horde::RUNTIME_CAPABILITY.into());
+    }
     if level.tools.crowbar {
         required.push("player-tools-v1".into());
     }
@@ -2725,7 +2728,9 @@ fn collect_dependencies(
             crate::engine::assets::CAUSTICS_MASK_PATH,
         )?;
     }
-    Ok(identities.into_values().flatten().collect())
+    let dependencies: Vec<_> = identities.into_values().flatten().collect();
+    crate::engine::level::zombie_horde::validate_zombie_dependencies(level, &dependencies)?;
+    Ok(dependencies)
 }
 
 fn validate_hood_assets(assets: &AssetInputs) -> Result<(), String> {
@@ -2754,7 +2759,27 @@ fn collect_fixed_runtime_dependencies(
     root: &std::path::Path,
     add: &mut impl FnMut(DependencyKind, &str) -> Result<(), String>,
 ) -> Result<(), String> {
-    use crate::engine::{entities::npc_pistol, rules::pistol};
+    use crate::engine::{entities::npc_pistol, level::zombie_horde, rules::pistol};
+    if zombie_horde::enabled(level) {
+        for (kind, path) in zombie_horde::zombie_dependencies() {
+            add(kind, path)?;
+        }
+        if root.join(pistol::NPC_MOTION).is_file() {
+            add(DependencyKind::Model, pistol::NPC_MOTION)?;
+        }
+        let mut models = crate::engine::props::PropAssets::with_root(root);
+        zombie_horde::validate_zombie_assets(catalog.assets(), &mut models)?;
+    }
+    if zombie_horde::has_boards(level) {
+        add(DependencyKind::Model, zombie_horde::BOARD_MODEL_PATH)?;
+        let mut models = crate::engine::props::PropAssets::with_root(root);
+        zombie_horde::validate_board_mounts(
+            level,
+            &CompiledCollision::from_level(level),
+            catalog.assets(),
+            &mut models,
+        )?;
+    }
     for id in level
         .elevators
         .first()

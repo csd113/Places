@@ -5,6 +5,12 @@ use glam::{Vec2, Vec3};
 use super::{Game, InputState, Settings};
 use crate::engine::physics::{HeldPlayerContact, HeldPlayerSlide, ItemWorld, PlayerContext};
 
+pub enum CarriedItemTarget {
+    World { index: usize, distance: f32 },
+    Repair(super::zombie_horde::RepairTarget),
+    Drop { key: u64 },
+}
+
 pub(super) enum PlayerContacts<'a> {
     External {
         constrain: &'a dyn Fn(&Game) -> Vec3,
@@ -31,6 +37,14 @@ impl PlayerContacts<'_> {
                 constrain: _,
                 stance_clear: _,
             } => None,
+        }
+    }
+
+    pub(super) const fn items_mut(&mut self) -> Option<&mut ItemWorld> {
+        if let Self::Items(world) = self {
+            Some(world)
+        } else {
+            None
         }
     }
 
@@ -89,6 +103,28 @@ impl PlayerContacts<'_> {
 }
 
 impl Game {
+    pub(crate) fn carried_item_target(&self, world: &ItemWorld) -> Option<CarriedItemTarget> {
+        let key = world.held()?;
+        let blocker = world.first_unheld_body_hit(
+            self.player_position,
+            self.view_direction(),
+            crate::engine::interact::MAX_INTERACTION_REACH_M,
+        );
+        let world_target = self.carried_door_target(blocker.map(|(_, distance)| distance));
+        let repair = self.board_repair_target(world);
+        if let Some((index, distance)) = world_target
+            && (repair.is_none_or(|target| distance <= target.distance)
+                // Aimed elevator controls already accept clicks while carrying.
+                || self
+                    .interactables()
+                    .get(index)
+                    .is_some_and(|item| item.id.starts_with("@elevator:")))
+        {
+            return Some(CarriedItemTarget::World { index, distance });
+        }
+        Some(repair.map_or(CarriedItemTarget::Drop { key }, CarriedItemTarget::Repair))
+    }
+
     /// Publishes solved transforms and observations independently of swept
     /// volume occupancy. Player and Quick Test use the same two paths.
     pub(crate) fn publish_item_observations<'a>(

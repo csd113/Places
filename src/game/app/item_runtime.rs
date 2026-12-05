@@ -10,13 +10,14 @@ use crate::engine::{
     level::LevelDef,
     physics::{ContactHistory, PlayerContext},
 };
-use crate::game::AppState;
+use crate::game::{AppState, CarriedItemTarget};
 
 #[derive(Clone, Copy)]
 pub enum InteractionTarget {
     Item { key: u64, distance: f32 },
     Activate { key: u64, distance: f32 },
     World { index: usize, distance: f32 },
+    RepairBoard(crate::game::zombie_horde::RepairTarget),
     Drop { key: u64 },
 }
 
@@ -62,6 +63,7 @@ pub struct Items {
 /// physics world while the displayed world's simulation remains owned by Items.
 pub struct PreparedItems {
     pub(super) world: crate::engine::physics::ItemWorld,
+    barricades: crate::game::zombie_horde::Barricades,
     pub(super) authored: Vec<(u64, String, String)>,
     carry: super::carry_runtime::CarryRuntime,
     spawns: Vec<(u64, usize, [f32; 3])>,
@@ -80,16 +82,18 @@ impl PreparedItems {
                 &loaded.materials,
             ),
             authored: Vec::new(),
+            barricades: crate::game::zombie_horde::Barricades::default(),
             carry: super::carry_runtime::CarryRuntime::from_level(level, &loaded.materials),
             spawns: Vec::new(),
         };
         let surfaces = crate::engine::level::LevelSurfaces::new(level);
         let ids = level.prop_instance_ids();
-        let fixed = level
-            .props
-            .iter()
-            .enumerate()
-            .filter(|(_, prop)| prop.has_fixed_physics_shape());
+        prepared.world.install_level_fixed_props(
+            level,
+            &surfaces,
+            loaded.catalog.assets(),
+            assets,
+        )?;
         let movable = level.props.iter().enumerate().filter(|(_, prop)| {
             prop.physics
                 .as_ref()
@@ -97,14 +101,11 @@ impl PreparedItems {
         });
         // Preserve collider/body insertion order: fixed shapes preceded movable
         // bodies before preparation moved off the UI thread.
-        for (index, prop) in fixed.chain(movable) {
+        for (index, prop) in movable {
             crate::engine::resources::checkpoint()?;
             let Some(def) = &prop.physics else {
                 continue;
             };
-            if !prop.has_fixed_physics_shape() && !def.motion.is_movable() {
-                continue;
-            }
             let (min, max) = crate::engine::props::rigid_model_bounds(
                 assets,
                 loaded.catalog.assets(),
@@ -115,37 +116,33 @@ impl PreparedItems {
                 surfaces.floor_y_at(prop.x, prop.z).unwrap_or(0.0) + prop.y,
                 prop.z,
             );
-            if prop.has_fixed_physics_shape() {
-                prepared.world.install_fixed_shape_oriented(
-                    def,
-                    (Vec3::from_array(min), Vec3::from_array(max)),
-                    position,
-                    prop.orientation(),
-                    prop.scale,
-                )?;
-            } else {
-                let key = crate::engine::physics::prop_fracture::authored_item_key(index);
-                let physics = loaded
-                    .catalog
-                    .assets()
-                    .fitted_pickup_physics(&prop.model, def);
-                prepared.world.spawn_authored_oriented(
-                    key,
-                    &physics,
-                    (Vec3::from_array(min), Vec3::from_array(max)),
-                    position,
-                    prop.orientation(),
-                    prop.scale,
-                )?;
-                prepared.world.install_breakable(key, prop);
-                prepared.spawns.push((key, index, position.to_array()));
-                prepared.authored.push((
-                    key,
-                    ids.get(index).cloned().unwrap_or_default(),
-                    prop.model.clone(),
-                ));
-            }
+            let key = crate::engine::physics::prop_fracture::authored_item_key(index);
+            let physics = loaded
+                .catalog
+                .assets()
+                .fitted_pickup_physics(&prop.model, def);
+            prepared.world.spawn_authored_oriented(
+                key,
+                &physics,
+                (Vec3::from_array(min), Vec3::from_array(max)),
+                position,
+                prop.orientation(),
+                prop.scale,
+            )?;
+            prepared.world.install_breakable(key, prop);
+            prepared.spawns.push((key, index, position.to_array()));
+            prepared.authored.push((
+                key,
+                ids.get(index).cloned().unwrap_or_default(),
+                prop.model.clone(),
+            ));
         }
+        prepared.barricades = crate::game::zombie_horde::Barricades::prepare(
+            level,
+            loaded.catalog.assets(),
+            assets,
+            &mut prepared.world,
+        )?;
         crate::engine::resources::checkpoint()?;
         Ok(prepared)
     }
@@ -276,20 +273,18 @@ impl FrameLoop<'_> {
             return;
         }
         let noclip = self.game.noclip_enabled();
-        if !noclip && let Some(key) = self.items.world.held() {
+        if !noclip && self.items.world.held().is_some() {
             self.synchronize_physical_player();
-            let blocker = self.items.world.first_unheld_body_hit(
-                self.game.player_position,
-                self.game.view_direction(),
-                crate::engine::interact::MAX_INTERACTION_REACH_M,
-            );
-            self.items.target = Some(
-                self.game
-                    .carried_door_target(blocker.map(|(_, distance)| distance))
-                    .map_or(InteractionTarget::Drop { key }, |(index, distance)| {
+            self.items.target = self
+                .game
+                .carried_item_target(&self.items.world)
+                .map(|target| match target {
+                    CarriedItemTarget::World { index, distance } => {
                         InteractionTarget::World { index, distance }
-                    }),
-            );
+                    }
+                    CarriedItemTarget::Repair(repair) => InteractionTarget::RepairBoard(repair),
+                    CarriedItemTarget::Drop { key } => InteractionTarget::Drop { key },
+                });
             return;
         }
         let eye = self.game.player_position;
@@ -347,6 +342,7 @@ impl FrameLoop<'_> {
             Some(InteractionTarget::World { index, distance }) => {
                 serde_json::json!({"kind":"world","id":self.game.interactables().items().get(index).map(|item|item.id.as_str()),"distance":distance})
             }
+            Some(InteractionTarget::RepairBoard(target)) => target.snapshot(),
             Some(InteractionTarget::Drop { key }) => serde_json::json!({"kind":"drop","key":key}),
             None => serde_json::Value::Null,
         }
@@ -649,6 +645,7 @@ impl FrameLoop<'_> {
                 key: _,
                 distance: _,
             }
+            | InteractionTarget::RepairBoard(_)
             | InteractionTarget::Drop { key: _ } => false,
         });
         let held_click = self
@@ -676,12 +673,17 @@ impl FrameLoop<'_> {
             return;
         }
         self.apply_move_script();
+        if self.try_death_retry() {
+            self.items.release_blocked = false;
+            return;
+        }
+        self.game.sync_horde_character_slot(self.renderer);
         self.observe_held_item();
         self.game
             .entities_mut()
             .sync_item_obstacles(&self.items.world);
         if self.window_focused
-            && !self.cinematic_controls_blocked()
+            && !self.gameplay_controls_blocked()
             && self.load_intent.is_none()
             && self.game.app_state() == crate::game::AppState::Playing
             && self
@@ -730,6 +732,7 @@ impl FrameLoop<'_> {
     }
     pub(crate) fn install_physical_items(&mut self, level: &LevelDef, prepared: PreparedItems) {
         self.items.world = prepared.world;
+        self.game.barricades = prepared.barricades;
         self.items.authored = prepared.authored;
         self.items.miniatures = None;
         self.items.carry = prepared.carry;
@@ -751,6 +754,9 @@ impl FrameLoop<'_> {
                 "Renderer refused physical prop `{}` within its resource budget",
                 prop.model
             ));
+            self.game.stop();
+        } else if let Err(error) = self.game.barricades.install_visuals(self.renderer) {
+            self.fatal_error = Some(error);
             self.game.stop();
         }
     }
@@ -902,6 +908,18 @@ impl FrameLoop<'_> {
         self.items
             .world
             .sync_context(self.physical_player_context(), self.game.door_colliders());
+        if let Some(InteractionTarget::RepairBoard(target)) = self.items.target {
+            let repaired = self
+                .game
+                .repair_carried_board(&mut self.items.world, target.key);
+            self.items.release_blocked = false;
+            self.trace_world(if repaired {
+                "board_repaired"
+            } else {
+                "board_repair_blocked"
+            });
+            return true;
+        }
         if matches!(self.items.target, Some(InteractionTarget::Drop { key: _ })) {
             self.items.release_blocked = !self.game.drop_carried_item(&mut self.items.world);
             self.trace_world(if self.items.release_blocked {

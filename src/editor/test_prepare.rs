@@ -56,17 +56,18 @@ impl PreparedTest {
         let grid = crate::engine::package::navigation::read_navigation(&bytes)?;
         let navigation = crate::engine::nav::NavMesh::from_record(grid)?;
         let world = if let Some(collision) = horde_collision {
-            drop(crate::engine::level::zombie_horde::resolve_routes(
-                &loaded.level,
-                &collision,
-                &navigation,
-            )?);
-            CollisionWorld::from_compiled(&loaded.level, collision, Some(navigation))
+            CollisionWorld::from_compiled_playable(&loaded.level, collision, navigation)?
         } else {
             CollisionWorld::from_level_with_navigation(&loaded.level, navigation)
         }
         .with_ground_materials(&loaded.level, &loaded.materials);
         crate::engine::progress::stage("Preparing gameplay physics / no lighting bake");
+        if crate::engine::level::zombie_horde::enabled(&loaded.level) {
+            crate::engine::level::zombie_horde::validate_zombie_assets(
+                loaded.catalog.assets(),
+                assets,
+            )?;
+        }
         let physics = super::test_session::PreparedPhysics::prepare(loaded, &world, assets)?;
         crate::engine::resources::checkpoint()?;
         let mut warning = if loaded.level.requires_full_lighting {

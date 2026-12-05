@@ -1087,9 +1087,13 @@ impl NativeAudio {
     }
 
     pub fn clear_world(&mut self) {
+        self.scene = AcousticScene::default();
+        self.restart_world_playback();
+    }
+
+    pub(super) fn restart_world_playback(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.world_epoch.store(self.epoch, Ordering::Release);
-        self.scene = AcousticScene::default();
         self.room = super::acoustics::RoomResponse::default();
         self.events.clear();
         self.pending.fill(None);

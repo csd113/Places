@@ -1,14 +1,95 @@
-//! Map-owned exterior spawns and designated window cutouts.
+//! Map-owned exterior spawns and designated window cutouts with barricades.
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::{LevelDef, LevelSurfaces, WallAxis, WallDef, WallOpeningDef};
+use super::{
+    LevelDef, LevelSurfaces, MAX_LEVEL_PHYSICS_PROPS, WallAxis, WallDef, WallOpeningDef, WallSlice,
+};
 use crate::engine::entities::spawn::MAX_LEVEL_SPAWN_POINTS;
 
+mod boards;
+mod mounts;
 mod routing;
 mod traversal;
-pub use routing::{resolve_routes, validate_navigation_bytes};
+pub use boards::{BOARD_MODEL, BOARD_MODEL_PATH, BoardPose, BoardSlot, MAX_SLOTS_PER_WINDOW};
+pub use routing::{SpawnRoute, resolve_routes, validate_navigation_bytes};
+pub use traversal::Passage;
+
+pub const ZOMBIE_MODEL: &str = "mannequin";
+pub const ZOMBIE_MODEL_PATH: &str = "entities/mannequin/model/mannequin.glb";
+pub const ZOMBIE_TEXTURE: &str = "core:mannequin_skin_zombie";
+pub const ZOMBIE_TEXTURE_PATH: &str = "entities/mannequin/textures/zombie-skin.png";
+pub const CLAMBER_CLIP: &str = "step_over_low_obstacle";
+pub const LAND_CLIP: &str = "land";
+pub const RUNTIME_CAPABILITY: &str = "zombie-horde-entry-v1";
+
+pub fn zombie_dependencies()
+-> impl Iterator<Item = (crate::engine::package::DependencyKind, &'static str)> {
+    use crate::engine::package::DependencyKind;
+    std::iter::once(ZOMBIE_MODEL_PATH)
+        .chain(crate::engine::props::motion_dependencies(ZOMBIE_MODEL_PATH))
+        .map(|path| (DependencyKind::Model, path))
+        .chain(std::iter::once((
+            DependencyKind::Texture,
+            ZOMBIE_TEXTURE_PATH,
+        )))
+}
+
+pub fn validate_zombie_dependencies(
+    level: &LevelDef,
+    dependencies: &[crate::engine::package::PackageDependency],
+) -> Result<(), String> {
+    if enabled(level) {
+        for (kind, path) in zombie_dependencies() {
+            if !dependencies
+                .iter()
+                .any(|asset| asset.kind == kind && asset.path == path)
+            {
+                return Err(format!("Zombie Horde requires dependency '{path}'"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_zombie_catalog(
+    level: &LevelDef,
+    catalog: &crate::engine::assets::AssetCatalog,
+) -> Result<(), String> {
+    if enabled(level)
+        && (catalog
+            .placeable(ZOMBIE_MODEL)
+            .and_then(|entry| entry.model.as_deref())
+            != Some(ZOMBIE_MODEL_PATH)
+            || catalog.texture_path(ZOMBIE_TEXTURE) != Some(ZOMBIE_TEXTURE_PATH))
+    {
+        return Err("Zombie Horde needs the installed mannequin model and Zombie skin".into());
+    }
+    Ok(())
+}
+
+pub fn validate_zombie_assets(
+    catalog: &crate::engine::assets::AssetCatalog,
+    assets: &mut crate::engine::props::PropAssets,
+) -> Result<(), String> {
+    let model = assets.resolve(ZOMBIE_MODEL_PATH)?;
+    if !model.model.is_animatable()
+        || [CLAMBER_CLIP, LAND_CLIP].into_iter().any(|clip| {
+            !model
+                .model
+                .animations
+                .iter()
+                .any(|animation| animation.name == clip)
+        })
+    {
+        return Err(
+            "Zombie Horde needs the canonical mannequin and its step-over and landing clips".into(),
+        );
+    }
+    drop(assets.character_texture(catalog, ZOMBIE_TEXTURE)?);
+    Ok(())
+}
 
 /// Exterior face along the thickness axis (Z on X walls, X on Z walls).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,12 +99,31 @@ pub enum ExteriorSide {
     Max,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WindowEntry {
     /// Level-unique identity attached to this specific window.
     pub id: String,
     pub exterior: ExteriorSide,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub boards: Vec<BoardSlot>,
+}
+
+impl WindowEntry {
+    /// Fit evenly spaced horizontal slots to the authored aperture.
+    pub fn fit_boards(opening: &WallOpeningDef, count: u8) -> Result<Vec<BoardSlot>, String> {
+        boards::fit_slots(opening, count)
+    }
+
+    /// Resolve the validated slots in stable bottom-to-top order.
+    pub fn board_poses(
+        &self,
+        wall: &WallDef,
+        opening: &WallOpeningDef,
+        slice: WallSlice,
+    ) -> impl Iterator<Item = BoardPose> {
+        boards::poses(wall, opening, slice, self.exterior, &self.boards)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -50,6 +150,29 @@ fn entries(level: &LevelDef) -> impl Iterator<Item = (&WallDef, &WallOpeningDef,
                 .map(|entry| (wall, opening, entry))
         })
     })
+}
+
+/// Whether the mode needs the installed barricade model.
+#[must_use]
+pub fn has_boards(level: &LevelDef) -> bool {
+    enabled(level) && entries(level).any(|(_, _, entry)| !entry.boards.is_empty())
+}
+
+pub use mounts::{MountedBoard, mount_boards, validate_board_mounts};
+
+/// Checks the stock runtime asset identities used by the mode.
+///
+/// # Errors
+/// Rejects a missing model or a catalog record with incompatible dimensions or path.
+pub fn validate_runtime_catalog(
+    level: &LevelDef,
+    catalog: &crate::engine::assets::AssetCatalog,
+) -> Result<(), String> {
+    validate_zombie_catalog(level, catalog)?;
+    if has_boards(level) {
+        boards::validate_board_catalog(catalog)?;
+    }
+    Ok(())
 }
 
 fn validate_id(id: &str, context: &'static str) -> Result<(), String> {
@@ -80,6 +203,7 @@ pub fn validate_authoring(level: &LevelDef) -> Result<(), String> {
     }
     let mut surfaces = None;
     let mut by_id = BTreeMap::new();
+    let mut board_bounds = Vec::new();
     for (wall, opening, entry) in entries(level) {
         if by_id.len() >= MAX_LEVEL_SPAWN_POINTS {
             return Err(format!(
@@ -94,15 +218,17 @@ pub fn validate_authoring(level: &LevelDef) -> Result<(), String> {
             ));
         }
         let geometry = surfaces.get_or_insert_with(|| LevelSurfaces::new(level));
-        if !geometry
+        let Some((_, slice)) = geometry
             .wall_openings_at_centres(wall)
-            .any(|(cutout, _)| std::ptr::eq(cutout, opening))
-        {
+            .find(|(cutout, _)| std::ptr::eq(*cutout, opening))
+        else {
             return Err(format!(
                 "Zombie Horde entry '{}' has no clear opening in its wall",
                 entry.id
             ));
-        }
+        };
+        boards::validate(geometry, wall, opening, slice, entry, &mut board_bounds)
+            .map_err(|error| format!("Zombie Horde entry '{}' boards: {error}", entry.id))?;
         if by_id
             .insert(entry.id.as_str(), (wall, entry.exterior))
             .is_some()
@@ -112,6 +238,21 @@ pub fn validate_authoring(level: &LevelDef) -> Result<(), String> {
                 entry.id
             ));
         }
+    }
+    let board_count = board_bounds.len();
+    let movable_props = if board_count > 0 && enabled(level) {
+        level
+            .props
+            .iter()
+            .filter(|prop| prop.is_physics_movable())
+            .count()
+    } else {
+        0
+    };
+    if board_count.saturating_add(movable_props) > MAX_LEVEL_PHYSICS_PROPS {
+        return Err(format!(
+            "Zombie Horde boards share the {MAX_LEVEL_PHYSICS_PROPS} movable physics prop slots"
+        ));
     }
     let mut spawn_ids = BTreeSet::new();
     for spawn in &level.zombie_horde_spawns {
@@ -181,6 +322,15 @@ pub fn validate_playable(level: &LevelDef) -> Result<(), String> {
             spawn.id
         ));
     }
+    if !level.health.enabled {
+        return Err("Zombie Horde requires health. Open Game Modes > Health and turn on Enable health for this map".into());
+    }
+    if level.saving {
+        return Err(
+            "Zombie Horde does not support in-game checkpoints. Turn off Gameplay saves in the map settings"
+                .into(),
+        );
+    }
     Ok(())
 }
 
@@ -192,8 +342,9 @@ pub fn enabled(level: &LevelDef) -> bool {
 }
 
 #[derive(PartialEq)]
-struct WindowGeometry {
+struct WindowGeometry<'a> {
     exterior: ExteriorSide,
+    boards: &'a [BoardSlot],
     wall_position: [f32; 3],
     wall_size: [f32; 2],
     wall_height: Option<f32>,
@@ -201,13 +352,14 @@ struct WindowGeometry {
 }
 
 pub fn same_authored_links(compiled: &LevelDef, editable: &LevelDef) -> bool {
-    fn signatures(level: &LevelDef) -> BTreeMap<&str, WindowGeometry> {
+    fn signatures(level: &LevelDef) -> BTreeMap<&str, WindowGeometry<'_>> {
         entries(level)
             .map(|(wall, opening, entry)| {
                 (
                     entry.id.as_str(),
                     WindowGeometry {
                         exterior: entry.exterior,
+                        boards: &entry.boards,
                         wall_position: [wall.x, wall.y, wall.z],
                         wall_size: [wall.width, wall.depth],
                         wall_height: wall.height,

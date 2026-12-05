@@ -12,9 +12,12 @@ pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) -
     if let Some(prompt) = app.viewport.runtime_encounter_prompt() {
         text(vertices, &prompt, 150.0, 205.0, INK, 100);
     }
+    if let Some(status) = app.viewport.runtime_horde_status() {
+        text(vertices, &status, 7.0, 35.0, INK, 100);
+    }
     text(
         vertices,
-        "PLACES / TEST IN EDITOR / UNBAKED",
+        "PLACES / TESTING UNSAVED SNAPSHOT",
         7.0,
         7.0,
         ACCENT,

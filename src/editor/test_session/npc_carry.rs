@@ -51,6 +51,28 @@ fn point(renderer: &Renderer, actor: &str, def: &CarryDef) -> Option<Vec3> {
 }
 
 impl Carry {
+    pub(super) fn reset(&mut self, world: &mut ItemWorld) -> Result<(), String> {
+        let mut restored = Vec::with_capacity(self.held.len());
+        for held in self.held.values() {
+            let result = self
+                .sources
+                .get(&held.item)
+                .ok_or_else(|| format!("Missing authored placement for '{}'", held.item))
+                .and_then(|(_, reset)| reset.restore(world, held.key, None));
+            if let Err(error) = result {
+                for key in restored {
+                    let _removed = world.remove(key);
+                }
+                return Err(error);
+            }
+            restored.push(held.key);
+        }
+        self.held.clear();
+        self.pickups.clear();
+        self.use_contacts.clear();
+        Ok(())
+    }
+
     pub(super) fn register(&mut self, item: String, key: u64, reset: OwnedItemReset) {
         drop(self.sources.insert(item, (key, reset)));
     }

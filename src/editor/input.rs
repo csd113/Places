@@ -16,7 +16,13 @@ impl App {
         reason = "SDL delivers unrelated window, device and key events; this modal consumes only numeric-entry events."
     )]
     fn numeric_event(&mut self, event: &Event) -> bool {
-        if let Some(Popup::Number { field, value }) = &mut self.popup {
+        if let Some(Popup::Number {
+            field,
+            value,
+            touched,
+            error,
+        }) = &mut self.popup
+        {
             let mut apply = None;
             match event {
                 Event::TextInput {
@@ -24,8 +30,10 @@ impl App {
                     timestamp: _,
                     window_id: _,
                 } => {
-                    if value.len() < 64 {
+                    if !text.is_empty() && value.len().saturating_add(text.len()) <= 64 {
                         value.push_str(text);
+                        *touched = true;
+                        *error = None;
                     }
                 }
                 Event::KeyDown {
@@ -38,7 +46,8 @@ impl App {
                     which: _,
                     raw: _,
                 } => {
-                    let _removed = value.pop();
+                    *touched |= value.pop().is_some();
+                    *error = None;
                 }
                 Event::KeyDown {
                     keycode: Some(Keycode::Return),
@@ -49,7 +58,7 @@ impl App {
                     keymod: _,
                     which: _,
                     raw: _,
-                } => apply = Some((*field, value.parse::<f32>())),
+                } => apply = Some((*field, value.parse::<f32>(), *touched)),
                 Event::KeyDown {
                     keycode: Some(Keycode::Escape),
                     repeat: false,
@@ -77,34 +86,67 @@ impl App {
                     repeat: _,
                     which: _,
                     raw: _,
-                } if command(*keymod) => value.clear(),
+                } if command(*keymod) => {
+                    *touched |= !value.is_empty();
+                    value.clear();
+                    *error = None;
+                }
                 _ => {}
             }
-            if let Some((edited_field, parsed)) = apply {
-                match parsed {
-                    Ok(number) => {
-                        let applied = self.apply_field(edited_field, number);
-                        if applied.is_ok() {
-                            self.popup = if edited_field >= 100 && !self.dock.numeric {
-                                Some(Popup::Gameplay { page: 0 })
-                            } else if (7..=10).contains(&edited_field) {
-                                Some(Popup::Shape)
-                            } else {
-                                None
-                            };
-                        }
-                        self.report(applied);
-                    }
-                    Err(_) => {
-                        self.status =
-                            "Enter a number; Cmd/Ctrl A clears the field. Esc cancels.".into();
-                    }
-                }
+            if let Some((edited_field, parsed, was_touched)) = apply {
+                self.apply_number(edited_field, parsed, was_touched);
             }
             return true;
         }
 
         false
+    }
+
+    fn apply_number(
+        &mut self,
+        field: usize,
+        parsed: Result<f32, std::num::ParseFloatError>,
+        touched: bool,
+    ) {
+        let applied = parsed
+            .map_err(|_error| "Enter a finite number such as 2.5.".to_string())
+            .and_then(|number| {
+                // Closing an untouched value field leaves the authored value intact.
+                // Tool arguments such as the wall split midpoint still execute on Enter.
+                if !touched
+                    && number.is_finite()
+                    && matches!(field, 0..=12 | super::actions::CHIMNEY_HEIGHT_FIELD | 100..)
+                {
+                    Ok(())
+                } else {
+                    self.apply_field(field, number)
+                }
+            });
+        match applied {
+            Ok(()) => {
+                self.popup = if field >= 100 && !self.dock.numeric {
+                    Some(Popup::Gameplay { page: 0 })
+                } else if (7..=10).contains(&field) {
+                    Some(Popup::Shape)
+                } else {
+                    None
+                };
+            }
+            Err(message) => {
+                if let Some(Popup::Number {
+                    field: _,
+                    value: _,
+                    touched: _,
+                    error,
+                }) = &mut self.popup
+                {
+                    crate::engine::logging::warn(&message);
+                    *error = Some(message);
+                } else {
+                    self.report(Err(message));
+                }
+            }
+        }
     }
 
     fn modal_event(&mut self, event: &Event, window: &Window, hits: &[Hit]) -> bool {
@@ -315,12 +357,13 @@ impl App {
         let previous_focus = self.ui_focus;
         self.route_event(event, window, hits);
         let modal_now = self.popup.is_some();
-        if popup_before && !matches!(self.popup, Some(Popup::Number { field: _, value: _ })) {
+        let number_popup = self.popup.as_ref().is_some_and(Popup::is_number);
+        if popup_before && !number_popup {
             self.dock.numeric = false;
         }
         if !popup_before && modal_now {
             self.ui_return_focus = self.ui_focus.or(previous_focus);
-            self.dock.numeric = matches!(self.popup, Some(Popup::Number { field: _, value: _ }));
+            self.dock.numeric = number_popup;
             self.ui_focus = None;
             if self.dock.search && self.browser_page().is_some() {
                 let (_, controls) = super::ui::build(self);

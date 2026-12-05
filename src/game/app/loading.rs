@@ -961,9 +961,12 @@ fn prepare_world(
     let cargo = request.cargo.apply(&mut loaded.level, &loaded.catalog)?;
     crate::engine::loader::validate_level(&loaded.level)?;
     let navigation = records.navigation.clone();
-    let collision =
-        CollisionWorld::from_compiled(&loaded.level, records.collision.clone(), Some(navigation))
-            .with_ground_materials(&loaded.level, &loaded.materials);
+    let collision = CollisionWorld::from_compiled_playable(
+        &loaded.level,
+        records.collision.clone(),
+        navigation,
+    )?
+    .with_ground_materials(&loaded.level, &loaded.materials);
     collision.world.validate_guest_capability()?;
     let mut physical_timer = crate::engine::perf::loading::StageTimer::new("prepare");
     let physical = if prepare_physical {
@@ -982,6 +985,12 @@ fn prepare_world(
     if !control.checkpoint(Phase::Characters) {
         return Ok(None);
     }
+    if crate::engine::level::zombie_horde::enabled(&loaded.level) {
+        crate::engine::level::zombie_horde::validate_zombie_assets(
+            loaded.catalog.assets(),
+            assets,
+        )?;
+    }
     let characters = CharacterScene::spawn_characters_with_field(
         &loaded.level,
         loaded.catalog.as_ref(),
@@ -989,6 +998,10 @@ fn prepare_world(
         &records.build.lighting,
         records.build.probes.as_deref(),
     );
+    crate::game::zombie_horde::validate_character_capacity(
+        &loaded.level,
+        characters.characters().len(),
+    )?;
     for (prop, id) in loaded
         .level
         .props

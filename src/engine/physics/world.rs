@@ -48,6 +48,7 @@ pub mod checkpoint;
 #[cfg(test)]
 #[path = "../tests/collision_query_deadlines.rs"]
 mod collision_query_deadlines;
+mod mounted;
 mod snapshot;
 
 const MAX_SUBSTEPS: usize = 12;
@@ -269,6 +270,7 @@ pub struct ResetReport {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ItemAdmission {
     Ordinary,
+    Mounted,
     BreakFragment,
     PistolCasing,
 }
@@ -312,6 +314,10 @@ pub(super) struct BodyEntry {
 }
 
 impl BodyEntry {
+    pub(super) fn is_mount(&self) -> bool {
+        self.admission == ItemAdmission::Mounted
+    }
+
     pub(super) fn allows_player_pickup(&self) -> bool {
         self.access == ItemAccess::PlayerPickup
     }
@@ -733,10 +739,16 @@ impl ItemWorld {
         let (shape, center, radius) = model_shape(def, bounds, scale)?;
         let physical_mass = mass_properties(&shape, def.mass_kg)?;
         let npc_only = def.npc_only_movement;
+        let mounted = admission == ItemAdmission::Mounted;
         let water = (def.motion == BodyMotion::Dynamic && !npc_only && !self.water.is_empty())
             .then(|| WaterBody::new(&shape, def.water.unwrap_or_default(), scale, def.mass_kg))
             .transpose()?;
-        let builder = match def.motion {
+        let motion = if mounted {
+            BodyMotion::Fixed
+        } else {
+            def.motion
+        };
+        let builder = match motion {
             BodyMotion::Fixed => RigidBodyBuilder::fixed(),
             BodyMotion::Dynamic if npc_only => RigidBodyBuilder::fixed(),
             BodyMotion::Dynamic => RigidBodyBuilder::dynamic(),
@@ -747,8 +759,8 @@ impl ItemWorld {
         .angular_damping(def.angular_damping)
         .ccd_enabled(def.motion == BodyMotion::Dynamic)
         .can_sleep(true);
-        let groups = if def.motion == BodyMotion::Dynamic {
-            InteractionGroups::new(LOOSE_ITEM_GROUP, Group::ALL, InteractionTestMode::And)
+        let groups = if motion == BodyMotion::Dynamic {
+            loose_item_groups()
         } else {
             InteractionGroups::all()
         };
@@ -786,7 +798,7 @@ impl ItemWorld {
                 admission,
                 body,
                 collider: collider_handle,
-                motion: def.motion,
+                motion,
                 access: if npc_only {
                     ItemAccess::NpcOnly
                 } else if admission == ItemAdmission::Ordinary && def.allows_player_pickup() {
@@ -818,7 +830,7 @@ impl ItemWorld {
                 water,
             },
         );
-        if admission == ItemAdmission::Ordinary {
+        if matches!(admission, ItemAdmission::Ordinary | ItemAdmission::Mounted) {
             runtime.refresh_queries();
         } else {
             runtime.request_fracture_query_refresh();
@@ -884,6 +896,42 @@ impl ItemWorld {
             runtime.static_count = runtime.static_count.saturating_add(1);
         }
         self.fixed_props.push(fixed);
+        Ok(())
+    }
+
+    /// Installs the level's authored fixed rigid profiles using the same model
+    /// bounds and floor-origin transforms in load and compiler validation.
+    pub(crate) fn install_level_fixed_props(
+        &mut self,
+        level: &LevelDef,
+        surfaces: &crate::engine::level::LevelSurfaces<'_>,
+        catalog: &crate::engine::assets::AssetCatalog,
+        assets: &mut crate::engine::props::PropAssets,
+    ) -> Result<(), String> {
+        for prop in level
+            .props
+            .iter()
+            .filter(|prop| prop.has_fixed_physics_shape())
+        {
+            crate::engine::resources::checkpoint()?;
+            let Some(definition) = &prop.physics else {
+                continue;
+            };
+            let (min, max) =
+                crate::engine::props::rigid_model_bounds(assets, catalog, &prop.model)?;
+            let position = Vec3::new(
+                prop.x,
+                surfaces.floor_y_at(prop.x, prop.z).unwrap_or(0.0) + prop.y,
+                prop.z,
+            );
+            self.install_fixed_shape_oriented(
+                definition,
+                (Vec3::from_array(min), Vec3::from_array(max)),
+                position,
+                prop.orientation(),
+                prop.scale,
+            )?;
+        }
         Ok(())
     }
 
@@ -1053,7 +1101,9 @@ impl ItemWorld {
             runtime
                 .entries
                 .iter()
-                .filter_map(|(&key, entry)| entry.motion.is_movable().then_some(key))
+                .filter_map(|(&key, entry)| {
+                    (entry.motion.is_movable() && !entry.is_mount()).then_some(key)
+                })
                 .collect()
         })
     }
@@ -1071,6 +1121,14 @@ impl ItemWorld {
 
     /// Removes one body, including a held body, without leaving solver handles.
     pub fn remove(&mut self, key: u64) -> bool {
+        if self
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.entries.get(&key))
+            .is_some_and(BodyEntry::is_mount)
+        {
+            return false;
+        }
         let fragments = self
             .runtime
             .as_mut()
@@ -1178,6 +1236,70 @@ impl ItemWorld {
             reset_count: keys.len(),
             released_held,
         })
+    }
+
+    /// Restore the complete admitted item layout in one run reset. Current
+    /// runtime placements and holds cannot veto a return to the authored poses.
+    pub(crate) fn restore_authored_layout(&mut self) -> Result<Vec<u64>, String> {
+        let Some(runtime) = self.runtime.as_mut() else {
+            return Ok(Vec::new());
+        };
+        let mut authored = Vec::new();
+        let mut removed = Vec::new();
+        for (&key, entry) in &runtime.entries {
+            if entry.authored || entry.is_mount() {
+                if runtime.world.bodies.get(entry.body).is_none()
+                    || runtime.world.colliders.get(entry.collider).is_none()
+                {
+                    return Err("A body from the authored physics layout is missing".into());
+                }
+                authored.push((key, entry.is_mount()));
+            } else {
+                removed.push(key);
+            }
+        }
+        removed.append(&mut runtime.retired_break_parts);
+        runtime.restore_carry_contacts();
+        runtime.held = None;
+        runtime.shared_releases.clear();
+        for (key, mounted) in authored {
+            if mounted {
+                runtime.restore_mount(key);
+            } else {
+                runtime.restore_authored_body(key);
+                if let Some(entry) = runtime.entries.get_mut(&key) {
+                    entry.release = super::ImpactRelease::Natural;
+                    entry.originating_release = super::ImpactRelease::Natural;
+                    entry.release_serial = 0;
+                    entry.release_source = key;
+                    entry.release_incident = 0;
+                }
+                runtime.clear_item_contacts(key);
+            }
+            if let Some(record) = runtime.breakables.get_mut(&key) {
+                record.pieces.clear();
+                record.restore_contact(super::ImpactRelease::Natural, 0, false);
+            }
+        }
+        runtime.previous_player = None;
+        runtime.last_player = None;
+        runtime.control_player = None;
+        runtime.control_remainder = 0.0;
+        runtime.player_velocity = Vec3::ZERO;
+        runtime.carry_follow_velocity = Vec3::ZERO;
+        runtime.recovery = RecoveryState::default();
+        self.pending_player = None;
+        self.accumulator = 0.0;
+        self.simulation = SimulationState::default();
+        self.stats = PhysicsStats::default();
+        for &key in &removed {
+            let _removed = self.remove(key);
+        }
+        if let Some(active) = self.runtime.as_mut() {
+            active.refresh_queries();
+            active.populate_counts(&mut self.stats);
+        }
+        Ok(removed)
     }
 
     /// Finds solid support within 7.5 cm of a posed item before transfer.
@@ -2693,7 +2815,7 @@ impl Runtime {
             return Err("physics key already exists".into());
         }
         match admission {
-            ItemAdmission::Ordinary
+            ItemAdmission::Ordinary | ItemAdmission::Mounted
                 if self
                     .entries
                     .len()
@@ -2714,6 +2836,7 @@ impl Runtime {
                 Err("pistol casing reserve exhausted".into())
             }
             ItemAdmission::Ordinary
+            | ItemAdmission::Mounted
             | ItemAdmission::BreakFragment
             | ItemAdmission::PistolCasing => Ok(()),
         }
@@ -2728,6 +2851,10 @@ impl Runtime {
         self.owned_body_count()
             .saturating_sub(self.transient_item_count())
     }
+}
+
+const fn loose_item_groups() -> InteractionGroups {
+    InteractionGroups::new(LOOSE_ITEM_GROUP, Group::ALL, InteractionTestMode::And)
 }
 
 fn incoming_velocity(

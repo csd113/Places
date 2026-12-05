@@ -42,8 +42,11 @@ fn subprocess_result_requires_matching_terminal_event_and_exit_status() -> Resul
     let capture = state.into_inner().map_err(|error| error.to_string())?;
     assert!(
         matches!(
-            completed_build(true, output, &capture),
-            BuildOutcome::Failed(_)
+            completed_build(true, output, &capture, false),
+            BuildOutcome::Unconfirmed {
+                error: _,
+                cancelling: false
+            }
         ),
         "a successful exit without a result could reuse stale output"
     );
@@ -60,34 +63,68 @@ fn subprocess_result_requires_matching_terminal_event_and_exit_status() -> Resul
         .map_err(|error| error.to_string())?;
     assert!(
         matches!(
-            completed_build(true, output, &completed_capture),
+            completed_build(true, output, &completed_capture, true),
             BuildOutcome::Succeeded(_)
         ),
-        "matching result and exit should succeed"
+        "a confirmed publication may finish before a late cancellation"
     );
     assert!(
         matches!(
-            completed_build(false, output, &completed_capture),
-            BuildOutcome::Failed(_)
+            completed_build(false, output, &completed_capture, false),
+            BuildOutcome::Unconfirmed {
+                error: _,
+                cancelling: false
+            }
         ),
         "a success event cannot override process failure"
     );
     assert!(
         matches!(
-            completed_build(true, Path::new("/other.placesmap"), &completed_capture),
-            BuildOutcome::Failed(_)
+            completed_build(
+                true,
+                Path::new("/other.placesmap"),
+                &completed_capture,
+                false
+            ),
+            BuildOutcome::Unconfirmed {
+                error: _,
+                cancelling: false
+            }
         ),
         "a success event for another output must be refused"
     );
     completed_capture.terminal = Some((Outcome::Cancelled, None, None));
     assert!(
         matches!(
-            completed_build(false, output, &completed_capture),
+            completed_build(false, output, &completed_capture, true),
             BuildOutcome::Cancelled
         ),
         "an explicit cancelled result must remain recoverable"
     );
     Ok(())
+}
+
+// A killed compiler may have reached publication before it could send the
+// terminal event. A tiny in-memory capture protects the unknown outcome.
+#[test]
+fn missing_terminal_event_after_cancel_leaves_publication_unconfirmed() {
+    let output = Path::new("/chosen/project/levels/entry.placesmap");
+    let mut capture = Capture {
+        started: true,
+        ..Capture::default()
+    };
+    assert!(matches!(
+        completed_build(false, output, &capture, true),
+        BuildOutcome::Unconfirmed {
+            error: _,
+            cancelling: true
+        }
+    ));
+    capture.terminal = Some((Outcome::Failed, None, Some("Destination is in use".into())));
+    assert!(matches!(
+        completed_build(false, output, &capture, true),
+        BuildOutcome::Failed(_)
+    ));
 }
 
 // Prevents equal source filenames in different projects from overwriting an
@@ -136,8 +173,11 @@ fn malformed_feedback_is_bounded_and_invalidates_success() -> Result<(), String>
     );
     assert!(
         matches!(
-            completed_build(true, Path::new("/map.placesmap"), &capture),
-            BuildOutcome::Failed(_)
+            completed_build(true, Path::new("/map.placesmap"), &capture, false),
+            BuildOutcome::Unconfirmed {
+                error: _,
+                cancelling: false
+            }
         ),
         "malformed structured output must never be accepted as a build success"
     );

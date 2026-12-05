@@ -102,10 +102,10 @@ impl App {
                     hover: _,
                 }) = self.escalator
                 {
-                    self.popup = Some(Popup::Number {
-                        field: LENGTH_FIELD,
-                        value: format!("{:.2}", dimensions.length),
-                    });
+                    self.popup = Some(Popup::number(
+                        LENGTH_FIELD,
+                        format!("{:.2}", dimensions.length),
+                    ));
                 }
             }
         }

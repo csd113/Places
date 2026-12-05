@@ -1381,9 +1381,26 @@ impl AiWorld {
         goal: Vec3,
         speed: Option<f32>,
     ) -> bool {
-        if !goal.is_finite()
-            || speed.is_some_and(|value| !NAVIGATION_OVERRIDE_SPEED_MPS.contains(&value))
-        {
+        if speed.is_some_and(|value| !NAVIGATION_OVERRIDE_SPEED_MPS.contains(&value)) {
+            return false;
+        }
+        self.set_override_goal(instance_id, goal, speed)
+    }
+
+    pub(in crate::engine) fn set_combat_navigation_goal(
+        &mut self,
+        instance_id: &str,
+        goal: Vec3,
+        speed: f32,
+    ) -> bool {
+        if !(*NAVIGATION_OVERRIDE_SPEED_MPS.start()..=10.0).contains(&speed) {
+            return false;
+        }
+        self.set_override_goal(instance_id, goal, Some(speed))
+    }
+
+    fn set_override_goal(&mut self, instance_id: &str, goal: Vec3, speed: Option<f32>) -> bool {
+        if !goal.is_finite() {
             return false;
         }
         let Some(agent) = self
@@ -3053,10 +3070,6 @@ fn local_move_step(
     MoveStep::Blocked
 }
 
-#[expect(
-    clippy::arithmetic_side_effects,
-    reason = "Finite body positions use vector subtraction and scaling; projection is clamped to the bounded walked segment."
-)]
 fn actor_segment_clear(
     agent: &AiAgent,
     from: Vec3,
@@ -3064,28 +3077,43 @@ fn actor_segment_clear(
     ctx: &AiTickContext<'_>,
     actor_positions: &HashMap<EntityHandle, Vec3>,
 ) -> bool {
-    let origin = glam::Vec2::new(from.x, from.z);
-    let motion = glam::Vec2::new(to.x - from.x, to.z - from.z);
     ctx.targets.iter().all(|target| {
-        if target.handle == agent.handle || target.caught {
-            return true;
-        }
-        // Earlier movers in this tick have already published their pose. Use
-        // that pose so processing order cannot let two bodies enter one gap.
         let target_position = actor_positions
             .get(&target.handle)
             .copied()
             .unwrap_or(target.position);
-        if target_position.y + target.height <= from.y.min(to.y) + 0.01
-            || target_position.y >= from.y.max(to.y) + agent.profile.height - 0.01
+        target.clears_segment(Some(agent.handle), agent.profile, from, to, target_position)
+    })
+}
+
+impl AiTarget {
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "Finite body positions use vector subtraction and scaling on the walked segment."
+    )]
+    pub(in crate::engine) fn clears_segment(
+        &self,
+        actor: Option<EntityHandle>,
+        profile: NavAgentProfile,
+        from: Vec3,
+        to: Vec3,
+        target_position: Vec3,
+    ) -> bool {
+        if Some(self.handle) == actor || self.caught {
+            return true;
+        }
+        if target_position.y + self.height <= from.y.min(to.y) + 0.01
+            || target_position.y >= from.y.max(to.y) + profile.height - 0.01
         {
             return true;
         }
+        let origin = glam::Vec2::new(from.x, from.z);
+        let motion = glam::Vec2::new(to.x - from.x, to.z - from.z);
         let center = glam::Vec2::new(target_position.x, target_position.z);
         let t =
             ((center - origin).dot(motion) / motion.length_squared().max(1.0e-8)).clamp(0.0, 1.0);
         let closest = origin + motion * t;
-        let radius = agent.profile.radius + target.radius + 0.015;
+        let radius = profile.radius + self.radius + 0.015;
         let distance = closest.distance_squared(center);
         // An externally placed overlapping body may escape, but cannot deepen
         // the overlap. Normal movement always requires a clear swept disc.
@@ -3093,7 +3121,7 @@ fn actor_segment_clear(
             || ((origin - center).length_squared() < radius * radius
                 && motion.dot(origin - center) > 0.0
                 && (origin + motion - center).length_squared() > (origin - center).length_squared())
-    })
+    }
 }
 
 /// Fires a catch when the predator is genuinely on top of a visible target.

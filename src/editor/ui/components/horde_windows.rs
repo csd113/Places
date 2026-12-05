@@ -2,8 +2,11 @@
 
 use super::{Action, Document, Hit, INK, MUTED, ObjectId, Vertex, button, text};
 use crate::editor::authoring::{Command, Tool};
+use crate::editor::construction::Tool as PlacementTool;
 use crate::editor::document::wall_edit::WallSide;
-use crate::engine::level::zombie_horde::{ExteriorSide, WindowEntry, is_empty_window};
+use crate::engine::level::zombie_horde::{
+    self, ExteriorSide, MAX_SLOTS_PER_WINDOW, WindowEntry, is_empty_window,
+};
 
 pub(super) const PAGE: usize = 22;
 
@@ -92,17 +95,26 @@ pub(super) fn draw(
             destination.is_some(),
         );
     }
+    let enabled = zombie_horde::enabled(document.level());
     designation(
         vertices,
         hits,
         WallSide::length_faces(wall.axis()),
         window.horde_entry.as_ref(),
+        enabled.then_some(Action::Place(PlacementTool::HordeSpawn {
+            wall: wall_index,
+            opening,
+            spawn: None,
+        })),
         |exterior| Action::SetHordeWindow {
             wall: wall_index,
             opening,
             exterior,
         },
     );
+    if enabled && let Some(entry) = &window.horde_entry {
+        board_controls(vertices, hits, wall_index, opening, entry);
+    }
 }
 
 fn designation(
@@ -110,6 +122,7 @@ fn designation(
     hits: &mut Vec<Hit>,
     [near_face, far_face]: [WallSide; 2],
     existing: Option<&WindowEntry>,
+    place_spawn: Option<Action>,
     action: impl Fn(Option<ExteriorSide>) -> Action,
 ) {
     if let Some(entry) = existing {
@@ -133,14 +146,25 @@ fn designation(
             action(None),
             true,
         );
-        text(
-            vertices,
-            "Linked spawns become unassigned. Undo restores them.",
-            140.0,
-            179.0,
-            MUTED,
-            68,
-        );
+        if let Some(place) = place_spawn {
+            button(
+                vertices,
+                hits,
+                [277.0, 162.0, 103.0, 11.0],
+                "Place exterior spawn",
+                place,
+                true,
+            );
+        } else {
+            text(
+                vertices,
+                "Enable Zombie Horde to fit boards and place spawns.",
+                140.0,
+                179.0,
+                MUTED,
+                68,
+            );
+        }
     } else {
         text(
             vertices,
@@ -163,5 +187,44 @@ fn designation(
                 true,
             );
         }
+    }
+}
+
+fn board_controls(
+    vertices: &mut Vec<Vertex>,
+    hits: &mut Vec<Hit>,
+    wall: usize,
+    opening: usize,
+    entry: &WindowEntry,
+) {
+    text(
+        vertices,
+        &format!(
+            "Barricade boards on the inside face: {}",
+            entry.boards.len()
+        ),
+        140.0,
+        179.0,
+        INK,
+        68,
+    );
+    for (x, label, count) in [
+        (140.0, "Fit 1 board", 1),
+        (201.0, "Fit 2 boards", 2),
+        (262.0, "Fit 3 boards", MAX_SLOTS_PER_WINDOW),
+        (323.0, "Clear boards", 0),
+    ] {
+        button(
+            vertices,
+            hits,
+            [x, 192.0, 57.0, 11.0],
+            label,
+            Action::SetHordeBoardCount {
+                wall,
+                opening,
+                count,
+            },
+            count != 0 || !entry.boards.is_empty(),
+        );
     }
 }

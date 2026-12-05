@@ -97,6 +97,7 @@ pub enum BuildOutcome {
     Succeeded(Box<BuildReport>),
     Failed(String),
     Cancelled,
+    Unconfirmed { error: String, cancelling: bool },
 }
 
 pub struct CompileJob {
@@ -289,19 +290,30 @@ impl CompileJob {
         let capture = self.process.capture();
         self.progress.clone_from(&capture.progress);
         self.diagnostics.clone_from(&capture.diagnostics);
+        let cancelling = self.cancelling();
         let result = match polled {
             Ok(None) => return None,
-            Ok(Some(status)) => completed_build(status.success(), &self.output, &capture),
-            Err(error) => BuildOutcome::Failed(error),
+            Ok(Some(status)) => {
+                completed_build(status.success(), &self.output, &capture, cancelling)
+            }
+            Err(error) => BuildOutcome::Unconfirmed { error, cancelling },
         };
         self.finished = true;
         Some(result)
     }
 }
 
-fn completed_build(success: bool, output: &Path, capture: &child::Capture) -> BuildOutcome {
+fn completed_build(
+    success: bool,
+    output: &Path,
+    capture: &child::Capture,
+    cancelling: bool,
+) -> BuildOutcome {
     if let Some(error) = &capture.protocol_error {
-        return BuildOutcome::Failed(format!("Compiler event error: {error}"));
+        return BuildOutcome::Unconfirmed {
+            error: format!("Compiler event error: {error}"),
+            cancelling,
+        };
     }
     match capture.terminal.as_ref() {
         Some((Outcome::Success, Some(report), _))
@@ -315,15 +327,21 @@ fn completed_build(success: bool, output: &Path, capture: &child::Capture) -> Bu
                 .clone()
                 .unwrap_or_else(|| "Compiler reported failure".into()),
         ),
-        Some(_) => BuildOutcome::Failed("Compiler result and exit status do not agree".into()),
-        None => BuildOutcome::Failed(if capture.diagnostics.is_empty() {
-            "Compiler exited without a final result event".into()
-        } else {
-            format!(
-                "Compiler exited without a final result: {}",
-                capture.diagnostics
-            )
-        }),
+        Some(_) => BuildOutcome::Unconfirmed {
+            error: "Compiler result and exit status do not agree".into(),
+            cancelling,
+        },
+        None => BuildOutcome::Unconfirmed {
+            error: if capture.diagnostics.is_empty() {
+                "Compiler exited without a final result event".into()
+            } else {
+                format!(
+                    "Compiler exited without a final result: {}",
+                    capture.diagnostics
+                )
+            },
+            cancelling,
+        },
     }
 }
 
