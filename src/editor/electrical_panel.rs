@@ -14,7 +14,7 @@ use super::{
 };
 use crate::engine::{
     electrical_panel::{MODEL, MOUNT_GAP, SIZE},
-    level::{DecalSurface, LevelSurfaces, WallAxis},
+    level::LevelSurfaces,
     spatial::Aabb,
 };
 
@@ -56,31 +56,7 @@ pub(super) fn fit_candidate(
 ) -> Result<(Value, ObjectId), String> {
     let level = doc.level();
     let wall = level.walls.get(index).ok_or("Wall is no longer visible")?;
-    let (x, z) = wall.min_corner();
-    let (face, yaw, distance) = match wall.axis() {
-        WallAxis::X if direction.z > 0.0 => (
-            DecalSurface::WallNorth,
-            180.0_f32,
-            (z - origin.z) / direction.z,
-        ),
-        WallAxis::X => (
-            DecalSurface::WallSouth,
-            0.0,
-            (z + wall.depth.abs() - origin.z) / direction.z,
-        ),
-        WallAxis::Z if direction.x > 0.0 => {
-            (DecalSurface::WallWest, 270.0, (x - origin.x) / direction.x)
-        }
-        WallAxis::Z => (
-            DecalSurface::WallEast,
-            90.0,
-            (x + wall.width.abs() - origin.x) / direction.x,
-        ),
-    };
-    if !(0.0..=500.0).contains(&distance) {
-        return Err("Point at the broad face of the wall".into());
-    }
-    let at = direction.mul_add(Vec3::splat(distance), origin);
+    let (face, yaw, at) = super::document::wall_edit::broad_wall_face(wall, (origin, direction))?;
     let [width, height, _] = SIZE;
     let fitted = fit_wall_footprint(level, index, face, at, grid, (width * 0.5, height * 0.5))
         .map_err(|_footprint| "Choose a solid wall area large enough for the electrical panel")?;

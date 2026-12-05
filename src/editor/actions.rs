@@ -8,6 +8,7 @@ use sdl3::video::Window;
 
 use super::App;
 use super::document::{Document, ObjectId, ObjectKind, wall_edit::WallSide};
+use super::operation_feedback::{self, Issue, Kind as OperationKind};
 use super::process::{BuildOutcome, CompileJob, PlayJob, PlayOutcome};
 use super::ui::{self, Action, Hit};
 
@@ -45,7 +46,9 @@ pub(super) enum Popup {
     ProjectText {
         field: super::projects::Field,
         value: String,
+        error: Option<String>,
     },
+    OperationDetails,
     Scripts,
     ScriptEdit {
         path: String,
@@ -63,6 +66,8 @@ pub(super) enum Popup {
     Number {
         field: usize,
         value: String,
+        touched: bool,
+        error: Option<String>,
     },
     Library {
         materials: bool,
@@ -84,10 +89,15 @@ pub(super) enum Popup {
     Components {
         page: usize,
     },
+    HordeSpawnWindows {
+        spawn: Option<usize>,
+        page: usize,
+    },
     ComponentText {
         field: super::document::components::Field,
         value: String,
         page: usize,
+        error: Option<String>,
     },
     GameplayChoices {
         choice: super::gameplay_actions::GameplayChoice,
@@ -101,6 +111,27 @@ pub(super) enum Popup {
 }
 
 impl Popup {
+    pub(super) const fn number(field: usize, value: String) -> Self {
+        Self::Number {
+            field,
+            value,
+            touched: false,
+            error: None,
+        }
+    }
+
+    pub(super) const fn is_number(&self) -> bool {
+        matches!(
+            self,
+            Self::Number {
+                field: _,
+                value: _,
+                touched: _,
+                error: _
+            }
+        )
+    }
+
     pub fn draw(&self, app: &App, v: &mut Vec<crate::engine::render::Vertex>, hits: &mut Vec<Hit>) {
         hits.clear();
         if matches!(self, Self::Lighting) {
@@ -148,14 +179,10 @@ impl Popup {
             return;
         }
         if let Self::Transform(draft) = self {
-            ui::transform_popup(draft, v, hits);
+            ui::transform_popup(draft, v, hits, app.focused_action());
             return;
         }
-        if matches!(
-            self,
-            Self::Project | Self::Thumbnail | Self::ProjectText { field: _, value: _ }
-        ) {
-            super::projects::draw(app, v, hits);
+        if self.draw_project_content(app, v, hits) {
             return;
         }
         if matches!(
@@ -201,6 +228,31 @@ impl Popup {
         self.draw_content(app, v, hits);
     }
 
+    fn draw_project_content(
+        &self,
+        app: &App,
+        v: &mut Vec<crate::engine::render::Vertex>,
+        hits: &mut Vec<Hit>,
+    ) -> bool {
+        if matches!(
+            self,
+            Self::Project
+                | Self::Thumbnail
+                | Self::ProjectText {
+                    field: _,
+                    value: _,
+                    error: _
+                }
+        ) {
+            super::projects::draw(app, v, hits);
+        } else if matches!(self, Self::OperationDetails) {
+            operation_feedback::draw_details(app, v, hits);
+        } else {
+            return false;
+        }
+        true
+    }
+
     fn draw_content(
         &self,
         app: &App,
@@ -230,7 +282,12 @@ impl Popup {
             | Self::Reuse(_)
             | Self::Project
             | Self::Thumbnail
-            | Self::ProjectText { field: _, value: _ }
+            | Self::ProjectText {
+                field: _,
+                value: _,
+                error: _,
+            }
+            | Self::OperationDetails
             | Self::Scripts
             | Self::ScriptEdit {
                 path: _,
@@ -257,12 +314,16 @@ impl Popup {
             Self::Gameplay { page } => ui::gameplay_popup(app, v, hits, *page),
             Self::GameplayActions => ui::action_popup(v, hits),
             Self::Components { page } => ui::components::draw(app, v, hits, *page),
+            Self::HordeSpawnWindows { spawn, page } => {
+                ui::components::horde_spawns::draw_windows(app, v, hits, *spawn, *page);
+            }
             Self::ComponentText {
                 field,
                 value,
                 page: _,
+                error,
             } => {
-                ui::components::draw_text(v, hits, *field, value);
+                ui::components::draw_text(v, hits, *field, value, error.as_deref());
             }
             Self::GameplayChoices { choice, page } => {
                 ui::choices_popup(app, v, hits, *choice, *page);
@@ -270,32 +331,13 @@ impl Popup {
             Self::Geometry => ui::geometry_popup(app, v, hits),
             Self::Arches => ui::arches_popup(v, hits),
             Self::Shape => ui::shape_popup(app, v, hits),
-            Self::Unsaved(_) => {
-                ui::text(
-                    v,
-                    "Save changes before continuing?",
-                    140.0,
-                    80.0,
-                    ui::INK,
-                    60,
-                );
-                ui::text(
-                    v,
-                    "All dirty levels are protected.",
-                    140.0,
-                    96.0,
-                    ui::INK,
-                    60,
-                );
-                for (x, label, action) in [
-                    (140.0, "Save", Action::ConfirmSave),
-                    (218.0, "Discard", Action::ConfirmDiscard),
-                    (296.0, "Cancel", Action::ConfirmCancel),
-                ] {
-                    ui::popup_button(v, hits, [x, 130.0, 70.0, 15.0], label, action);
-                }
-            }
-            Self::Number { value, field } => draw_number(app, v, value, *field),
+            Self::Unsaved(_) => draw_unsaved_prompt(v, hits),
+            Self::Number {
+                value,
+                field,
+                touched: _,
+                error,
+            } => draw_number(app, v, value, *field, error.as_deref()),
             Self::DoorAssets => ui::library::draw_grid(app, v, hits, &app.door_choices(), 0, None),
             Self::Library {
                 materials,
@@ -306,22 +348,60 @@ impl Popup {
     }
 }
 
+fn draw_unsaved_prompt(v: &mut Vec<crate::engine::render::Vertex>, hits: &mut Vec<Hit>) {
+    ui::text(
+        v,
+        "Save changes before continuing?",
+        140.0,
+        80.0,
+        ui::INK,
+        60,
+    );
+    ui::text(
+        v,
+        "All dirty levels are protected.",
+        140.0,
+        96.0,
+        ui::INK,
+        60,
+    );
+    for (x, label, action) in [
+        (140.0, "Save", Action::ConfirmSave),
+        (218.0, "Discard", Action::ConfirmDiscard),
+        (296.0, "Cancel", Action::ConfirmCancel),
+    ] {
+        ui::popup_button(v, hits, [x, 130.0, 70.0, 15.0], label, action);
+    }
+}
+
 fn draw_number(
     app: &App,
     vertices: &mut Vec<crate::engine::render::Vertex>,
     value: &str,
     field: usize,
+    error: Option<&str>,
 ) {
-    ui::text(
+    ui::exact_text(vertices, app.field_label(field), [140.0, 80.0], ui::INK);
+    ui::exact_text(
         vertices,
-        &format!("{} / Enter apply / Esc cancel", app.field_label(field)),
-        140.0,
-        80.0,
-        ui::INK,
-        65,
+        "Enter to apply / Esc to cancel",
+        [140.0, 91.0],
+        ui::MUTED,
     );
-    ui::text(vertices, value, 140.0, 104.0, [0.4, 0.9, 0.72, 1.0], 60);
-    draw_numeric_hint(vertices);
+    let color = [0.4, 0.9, 0.72, 1.0];
+    if let Some((split, _next)) = value.char_indices().nth(60)
+        && let Some((first, rest)) = value.split_at_checked(split)
+    {
+        ui::exact_text(vertices, first, [140.0, 103.0], color);
+        ui::exact_text(vertices, rest, [140.0, 112.0], color);
+    } else {
+        ui::exact_text(vertices, value, [140.0, 104.0], color);
+    }
+    if let Some(message) = error {
+        operation_feedback::draw_field_error(vertices, message, [140.0, 120.0], 57, 7);
+    } else {
+        draw_numeric_hint(vertices);
+    }
 }
 
 pub(super) fn new_project_path(parent: &Path) -> PathBuf {
@@ -492,88 +572,14 @@ impl App {
                 self.dock.search = false;
             }
             Action::BrowserSearch => self.dock.search = true,
-            Action::DockChoose(index) => {
-                if self.dock.catalog != Catalog::Models
-                    && self.selected.is_some_and(|id| !self.editable(id))
-                {
-                    return Err("Selection is locked or hidden. Show and unlock it in Layers before editing.".into());
-                }
-                if self.placement.is_some() {
-                    self.cancel_placement();
-                }
-                let id = self
-                    .browser_page()
-                    .and_then(|(ids, _)| ids.get(index).cloned())
-                    .ok_or("Asset selection expired")?;
-                match self.dock.catalog {
-                    Catalog::Materials => {
-                        let selected = self
-                            .selected
-                            .ok_or("Select a surface to assign this material")?;
-                        let doc = self.document.as_mut().ok_or("Open a project first")?;
-                        if self.browser.material_ceiling {
-                            doc.set_ceiling_material(selected, &id)?;
-                        } else {
-                            doc.set_material(selected, &id)?;
-                        }
-                        self.changed();
-                        self.status = format!("Assigned material {id}");
-                    }
-                    Catalog::Models => {
-                        self.status = format!("Chosen for placement: {id}. Use Place chosen prop.");
-                        self.prop = id;
-                    }
-                    Catalog::Fixtures => {
-                        let selected = self
-                            .selected
-                            .ok_or("Place or select a light first, then apply this fixture.")?;
-                        if !matches!(selected, super::document::ObjectId::Light(_)) {
-                            return Err("Select a light first, then apply this fixture.".into());
-                        }
-                        self.document
-                            .as_mut()
-                            .ok_or("Open a project first")?
-                            .set_gameplay_asset(selected, &id, &self.catalog)?;
-                        self.changed();
-                        self.status = format!("Assigned fixture {id}");
-                    }
-                    Catalog::Doors => {
-                        if self.place_animated_door_choice(&id)? {
-                            return Ok(true);
-                        }
-                        let selected = self
-                            .selected
-                            .ok_or("Place or select a door before choosing its style")?;
-                        let style = id
-                            .strip_prefix("editor:door_")
-                            .ok_or("Invalid door style")?;
-                        self.document
-                            .as_mut()
-                            .ok_or("Open a project first")?
-                            .set_door_style(selected, style)?;
-                        self.changed();
-                    }
-                }
+            Action::DockChoose(index) if self.popup.is_none() => self.choose_catalog_tile(index)?,
+            Action::ChooseAsset(index) if self.popup.is_some() => {
+                self.choose_catalog_tile(index)?;
             }
+            Action::Asset(operation) => self.perform_asset_action(operation)?,
             _ => return Ok(false),
         }
         Ok(true)
-    }
-
-    fn replace_prop_model(&mut self, id: &str) -> Result<(), String> {
-        let Some(selected @ super::document::ObjectId::Prop(_)) = self.selected else {
-            return Err("Select a prop in Properties to replace its model.".into());
-        };
-        if id == crate::engine::electrical_panel::MODEL || id == crate::engine::escalator::MODEL {
-            return Err("Use Assets and Place chosen prop to place this mechanism.".into());
-        }
-        self.document
-            .as_mut()
-            .ok_or("Open a project first")?
-            .set_gameplay_asset(selected, id, &self.catalog)?;
-        self.changed();
-        self.status = format!("Replaced the selected prop's model with {id}.");
-        Ok(())
     }
 
     pub(super) fn activate(&mut self, action: Action, window: &Window) -> Result<(), String> {
@@ -614,7 +620,12 @@ impl App {
                     .into(),
             );
         }
+        let fixture_options = matches!(
+            (action, self.selected),
+            (Action::Gameplay, Some(ObjectId::Light(_)))
+        );
         if self.placement.is_some()
+            && !fixture_options
             && !matches!(
                 action,
                 Action::ChainWalls
@@ -625,6 +636,12 @@ impl App {
                     | Action::Snap
                     | Action::Step
                     | Action::Grid
+                    | Action::Assets
+                    | Action::Materials
+                    | Action::WallSideMaterials(_)
+                    | Action::DoorAssets
+                    | Action::GamePick(super::gameplay_actions::GameplayChoice::Fixture)
+                    | Action::ResetWallSideMaterial
                     | Action::BrowserSearch
                     | Action::BrowserTheme
                     | Action::ThumbnailSize
@@ -632,6 +649,9 @@ impl App {
                     | Action::Page(_)
                     | Action::Workspace
                     | Action::Help
+                    | Action::OperationDetails
+                    | Action::OperationPage(_)
+                    | Action::OperationDismiss
                     | Action::SceneSearch
                     | Action::ScenePage(_)
                     | Action::Layers
@@ -691,6 +711,9 @@ impl App {
             Action::Capture => self.request_capture(),
             Action::Workspace => self.popup = Some(Popup::Workspace),
             Action::Help => self.popup = Some(Popup::Help),
+            Action::OperationDetails => self.open_operation_details(),
+            Action::OperationPage(forward) => self.operation_page(forward),
+            Action::OperationDismiss => self.dismiss_operation_details(),
             Action::Undo | Action::Redo => self.history_action(action == Action::Redo),
             Action::Add(kind) => self.add_safely(kind)?,
             Action::OpenPhysicsProp => self.open_physics_prop()?,
@@ -726,14 +749,19 @@ impl App {
             }
             Action::Nudge(field, positive) => self.nudge(field, positive)?,
             Action::DoorAssets => {
+                self.browser.popup_choice = None;
                 self.browser.query.clear();
                 self.popup = Some(Popup::DoorAssets);
             }
             Action::MaterialTarget => {
-                self.browser.material_ceiling = !self.browser.material_ceiling;
+                let surface = if self.popup.is_some() {
+                    &mut self.browser.room_surface
+                } else {
+                    &mut self.dock.room_surface
+                };
+                *surface = surface.toggle();
             }
             Action::BrowserTheme => self.browser_theme(),
-            Action::ChooseAsset(index) => self.choose_asset(index)?,
             Action::ResetWallSideMaterial => self.assign_wall_side_material(None)?,
             Action::Page(forward) => self.page_library(forward),
             Action::ClosePopup | Action::ConfirmCancel => self.close_popup(),
@@ -747,9 +775,10 @@ impl App {
         if self.document.is_none() {
             return Err("Open a project first".into());
         }
-        let options = super::document::physics_placement::defaults(&self.catalog, &self.prop)?;
+        let model = self.chosen_prop();
+        let options = super::document::physics_placement::defaults(&self.catalog, model)?;
         self.popup = Some(Popup::PhysicsProp {
-            model: self.prop.clone(),
+            model: model.to_owned(),
             pickup_available: options.allow_pickup,
             options,
         });
@@ -780,11 +809,9 @@ impl App {
     }
 
     fn add_safely(&mut self, kind: ObjectKind) -> Result<(), String> {
-        if kind == ObjectKind::Prop && self.prop == crate::engine::electrical_panel::MODEL {
-            return self.start_electrical_panel();
-        }
-        if kind == ObjectKind::Prop && self.prop == crate::engine::escalator::MODEL {
-            return self.start_escalator(false);
+        if kind == ObjectKind::Prop {
+            let model = self.chosen_prop().to_owned();
+            return self.place_catalog_prop(&model);
         }
         match kind {
             ObjectKind::Wall => return self.start_placement(super::construction::Tool::Wall),
@@ -811,7 +838,7 @@ impl App {
             let _created = self.authoring_action(Action::Author(super::authoring::Command::New))?;
             return Ok(());
         }
-        if let Err(error) = self.add_object(kind) {
+        if let Err(error) = self.add_object(kind, None) {
             self.selected = None;
             self.viewport.select(None);
             self.popup = None;
@@ -824,10 +851,7 @@ impl App {
 
     pub(super) fn open_number(&mut self, field: usize) -> Result<(), String> {
         let value = self.field(field)?;
-        self.popup = Some(Popup::Number {
-            field,
-            value: format!("{value:.3}"),
-        });
+        self.popup = Some(Popup::number(field, value.to_string()));
         Ok(())
     }
 
@@ -907,11 +931,10 @@ impl App {
             }
             Action::Mode => {
                 self.view.simple = !self.view.simple;
-                self.ui_focus = None;
                 self.status = if self.view.simple {
-                    "Simple mode: choose an action, then select and place in the scene."
+                    "Basic workspace. Placement forms use guided defaults."
                 } else {
-                    "Advanced mode: all precise controls; the same scene and history."
+                    "Advanced workspace. Placement forms expose precision fields."
                 }
                 .into();
             }
@@ -997,7 +1020,7 @@ impl App {
         Ok(())
     }
 
-    fn add_object(&mut self, kind: ObjectKind) -> Result<(), String> {
+    fn add_object(&mut self, kind: ObjectKind, asset: Option<&str>) -> Result<(), String> {
         if !matches!(
             kind,
             ObjectKind::Room
@@ -1038,7 +1061,6 @@ impl App {
             }
         });
         let doc = self.document.as_mut().ok_or("Open a project first")?;
-        let asset = (kind == ObjectKind::Prop).then_some(self.prop.as_str());
         let (selected, mount_error) = if let Some(model) = asset.filter(|_| self.view.snap) {
             doc.add_snapped_prop(position, model, &self.catalog, self.step)?
         } else {
@@ -1073,22 +1095,31 @@ impl App {
         Ok(())
     }
 
-    fn place_animated_door_choice(&mut self, id: &str) -> Result<bool, String> {
-        if crate::engine::animated_door::preset(id).is_none() {
-            return Ok(false);
+    pub(super) fn place_catalog_prop(&mut self, id: &str) -> Result<(), String> {
+        match id {
+            crate::engine::electrical_panel::MODEL => return self.start_electrical_panel(),
+            crate::engine::escalator::MODEL => return self.start_escalator(false),
+            _ => {}
         }
-        id.clone_into(&mut self.prop);
-        self.add_object(ObjectKind::Prop)?;
-        self.status = if id == "mall:security_shutter" {
-            "Placed interactive security shutter. Fit its full frame and leave the overhead housing clear."
-        } else {
-            "Placed interactive exit door. Fit its 160 mm host opening; inspect Details and Test."
+        self.add_object(ObjectKind::Prop, Some(id))?;
+        if crate::engine::animated_door::preset(id).is_some() {
+            self.status = if id == "mall:security_shutter" {
+                "Placed interactive security shutter. Fit its full frame and leave the overhead housing clear."
+            } else {
+                "Placed interactive exit door. Fit its 160 mm host opening; inspect Details and Test."
+            }
+            .into();
         }
-        .into();
-        Ok(true)
+        Ok(())
     }
 
-    fn assign_wall_side_material(&mut self, material: Option<&str>) -> Result<(), String> {
+    pub(super) fn assign_wall_side_material(
+        &mut self,
+        material: Option<&str>,
+    ) -> Result<(), String> {
+        if self.placement.is_some() || self.escalator.is_some() || self.elevators.mode.is_some() {
+            return Err("Finish or cancel placement".into());
+        }
         let Some(Popup::Library {
             wall_side: Some((index, side)),
             materials: _,
@@ -1108,61 +1139,6 @@ impl App {
         let name = material.unwrap_or("wall default");
         self.status = format!("{} face uses {name}.", side.label());
         self.popup = None;
-        Ok(())
-    }
-
-    fn choose_asset(&mut self, index: usize) -> Result<(), String> {
-        if matches!(self.popup, Some(Popup::DoorAssets)) {
-            let id = self
-                .door_choices()
-                .get(index)
-                .cloned()
-                .ok_or("Door selection expired")?;
-            if self.place_animated_door_choice(&id)? {
-                return Ok(());
-            }
-            let style = id
-                .strip_prefix("editor:door_")
-                .ok_or("Invalid door style")?;
-            self.document
-                .as_mut()
-                .ok_or("Open a project first")?
-                .set_door_style(self.selected.ok_or("Select a door first")?, style)?;
-            self.popup = None;
-            self.changed();
-            return Ok(());
-        }
-
-        if let Some(Popup::Library {
-            materials,
-            wall_side,
-            page: _,
-        }) = self.popup
-        {
-            let id = self
-                .library(materials)
-                .get(index)
-                .cloned()
-                .ok_or("Asset selection expired")?;
-            if wall_side.is_some() {
-                return self.assign_wall_side_material(Some(&id));
-            }
-            if materials {
-                let selected = self.selected.ok_or("Select a room or wall")?;
-                let doc = self.document.as_mut().ok_or("Open a project first")?;
-                if self.browser.material_ceiling {
-                    doc.set_ceiling_material(selected, &id)?;
-                } else {
-                    doc.set_material(selected, &id)?;
-                }
-                self.changed();
-                self.status = format!("Assigned material {id}");
-            } else {
-                self.replace_prop_model(&id)?;
-            }
-        }
-        self.popup = None;
-
         Ok(())
     }
 
@@ -1267,9 +1243,14 @@ impl App {
         {
             return Err("Stop the current test or build before starting a final build".into());
         }
-        self.save()?;
+        let kind = if play {
+            OperationKind::Export
+        } else {
+            OperationKind::FinalBuild
+        };
+        self.save_for(kind)?;
         let doc = self.document.as_ref().ok_or("Open a project first")?;
-        self.compile = Some(if play {
+        let job = if play {
             let output = doc.root().join(format!("{}.placesmap", doc.manifest().id));
             CompileJob::export_project(
                 &self.tools,
@@ -1277,22 +1258,23 @@ impl App {
                 &output,
                 None,
                 self.bake_preferences,
-            )?
+            )
         } else {
             CompileJob::start_with_preferences(
                 &self.tools,
                 doc.project(),
                 doc.level_id(),
                 Some(self.bake_preferences),
-            )?
-        });
+            )
+        };
+        self.compile = Some(self.track_compiler_start(kind, job)?);
 
         self.status = "Compiling saved source...".into();
 
         Ok(())
     }
 
-    const fn field_label(&self, field: usize) -> &'static str {
+    pub(super) fn field_label(&self, field: usize) -> &'static str {
         match field {
             super::escalators::LENGTH_FIELD => "Escalator length including plates (m)",
             super::document::wall_edit::SPLIT_FIELD => "Wall split world coordinate (m)",
@@ -1300,11 +1282,14 @@ impl App {
             20..=23 => "Room edge displacement (m)",
             11 => "Pitch (degrees)",
             12 => "Roll (degrees)",
-            100.. => "Gameplay property",
+            100.. => super::gameplay_actions::number_setting(field)
+                .map_or("Gameplay property", |(_, name)| name),
             7 => "Opening X (m)",
             8 => "Opening Z (m)",
             9 => "Opening width (m)",
             10 => "Opening depth (m)",
+            0 => "X (m)",
+            1 if matches!(self.selected, Some(ObjectId::Prop(_))) => "Y relative to room floor (m)",
             1 if matches!(
                 self.selected,
                 Some(
@@ -1314,10 +1299,20 @@ impl App {
             {
                 "Offset from room base (m)"
             }
+            1 => "Y (m)",
+            2 => "Z (m)",
+            3 if matches!(self.selected, Some(ObjectId::Prop(_))) => "Uniform scale",
+            3 if matches!(self.selected, Some(ObjectId::Pillar(_))) => "Diameter (m)",
+            3 => "Width (m)",
             4 if matches!(self.selected, Some(super::document::ObjectId::Ramp(_))) => {
                 "Signed ramp rise (m)"
             }
-            6 => "Yaw / turn (degrees)",
+            4 => "Height (m)",
+            5 if matches!(self.selected, Some(ObjectId::Door(_))) => "Door thickness (m)",
+            5 => "Depth (m)",
+            6 if matches!(self.selected, Some(ObjectId::Decal(_))) => "In-plane spin (degrees)",
+            6 if matches!(self.selected, Some(ObjectId::Ramp(_))) => "Turn (degrees)",
+            6 => "Yaw (degrees)",
             _ => "Transform value",
         }
     }
@@ -1573,65 +1568,136 @@ impl App {
             if let Some(outcome) = job.poll() {
                 let output = job.output().to_path_buf();
                 self.compile = None;
-                match outcome {
-                    BuildOutcome::Succeeded(report) => {
-                        if let Some(operation) = self.project_operation.take() {
-                            let result =
-                                self.finish_project_operation(operation, &output, &report, window);
-                            self.report(result);
-                        } else {
-                            self.status = format!(
-                                "Build succeeded: {} bytes.{} {}",
-                                report.bytes,
-                                report.full_bake_backend().map_or_else(
-                                    String::new,
-                                    |backend| format!(" Full lighting ({}).", backend.label())
-                                ),
-                                report.warnings.join("; ")
-                            );
-                            if let Some(intent) = self.pending_play.take() {
-                                let result = self
-                                    .document
-                                    .as_ref()
-                                    .filter(|doc| intent.matches(doc))
-                                    .ok_or_else(|| {
-                                        "Play cancelled: the project or level changed during export"
-                                            .to_string()
-                                    })
-                                    .and_then(|_| {
-                                        PlayJob::start_at(
-                                            &self.tools,
-                                            &output,
-                                            &intent.level,
-                                            intent.pose,
-                                        )
-                                    });
-                                match result {
-                                    Ok(player) => {
-                                        self.last_play_trace = Some(player.runtime_trace_path());
-                                        self.play = Some(player);
-                                        self.status =
-                                            "Importing compiled level; player will open...".into();
-                                    }
-                                    Err(error) => self.status = error,
-                                }
-                            }
-                        }
-                    }
-                    BuildOutcome::Failed(error) => {
-                        self.project_operation = None;
-                        crate::engine::logging::warn(&error);
-                        self.status = format!("Build failed: {error}");
-                    }
-                    BuildOutcome::Cancelled => {
-                        self.project_operation = None;
-                        self.status =
-                            "Build cancelled. Source and last published package retained.".into();
-                    }
-                }
-                self.pending_play = None;
+                self.finish_build(outcome, &output, window);
             }
         }
+        self.poll_player();
+    }
+
+    fn finish_build(&mut self, outcome: BuildOutcome, output: &Path, window: &Window) {
+        let project_operation = self.project_operation.take();
+        let kind = project_operation.as_ref().map_or_else(
+            || {
+                if self.pending_play.is_some() {
+                    OperationKind::Export
+                } else {
+                    OperationKind::FinalBuild
+                }
+            },
+            super::projects::Operation::feedback_kind,
+        );
+        match outcome {
+            BuildOutcome::Succeeded(report) => {
+                self.clear_operation_failure(kind);
+                if let Some(operation) = project_operation {
+                    let result = self.finish_project_operation(operation, output, &report, window);
+                    if let Err(error) = &result {
+                        self.retain_operation_failure(
+                            kind,
+                            format!("The compiler reported success. The editor could not finish the operation.\n{error}"),
+                        );
+                    }
+                    self.report(result);
+                } else {
+                    self.status = format!(
+                        "Built {} ({} bytes).{} {}",
+                        output.file_name().map_or_else(
+                            || output.display().to_string(),
+                            |name| name.to_string_lossy().into_owned()
+                        ),
+                        report.bytes,
+                        report
+                            .full_bake_backend()
+                            .map_or_else(String::new, |backend| format!(
+                                " Full lighting ({}).",
+                                backend.label()
+                            )),
+                        report.warnings.join("; ")
+                    );
+                    if let Some(intent) = self.pending_play.take() {
+                        let result = self
+                            .document
+                            .as_ref()
+                            .filter(|doc| intent.matches(doc))
+                            .ok_or_else(|| {
+                                "Play cancelled: the project or level changed during export"
+                                    .to_string()
+                            })
+                            .and_then(|_| {
+                                PlayJob::start_at(&self.tools, output, &intent.level, intent.pose)
+                            });
+                        match result {
+                            Ok(player) => {
+                                self.last_play_trace = Some(player.runtime_trace_path());
+                                self.play = Some(player);
+                                self.status =
+                                    "Importing compiled level; player will open...".into();
+                            }
+                            Err(error) => self.status = error,
+                        }
+                    }
+                }
+            }
+            BuildOutcome::Failed(error) => {
+                if matches!(project_operation, Some(super::projects::Operation::Export)) {
+                    self.remember_export_failure(output, &error);
+                }
+                self.finish_build_issue(kind, Issue::Failed, output, error);
+            }
+            BuildOutcome::Unconfirmed { error, cancelling } => {
+                let (issue, reason) = if cancelling {
+                    (
+                        Issue::CancellationUnconfirmed,
+                        "The compiler did not confirm cancellation.",
+                    )
+                } else {
+                    (
+                        Issue::CompletionUnconfirmed,
+                        "The compiler did not confirm completion.",
+                    )
+                };
+                let message =
+                    format!("{reason} Check the intended output before retrying.\n{error}");
+                if matches!(project_operation, Some(super::projects::Operation::Export)) {
+                    self.remember_export_failure(output, &message);
+                }
+                self.finish_build_issue(kind, issue, output, message);
+            }
+            BuildOutcome::Cancelled => {
+                let saved = if kind.saves_before_compile() {
+                    " Saved edits are kept."
+                } else {
+                    ""
+                };
+                self.status = format!("{} cancelled.{saved}", kind.label());
+            }
+        }
+        self.pending_play = None;
+    }
+
+    fn finish_build_issue(
+        &mut self,
+        kind: OperationKind,
+        issue: Issue,
+        output: &Path,
+        error: String,
+    ) {
+        crate::engine::logging::warn(&error);
+        self.status = format!("{} {}.", kind.label(), issue.label());
+        let message = if kind.publishes_package() {
+            format!(
+                "{error}\nPackage destination\n{}\nSource saves completed before compilation.",
+                output.display()
+            )
+        } else if kind.saves_before_compile() {
+            format!("{error}\nSource saves completed before compilation.")
+        } else {
+            error
+        };
+        self.retain_operation_issue(kind, issue, message);
+    }
+
+    fn poll_player(&mut self) {
         if let Some(job) = &mut self.play {
             let polled_play = job.poll();
             let messages: String = job

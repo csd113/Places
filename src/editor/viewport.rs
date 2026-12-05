@@ -124,6 +124,7 @@ pub(super) struct Viewport {
     pending_preview: Option<PreviewCommit>,
     upload_samples: Vec<f64>,
     volume_guides: Vec<overlay::VolumeGuide>,
+    horde_guides: Vec<overlay::HordeGuide>,
     duct_guides: Vec<super::ducts::Guide>,
     room_handles: Vec<[[f32; 3]; 4]>,
     navigation_coverage: Vec<super::navigation::Coverage>,
@@ -185,6 +186,7 @@ impl Viewport {
             pending_preview: None,
             upload_samples: Vec::new(),
             volume_guides: Vec::new(),
+            horde_guides: Vec::new(),
             duct_guides: Vec::new(),
             room_handles: Vec::new(),
             navigation_coverage: Vec::new(),
@@ -263,12 +265,27 @@ impl Viewport {
             .collect();
         let (preview, identities) = self.focus.preview(level);
         self.volume_guides = overlay::volumes(&preview);
+        if !self.focus.hidden[3] && crate::engine::level::zombie_horde::enabled(level) {
+            self.volume_guides
+                .extend(overlay::horde_boards(level, |wall| {
+                    self.focus.included(level, ObjectId::Wall(wall))
+                }));
+        }
+        self.update_horde_guides(level);
         self.duct_guides = super::ducts::guides(level)
             .into_iter()
             .filter(|guide| self.focus.included(level, guide.id))
             .collect();
         self.identity_map = identities;
         self.worker.request(&preview, self.environment_preview());
+    }
+
+    pub fn update_horde_guides(&mut self, level: &LevelDef) {
+        self.horde_guides = if self.focus.hidden[3] || self.focus.isolated.is_some() {
+            Vec::new()
+        } else {
+            overlay::horde_spawns(level)
+        };
     }
 
     pub fn start_local_preview(&mut self, level: &LevelDef, scope: [f32; 4]) {
@@ -496,22 +513,23 @@ impl Viewport {
     }
 
     pub fn play_floor(&self, point: [f32; 2]) -> Result<Vec3, String> {
+        self.pick_walkable_floor(point)
+            .map_err(|error| format!("Play here: {error}"))
+    }
+
+    pub fn pick_walkable_floor(&self, point: [f32; 2]) -> Result<Vec3, &'static str> {
         if !self.editing_scene_ready() {
-            return Err("Play here: wait for the current scene preview".into());
+            return Err("wait for the current scene preview");
         }
-        let ray = self.ray(point).ok_or("Play here: no scene ray")?;
+        let ray = self.ray(point).ok_or("no scene ray")?;
         picking::play_floor_hit(
-            self.play_mesh
-                .as_deref()
-                .ok_or("Play here: scene is not ready")?,
+            self.play_mesh.as_deref().ok_or("scene is not ready")?,
             &self.objects,
             &self.play_floor,
             &self.play_doors,
             ray,
         )
-        .ok_or_else(|| {
-            "Play here: click a visible floor; walls, doors and props block the pick".into()
-        })
+        .ok_or("click a visible floor; walls, doors and props block the pick")
     }
 
     pub fn wall_picking(&self) -> Option<WallPicking> {
@@ -725,7 +743,7 @@ impl Viewport {
     pub fn draw(
         &mut self,
         window: &Window,
-        ui: &[Vertex],
+        ui: &mut Vec<Vertex>,
         audio: &mut crate::engine::audio::AudioSystem,
     ) -> bool {
         let (width, height) = window.size_in_pixels();
@@ -741,8 +759,13 @@ impl Viewport {
         let delta = now.duration_since(self.last_frame).as_secs_f32().min(0.05);
         self.last_frame = now;
         self.advance_test(delta, audio);
+        if self.testing.failure.is_some() {
+            return false;
+        }
         if let Some(session) = &self.testing.session {
-            self.renderer.render_scene(session.camera());
+            let camera = session.camera();
+            self.renderer.render_scene(camera);
+            session.append_board_repair_preview(ui, &camera, self.size, self.layout);
             self.renderer.render_ui(ui);
             return self.renderer.present(window);
         }
@@ -764,6 +787,9 @@ impl Viewport {
         );
         for guide in &self.volume_guides {
             guides.volume(guide);
+        }
+        for guide in &self.horde_guides {
+            guides.horde_spawn(guide);
         }
         if let Some(bounds) = self.selected_bounds() {
             guides.selection(bounds);

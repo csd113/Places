@@ -382,6 +382,14 @@ impl Verification {
             ("runtime_active", serde_json::json!(app.runtime_active())),
             ("runtime_preparing", serde_json::json!(app.runtime_preparing())),
             ("runtime_status", serde_json::json!(app.runtime_status())),
+            ("operation_failure", serde_json::json!(app.operation_failure.as_ref().map(|failure| serde_json::json!({
+                "operation": failure.kind.label(), "outcome": failure.issue.label(), "message": failure.message,
+            })))),
+            ("export_field", if let Some(super::Popup::ProjectText { field: super::projects::Field::Export, value: destination, error }) = &app.popup {
+                serde_json::json!({ "value": destination, "error": error })
+            } else {
+                serde_json::Value::Null
+            }),
             ("runtime", app.viewport.runtime_snapshot()),
             ("test_player_health", serde_json::json!(app.viewport.runtime_health().map(|(health, _)| health))),
             ("camera_eye",serde_json::json!(app.viewport.play_camera().ok().map(|pose|pose.eye.to_array()))),

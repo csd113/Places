@@ -370,6 +370,7 @@ pub(crate) fn validate_semantics_for_project(
     level: &LevelDef,
     permits_project_level: impl Fn(&str) -> bool,
 ) -> Result<(), String> {
+    use crate::engine::level::zombie_horde;
     if manifest.id != level.id {
         return Err("Package manifest and semantic level IDs disagree".into());
     }
@@ -384,7 +385,17 @@ pub(crate) fn validate_semantics_for_project(
         }
     }
     crate::engine::loader::validate_level(level)?;
-    crate::engine::level::zombie_horde::validate_playable(level)?;
+    zombie_horde::validate_playable(level)?;
+    zombie_horde::validate_zombie_dependencies(level, &manifest.dependencies)
+        .map_err(|error| format!("{error}; rebuild this package"))?;
+    if zombie_horde::has_boards(level)
+        && !manifest.dependencies.iter().any(|asset| {
+            asset.kind == super::manifest::DependencyKind::Model
+                && asset.path == zombie_horde::BOARD_MODEL_PATH
+        })
+    {
+        return Err("Zombie Horde package is missing its barricade board model dependency".into());
+    }
     if crate::engine::props::extractor_hood::present(level) {
         use crate::engine::props::extractor_hood::{BODY_PATH, DUCT_PATH};
         for path in [BODY_PATH, DUCT_PATH] {
@@ -1609,6 +1620,10 @@ fn validate_required_capabilities(level: &LevelDef, manifest: &Manifest) -> Resu
             "entity-health-rules-v1",
         ),
         (level.game_mode.is_some(), "game-modes-v1"),
+        (
+            crate::engine::level::zombie_horde::enabled(level),
+            crate::engine::level::zombie_horde::RUNTIME_CAPABILITY,
+        ),
         (
             level
                 .encounter

@@ -7,10 +7,113 @@ use serde_json::{Map, Value, json};
 use super::{Document, ObjectId, objects};
 use crate::engine::level::{
     LevelDef,
-    zombie_horde::{ExteriorSide, WindowEntry, is_empty_window},
+    zombie_horde::{self, ExteriorSide, Spawn, WindowEntry, is_empty_window},
 };
 
 impl Document {
+    pub(in crate::editor) fn horde_spawn_entry(
+        &self,
+        wall: usize,
+        opening: usize,
+        spawn: Option<usize>,
+    ) -> Result<&WindowEntry, String> {
+        if !zombie_horde::enabled(self.level()) {
+            return Err("Enable Zombie Horde before placing or linking spawns".into());
+        }
+        if spawn.is_some_and(|index| self.level().zombie_horde_spawns.get(index).is_none()) {
+            return Err("Choose an existing Horde spawn again".into());
+        }
+        self.level()
+            .walls
+            .get(wall)
+            .and_then(|carrier| carrier.openings.get(opening))
+            .and_then(|cutout| cutout.horde_entry.as_ref())
+            .ok_or_else(|| "Choose a designated Horde window".into())
+    }
+
+    pub(in crate::editor) fn horde_spawn_candidate(
+        &self,
+        wall: usize,
+        opening: usize,
+        spawn: Option<usize>,
+        position: [f32; 3],
+    ) -> Result<Value, String> {
+        let entry = self.horde_spawn_entry(wall, opening, spawn)?;
+        let spawns = &self.level().zombie_horde_spawns;
+        let id = if let Some(index) = spawn {
+            spawns
+                .get(index)
+                .ok_or("Choose an existing Horde spawn again")?
+                .id
+                .clone()
+        } else {
+            next_id(
+                "horde-spawn",
+                spawns.iter().map(|record| record.id.as_str()),
+            )?
+        };
+        let mut raw = self.raw().clone();
+        let records = objects::array_mut(&mut raw, "zombie_horde_spawns")?;
+        let record = serde_json::to_value(Spawn {
+            id,
+            position,
+            entry: Some(entry.id.clone()),
+        })
+        .map_err(|error| error.to_string())?;
+        if let Some(index) = spawn {
+            *records
+                .get_mut(index)
+                .ok_or("Horde spawn no longer exists")? = record;
+        } else {
+            records.push(record);
+        }
+        Ok(raw)
+    }
+
+    pub(in crate::editor) fn remove_horde_spawn(&mut self, index: usize) -> Result<(), String> {
+        let mut raw = self.raw().clone();
+        let records = objects::array_mut(&mut raw, "zombie_horde_spawns")?;
+        if index >= records.len() {
+            return Err("Horde spawn no longer exists".into());
+        }
+        drop(records.remove(index));
+        self.accept_edit(raw)
+    }
+
+    pub(in crate::editor) fn set_horde_board_count(
+        &mut self,
+        wall: usize,
+        opening: usize,
+        count: u8,
+    ) -> Result<bool, String> {
+        if !zombie_horde::enabled(self.level()) {
+            return Err("Enable Zombie Horde before fitting boards".into());
+        }
+        let (cutout, current) = self
+            .level()
+            .walls
+            .get(wall)
+            .and_then(|carrier| carrier.openings.get(opening))
+            .and_then(|window| Some((window, window.horde_entry.as_ref()?)))
+            .ok_or("Choose a designated Horde window")?;
+        let boards = WindowEntry::fit_boards(cutout, count)?;
+        if boards == current.boards {
+            return Ok(false);
+        }
+        let mut raw = self.raw().clone();
+        let entry = opening_record(&mut raw, wall, opening)?
+            .get_mut("horde_entry")
+            .and_then(Value::as_object_mut)
+            .ok_or("Window designation no longer exists")?;
+        if boards.is_empty() {
+            drop(entry.remove("boards"));
+        } else {
+            drop(entry.insert("boards".into(), json!(boards)));
+        }
+        self.accept_edit(raw)?;
+        Ok(true)
+    }
+
     pub(in crate::editor) fn set_horde_window(
         &mut self,
         wall: usize,
@@ -25,11 +128,7 @@ impl Document {
             .filter(|window| is_empty_window(window))
             .ok_or("Choose an empty window on the selected wall")?;
         let mut raw = self.raw().clone();
-        let record = objects::object_mut(&mut raw, ObjectId::Wall(wall))?
-            .get_mut("openings")
-            .and_then(|openings| openings.get_mut(opening))
-            .and_then(Value::as_object_mut)
-            .ok_or("Window opening no longer exists")?;
+        let record = opening_record(&mut raw, wall, opening)?;
         if let Some(side) = exterior {
             if cutout.horde_entry.is_some() {
                 return Err(
@@ -39,6 +138,7 @@ impl Document {
             let entry = WindowEntry {
                 id: next_window_id(self.level())?,
                 exterior: side,
+                boards: Vec::new(),
             };
             drop(record.insert("horde_entry".into(), json!(entry)));
         } else if let Some(entry) = cutout.horde_entry.as_ref() {
@@ -49,17 +149,35 @@ impl Document {
     }
 }
 
+fn opening_record(
+    raw: &mut Value,
+    wall: usize,
+    opening: usize,
+) -> Result<&mut Map<String, Value>, String> {
+    objects::object_mut(raw, ObjectId::Wall(wall))?
+        .get_mut("openings")
+        .and_then(|openings| openings.get_mut(opening))
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| "Window opening no longer exists".into())
+}
+
 fn next_window_id(level: &LevelDef) -> Result<String, String> {
-    let assigned: BTreeSet<_> = level
-        .walls
-        .iter()
-        .flat_map(|wall| &wall.openings)
-        .filter_map(|opening| opening.horde_entry.as_ref().map(|entry| entry.id.as_str()))
-        .collect();
+    next_id(
+        "horde-window",
+        level
+            .walls
+            .iter()
+            .flat_map(|wall| &wall.openings)
+            .filter_map(|opening| opening.horde_entry.as_ref().map(|entry| entry.id.as_str())),
+    )
+}
+
+fn next_id<'a>(prefix: &str, ids: impl Iterator<Item = &'a str>) -> Result<String, String> {
+    let assigned: BTreeSet<_> = ids.collect();
     (1..=assigned.len().saturating_add(1))
-        .map(|number| format!("horde-window-{number}"))
+        .map(|number| format!("{prefix}-{number}"))
         .find(|id| !assigned.contains(id.as_str()))
-        .ok_or_else(|| "Could not assign a unique Horde window ID".into())
+        .ok_or_else(|| format!("Could not assign a unique {prefix} ID"))
 }
 
 pub(super) fn unlink_wall(raw: &mut Value, wall: &Value) {

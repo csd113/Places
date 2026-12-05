@@ -602,6 +602,19 @@
       }
     },
     {
+      "id": "core:horde_barricade_plank",
+      "display_name": "Horde Barricade Plank",
+      "asset_class": "core",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "shared/props/horde_barricade_plank.glb",
+      "size": [1.4, 0.16, 0.045],
+      "color": "#876a49",
+      "category": "Gameplay",
+      "solid": true,
+      "description": "Reclaimed wooden plank for a Zombie Horde window barricade."
+    },
+    {
       "id": "core:crate",
       "display_name": "Crate",
       "asset_class": "environment",

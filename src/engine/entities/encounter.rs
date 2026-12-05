@@ -13,7 +13,7 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 pub(in crate::engine) mod zombie_motion;
-use zombie_motion::SMACK_CONTACT;
+pub(super) use zombie_motion::SMACK_CONTACT;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,6 +25,7 @@ pub struct EncounterDef {
 }
 
 pub const MAX_COMPANIONS: u8 = 5;
+pub(in crate::engine) const ZOMBIE_SMACK_REACH_M: f32 = 1.25;
 const ZOMBIE_FLINCH_SECONDS: f32 = 0.30;
 const fn one_companion() -> u8 {
     1
@@ -63,8 +64,8 @@ struct Zone {
     elapsed: f32,
     spawned: u16,
 }
-struct Actor {
-    id: String,
+pub(super) struct Actor {
+    pub(super) id: String,
     dead: bool,
     cooldown: f32,
     fast: bool,
@@ -378,16 +379,7 @@ impl EntityWorld {
                 .zombie_reactions
                 .insert(handle, ZombieReaction::default());
         }
-        Ok(Actor {
-            id: id.into(),
-            dead: false,
-            cooldown: 0.0,
-            fast,
-            target_robot: None,
-            target_enemy: None,
-            swing: None,
-            contact_this_tick: false,
-        })
+        Ok(Actor::new(id.into(), fast))
     }
     fn spawn_encounter_zombies(&mut self, encounter: &mut Encounter, delta: f32) {
         for zone in &mut encounter.zones {
@@ -436,8 +428,7 @@ impl EntityWorld {
             .is_some_and(|health| !health.is_dead())
     }
     fn combat_alive(&mut self, actor: &mut Actor, delta: f32) -> bool {
-        actor.cooldown = (actor.cooldown - delta).max(0.0);
-        actor.contact_this_tick = false;
+        actor.advance_cooldown(delta);
         if actor.dead {
             return false;
         }
@@ -488,21 +479,9 @@ impl EntityWorld {
                 .map_or(HealthTarget::Player, |id| HealthTarget::Entity {
                     id: id.clone(),
                 });
-            let speed = ctx.player_walk_speed * if zombie.fast { 1.1 } else { 0.9 };
-            self.combat_step(
-                zombie,
-                position,
-                &AttackIntent {
-                    goal,
-                    speed,
-                    reach: 1.25,
-                    interval: 1.0,
-                    target,
-                    hp: 1,
-                    animation: MeleeAnimation::Smack,
-                },
-                ctx,
-            );
+            let speed = (ctx.player_walk_speed * if zombie.fast { 1.1 } else { 0.9 })
+                .min(*NAVIGATION_OVERRIDE_SPEED_MPS.end());
+            self.zombie_combat(zombie, position, goal, speed, target, ctx);
         }
         for robot in &mut encounter.robots {
             // Zombie contacts may have killed this companion after its cooldown update.
@@ -510,6 +489,31 @@ impl EntityWorld {
                 self.advance_companion(robot, &encounter.zombies, ctx);
             }
         }
+    }
+
+    pub(super) fn zombie_combat(
+        &mut self,
+        zombie: &mut Actor,
+        position: Vec3,
+        goal: Vec3,
+        speed: f32,
+        target: HealthTarget,
+        ctx: &WorldContext<'_>,
+    ) {
+        self.combat_step(
+            zombie,
+            position,
+            &AttackIntent {
+                goal,
+                speed,
+                reach: ZOMBIE_SMACK_REACH_M,
+                interval: 1.0,
+                target,
+                hp: 1,
+                animation: MeleeAnimation::Smack,
+            },
+            ctx,
+        );
     }
     fn advance_companion(&mut self, robot: &mut Actor, zombies: &[Actor], ctx: &WorldContext<'_>) {
         let Some(position) = self.combat_position(&robot.id) else {
@@ -545,7 +549,9 @@ impl EntityWorld {
                 position,
                 &AttackIntent {
                     goal,
-                    speed: ctx.player_walk_speed,
+                    speed: ctx
+                        .player_walk_speed
+                        .min(*NAVIGATION_OVERRIDE_SPEED_MPS.end()),
                     reach: rules.reach_m,
                     interval: rules.swings_per_second.recip(),
                     target: HealthTarget::Entity {
@@ -621,13 +627,10 @@ impl EntityWorld {
                 .speed
                 .min(((distance - intent.reach).max(0.0) * 16.0).sqrt().max(0.35))
         };
-        let _goal = self.ai.set_navigation_goal_with_speed(
+        let _goal = self.ai.set_combat_navigation_goal(
             &actor.id,
             destination,
-            Some(speed.clamp(
-                *NAVIGATION_OVERRIDE_SPEED_MPS.start(),
-                *NAVIGATION_OVERRIDE_SPEED_MPS.end(),
-            )),
+            speed.max(*NAVIGATION_OVERRIDE_SPEED_MPS.start()),
         );
         self.ai.set_combat_facing(&actor.id, intent.goal);
         if can_engage && actor.cooldown <= 0.0 {
@@ -713,7 +716,7 @@ impl EntityWorld {
         })
     }
 
-    fn zombie_flinch_progress(&self, id: &str) -> Option<f32> {
+    pub(super) fn zombie_flinch_progress(&self, id: &str) -> Option<f32> {
         self.components
             .zombie_reactions
             .get(self.handle_of(id)?)?
@@ -774,7 +777,25 @@ impl EntityWorld {
 }
 
 impl Actor {
-    fn smack_progress(&self) -> Option<f32> {
+    pub(super) const fn new(id: String, fast: bool) -> Self {
+        Self {
+            id,
+            dead: false,
+            cooldown: 0.0,
+            fast,
+            target_robot: None,
+            target_enemy: None,
+            swing: None,
+            contact_this_tick: false,
+        }
+    }
+
+    pub(super) fn advance_cooldown(&mut self, delta: f32) {
+        self.cooldown = (self.cooldown - delta).max(0.0);
+        self.contact_this_tick = false;
+    }
+
+    pub(super) fn smack_progress(&self) -> Option<f32> {
         if self.dead {
             None
         } else if self.contact_this_tick {

@@ -1605,8 +1605,8 @@ pub fn append_transition_loading(vertices: &mut Vec<Vertex>) {
     draw_text(vertices, label, left, 132.0, 1.0, [0.85, 0.84, 0.75]);
 }
 
-/// Destination feedback for the elevator control actually under the crosshair.
-pub fn append_elevator_prompt(vertices: &mut Vec<Vertex>, prompt: &str) {
+/// Action feedback for the target under the crosshair.
+pub fn append_interaction_prompt(vertices: &mut Vec<Vertex>, prompt: &str) {
     let width = text_width(prompt, 1.0);
     let left = (480.0 - width) * 0.5;
     add_rect_rgba(

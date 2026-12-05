@@ -166,9 +166,30 @@ impl App {
                 self.status = if exterior.is_some() {
                     "Horde window designated."
                 } else {
-                    "Designation removed. Linked spawns are unassigned."
+                    "Designation and any boards removed. Linked spawns are unassigned."
                 }
                 .into();
+            }
+            Action::SetHordeBoardCount {
+                wall,
+                opening,
+                count,
+            } => {
+                if self.selected != Some(super::document::ObjectId::Wall(wall)) {
+                    return Err("Select the window's wall again".into());
+                }
+                let doc = self.document.as_mut().ok_or("Open a project")?;
+                let changed = doc.set_horde_board_count(wall, opening, count)?;
+                if changed {
+                    self.changed();
+                }
+                self.status = if !changed {
+                    "This window already has the requested board layout.".into()
+                } else if count == 0 {
+                    "Barricade boards cleared. Undo restores them.".into()
+                } else {
+                    format!("Fitted {count} on the inside face. Undo restores the previous boards.")
+                };
             }
             Action::NewGameMode => {
                 let doc = self.document.as_mut().ok_or("Open a project")?;
@@ -179,6 +200,49 @@ impl App {
                 doc.apply_game_mode(&mode)?;
                 self.changed();
                 self.status = "New walking mode: health off, no tools, 3.75 m/s. Undo restores the previous rules.".into();
+            }
+            _ => return self.horde_spawn_action(action),
+        }
+        Ok(true)
+    }
+
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "Only Horde spawn commands belong to this dispatcher."
+    )]
+    fn horde_spawn_action(&mut self, action: Action) -> Result<bool, String> {
+        match action {
+            Action::HordeSpawnWindows { spawn, page } => {
+                self.popup = Some(super::actions::Popup::HordeSpawnWindows { spawn, page });
+            }
+            Action::LinkHordeSpawn {
+                spawn,
+                wall,
+                opening,
+            } => {
+                let doc = self.document.as_mut().ok_or("Open a project")?;
+                let position = doc
+                    .level()
+                    .zombie_horde_spawns
+                    .get(spawn)
+                    .ok_or("Choose an existing Horde spawn again")?
+                    .position;
+                let raw = doc.horde_spawn_candidate(wall, opening, Some(spawn), position)?;
+                doc.apply_authoring_edit(&doc.raw().clone(), raw)?;
+                self.changed();
+                self.popup = Some(super::actions::Popup::Components {
+                    page: ui::components::horde_spawns::spawn_page(spawn),
+                });
+                self.status =
+                    "Horde spawn linked. Quick Test checks the approach and inside landing.".into();
+            }
+            Action::RemoveHordeSpawn(index) => {
+                self.document
+                    .as_mut()
+                    .ok_or("Open a project")?
+                    .remove_horde_spawn(index)?;
+                self.changed();
+                self.status = "Horde spawn removed. Undo restores it.".into();
             }
             _ => return Ok(false),
         }

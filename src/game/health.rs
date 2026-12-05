@@ -4,6 +4,34 @@ use super::Game;
 use crate::engine::health::{HealthAction, HealthSettings, HealthState, HealthTarget};
 
 impl Game {
+    pub(crate) const fn can_retry_after_death(&self) -> bool {
+        self.player_is_dead() && (self.world.has_horde() || self.world.has_encounter())
+    }
+
+    pub(crate) fn death_retry_prompt(&self, interact: &str) -> Option<String> {
+        self.can_retry_after_death().then(|| {
+            if self.world.has_horde() {
+                format!("PRESS {interact} TO RETRY HORDE")
+            } else {
+                format!("PRESS {interact} TO RESPAWN")
+            }
+        })
+    }
+
+    /// Restores the authored run or encounter after player death.
+    /// # Errors
+    /// Refuses an unsafe respawn without clearing the encounter.
+    pub(crate) fn retry_after_death(&mut self) -> Result<bool, String> {
+        if !self.can_retry_after_death() {
+            return Ok(false);
+        }
+        if !self.world.has_horde() {
+            return self.respawn_encounter();
+        }
+        self.reset_to_spawn();
+        Ok(true)
+    }
+
     /// Restores an encounter only after its player has died.
     /// # Errors
     /// Refuses an unsafe respawn without clearing the encounter.

@@ -69,6 +69,12 @@ impl Viewport {
             .as_ref()
             .and_then(|session| session.encounter_prompt())
     }
+    pub(in crate::editor) fn runtime_horde_status(&self) -> Option<String> {
+        self.testing
+            .session
+            .as_ref()
+            .and_then(|session| session.horde_status())
+    }
     pub fn runtime_health(
         &self,
     ) -> Option<(
@@ -160,7 +166,9 @@ impl Viewport {
             .verification_respawn_speech(modal)
     }
     pub fn runtime_event(&mut self, event: &sdl3::event::Event) {
-        if let Some(session) = &mut self.testing.session {
+        if self.testing.failure.is_none()
+            && let Some(session) = &mut self.testing.session
+        {
             session.event(event);
         }
     }
@@ -169,6 +177,9 @@ impl Viewport {
     }
 
     pub(super) fn advance_test(&mut self, delta: f32, audio: &mut AudioSystem) {
+        if self.testing.failure.is_some() {
+            return;
+        }
         if self.runtime_preparing() {
             self.testing.progress = self.worker.progress.label();
             if let Some(error) = self.worker.error() {

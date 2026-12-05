@@ -1,6 +1,7 @@
 //! Authored item state keyed by source identity, reconstructed in a private world.
 use super::{BodyMotion, HeldItem, ItemPose, ItemWorld, Quat, Vec3, add, pose, vector};
 use crate::engine::entities::checkpoint::number;
+use rapier3d::prelude::{Collider, ColliderHandle};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -132,6 +133,108 @@ fn validate_records(
     Ok(())
 }
 
+fn validate_checkpoint_membership(
+    runtime: &super::Runtime,
+    authored_count: usize,
+) -> Result<(), String> {
+    let mut installed = 0_usize;
+    for entry in runtime.entries.values().filter(|entry| entry.is_mount()) {
+        if entry.motion != BodyMotion::Fixed {
+            return Err("Checkpoint cannot save while a barricade board is loose".into());
+        }
+        installed = installed.saturating_add(1);
+    }
+    // Fracture debris and mounted fixtures are reconstructed from source
+    // and do not widen the save membership schema.
+    let debris = runtime
+        .breakables
+        .values()
+        .flat_map(|record| &record.pieces)
+        .filter(|key| runtime.entries.contains_key(key))
+        .count();
+    if !runtime.ragdolls.is_empty()
+        || runtime
+            .entries
+            .len()
+            .saturating_sub(debris)
+            .saturating_sub(installed)
+            != authored_count
+    {
+        return Err("Checkpoint supports authored rigid items only; remove session props or finish articulated interactions".into());
+    }
+    Ok(())
+}
+
+fn validate_checkpoint_mount_clearance(
+    runtime: &super::Runtime,
+    authored: &[(u64, String, String)],
+    records: &[(String, Item)],
+) -> Result<(), String> {
+    if !runtime.entries.values().any(super::BodyEntry::is_mount) {
+        return Ok(());
+    }
+    let installed = installed_mounts(runtime);
+    let filter = super::query_filter().predicate(&installed);
+    for (id, record) in records {
+        let key = authored
+            .iter()
+            .find(|(_, name, _)| name == id)
+            .map(|(key, _, _)| key)
+            .ok_or("Checkpoint item identity is missing")?;
+        let entry = runtime
+            .entries
+            .get(key)
+            .ok_or("Checkpoint body is missing")?;
+        let turn = rotation(record.rotation)?;
+        let target = pose(
+            add(
+                Vec3::from_array(record.position),
+                turn.mul_vec3(entry.center),
+            ),
+            turn,
+        );
+        if !runtime.mount_pose_clear(target, &entry.shape, filter) {
+            return Err(format!(
+                "Checkpoint item '{id}' overlaps an installed barricade board"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn installed_mounts(runtime: &super::Runtime) -> impl Fn(ColliderHandle, &Collider) -> bool + '_ {
+    move |handle, collider| {
+        collider.is_enabled()
+            && runtime
+                .key_for_collider(handle)
+                .and_then(|key| runtime.entries.get(&key))
+                .is_some_and(|entry| entry.is_mount() && entry.motion == BodyMotion::Fixed)
+    }
+}
+
+fn validate_checkpoint_player_mount_clearance(
+    runtime: &super::Runtime,
+    player: super::PlayerContext,
+) -> Result<(), String> {
+    if !runtime.entries.values().any(super::BodyEntry::is_mount) {
+        return Ok(());
+    }
+    if !player.valid() {
+        return Err("Checkpoint needs a valid player hull".into());
+    }
+    let (position, hull) = crate::engine::physics::hold::player_item_hull(player);
+    let installed = installed_mounts(runtime);
+    if runtime
+        .world
+        .intersect_shape(position, &hull, super::query_filter().predicate(&installed))
+        .next()
+        .is_some()
+    {
+        return Err("Move clear of the installed barricade board before saving".into());
+    }
+    Ok(())
+}
+
 impl ItemWorld {
     /// Check a resident NPC against the *candidate* batch before any body moves.
     /// NPC controllers are separate from the rigid-body query world.
@@ -259,7 +362,8 @@ impl ItemWorld {
     }
 
     /// # Errors
-    /// Session-created props, articulated bodies and suspended items are unsupported.
+    /// Session-created props, articulated bodies, suspended items and
+    /// detached mounts cannot be saved.
     pub fn checkpoint(
         &self,
         authored: &[(u64, String, String)],
@@ -267,8 +371,8 @@ impl ItemWorld {
         self.checkpoint_records(authored, true)
     }
 
-    /// A fractured prop becomes intact at its authored pose on resume. Check
-    /// only those replacement colliders before publishing a player's save.
+    /// Checks the player against installed mounts and the authored poses of
+    /// fractured props that will be intact on resume.
     pub(crate) fn checkpoint_for_player(
         &self,
         authored: &[(u64, String, String)],
@@ -276,6 +380,7 @@ impl ItemWorld {
     ) -> Result<Vec<(String, Item)>, String> {
         let records = self.checkpoint(authored)?;
         if let Some(runtime) = self.runtime.as_ref() {
+            validate_checkpoint_player_mount_clearance(runtime, player)?;
             for (key, id, _) in authored {
                 if runtime
                     .breakables
@@ -337,19 +442,8 @@ impl ItemWorld {
         let Some(runtime) = self.runtime.as_ref() else {
             return Ok(Vec::new());
         };
-        // Fracture debris is temporary. A persisted checkpoint restores its
-        // intact authored prop and does not widen the save membership schema.
-        let debris = runtime
-            .breakables
-            .values()
-            .flat_map(|record| &record.pieces)
-            .filter(|key| runtime.entries.contains_key(key))
-            .count();
-        if strict
-            && (!runtime.ragdolls.is_empty()
-                || runtime.entries.len().saturating_sub(debris) != authored.len())
-        {
-            return Err("Checkpoint supports authored rigid items only; remove session props or finish articulated interactions".into());
+        if strict {
+            validate_checkpoint_membership(runtime, authored.len())?;
         }
         let mut result = Vec::new();
         for (key, id, _) in authored {
@@ -424,6 +518,9 @@ impl ItemWorld {
                 },
             ));
         }
+        if strict {
+            validate_checkpoint_mount_clearance(runtime, authored, &result)?;
+        }
         Ok(result)
     }
 
@@ -438,6 +535,9 @@ impl ItemWorld {
         player: super::PlayerContext,
     ) -> Result<(), String> {
         self.restore_checkpoint(authored, records)?;
+        if let Some(runtime) = self.runtime.as_ref() {
+            validate_checkpoint_mount_clearance(runtime, authored, records)?;
+        }
         if !self.player_pose_clear(player) {
             return Err("Checkpoint player pose is obstructed by a physical item. Start new to play from the beginning.".into());
         }

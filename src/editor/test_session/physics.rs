@@ -15,8 +15,10 @@ pub(super) struct BottleAudioWitness {
     replaced: u64,
 }
 
+#[derive(Default)]
 pub(in crate::editor) struct PreparedPhysics {
     pub(super) world: ItemWorld,
+    pub(super) barricades: crate::game::zombie_horde::Barricades,
     pub(super) carry: super::npc_carry::Carry,
     pub(super) bottle_audio: BottleAudioWitness,
     pub(super) authored: Vec<(u64, String, String)>,
@@ -37,11 +39,7 @@ impl PreparedPhysics {
         let level = &loaded.level;
         let mut prepared = Self {
             world: ItemWorld::from_level_with_materials(level, &collision.walls, &loaded.materials),
-            bottle_audio: BottleAudioWitness::default(),
-            carry: super::npc_carry::Carry::default(),
-            authored: Vec::new(),
-            spawns: Vec::new(),
-            trigger_bodies: Vec::new(),
+            ..Self::default()
         };
         let surfaces = LevelSurfaces::new(level);
         let ids = level.prop_instance_ids();
@@ -57,17 +55,18 @@ impl PreparedPhysics {
                 }
             })
             .collect();
-        let fixed = level
-            .props
-            .iter()
-            .enumerate()
-            .filter(|(_, prop)| prop.has_fixed_physics_shape());
+        prepared.world.install_level_fixed_props(
+            level,
+            &surfaces,
+            loaded.catalog.assets(),
+            assets,
+        )?;
         let movable = level
             .props
             .iter()
             .enumerate()
-            .filter(|(_, prop)| !prop.has_fixed_physics_shape() && prop.is_physics_movable());
-        for (index, prop) in fixed.chain(movable) {
+            .filter(|(_, prop)| prop.is_physics_movable());
+        for (index, prop) in movable {
             crate::engine::resources::checkpoint()?;
             let Some(definition) = &prop.physics else {
                 continue;
@@ -83,52 +82,48 @@ impl PreparedPhysics {
                 surfaces.floor_y_at(prop.x, prop.z).unwrap_or(0.0) + prop.y,
                 prop.z,
             );
-            if prop.has_fixed_physics_shape() {
-                prepared.world.install_fixed_shape_oriented(
-                    definition,
-                    bounds,
-                    position,
-                    prop.orientation(),
-                    prop.scale,
-                )?;
-            } else {
-                let key = crate::engine::physics::prop_fracture::authored_item_key(index);
-                let fitted = loaded
-                    .catalog
-                    .assets()
-                    .fitted_pickup_physics(&prop.model, definition);
-                prepared.world.spawn_authored_oriented(
+            let key = crate::engine::physics::prop_fracture::authored_item_key(index);
+            let fitted = loaded
+                .catalog
+                .assets()
+                .fitted_pickup_physics(&prop.model, definition);
+            prepared.world.spawn_authored_oriented(
+                key,
+                &fitted,
+                bounds,
+                position,
+                prop.orientation(),
+                prop.scale,
+            )?;
+            prepared.world.install_breakable(key, prop);
+            prepared.spawns.push((key, index, position.to_array()));
+            let id = ids.get(index).ok_or("Physical prop identity is missing")?;
+            if carry_items.contains(id.as_str()) {
+                prepared.carry.register(
+                    id.clone(),
                     key,
-                    &fitted,
-                    bounds,
-                    position,
-                    prop.orientation(),
-                    prop.scale,
-                )?;
-                prepared.world.install_breakable(key, prop);
-                prepared.spawns.push((key, index, position.to_array()));
-                let id = ids.get(index).ok_or("Physical prop identity is missing")?;
-                if carry_items.contains(id.as_str()) {
-                    prepared.carry.register(
-                        id.clone(),
-                        key,
-                        crate::game::app::carry_runtime::OwnedItemReset {
-                            definition: fitted.into_owned(),
-                            bounds,
-                            pose: crate::engine::physics::ItemPose {
-                                position,
-                                rotation: prop.orientation(),
-                            },
-                            scale: prop.scale,
-                            fracture: crate::engine::physics::prop_fracture::eligible(prop),
+                    crate::game::app::carry_runtime::OwnedItemReset {
+                        definition: fitted.into_owned(),
+                        bounds,
+                        pose: crate::engine::physics::ItemPose {
+                            position,
+                            rotation: prop.orientation(),
                         },
-                    );
-                }
-                prepared
-                    .authored
-                    .push((key, id.clone(), prop.model.clone()));
+                        scale: prop.scale,
+                        fracture: crate::engine::physics::prop_fracture::eligible(prop),
+                    },
+                );
             }
+            prepared
+                .authored
+                .push((key, id.clone(), prop.model.clone()));
         }
+        prepared.barricades = crate::game::zombie_horde::Barricades::prepare(
+            level,
+            loaded.catalog.assets(),
+            assets,
+            &mut prepared.world,
+        )?;
         crate::engine::resources::checkpoint()?;
         Ok(prepared)
     }
@@ -155,6 +150,11 @@ impl PreparedPhysics {
             return Err(format!(
                 "Renderer refused physical prop {index} in the private test"
             ));
+        }
+        if let Err(error) = self.barricades.install_visuals(renderer) {
+            let keys: Vec<_> = spawns.iter().map(|(key, _, _)| *key).collect();
+            let _removed = renderer.despawn_runtime_models(&keys);
+            return Err(error);
         }
         Ok(())
     }
