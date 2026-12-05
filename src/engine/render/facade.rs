@@ -1027,6 +1027,10 @@ impl Renderer {
         self.renderer.character_count()
     }
 
+    pub(crate) fn placed_character_count(&self) -> usize {
+        self.renderer.placed_character_count()
+    }
+
     /// Activates the current posed skeleton in the shared physics world.
     ///
     /// # Errors

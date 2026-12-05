@@ -1,5 +1,6 @@
 //! Bounded, versioned frames for one local TCP session.
 
+use super::horde::{Intent, Scene};
 use super::play::Pose;
 use super::protocol::{Invitation, map_display_name};
 use super::shared_world::WorldPacket;
@@ -13,10 +14,14 @@ use std::time::{Duration, Instant};
 pub(super) const VERSION: u16 = 5;
 pub(super) const CHUNK_BYTES: usize = 64 * 1024;
 const CONTROL_BYTES: usize = 4096;
+// A full scene can contain both the maximum rendered actor count and every
+// physical slot, including long actor identifiers and round-trip float text.
+const HORDE_BYTES: usize = 96 * 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(150);
 const CONTROL: u8 = 1;
 const DATA: u8 = 2;
+const HORDE: u8 = 3;
 
 #[derive(Clone, Debug, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -90,6 +95,8 @@ pub(super) enum PlayMessage {
     RegroupTo { member: Option<String> },
     RegroupDeclined,
     World { packet: WorldPacket },
+    Horde { epoch: u32, scene: Box<Scene> },
+    HordeIntent { epoch: u32, intent: Intent },
 }
 
 pub(super) struct Connection<'a> {
@@ -119,7 +126,13 @@ impl<'a> Connection<'a> {
     }
 
     pub(super) fn play(&mut self, event: PlayMessage) -> Result<(), String> {
-        self.send(&Control::Play { event })
+        if matches!(event, PlayMessage::Horde { epoch: _, scene: _ }) {
+            let bytes =
+                serde_json::to_vec(&Control::Play { event }).map_err(|error| error.to_string())?;
+            self.send_frame(HORDE, &bytes)
+        } else {
+            self.send(&Control::Play { event })
+        }
     }
 
     pub(super) fn send_data(&mut self, bytes: &[u8]) -> Result<(), String> {
@@ -138,17 +151,35 @@ impl<'a> Connection<'a> {
     }
 
     pub(super) fn poll_control(&mut self) -> Result<Option<Control>, String> {
+        self.poll_message(false)
+    }
+
+    pub(super) fn poll_play(&mut self) -> Result<Option<Control>, String> {
+        self.poll_message(true)
+    }
+
+    fn poll_message(&mut self, active: bool) -> Result<Option<Control>, String> {
         let Some((kind, len, started)) = self.read_header()? else {
             return Ok(None);
         };
-        if kind != CONTROL {
-            return Err("Unexpected map data in the multiplayer conversation".into());
+        if kind != CONTROL && !(active && kind == HORDE) {
+            return Err("Unexpected data in the multiplayer conversation".into());
         }
         let mut bytes = vec![0; len];
         self.read_body(&mut bytes, started)?;
-        serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|error| format!("Invalid multiplayer message: {error}"))
+        let message = serde_json::from_slice(&bytes)
+            .map_err(|error| format!("Invalid multiplayer message: {error}"))?;
+        if (kind == HORDE)
+            != matches!(
+                message,
+                Control::Play {
+                    event: PlayMessage::Horde { epoch: _, scene: _ }
+                }
+            )
+        {
+            return Err("Invalid Zombie Horde frame type".into());
+        }
+        Ok(Some(message))
     }
 
     pub(super) fn wait_control(&mut self, time: Duration) -> Result<Control, String> {
@@ -246,6 +277,7 @@ pub(super) fn is_frame_length_valid(kind: u8, size: u32) -> bool {
     let limit = match kind {
         CONTROL => CONTROL_BYTES,
         DATA => CHUNK_BYTES,
+        HORDE => HORDE_BYTES,
         _ => return false,
     };
     size > 0 && usize::try_from(size).is_ok_and(|length| length <= limit)

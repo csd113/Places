@@ -10,11 +10,11 @@ use crate::engine::{
     collision::{WallAabb, ray_aabb_entry},
     entities::{
         EntityWorld,
-        horde::{Clearance, EntryBoards, PurchaseNotice},
+        horde::{Buyer, Clearance, EntryBoards, PurchaseNotice},
     },
     level::{
         LevelDef,
-        zombie_horde::{self, BOARD_MODEL, MountedBoard, Passage, Reward},
+        zombie_horde::{self, BOARD_MODEL, MountedBoard, Passage, Reward, RewardSwitch},
     },
     physics::{ItemWorld, PICKUP_REACH, PlayerContext},
     props::PropAssets,
@@ -27,26 +27,42 @@ use crate::engine::{
 mod tests;
 
 pub(crate) fn validate_character_capacity(level: &LevelDef, placed: usize) -> Result<(), String> {
+    validate_character_slots(level, placed, false)
+}
+
+pub(super) fn validate_lan_character_capacity(
+    level: &LevelDef,
+    placed: usize,
+) -> Result<(), String> {
+    validate_character_slots(level, placed, true)
+}
+
+fn validate_character_slots(level: &LevelDef, placed: usize, lan: bool) -> Result<(), String> {
     if !zombie_horde::enabled(level) {
         return Ok(());
     }
     // The player and companion can both stay alive between waves.
     let robot = zombie_horde::robot_rewards(level);
-    let max_placed = MAX_CHARACTERS.saturating_sub(if robot { 3 } else { 2 });
+    let reserved = 2_usize
+        .saturating_add(usize::from(robot))
+        .saturating_add(usize::from(lan));
+    let max_placed = MAX_CHARACTERS.saturating_sub(reserved);
     if placed > max_placed {
+        let players = if lan {
+            "both LAN players"
+        } else {
+            "the player"
+        };
         let additional = if robot { " and one friendly robot" } else { "" };
         return Err(format!(
-            "Zombie Horde needs character slots for the player, at least one zombie{additional}. Reduce animated placements from {placed} to {max_placed} or fewer."
+            "Zombie Horde needs character slots for {players}, at least one zombie{additional}. Reduce animated placements from {placed} to {max_placed} or fewer."
         ));
     }
     Ok(())
 }
 
-pub(crate) fn admits_horde_character(renderer: &Renderer, reward_robot: bool) -> bool {
-    renderer
-        .character_count()
-        .saturating_add(usize::from(reward_robot))
-        < MAX_CHARACTERS
+pub(crate) const fn admits_horde_character(renderer: &Renderer, reserved_slots: usize) -> bool {
+    renderer.character_count().saturating_add(reserved_slots) < MAX_CHARACTERS
 }
 
 /// Authored mount identity and geometry. `ItemWorld` owns each persistent body
@@ -182,6 +198,10 @@ impl Barricades {
         self.boards().next().is_some()
     }
 
+    pub(crate) fn board_keys(&self) -> impl Iterator<Item = u64> + '_ {
+        self.boards().map(|board| board.key)
+    }
+
     fn boards(&self) -> impl Iterator<Item = &MountedBoard> {
         self.entries.values().flatten()
     }
@@ -267,9 +287,9 @@ impl RepairTarget {
 }
 
 impl Game {
-    pub(crate) const fn sync_horde_character_slot(&mut self, renderer: &Renderer) {
+    pub(crate) const fn sync_horde_character_slot(&mut self, renderer: &Renderer, reserved: usize) {
         self.world
-            .set_horde_character_slot(renderer.character_count() < MAX_CHARACTERS);
+            .set_horde_character_slot(admits_horde_character(renderer, reserved));
     }
 
     pub(crate) fn horde_status_label(&self) -> Option<String> {
@@ -323,31 +343,45 @@ impl Game {
         if self.player_is_dead() || self.noclip_enabled() {
             return true;
         }
+        let player = self.physical_player_context();
+        self.buy_horde_reward(Buyer::Player, switch, player.feet, player.yaw);
+        true
+    }
+
+    pub(super) fn try_horde_peer_purchase(&mut self, switch: RewardSwitch, feet: Vec3, yaw: f32) {
+        self.buy_horde_reward(Buyer::Peer, switch, feet, yaw);
+    }
+
+    fn buy_horde_reward(&mut self, buyer: Buyer, switch: RewardSwitch, feet: Vec3, yaw: f32) {
         let purchase = self
             .world
-            .horde_purchase_balance(switch)
+            .horde_purchase_balance_for(buyer, switch)
             .and_then(|balance| {
-                match switch.reward {
-                    Reward::Ammo => self.buy_horde_ammo()?,
-                    Reward::Healing => self.buy_horde_healing()?,
-                    Reward::Robot => {
-                        let (position, yaw) = self
-                            .horde_robot_spawn()
+                match (buyer, switch.reward) {
+                    (Buyer::Player, Reward::Ammo) => self.buy_horde_ammo()?,
+                    (Buyer::Player, Reward::Healing) => self.buy_horde_healing()?,
+                    (Buyer::Peer, Reward::Ammo) => self.world.buy_horde_peer_ammo()?,
+                    (Buyer::Peer, Reward::Healing) => self.world.buy_horde_peer_healing()?,
+                    (_, Reward::Robot) => {
+                        let (position, facing) = self
+                            .horde_robot_spawn(feet, yaw)
                             .ok_or(PurchaseNotice::RobotUnavailable)?;
-                        self.world.stage_horde_robot(position, yaw, switch.price)?;
+                        self.world
+                            .stage_horde_robot_for(buyer, position, facing, switch.price)?;
                         return Ok(None);
                     }
                 }
                 Ok(Some(balance))
             });
         match purchase {
-            Ok(Some(balance)) => self
-                .world
-                .finish_horde_purchase(PurchaseNotice::Bought(switch.reward), Some(balance)),
+            Ok(Some(balance)) => self.world.finish_horde_purchase_for(
+                buyer,
+                PurchaseNotice::Bought(switch.reward),
+                Some(balance),
+            ),
             Ok(None) => {} // The spawn command will confirm or roll back the purchase.
-            Err(notice) => self.world.finish_horde_purchase(notice, None),
+            Err(notice) => self.world.finish_horde_purchase_for(buyer, notice, None),
         }
-        true
     }
 
     fn buy_horde_ammo(&mut self) -> Result<(), PurchaseNotice> {
@@ -377,14 +411,14 @@ impl Game {
             .ok_or(PurchaseNotice::HealingUnavailable)
     }
 
-    fn horde_robot_spawn(&self) -> Option<(Vec3, f32)> {
+    fn horde_robot_spawn(&self, feet: Vec3, yaw: f32) -> Option<(Vec3, f32)> {
         use crate::engine::nav::{NavAgentProfile, reference_class};
-        let player = self.physical_player_context();
         let navigation = self.navigation()?;
         let class = navigation.class_index(&reference_class())?;
         let doors = self.world.doors();
         let profile = NavAgentProfile::reference();
-        let (sin, cos) = player.yaw.sin_cos();
+        let local_feet = self.physical_player_context().feet;
+        let (sin, cos) = yaw.sin_cos();
         [
             Vec3::new(cos, 0.0, sin),
             Vec3::new(-cos, 0.0, -sin),
@@ -393,15 +427,16 @@ impl Game {
         ]
         .into_iter()
         .find_map(|direction| {
-            let desired = direction.mul_add(Vec3::splat(1.3), player.feet);
+            let desired = direction.mul_add(Vec3::splat(1.3), feet);
             let spot = navigation
                 .nearest(class, desired, 0.3, 0.0, doors, false)?
                 .position;
-            (spot.distance_squared(player.feet) >= 0.81
-                && navigation.segment_clear(class, player.feet, spot, doors, false)
+            (spot.distance_squared(feet) >= 0.81
+                && spot.distance_squared(local_feet) >= 0.81
+                && navigation.segment_clear(class, feet, spot, doors, false)
                 && self.body_fits_for(spot, profile.height, profile.radius)
                 && self.world.horde_robot_space_clear(spot))
-            .then_some((spot, player.yaw.to_degrees()))
+            .then_some((spot, yaw.to_degrees()))
         })
     }
 

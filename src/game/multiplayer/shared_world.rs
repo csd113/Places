@@ -1,6 +1,7 @@
 //! Host-owned authored state, independent of any one TCP connection or visit.
 
-use super::{Role, play::PeerPose};
+use super::{Role, horde, play::PeerPose};
+use crate::engine::entities::horde::RoundStatus;
 use crate::engine::entities::{EntityWorld, SharedLight, SharedLighting};
 use crate::engine::level::{LevelDef, LevelSurfaces, PropDef};
 use crate::engine::physics::{SharedBody, prop_fracture};
@@ -46,7 +47,7 @@ impl Aim {
         Vec3::from_array(self.direction)
     }
 
-    fn valid(self) -> bool {
+    pub(super) fn valid(self) -> bool {
         self.eye.into_iter().all(|value| value.abs() <= 100_000.0)
             && self.direction().is_normalized()
     }
@@ -167,6 +168,7 @@ impl WorldFrame {
             }
         )
     }
+
     pub(super) fn valid(&self) -> bool {
         match self {
             Self::Records {
@@ -206,11 +208,6 @@ struct MotionLease {
 
 impl MemberWorld {
     pub(in crate::game) fn new(level: &LevelDef, lights: SharedLighting) -> Result<Self, String> {
-        if crate::engine::level::zombie_horde::enabled(level) {
-            return Err(
-                "Zombie Horde is solo only. LAN does not share its combat or rounds.".into(),
-            );
-        }
         let surfaces = LevelSurfaces::new(level);
         let mut items = BTreeMap::new();
         for ((index, prop), id) in level
@@ -558,6 +555,8 @@ pub(in crate::game) struct SharedWorld {
     pub(in crate::game) pending_layout: Option<(u64, Role, MemberWorld)>,
     pub(in crate::game) released: BTreeSet<(u64, u32)>,
     frames: VecDeque<WorldFrame>,
+    horde_host: horde::HostRun,
+    horde_replica: Option<horde::State>,
 }
 
 impl SharedWorld {
@@ -580,6 +579,7 @@ impl SharedWorld {
             .map_or_else(VecDeque::new, MemberWorld::frames);
         self.guest = Some(member);
         self.guest_epoch = epoch;
+        self.horde_host.new_guest();
         Ok(())
     }
 
@@ -617,12 +617,53 @@ impl SharedWorld {
         self.frames.push_front(frame);
     }
 
+    pub(in crate::game) fn outgoing_horde(
+        &mut self,
+        member: &str,
+        reset_count: u64,
+        round: RoundStatus,
+        now: Instant,
+    ) -> Result<Option<(u32, horde::State)>, String> {
+        if self.guest.as_deref() != Some(member) {
+            return Ok(None);
+        }
+        Ok(self
+            .horde_host
+            .outgoing(reset_count, round, now)?
+            .map(|state| (self.guest_epoch, state)))
+    }
+
+    pub(in crate::game) const fn horde_state_sent(&mut self, now: Instant) {
+        self.horde_host.sent(now);
+    }
+
+    pub(in crate::game) fn current_horde_run(
+        &self,
+        reset_count: u64,
+        intent: horde::Intent,
+    ) -> bool {
+        self.horde_host.matches(reset_count, intent.run)
+    }
+
+    pub(in crate::game) const fn replace_host_horde_world(&mut self) {
+        self.horde_host.replace_live_world();
+    }
+
+    pub(in crate::game) fn accept_horde_state(&mut self, state: horde::State) {
+        state.accept(&mut self.horde_replica);
+    }
+
+    pub(in crate::game) const fn guest_can_play(&self, horde: bool) -> bool {
+        self.ready && (!horde || self.horde_replica.is_some())
+    }
+
     pub(in crate::game) fn reset_baseline(&mut self) {
         self.ready = false;
         self.pending_pickup = None;
         self.seen_items.clear();
         self.seen_lights.clear();
         self.released.clear();
+        self.horde_replica = None;
     }
 
     pub(in crate::game) fn validate_frame(

@@ -323,7 +323,10 @@ impl Session {
             self.game
                 .prepare_horde_robot_render(entity, renderer, &mut self.physics.world);
         if (reward_robot || self.game.entities().is_horde_spawn(entity))
-            && !crate::game::zombie_horde::admits_horde_character(renderer, reward_robot)
+            && !crate::game::zombie_horde::admits_horde_character(
+                renderer,
+                usize::from(reward_robot),
+            )
         {
             let entities = self.game.entities_mut();
             if !entities.finish_horde_robot_spawn(entity, false) {

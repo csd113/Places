@@ -111,7 +111,7 @@ impl FrameLoop<'_> {
 
     pub(super) fn poll_local_multiplayer(&mut self) {
         let now = Instant::now();
-        let source = if self.load_intent.is_none() {
+        let source = if self.load_intent.is_none() && self.local_horde_has_headroom() {
             self.current_level
                 .as_ref()
                 .zip(self.checkpoints.live_revision.as_ref())

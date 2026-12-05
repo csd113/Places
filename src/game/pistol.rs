@@ -146,6 +146,15 @@ impl PistolAudio {
 mod pistol_audio_tests;
 
 impl Game {
+    pub(super) fn reconcile_horde_peer_ammo(
+        &mut self,
+        ammo: crate::engine::rules::pistol::AmmoReadout,
+    ) {
+        self.reconcile_tools();
+        self.tools.pistol.set_mode(pistol::AmmoMode::Off);
+        self.tools.pistol.reconcile_horde_ammo(ammo);
+    }
+
     pub(crate) fn begin_pistol_reload(&mut self) -> bool {
         self.pistol_equipped() && self.tools.pistol.begin_reload()
     }
@@ -364,7 +373,11 @@ pub fn player_click(
     item_identity: impl FnOnce(u64) -> Option<String>,
 ) -> Discharge {
     let trigger = if game.pistol_equipped() && world.held().is_none() {
-        game.tools.pistol.pull_trigger()
+        if game.is_horde_guest() {
+            game.tools.pistol.pull_horde_peer_trigger()
+        } else {
+            game.tools.pistol.pull_trigger()
+        }
     } else {
         Trigger::Ignored
     };
@@ -378,12 +391,15 @@ pub fn player_click(
     }
     let eye = game.view_position();
     let direction = game.view_direction().normalize_or(Vec3::NEG_Z);
-    let segment = direction * pistol::SHOT_RANGE;
-    discharge.impact =
-        renderer.pistol_impact(eye, segment, super::player_model::PLAYER_MODEL_ID, || {
-            direction * world.pistol_architecture_reach(eye, direction, pistol::SHOT_RANGE)
-        });
-    if game.health_settings().enabled
+    discharge.impact = trace_player_shot(
+        world,
+        renderer,
+        eye,
+        direction,
+        super::player_model::PLAYER_MODEL_ID,
+    );
+    if !game.is_horde_guest()
+        && game.health_settings().enabled
         && let Some(impact) = discharge.impact.as_ref()
     {
         let item = impact.item_key.and_then(item_identity);
@@ -406,6 +422,19 @@ pub fn player_click(
     discharge.casing_key =
         renderer.spawn_pistol_casing(world, ejection, side * 1.45 + Vec3::Y * 0.55);
     discharge
+}
+
+pub(super) fn trace_player_shot(
+    world: &mut ItemWorld,
+    renderer: &mut Renderer,
+    eye: Vec3,
+    direction: Vec3,
+    source: &str,
+) -> Option<crate::engine::render::ShotImpact> {
+    let scaled = |distance| direction.mul_add(Vec3::splat(distance), Vec3::ZERO);
+    renderer.pistol_impact(eye, scaled(pistol::SHOT_RANGE), source, || {
+        scaled(world.pistol_architecture_reach(eye, direction, pistol::SHOT_RANGE))
+    })
 }
 
 #[expect(

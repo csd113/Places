@@ -371,7 +371,7 @@ fn arm_contact(actor: &mut Actor, target: &str, interval: f32) {
     actor.swing = Some(Swing {
         interval,
         pending: true,
-        target: HealthTarget::Entity { id: target.into() },
+        target: CombatTarget::Authored(HealthTarget::Entity { id: target.into() }),
     });
 }
 

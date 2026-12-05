@@ -609,7 +609,7 @@ impl FrameLoop<'_> {
             && !self.console.is_open()
             && self.load_intent.is_none()
             && !self.game.noclip_enabled();
-        if allowed && !self.game.player_is_dead() {
+        if allowed && !self.game.player_is_dead() && !self.game.is_horde_guest() {
             let audio = &mut self.audio;
             let trace = &mut self.trace;
             self.items
@@ -677,7 +677,8 @@ impl FrameLoop<'_> {
             self.items.release_blocked = false;
             return;
         }
-        self.game.sync_horde_character_slot(self.renderer);
+        self.game
+            .sync_horde_character_slot(self.renderer, usize::from(self.reserves_horde_peer_slot()));
         self.observe_held_item();
         self.game
             .entities_mut()

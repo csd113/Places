@@ -247,6 +247,12 @@ impl FrameLoop<'_> {
         let Some(loaded) = self.current_level.as_ref() else {
             return Ok(None);
         };
+        if loaded.level.id != member
+            && self.game.entities().has_horde()
+            && self.shared_role().is_some()
+        {
+            return Err("Leave LAN Zombie Horde before changing maps".into());
+        }
         if self.multiplayer.presence.peer.is_none()
             && self
                 .multiplayer

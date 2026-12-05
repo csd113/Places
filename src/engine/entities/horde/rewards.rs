@@ -6,6 +6,7 @@ use super::{
 use crate::engine::{
     ai::AiDef,
     entities::spawn::{SpawnPointDef, SpawnTemplateDef},
+    health::HealthAction,
     level::{
         ComponentDef,
         zombie_horde::{ROBOT_TEXTURE, Reward, RewardSwitch, ZOMBIE_MODEL},
@@ -14,7 +15,8 @@ use crate::engine::{
 };
 use glam::Vec3;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PurchaseNotice {
     Bought(Reward),
     InsufficientPoints,
@@ -46,11 +48,19 @@ impl PurchaseNotice {
 pub(super) struct Robot {
     pub(super) actor: Actor,
     pub(super) handle: EntityHandle,
+    buyer: Buyer,
 }
 
 pub(super) struct PendingRobot {
     robot: Robot,
     price: u16,
+    buyer: Buyer,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Buyer {
+    Player,
+    Peer,
 }
 
 impl Robot {
@@ -66,8 +76,9 @@ impl Robot {
 }
 
 impl EntityWorld {
-    pub(crate) fn horde_purchase_balance(
+    pub(crate) fn horde_purchase_balance_for(
         &self,
+        buyer: Buyer,
         switch: RewardSwitch,
     ) -> Result<u32, PurchaseNotice> {
         let horde = self
@@ -85,23 +96,76 @@ impl EntityWorld {
         {
             return Err(PurchaseNotice::RobotAlreadyActive);
         }
-        horde
-            .player_points
+        self.horde_balance(buyer)
+            .ok_or(PurchaseNotice::InsufficientPoints)?
             .checked_sub(u32::from(switch.price))
             .ok_or(PurchaseNotice::InsufficientPoints)
     }
 
-    pub(crate) const fn finish_horde_purchase(
+    fn horde_balance(&self, buyer: Buyer) -> Option<u32> {
+        match buyer {
+            Buyer::Player => self.horde_player_points(),
+            Buyer::Peer => self.horde_peer.as_ref().map(|peer| peer.points),
+        }
+    }
+
+    pub(crate) const fn finish_horde_purchase_for(
         &mut self,
+        buyer: Buyer,
         notice: PurchaseNotice,
         remaining: Option<u32>,
     ) {
-        if let Some(horde) = &mut self.horde {
-            if let Some(balance) = remaining {
-                horde.player_points = balance;
+        match buyer {
+            Buyer::Player => {
+                if let Some(horde) = &mut self.horde {
+                    if let Some(balance) = remaining {
+                        horde.player_points = balance;
+                    }
+                    horde.purchase_notice = Some((notice, 2.5));
+                }
             }
-            horde.purchase_notice = Some((notice, 2.5));
+            Buyer::Peer => {
+                if let Some(peer) = &mut self.horde_peer {
+                    if let Some(balance) = remaining {
+                        peer.points = balance;
+                    }
+                    peer.notice = Some((notice, 2.5));
+                }
+            }
         }
+    }
+
+    pub(crate) fn buy_horde_peer_ammo(&mut self) -> Result<(), PurchaseNotice> {
+        if !self.tool_settings().pistol {
+            return Err(PurchaseNotice::AmmoUnavailable);
+        }
+        let peer = self
+            .horde_peer
+            .as_mut()
+            .ok_or(PurchaseNotice::AmmoUnavailable)?;
+        peer.pistol
+            .refill_starter_reserve()
+            .then_some(())
+            .ok_or(PurchaseNotice::AmmoFull)
+    }
+
+    pub(crate) fn buy_horde_peer_healing(&mut self) -> Result<(), PurchaseNotice> {
+        let peer = self
+            .horde_peer
+            .as_mut()
+            .ok_or(PurchaseNotice::HealingUnavailable)?;
+        let missing = peer
+            .health
+            .max_hp()
+            .saturating_sub(peer.health.current_hp());
+        if missing == 0 {
+            return Err(PurchaseNotice::HealthFull);
+        }
+        peer.health
+            .apply(HealthAction::Heal { hp: missing }, &self.health_settings)
+            .map_err(|_error| PurchaseNotice::HealingUnavailable)?
+            .map(|_| ())
+            .ok_or(PurchaseNotice::HealingUnavailable)
     }
 
     pub(crate) fn horde_purchase_notice(&self) -> Option<PurchaseNotice> {
@@ -120,16 +184,20 @@ impl EntityWorld {
             })
     }
 
-    pub(crate) fn stage_horde_robot(
+    pub(crate) fn stage_horde_robot_for(
         &mut self,
+        buyer: Buyer,
         position: Vec3,
         yaw_degrees: f32,
         price: u16,
     ) -> Result<(), PurchaseNotice> {
-        let _balance = self.horde_purchase_balance(RewardSwitch {
-            reward: Reward::Robot,
-            price,
-        })?;
+        let _balance = self.horde_purchase_balance_for(
+            buyer,
+            RewardSwitch {
+                reward: Reward::Robot,
+                price,
+            },
+        )?;
         if !position.is_finite() || !yaw_degrees.is_finite() {
             return Err(PurchaseNotice::RobotUnavailable);
         }
@@ -161,8 +229,10 @@ impl EntityWorld {
                 robot: Robot {
                     actor: Actor::new(id, false),
                     handle,
+                    buyer,
                 },
                 price,
+                buyer,
             });
         }
         Ok(())
@@ -200,13 +270,22 @@ impl EntityWorld {
         let Some(pending) = horde.pending_robot.take() else {
             return false;
         };
-        let remaining = horde.player_points.checked_sub(u32::from(pending.price));
-        if let Some(balance) = remaining.filter(|_| admitted && horde.robot.is_none()) {
-            horde.robot = Some(pending.robot);
-            self.finish_horde_purchase(PurchaseNotice::Bought(Reward::Robot), Some(balance));
+        let clear = horde.robot.is_none();
+        let remaining = self
+            .horde_balance(pending.buyer)
+            .and_then(|balance| balance.checked_sub(u32::from(pending.price)));
+        if let Some(balance) = remaining.filter(|_| admitted && clear)
+            && let Some(world_horde) = &mut self.horde
+        {
+            world_horde.robot = Some(pending.robot);
+            self.finish_horde_purchase_for(
+                pending.buyer,
+                PurchaseNotice::Bought(Reward::Robot),
+                Some(balance),
+            );
         } else {
             let _removed = self.despawn_handle(pending.robot.handle);
-            self.finish_horde_purchase(PurchaseNotice::RobotUnavailable, None);
+            self.finish_horde_purchase_for(pending.buyer, PurchaseNotice::RobotUnavailable, None);
         }
         true
     }
@@ -231,16 +310,20 @@ impl Horde {
             });
         }
         let _removed = world.despawn_handle(pending.robot.handle);
-        self.purchase_notice = Some((PurchaseNotice::RobotUnavailable, 2.5));
+        match pending.buyer {
+            Buyer::Player => self.purchase_notice = Some((PurchaseNotice::RobotUnavailable, 2.5)),
+            Buyer::Peer => {
+                world.finish_horde_purchase_for(
+                    Buyer::Peer,
+                    PurchaseNotice::RobotUnavailable,
+                    None,
+                );
+            }
+        }
     }
 
     pub(super) fn tick_purchase_notice(&mut self, seconds: f32) {
-        if let Some((_, remaining)) = &mut self.purchase_notice {
-            *remaining -= seconds;
-            if *remaining <= 0.0 {
-                self.purchase_notice = None;
-            }
-        }
+        expire_notice(&mut self.purchase_notice, seconds);
     }
 
     pub(super) fn advance_robot(&mut self, world: &mut EntityWorld, ctx: &WorldContext<'_>) {
@@ -253,7 +336,24 @@ impl Horde {
                 .iter()
                 .filter(|zombie| matches!(zombie.phase, Phase::Pursuit))
                 .map(|zombie| &zombie.actor);
-            world.advance_companion(&mut robot.actor, inside, ctx);
+            let follow = match robot.buyer {
+                Buyer::Player => ctx.feet,
+                Buyer::Peer => world
+                    .horde_peer
+                    .as_ref()
+                    .and_then(|peer| peer.feet)
+                    .unwrap_or(ctx.feet),
+            };
+            world.advance_companion(&mut robot.actor, inside, ctx, follow);
+        }
+    }
+}
+
+pub(super) fn expire_notice(notice: &mut Option<(PurchaseNotice, f32)>, seconds: f32) {
+    if let Some((_, remaining)) = notice {
+        *remaining -= seconds;
+        if *remaining <= 0.0 {
+            *notice = None;
         }
     }
 }

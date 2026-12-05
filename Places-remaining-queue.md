@@ -1,6 +1,6 @@
 # Places: remaining work
 
-**Queue status.** Work on `0.14.0-dev`, on items Connor has approved. Sync to the current branch and check issue status before starting. This file tracks remaining work only; completed entries are preserved in Git history. Item numbers stay stable across cleanups. Keep deferred items deferred. Finding numbers refer to the internal review.
+**Queue status.** Paused after two-player LAN Zombie Horde. Multiplayer Wave is next when the queue resumes. Work on `0.14.0-dev`, on items Connor has approved. Sync to the current branch and check issue status before starting. This file tracks remaining work only; completed entries are preserved in Git history. Item numbers stay stable across cleanups. Keep deferred items deferred. Finding numbers refer to the internal review.
 
 Item 69 (arched entrances) was verified complete at `9e05fba0`. Item 62 (Feltling carry and shared humanoid motions) was completed before lighting issue #64. Santa’s expanded animation set is deferred. Santa retains the original `idle`, `walk`, and `wave` clips.
 
@@ -66,7 +66,7 @@ Run after Metal parity and before Multiplayer Wave. Give each checkpoint one foc
 - [x] Move the workspace Basic and Advanced switch to one consistently visible location. Preserve both modes and the inspector’s own disclosure.
 - [x] Author one small test scene in the native editor with both a barricaded entry and an ordinary window. Verify save, reopen, Quick Test, export and play, including repair, concurrent entry, round limits and caps, and reset. Independent review verified the Mac evidence for six rounds with two defeats each, capped speed and health, and a clean retry with all three boards back in place.
 - [x] Add personal Zombie Horde kill points and point-priced ammo, healing, and friendly robot switches in Game Modes > Zombie Horde > Economy. The native Mac editor verified save, reopen, Quick Test, Final Build, and complete export. The exported game verified direct and companion defeats, all three purchases, refusals without charge, and a death retry with a fresh balance and another robot purchase in the same process.
-- [ ] Verify the Horde economy in a shared LAN session once Horde combat, rounds, barricades, and reset are shared. Native hosting currently reports the solo-only boundary. Keep #61 open for shared Horde verification.
+- [x] Verify two-player LAN Horde on the Mac. Two native processes shared zombie IDs, barricade state, round progression, and reset. Each player's own defeat earned 125 points. Ammo and healing worked for their buyers and repeat use kept balances unchanged. The guest deployed the shared robot for 45 points. The guest observed the host remount the same loose board, and reset restored all three boards and both balances. A fresh guest process rejoined the ongoing run.
 
 ## Multiplayer before demo captures
 
