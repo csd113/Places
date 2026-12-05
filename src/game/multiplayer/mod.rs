@@ -11,6 +11,7 @@ mod session;
 pub(super) mod shared_world;
 mod sight;
 mod transport;
+mod wave;
 
 pub(super) use discovery::{Discovery, Host};
 pub(super) use package::{DownloadRetention, ReadyPackage};
@@ -22,6 +23,8 @@ pub(super) use transport::PackageOffer;
 
 use super::player_colour::PlayerColour;
 use serde::{Deserialize, Serialize};
+
+pub(super) const CHAT_KEY: sdl3::keyboard::Keycode = sdl3::keyboard::Keycode::T;
 
 pub(super) struct LocalMultiplayer {
     install_location: Result<crate::engine::package::archive::InstallLocation, String>,

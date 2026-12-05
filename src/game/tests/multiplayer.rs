@@ -121,11 +121,17 @@ fn active_peer_chat_and_pose_respect_gameplay_bounds() -> Result<(), String> {
     assert!(ChatText::parse("   ").is_none());
 
     let decode = |height: f32| -> Result<bool, String> {
-        let packet = serde_json::json!({"kind":"pose", "pose": {
+        let packet = serde_json::json!({"kind":"pose", "stamp":1_u64, "reset":0_u64, "pose": {
             "feet":[0.0_f32, height, 2.0_f32], "yaw":0.5_f32, "speed":2.0_f32, "stance":"walking"
         }});
         let event = serde_json::from_value(packet).map_err(|error| error.to_string())?;
-        let PlayMessage::Pose { pose } = event else {
+        let PlayMessage::Pose {
+            pose,
+            stamp: _,
+            reset: _,
+            wave: _,
+        } = event
+        else {
             return Err("test pose did not decode".into());
         };
         Ok(pose.valid())

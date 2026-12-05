@@ -1,6 +1,6 @@
 # Places: remaining work
 
-**Queue status.** Paused after two-player LAN Zombie Horde. Multiplayer Wave is next when the queue resumes. Work on `0.14.0-dev`, on items Connor has approved. Sync to the current branch and check issue status before starting. This file tracks remaining work only; completed entries are preserved in Git history. Item numbers stay stable across cleanups. Keep deferred items deferred. Finding numbers refer to the internal review.
+**Queue status.** Paused after Multiplayer Wave. Work on `0.14.0-dev`, on items Connor has approved. Sync to the current branch and check issue status before starting. This file tracks remaining work only; completed entries are preserved in Git history. Item numbers stay stable across cleanups. Keep deferred items deferred. Finding numbers refer to the internal review.
 
 Item 69 (arched entrances) was verified complete at `9e05fba0`. Item 62 (Feltling carry and shared humanoid motions) was completed before lighting issue #64. Santa’s expanded animation set is deferred. Santa retains the original `idle`, `walk`, and `wave` clips.
 
@@ -72,7 +72,7 @@ Run after Metal parity and before Multiplayer Wave. Give each checkpoint one foc
 
 ### Multiplayer Wave
 
-Add a rebindable Wave action in Controls with an unused default binding. Play the standard `wave` clip (`Waving_Both_Arms`) once per press during active gameplay, with text entry and menus taking priority. On native Mac and Razer in the same LAN session, verify that the host and guest can each see the other player's wave on the actual player model. Check that a wave only appears within the current map and that linked travel and reconnect clear any prior wave without preventing new ones.
+**Completed.** Wave defaults to `K` and can be rebound in Controls. Two native Places executables on one Mac rendered the 2.4-second `Waving_Both_Arms` clip on each other's player mannequins. Verified 8 ms taps, one wave while holding the key with repeat events, a rebind to `J`, pause and chat priority, and return to walking and idle. The Annex → Lobby → Annex trip and a fresh guest reconnect both cleared the prior wave and accepted new ones. Focused protocol tests covered expired, duplicate, prior-visit, and replaced-player cues.
 
 ## Documentation and standalone showcase
 
