@@ -629,6 +629,27 @@ pub(super) fn horde_hint(key: &str) -> &'static str {
             "1-1000 whole HP. Starting health cannot exceed the cap."
         }
         "health_increase_per_round_hp" => "0-1000 whole HP per round.",
+        "points_per_kill" => "1-1000 points per direct player kill.",
         _ => "Enter a finite number. Cmd/Ctrl A clears.",
     }
+}
+
+pub(super) const fn horde_kill_points() -> F {
+    F::new(
+        T::ZombieHorde,
+        "points_per_kill",
+        "Points per kill",
+        K::WholeNumber,
+        "100",
+    )
+}
+
+pub(super) const fn horde_reward_price() -> F {
+    F::new(
+        T::HordeReward,
+        "price",
+        "Price (points)",
+        K::WholeNumber,
+        "100",
+    )
 }

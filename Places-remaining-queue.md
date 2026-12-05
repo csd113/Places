@@ -65,7 +65,8 @@ Run after Metal parity and before Multiplayer Wave. Give each checkpoint one foc
 - [x] Show full names and numeric values for selected or focused tiles and inspector fields. Verify keyboard and pointer access in narrow windows and at scaled UI sizes. Preserve typography and keyboard navigation outside the affected controls.
 - [x] Move the workspace Basic and Advanced switch to one consistently visible location. Preserve both modes and the inspector’s own disclosure.
 - [x] Author one small test scene in the native editor with both a barricaded entry and an ordinary window. Verify save, reopen, Quick Test, export and play, including repair, concurrent entry, round limits and caps, and reset. Independent review verified the Mac evidence for six rounds with two defeats each, capped speed and health, and a clean retry with all three boards back in place.
-- [ ] After the core Horde and editor milestone, use a separate Codex session to add personal Zombie Horde kill points and point-priced ammo, healing, and switches that activate friendly robots. Complete this pass before Multiplayer Wave and keep the overall Horde milestone open until it is verified.
+- [x] Add personal Zombie Horde kill points and point-priced ammo, healing, and friendly robot switches in Game Modes > Zombie Horde > Economy. The native Mac editor verified save, reopen, Quick Test, Final Build, and complete export. The exported game verified direct and companion defeats, all three purchases, refusals without charge, and a death retry with a fresh balance and another robot purchase in the same process.
+- [ ] Verify the Horde economy in a shared LAN session once Horde combat, rounds, barricades, and reset are shared. Native hosting currently reports the solo-only boundary. Keep #61 open for shared Horde verification.
 
 ## Multiplayer before demo captures
 

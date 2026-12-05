@@ -1519,6 +1519,10 @@ impl FrameLoop<'_> {
         if self.shared_switch(index) {
             return;
         }
+        if self.game.try_horde_purchase(index) {
+            self.trace_world("horde_purchase");
+            return;
+        }
         let Some(report) = self.game.dispatch_interaction_at(Some(index)) else {
             return;
         };
@@ -1764,11 +1768,23 @@ impl FrameLoop<'_> {
                     // it animates; anything else stays a dynamic object. Both
                     // lanes key off the same entity lifecycle.
                     let horde_spawn = self.game.entities().is_horde_spawn(entity);
-                    if horde_spawn && self.renderer.character_count() >= render::MAX_CHARACTERS {
-                        let _deferred = self
-                            .game
-                            .entities_mut()
-                            .reject_horde_spawn(entity, SpawnRejection::CharacterBudget);
+                    let reward_robot = self.game.prepare_horde_robot_render(
+                        entity,
+                        self.renderer,
+                        &mut self.items.world,
+                    );
+                    let horde_character = horde_spawn || reward_robot;
+                    if horde_character
+                        && !crate::game::zombie_horde::admits_horde_character(
+                            self.renderer,
+                            reward_robot,
+                        )
+                    {
+                        let entities = self.game.entities_mut();
+                        if !entities.finish_horde_robot_spawn(entity, false) {
+                            let _deferred = entities
+                                .reject_horde_spawn(entity, SpawnRejection::CharacterBudget);
+                        }
                         continue;
                     }
                     let instance_id = self
@@ -1792,8 +1808,10 @@ impl FrameLoop<'_> {
                                     character_id,
                                     character_texture.as_deref(),
                                 ) {
-                                    if horde_spawn {
+                                    if horde_character {
                                         spawned_character = false;
+                                        let _removed =
+                                            self.renderer.despawn_runtime_character(character_id);
                                     }
                                     crate::engine::logging::warn(format_args!(
                                         "[characters] {error}"
@@ -1807,6 +1825,14 @@ impl FrameLoop<'_> {
                                 ));
                             }
                         }
+                    }
+                    if reward_robot {
+                        let _settled = self
+                            .game
+                            .entities_mut()
+                            .finish_horde_robot_spawn(entity, spawned_character);
+                        self.trace_world("horde_robot_admission");
+                        continue;
                     }
                     let shadow_only = self
                         .game
@@ -5270,9 +5296,7 @@ impl FrameLoop<'_> {
         if let Some(subtitle) = self.game.entities().encounter_subtitle() {
             ui::draw_text(self.ui_scratch, subtitle, 160.0, 235.0, 1.0, [1.0; 3]);
         }
-        if let Some(status) = self.game.horde_status_label() {
-            ui::draw_text(self.ui_scratch, &status, 12.0, 12.0, 0.85, [1.0; 3]);
-        }
+        self.game.append_horde_hud(self.ui_scratch);
         if let Some(prompt) = self
             .game
             .death_retry_prompt(&self.settings.bindings.interact)
@@ -5298,10 +5322,9 @@ impl FrameLoop<'_> {
         if item_hint {
             if let Some(item_runtime::InteractionTarget::World { index, distance: _ }) =
                 self.items.target
-                && let Some(item) = self.game.interactables().get(index)
-                && item.id.starts_with("@elevator:")
+                && let Some(prompt) = self.game.interaction_prompt(index)
             {
-                ui::append_interaction_prompt(self.ui_scratch, &item.prompt);
+                ui::append_interaction_prompt(self.ui_scratch, prompt);
             }
             ui::append_interaction_hint(self.ui_scratch, &self.settings.bindings.interact);
         }

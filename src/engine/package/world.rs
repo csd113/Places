@@ -1605,7 +1605,21 @@ fn requires_compound_door_actions(level: &LevelDef) -> bool {
 }
 
 fn validate_required_capabilities(level: &LevelDef, manifest: &Manifest) -> Result<(), String> {
-    for (required, capability) in [
+    for capability in required_level_capabilities(level) {
+        if !manifest
+            .required_capabilities
+            .iter()
+            .any(|entry| entry == capability)
+        {
+            return Err(format!("Map requires {capability}"));
+        }
+    }
+    Ok(())
+}
+
+fn required_level_capabilities(level: &LevelDef) -> impl Iterator<Item = &'static str> {
+    use crate::engine::level::zombie_horde;
+    [
         (
             crate::engine::electrical_panel::present(level),
             crate::engine::electrical_panel::CAPABILITY,
@@ -1621,8 +1635,12 @@ fn validate_required_capabilities(level: &LevelDef, manifest: &Manifest) -> Resu
         ),
         (level.game_mode.is_some(), "game-modes-v1"),
         (
-            crate::engine::level::zombie_horde::enabled(level),
-            crate::engine::level::zombie_horde::RUNTIME_CAPABILITY,
+            zombie_horde::enabled(level),
+            zombie_horde::RUNTIME_CAPABILITY,
+        ),
+        (
+            zombie_horde::requires_economy(level),
+            zombie_horde::ECONOMY_CAPABILITY,
         ),
         (
             level
@@ -1691,15 +1709,7 @@ fn validate_required_capabilities(level: &LevelDef, manifest: &Manifest) -> Resu
         ),
         (level.has_character_textures(), "character-textures-v1"),
         (level.has_mannequin_pins(), "miniature-pins-v1"),
-    ] {
-        if required
-            && !manifest
-                .required_capabilities
-                .iter()
-                .any(|entry| entry == capability)
-        {
-            return Err(format!("Map requires {capability}"));
-        }
-    }
-    Ok(())
+    ]
+    .into_iter()
+    .filter_map(|(required, capability)| required.then_some(capability))
 }

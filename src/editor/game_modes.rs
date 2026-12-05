@@ -146,7 +146,7 @@ impl App {
                 self.status = if enabled {
                     "Zombie Horde enabled with default round rules."
                 } else {
-                    "Zombie Horde disabled. Undo restores its round rules."
+                    "Zombie Horde disabled. Undo restores its rules and rewards."
                 }
                 .into();
             }
@@ -201,17 +201,69 @@ impl App {
                 self.changed();
                 self.status = "New walking mode: health off, no tools, 3.75 m/s. Undo restores the previous rules.".into();
             }
-            _ => return self.horde_spawn_action(action),
+            _ => return self.horde_authoring_action(action),
         }
         Ok(true)
     }
 
     #[expect(
         clippy::wildcard_enum_match_arm,
-        reason = "Only Horde spawn commands belong to this dispatcher."
+        reason = "Only Horde map authoring commands belong to this dispatcher."
     )]
-    fn horde_spawn_action(&mut self, action: Action) -> Result<bool, String> {
+    fn horde_authoring_action(&mut self, action: Action) -> Result<bool, String> {
         match action {
+            Action::AddHordeRewardSwitch => {
+                let doc = self.document.as_mut().ok_or("Open a project")?;
+                if !crate::engine::level::zombie_horde::enabled(doc.level()) {
+                    return Err("Enable Zombie Horde before placing reward switches".into());
+                }
+                let [x, _, z] = self.viewport.target();
+                self.selected = Some(doc.add_with_catalog(
+                    super::document::ObjectKind::Prop,
+                    [x, 1.2, z],
+                    Some(crate::engine::level::zombie_horde::SWITCH_MODEL),
+                    &self.catalog,
+                )?);
+                self.changed();
+                self.status =
+                    "Switch added at view centre. Choose a reward and use Move to mount it.".into();
+            }
+            Action::SetHordeReward(reward) => {
+                let Some(super::document::ObjectId::Prop(index)) = self.selected else {
+                    return Err("Select an unassigned Wall Light Switch".into());
+                };
+                if !self.editable(super::document::ObjectId::Prop(index)) {
+                    return Err("Show and unlock the switch before editing its reward".into());
+                }
+                self.document
+                    .as_mut()
+                    .ok_or("Open a project")?
+                    .set_horde_reward(index, reward)?;
+                self.changed();
+                self.status = if reward.is_some() {
+                    "Horde switch reward updated"
+                } else {
+                    "Horde reward removed"
+                }
+                .into();
+            }
+            Action::SelectHordeRewardSwitch(index) => {
+                let id = super::document::ObjectId::Prop(index);
+                let doc = self.document.as_ref().ok_or("Open a project")?;
+                if !crate::engine::level::zombie_horde::enabled(doc.level())
+                    || !self.editable(id)
+                    || !doc
+                        .level()
+                        .props
+                        .get(index)
+                        .is_some_and(crate::engine::level::zombie_horde::reward_switch_target)
+                {
+                    return Err("Select an unassigned Wall Light Switch".into());
+                }
+                self.selected = Some(id);
+                self.viewport.select(self.selected);
+                return self.component_action(Action::Components(ui::components::HORDE_ECONOMY));
+            }
             Action::HordeSpawnWindows { spawn, page } => {
                 self.popup = Some(super::actions::Popup::HordeSpawnWindows { spawn, page });
             }

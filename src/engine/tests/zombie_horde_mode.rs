@@ -44,6 +44,7 @@ fn zombie_horde_source_and_sidecar_round_trip() -> Result<(), String> {
         initial_health_hp: 12,
         health_increase_per_round_hp: 3,
         health_cap_hp: 30,
+        points_per_kill: 75,
     };
     let (_, level) = read_level_source(&with_mode(json!({"zombie_horde":authored}))?)?;
     let source = serde_json::to_vec(&level).map_err(|error| error.to_string())?;
@@ -72,6 +73,7 @@ fn zombie_horde_rejects_out_of_range_and_inconsistent_rules() -> Result<(), Stri
         ),
         (json!({"initial_health_hp":0_i32}), "health and cap"),
         (json!({"health_cap_hp":17_i32}), "health cannot exceed"),
+        (json!({"points_per_kill":0_i32}), "points per kill"),
         (
             json!({"health_increase_per_round_hp":1_001_i32}),
             "health increase",
@@ -92,5 +94,34 @@ fn zombie_horde_rejects_out_of_range_and_inconsistent_rules() -> Result<(), Stri
         ..ModeInfo::default()
     });
     assert!(GameMode::from_level(&in_memory).bytes().is_err());
+    Ok(())
+}
+
+// A priced switch has a runtime meaning in a Horde map. Recovering the same
+// switch at a different price must not silently replace that meaning.
+#[test]
+fn horde_reward_price_must_survive_source_and_runtime_recovery() -> Result<(), String> {
+    use crate::engine::level::zombie_horde::{requires_economy, same_authored_links};
+
+    let read = |price: u16| -> Result<LevelDef, String> {
+        let mut raw: Value = serde_json::from_str(LEGACY).map_err(|error| error.to_string())?;
+        let root = raw
+            .as_object_mut()
+            .ok_or("fixture source is not an object")?;
+        drop(root.insert("game_mode".into(), json!({"zombie_horde":{}})));
+        drop(root.insert(
+            "props".into(),
+            json!([{
+                "id":"reward", "model":"home:wall_switch", "x":1_u16, "y":1_u16, "z":1_u16,
+                "horde_reward":{"reward":"healing", "price":price}
+            }]),
+        ));
+        read_level_source(raw.to_string().as_bytes()).map(|(_, level)| level)
+    };
+    let original = read(75)?;
+    assert!(requires_economy(&original));
+    assert!(same_authored_links(&original, &read(75)?));
+    assert!(!same_authored_links(&original, &read(80)?));
+    assert!(read(0).is_err());
     Ok(())
 }

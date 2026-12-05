@@ -206,6 +206,11 @@ struct MotionLease {
 
 impl MemberWorld {
     pub(in crate::game) fn new(level: &LevelDef, lights: SharedLighting) -> Result<Self, String> {
+        if crate::engine::level::zombie_horde::enabled(level) {
+            return Err(
+                "Zombie Horde is solo only. LAN does not share its combat or rounds.".into(),
+            );
+        }
         let surfaces = LevelSurfaces::new(level);
         let mut items = BTreeMap::new();
         for ((index, prop), id) in level

@@ -3,7 +3,7 @@
 use super::*;
 use crate::engine::{
     collision::{WallAabb, index::CollisionIndex},
-    health::HealthAction,
+    health::{DamageTiming, HealthAction},
     nav::{NavMesh, reference_class},
     package::{collision::CompiledCollision, navigation::read_navigation},
 };
@@ -340,6 +340,129 @@ fn wait_for_spawn(
         }
     }
     Err("Zombie did not spawn within the test window".into())
+}
+
+// Use the existing tiny room to distinguish the killer from the player who
+// landed an earlier hit, and to exercise repeated contact before reaping.
+#[test]
+fn only_direct_lethal_hits_pay_once_and_a_retry_resets_points() -> Result<(), String> {
+    let (mut world, _, navigation) = fixture()?;
+    let floor = world.floor.clone();
+    let index = CollisionIndex::empty();
+    let ctx = round_context(&floor, &index, &navigation);
+    let mut boards = Boards::default();
+    let (first, _) = wait_for_spawn(&mut world, &ctx, &mut boards)?;
+    let player_hit = |entities: &mut EntityWorld, handle, hp| {
+        entities
+            .apply_player_hit(handle, hp, DamageTiming::Immediate)
+            .map_err(|error| error.to_string())
+    };
+    let _nonlethal = player_hit(&mut world, first, 5)?;
+    assert_eq!(world.horde_player_points(), Some(0));
+    let _companion_kill = world
+        .apply_pistol_hit(first)
+        .map_err(|error| error.to_string())?;
+    assert_eq!(world.horde_player_points(), Some(0));
+    let _reaped = world.tick_simulation(&ctx, true, None, Some(&mut boards));
+    let (second, _) = wait_for_spawn(&mut world, &ctx, &mut boards)?;
+    let _lethal = player_hit(&mut world, second, 7)?;
+    assert_eq!(world.horde_player_points(), Some(100));
+    assert!(player_hit(&mut world, second, 7)?.is_none());
+    let _next_round = world.tick_simulation(&ctx, true, None, Some(&mut boards));
+    assert_eq!(world.horde_round().map(|round| round.number), Some(2));
+    assert_eq!(world.horde_player_points(), Some(100));
+    world.reset_runtime();
+    assert_eq!(world.horde_player_points(), Some(0));
+    Ok(())
+}
+
+// Failure and repeated GPU replies must never charge the player twice or
+// leave an unusable actor behind. Reuse the tiny Horde fixture.
+#[test]
+fn robot_purchase_charges_only_after_render_admission() -> Result<(), String> {
+    let (mut world, _, navigation) = fixture()?;
+    let floor = world.floor.clone();
+    let index = CollisionIndex::empty();
+    let ctx = round_context(&floor, &index, &navigation);
+    let mut boards = Boards::default();
+    let (zombie, _) = wait_for_spawn(&mut world, &ctx, &mut boards)?;
+    let _kill = world
+        .apply_player_hit(zombie, 7, DamageTiming::Immediate)
+        .map_err(|error| error.to_string())?;
+    let start_purchase = |entities: &mut EntityWorld| {
+        entities
+            .stage_horde_robot(Vec3::new(0.0, 0.0, 5.0), 0.0, 25)
+            .map_err(PurchaseNotice::message)?;
+        entities
+            .commands
+            .iter()
+            .rev()
+            .find_map(|command| {
+                let WorldCommand::SpawnDynamic {
+                    entity,
+                    model: _,
+                    character_texture: _,
+                    position: _,
+                    yaw_degrees: _,
+                    scale: _,
+                } = command
+                else {
+                    return None;
+                };
+                entities.is_horde_reward_robot(*entity).then_some(*entity)
+            })
+            .ok_or("Missing robot render key")
+    };
+    let first = start_purchase(&mut world)?;
+    assert_eq!(world.horde_player_points(), Some(100));
+    assert!(world.finish_horde_robot_spawn(first, false));
+    assert!(world.handle_for_dynamic_key(first).is_none());
+    assert_eq!(world.horde_player_points(), Some(100));
+    let interrupted = start_purchase(&mut world)?;
+    // A same-frame transition can discard the renderer's spawn command.
+    let _discarded_commands = world.take_commands();
+    let _tick = world.tick_simulation(&ctx, true, None, Some(&mut boards));
+    assert!(world.handle_for_dynamic_key(interrupted).is_none());
+    assert_eq!(world.horde_player_points(), Some(100));
+    let second = start_purchase(&mut world)?;
+    assert!(world.finish_horde_robot_spawn(second, true));
+    assert!(!world.finish_horde_robot_spawn(second, true));
+    assert_eq!(world.horde_player_points(), Some(75));
+    let robot = world
+        .horde_robot_id()
+        .ok_or("Missing admitted robot")?
+        .to_owned();
+    assert_eq!(
+        start_purchase(&mut world),
+        Err(PurchaseNotice::RobotAlreadyActive.message())
+    );
+    assert_eq!(world.horde_robot_id(), Some(robot.as_str()));
+    assert_eq!(world.horde_player_points(), Some(75));
+    let deceased = world
+        .handle_for_dynamic_key(second)
+        .ok_or("Missing current robot")?;
+    let _damage = world
+        .apply_entity_health(deceased, HealthAction::Damage { hp: 12 })
+        .map_err(|error| error.to_string())?;
+    let replacement = start_purchase(&mut world)?;
+    let _discarded_replacement = world.take_commands();
+    let _replacement_tick = world.tick_simulation(&ctx, true, None, Some(&mut boards));
+    assert!(world.handle_for_dynamic_key(replacement).is_none());
+    assert_eq!(world.handle_for_dynamic_key(second), Some(deceased));
+    assert_eq!(world.horde_player_points(), Some(75));
+    let admitted_replacement = start_purchase(&mut world)?;
+    assert_eq!(
+        world.retire_horde_robot_for_replacement(),
+        Some((second, robot))
+    );
+    assert!(world.finish_horde_robot_spawn(admitted_replacement, true));
+    assert_eq!(world.horde_player_points(), Some(50));
+    world.reset_runtime();
+    assert_eq!(world.horde_player_points(), Some(0));
+    assert!(world.horde_robot_id().is_none());
+    assert!(world.handle_for_dynamic_key(second).is_none());
+    assert!(world.handle_for_dynamic_key(admitted_replacement).is_none());
+    Ok(())
 }
 
 // The route tests do not clear a quota or measure later-wave locomotion.

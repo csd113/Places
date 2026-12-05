@@ -417,17 +417,17 @@ impl EntityWorld {
             }
         }
     }
-    fn combat_position(&self, id: &str) -> Option<Vec3> {
+    pub(super) fn combat_position(&self, id: &str) -> Option<Vec3> {
         self.components
             .transforms
             .get(self.handle_of(id)?)
             .map(|t| t.position)
     }
-    fn combat_has_hp(&self, id: &str) -> bool {
+    pub(super) fn combat_has_hp(&self, id: &str) -> bool {
         self.entity_health(id)
             .is_some_and(|health| !health.is_dead())
     }
-    fn combat_alive(&mut self, actor: &mut Actor, delta: f32) -> bool {
+    pub(super) fn combat_alive(&mut self, actor: &mut Actor, delta: f32) -> bool {
         actor.advance_cooldown(delta);
         if actor.dead {
             return false;
@@ -486,7 +486,7 @@ impl EntityWorld {
         for robot in &mut encounter.robots {
             // Zombie contacts may have killed this companion after its cooldown update.
             if !robot.dead && self.combat_has_hp(&robot.id) {
-                self.advance_companion(robot, &encounter.zombies, ctx);
+                self.advance_companion(robot, encounter.zombies.iter(), ctx);
             }
         }
     }
@@ -515,12 +515,16 @@ impl EntityWorld {
             ctx,
         );
     }
-    fn advance_companion(&mut self, robot: &mut Actor, zombies: &[Actor], ctx: &WorldContext<'_>) {
+    pub(super) fn advance_companion<'a>(
+        &mut self,
+        robot: &mut Actor,
+        zombies: impl Iterator<Item = &'a Actor>,
+        ctx: &WorldContext<'_>,
+    ) {
         let Some(position) = self.combat_position(&robot.id) else {
             return;
         };
         let target = zombies
-            .iter()
             .filter(|z| !z.dead && self.combat_has_hp(&z.id))
             .filter_map(|z| self.combat_position(&z.id).map(|p| (z, p)))
             .min_by(|(a, pa), (b, pb)| {
@@ -687,7 +691,6 @@ impl EntityWorld {
     }
     pub(super) fn encounter_pose(&self, id: &str, speed_mps: f32) -> Option<PoseCue> {
         let e = self.encounter.as_ref()?;
-        let moving = speed_mps > 0.01;
         if let Some(zombie) = e.zombies.iter().find(|z| z.id == id && !z.dead) {
             return Some(PoseCue::ZombieGait {
                 speed_mps,
@@ -695,13 +698,17 @@ impl EntityWorld {
                 flinch_progress: self.zombie_flinch_progress(id),
             });
         }
-        let robot = e
-            .robots
-            .iter()
-            .find(|a| a.id == id && !a.dead && !self.npc_has_pistol(id))?;
+        let robot = e.robots.iter().find(|a| a.id == id)?;
+        self.companion_pose(robot, speed_mps)
+    }
+
+    pub(super) fn companion_pose(&self, robot: &Actor, speed_mps: f32) -> Option<PoseCue> {
+        if robot.dead || !self.combat_has_hp(&robot.id) || self.npc_has_pistol(&robot.id) {
+            return None;
+        }
         let Some(swing) = robot.swing.as_ref() else {
             return Some(PoseCue::Gait {
-                name: if moving {
+                name: if speed_mps > 0.01 {
                     "crowbar_run"
                 } else {
                     "crowbar_idle"
@@ -748,6 +755,9 @@ impl EntityWorld {
     }
     #[must_use]
     pub fn companion_tool_id(&self, index: u8) -> Option<&str> {
+        if index == MAX_COMPANIONS {
+            return self.horde_robot_id();
+        }
         self.encounter
             .as_ref()?
             .robots
@@ -793,6 +803,13 @@ impl Actor {
     pub(super) fn advance_cooldown(&mut self, delta: f32) {
         self.cooldown = (self.cooldown - delta).max(0.0);
         self.contact_this_tick = false;
+    }
+
+    pub(super) fn set_robot_target(&mut self, target: &HealthTarget) {
+        self.target_robot = match target {
+            HealthTarget::Player => None,
+            HealthTarget::Entity { id } => Some(id.clone()),
+        };
     }
 
     pub(super) fn smack_progress(&self) -> Option<f32> {

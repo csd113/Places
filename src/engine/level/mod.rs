@@ -6905,6 +6905,9 @@ pub struct PropDef {
     /// keeps its requested pattern while power is off; restoring power resumes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub light_switch: Option<String>,
+    /// A wall switch available for purchases while this map runs Zombie Horde.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub horde_reward: Option<zombie_horde::RewardSwitch>,
     /// Optional explicit box extents [width, height, depth] in metres, overriding the catalog entry.
     #[serde(default)]
     pub size: Option<[f32; 3]>,

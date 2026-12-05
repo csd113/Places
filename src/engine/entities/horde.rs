@@ -1,5 +1,8 @@
 //! Exact exterior locomotion and single-owner window traversal for Zombie Horde.
 
+mod rewards;
+pub use rewards::PurchaseNotice;
+
 use std::collections::BTreeMap;
 
 use glam::{Vec3, Vec3Swizzles};
@@ -24,7 +27,8 @@ use crate::engine::{
     level::{
         ComponentDef, LevelDef,
         zombie_horde::{
-            CLAMBER_CLIP, LAND_CLIP, Passage, SpawnRoute, ZOMBIE_MODEL, ZOMBIE_TEXTURE,
+            CLAMBER_CLIP, LAND_CLIP, Passage, RewardSwitch, SpawnRoute, ZOMBIE_MODEL,
+            ZOMBIE_TEXTURE,
         },
     },
     nav::NavAgentProfile,
@@ -81,6 +85,11 @@ pub(super) struct Horde {
     next_entity: u64,
     spawned: u16,
     killed: u16,
+    player_points: u32,
+    reward_switches: BTreeMap<String, RewardSwitch>,
+    robot: Option<rewards::Robot>,
+    pending_robot: Option<rewards::PendingRobot>,
+    purchase_notice: Option<(PurchaseNotice, f32)>,
     blocked: u16,
     boards_released: u16,
     last_board: Option<u64>,
@@ -199,6 +208,16 @@ impl EntityWorld {
             next_entity: 0,
             spawned: 0,
             killed: 0,
+            player_points: 0,
+            reward_switches: level
+                .prop_instance_ids()
+                .into_iter()
+                .zip(&level.props)
+                .filter_map(|(id, prop)| Some((id, prop.horde_reward?)))
+                .collect(),
+            robot: None,
+            pending_robot: None,
+            purchase_notice: None,
             blocked: 0,
             boards_released: 0,
             last_board: None,
@@ -220,6 +239,12 @@ impl EntityWorld {
             horde.next_spawn = 0;
             horde.spawned = 0;
             horde.killed = 0;
+            horde.player_points = 0;
+            if let Some(robot) = horde.robot.take() {
+                let _removed = self.despawn_handle(robot.handle);
+            }
+            horde.cancel_unconfirmed_robot(self);
+            horde.purchase_notice = None;
             horde.blocked = 0;
             horde.boards_released = 0;
             horde.last_board = None;
@@ -239,6 +264,42 @@ impl EntityWorld {
             defeated: horde.killed,
             stalled: horde.failure.is_some(),
         })
+    }
+
+    pub(crate) fn horde_player_points(&self) -> Option<u32> {
+        self.horde.as_ref().map(|horde| horde.player_points)
+    }
+
+    pub(crate) fn horde_reward_at(&self, index: usize) -> Option<RewardSwitch> {
+        let item = self.interactables().get(index)?;
+        self.horde.as_ref()?.reward_switches.get(&item.id).copied()
+    }
+
+    pub(super) fn install_horde_reward_interaction(
+        &mut self,
+        handle: EntityHandle,
+        reward: RewardSwitch,
+    ) {
+        let _previous = self.components.interactables.insert(
+            handle,
+            super::InteractableComponent {
+                prompt: reward.prompt(),
+                reach: crate::engine::interact::DEFAULT_INTERACTION_REACH_M,
+                enabled: true,
+                label: None,
+                label_visible: false,
+            },
+        );
+    }
+
+    pub(super) fn credit_horde_player_kill(&mut self, handle: EntityHandle) {
+        if let Some(horde) = &mut self.horde
+            && horde.zombies.iter().any(|zombie| zombie.handle == handle)
+        {
+            horde.player_points = horde
+                .player_points
+                .saturating_add(u32::from(horde.rules.points_per_kill));
+        }
     }
 
     pub(crate) const fn set_horde_character_slot(&mut self, available: bool) {
@@ -320,6 +381,7 @@ impl EntityWorld {
         let Some(mut horde) = self.horde.take() else {
             return false;
         };
+        horde.cancel_unconfirmed_robot(self);
         horde.tick(self, ctx, boards);
         self.horde = Some(horde);
         true
@@ -411,6 +473,11 @@ impl EntityWorld {
     }
 
     pub(super) fn horde_pose(&self, handle: EntityHandle, speed_mps: f32) -> Option<PoseCue> {
+        if let Some(robot) = self.horde.as_ref()?.robot.as_ref()
+            && robot.handle == handle
+        {
+            return self.companion_pose(&robot.actor, speed_mps);
+        }
         let zombie = self
             .horde
             .as_ref()?
@@ -452,6 +519,12 @@ impl EntityWorld {
             "speed_mps": horde.speed(),
             "health_hp": horde.health(),
             "killed": horde.killed,
+            "player_points": horde.player_points,
+            "purchase": horde.purchase_notice.map(|(notice, _)| notice.message()),
+            "robot": horde.robot.as_ref().map(|robot| serde_json::json!({
+                "id": robot.actor.id, "admitted": true,
+                "health": self.health_for_handle(robot.handle),
+            })),
             "blocked": horde.blocked,
             "boards_released": horde.boards_released,
             "last_board": horde.last_board.map(|key| key.to_string()),
@@ -536,7 +609,9 @@ impl Horde {
         ctx: &WorldContext<'_>,
         boards: &mut dyn EntryBoards,
     ) {
+        self.tick_purchase_notice(ctx.delta_seconds);
         self.reap_defeats(entities);
+        let robot = self.robot.as_ref().and_then(|robot| robot.target(entities));
         if self.failure.is_none()
             && self.spawned == self.rules.zombies_per_round
             && self.killed == self.spawned
@@ -581,6 +656,7 @@ impl Horde {
                 route,
                 window,
                 speed,
+                robot,
             );
             match (
                 was_clambering,
@@ -614,6 +690,7 @@ impl Horde {
             zombie.release_window(&self.routes, &mut self.windows);
             false
         });
+        self.advance_robot(entities, ctx);
         self.try_spawn(entities, &bodies, ctx.delta_seconds);
     }
 
@@ -718,6 +795,7 @@ impl Zombie {
         route: &Route,
         window: &mut Window,
         speed: f32,
+        robot: Option<(&str, Vec3)>,
     ) -> Option<u64> {
         let transform = entities.components.transforms.get(self.handle).copied()?;
         self.outside_speed = 0.0;
@@ -725,12 +803,22 @@ impl Zombie {
         let (position, yaw) = match self.phase {
             Phase::Pursuit => {
                 self.actor.advance_cooldown(ctx.delta_seconds);
+                let nearby_robot = robot.filter(|(id, position)| {
+                    entities.combat_has_hp(id)
+                        && transform.position.distance_squared(*position)
+                            < transform.position.distance_squared(ctx.feet)
+                });
+                let (target, goal) = nearby_robot
+                    .map_or((HealthTarget::Player, ctx.feet), |(id, goal)| {
+                        (HealthTarget::Entity { id: id.into() }, goal)
+                    });
+                self.actor.set_robot_target(&target);
                 entities.zombie_combat(
                     &mut self.actor,
                     transform.position,
-                    ctx.feet,
+                    goal,
                     speed,
-                    HealthTarget::Player,
+                    target,
                     ctx,
                 );
                 return None;
