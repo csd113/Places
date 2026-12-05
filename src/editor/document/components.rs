@@ -19,6 +19,7 @@ pub enum Target {
     Tools,
     GameMode,
     ZombieHorde,
+    HordeReward,
     Spawn,
     Defaults,
     Presentation,
@@ -115,6 +116,9 @@ impl Document {
             Target::Tools => self.raw().get("tools"),
             Target::GameMode => self.raw().get("game_mode"),
             Target::ZombieHorde => self.raw().pointer("/game_mode/zombie_horde"),
+            Target::HordeReward => self
+                .component_object(id)
+                .and_then(|object| object.get("horde_reward")),
             Target::Spawn => self.raw().get("spawn"),
             Target::Defaults => self.raw().get("defaults"),
             Target::Presentation => self
@@ -149,6 +153,11 @@ impl Document {
     ) -> Result<(), String> {
         if field.key == "checkpoint_name" {
             return self.set_checkpoint_name(id, text);
+        }
+        if field.target == Target::HordeReward
+            && !crate::engine::level::zombie_horde::enabled(self.level())
+        {
+            return Err("Enable Zombie Horde before editing reward switches".into());
         }
         let value = values::parse(field, text)?;
         if field.target == Target::NewState {
@@ -209,6 +218,7 @@ impl Document {
             Target::Fog => atmosphere_record(&mut raw, "fog")?,
             Target::Identity
             | Target::Object
+            | Target::HordeReward
             | Target::Physics
             | Target::Filter
             | Target::Component(_)

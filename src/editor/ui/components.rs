@@ -12,6 +12,9 @@ use crate::editor::document::{Document, ObjectId};
 use crate::engine::render::Vertex;
 use serde_json::Value;
 
+pub(in crate::editor) const HORDE_ECONOMY: usize = 24;
+const HORDE_SWITCHES: usize = 25;
+
 pub(in crate::editor) fn draw(
     app: &App,
     vertices: &mut Vec<Vertex>,
@@ -36,6 +39,9 @@ pub(in crate::editor) fn draw(
         21 => horde(app, doc, vertices, hits),
         horde_windows::PAGE => horde_windows::draw(app.selected, doc, vertices, hits, offset),
         horde_spawns::PAGE => horde_spawns::draw(doc, vertices, hits, offset),
+        HORDE_ECONOMY | HORDE_SWITCHES => {
+            horde_economy_pages(app, doc, vertices, hits, section, offset);
+        }
         _ => {
             let object = if section == 20 {
                 doc.pistol_component_object(id)
@@ -67,6 +73,7 @@ pub(in crate::editor) fn draw(
                     | Target::Tools
                     | Target::GameMode
                     | Target::ZombieHorde
+                    | Target::HordeReward
                     | Target::Map
                     | Target::Spawn
                     | Target::Defaults
@@ -149,7 +156,8 @@ fn section_back(vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>, section: usize)
     if section != 0 {
         let (label, parent) = match section {
             14 | 16 | 18 | 19 | 21 => ("< Modes", 17),
-            horde_windows::PAGE | horde_spawns::PAGE => ("< Horde", 21),
+            horde_windows::PAGE | horde_spawns::PAGE | HORDE_ECONOMY => ("< Horde", 21),
+            HORDE_SWITCHES => ("< Economy", HORDE_ECONOMY),
             _ => ("< Sections", 0),
         };
         button(
@@ -176,7 +184,7 @@ fn horde(app: &App, doc: &Document, vertices: &mut Vec<Vertex>, hits: &mut Vec<H
     button(
         vertices,
         hits,
-        [313.0, 182.0, 67.0, 10.0],
+        [313.0, 187.0, 67.0, 8.0],
         "Spawns >",
         Action::Components(horde_spawns::PAGE),
         enabled || !doc.level().zombie_horde_spawns.is_empty(),
@@ -197,6 +205,14 @@ fn horde(app: &App, doc: &Document, vertices: &mut Vec<Vertex>, hits: &mut Vec<H
         for (row, field) in fields::horde().into_iter().enumerate() {
             field_row(app, vertices, hits, field, row, 97.0, 240.0);
         }
+        button(
+            vertices,
+            hits,
+            [236.0, 187.0, 73.0, 8.0],
+            "Economy >",
+            Action::Components(HORDE_ECONOMY),
+            true,
+        );
         text(
             vertices,
             if doc.level().health.enabled {
@@ -205,7 +221,7 @@ fn horde(app: &App, doc: &Document, vertices: &mut Vec<Vertex>, hits: &mut Vec<H
                 "Enable health in Game Modes > Health to play."
             },
             140.0,
-            191.0,
+            199.0,
             MUTED,
             62,
         );
@@ -219,6 +235,160 @@ fn horde(app: &App, doc: &Document, vertices: &mut Vec<Vertex>, hits: &mut Vec<H
             62,
         );
     }
+}
+
+fn horde_economy_pages(
+    app: &App,
+    doc: &Document,
+    v: &mut Vec<Vertex>,
+    hits: &mut Vec<Hit>,
+    section: usize,
+    offset: usize,
+) {
+    if crate::engine::level::zombie_horde::enabled(doc.level()) {
+        if section == HORDE_ECONOMY {
+            horde_economy(app, doc, v, hits);
+        } else {
+            horde_switches(app, doc, v, hits, offset);
+        }
+    }
+}
+
+fn horde_economy(app: &App, doc: &Document, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+    use crate::engine::level::zombie_horde::{Reward, reward_switch_target};
+
+    field_row(app, v, hits, fields::horde_kill_points(), 0, 97.0, 240.0);
+    button(
+        v,
+        hits,
+        [294.0, 83.0, 86.0, 10.0],
+        "Add wall switch",
+        Action::AddHordeRewardSwitch,
+        true,
+    );
+    button(
+        v,
+        hits,
+        [199.0, 83.0, 90.0, 10.0],
+        "Choose switch >",
+        Action::Components(HORDE_SWITCHES),
+        true,
+    );
+    let Some((index, prop)) = app.selected.and_then(|selected| {
+        let ObjectId::Prop(index) = selected else {
+            return None;
+        };
+        if !app.editable(selected) {
+            return None;
+        }
+        doc.level()
+            .props
+            .get(index)
+            .filter(|prop| reward_switch_target(prop))
+            .map(|prop| (index, prop))
+    }) else {
+        text(
+            v,
+            "Choose an existing wall switch or add one.",
+            140.0,
+            116.0,
+            MUTED,
+            64,
+        );
+        return;
+    };
+    let id = prop.id.as_deref().unwrap_or("Wall switch");
+    text(
+        v,
+        &format!("Selected switch {} | {id}", index.saturating_add(1)),
+        140.0,
+        113.0,
+        INK,
+        65,
+    );
+    let selected = prop.horde_reward.map(|switch| switch.reward);
+    for (x, reward) in [
+        (140.0, Reward::Ammo),
+        (220.0, Reward::Healing),
+        (300.0, Reward::Robot),
+    ] {
+        let label = if selected == Some(reward) {
+            format!("[{}]", reward.name())
+        } else {
+            reward.name().into()
+        };
+        button(
+            v,
+            hits,
+            [x, 128.0, 78.0, 12.0],
+            &label,
+            Action::SetHordeReward(Some(reward)),
+            selected != Some(reward),
+        );
+    }
+    if selected.is_some() {
+        field_row(app, v, hits, fields::horde_reward_price(), 0, 144.0, 240.0);
+        button(
+            v,
+            hits,
+            [140.0, 161.0, 112.0, 12.0],
+            "Remove reward",
+            Action::SetHordeReward(None),
+            true,
+        );
+    }
+}
+
+fn horde_switches(
+    app: &App,
+    doc: &Document,
+    v: &mut Vec<Vertex>,
+    hits: &mut Vec<Hit>,
+    offset: usize,
+) {
+    const PER_PAGE: usize = 5;
+    let eligible = doc
+        .level()
+        .props
+        .iter()
+        .enumerate()
+        .filter(|(index, prop)| {
+            app.editable(ObjectId::Prop(*index))
+                && crate::engine::level::zombie_horde::reward_switch_target(prop)
+        });
+    let count = eligible.clone().count();
+    if count == 0 {
+        text(
+            v,
+            "Add a wall switch from Economy.",
+            140.0,
+            103.0,
+            MUTED,
+            64,
+        );
+        return;
+    }
+    let pages = count.div_ceil(PER_PAGE);
+    let page = offset.min(pages.saturating_sub(1));
+    for ((index, prop), y) in eligible
+        .skip(page.saturating_mul(PER_PAGE))
+        .take(PER_PAGE)
+        .zip([97.0, 113.0, 129.0, 145.0, 161.0])
+    {
+        let reward = prop
+            .horde_reward
+            .map_or("No reward", |switch| switch.reward.name());
+        let id = prop.id.as_deref().unwrap_or("Wall switch");
+        button(
+            v,
+            hits,
+            [140.0, y, 240.0, 13.0],
+            &format!("{} | {reward} | {id}", index.saturating_add(1)),
+            Action::SelectHordeRewardSwitch(index),
+            true,
+        );
+    }
+    pagination(v, hits, HORDE_SWITCHES, page, pages);
 }
 
 fn health_navigation(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>, section: usize) {
@@ -322,6 +492,8 @@ const fn section_title(section: usize) -> &'static str {
         21 => "ZOMBIE HORDE",
         horde_windows::PAGE => "HORDE WINDOW ENTRIES",
         horde_spawns::PAGE => "HORDE SPAWNS",
+        HORDE_ECONOMY => "HORDE ECONOMY",
+        HORDE_SWITCHES => "HORDE WALL SWITCHES",
         11 => "CHOOSE STATE CONDITION",
         12 => "ATTACHED SOURCE",
         13 => "NPC ITEM HANDOFF",
@@ -650,6 +822,9 @@ pub(in crate::editor) fn draw_text(
                 Kind::Text => "Empty clears an optional value. Cmd/Ctrl A clears.",
                 Kind::WholeNumber | Kind::Number if field.target == Target::ZombieHorde => {
                     fields::horde_hint(field.key)
+                }
+                Kind::WholeNumber if field.target == Target::HordeReward => {
+                    "Enter a price from 1 to 65535 points."
                 }
                 Kind::WholeNumber => "Whole HP: maximum > 0; starting health <= maximum.",
                 Kind::Number | Kind::Bool | Kind::Choice(_) => {

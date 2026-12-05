@@ -10,7 +10,7 @@ use glam::{Mat4, Quat, Vec3};
 const KEY: u64 = u64::MAX - 1030;
 
 pub fn clear(renderer: &mut Renderer) {
-    for index in 0..MAX_COMPANIONS {
+    for index in 0..=MAX_COMPANIONS {
         let _removed = renderer.despawn_runtime_model(KEY.saturating_sub(u64::from(index)));
     }
 }
@@ -18,7 +18,7 @@ pub fn clear(renderer: &mut Renderer) {
 /// # Errors
 /// Reports an unavailable model, socket or dynamic-scene allocation.
 pub fn sync(world: &EntityWorld, renderer: &mut Renderer) -> Result<(), String> {
-    for index in 0..MAX_COMPANIONS {
+    for index in 0..=MAX_COMPANIONS {
         let key = KEY.saturating_sub(u64::from(index));
         if let Some(id) = world.companion_tool_id(index) {
             sync_tool(renderer, key, id)?;

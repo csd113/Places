@@ -300,6 +300,25 @@ floor/ceiling carriers for context. Visibility/isolation is session-only; Show a
 restores it. Selected-object locks persist through save/reopen and undo/redo.
 Locked objects can still be selected/framed, and block indirect attachment edits.
 
+### Zombie Horde economy
+
+Open **Game Modes > Zombie Horde > Economy**. Set **Points per kill** to
+change the 100-point default for a direct player kill. Companion kills count
+toward the round. A new run starts at zero points.
+
+Use **Add wall switch** to place a switch at the viewport centre, or **Choose
+switch** to select an existing unassigned Wall Light Switch. Select **Ammo**,
+**Healing**, or **Friendly robot**, then set **Price (points)**. Use the normal
+**Move** tool to mount the switch. Ammo switches require the starter pistol
+under **Game Modes > Tools**. Disabling Horde clears its reward assignments.
+Undo restores the assignments and mode settings.
+
+Aim at a switch to see its price and press **Interact** to buy. Ammo refills
+the reserve to one spare magazine. Healing restores missing health. A friendly
+robot spawns in clear space near the buyer and helps fight zombies. The game
+charges only for rewards it can deliver, and a second robot purchase is refused
+while the current robot lives. Zombie Horde currently runs solo.
+
 ### Zombie Horde windows and spawns
 
 Open **Tools > Project / export > Game Modes > Zombie Horde** to enable the mode.

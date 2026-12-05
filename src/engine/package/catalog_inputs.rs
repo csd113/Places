@@ -176,6 +176,9 @@ fn add_mechanism_entries(level: &LevelDef, pending: &mut BTreeSet<String>) {
     if zombie_horde::enabled(level) {
         pending
             .extend([zombie_horde::ZOMBIE_MODEL, zombie_horde::ZOMBIE_TEXTURE].map(str::to_owned));
+        if zombie_horde::robot_rewards(level) {
+            let _added = pending.insert(zombie_horde::ROBOT_TEXTURE.into());
+        }
     }
 }
 

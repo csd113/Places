@@ -17,6 +17,13 @@ enum Target {
 }
 
 impl Session {
+    pub(in crate::editor) fn reward_prompt(&self) -> Option<&str> {
+        let Some(Target::World(index)) = self.target() else {
+            return None;
+        };
+        let _reward = self.game.entities().horde_reward_at(index)?;
+        self.game.interaction_prompt(index)
+    }
     fn target(&self) -> Option<Target> {
         let eye = self.game.player_position;
         let direction = self.game.view_direction();
@@ -117,6 +124,9 @@ impl Session {
                 .into();
             }
             Some(Target::World(index)) => {
+                if self.game.try_horde_purchase(index) {
+                    return Ok(());
+                }
                 if let Some(report) = self.game.dispatch_interaction_at(Some(index)) {
                     self.status = format!(
                         "Used object: {} action(s), {} door(s), {} light(s)",
@@ -241,18 +251,7 @@ impl Session {
             }
             WorldCommand::SetWaterEnabled { index, enabled } => self.game.set_water_enabled(usize::try_from(index).map_err(|error| error.to_string())?, enabled),
             WorldCommand::SpawnDynamic { entity, model, character_texture, position, yaw_degrees, scale } => {
-                if self.game.entities().is_horde_spawn(entity)
-                    && renderer.character_count() >= crate::engine::render::MAX_CHARACTERS
-                {
-                    let _deferred = self.game.entities_mut()
-                        .reject_horde_spawn(entity, SpawnRejection::CharacterBudget);
-                    return Ok(());
-                }
-                if let Err(error) = self.spawn_dynamic(entity, &model, character_texture.as_deref(), position.to_array(), yaw_degrees, scale, renderer)
-                    && !self.game.entities_mut().reject_horde_spawn(entity, SpawnRejection::RenderAdmission)
-                {
-                    return Err(error);
-                }
+                self.apply_dynamic_spawn(entity, &model, character_texture.as_deref(), position.to_array(), yaw_degrees, scale, renderer)?;
             }
             WorldCommand::DespawnDynamic { entity, instance_id } => {
                 let _removed_ragdoll = self.physics.world.remove_ragdoll(&instance_id);
@@ -308,6 +307,50 @@ impl Session {
 
     #[expect(
         clippy::too_many_arguments,
+        reason = "The spawn command supplies a complete render transform and appearance."
+    )]
+    fn apply_dynamic_spawn(
+        &mut self,
+        entity: u64,
+        model: &str,
+        texture: Option<&str>,
+        position: [f32; 3],
+        yaw: f32,
+        scale: f32,
+        renderer: &mut Renderer,
+    ) -> Result<(), String> {
+        let reward_robot =
+            self.game
+                .prepare_horde_robot_render(entity, renderer, &mut self.physics.world);
+        if (reward_robot || self.game.entities().is_horde_spawn(entity))
+            && !crate::game::zombie_horde::admits_horde_character(renderer, reward_robot)
+        {
+            let entities = self.game.entities_mut();
+            if !entities.finish_horde_robot_spawn(entity, false) {
+                let _deferred =
+                    entities.reject_horde_spawn(entity, SpawnRejection::CharacterBudget);
+            }
+            return Ok(());
+        }
+        let spawned = self.spawn_dynamic(entity, model, texture, position, yaw, scale, renderer);
+        if reward_robot {
+            let _settled = self
+                .game
+                .entities_mut()
+                .finish_horde_robot_spawn(entity, spawned.is_ok());
+        } else if let Err(error) = spawned
+            && !self
+                .game
+                .entities_mut()
+                .reject_horde_spawn(entity, SpawnRejection::RenderAdmission)
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
         reason = "The typed spawn command supplies its complete bounded transform and appearance to the shared renderer."
     )]
     fn spawn_dynamic(
@@ -330,10 +373,14 @@ impl Session {
                 .spawn_runtime_character(id, model, position, yaw, scale)
                 .is_ok()
         {
-            renderer.set_runtime_character_texture(id, texture)?;
+            if let Err(error) = renderer.set_runtime_character_texture(id, texture) {
+                let _removed = renderer.despawn_runtime_character(id);
+                return Err(error);
+            }
             return Ok(());
         }
         if !self.game.entities().is_horde_spawn(key)
+            && !self.game.entities().is_horde_reward_robot(key)
             && renderer.spawn_runtime_model(key, model, position, yaw, scale)
         {
             Ok(())
