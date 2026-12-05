@@ -2,17 +2,19 @@
 
 use std::collections::BTreeMap;
 
+use glam::Vec3;
+
 use super::Game;
 use crate::engine::{
     ai::AiState,
     collision::{WallAabb, ray_aabb_entry},
     entities::{
         EntityWorld,
-        horde::{Clearance, EntryBoards},
+        horde::{Clearance, EntryBoards, PurchaseNotice},
     },
     level::{
         LevelDef,
-        zombie_horde::{self, BOARD_MODEL, MountedBoard, Passage},
+        zombie_horde::{self, BOARD_MODEL, MountedBoard, Passage, Reward},
     },
     physics::{ItemWorld, PICKUP_REACH, PlayerContext},
     props::PropAssets,
@@ -25,14 +27,26 @@ use crate::engine::{
 mod tests;
 
 pub(crate) fn validate_character_capacity(level: &LevelDef, placed: usize) -> Result<(), String> {
-    // The local player's model occupies a runtime slot even in first person.
-    let max_placed = MAX_CHARACTERS.saturating_sub(2);
-    if zombie_horde::enabled(level) && placed > max_placed {
+    if !zombie_horde::enabled(level) {
+        return Ok(());
+    }
+    // The player and companion can both stay alive between waves.
+    let robot = zombie_horde::robot_rewards(level);
+    let max_placed = MAX_CHARACTERS.saturating_sub(if robot { 3 } else { 2 });
+    if placed > max_placed {
+        let additional = if robot { " and one friendly robot" } else { "" };
         return Err(format!(
-            "Zombie Horde needs character slots for the player and at least one zombie. Reduce animated placements from {placed} to {max_placed} or fewer."
+            "Zombie Horde needs character slots for the player, at least one zombie{additional}. Reduce animated placements from {placed} to {max_placed} or fewer."
         ));
     }
     Ok(())
+}
+
+pub(crate) fn admits_horde_character(renderer: &Renderer, reward_robot: bool) -> bool {
+    renderer
+        .character_count()
+        .saturating_add(usize::from(reward_robot))
+        < MAX_CHARACTERS
 }
 
 /// Authored mount identity and geometry. `ItemWorld` owns each persistent body
@@ -260,11 +274,135 @@ impl Game {
 
     pub(crate) fn horde_status_label(&self) -> Option<String> {
         let round = self.world.horde_round()?;
+        let points = self.world.horde_player_points()?;
         let state = if round.stalled { " | STALLED" } else { "" };
         Some(format!(
-            "ROUND {} | {}/{} DEFEATED{state}",
+            "ROUND {} | {}/{} DEFEATED{state} | {points} POINTS",
             round.number, round.defeated, round.total
         ))
+    }
+
+    pub(crate) fn horde_purchase_message(&self) -> Option<&'static str> {
+        self.world
+            .horde_purchase_notice()
+            .map(PurchaseNotice::message)
+    }
+
+    pub(crate) fn prepare_horde_robot_render(
+        &mut self,
+        entity: u64,
+        renderer: &mut Renderer,
+        items: &mut ItemWorld,
+    ) -> bool {
+        if !self.world.is_horde_reward_robot(entity) {
+            return false;
+        }
+        if let Some((key, id)) = self.world.retire_horde_robot_for_replacement() {
+            let _model = renderer.despawn_runtime_model(key);
+            let _ragdoll = items.remove_ragdoll(&id);
+            let _character = renderer.despawn_runtime_character(&id);
+        }
+        true
+    }
+
+    pub(super) fn append_horde_hud(&self, vertices: &mut Vec<Vertex>) {
+        if let Some(status) = self.horde_status_label() {
+            super::ui::draw_text(vertices, &status, 12.0, 12.0, 0.85, [1.0; 3]);
+        }
+        if let Some(message) = self.horde_purchase_message() {
+            super::ui::draw_text(vertices, message, 12.0, 25.0, 0.85, [1.0; 3]);
+        }
+    }
+
+    /// Handles only the native aiming path's selected switch. Other world
+    /// interactions continue through the authored event dispatcher.
+    pub(crate) fn try_horde_purchase(&mut self, index: usize) -> bool {
+        let Some(switch) = self.world.horde_reward_at(index) else {
+            return false;
+        };
+        if self.player_is_dead() || self.noclip_enabled() {
+            return true;
+        }
+        let purchase = self
+            .world
+            .horde_purchase_balance(switch)
+            .and_then(|balance| {
+                match switch.reward {
+                    Reward::Ammo => self.buy_horde_ammo()?,
+                    Reward::Healing => self.buy_horde_healing()?,
+                    Reward::Robot => {
+                        let (position, yaw) = self
+                            .horde_robot_spawn()
+                            .ok_or(PurchaseNotice::RobotUnavailable)?;
+                        self.world.stage_horde_robot(position, yaw, switch.price)?;
+                        return Ok(None);
+                    }
+                }
+                Ok(Some(balance))
+            });
+        match purchase {
+            Ok(Some(balance)) => self
+                .world
+                .finish_horde_purchase(PurchaseNotice::Bought(switch.reward), Some(balance)),
+            Ok(None) => {} // The spawn command will confirm or roll back the purchase.
+            Err(notice) => self.world.finish_horde_purchase(notice, None),
+        }
+        true
+    }
+
+    fn buy_horde_ammo(&mut self) -> Result<(), PurchaseNotice> {
+        use crate::engine::rules::pistol::AmmoMode;
+        self.reconcile_tools();
+        if !self.world.tool_settings().pistol || self.tools.pistol.readout().mode != AmmoMode::Off {
+            return Err(PurchaseNotice::AmmoUnavailable);
+        }
+        self.tools
+            .pistol
+            .refill_starter_reserve()
+            .then_some(())
+            .ok_or(PurchaseNotice::AmmoFull)
+    }
+
+    fn buy_horde_healing(&mut self) -> Result<(), PurchaseNotice> {
+        use crate::engine::health::{HealthAction, HealthTarget};
+        let previous = self.player_health().current_hp();
+        let missing = self.player_health().max_hp().saturating_sub(previous);
+        if missing == 0 {
+            return Err(PurchaseNotice::HealthFull);
+        }
+        self.apply_health_action(&HealthTarget::Player, HealthAction::Heal { hp: missing })
+            .map_err(|_error| PurchaseNotice::HealingUnavailable)?;
+        (self.player_health().current_hp() > previous)
+            .then_some(())
+            .ok_or(PurchaseNotice::HealingUnavailable)
+    }
+
+    fn horde_robot_spawn(&self) -> Option<(Vec3, f32)> {
+        use crate::engine::nav::{NavAgentProfile, reference_class};
+        let player = self.physical_player_context();
+        let navigation = self.navigation()?;
+        let class = navigation.class_index(&reference_class())?;
+        let doors = self.world.doors();
+        let profile = NavAgentProfile::reference();
+        let (sin, cos) = player.yaw.sin_cos();
+        [
+            Vec3::new(cos, 0.0, sin),
+            Vec3::new(-cos, 0.0, -sin),
+            Vec3::new(-sin, 0.0, cos),
+            Vec3::new(sin, 0.0, -cos),
+        ]
+        .into_iter()
+        .find_map(|direction| {
+            let desired = direction.mul_add(Vec3::splat(1.3), player.feet);
+            let spot = navigation
+                .nearest(class, desired, 0.3, 0.0, doors, false)?
+                .position;
+            (spot.distance_squared(player.feet) >= 0.81
+                && navigation.segment_clear(class, player.feet, spot, doors, false)
+                && self.body_fits_for(spot, profile.height, profile.radius)
+                && self.world.horde_robot_space_clear(spot))
+            .then_some((spot, player.yaw.to_degrees()))
+        })
     }
 
     pub(crate) fn reset_horde_physics(

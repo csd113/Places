@@ -2100,6 +2100,12 @@ impl Game {
         self.dispatch_interaction_at(target)
     }
 
+    pub(crate) fn interaction_prompt(&self, index: usize) -> Option<&str> {
+        let item = self.interactables().get(index)?;
+        (item.id.starts_with("@elevator:") || self.world.horde_reward_at(index).is_some())
+            .then_some(item.prompt.as_str())
+    }
+
     /// Runs optional authored guidance, applying reset through the same lifecycle
     /// as interactions and automatic callbacks.
     pub fn request_hint(&mut self) {

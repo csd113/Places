@@ -12,9 +12,7 @@ pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) -
     if let Some(prompt) = app.viewport.runtime_encounter_prompt() {
         text(vertices, &prompt, 150.0, 205.0, INK, 100);
     }
-    if let Some(status) = app.viewport.runtime_horde_status() {
-        text(vertices, &status, 7.0, 35.0, INK, 100);
-    }
+    horde_overlay(app, vertices);
     text(
         vertices,
         "PLACES / TESTING UNSAVED SNAPSHOT",
@@ -99,6 +97,18 @@ pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) -
         subtitle_card(vertices, speaker, rows);
     }
     modal_start
+}
+
+fn horde_overlay(app: &App, vertices: &mut Vec<Vertex>) {
+    if let Some(status) = app.viewport.runtime_horde_status() {
+        text(vertices, &status, 7.0, 35.0, INK, 100);
+    }
+    if let Some(prompt) = app.viewport.runtime_horde_reward_prompt() {
+        text(vertices, prompt, 150.0, 219.0, INK, 65);
+    }
+    if let Some(message) = app.viewport.runtime_horde_purchase_message() {
+        text(vertices, message, 7.0, 47.0, INK, 65);
+    }
 }
 
 fn subtitle_card(vertices: &mut Vec<Vertex>, speaker: &str, rows: &[String]) {

@@ -67,6 +67,10 @@ impl Session {
         self.game.horde_status_label()
     }
 
+    pub(super) fn horde_purchase_message(&self) -> Option<&'static str> {
+        self.game.horde_purchase_message()
+    }
+
     pub(super) const fn player_health(
         &self,
     ) -> (
