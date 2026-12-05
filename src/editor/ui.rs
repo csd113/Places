@@ -121,6 +121,9 @@ pub(super) enum Action {
     ApplyGameModePreset(usize),
     NewGameMode,
     SetZombieHorde(bool),
+    AddHordeRewardSwitch,
+    SelectHordeRewardSwitch(usize),
+    SetHordeReward(Option<crate::engine::level::zombie_horde::Reward>),
     SetHordeWindow {
         wall: usize,
         opening: usize,

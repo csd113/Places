@@ -75,6 +75,12 @@ impl Viewport {
             .as_ref()
             .and_then(|session| session.horde_status())
     }
+    pub(in crate::editor) fn runtime_horde_reward_prompt(&self) -> Option<&str> {
+        self.testing.session.as_ref()?.reward_prompt()
+    }
+    pub(in crate::editor) fn runtime_horde_purchase_message(&self) -> Option<&'static str> {
+        self.testing.session.as_ref()?.horde_purchase_message()
+    }
     pub fn runtime_health(
         &self,
     ) -> Option<(

@@ -1269,6 +1269,11 @@ impl EntityWorld {
                     .insert(handle, Collider { size, solid: true });
             }
             self.apply_component_defs(handle, id, &prop.components, Some(AudioBus::Prop));
+            if crate::engine::level::zombie_horde::enabled(level)
+                && let Some(reward) = prop.horde_reward
+            {
+                self.install_horde_reward_interaction(handle, reward);
+            }
             if let Some(light) = self.components.lights.get_mut(handle) {
                 light.fixture =
                     u32::try_from(level.ceiling_lights.len().saturating_add(index)).ok();

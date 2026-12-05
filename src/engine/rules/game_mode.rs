@@ -9,6 +9,7 @@ use super::{health::HealthSettings, tools::ToolSettings};
 pub const MAX_MODE_BYTES: u64 = 16 * 1024;
 
 pub(crate) const PLAYER_WALK_SPEED_MPS: RangeInclusive<f32> = 1.0..=10.0;
+const DEFAULT_KILL_POINTS: u16 = 100;
 
 #[cfg(test)]
 #[path = "../tests/zombie_horde_mode.rs"]
@@ -68,6 +69,16 @@ pub struct ZombieHordeSettings {
     pub initial_health_hp: u16,
     pub health_increase_per_round_hp: u16,
     pub health_cap_hp: u16,
+    #[serde(skip_serializing_if = "default_kill_points")]
+    pub points_per_kill: u16,
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde requires a reference predicate"
+)]
+const fn default_kill_points(points: &u16) -> bool {
+    *points == DEFAULT_KILL_POINTS
 }
 
 impl Default for ZombieHordeSettings {
@@ -80,6 +91,7 @@ impl Default for ZombieHordeSettings {
             initial_health_hp: 3 * super::health::NORMAL_MAX_HP,
             health_increase_per_round_hp: 2,
             health_cap_hp: 54,
+            points_per_kill: DEFAULT_KILL_POINTS,
         }
     }
 }
@@ -116,6 +128,9 @@ impl ZombieHordeSettings {
             return Err(
                 "Zombie Horde health increase must be between 0 and 1000 HP per round".into(),
             );
+        }
+        if !(1..=1_000).contains(&self.points_per_kill) {
+            return Err("Horde points per kill must be between 1 and 1000".into());
         }
         Ok(())
     }

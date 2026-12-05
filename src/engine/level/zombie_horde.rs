@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    LevelDef, LevelSurfaces, MAX_LEVEL_PHYSICS_PROPS, WallAxis, WallDef, WallOpeningDef, WallSlice,
+    LevelDef, LevelSurfaces, MAX_LEVEL_PHYSICS_PROPS, PropDef, WallAxis, WallDef, WallOpeningDef,
+    WallSlice,
 };
 use crate::engine::entities::spawn::MAX_LEVEL_SPAWN_POINTS;
 
@@ -20,12 +21,70 @@ pub const ZOMBIE_MODEL: &str = "mannequin";
 pub const ZOMBIE_MODEL_PATH: &str = "entities/mannequin/model/mannequin.glb";
 pub const ZOMBIE_TEXTURE: &str = "core:mannequin_skin_zombie";
 pub const ZOMBIE_TEXTURE_PATH: &str = "entities/mannequin/textures/zombie-skin.png";
+pub const ROBOT_TEXTURE: &str = "core:mannequin_skin_robot";
+const ROBOT_TEXTURE_PATH: &str = "entities/mannequin/textures/robot-skin.png";
 pub const CLAMBER_CLIP: &str = "step_over_low_obstacle";
 pub const LAND_CLIP: &str = "land";
 pub const RUNTIME_CAPABILITY: &str = "zombie-horde-entry-v1";
+pub const ECONOMY_CAPABILITY: &str = "zombie-horde-economy-v1";
+pub const SWITCH_MODEL: &str = "home:wall_switch";
 
-pub fn zombie_dependencies()
--> impl Iterator<Item = (crate::engine::package::DependencyKind, &'static str)> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reward {
+    Ammo,
+    Healing,
+    Robot,
+}
+
+impl Reward {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Ammo => "Ammo",
+            Self::Healing => "Healing",
+            Self::Robot => "Friendly robot",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RewardSwitch {
+    pub reward: Reward,
+    pub price: u16,
+}
+
+impl RewardSwitch {
+    pub(crate) fn prompt(self) -> String {
+        format!("{} | {} points", self.reward.name(), self.price)
+    }
+}
+
+pub fn reward_switch_target(prop: &PropDef) -> bool {
+    prop.model == SWITCH_MODEL
+        && prop.light_switch.is_none()
+        && prop.physics.is_none()
+        && prop.float.is_none()
+        && !prop.shadow_only
+        && prop.components.is_empty()
+        && prop.bindings.is_empty()
+}
+
+pub fn requires_economy(level: &LevelDef) -> bool {
+    level
+        .game_mode
+        .as_ref()
+        .and_then(|mode| mode.zombie_horde)
+        .is_some_and(|rules| {
+            rules.points_per_kill
+                != crate::engine::game_mode::ZombieHordeSettings::default().points_per_kill
+                || level.props.iter().any(|prop| prop.horde_reward.is_some())
+        })
+}
+
+pub fn zombie_dependencies(
+    level: &LevelDef,
+) -> impl Iterator<Item = (crate::engine::package::DependencyKind, &'static str)> {
     use crate::engine::package::DependencyKind;
     std::iter::once(ZOMBIE_MODEL_PATH)
         .chain(crate::engine::props::motion_dependencies(ZOMBIE_MODEL_PATH))
@@ -34,6 +93,22 @@ pub fn zombie_dependencies()
             DependencyKind::Texture,
             ZOMBIE_TEXTURE_PATH,
         )))
+        .chain(
+            robot_rewards(level)
+                .then_some([
+                    (DependencyKind::Texture, ROBOT_TEXTURE_PATH),
+                    (DependencyKind::Model, crate::engine::tools::CROWBAR_MODEL),
+                ])
+                .into_iter()
+                .flatten(),
+        )
+}
+
+pub fn robot_rewards(level: &LevelDef) -> bool {
+    level.props.iter().any(|prop| {
+        prop.horde_reward
+            .is_some_and(|switch| switch.reward == Reward::Robot)
+    })
 }
 
 pub fn validate_zombie_dependencies(
@@ -41,7 +116,7 @@ pub fn validate_zombie_dependencies(
     dependencies: &[crate::engine::package::PackageDependency],
 ) -> Result<(), String> {
     if enabled(level) {
-        for (kind, path) in zombie_dependencies() {
+        for (kind, path) in zombie_dependencies(level) {
             if !dependencies
                 .iter()
                 .any(|asset| asset.kind == kind && asset.path == path)
@@ -70,6 +145,7 @@ fn validate_zombie_catalog(
 }
 
 pub fn validate_zombie_assets(
+    level: &LevelDef,
     catalog: &crate::engine::assets::AssetCatalog,
     assets: &mut crate::engine::props::PropAssets,
 ) -> Result<(), String> {
@@ -88,6 +164,13 @@ pub fn validate_zombie_assets(
         );
     }
     drop(assets.character_texture(catalog, ZOMBIE_TEXTURE)?);
+    if robot_rewards(level) {
+        if catalog.texture_path(ROBOT_TEXTURE) != Some(ROBOT_TEXTURE_PATH) {
+            return Err("Horde robot rewards require the installed Robot skin".into());
+        }
+        drop(assets.character_texture(catalog, ROBOT_TEXTURE)?);
+        drop(assets.resolve(crate::engine::tools::CROWBAR_MODEL)?);
+    }
     Ok(())
 }
 
@@ -195,7 +278,23 @@ pub fn is_empty_window(opening: &WallOpeningDef) -> bool {
         && !opening.solid
 }
 
+fn validate_reward_switches(level: &LevelDef) -> Result<(), String> {
+    let active = enabled(level);
+    for prop in &level.props {
+        if let Some(switch) = prop.horde_reward {
+            if active && !reward_switch_target(prop) {
+                return Err("A Horde reward needs an unassigned, fixed Wall Light Switch".into());
+            }
+            if switch.price == 0 {
+                return Err("Horde reward prices must be at least one point".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_authoring(level: &LevelDef) -> Result<(), String> {
+    validate_reward_switches(level)?;
     if level.zombie_horde_spawns.len() > MAX_LEVEL_SPAWN_POINTS {
         return Err(format!(
             "Zombie Horde supports at most {MAX_LEVEL_SPAWN_POINTS} spawn points"
@@ -325,6 +424,17 @@ pub fn validate_playable(level: &LevelDef) -> Result<(), String> {
     if !level.health.enabled {
         return Err("Zombie Horde requires health. Open Game Modes > Health and turn on Enable health for this map".into());
     }
+    if !level.tools.pistol
+        && level.props.iter().any(|prop| {
+            prop.horde_reward
+                .is_some_and(|switch| switch.reward == Reward::Ammo)
+        })
+    {
+        return Err(
+            "Horde ammo rewards require the starter pistol. Enable it in Game Modes > Tools."
+                .into(),
+        );
+    }
     if level.saving {
         return Err(
             "Zombie Horde does not support in-game checkpoints. Turn off Gameplay saves in the map settings"
@@ -352,6 +462,15 @@ struct WindowGeometry<'a> {
 }
 
 pub fn same_authored_links(compiled: &LevelDef, editable: &LevelDef) -> bool {
+    fn rewards(level: &LevelDef) -> BTreeMap<String, RewardSwitch> {
+        level
+            .prop_instance_ids()
+            .into_iter()
+            .zip(&level.props)
+            .filter_map(|(id, prop)| Some((id, prop.horde_reward?)))
+            .collect()
+    }
+
     fn signatures(level: &LevelDef) -> BTreeMap<&str, WindowGeometry<'_>> {
         entries(level)
             .map(|(wall, opening, entry)| {
@@ -374,4 +493,5 @@ pub fn same_authored_links(compiled: &LevelDef, editable: &LevelDef) -> bool {
     compiled.zombie_horde_spawns == editable.zombie_horde_spawns
         && validate_authoring(compiled).is_ok()
         && signatures(compiled) == signatures(editable)
+        && rewards(compiled) == rewards(editable)
 }

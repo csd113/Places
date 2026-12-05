@@ -113,6 +113,14 @@ impl MagazineState {
         changed
     }
 
+    pub(crate) fn refill_starter_reserve(&mut self) -> bool {
+        if self.mode != AmmoMode::Off || self.reserve >= MAGAZINE {
+            return false;
+        }
+        self.reserve = MAGAZINE;
+        true
+    }
+
     pub fn pull_trigger(&mut self) -> Trigger {
         if self.reload.is_some() {
             return Trigger::Ignored;

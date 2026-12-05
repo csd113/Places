@@ -7,10 +7,41 @@ use serde_json::{Map, Value, json};
 use super::{Document, ObjectId, objects};
 use crate::engine::level::{
     LevelDef,
-    zombie_horde::{self, ExteriorSide, Spawn, WindowEntry, is_empty_window},
+    zombie_horde::{self, ExteriorSide, Reward, RewardSwitch, Spawn, WindowEntry, is_empty_window},
 };
 
 impl Document {
+    pub(in crate::editor) fn set_horde_reward(
+        &mut self,
+        index: usize,
+        reward: Option<Reward>,
+    ) -> Result<(), String> {
+        if !zombie_horde::enabled(self.level()) {
+            return Err("Enable Zombie Horde before editing reward switches".into());
+        }
+        let prop = self
+            .level()
+            .props
+            .get(index)
+            .filter(|prop| zombie_horde::reward_switch_target(prop))
+            .ok_or("Select an unassigned Wall Light Switch")?;
+        let price = prop.horde_reward.map_or(100, |switch| switch.price);
+        let mut raw = self.raw().clone();
+        let record = objects::object_mut(&mut raw, ObjectId::Prop(index))?;
+        if let Some(kind) = reward {
+            drop(record.insert(
+                "horde_reward".into(),
+                json!(RewardSwitch {
+                    reward: kind,
+                    price
+                }),
+            ));
+        } else {
+            drop(record.remove("horde_reward"));
+        }
+        self.accept_edit(raw)
+    }
+
     pub(in crate::editor) fn horde_spawn_entry(
         &self,
         wall: usize,

@@ -923,6 +923,9 @@ fn build_inner(
     if crate::engine::level::zombie_horde::enabled(&level) {
         required.push(crate::engine::level::zombie_horde::RUNTIME_CAPABILITY.into());
     }
+    if crate::engine::level::zombie_horde::requires_economy(&level) {
+        required.push(crate::engine::level::zombie_horde::ECONOMY_CAPABILITY.into());
+    }
     if level.tools.crowbar {
         required.push("player-tools-v1".into());
     }
@@ -2761,14 +2764,14 @@ fn collect_fixed_runtime_dependencies(
 ) -> Result<(), String> {
     use crate::engine::{entities::npc_pistol, level::zombie_horde, rules::pistol};
     if zombie_horde::enabled(level) {
-        for (kind, path) in zombie_horde::zombie_dependencies() {
+        for (kind, path) in zombie_horde::zombie_dependencies(level) {
             add(kind, path)?;
         }
         if root.join(pistol::NPC_MOTION).is_file() {
             add(DependencyKind::Model, pistol::NPC_MOTION)?;
         }
         let mut models = crate::engine::props::PropAssets::with_root(root);
-        zombie_horde::validate_zombie_assets(catalog.assets(), &mut models)?;
+        zombie_horde::validate_zombie_assets(level, catalog.assets(), &mut models)?;
     }
     if zombie_horde::has_boards(level) {
         add(DependencyKind::Model, zombie_horde::BOARD_MODEL_PATH)?;

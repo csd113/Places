@@ -64,6 +64,7 @@ impl PreparedTest {
         crate::engine::progress::stage("Preparing gameplay physics / no lighting bake");
         if crate::engine::level::zombie_horde::enabled(&loaded.level) {
             crate::engine::level::zombie_horde::validate_zombie_assets(
+                &loaded.level,
                 loaded.catalog.assets(),
                 assets,
             )?;

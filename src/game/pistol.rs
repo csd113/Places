@@ -2,6 +2,7 @@
 use super::{Game, player_colour::PlayerColour};
 use crate::engine::{
     audio::{AudioBus, AudioSystem, PlayRequest, SourceId, TimeDomain},
+    health::DamageTiming,
     physics::ItemWorld,
     render::{DrawableSize, RenderCamera, Renderer},
     rules::pistol::{self, MagazineState, ReloadCues, Trigger},
@@ -393,7 +394,11 @@ pub fn player_click(
             .or(item.as_deref())
             .and_then(|id| game.entities().handle_of(id))
         {
-            let _health = game.entities_mut().apply_pistol_hit(handle);
+            let _health = game.entities_mut().apply_player_hit(
+                handle,
+                pistol::DAMAGE_HP,
+                DamageTiming::Immediate,
+            );
         }
     }
     let side = direction.cross(Vec3::Y).normalize_or(Vec3::X);

@@ -55,10 +55,13 @@ impl Document {
         ] {
             drop(object.insert(key.into(), value.map_err(|error| error.to_string())?));
         }
+        if zombie_horde::enabled(self.level()) && mode.mode.zombie_horde.is_none() {
+            clear_horde_rewards(&mut raw);
+        }
         self.accept_edit(raw)
     }
 
-    /// Changes round rules without editing the map's other mode settings or placements.
+    /// Changes Horde rules and removes reward assignments when disabling the mode.
     pub(in crate::editor) fn set_zombie_horde_enabled(
         &mut self,
         enabled: bool,
@@ -91,8 +94,21 @@ impl Document {
             if settings.is_empty() {
                 drop(root.remove("game_mode"));
             }
+            clear_horde_rewards(&mut raw);
         }
         self.accept_edit(raw)
+    }
+}
+
+fn clear_horde_rewards(raw: &mut Value) {
+    for prop in raw
+        .get_mut("props")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object_mut)
+    {
+        drop(prop.remove("horde_reward"));
     }
 }
 

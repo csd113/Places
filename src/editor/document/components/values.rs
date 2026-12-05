@@ -14,6 +14,7 @@ pub(super) fn read(source: Option<&Value>, field: Field) -> Value {
         | Target::Tools
         | Target::GameMode
         | Target::ZombieHorde
+        | Target::HordeReward
         | Target::Map
         | Target::Spawn
         | Target::Defaults
@@ -72,11 +73,13 @@ pub(super) fn parse(field: Field, text: &str) -> Result<Value, String> {
             serde_json::to_value(ids).map_err(|error| error.to_string())
         }
         Kind::WholeNumber => text.parse::<u16>().map(Value::from).map_err(|_error| {
-            if field.target == Target::ZombieHorde && field.key == "zombies_per_round" {
-                "Enter a whole number from 1 to 256".into()
-            } else {
-                "Enter a whole HP amount from 0 to 65535".into()
+            match (field.target, field.key) {
+                (Target::ZombieHorde, "zombies_per_round") => "Enter a whole number from 1 to 256",
+                (Target::ZombieHorde, "points_per_kill") => "Enter whole points from 1 to 1000",
+                (Target::HordeReward, "price") => "Enter whole points from 1 to 65535",
+                _ => "Enter a whole HP amount from 0 to 65535",
             }
+            .into()
         }),
         Kind::Number => {
             let number: f32 = text.parse().map_err(|_error| "Enter a finite number")?;
@@ -138,6 +141,7 @@ pub(super) fn record_mut(
         | Target::Defaults
         | Target::Presentation
         | Target::Fog => return Ok(object),
+        Target::HordeReward => object.get_mut("horde_reward"),
         Target::NewState => None,
         Target::Physics => object.get_mut("physics"),
         Target::Filter => object.get_mut("filter"),

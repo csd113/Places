@@ -987,6 +987,7 @@ fn prepare_world(
     }
     if crate::engine::level::zombie_horde::enabled(&loaded.level) {
         crate::engine::level::zombie_horde::validate_zombie_assets(
+            &loaded.level,
             loaded.catalog.assets(),
             assets,
         )?;

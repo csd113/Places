@@ -3,7 +3,7 @@ use glam::Vec3;
 
 use super::Game;
 use crate::engine::{
-    health::{HealthAction, HealthTarget},
+    health::DamageTiming,
     physics::ItemWorld,
     render::Renderer,
     rules::pistol::{AmmoMode, AmmoReadout, MagazineState},
@@ -330,12 +330,13 @@ pub fn strike(
     }
     if let Some(id) = target {
         let message = format!("Crowbar hit {id}");
-        if game.health_settings().enabled {
-            let _damage = game.apply_health_action(
-                &HealthTarget::Entity { id },
-                HealthAction::Damage {
-                    hp: rules.damage_hp,
-                },
+        if game.health_settings().enabled
+            && let Some(handle) = game.entities().handle_of(id.trim())
+        {
+            let _damage = game.entities_mut().apply_player_hit(
+                handle,
+                rules.damage_hp,
+                DamageTiming::AuthoredCooldown,
             );
         }
         return message;
