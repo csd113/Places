@@ -1,9 +1,10 @@
 //! Contextual right dock: common edits first, precise and specialized work disclosed.
 
-use super::{ACCENT, Action, Hit, INK, MUTED, button, text};
+use super::{ACCENT, Action, Hit, INK, MUTED, button, exact_text, rect, text};
 use crate::editor::App;
 use crate::editor::document::{GameplaySetting as Setting, ObjectId, Transform};
-use crate::editor::gameplay_actions::GameplayChoice;
+use crate::editor::gameplay_actions::{GameplayChoice, number_label};
+use crate::engine::level::DoorKind;
 use crate::engine::render::Vertex;
 
 const LEFT: f32 = 379.0;
@@ -108,6 +109,102 @@ pub(in crate::editor) fn inspector(app: &App, vertices: &mut Vec<Vertex>, hits: 
         Action::Workspace,
         true,
     );
+    if app.popup.is_none() {
+        draw_focused_value(app, vertices);
+    }
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "Only numeric inspector controls resolve to a number field."
+)]
+fn draw_focused_value(app: &App, vertices: &mut Vec<Vertex>) {
+    let Some(action) = app.focused_action() else {
+        return;
+    };
+    let number_field = match action {
+        Action::Field(index) | Action::Nudge(index, _) => Some(index),
+        Action::GameSetting(setting) => crate::editor::gameplay_actions::number_field(setting),
+        _ => None,
+    };
+    let (label, value) = if let Some(field) = number_field {
+        let Ok(value) = app.field(field) else {
+            return;
+        };
+        (app.field_label(field), value.to_string())
+    } else {
+        let Some((label, asset)) = asset_value(app, action) else {
+            return;
+        };
+        (label, asset.to_owned())
+    };
+    rect(vertices, [131.0, 67.0, 239.0, 23.0], super::PANEL);
+    exact_text(vertices, label, [137.0, 70.0], MUTED);
+    exact_text(vertices, &value, [137.0, 80.0], INK);
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "Only the inspector's asset fields carry an asset name to display."
+)]
+pub(in crate::editor) fn asset_value(app: &App, action: Action) -> Option<(&'static str, &str)> {
+    let (label, id) = match action {
+        Action::Assets => ("Prop model", object_value(app, "model")?),
+        Action::Materials => {
+            if app.popup.is_some()
+                && matches!(
+                    app.material_target(),
+                    crate::editor::asset_actions::MaterialTarget::Ceiling
+                )
+            {
+                (
+                    "Ceiling material",
+                    object_value(app, "ceiling_material").unwrap_or("Default"),
+                )
+            } else {
+                (
+                    "Surface material",
+                    object_value(app, "material").unwrap_or("Default"),
+                )
+            }
+        }
+        Action::GamePick(GameplayChoice::Fixture) => {
+            ("Light fixture", object_value(app, "fixture")?)
+        }
+        Action::WallSideMaterials(side) => {
+            let (document, ObjectId::Wall(index)) = app.document.as_ref().zip(app.selected)? else {
+                return None;
+            };
+            (
+                "Wall face material",
+                document
+                    .level()
+                    .walls
+                    .get(index)?
+                    .faces
+                    .get(side.key())
+                    .map_or("Inherited wall material", String::as_str),
+            )
+        }
+        Action::DoorAssets => {
+            let (document, ObjectId::Door(index)) = app.document.as_ref().zip(app.selected)? else {
+                return None;
+            };
+            let style = document.level().doors.get(index)?.kind;
+            let id = match style {
+                DoorKind::Interior => "editor:door_interior",
+                DoorKind::Sauna => "editor:door_sauna",
+                DoorKind::Restroom => "editor:door_restroom",
+            };
+            ("Door style", id)
+        }
+        _ => return None,
+    };
+    let name = app.catalog.get(id).map_or_else(
+        || crate::editor::browser::door_name(id),
+        |entry| entry.display_name.as_str(),
+    );
+    Some((label, name))
 }
 
 fn advanced_controls(
@@ -242,7 +339,14 @@ fn object_essentials(
                 Action::DoorAssets,
                 editable,
             );
-            property(app, vertices, hits, *top, "Swing deg", Setting::Swing);
+            property(
+                app,
+                vertices,
+                hits,
+                *top,
+                number_label(Setting::Swing),
+                Setting::Swing,
+            );
             *top += ROW;
         }
         ObjectId::Prop(index) => {
@@ -392,8 +496,8 @@ fn light_essentials(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>, 
         Action::GamePick(GameplayChoice::Fixture),
         editable,
     );
-    for (label, setting) in [("Power", Setting::Brightness), ("Range m", Setting::Range)] {
-        property(app, vertices, hits, *top, label, setting);
+    for setting in [Setting::Brightness, Setting::Range] {
+        property(app, vertices, hits, *top, number_label(setting), setting);
         *top += ROW;
     }
     for (x, label, setting) in [

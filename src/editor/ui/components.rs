@@ -2,6 +2,7 @@
 
 mod events;
 mod fields;
+pub(in crate::editor) mod horde_spawns;
 mod horde_windows;
 
 use super::{ACCENT, Action, Hit, INK, MUTED, button, text};
@@ -34,6 +35,7 @@ pub(in crate::editor) fn draw(
         17 | 18 => super::super::game_modes::draw(app, vertices, hits, page),
         21 => horde(app, doc, vertices, hits),
         horde_windows::PAGE => horde_windows::draw(app.selected, doc, vertices, hits, offset),
+        horde_spawns::PAGE => horde_spawns::draw(doc, vertices, hits, offset),
         _ => {
             let object = if section == 20 {
                 doc.pistol_component_object(id)
@@ -147,7 +149,7 @@ fn section_back(vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>, section: usize)
     if section != 0 {
         let (label, parent) = match section {
             14 | 16 | 18 | 19 | 21 => ("< Modes", 17),
-            horde_windows::PAGE => ("< Horde", 21),
+            horde_windows::PAGE | horde_spawns::PAGE => ("< Horde", 21),
             _ => ("< Sections", 0),
         };
         button(
@@ -174,6 +176,14 @@ fn horde(app: &App, doc: &Document, vertices: &mut Vec<Vertex>, hits: &mut Vec<H
     button(
         vertices,
         hits,
+        [313.0, 182.0, 67.0, 10.0],
+        "Spawns >",
+        Action::Components(horde_spawns::PAGE),
+        enabled || !doc.level().zombie_horde_spawns.is_empty(),
+    );
+    button(
+        vertices,
+        hits,
         [263.0, 83.0, 117.0, 10.0],
         if enabled {
             "Disable Zombie Horde"
@@ -189,7 +199,11 @@ fn horde(app: &App, doc: &Document, vertices: &mut Vec<Vertex>, hits: &mut Vec<H
         }
         text(
             vertices,
-            "Undo restores rules after disabling.",
+            if doc.level().health.enabled {
+                "Undo restores rules after disabling."
+            } else {
+                "Enable health in Game Modes > Health to play."
+            },
             140.0,
             191.0,
             MUTED,
@@ -307,6 +321,7 @@ const fn section_title(section: usize) -> &'static str {
         20 => "NPC PISTOL",
         21 => "ZOMBIE HORDE",
         horde_windows::PAGE => "HORDE WINDOW ENTRIES",
+        horde_spawns::PAGE => "HORDE SPAWNS",
         11 => "CHOOSE STATE CONDITION",
         12 => "ATTACHED SOURCE",
         13 => "NPC ITEM HANDOFF",
@@ -616,37 +631,42 @@ pub(in crate::editor) fn draw_text(
     hits: &mut Vec<Hit>,
     field: Field,
     value: &str,
+    error: Option<&str>,
 ) {
     text(v, field.label, 140.0, 75.0, ACCENT, 65);
     text(v, value, 140.0, 98.0, INK, 68);
-    text(
-        v,
-        match field.kind {
-            Kind::Vector => "Three numbers in brackets: [x, y, z]",
-            Kind::InstanceIds => "Enter quoted NPC IDs in brackets. [] selects nobody.",
-            Kind::State => "true / false / integer / decimal / quoted text",
-            Kind::Text if field.target == Target::Map && field.key == "name" => {
-                "Shown in Pause. Set the Explore title in Project."
-            }
-            Kind::Text => "Empty clears an optional value. Cmd/Ctrl A clears.",
-            Kind::WholeNumber | Kind::Number if field.target == Target::ZombieHorde => {
-                fields::horde_hint(field.key)
-            }
-            Kind::WholeNumber => "Whole HP: maximum > 0; starting health <= maximum.",
-            Kind::Number | Kind::Bool | Kind::Choice(_) => {
-                "Enter a finite number. Cmd/Ctrl A clears."
-            }
-        },
-        140.0,
-        121.0,
-        MUTED,
-        68,
-    );
-    text(v, "Enter applies / Esc cancels", 140.0, 137.0, MUTED, 68);
+    if let Some(message) = error {
+        crate::editor::operation_feedback::draw_field_error(v, message, [140.0, 115.0], 57, 4);
+    } else {
+        text(
+            v,
+            match field.kind {
+                Kind::Vector => "Three numbers in brackets: [x, y, z]",
+                Kind::InstanceIds => "Enter quoted NPC IDs in brackets. [] selects nobody.",
+                Kind::State => "true / false / integer / decimal / quoted text",
+                Kind::Text if field.target == Target::Map && field.key == "name" => {
+                    "Shown in Pause. Set the Explore title in Project."
+                }
+                Kind::Text => "Empty clears an optional value. Cmd/Ctrl A clears.",
+                Kind::WholeNumber | Kind::Number if field.target == Target::ZombieHorde => {
+                    fields::horde_hint(field.key)
+                }
+                Kind::WholeNumber => "Whole HP: maximum > 0; starting health <= maximum.",
+                Kind::Number | Kind::Bool | Kind::Choice(_) => {
+                    "Enter a finite number. Cmd/Ctrl A clears."
+                }
+            },
+            140.0,
+            121.0,
+            MUTED,
+            68,
+        );
+    }
+    text(v, "Enter applies / Esc cancels", 140.0, 154.0, MUTED, 68);
     button(
         v,
         hits,
-        [140.0, 164.0, 80.0, 12.0],
+        [140.0, 169.0, 80.0, 12.0],
         "Apply",
         Action::ComponentApply,
         true,

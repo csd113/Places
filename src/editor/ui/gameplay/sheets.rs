@@ -1,6 +1,7 @@
 //! Selection-specific capability layouts.
 
 use super::{Action, App, C, Hit, MUTED, ObjectId, S, Vertex, button, property, text};
+use crate::editor::gameplay_actions::number_label;
 
 pub(super) fn light_sheet(
     app: &App,
@@ -20,12 +21,12 @@ pub(super) fn light_sheet(
         true,
     );
     for (row, right, label, setting) in [
-        (0, false, "Power", S::Brightness),
-        (0, true, "Range m", S::Range),
-        (1, false, "Red", S::Red),
-        (1, true, "Green", S::Green),
-        (2, false, "Blue", S::Blue),
-        (2, true, "Face glow", S::Emission),
+        (0, false, number_label(S::Brightness), S::Brightness),
+        (0, true, number_label(S::Range), S::Range),
+        (1, false, number_label(S::Red), S::Red),
+        (1, true, number_label(S::Green), S::Green),
+        (2, false, number_label(S::Blue), S::Blue),
+        (2, true, number_label(S::Emission), S::Emission),
         (3, false, "Casts light", S::Enabled),
         (3, true, "Switchable", S::Switchable),
     ] {
@@ -91,13 +92,13 @@ pub(super) fn audio_sheet(
         true,
     );
     for (row, right, label, setting) in [
-        (0, false, "Gain", S::Gain),
+        (0, false, number_label(S::Gain), S::Gain),
         (0, true, "Positional", S::Spatial),
         (1, false, "Loop", S::Loop),
         (1, true, "Play on load", S::Playing),
         (2, false, "Enabled", S::Enabled),
-        (2, true, "Near m", S::AudioNear),
-        (3, false, "Far m", S::AudioFar),
+        (2, true, number_label(S::AudioNear), S::AudioNear),
+        (3, false, number_label(S::AudioFar), S::AudioFar),
     ] {
         property(app, vertices, hits, row, right, label, setting);
     }
@@ -145,7 +146,15 @@ pub(super) fn spawn_sheet(
         Action::GamePick(C::EntityModel),
         true,
     );
-    property(app, vertices, hits, 0, false, "Lifetime s", S::Lifetime);
+    property(
+        app,
+        vertices,
+        hits,
+        0,
+        false,
+        number_label(S::Lifetime),
+        S::Lifetime,
+    );
     property(app, vertices, hits, 6, false, "Shadow only", S::ShadowOnly);
     button(
         vertices,
@@ -180,10 +189,10 @@ pub(super) fn spawn_sheet(
     property(app, vertices, hits, 2, false, "Spawn zone", S::SpawnZone);
     if point.is_some_and(|p| p.zone.is_some()) {
         for (row, right, label, setting) in [
-            (2, true, "Count", S::ZoneCount),
-            (3, false, "Cooldown s", S::ZoneCooldown),
-            (4, false, "Width m", S::ZoneWidth),
-            (4, true, "Depth m", S::ZoneDepth),
+            (2, true, number_label(S::ZoneCount), S::ZoneCount),
+            (3, false, number_label(S::ZoneCooldown), S::ZoneCooldown),
+            (4, false, number_label(S::ZoneWidth), S::ZoneWidth),
+            (4, true, number_label(S::ZoneDepth), S::ZoneDepth),
         ] {
             property(app, vertices, hits, row, right, label, setting);
         }
@@ -222,8 +231,8 @@ pub(super) fn door_sheet(
     for (row, right, label, setting) in [
         (0, false, "Two-way", S::Bidirectional),
         (0, true, "Locked", S::Locked),
-        (1, false, "Swing deg", S::Swing),
-        (1, true, "Speed deg/s", S::Speed),
+        (1, false, number_label(S::Swing), S::Swing),
+        (1, true, number_label(S::Speed), S::Speed),
     ] {
         property(app, vertices, hits, row, right, label, setting);
     }
@@ -415,7 +424,7 @@ pub(super) fn prop_sheet(
         (0, false, "Physics", S::Physics),
         (0, true, "Solid", S::Solid),
         (1, false, "Pickup", S::Pickup),
-        (1, true, "Mass kg", S::Mass),
+        (1, true, number_label(S::Mass), S::Mass),
         (2, false, "Shadow only", S::ShadowOnly),
     ] {
         property(app, vertices, hits, row, right, label, setting);
@@ -489,11 +498,11 @@ pub(super) fn fog_sheet(
     id: ObjectId,
 ) {
     for (row, right, label, setting) in [
-        (0, false, "Density / m", S::FogDensity),
-        (0, true, "Edge fade m", S::FogFalloff),
-        (1, false, "Red", S::Red),
-        (1, true, "Green", S::Green),
-        (2, false, "Blue", S::Blue),
+        (0, false, number_label(S::FogDensity), S::FogDensity),
+        (0, true, number_label(S::FogFalloff), S::FogFalloff),
+        (1, false, number_label(S::Red), S::Red),
+        (1, true, number_label(S::Green), S::Green),
+        (2, false, number_label(S::Blue), S::Blue),
     ] {
         property(app, vertices, hits, row, right, label, setting);
     }

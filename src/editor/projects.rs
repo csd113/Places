@@ -7,6 +7,7 @@ use sdl3::keyboard::Keycode;
 use super::{
     App,
     actions::Popup,
+    operation_feedback::{self, Kind as OperationKind},
     process::CompileJob,
     ui::{self, Action, Hit},
 };
@@ -36,6 +37,23 @@ pub(super) enum Operation {
     Check,
     OpenPackage(PackageSession),
     UpdatePackage(Option<super::actions::Pending>),
+}
+
+pub(super) struct ExportRetry {
+    pub path: PathBuf,
+    pub error: Option<String>,
+}
+
+impl Operation {
+    pub(super) const fn feedback_kind(&self) -> OperationKind {
+        match self {
+            Self::Export => OperationKind::Export,
+            Self::Import => OperationKind::Recover,
+            Self::Check => OperationKind::Check,
+            Self::OpenPackage(_) => OperationKind::OpenPackage,
+            Self::UpdatePackage(_) => OperationKind::UpdatePackage,
+        }
+    }
 }
 
 impl Field {
@@ -137,8 +155,13 @@ pub(super) fn draw(app: &App, v: &mut Vec<crate::engine::render::Vertex>, hits: 
         ui::INK,
         100,
     );
-    if let Some(Popup::ProjectText { field, value }) = &app.popup {
-        draw_text(v, hits, *field, value);
+    if let Some(Popup::ProjectText {
+        field,
+        value,
+        error,
+    }) = &app.popup
+    {
+        draw_text(v, hits, *field, value, error.as_deref());
     } else {
         draw_project(app, v, hits);
         ui::popup_button(
@@ -214,6 +237,7 @@ fn draw_text(
     hits: &mut Vec<Hit>,
     field: Field,
     value: &str,
+    error: Option<&str>,
 ) {
     ui::text(v, field.label(), 30.0, 60.0, ui::INK, 116);
     ui::rect(v, [30.0, 78.0, 420.0, 36.0], [0.04, 0.065, 0.08, 1.0]);
@@ -235,33 +259,47 @@ fn draw_text(
             116,
         );
     }
-    ui::text(
-        v,
-        "Type or paste. Cmd/Ctrl A clears; Enter applies; Esc returns.",
-        30.0,
-        124.0,
-        ui::INK,
-        116,
-    );
-    ui::text(
-        v,
-        "Metadata operations save current edits first. Built-in runtime assets only.",
-        30.0,
-        137.0,
-        ui::INK,
-        116,
-    );
+    if let Some(message) = error {
+        operation_feedback::draw_field_error(v, message, [30.0, 122.0], 96, 5);
+    } else {
+        ui::text(
+            v,
+            "Type or paste. Cmd/Ctrl A clears. Esc returns.",
+            30.0,
+            124.0,
+            ui::INK,
+            116,
+        );
+        ui::text(
+            v,
+            if field == Field::Export {
+                "Saves edits, then builds every level into one package with editable sources."
+            } else if field == Field::Version {
+                "Enter three numbers separated by dots, for example 1.0.0."
+            } else {
+                "Metadata operations save current edits first. Built-in runtime assets only."
+            },
+            30.0,
+            137.0,
+            ui::MUTED,
+            116,
+        );
+    }
     ui::popup_button(
         v,
         hits,
-        [30.0, 160.0, 100.0, 14.0],
-        "Apply",
+        [30.0, 169.0, 100.0, 14.0],
+        if field == Field::Export {
+            "Export"
+        } else {
+            "Apply"
+        },
         Action::ProjectApply,
     );
     ui::popup_button(
         v,
         hits,
-        [140.0, 160.0, 100.0, 14.0],
+        [140.0, 169.0, 100.0, 14.0],
         "Back",
         Action::Project,
     );
@@ -323,7 +361,11 @@ fn draw_project(app: &App, v: &mut Vec<crate::engine::render::Vertex>, hits: &mu
     }
     ui::text(
         v,
-        "Source recovery preserves authored bytes. Play loads compiled levels on demand.",
+        if app.document.is_some() && app.package_session.is_none() {
+            "Complete export includes all playable levels and their editable sources."
+        } else {
+            "Source recovery preserves authored bytes."
+        },
         30.0,
         211.0,
         ui::INK,
@@ -336,7 +378,7 @@ const fn project_export_control(opened_package: bool) -> (&'static str, Action) 
         ("Update opened package", Action::Build)
     } else {
         (
-            "Export all levels + sources",
+            "Export complete project",
             Action::ProjectField(Field::Export),
         )
     }
@@ -448,6 +490,13 @@ fn draw_level(
 }
 
 impl App {
+    pub(super) fn remember_export_failure(&mut self, output: &Path, error: &str) {
+        self.export_retry = Some(ExportRetry {
+            path: output.to_path_buf(),
+            error: Some(error.into()),
+        });
+    }
+
     fn toggle_gameplay_saving(&mut self) -> Result<(), String> {
         let doc = self.document.as_mut().ok_or("Open a project first")?;
         doc.set_saving(!doc.level().saving)?;
@@ -494,11 +543,7 @@ impl App {
                 self.popup = Some(Popup::Project);
             }
             Action::ProjectField(field) => {
-                let value = self
-                    .document
-                    .as_ref()
-                    .map_or_else(String::new, |doc| field.value(doc));
-                self.popup = Some(Popup::ProjectText { field, value });
+                self.open_project_field(field);
             }
             Action::ProjectApply => self.apply_project_text()?,
             Action::ProjectEntry => {
@@ -531,14 +576,11 @@ impl App {
                 self.viewport.frame_all();
             }
             Action::ProjectCheck | Action::ProjectMigrate => {
-                self.save()?;
+                self.save_for(OperationKind::Check)?;
                 let doc = self.document.as_ref().ok_or("Open a project first")?;
-                self.compile = Some(CompileJob::operation(
-                    &self.tools,
-                    "check-project",
-                    doc.root(),
-                    doc.root(),
-                )?);
+                let job =
+                    CompileJob::operation(&self.tools, "check-project", doc.root(), doc.root());
+                self.compile = Some(self.track_compiler_start(OperationKind::Check, job)?);
                 self.status = "Checking complete project...".into();
                 self.project_operation = Some(Operation::Check);
                 self.popup = None;
@@ -548,21 +590,60 @@ impl App {
         Ok(true)
     }
 
+    fn open_project_field(&mut self, field: Field) {
+        let (value, error) = if field == Field::Export
+            && let Some(retry) = &self.export_retry
+        {
+            (retry.path.display().to_string(), retry.error.clone())
+        } else {
+            (
+                self.document
+                    .as_ref()
+                    .map_or_else(String::new, |doc| field.value(doc)),
+                None,
+            )
+        };
+        self.popup = Some(Popup::ProjectText {
+            field,
+            value,
+            error,
+        });
+    }
+
     fn apply_project_text(&mut self) -> Result<(), String> {
         let Some(Popup::ProjectText {
-            field: source_field,
-            value: source_value,
+            field,
+            value,
+            error: _,
         }) = &self.popup
         else {
             return Ok(());
         };
-        let field = *source_field;
-        let value = source_value.clone();
+        let (edited_field, edited_value) = (*field, value.clone());
+        let Err(message) = self.apply_project_value(edited_field, &edited_value) else {
+            return Ok(());
+        };
+        if let Some(Popup::ProjectText {
+            field: current,
+            value: _,
+            error,
+        }) = &mut self.popup
+            && *current == edited_field
+        {
+            crate::engine::logging::warn(&message);
+            *error = Some(message);
+            Ok(())
+        } else {
+            Err(message)
+        }
+    }
+
+    fn apply_project_value(&mut self, field: Field, value: &str) -> Result<(), String> {
         if field == Field::OpenFilePath {
             return self.open_map_file(PathBuf::from(value));
         }
         if field == Field::JsonDestination {
-            return self.open_json_copy(Path::new(&value));
+            return self.open_json_copy(Path::new(value));
         }
         if field == Field::Import {
             return self.choose_recovery_destination(PathBuf::from(value));
@@ -581,12 +662,15 @@ impl App {
                 self.project_import
                     .as_deref()
                     .ok_or("Choose a project package first")?,
-                Path::new(&value),
+                Path::new(value),
             )?);
             self.status = "Validating and recovering editable project...".into();
             self.project_operation = Some(Operation::Import);
             self.popup = None;
             return Ok(());
+        }
+        if field == Field::Export {
+            return self.export_project(Path::new(value));
         }
         self.save()?;
         let doc = self.document.as_mut().ok_or("Open a project first")?;
@@ -596,39 +680,34 @@ impl App {
             | Field::Description
             | Field::LevelTitle
             | Field::Version => {
-                doc.update_manifest(field.metadata_key()?, &value)?;
+                doc.update_manifest(field.metadata_key()?, value)?;
             }
             Field::Transitions => {
-                doc.set_transitions(&value)?;
-                doc.save_all()?;
+                doc.set_transitions(value)?;
+                let result = doc.save_all();
+                if let Err(error) = &result {
+                    self.retain_operation_failure(OperationKind::Save, error.clone());
+                }
+                result?;
                 self.changed();
             }
-            Field::Thumbnail => doc.attach_thumbnail(Path::new(&value))?,
+            Field::Thumbnail => doc.attach_thumbnail(Path::new(value))?,
             Field::AddLevel => {
-                doc.add_level(&value)?;
+                doc.add_level(value)?;
                 self.reset_map_selection();
                 self.changed();
             }
             Field::ImportJson => {
-                let _imported_id = doc.import_level(Path::new(&value))?;
+                let _imported_id = doc.import_level(Path::new(value))?;
                 self.reset_map_selection();
                 self.changed();
                 self.viewport.frame_all();
             }
-            Field::Export => {
-                self.compile = Some(CompileJob::export_project(
-                    &self.tools,
-                    doc.root(),
-                    Path::new(&value),
-                    None,
-                    self.bake_preferences,
-                )?);
-                self.status = "Exporting all levels and editable sources...".into();
-                self.project_operation = Some(Operation::Export);
-                self.popup = None;
-                return Ok(());
-            }
-            Field::Import | Field::Destination | Field::OpenFilePath | Field::JsonDestination => {
+            Field::Export
+            | Field::Import
+            | Field::Destination
+            | Field::OpenFilePath
+            | Field::JsonDestination => {
                 return Err("Invalid project operation state".into());
             }
         }
@@ -642,12 +721,37 @@ impl App {
         Ok(())
     }
 
+    fn export_project(&mut self, output: &Path) -> Result<(), String> {
+        if output.extension().is_none_or(|ext| ext != "placesmap") {
+            return Err("Choose an output filename ending in .placesmap.".into());
+        }
+        self.save_for(OperationKind::Export)?;
+        let doc = self.document.as_ref().ok_or("Open a project first")?;
+        let job = CompileJob::export_project(
+            &self.tools,
+            doc.root(),
+            output,
+            None,
+            self.bake_preferences,
+        );
+        self.compile = Some(self.track_compiler_start(OperationKind::Export, job)?);
+        self.status = "Exporting all levels and editable sources...".into();
+        self.project_operation = Some(Operation::Export);
+        self.popup = None;
+        Ok(())
+    }
+
     #[expect(
         clippy::wildcard_enum_match_arm,
         reason = "Only text entry events are consumed by this modal."
     )]
     pub(super) fn project_text_event(&mut self, event: &Event) -> bool {
-        let Some(Popup::ProjectText { field: _, value }) = &mut self.popup else {
+        let Some(Popup::ProjectText {
+            field: _,
+            value,
+            error,
+        }) = &mut self.popup
+        else {
             return false;
         };
         let mut apply = false;
@@ -658,6 +762,7 @@ impl App {
                 window_id: _,
             } if value.len().saturating_add(text.len()) <= 4096 => {
                 value.push_str(text);
+                *error = None;
             }
             Event::KeyDown {
                 keycode: Some(Keycode::Backspace),
@@ -670,6 +775,7 @@ impl App {
                 raw: _,
             } => {
                 let _removed = value.pop();
+                *error = None;
             }
             Event::KeyDown {
                 keycode: Some(Keycode::A),
@@ -680,7 +786,10 @@ impl App {
                 repeat: _,
                 which: _,
                 raw: _,
-            } if super::input::command(*keymod) => value.clear(),
+            } if super::input::command(*keymod) => {
+                value.clear();
+                *error = None;
+            }
             Event::KeyDown {
                 keycode: Some(Keycode::V),
                 keymod,
@@ -697,6 +806,7 @@ impl App {
                     && value.len().saturating_add(text.len()) <= 4096
                 {
                     value.push_str(&text);
+                    *error = None;
                 }
             }
             Event::KeyDown {
@@ -802,6 +912,7 @@ impl App {
         self.popup = Some(Popup::ProjectText {
             field: Field::Destination,
             value: destination.display().to_string(),
+            error: None,
         });
         Ok(())
     }
@@ -869,6 +980,7 @@ impl App {
         self.popup = Some(Popup::ProjectText {
             field: Field::JsonDestination,
             value: destination.display().to_string(),
+            error: None,
         });
         Ok(())
     }

@@ -7,18 +7,6 @@ pub(in crate::editor) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit
     rect(v, [130.0, 65.0, 260.0, 177.0], PANEL);
     text(v, "CUSTOMIZE YOUR SPACE", 140.0, 74.0, ACCENT, 62);
 
-    button(
-        v,
-        hits,
-        [264.0, 84.0, 116.0, 11.0],
-        if app.view.simple {
-            "Precision controls >"
-        } else {
-            "< Simple form controls"
-        },
-        Action::Mode,
-        true,
-    );
     text(v, "BUILD AND APPEARANCE", 140.0, 99.0, INK, 32);
     text(v, "BEHAVIOR AND PROJECT", 264.0, 99.0, INK, 32);
     button(
@@ -33,7 +21,7 @@ pub(in crate::editor) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit
     project_tools(app, v, hits);
     text(
         v,
-        "Test: unbaked gameplay. Final build: production lighting.",
+        "Final build saves edits and bakes the selected level.",
         140.0,
         231.0,
         MUTED,

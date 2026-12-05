@@ -199,6 +199,16 @@ impl WorldAudio {
         self.distance = 0.0;
     }
 
+    pub(crate) fn restart_playback(&mut self, system: &mut AudioSystem) {
+        system.restart_world_playback();
+        self.doors.clear();
+        self.elevator_ride = None;
+        self.reset_movement();
+        self.christmas.restart_playback();
+        self.environment = Default::default();
+        self.pistol = super::pistol::PistolAudio::default();
+    }
+
     pub fn light_toggles(&mut self, toggles: &[(usize, bool)]) {
         for (index, _, enabled) in &mut self.fluorescents {
             if let Some((_, on)) = toggles.iter().find(|(changed, _)| changed == index) {

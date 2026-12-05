@@ -36,8 +36,9 @@ pub(super) const AXIS_COLORS: [[f32; 4]; 3] = [
 
 pub(super) const INK: [f32; 4] = [0.94, 0.97, 1.0, 1.0];
 pub(super) const MUTED: [f32; 4] = [0.68, 0.77, 0.85, 1.0];
+pub(super) const ERROR: [f32; 4] = [0.99, 0.74, 0.61, 1.0];
 const ACCENT: [f32; 4] = [0.48, 0.89, 0.83, 1.0];
-const PANEL: [f32; 4] = [0.14, 0.17, 0.21, 1.0];
+pub(super) const PANEL: [f32; 4] = [0.14, 0.17, 0.21, 1.0];
 const SURFACE: [f32; 4] = [0.20, 0.24, 0.29, 1.0];
 const LINE: [f32; 4] = [0.235, 0.30, 0.37, 1.0];
 
@@ -48,6 +49,7 @@ pub(super) enum Action {
     DockTab(dock::Tab),
     DockCatalog(dock::Catalog),
     DockChoose(usize),
+    Asset(super::asset_actions::Operation),
     BrowserSearch,
     Advanced,
     Sign(super::signs::Command),
@@ -83,6 +85,9 @@ pub(super) enum Action {
     ProjectSelect(usize),
     ProjectCheck,
     ProjectMigrate,
+    OperationDetails,
+    OperationPage(bool),
+    OperationDismiss,
     Scripts,
     Behavior(super::behavior::Command),
     Cinematic(super::cinematics::Command),
@@ -121,6 +126,21 @@ pub(super) enum Action {
         opening: usize,
         exterior: Option<crate::engine::level::zombie_horde::ExteriorSide>,
     },
+    SetHordeBoardCount {
+        wall: usize,
+        opening: usize,
+        count: u8,
+    },
+    HordeSpawnWindows {
+        spawn: Option<usize>,
+        page: usize,
+    },
+    LinkHordeSpawn {
+        spawn: usize,
+        wall: usize,
+        opening: usize,
+    },
+    RemoveHordeSpawn(usize),
     ComponentField(super::document::components::Field),
     ComponentApply,
     ComponentAdd(&'static str),
@@ -287,18 +307,40 @@ pub(super) fn text(
     let fitted = crate::game::ui::fit_text(value, max_width, 0.5);
     let mut cursor = x;
     for character in fitted.chars() {
-        let ascii = u8::try_from(character)
-            .ok()
-            .filter(|c| (32..=126).contains(c))
-            .unwrap_or(b'?');
-        if ascii != b' ' {
-            let index = ascii.saturating_sub(32);
-            let col = f32::from(index % 16);
-            let row = f32::from(index / 16);
-            let uv = [col / 16.0, row / 8.0, (col + 1.0) / 16.0, (row + 1.0) / 8.0];
-            quad(vertices, [cursor, y, 4.0, 7.0], color, uv);
+        bitmap_glyph(vertices, character, cursor, y, color);
+        cursor += 4.0;
+    }
+}
+
+/// Draw a measured detail line at the existing glyph size without ellipsizing it.
+pub(super) fn exact_text(
+    vertices: &mut Vec<Vertex>,
+    value: &str,
+    [x, y]: [f32; 2],
+    color: [f32; 4],
+) {
+    let mut cursor = x;
+    for character in value.chars() {
+        if character == '—' {
+            rect(vertices, [cursor, y + 3.3, 4.0, 0.75], color);
+        } else {
+            bitmap_glyph(vertices, character, cursor, y, color);
         }
         cursor += 4.0;
+    }
+}
+
+fn bitmap_glyph(vertices: &mut Vec<Vertex>, character: char, x: f32, y: f32, color: [f32; 4]) {
+    let ascii = u8::try_from(character)
+        .ok()
+        .filter(|c| (32..=126).contains(c))
+        .unwrap_or(b'?');
+    if ascii != b' ' {
+        let index = ascii.saturating_sub(32);
+        let col = f32::from(index % 16);
+        let row = f32::from(index / 16);
+        let uv = [col / 16.0, row / 8.0, (col + 1.0) / 16.0, (row + 1.0) / 8.0];
+        quad(vertices, [x, y, 4.0, 7.0], color, uv);
     }
 }
 

@@ -33,12 +33,12 @@ its owning project instead. **Project > Import JSON map** adds a standalone
 source to the current project instead of creating one.
 
 To update a `.placesmap`, choose it from the same **Open** menu. Complete
-projects made with **Export all levels + sources** open in a temporary editor
+projects made with **Export complete project** open in a temporary editor
 workspace. Opening doesn't change the package. Make your edits, then click
 **Update package** or **Save** (Cmd/Ctrl S) to build and atomically replace it at
 the same path. No additional project folder or backup is kept after a normal
-close. A failed or cancelled build keeps the original package. If the file has
-changed outside the editor, reopen it before updating.
+close. A job stopped before publication preserves the original package. If the
+file has changed outside the editor, reopen it before updating.
 
 The editor accepts complete project archives (project format 3, member format
 2) targeting this version or Places 0.13.1, when the embedded authoring sources
@@ -72,8 +72,9 @@ Click a value, use Cmd/Ctrl A to clear it, Enter to apply, Esc to cancel.
 Rooms/walls use minimum-corner coordinates and axis-aligned footprints. Their
 quarter-turn rotation swaps dimensions about the centre and displays zero yaw
 afterwards. Unsafe rotations of profiled/per-face/opening data are refused.
-Prop Y is relative to the room base; all scale fields change uniform scale. Prop library
-chooses the next built-in model; Material assigns a surface/wall material. Use Scene to search and page through objects. The shared renderer applies compiler trim/fixture preparation, hides ceiling faces when viewed from above and shows their textured underside
+Prop Y is relative to the room base. All scale fields change uniform scale.
+Choose an asset tile, then use **Place**, **Apply** or **Replace**. Use Scene to
+search and page through objects. The shared renderer applies compiler trim/fixture preparation, hides ceiling faces when viewed from above and shows their textured underside
 when looking up from inside. The real ceiling mesh, collision, bake and exported
 world remain intact. Inspect uses neutral light; Authored view previews the environment. Test in editor runs gameplay with approximate unbaked lighting.
 
@@ -87,8 +88,10 @@ writer lock from conflict checks through publication. If the project is busy,
 retry. A stale source must be reconciled before saving. Other programs do not
 necessarily honor the lock. Save-all preflights visited sources, but a later
 failure may leave an already saved subset. The save error lists those paths
-and any newly published game-mode copies separately. The terminal has the full
-message if the status bar is too short.
+and any newly published game-mode copies separately. Open **Error details** in
+the footer to read the complete save or build error. You can return to it after
+editing or dismiss it when resolved. Numeric and Project input errors appear
+next to the active value so you can correct it and retry.
 
 Final build saves all dirty levels and compiles the selected source to its sibling
 `.placesmap`. One job runs at a time. Save is unavailable during compilation;
@@ -104,32 +107,56 @@ which keeps other level outputs) from complete-project export, validation and
 source recovery. Complete-project operations identify each current member in the
 stage line. Feedback and Cancel remain visible above editor popups. Cancel requests
 safe cooperative shutdown with a bounded kill/reap fallback; the job stays active
-until the compiler is reaped. Failure/cancellation retains the last usable package.
+until the compiler is reaped. A job stopped before publication preserves any
+existing package. If the compiler cannot confirm completion, the editor keeps
+the diagnostic and the destination path. Check the package before retrying.
+Source files saved before compilation stay saved.
 A selected-level output with project transitions is a prepared member, not a
 standalone runnable distribution. Validate/play it in the complete project through
 Project > Export; other member outputs need not be rebuilt for a stale-row bake.
 Finish/cancel builds or stop play before switching levels/projects or closing.
 
 The workspace has three left-dock tabs: **Build**, **Assets** and **Lighting**.
-Build exposes Room, Wall, Door, Stairs and Doorway opening. Its material catalog
-assigns the selected surface. Assets browses props, surfaces and built-in door
-styles; choose a model, then **Place chosen prop**. Choosing a model with a prop
-already selected replaces that prop's model, as before. Lighting places fixtures
-and provides the existing circuit tools. Search edits only while its field has
-focus; wheel paging applies within the catalog, while the map wheel still zooms.
+Build exposes Room, Wall, Door, Stairs and Doorway opening, with a catalog to
+apply materials to the selected surface. Assets browses props, materials and
+built-in doors. Lighting browses fixtures and opens the circuit tools. The dock
+and contextual choosers use the same actions. Clicking a tile or pressing Enter
+on it chooses the asset. Search, theme changes, paging and choosing preserve the
+source, Undo and placement drafts. To act on a choice, use a button below the
+tiles. The controls show the target or a prerequisite.
+
+- **Props** has **Place** for a new prop at the view centre and **Replace** for
+  an eligible selected prop. Built-in mechanisms use their native placement
+  tools or arrive as complete presets. **Physics** opens the Physics Prop form.
+- **Materials** has **Apply** for the selected surface. Assets > Surface and the
+  room's Material chooser let you switch between the floor and ceiling. A wall
+  face chooser applies to that face and offers **Inherit wall material**.
+- **Lighting** and the fixture chooser have **Place** to start pointer
+  placement. Click a room floor for a ceiling housing or a solid wall face for
+  a wall fixture. **Apply** changes the fixture family on a selected light at
+  its existing position. Use **Mount surface** when changing its carrier.
+- **Doors** has **Place** to fit a chosen slab style to a wall or doorway, and
+  **Apply** to change the selected door's style. Complete exit-door and shutter
+  presets have **Place** at the view centre.
+
+Finish or cancel an active placement before starting an asset action. A
+successful edit adds one Undo step. Search edits only while its field has focus.
+Wheel paging applies within the catalog, while the map wheel still zooms.
 
 The right dock shows only the selected object's relevant dimensions, material,
 prop pose, light power/range/RGB/mount, or door style/swing. **Advanced** discloses
 remaining pose fields and specialized settings; **Exact transform** opens the
 validated precision sheet. **All tools** (also **Tools** in the top bar) retains
 geometry, surface grime, reuse, components, attachments, scripts, navigation,
-circuits, safety and project export. Tools > Precision controls exposes the
-existing detailed form controls. **Scene** opens a searchable, paged object list;
+circuits, safety and project export. **Scene** opens a searchable, paged object list;
 **Layers** retains hidden/locked/isolation controls. Neither competes with the map
 as a permanent object list. Tabs, catalog presentation and Advanced disclosure
 preserve unfinished placement drafts and do not create document history.
 
-Undo/redo, save status, Test in editor, Here and Final build remain in the top
+The **Basic / Advanced** button next to **Places / Editor** shows the active
+workspace mode. Use it to switch between guided defaults and precision forms.
+Workspace mode and the inspector's disclosure each keep their own state.
+Undo/redo, save status, Test unsaved scene, Here and Final build remain in the top
 bar. The narrow footer contains grid/snap/step, view mode and current feedback;
 **Help** holds the longer shortcut guide. Tab/Shift Tab focus visible controls,
 and Enter activates the focused control; hidden Advanced controls lose focus.
@@ -157,7 +184,7 @@ native creature's movement, routes or behavior.
 
 ## Quick Test
 
-**Test in editor** (Cmd/Ctrl P) prepares a private snapshot of the current level
+**Test unsaved scene** (Cmd/Ctrl P) prepares a private snapshot of the current level
 and current unsaved script buffers. It stays in the same native editor window,
 uses the shared player movement, collision, doors, item physics, triggers,
 navigation and script VM, and never runs the game executable, saves source,
@@ -233,7 +260,7 @@ and must not be summed. OS RSS and private commit remain separate measurements.
 ## Basic authoring
 
 Build exposes **Room**, **Wall**, **Door** and **Doorway opening** beside the
-viewport; Lighting exposes **Place light fixture**. New Room reuses the adjacent-room draft: Preview and Apply
+viewport. Choose a fixture in Lighting and use **Place**. New Room reuses the adjacent-room draft: Preview and Apply
 accept its room-height defaults, then the gold edge handles stretch it in place.
 Final build stays in the top bar. Tools opens scripts and navigation; Exact transform opens precise property sheets.
 
@@ -249,7 +276,8 @@ Move / exact size remain available for precise edits.
 **Make Doorway** on a selected wall cuts an opening only. **Add Door** fits an
 interactive leaf into an existing doorway, or creates the opening and leaf as one
 undo step. Point at the intended wall face; the preview shows the result before
-the click. **Add Light** places a ceiling fixture above the clicked room floor.
+the click. For a ceiling fixture, choose it in Lighting, select **Place**, then
+click the room floor below the intended position.
 Open **Arches** in Build and choose a wall opening **with straight sides** or
 **from floor**. Both have a crown 2.20 m above the wall base. The first is
 1.60 m wide and the floor-start arch is 2.40 m wide with zero straight-side
@@ -271,6 +299,34 @@ Isolation keeps a room and its contents, or a wall and its nearby fittings, with
 floor/ceiling carriers for context. Visibility/isolation is session-only; Show all
 restores it. Selected-object locks persist through save/reopen and undo/redo.
 Locked objects can still be selected/framed, and block indirect attachment edits.
+
+### Zombie Horde windows and spawns
+
+Open **Tools > Project / export > Game Modes > Zombie Horde** to enable the mode.
+Turn on **Enable health for this map** under **Game Modes > Health** to play.
+Select the entry wall in the viewport and open **Windows** on the Horde page.
+Use **Add empty window** if needed, then designate the face on the outdoor
+side. **Fit 1 board**, **Fit 2 boards**, and **Fit 3 boards** space boards
+across the inside face and show their positions as amber guides. **Clear
+boards** opens the aperture again. Each change is one Undo step.
+
+Use **Place exterior spawn** and hover over a visible walkable floor on
+that side. The viewport shows a purple marker with an arrow to the window.
+Click to place and link the spawn at that exact floor position in one Undo
+step, or press Escape to cancel the preview.
+
+The **Spawns** page also lists each spawn's feet and linked window. Use **Link
+or move** to change the target. **Link** keeps the current position if the spawn
+is outside the chosen window. **Move** lets you pick another position. Removing
+a window designation clears its boards and marks its spawns unassigned. Quick Test and
+Final Build require each spawn to have a safe exterior approach and a clear
+clamber with a supported inside landing.
+
+To repair a barricade in Quick Test or in game, pick up a loose board with
+**Interact** (default **E**). From inside, aim at its original slot. Press
+**Interact** again when the green outline appears. A blocked attempt leaves
+the board in your hands. Aim away from the slot to drop it, or left-click to
+throw it.
 
 The material picker defaults to **24 small tiles in four rows**; Tiles: Medium
 shows 15 in three rows. Search, theme filtering, paging, keyboard focus and the
@@ -374,7 +430,7 @@ that would affect protected context is refused for explicit review. Clearing a
 decision is a separate authoring action; source validity checks always remain
 active. Metadata details are in [PROJECT_FORMAT.md](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/PROJECT_FORMAT.md).
 
-`Add props / signs >` in Simple mode, or the scene-object creation sheet in
+`Add props / signs >` in Basic mode, or the scene-object creation sheet in
 Advanced mode, includes **Add Wall Sign**. Click a rectangular wall's broad
 face to preview and place the hub's existing PNG decal; Escape or loss of
 focus cancels the uncommitted preview. The sign sheet opens after placement
@@ -406,8 +462,8 @@ fixtures, ambient/positional sounds, entities, closed doors, triggers, regional
 fog, ground fog and entity spawn points. Objects share the scene list, viewport
 selection, numeric transforms and undo history. `Configure >` opens the selected
 object's capability sheet; the viewport remains the central workspace when the
-sheet closes. The model row of a prop opens the built-in model library and sets
-the model for the selected placement and the next `+ Prop`.
+sheet closes. The model row of a prop opens the built-in model library. Choose a
+tile and select **Replace** to update the selected prop.
 
 Lights expose fixture family, illumination power/range/colour, separate visible
 face emission, enabled state and runtime switching. `Ceiling / wall` selects a
@@ -431,7 +487,7 @@ turn it off for level-wide ambience. A cue's ambient/positional policy can be
 overridden per emitter. Triggers can start a configured emitter, including its
 loop policy. Sounds use the existing preloaded shared audio backend in Play.
 
-Under Assets → Props, choose **Physics Prop** to place a new rigid body.
+Under Assets → Props, choose **Physics** to open the Physics Prop placement form.
 **Lock Object Physics** starts off and **Allow Physics Block Pickup** starts on
 for eligible models. Locking keeps the body fixed and non-pickup in play while
 saving the independent pickup choice. **Only NPCs can move this prop** starts
@@ -439,7 +495,7 @@ off and requires unlocked physics. It keeps the loose prop solid and fixed
 against gravity and impacts, and overrides the saved player pickup setting.
 An NPC can carry it and leave it fixed at the release pose. Resetting its physics
 group restores the authored pose. Change this option on an existing dynamic prop
-in its Gameplay properties. **Place chosen prop** is unchanged.
+in its Gameplay properties. Use **Place** for ordinary prop placement.
 
 A prop's `Physics` toggle opts only that placement into the shared rigid-body
 system. Pickup, mass and solidity remain contextual controls. Movable items load
@@ -514,11 +570,14 @@ shows its reference. Packages distribute/recover the original image and metadata
 the player still uses its simple text level list, not thumbnail cards (#6).
 Custom texture/model/sound importing remains unsupported and has no placeholder UI.
 
-Export all levels + sources takes an explicit `.placesmap` path. It runs the same
-compiler/progress/cancellation job slot as ordinary builds, then shares identical
-records by hash and publishes one file. An existing output must belong to this
-project and remain unchanged through compilation. New output, failure and cancel
-paths preserve existing user work. Final build compiles only the selected level; a map with transitions needs complete Export for playback in the player.
+**Export complete project** takes an explicit `.placesmap` path. It saves edits,
+then builds every project level and includes the editable sources. It uses the
+same compiler and progress controls as Final build, shares identical records by
+hash, and publishes one archive. An existing destination must belong to this
+project and remain unchanged through compilation. After a refused export, reopen
+the export field to correct the same destination. Final build compiles only the
+selected level. A map with transitions needs complete Export for playback in the
+player.
 
 `Project >` is available in an empty editor, so recovery needs no dummy project.
 Recover editable project takes a project package and a **new** destination folder.
@@ -692,9 +751,10 @@ request-to-ready and action-handler milliseconds are latency measurements.
 
 ### 0.13.0 selection, structure and bake review
 
-Model/entity, fixture and material pickers show committed previews in an eight-tile
-grid. Type to search, Backspace or Cmd/Ctrl A to clear, cycle the theme button,
-scroll or use Left/Right to page, and use Tab/Enter to select. Missing artwork is
+Model/entity, fixture and material pickers show committed previews in a grid.
+Type to search, Backspace or Cmd/Ctrl A to clear, cycle the theme button,
+scroll or use Left/Right to page, and use Tab/Enter to select a tile and then
+activate a separate asset action. Missing artwork is
 labelled and does not disable a valid asset. Only visible artwork is decoded,
 one tile per frame; at most 24 tiles are retained. Model previews use the shipped
 GLB's bind pose, actual textures and tint; they do not continuously animate or
@@ -883,7 +943,7 @@ After Apply, **Pillar >** reopens the selected shape's sheet. **Material** opens
 the existing visual catalog browser for its wall finish. Pose/drag, Copy,
 Delete, Undo/Redo and Save use the ordinary document paths. Circular transforms
 expose one diameter; rectangular footprint rotations use quarter turns.
-Simple mode omits record-navigation/delete controls from the pillar sheet;
+Basic mode omits record-navigation/delete controls from the pillar sheet;
 Advanced retains the existing detailed authoring controls.
 
 Select a wall and choose **Auto trim >** (also available from Geometry). Bottom
@@ -1270,10 +1330,9 @@ interruption behavior and the source contract.
 
 ### Single and paired hollow-metal exit doors
 
-The Doors browser includes **Place hollow-metal exit door** and **Place
-hollow-metal exit door pair**. Unlike a slab style assignment, either places a
-new complete compound prop at the view target. The same Models selections plus
-Place chosen prop install the full live preset, not disconnected decoration.
+In the Doors browser, choose **Hollow-metal exit door** or **Hollow-metal exit
+door pair** and select **Place**. This creates a complete compound prop at the
+view target. You can also choose either model in Props and use **Place**.
 Select its prop entry for position/yaw/uniform scale, fit the specified actual
 wall opening and use Test. Existing slab style choices remain unchanged.
 Active-mechanism model replacement is refused to preserve authored wiring.

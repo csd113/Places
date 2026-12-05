@@ -1,11 +1,16 @@
 //! A deliberate advanced pose sheet leaves ordinary single-field edits intact.
 
-use super::{ACCENT, Action, Hit, INK, MUTED, popup_button, rect, text};
+use super::{ACCENT, Action, Hit, INK, MUTED, exact_text, popup_button, rect, text};
 use crate::editor::document::ObjectId;
-use crate::editor::transform::Draft;
+use crate::editor::transform::{Draft, Error};
 use crate::engine::render::Vertex;
 
-pub(in crate::editor) fn draw(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+pub(in crate::editor) fn draw(
+    draft: &Draft,
+    v: &mut Vec<Vertex>,
+    hits: &mut Vec<Hit>,
+    focused: Option<Action>,
+) {
     if draft.preview {
         draw_preview(v, hits);
         return;
@@ -13,14 +18,7 @@ pub(in crate::editor) fn draw(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec
     rect(v, [0.0, 0.0, 480.0, 272.0], [0.0, 0.0, 0.0, 0.6]);
     rect(v, [116.0, 49.0, 354.0, 184.0], super::PANEL);
     text(v, "COMPLETE TRANSFORM", 126.0, 58.0, ACCENT, 75);
-    text(
-        v,
-        "Edit all fields, preview, then apply once.",
-        126.0,
-        70.0,
-        MUTED,
-        80,
-    );
+    let mut field_detail = None;
     for (index, label) in [
         "X", "Y", "Z", "Width", "Height", "Depth", "Yaw", "Pitch", "Roll",
     ]
@@ -63,6 +61,11 @@ pub(in crate::editor) fn draw(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec
             23,
         );
         let value = draft.fields.get(index).map_or("", String::as_str);
+        if draft.active == Some(index)
+            || (draft.active.is_none() && focused == Some(Action::TransformField(index)))
+        {
+            field_detail = Some((field_label, value));
+        }
         popup_button(
             v,
             hits,
@@ -73,29 +76,52 @@ pub(in crate::editor) fn draw(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec
         if draft.active == Some(index) {
             text(v, "<", x + 94.0, y + 12.0, ACCENT, 1);
         }
+        if matches!(draft.error, Some(Error::Field(field)) if field == index) {
+            text(v, "Enter a finite number", x, y + 22.0, super::ERROR, 27);
+        }
     }
-    text(
-        v,
-        "Y uses the selection's authored coordinate basis.",
-        126.0,
-        184.0,
-        INK,
-        85,
-    );
-    text(
-        v,
-        "Cmd/Ctrl A clears a field. Enter finishes typing.",
-        126.0,
-        195.0,
-        MUTED,
-        85,
-    );
+    draw_field_detail(v, field_detail);
+    if let Some(Error::Pose(error)) = &draft.error {
+        crate::editor::operation_feedback::draw_field_error(v, error, [126.0, 183.0], 82, 3);
+    } else {
+        text(
+            v,
+            "Y uses the selection's authored coordinate basis.",
+            126.0,
+            184.0,
+            INK,
+            85,
+        );
+        text(
+            v,
+            "Cmd/Ctrl A clears a field. Enter finishes typing.",
+            126.0,
+            195.0,
+            MUTED,
+            85,
+        );
+    }
     for (x, label, action) in [
         (126.0, "Preview", Action::TransformPreview),
         (238.0, "Apply pose", Action::TransformApply),
         (350.0, "Cancel", Action::ClosePopup),
     ] {
         popup_button(v, hits, [x, 213.0, 101.0, 13.0], label, action);
+    }
+}
+
+fn draw_field_detail(v: &mut Vec<Vertex>, field: Option<(&str, &str)>) {
+    if let Some((label, value)) = field {
+        exact_text(v, &format!("{label}  {value}"), [126.0, 70.0], INK);
+    } else {
+        text(
+            v,
+            "Edit all fields, preview, then apply once.",
+            126.0,
+            70.0,
+            MUTED,
+            80,
+        );
     }
 }
 

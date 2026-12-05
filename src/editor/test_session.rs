@@ -43,6 +43,7 @@ pub(super) struct Session {
     flashlight: bool,
     interactions: u64,
     world_reset: u64,
+    spawn_pitch: f32,
     seen_diagnostics: usize,
     audio_stats: crate::engine::audio::AudioStats,
     audio: crate::game::audio::WorldAudio,
@@ -52,17 +53,18 @@ pub(super) struct Session {
 
 impl Session {
     pub fn encounter_prompt(&self) -> Option<String> {
-        if self.game.player_is_dead() && self.game.entities().has_encounter() {
-            Some(format!(
-                "PRESS {} TO RESPAWN",
-                self.settings.bindings.interact
-            ))
-        } else {
-            self.game
-                .entities()
-                .encounter_subtitle()
-                .map(str::to_string)
-        }
+        self.game
+            .death_retry_prompt(&self.settings.bindings.interact)
+            .or_else(|| {
+                self.game
+                    .entities()
+                    .encounter_subtitle()
+                    .map(str::to_string)
+            })
+    }
+
+    pub(super) fn horde_status(&self) -> Option<String> {
+        self.game.horde_status_label()
     }
 
     pub(super) const fn player_health(
@@ -83,7 +85,7 @@ impl Session {
     }
 
     pub fn new(
-        prepared: super::test_prepare::PreparedTest,
+        mut prepared: super::test_prepare::PreparedTest,
         pose: Option<Pose>,
         renderer: &mut Renderer,
         audio: &mut AudioSystem,
@@ -108,6 +110,7 @@ impl Session {
             ));
         }
         prepared.physics.install(&prepared.level, renderer)?;
+        game.barricades = std::mem::take(&mut prepared.physics.barricades);
         audio.clear_world();
         audio.set_acoustic_scene(crate::engine::audio::acoustics::AcousticScene::build(
             &prepared.level,
@@ -116,6 +119,7 @@ impl Session {
         game.reset_timing();
         // Read appearance and controls without repairing the player's profile.
         let profile = Settings::load_or_default_from_path(Settings::default_path()?);
+        let spawn_pitch = game.player_pitch;
         let mut session = Self {
             game,
             player_model: crate::game::player_model::PlayerModel::default(),
@@ -136,6 +140,7 @@ impl Session {
             flashlight: false,
             interactions: 0,
             world_reset: 0,
+            spawn_pitch,
             seen_diagnostics: 0,
             audio_stats: audio.stats(),
             audio: prepared.audio,
@@ -186,11 +191,10 @@ impl Session {
         {
             return;
         }
-        if self.game.player_is_dead()
-            && self.game.entities().has_encounter()
+        if self.game.can_retry_after_death()
             && pressed_control(event, &self.settings.bindings) == Some(Control::Interact)
         {
-            if let Err(error) = self.game.respawn_encounter() {
+            if let Err(error) = self.game.retry_after_death() {
                 self.warning = error;
             }
             self.input.clear_gameplay_inputs();
@@ -236,6 +240,7 @@ impl Session {
         renderer: &mut Renderer,
         audio: &mut AudioSystem,
     ) -> Result<(), String> {
+        self.reconcile_horde_retry(renderer, audio)?;
         self.speech
             .subtitles
             .synchronize_conversation(&mut self.game);
@@ -251,6 +256,7 @@ impl Session {
 
         self.game.update_timing();
         self.game.set_benchmark_simulation_delta(seconds);
+        self.game.sync_horde_character_slot(renderer);
         if !self.gameplay_controls_blocked() && self.input.state().was_pressed(Control::Flashlight)
         {
             self.flashlight = !self.flashlight;
@@ -334,6 +340,34 @@ impl Session {
         if !self.game.is_running() {
             return Err("The test runtime stopped; all temporary state was discarded.".into());
         }
+        Ok(())
+    }
+
+    fn reconcile_horde_retry(
+        &mut self,
+        renderer: &mut Renderer,
+        audio: &mut AudioSystem,
+    ) -> Result<(), String> {
+        if self.game.world_reset_count() == self.world_reset || !self.game.entities().has_horde() {
+            return Ok(());
+        }
+        self.retire_player_model(renderer);
+        self.physics.carry.reset(&mut self.physics.world)?;
+        self.pistol.reset(renderer, &mut self.physics.world);
+        self.game.player_pitch = self.spawn_pitch;
+        self.game
+            .reset_horde_physics(&mut self.physics.world, renderer)?;
+        self.world_reset = self.game.world_reset_count();
+        self.pistol_reset = self.game.reset_count();
+        self.physics.update_triggers(&mut self.game, true);
+        self.input.clear_gameplay_inputs();
+        self.tool_actions.clear();
+        self.attack_down = false;
+        self.flashlight = false;
+        self.effective_camera = None;
+        self.speech.clear();
+        self.audio.restart_playback(audio);
+        self.status = "Horde restarted".into();
         Ok(())
     }
 
@@ -631,6 +665,8 @@ impl Session {
             "escalators": self.game.entities().escalators().iter()
                 .map(crate::engine::escalator::Escalator::diagnostics).collect::<Vec<_>>(),
             "physics": self.physics.world.stats(),
+            "zombie_horde": self.game.entities().horde_snapshot(),
+            "world_resets": self.game.world_reset_count(),
             "bodies": self.physics.world.snapshots(),
             "held_item": self.physics.world.held(),
             "held_controls": crate::game::input::ALL_CONTROLS.iter().filter(|control| self.input.state().is_held(**control)).count(),

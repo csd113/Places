@@ -239,14 +239,7 @@ fn zombie_horde_window_designations_survive_wall_split_and_undo() -> Result<(), 
     );
     doc.delete(copy)?;
 
-    let mut linked = doc.raw().clone();
-    drop(linked.as_object_mut().ok_or("Invalid draft")?.insert(
-        "zombie_horde_spawns".into(),
-        json!([
-            {"id":"yard", "position":[5.0_f32, 0.0_f32, 1.0_f32], "entry":entry.id}
-        ]),
-    ));
-    doc.accept_edit(linked)?;
+    place_horde_spawn(&mut doc, &entry.id)?;
     let before_removal = doc.raw().clone();
     doc.set_horde_window(0, 1, None)?;
     let draft = doc
@@ -280,6 +273,33 @@ fn zombie_horde_window_designations_survive_wall_split_and_undo() -> Result<(), 
     assert!(remaining.entry.is_none());
     assert!(doc.undo());
     assert_eq!(doc.raw(), &before_delete);
+    Ok(())
+}
+
+// Reuse the two-window fixture to check that the real placement previews the
+// target without source changes and commits the position and link in one Undo.
+fn place_horde_spawn(doc: &mut Document, entry_id: &str) -> Result<(), String> {
+    doc.set_zombie_horde_enabled(true)?;
+    let source_before_placement = doc.raw().clone();
+    let bad_preview = doc.horde_spawn_candidate(0, 1, None, [5.0, 0.0, 3.0])?;
+    assert!(
+        doc.validate_candidate(&bad_preview).is_err(),
+        "preview must reject the wrong side of the window"
+    );
+    let linked = doc.horde_spawn_candidate(0, 1, None, [5.0, 0.0, 1.0])?;
+    let preview = doc.validate_candidate(&linked)?;
+    assert_eq!(doc.raw(), &source_before_placement);
+    assert_eq!(
+        preview
+            .zombie_horde_spawns
+            .first()
+            .and_then(|spawn| spawn.entry.as_deref()),
+        Some(entry_id)
+    );
+    doc.apply_authoring_edit(&source_before_placement, linked)?;
+    assert!(doc.undo());
+    assert_eq!(doc.raw(), &source_before_placement);
+    assert!(doc.redo());
     Ok(())
 }
 

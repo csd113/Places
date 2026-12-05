@@ -1,27 +1,34 @@
 //! Native input and physics adapters over the shared map tool state.
 use super::{AppState, FrameLoop};
-use crate::game::input::{Control, pressed_control};
+use crate::game::input::Control;
 use crate::{
     engine::rules::pistol::Trigger,
     game::pistol::{self, Cue, ToolInput},
 };
 
 impl FrameLoop<'_> {
-    pub(super) fn handle_encounter_respawn(&mut self, event: &sdl3::event::Event) -> bool {
-        if !self.game.player_is_dead()
-            || !self.game.entities().has_encounter()
-            || self.console.is_open()
-            || !self.window_focused
+    pub(super) fn try_death_retry(&mut self) -> bool {
+        if !self.gameplay_active()
+            || !self.game.can_retry_after_death()
+            || !self.input_handler.state().was_pressed(Control::Interact)
         {
             return false;
         }
-        if pressed_control(event, &self.settings.bindings) == Some(Control::Interact) {
-            if let Err(problem) = self.game.respawn_encounter() {
-                self.console.write(problem);
+        self.input_handler.clear_gameplay_inputs();
+        self.items.input.invalidate();
+        self.items.target = None;
+        let horde = self.game.entities().has_horde();
+        match self.game.retry_after_death() {
+            Err(problem) => self.console.write(problem),
+            Ok(true) if horde => {
+                self.reconcile_gameplay_reset_with_layout(true);
+                if self.game.is_running() && self.load_intent.is_none() {
+                    self.trace_world("horde_retried");
+                }
             }
-            return true;
+            Ok(_) => self.reconcile_gameplay_reset(),
         }
-        false
+        true
     }
 
     pub(super) fn publish_tool_view(&mut self, camera: crate::engine::render::RenderCamera) {

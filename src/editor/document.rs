@@ -498,7 +498,14 @@ impl Document {
     /// # Errors
     /// Rejects props, stale selections or invalid material identities.
     pub fn set_material(&mut self, id: ObjectId, material: &str) -> Result<(), String> {
-        if !matches!(
+        if !Self::supports_surface_material(id) {
+            return Err("Select a room or wall to change its material".into());
+        }
+        self.set_object_string(id, "material", material)
+    }
+
+    pub(super) const fn supports_surface_material(id: ObjectId) -> bool {
+        matches!(
             id,
             ObjectId::Column(_)
                 | ObjectId::Pillar(_)
@@ -508,10 +515,7 @@ impl Document {
                 | ObjectId::Ramp(_)
                 | ObjectId::FloorRegion(_)
                 | ObjectId::Door(_)
-        ) {
-            return Err("Select a room or wall to change its material".into());
-        }
-        self.set_object_string(id, "material", material)
+        )
     }
 
     pub(super) fn set_door_style(&mut self, id: ObjectId, style: &str) -> Result<(), String> {

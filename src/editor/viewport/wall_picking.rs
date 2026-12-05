@@ -20,14 +20,17 @@ pub(in crate::editor) struct WallPicking {
 }
 
 impl WallPicking {
+    pub(in crate::editor) fn floor_point(&self, ray: (Vec3, Vec3)) -> Option<Vec3> {
+        play_picking::play_floor_hit(&self.mesh, &self.objects, &self.floor, &self.doors, ray)
+    }
+
     pub(in crate::editor) fn railing_floor(
         &self,
         level: &LevelDef,
         ray: (Vec3, Vec3),
         grid: Option<f32>,
     ) -> Option<[f32; 3]> {
-        let hit =
-            play_picking::play_floor_hit(&self.mesh, &self.objects, &self.floor, &self.doors, ray)?;
+        let hit = self.floor_point(ray)?;
         Some(crate::editor::railings::snap_footing(
             level,
             &self.floor,

@@ -3,12 +3,13 @@ use super::{
     App,
     document::{
         ObjectId, ObjectKind, Transform,
+        mounting::FixturePlacement,
         wall_edit::{DoorwayPlacement, DoorwayTarget},
     },
     ui::{self, Action, Hit},
 };
 use crate::engine::{
-    level::{LevelSurfaces, OpeningShape},
+    level::{DoorKind, LevelSurfaces, LightMount, OpeningShape},
     render::{DrawableSize, Vertex},
 };
 use glam::Vec3;
@@ -31,6 +32,11 @@ pub(super) enum Tool {
     Light,
     WallSign,
     ElectricalPanel,
+    HordeSpawn {
+        wall: usize,
+        opening: usize,
+        spawn: Option<usize>,
+    },
 }
 impl Tool {
     const fn hint(self) -> &'static str {
@@ -49,6 +55,11 @@ impl Tool {
                 "Click a solid wall to mount the electrical panel. Esc cancels."
             }
             Self::Light => "Click a room floor: light mounts to its ceiling. Esc cancels.",
+            Self::HordeSpawn {
+                wall: _,
+                opening: _,
+                spawn: _,
+            } => "Point at the exterior floor, then click to place.",
         }
     }
 
@@ -58,10 +69,27 @@ impl Tool {
             Self::Wall | Self::Tunnel | Self::ArchedPassage(_) | Self::RailPath
         )
     }
+
+    const fn is_horde_spawn(self) -> bool {
+        matches!(
+            self,
+            Self::HordeSpawn {
+                wall: _,
+                opening: _,
+                spawn: _
+            }
+        )
+    }
 }
+pub(super) enum PlacementAsset {
+    Fixture(FixturePlacement),
+    DoorStyle(DoorKind),
+}
+
 pub(super) struct Placement {
     points: Vec<[f32; 3]>,
     pub tool: Tool,
+    asset: Option<PlacementAsset>,
     start: Option<[f32; 3]>,
     candidate: Option<(serde_json::Value, ObjectId)>,
     pub chain: bool,
@@ -73,6 +101,66 @@ impl Placement {
         serde_json::json!({"tool":format!("{:?}",self.tool),"start":self.start,"end":self.end,"candidate":self.candidate.is_some(),"chain":self.chain})
     }
 
+    fn source_picking(
+        &mut self,
+        viewport: &super::viewport::Viewport,
+    ) -> Option<&super::viewport::WallPicking> {
+        if self.wall_picking.is_none() {
+            self.wall_picking = viewport.wall_picking();
+        }
+        self.wall_picking.as_ref()
+    }
+
+    fn fixture_floor_point(
+        &mut self,
+        viewport: &super::viewport::Viewport,
+        point: [f32; 2],
+    ) -> Result<[f32; 3], &'static str> {
+        let picking = self
+            .source_picking(viewport)
+            .ok_or("Wait for the current scene preview")?;
+        let ray = viewport.ray(point).ok_or("Point at a visible room floor")?;
+        picking
+            .floor_point(ray)
+            .map(|hit| hit.to_array())
+            .ok_or("Point at a visible room floor; walls, doors and props block the pick")
+    }
+
+    fn pick_visible_floor(
+        &mut self,
+        viewport: &super::viewport::Viewport,
+        point: [f32; 2],
+    ) -> Option<Result<[f32; 3], &'static str>> {
+        if self.tool.is_horde_spawn() {
+            return Some(
+                viewport
+                    .pick_walkable_floor(point)
+                    .map(|hit| hit.to_array()),
+            );
+        }
+        if matches!(&self.asset, Some(PlacementAsset::Fixture(fixture)) if fixture.mount == LightMount::Ceiling)
+        {
+            return Some(self.fixture_floor_point(viewport, point));
+        }
+        None
+    }
+
+    fn wall_target(
+        &mut self,
+        doc: &super::Document,
+        viewport: &super::viewport::Viewport,
+        point: [f32; 2],
+    ) -> Result<(usize, DoorwayTarget, (Vec3, Vec3)), String> {
+        // Keep hover and release on the authoritative scene even after the
+        // candidate has added a cutout or installed its own door leaf.
+        let picking = self
+            .source_picking(viewport)
+            .ok_or("Wait for the current scene preview")?;
+        let ray = viewport.ray(point).ok_or("Point at a visible wall")?;
+        let (index, target) = picking.target(doc.level(), ray)?;
+        Ok((index, target, ray))
+    }
+
     fn wall_candidate(
         &mut self,
         doc: &super::Document,
@@ -80,17 +168,7 @@ impl Placement {
         point: [f32; 2],
         step: Option<f32>,
     ) -> Result<(serde_json::Value, ObjectId), String> {
-        // Keep hover and release on the authoritative scene even after the
-        // candidate has added a cutout or installed its own door leaf.
-        if self.wall_picking.is_none() {
-            self.wall_picking = viewport.wall_picking();
-        }
-        let picking = self
-            .wall_picking
-            .as_ref()
-            .ok_or("Wait for the current scene preview")?;
-        let ray = viewport.ray(point).ok_or("Point at a visible wall")?;
-        let (index, target) = picking.target(doc.level(), ray)?;
+        let (index, target, _) = self.wall_target(doc, viewport, point)?;
         let snapped = match target {
             DoorwayTarget::WallFace(offset) => DoorwayTarget::WallFace(
                 step.map_or(offset, |increment| (offset / increment).round() * increment),
@@ -100,7 +178,9 @@ impl Placement {
                 offset: _,
             } => target,
         };
-        let placement = if self.tool == Tool::Door {
+        let placement = if let Some(PlacementAsset::DoorStyle(style)) = self.asset {
+            DoorwayPlacement::StyledLeaf(style)
+        } else if self.tool == Tool::Door {
             DoorwayPlacement::WithLeaf
         } else if let Tool::ArchedOpening(shape) = self.tool {
             DoorwayPlacement::Arched(shape)
@@ -108,6 +188,46 @@ impl Placement {
             DoorwayPlacement::Rectangular
         };
         doc.doorway_candidate(index, snapped, placement)
+    }
+
+    fn light_candidate(
+        &mut self,
+        doc: &super::Document,
+        viewport: &super::viewport::Viewport,
+        catalog: &crate::engine::assets::AssetCatalog,
+        point: [f32; 2],
+        at: [f32; 3],
+        step: Option<f32>,
+    ) -> Result<(serde_json::Value, ObjectId), String> {
+        let Some(PlacementAsset::Fixture(fixture)) = &self.asset else {
+            return light_candidate(doc, at);
+        };
+        if catalog
+            .get(&fixture.id)
+            .is_none_or(|entry| !entry.is_light())
+        {
+            return Err("The chosen fixture is no longer in the catalog".into());
+        }
+        if fixture.mount == LightMount::Ceiling {
+            return fixture.ceiling(doc, at, step);
+        }
+        let (wall, target, ray) = self.wall_target(doc, viewport, point)?;
+        if !matches!(target, DoorwayTarget::WallFace(_)) {
+            return Err("Point at solid wall beside the opening".into());
+        }
+        let Some(PlacementAsset::Fixture(wall_fixture)) = &self.asset else {
+            return Err("Choose a fixture first".into());
+        };
+        wall_fixture.wall(doc, wall, ray, step)
+    }
+
+    fn hint(&self) -> &'static str {
+        if let Some(PlacementAsset::Fixture(fixture)) = &self.asset
+            && fixture.mount == LightMount::Wall
+        {
+            return "Click a solid wall face to mount the fixture. Esc cancels.";
+        }
+        self.tool.hint()
     }
 }
 pub(super) struct WallDrag {
@@ -134,6 +254,18 @@ pub(super) fn floor_point(app: &App, point: [f32; 2], height: f32) -> Option<[f3
 }
 impl App {
     pub(super) fn start_placement(&mut self, tool: Tool) -> Result<(), String> {
+        self.begin_placement(tool, None)
+    }
+
+    pub(super) fn start_asset_placement(
+        &mut self,
+        tool: Tool,
+        asset: PlacementAsset,
+    ) -> Result<(), String> {
+        self.begin_placement(tool, Some(asset))
+    }
+
+    fn begin_placement(&mut self, tool: Tool, asset: Option<PlacementAsset>) -> Result<(), String> {
         self.elevators.mode = None;
         let document = self
             .document
@@ -142,23 +274,38 @@ impl App {
         if tool == Tool::Door && document.level().walls.is_empty() {
             return Err("Add a wall first, then use Door to cut an opening and fit a door.".into());
         }
+        if let Tool::HordeSpawn {
+            wall,
+            opening,
+            spawn,
+        } = tool
+        {
+            let _entry = document.horde_spawn_entry(wall, opening, spawn)?;
+            self.focus.hidden[3] = false;
+        }
         self.popup = None;
         self.focus.isolated = None;
+        if matches!(&asset, Some(PlacementAsset::Fixture(fixture)) if fixture.mount == LightMount::Wall)
+        {
+            self.focus.hidden[0] = false;
+        }
         let layer = if tool == Tool::Light { 2 } else { 0 };
         if let Some(hidden) = self.focus.hidden.get_mut(layer) {
             *hidden = false;
         }
         self.cancel_placement();
-        self.placement = Some(Placement {
+        let placement = Placement {
             points: Vec::new(),
             tool,
+            asset,
             start: None,
             candidate: None,
             chain: false,
             wall_picking: None,
             end: None,
-        });
-        self.status = tool.hint().into();
+        };
+        self.status = placement.hint().into();
+        self.placement = Some(placement);
         Ok(())
     }
     pub(super) fn retire_construction(&mut self) {
@@ -204,8 +351,21 @@ impl App {
             }
             return picked;
         }
+        if let Some(picked) = self
+            .placement
+            .as_mut()
+            .and_then(|placement| placement.pick_visible_floor(&self.viewport, point))
+        {
+            return match picked {
+                Ok(hit) => Some(hit),
+                Err(error) => {
+                    self.placement_error(error);
+                    None
+                }
+            };
+        }
         if self.placement.as_ref().is_some_and(|p| {
-            matches!(
+            matches!(&p.asset, Some(PlacementAsset::Fixture(fixture)) if fixture.mount == LightMount::Wall) || matches!(
                 p.tool,
                 Tool::Door
                     | Tool::Doorway
@@ -269,6 +429,7 @@ impl App {
         }
         Some(at)
     }
+
     fn update_placement(&mut self, point: [f32; 2]) {
         let Some(at) = self.placement_position(point) else {
             return;
@@ -288,6 +449,7 @@ impl App {
             return;
         }
         let start = start_point.unwrap_or(at);
+        let step = self.view.snap.then_some(self.step);
         let result = match tool {
             Tool::RailPath => {
                 placement.end = Some(at);
@@ -312,20 +474,26 @@ impl App {
                     tunnel_candidate(doc, start, end, shape)
                 }
             }
-            Tool::Doorway | Tool::ArchedOpening(_) | Tool::Door => placement.wall_candidate(
-                doc,
-                &self.viewport,
-                point,
-                self.view.snap.then_some(self.step),
-            ),
-            Tool::Light => light_candidate(doc, at),
+            Tool::Doorway | Tool::ArchedOpening(_) | Tool::Door => {
+                placement.wall_candidate(doc, &self.viewport, point, step)
+            }
+            Tool::Light => {
+                placement.light_candidate(doc, &self.viewport, &self.catalog, point, at, step)
+            }
             Tool::WallSign => self.sign_placement(point),
+            Tool::HordeSpawn {
+                wall,
+                opening,
+                spawn,
+            } => doc
+                .horde_spawn_candidate(wall, opening, spawn, at)
+                .map(|raw| (raw, ObjectId::Wall(wall))),
             Tool::ElectricalPanel => super::electrical_panel::candidate(
                 doc,
                 &self.viewport,
                 &mut placement.wall_picking,
                 point,
-                self.view.snap.then_some(self.step),
+                step,
             ),
         };
         match result {
@@ -343,7 +511,11 @@ impl App {
                     .and_then(|()| doc.validate_candidate(&raw));
                 match checked {
                     Ok(level) => {
-                        self.viewport.rebuild_draft(&level);
+                        if tool.is_horde_spawn() {
+                            self.viewport.update_horde_guides(&level);
+                        } else {
+                            self.viewport.rebuild_draft(&level);
+                        }
                         if let Some(p) = &mut self.placement {
                             p.candidate = Some((raw, id));
                         }
@@ -357,13 +529,15 @@ impl App {
     }
     fn placement_error(&mut self, error: &str) {
         // Remove the last valid ghost when the next point is invalid.
-        if self
-            .placement
-            .as_mut()
-            .is_some_and(|p| p.candidate.take().is_some())
+        if let Some(placement) = &mut self.placement
+            && placement.candidate.take().is_some()
             && let Some(doc) = &self.document
         {
-            self.viewport.rebuild(doc.level());
+            if placement.tool.is_horde_spawn() {
+                self.viewport.update_horde_guides(doc.level());
+            } else {
+                self.viewport.rebuild(doc.level());
+            }
         }
         self.status = format!("{error}. Esc cancels.");
     }
@@ -704,7 +878,7 @@ impl App {
 pub(super) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     if let Some(p) = &app.placement {
         ui::rect(v, [110.0, 34.0, 258.0, 29.0], [0.06, 0.13, 0.17, 1.0]);
-        ui::text(v, p.tool.hint(), 114.0, 36.0, ui::INK, 62);
+        ui::text(v, p.hint(), 114.0, 36.0, ui::INK, 62);
         if p.tool == Tool::Wall {
             ui::button(
                 v,
@@ -756,6 +930,11 @@ fn placement_preview_message(
             "Click to add a draft point. Apply path places it; Esc discards the draft.".into()
         }
         Tool::ElectricalPanel => super::electrical_panel::preview_message(level, id).into(),
+        Tool::HordeSpawn {
+            wall: _,
+            opening: _,
+            spawn: _,
+        } => "Linked spawn preview. Click to place; Esc cancels.".into(),
         Tool::Door
         | Tool::Doorway
         | Tool::ArchedOpening(_)

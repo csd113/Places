@@ -670,6 +670,26 @@ impl Renderer {
         self.renderer.spawn_runtime_props(props)
     }
 
+    /// Installs instances of one rigid model with one GPU publication.
+    /// Rolls back the whole group if any instance is refused.
+    pub(crate) fn spawn_runtime_model_instances(
+        &mut self,
+        model: &str,
+        instances: impl Iterator<Item = (u64, [f32; 3], [f32; 4], f32)>,
+    ) -> Result<(), u64> {
+        self.renderer.with_runtime_model_batch(|batch| {
+            let mut keys = Vec::new();
+            for (key, position, rotation, scale) in instances {
+                keys.push(key);
+                if !batch.spawn(key, model, position, rotation, scale) {
+                    let _removed = batch.despawn(&keys);
+                    return Err(key);
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// Despawns the runtime object a key spawned; returns whether it was live.
     ///
     /// The key map is cleared with the neutral dynamic scene by a level

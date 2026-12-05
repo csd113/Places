@@ -2,11 +2,12 @@
 use super::{
     Action, Hit, INK, MUTED, button,
     dock::{Catalog, Tab},
-    popup_button, rect, text,
+    exact_text, popup_button, rect, text,
 };
 use crate::editor::{
     App,
     browser::{choice_action, dock_catalog_top, dock_tile_bounds, tile_bounds},
+    document::ObjectId,
     gameplay_actions::GameplayChoice,
 };
 use crate::engine::render::Vertex;
@@ -30,7 +31,12 @@ pub(in crate::editor) fn draw_grid(
     choice: Option<GameplayChoice>,
 ) {
     let page_size = app.browser_page_size();
-    rect(v, [116.0, 43.0, 354.0, 197.0], super::PANEL);
+    let asset_picker = app.asset_catalog().is_some();
+    rect(
+        v,
+        [116.0, 43.0, 354.0, if asset_picker { 228.0 } else { 210.0 }],
+        super::PANEL,
+    );
     popup_button(
         v,
         hits,
@@ -78,7 +84,7 @@ pub(in crate::editor) fn draw_grid(
         MUTED,
         20,
     );
-    draw_tiles(app, v, hits, ids, page, choice);
+    let focused = draw_tiles(app, v, hits, ids, page, choice);
     if ids.is_empty() {
         text(
             v,
@@ -88,6 +94,25 @@ pub(in crate::editor) fn draw_grid(
             INK,
             75,
         );
+    }
+    if asset_picker {
+        draw_popup_actions(app, v, hits);
+        if let Some(id) = app.chosen_asset() {
+            draw_asset_identity(v, "Chosen", asset_name(app, id), id, [123.0, 213.0], INK);
+        }
+        if let Some(id) = focused.filter(|id| app.chosen_asset() != Some(*id)) {
+            draw_asset_identity(
+                v,
+                "Focused",
+                asset_name(app, id),
+                id,
+                [123.0, 253.0],
+                super::ACCENT,
+            );
+        }
+    } else if let Some(id) = focused {
+        exact_text(v, asset_name(app, id), [123.0, 222.0], INK);
+        exact_text(v, id, [123.0, 242.0], MUTED);
     }
     for (x, label, action) in [
         (123.0, "< Prev", Action::Page(false)),
@@ -114,11 +139,7 @@ fn draw_material_target(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
             v,
             hits,
             [300.0, 48.0, 62.0, 10.0],
-            if app.browser.material_ceiling {
-                "Ceiling"
-            } else {
-                "Surface"
-            },
+            material_surface_label(app),
             Action::MaterialTarget,
         );
     }
@@ -129,25 +150,27 @@ fn draw_material_target(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     }) = app.popup
     {
         text(v, &format!("{} face", side.label()), 300.0, 49.0, INK, 20);
-        popup_button(
+        button(
             v,
             hits,
-            [245.0, 231.0, 111.0, 9.0],
+            [302.0, 231.0, 102.0, 9.0],
             "Inherit wall material",
             Action::ResetWallSideMaterial,
+            app.placement.is_none() && app.escalator.is_none() && app.elevators.mode.is_none(),
         );
     }
 }
 
-fn draw_tiles(
+fn draw_tiles<'a>(
     app: &App,
     v: &mut Vec<Vertex>,
     hits: &mut Vec<Hit>,
-    ids: &[String],
+    ids: &'a [String],
     page: usize,
     choice: Option<GameplayChoice>,
-) {
+) -> Option<&'a str> {
     let page_size = app.browser_page_size();
+    let mut focused = None;
     for (index, id) in ids
         .iter()
         .enumerate()
@@ -173,41 +196,21 @@ fn draw_tiles(
         if app.browser.image(id).is_none() {
             text(v, app.browser.feedback(id), x + 2.0, y + 10.0, MUTED, 8);
         }
-        let assigned = app.selected.and_then(|selected| {
-            let doc = app.document.as_ref()?;
-            if let Some(crate::editor::actions::Popup::Library {
-                wall_side: Some((wall_index, side)),
-                materials: _,
-                page: _,
-            }) = app.popup
-            {
-                return doc
-                    .level()
-                    .walls
-                    .get(wall_index)?
-                    .faces
-                    .get(side.key())
-                    .map(String::as_str);
-            }
-            let (key, i) = selected.collection();
-            doc.raw()
-                .get(key)?
-                .get(i)?
-                .get(if app.browser.material_ceiling {
-                    "ceiling_material"
-                } else {
-                    "material"
-                })?
-                .as_str()
-        }) == Some(id.as_str());
-        if assigned {
+        let chosen = app.asset_catalog().is_some() && app.chosen_asset() == Some(id);
+        let assigned = app.asset_catalog().is_some() && app.asset_assigned(id);
+        if chosen || assigned {
+            let color = if chosen {
+                super::ACCENT
+            } else {
+                [0.37, 0.86, 0.71, 1.0]
+            };
             for edge in [
                 [x - 1.0, y - 1.0, width + 2.0, 1.0],
                 [x - 1.0, y + height, width + 2.0, 1.0],
                 [x - 1.0, y, 1.0, height],
                 [x + width, y, 1.0, height],
             ] {
-                rect(v, edge, [0.37, 0.86, 0.71, 1.0]);
+                rect(v, edge, color);
             }
         }
         let name = app.catalog.get(id).map_or_else(
@@ -227,9 +230,10 @@ fn draw_tiles(
             if app.browser.compact { 13 } else { 16 },
         );
         if app.focused_action() == Some(choice_action(choice, index)) {
-            text(v, &format!("{name} / {id}"), 123.0, 223.0, INK, 82);
+            focused = Some(id.as_str());
         }
     }
+    focused
 }
 
 /// Inline catalog tiles occupy the left dock; the modal catalog remains available
@@ -272,10 +276,10 @@ pub(in crate::editor) fn draw_dock(app: &App, v: &mut Vec<Vertex>, hits: &mut Ve
         );
     }
     let ids = app.dock_choices();
-    draw_dock_tiles(app, v, hits, &ids);
+    let focused = draw_dock_tiles(app, v, hits, &ids);
     if ids.is_empty() {
         let results_y = if app.dock.tab == Tab::Build {
-            210.0
+            205.0
         } else {
             top + 36.0
         };
@@ -290,6 +294,8 @@ pub(in crate::editor) fn draw_dock(app: &App, v: &mut Vec<Vertex>, hits: &mut Ve
         );
     }
     draw_dock_pages(app, v, hits, &ids, top);
+    draw_dock_actions(app, v, hits);
+    draw_dock_details(app, v, focused);
 }
 
 fn draw_dock_pages(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, ids: &[String], top: f32) {
@@ -358,8 +364,14 @@ fn search_label(app: &App, placeholder: &str) -> String {
     }
 }
 
-fn draw_dock_tiles(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, ids: &[String]) {
+fn draw_dock_tiles<'a>(
+    app: &App,
+    v: &mut Vec<Vertex>,
+    hits: &mut Vec<Hit>,
+    ids: &'a [String],
+) -> Option<&'a str> {
     let page_size = app.dock_page_size();
+    let mut focused = None;
     for (offset, (index, id)) in ids
         .iter()
         .enumerate()
@@ -394,7 +406,8 @@ fn draw_dock_tiles(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, ids: &[S
             || crate::editor::browser::door_name(id),
             |entry| entry.display_name.as_str(),
         );
-        let selected = dock_assigned(app, id);
+        let selected = app.browser.dock_choice(app.dock.catalog) == Some(id);
+        let assigned = app.popup.is_none() && app.asset_assigned(id);
         if selected {
             for edge in [
                 [x - 0.6, y - 0.6, width + 1.2, 0.6],
@@ -407,49 +420,193 @@ fn draw_dock_tiles(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, ids: &[S
         }
         text(
             v,
-            &format!("{}{name}", if selected { "* " } else { "" }),
+            &format!("{}{name}", if assigned { "* " } else { "" }),
             x,
             y + height + 1.0,
             if selected { super::ACCENT } else { INK },
             11,
         );
+        if app.focused_action() == Some(Action::DockChoose(index)) {
+            focused = Some(id.as_str());
+        }
+    }
+    focused
+}
+
+fn asset_name<'a>(app: &'a App, id: &'a str) -> &'a str {
+    app.catalog.get(id).map_or_else(
+        || crate::editor::browser::door_name(id),
+        |entry| entry.display_name.as_str(),
+    )
+}
+
+fn draw_dock_details(app: &App, v: &mut Vec<Vertex>, focused: Option<&str>) {
+    if app.popup.is_some() || app.compile.is_some() || app.viewport.local_progress().is_some() {
+        return;
+    }
+    let chosen = app.chosen_asset();
+    let details = [
+        chosen.map(|id| ("Chosen", id, INK)),
+        focused
+            .filter(|&id| Some(id) != chosen)
+            .map(|id| ("Focused", id, super::ACCENT)),
+    ];
+    let count = f32::from(u8::try_from(details.iter().flatten().count()).unwrap_or(0));
+    let mut y = count.mul_add(-20.0, 252.0);
+    let start = v.len();
+    for (role, id, color) in details.into_iter().flatten() {
+        let name = asset_name(app, id);
+        let columns = role
+            .chars()
+            .count()
+            .saturating_add(2)
+            .saturating_add(name.chars().count())
+            .max(id.chars().count());
+        let width = f32::from(u16::try_from(columns).unwrap_or(0)).mul_add(4.0, 12.0);
+        rect(v, [109.0, y, width, 20.0], super::PANEL);
+        draw_asset_identity(v, role, name, id, [115.0, y + 2.0], color);
+        y += 20.0;
+    }
+    super::dock::anchor_bottom(app, v.get_mut(start..).unwrap_or_default(), &mut []);
+}
+
+fn draw_asset_identity(
+    v: &mut Vec<Vertex>,
+    role: &str,
+    name: &str,
+    id: &str,
+    [x, y]: [f32; 2],
+    color: [f32; 4],
+) {
+    exact_text(v, &format!("{role}  {name}"), [x, y], color);
+    exact_text(v, id, [x, y + 9.0], MUTED);
+}
+
+fn draw_dock_actions(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+    if app.popup.is_some() {
+        return;
+    }
+    let compact = app.dock.tab == Tab::Build;
+    let operations = app.asset_operations();
+    let chosen = app
+        .chosen_asset()
+        .map_or("Choose an asset", |id| asset_name(app, id));
+    text(v, chosen, 5.0, if compact { 224.0 } else { 179.0 }, INK, 23);
+    let y = if compact { 232.0 } else { 189.0 };
+    for (index, (&operation, x)) in operations.iter().zip([5.0, 52.0]).enumerate() {
+        let target = app.asset_target(operation);
+        button(
+            v,
+            hits,
+            [
+                x,
+                y,
+                if compact { 28.0 } else { 43.0 },
+                if compact { 10.0 } else { 11.0 },
+            ],
+            operation.label(),
+            Action::Asset(operation),
+            target.is_ok(),
+        );
+        let (detail, color) = match &target {
+            Ok(label) => (label.as_str(), INK),
+            Err(reason) => (*reason, MUTED),
+        };
+        let detail_y = if index == 0 { 202.0 } else { 211.0 };
+        text(
+            v,
+            detail,
+            if compact { 36.0 } else { 5.0 },
+            if compact { y + 2.0 } else { detail_y },
+            color,
+            if compact {
+                15
+            } else if index == 1 && app.dock.catalog == Catalog::Models {
+                14
+            } else {
+                23
+            },
+        );
+    }
+    if !compact
+        && app.dock.catalog == Catalog::Materials
+        && matches!(app.selected, Some(ObjectId::Room(_)))
+    {
+        button(
+            v,
+            hits,
+            [52.0, y, 43.0, 11.0],
+            material_surface_label(app),
+            Action::MaterialTarget,
+            true,
+        );
+    }
+    if app.dock.catalog == Catalog::Models {
+        button(
+            v,
+            hits,
+            [62.0, 207.0, 37.0, 11.0],
+            "Physics",
+            Action::OpenPhysicsProp,
+            app.document.is_some()
+                && app.placement.is_none()
+                && app.escalator.is_none()
+                && app.elevators.mode.is_none(),
+        );
     }
 }
 
-fn dock_assigned(app: &App, id: &str) -> bool {
-    if app.dock.catalog == Catalog::Models {
-        return app.prop == id;
-    }
-    let Some(selected) = app.selected else {
-        return false;
-    };
-    let Some(doc) = app.document.as_ref() else {
-        return false;
-    };
-    let (collection, index) = selected.collection();
-    let Some(object) = doc
-        .raw()
-        .get(collection)
-        .and_then(|objects| objects.get(index))
-    else {
-        return false;
-    };
-    let key = match app.dock.catalog {
-        Catalog::Materials => {
-            if app.browser.material_ceiling {
-                "ceiling_material"
-            } else {
-                "material"
-            }
+fn draw_popup_actions(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+    if app.chosen_asset().is_none()
+        && let Some(catalog) = app.asset_catalog()
+    {
+        let field = match catalog {
+            Catalog::Models => Action::Assets,
+            Catalog::Fixtures => Action::GamePick(GameplayChoice::Fixture),
+            Catalog::Doors => Action::DoorAssets,
+            Catalog::Materials => match app.material_target() {
+                crate::editor::asset_actions::MaterialTarget::WallFace(_, side) => {
+                    Action::WallSideMaterials(side)
+                }
+                crate::editor::asset_actions::MaterialTarget::Surface
+                | crate::editor::asset_actions::MaterialTarget::Ceiling => Action::Materials,
+            },
+        };
+        if let Some((_label, name)) = super::inspector::asset_value(app, field) {
+            exact_text(v, &format!("Current  {name}"), [123.0, 222.0], MUTED);
         }
-        Catalog::Models => "model",
-        Catalog::Fixtures => "fixture",
-        Catalog::Doors => "kind",
-    };
-    let assigned = object.get(key).and_then(serde_json::Value::as_str);
-    if app.dock.catalog == Catalog::Doors {
-        Some(assigned.unwrap_or("interior")) == id.strip_prefix("editor:door_")
+    }
+    let mut summary = String::new();
+    for (&operation, x) in app.asset_operations().iter().zip([245.0, 302.0]) {
+        let target = app.asset_target(operation);
+        button(
+            v,
+            hits,
+            [x, 231.0, 53.0, 9.0],
+            operation.label(),
+            Action::Asset(operation),
+            target.is_ok(),
+        );
+        if !summary.is_empty() {
+            summary.push_str("  /  ");
+        }
+        summary.push_str(operation.label());
+        summary.push_str("  ");
+        summary.push_str(match &target {
+            Ok(label) => label,
+            Err(reason) => reason,
+        });
+    }
+    text(v, &summary, 123.0, 243.0, MUTED, 82);
+}
+
+const fn material_surface_label(app: &App) -> &'static str {
+    if matches!(
+        app.material_target(),
+        crate::editor::asset_actions::MaterialTarget::Ceiling
+    ) {
+        "Ceiling"
     } else {
-        assigned == Some(id)
+        "Surface"
     }
 }

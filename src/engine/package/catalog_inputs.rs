@@ -163,12 +163,19 @@ impl CatalogInputs {
 }
 
 fn add_mechanism_entries(level: &LevelDef, pending: &mut BTreeSet<String>) {
-    use crate::engine::{electrical_panel, props::extractor_hood};
+    use crate::engine::{electrical_panel, level::zombie_horde, props::extractor_hood};
     if electrical_panel::present(level) {
         pending.extend(electrical_panel::INTERNAL_MODELS.map(|(id, _)| id.to_owned()));
     }
     if extractor_hood::present(level) {
         let _added = pending.insert(extractor_hood::DUCT_ID.into());
+    }
+    if zombie_horde::has_boards(level) {
+        let _added = pending.insert(zombie_horde::BOARD_MODEL.into());
+    }
+    if zombie_horde::enabled(level) {
+        pending
+            .extend([zombie_horde::ZOMBIE_MODEL, zombie_horde::ZOMBIE_TEXTURE].map(str::to_owned));
     }
 }
 

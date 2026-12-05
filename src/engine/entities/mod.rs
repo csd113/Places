@@ -45,6 +45,7 @@ mod guest_acoustics;
 mod guest_lifecycle;
 mod guest_sensing;
 mod health;
+pub(crate) mod horde;
 pub mod id;
 mod light_power;
 mod shared_lights;
@@ -504,6 +505,7 @@ impl ItemObstacles {
 pub struct EntityWorld {
     health_settings: crate::engine::health::HealthSettings,
     encounter: Option<encounter::Encounter>,
+    horde: Option<horde::Horde>,
     tool_settings: crate::engine::tools::ToolSettings,
     mode_walk_speed: Option<f32>,
     health_events: Vec<crate::engine::health::HealthEvent>,
@@ -686,6 +688,7 @@ impl EntityWorld {
         Self {
             health_settings: crate::engine::health::HealthSettings::default(),
             encounter: None,
+            horde: None,
             tool_settings: crate::engine::tools::ToolSettings::default(),
             mode_walk_speed: None,
             health_events: Vec::new(),
@@ -962,6 +965,7 @@ impl EntityWorld {
         self.reset_health();
         self.discard_scene_commands();
         self.clear_encounter();
+        self.reset_horde();
         self.reset_posed_actors();
         self.queue_ragdoll_resets();
         self.scripts.reload();
@@ -4161,7 +4165,6 @@ impl EntityWorld {
         self.spawn_at_point(&authored_point, template, group, name, depth)
     }
 
-    #[expect(clippy::too_many_lines, reason = "one cohesive spawn validation path")] // one cohesive spawn validation path
     fn spawn_at_point(
         &mut self,
         authored_point: &spawn::SpawnPointDef,
@@ -4174,14 +4177,29 @@ impl EntityWorld {
             .map(str::trim)
             .filter(|id| !id.is_empty())
             .unwrap_or(authored_point.template.as_str());
-        let Some(spawn_template) = self
+        let Some(authored_template) = self
             .templates
             .iter()
             .find(|candidate| candidate.id == template_id)
-            .cloned()
         else {
             return Err(SpawnError::MissingTarget);
         };
+        let spawn_template = authored_template.clone();
+        self.spawn_from_template(authored_point, &spawn_template, group, name, depth)
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep spawn admission and publication together"
+    )]
+    fn spawn_from_template(
+        &mut self,
+        authored_point: &spawn::SpawnPointDef,
+        spawn_template: &spawn::SpawnTemplateDef,
+        group: Option<&str>,
+        name: Option<&str>,
+        depth: u8,
+    ) -> Result<EntityHandle, SpawnError> {
         let group_id = group
             .map(str::trim)
             .filter(|id| !id.is_empty())
@@ -4745,7 +4763,7 @@ impl EntityWorld {
 
     /// Advances the whole runtime by one frame.
     pub fn tick(&mut self, ctx: &WorldContext<'_>) -> WorldTick {
-        self.tick_simulation(ctx, true, None)
+        self.tick_simulation(ctx, true, None, None)
     }
 
     /// The game advances routes and fades immediately after the entity tick.
@@ -4756,8 +4774,9 @@ impl EntityWorld {
         ctx: &WorldContext<'_>,
         routes: &RouteWorld<'_>,
         shared_walls: Option<&std::sync::Arc<Vec<WallAabb>>>,
+        entry_boards: Option<&mut dyn horde::EntryBoards>,
     ) -> WorldTick {
-        let mut tick = self.tick_simulation(ctx, false, shared_walls);
+        let mut tick = self.tick_simulation(ctx, false, shared_walls, entry_boards);
         if !tick.player_reset {
             tick.frames_dirty = self.advance_routes_and_fades(
                 ctx.delta_seconds,
@@ -4784,6 +4803,7 @@ impl EntityWorld {
         ctx: &WorldContext<'_>,
         publish: bool,
         shared_walls: Option<&std::sync::Arc<Vec<WallAabb>>>,
+        entry_boards: Option<&mut dyn horde::EntryBoards>,
     ) -> WorldTick {
         self.tick_health(ctx.delta_seconds);
         let mut tick = WorldTick::default();
@@ -4822,6 +4842,9 @@ impl EntityWorld {
                 return tick;
             }
             tick.frames_dirty |= self.tick_encounter(ctx);
+            if let Some(boards) = entry_boards {
+                tick.frames_dirty |= self.tick_horde(ctx, boards);
+            }
             self.tick_npc_pistols(ctx);
             self.tick_ai(ctx, &mut tick);
             self.tick_creatures(ctx);
@@ -4920,6 +4943,7 @@ impl EntityWorld {
                     .iter()
                     .filter_map(|id| self.handle_of(id)),
             )
+            .chain(self.horde_scripted_handles())
             .collect();
         let stimuli: Vec<AiStimulus> = self.stimuli.iter().cloned().collect();
         let player_sight = |handle| self.script_sight.visible(handle, None);

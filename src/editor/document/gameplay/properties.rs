@@ -4,7 +4,7 @@ use super::super::objects::{array_mut, object_mut};
 use super::super::{Document, ObjectId, objects};
 use super::triggers::set_trigger_policy;
 use super::{GameplaySetting, unused_physics_group};
-use crate::engine::assets::AssetCatalog;
+use crate::engine::assets::{AssetCatalog, AssetEntry};
 use crate::engine::physics::config::{BodyMotion, PhysicsDef};
 use serde_json::{Value, json};
 
@@ -418,23 +418,7 @@ impl Document {
                 return self.accept_edit(raw);
             }
             ObjectId::Prop(index) => {
-                let entry = catalog.placeable(asset).ok_or("Choose a built-in model")?;
-                let prop = self
-                    .level()
-                    .props
-                    .get(index)
-                    .ok_or("Prop no longer exists")?;
-                if prop.model != asset
-                    && (!entry.editor_placement_lights.is_empty()
-                        || (!prop.lights.is_empty()
-                            && catalog
-                                .placeable(&prop.model)
-                                .is_some_and(|old| !old.editor_placement_lights.is_empty())))
-                {
-                    return Err(
-                        "Place a new prop to change a model with catalog light sources".into(),
-                    );
-                }
+                let entry = self.prop_replacement_entry(index, asset, catalog)?;
                 if let Some(size) = entry.size {
                     drop(object_mut(&mut raw, id)?.insert("size".into(), json!(size)));
                 }
@@ -456,16 +440,45 @@ impl Document {
         };
         if matches!(id, ObjectId::Prop(_)) {
             let object = object_mut(&mut raw, id)?;
-            if object.contains_key("animated_door")
-                || object.get("escalator").is_some_and(Value::is_object)
-            {
-                return Err("Do not replace a live mechanism's model; place another preset".into());
-            }
             clear_model_specific_fields(object, asset);
             objects::apply_mechanism_preset(&mut raw, id, asset)?;
         }
         drop(object_mut(&mut raw, id)?.insert(key.into(), asset.into()));
         self.accept_edit(raw)
+    }
+
+    pub(in crate::editor) fn prop_replacement_entry<'a>(
+        &self,
+        index: usize,
+        asset: &str,
+        catalog: &'a AssetCatalog,
+    ) -> Result<&'a AssetEntry, &'static str> {
+        let entry = catalog.placeable(asset).ok_or("Choose a built-in model")?;
+        let prop = self
+            .level()
+            .props
+            .get(index)
+            .ok_or("Prop no longer exists")?;
+        let source = self
+            .raw()
+            .get("props")
+            .and_then(|records| records.get(index));
+        if source.is_some_and(|record| {
+            record.get("animated_door").is_some()
+                || record.get("escalator").is_some_and(Value::is_object)
+        }) {
+            return Err("Do not replace a live mechanism's model; place another preset");
+        }
+        if prop.model != asset
+            && (!entry.editor_placement_lights.is_empty()
+                || (!prop.lights.is_empty()
+                    && catalog
+                        .placeable(&prop.model)
+                        .is_some_and(|old| !old.editor_placement_lights.is_empty())))
+        {
+            return Err("Place a new prop to change a model with catalog light sources");
+        }
+        Ok(entry)
     }
 
     fn asset_candidate_base(&self) -> Result<Value, String> {

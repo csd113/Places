@@ -15,6 +15,122 @@ use crate::engine::spatial::Aabb;
 /// geometry checker's 1.5 mm coplanarity tolerance without visible floating.
 const CLEARANCE: f32 = 0.002;
 
+/// The catalog housing is measured once when starting native placement.
+pub(in crate::editor) struct FixturePlacement {
+    pub id: String,
+    pub mount: LightMount,
+    bounds: Aabb,
+}
+
+impl FixturePlacement {
+    pub(in crate::editor) fn new(id: String) -> Result<Self, String> {
+        let mount = fixture_mount(&id);
+        let bounds = fixture_bounds(
+            &id,
+            mount,
+            &PropCatalog::load_default(),
+            &mut PropAssets::load_default(),
+        )?;
+        Ok(Self { id, mount, bounds })
+    }
+
+    pub(in crate::editor) fn ceiling(
+        &self,
+        doc: &Document,
+        at: [f32; 3],
+        step: Option<f32>,
+    ) -> Result<(serde_json::Value, ObjectId), String> {
+        let room = doc
+            .level()
+            .rooms
+            .iter()
+            .filter(|room| {
+                let (left, right, front, back) = room.bounds();
+                (left..=right).contains(&at[0])
+                    && (front..=back).contains(&at[2])
+                    && room.floor_y <= at[1] + 0.05
+            })
+            .min_by(|a, b| {
+                (a.floor_y - at[1])
+                    .abs()
+                    .total_cmp(&(b.floor_y - at[1]).abs())
+            })
+            .ok_or("Point at a room floor below the ceiling")?;
+        let position = [at[0], room.ceiling_y_at(at[0], at[2]), at[2]];
+        let pose = ceiling_mount(
+            doc.level(),
+            Transform {
+                position,
+                size: [0.5; 3],
+                yaw_degrees: 0.0,
+                pitch_degrees: 0.0,
+                roll_degrees: 0.0,
+            },
+            self.bounds,
+            step,
+        )?;
+        self.candidate(doc, pose.position, pose.yaw_degrees)
+    }
+
+    pub(in crate::editor) fn wall(
+        &self,
+        doc: &Document,
+        wall: usize,
+        ray: (Vec3, Vec3),
+        step: Option<f32>,
+    ) -> Result<(serde_json::Value, ObjectId), String> {
+        let carrier = doc
+            .level()
+            .walls
+            .get(wall)
+            .ok_or("Wall is no longer visible")?;
+        let (face, yaw, at) = super::wall_edit::broad_wall_face(carrier, ray)?;
+        let hw = self.bounds.min[0].abs().max(self.bounds.max[0].abs());
+        let hh = self.bounds.min[1].abs().max(self.bounds.max[1].abs());
+        let fitted = super::signs::fit_wall_footprint(doc.level(), wall, face, at, step, (hw, hh))
+            .map_err(|_footprint| "Choose a solid wall area large enough for the fixture")?;
+        if fitted.distance(at) > step.unwrap_or(0.0).max(hw.max(hh)) + CLEARANCE {
+            return Err("Point closer to a clear area on this wall".into());
+        }
+        let position = Vec3::from_array(face.normal())
+            .mul_add(Vec3::splat(CLEARANCE - self.bounds.min[2]), fitted);
+        self.candidate(doc, position.to_array(), yaw)
+    }
+
+    fn candidate(
+        &self,
+        doc: &Document,
+        position: [f32; 3],
+        yaw: f32,
+    ) -> Result<(serde_json::Value, ObjectId), String> {
+        let mut raw = doc.raw().clone();
+        let id = objects::add(
+            &mut raw,
+            doc.level(),
+            super::ObjectKind::Light,
+            position,
+            Some(&self.id),
+        )?;
+        let fixture = objects::object_mut(&mut raw, id)?;
+        drop(fixture.insert("y".into(), serde_json::json!(position[1])));
+        drop(fixture.insert("mount".into(), serde_json::json!(self.mount)));
+        if yaw != 0.0 {
+            drop(fixture.insert("rotation_degrees".into(), serde_json::json!(yaw)));
+        }
+        Ok((raw, id))
+    }
+}
+
+/// The catalog housing family determines its intended carrier.
+pub(in crate::editor) fn fixture_mount(id: &str) -> LightMount {
+    use crate::engine::lighting::{FixtureKind, fixture_profile};
+    if fixture_profile(id).kind == FixtureKind::WallSconce {
+        LightMount::Wall
+    } else {
+        LightMount::Ceiling
+    }
+}
+
 impl Document {
     /// Mounts a prop to its floor or a fixture to its declared ceiling/wall.
     /// The actual model bounds, mounting back and carrier normal determine the
@@ -82,35 +198,10 @@ fn mounted_transform(
                 .ceiling_lights
                 .get(index)
                 .ok_or("The selected fixture no longer exists")?;
-            let wall_family = crate::engine::lighting::fixture_profile(&fixture.fixture).kind
-                == crate::engine::lighting::FixtureKind::WallSconce;
-            if wall_family != (fixture.mount == LightMount::Wall) {
+            if fixture_mount(&fixture.fixture) != fixture.mount {
                 return Err("Choose a fixture family matching the carrier: wall sconces mount to walls; ceiling housings mount to ceilings".into());
             }
-            let bounds = if let Some(model_id) =
-                crate::engine::lighting::fixture_model_id(&fixture.fixture)
-            {
-                let definition = catalog.get(model_id);
-                let mut bounds =
-                    model_bounds(definition.model.as_deref(), definition.size, assets)?;
-                let offset =
-                    crate::engine::lighting::fixture_profile(&fixture.fixture).model_offset_y;
-                bounds.min[1] += offset;
-                bounds.max[1] += offset;
-                bounds
-            } else {
-                let profile = crate::engine::lighting::fixture_profile(&fixture.fixture);
-                match fixture.mount {
-                    LightMount::Ceiling => Aabb {
-                        min: [-profile.half_width, -0.1, -profile.half_depth],
-                        max: [profile.half_width, 0.0, profile.half_depth],
-                    },
-                    LightMount::Wall => Aabb {
-                        min: [-profile.half_width, -0.1, 0.0],
-                        max: [profile.half_width, 0.1, 0.11],
-                    },
-                }
-            };
+            let bounds = fixture_bounds(&fixture.fixture, fixture.mount, catalog, assets)?;
             match fixture.mount {
                 LightMount::Ceiling => ceiling_mount(level, current, bounds, snap_step),
                 LightMount::Wall => wall_mount(level, current, bounds, snap_step),
@@ -133,6 +224,32 @@ fn mounted_transform(
             Err("Surface mounting belongs to props and light fixtures".into())
         }
     }
+}
+
+fn fixture_bounds(
+    fixture: &str,
+    mount: LightMount,
+    catalog: &PropCatalog,
+    assets: &mut PropAssets,
+) -> Result<Aabb, String> {
+    let profile = crate::engine::lighting::fixture_profile(fixture);
+    if let Some(model) = crate::engine::lighting::fixture_model_id(fixture) {
+        let definition = catalog.get(model);
+        let mut bounds = model_bounds(definition.model.as_deref(), definition.size, assets)?;
+        bounds.min[1] += profile.model_offset_y;
+        bounds.max[1] += profile.model_offset_y;
+        return Ok(bounds);
+    }
+    Ok(match mount {
+        LightMount::Ceiling => Aabb {
+            min: [-profile.half_width, -0.1, -profile.half_depth],
+            max: [profile.half_width, 0.0, profile.half_depth],
+        },
+        LightMount::Wall => Aabb {
+            min: [-profile.half_width, -0.1, 0.0],
+            max: [profile.half_width, 0.1, 0.11],
+        },
+    })
 }
 
 fn model_bounds(

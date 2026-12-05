@@ -1,9 +1,12 @@
 //! Projected editor guides submitted through the shared engine UI pass.
 
+use std::collections::BTreeMap;
+
 use glam::{Mat4, Vec2, Vec3, Vec4};
 
 use super::camera::{dimension, pixel_float};
 use crate::engine::font::get_white_uv;
+use crate::engine::level::{LevelDef, LevelSurfaces, WallAxis, zombie_horde::ExteriorSide};
 use crate::engine::render::{DrawableSize, Vertex};
 use crate::engine::spatial::Aabb;
 
@@ -11,6 +14,87 @@ use crate::engine::spatial::Aabb;
 pub(super) struct VolumeGuide {
     pub bounds: Aabb,
     pub color: [f32; 4],
+}
+
+pub(super) struct HordeGuide {
+    feet: Vec3,
+    window: Option<Vec3>,
+}
+
+pub(super) fn horde_spawns(level: &LevelDef) -> Vec<HordeGuide> {
+    if level.zombie_horde_spawns.is_empty() {
+        return Vec::new();
+    }
+    let surfaces = LevelSurfaces::new(level);
+    let mut windows = BTreeMap::new();
+    for wall in &level.walls {
+        if !wall
+            .openings
+            .iter()
+            .any(|opening| opening.horde_entry.is_some())
+        {
+            continue;
+        }
+        let (x, z) = wall.min_corner();
+        for (opening, slice) in surfaces.wall_openings_at_centres(wall) {
+            let Some(entry) = &opening.horde_entry else {
+                continue;
+            };
+            let face = match entry.exterior {
+                ExteriorSide::Min => 0.0,
+                ExteriorSide::Max => wall.thickness(),
+            };
+            let along = f32::midpoint(slice.start, slice.end);
+            let y = f32::midpoint(slice.bottom, slice.top);
+            let point = match wall.axis() {
+                WallAxis::X => Vec3::new(x + along, y, z + face),
+                WallAxis::Z => Vec3::new(x + face, y, z + along),
+            };
+            let _previous = windows.insert(entry.id.as_str(), point);
+        }
+    }
+    level
+        .zombie_horde_spawns
+        .iter()
+        .map(|spawn| HordeGuide {
+            feet: Vec3::from_array(spawn.position),
+            window: spawn
+                .entry
+                .as_deref()
+                .and_then(|id| windows.get(id).copied()),
+        })
+        .collect()
+}
+
+pub(super) fn horde_boards(level: &LevelDef, visible: impl Fn(usize) -> bool) -> Vec<VolumeGuide> {
+    let surfaces = LevelSurfaces::new(level);
+    let mut guides = Vec::new();
+    for (index, wall) in level.walls.iter().enumerate() {
+        if !visible(index)
+            || !wall.openings.iter().any(|opening| {
+                opening
+                    .horde_entry
+                    .as_ref()
+                    .is_some_and(|entry| !entry.boards.is_empty())
+            })
+        {
+            continue;
+        }
+        for (opening, slice) in surfaces.wall_openings_at_centres(wall) {
+            let Some(entry) = &opening.horde_entry else {
+                continue;
+            };
+            guides.extend(
+                entry
+                    .board_poses(wall, opening, slice)
+                    .map(|pose| VolumeGuide {
+                        bounds: pose.bounds(),
+                        color: [1.0, 0.65, 0.28, 0.24],
+                    }),
+            );
+        }
+    }
+    guides
 }
 
 pub(super) fn volumes(level: &crate::engine::level::LevelDef) -> Vec<VolumeGuide> {
@@ -348,6 +432,40 @@ impl Guides {
             },
             [1.0, 0.79, 0.28, 1.0],
         );
+    }
+
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "The viewport marker uses world-space floating point vector offsets."
+    )]
+    pub fn horde_spawn(&mut self, guide: &HordeGuide) {
+        let color = if guide.window.is_some() {
+            [0.85, 0.57, 1.0, 1.0]
+        } else {
+            [1.0, 0.67, 0.22, 1.0]
+        };
+        let start = guide.feet + Vec3::Y * 0.55;
+        self.line(guide.feet, start, color, 1.5);
+        self.line(
+            guide.feet - Vec3::X * 0.16,
+            guide.feet + Vec3::X * 0.16,
+            color,
+            1.5,
+        );
+        self.line(
+            guide.feet - Vec3::Z * 0.16,
+            guide.feet + Vec3::Z * 0.16,
+            color,
+            1.5,
+        );
+        if let Some(window) = guide.window {
+            let direction = window - start;
+            let base = window - direction.normalize_or_zero() * direction.length().min(0.38) * 0.65;
+            let wing = direction.cross(Vec3::Y).normalize_or_zero() * 0.13;
+            self.line(start, window, color, 1.5);
+            self.line(base + wing, window, color, 1.5);
+            self.line(base - wing, window, color, 1.5);
+        }
     }
 
     pub fn diagnostic(&mut self, bounds: Aabb, surfaces: &[[[f32; 3]; 3]], ready: bool) {

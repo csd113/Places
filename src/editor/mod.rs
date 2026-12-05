@@ -2,6 +2,7 @@
 //! shared; documents, history, panels and child-process lifetimes belong here.
 
 mod actions;
+mod asset_actions;
 mod audio_preview;
 mod authoring;
 mod bakes;
@@ -25,6 +26,7 @@ mod input;
 mod layout;
 mod lighting;
 mod navigation;
+mod operation_feedback;
 mod package_session;
 mod performance;
 mod play_here;
@@ -119,6 +121,8 @@ struct App {
     wall_drag: Option<construction::WallDrag>,
     focus: focus::Focus,
     status: String,
+    operation_failure: Option<operation_feedback::Failure>,
+    export_retry: Option<projects::ExportRetry>,
     ui_focus: Option<ui::ControlId>,
     ui_return_focus: Option<ui::ControlId>,
     dock: ui::dock::State,
@@ -131,7 +135,6 @@ struct App {
     browser: browser::Browser,
     bakes: bakes::Planner,
     bake_preferences: bakes::Preferences,
-    prop: String,
     sound_cues: Vec<String>,
     preview_audio: crate::engine::audio::AudioSystem,
     audio_capture: Option<crate::game::audio::Capture>,
@@ -173,6 +176,8 @@ impl App {
 
     fn install_document(&mut self, document: Document) {
         self.package_session = None;
+        self.operation_failure = None;
+        self.export_retry = None;
         if let Some(player) = self
             .play
             .as_mut()
@@ -295,6 +300,29 @@ impl App {
     }
 
     fn save(&mut self) -> Result<(), String> {
+        self.save_for(operation_feedback::Kind::Save)
+    }
+
+    fn save_for(&mut self, operation: operation_feedback::Kind) -> Result<(), String> {
+        let result = self.save_sources();
+        match &result {
+            Ok(()) => self.clear_operation_failure(operation_feedback::Kind::Save),
+            Err(error) => {
+                let message = if operation == operation_feedback::Kind::Save {
+                    error.clone()
+                } else {
+                    format!(
+                        "Saving source files failed. {} did not start.\n{error}",
+                        operation.label()
+                    )
+                };
+                self.retain_operation_failure(operation, message);
+            }
+        }
+        result
+    }
+
+    fn save_sources(&mut self) -> Result<(), String> {
         if self.compile.is_some() {
             return Err("Wait for the current build or cancel it before saving again. New edits remain in memory.".into());
         }
@@ -357,12 +385,22 @@ impl App {
                         | Popup::Flicker
                         | Popup::Behavior
                         | Popup::Cinematics
-                        | Popup::Number { field: _, value: _ }
-                        | Popup::ProjectText { field: _, value: _ }
+                        | Popup::Number {
+                            field: _,
+                            value: _,
+                            touched: _,
+                            error: _
+                        }
+                        | Popup::ProjectText {
+                            field: _,
+                            value: _,
+                            error: _
+                        }
                         | Popup::ComponentText {
                             field: _,
                             value: _,
-                            page: _
+                            page: _,
+                            error: _
                         }
                         | Popup::ScriptEdit {
                             path: _,
@@ -398,7 +436,7 @@ impl App {
 
     fn draw(&mut self, window: &sdl3::video::Window) -> bool {
         let browser_images = self.browser_images();
-        let (vertices, _hits) = ui::build(self);
+        let (mut vertices, _hits) = ui::build(self);
         let images = if matches!(self.popup, Some(Popup::Thumbnail)) {
             self.thumbnail_image
                 .iter()
@@ -416,7 +454,7 @@ impl App {
         self.viewport.set_ui_images(images);
         let presented = self
             .viewport
-            .draw(window, &vertices, &mut self.preview_audio);
+            .draw(window, &mut vertices, &mut self.preview_audio);
         if let Some(capture) = &mut self.audio_capture {
             capture.drain(&mut self.preview_audio);
         }
@@ -606,6 +644,8 @@ fn create_app(
         dock: ui::dock::State::default(),
         thumbnail_image: None,
         status: "Open a project folder, JSON map, or .placesmap with editable sources.".into(),
+        operation_failure: None,
+        export_retry: None,
         view: ViewOptions {
             grid: true,
             snap: true,
@@ -615,7 +655,6 @@ fn create_app(
         step: 0.25,
         object_scroll: 0,
         object_query: String::new(),
-        prop: "core:chair".into(),
         sound_cues,
         preview_audio,
         audio_capture: crate::game::audio::Capture::new(),

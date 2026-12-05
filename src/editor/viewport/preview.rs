@@ -324,6 +324,10 @@ fn prepare_test(
     crate::editor::test_prepare::validate(&level, catalog.assets())?;
     crate::engine::progress::stage("Preparing quick scene / no lighting bake");
     let mut preview = prepare_scene(level, true, catalog, assets, textures, reuse, None)?;
+    crate::game::zombie_horde::validate_character_capacity(
+        &preview.loaded.level,
+        preview.characters.characters().len(),
+    )?;
     if preview.build.lightmaps.is_some() {
         return Err("Quick test must not contain a lighting bake".into());
     }

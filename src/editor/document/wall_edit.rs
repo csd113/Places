@@ -40,6 +40,40 @@ impl WallSide {
     }
 }
 
+pub(in crate::editor) fn broad_wall_face(
+    wall: &WallDef,
+    (origin, direction): (glam::Vec3, glam::Vec3),
+) -> Result<(crate::engine::level::DecalSurface, f32, glam::Vec3), &'static str> {
+    use crate::engine::level::DecalSurface;
+    let (x, z) = wall.min_corner();
+    let (face, yaw, distance) = match wall.axis() {
+        WallAxis::X if direction.z > 0.0 => {
+            (DecalSurface::WallNorth, 180.0, (z - origin.z) / direction.z)
+        }
+        WallAxis::X => (
+            DecalSurface::WallSouth,
+            0.0,
+            (z + wall.depth.abs() - origin.z) / direction.z,
+        ),
+        WallAxis::Z if direction.x > 0.0 => {
+            (DecalSurface::WallWest, 270.0, (x - origin.x) / direction.x)
+        }
+        WallAxis::Z => (
+            DecalSurface::WallEast,
+            90.0,
+            (x + wall.width.abs() - origin.x) / direction.x,
+        ),
+    };
+    if !(0.0..=500.0).contains(&distance) {
+        return Err("Point at the broad face of the wall");
+    }
+    Ok((
+        face,
+        yaw,
+        direction.mul_add(glam::Vec3::splat(distance), origin),
+    ))
+}
+
 pub fn endpoints(wall: &WallDef) -> [[f32; 3]; 2] {
     let y = wall.y + 0.12;
     match wall.axis() {
@@ -97,6 +131,13 @@ pub(in crate::editor) enum DoorwayPlacement {
     Rectangular,
     Arched(OpeningShape),
     WithLeaf,
+    StyledLeaf(crate::engine::level::DoorKind),
+}
+
+impl DoorwayPlacement {
+    const fn has_leaf(self) -> bool {
+        matches!(self, Self::WithLeaf | Self::StyledLeaf(_))
+    }
 }
 
 /// Reuses the native numeric field sheet with an exact world coordinate.
@@ -312,7 +353,7 @@ impl Document {
         {
             return Err("This opening contains glazing. Remove or reconfigure its pane before fitting a door.".into());
         }
-        if placement == DoorwayPlacement::WithLeaf
+        if placement.has_leaf()
             && wall
                 .openings
                 .iter()
@@ -335,7 +376,7 @@ impl Document {
                 .filter(|opening| contains_offset(opening) && can_fit(opening)),
         };
         if let Some(opening) = existing
-            && placement != DoorwayPlacement::WithLeaf
+            && !placement.has_leaf()
         {
             return Err(if opening.shape.is_arch() {
                 "This wall already has an arched opening here. Choose a clear part of the wall."
@@ -365,8 +406,12 @@ impl Document {
                 placement,
             )?
         };
-        let id = if placement == DoorwayPlacement::WithLeaf {
-            fit_door(&mut raw, self.level(), wall, opening)?
+        let id = if placement.has_leaf() {
+            let id = fit_door(&mut raw, self.level(), wall, opening)?;
+            if let DoorwayPlacement::StyledLeaf(style) = placement {
+                drop(objects::object_mut(&mut raw, id)?.insert("kind".into(), json!(style)));
+            }
+            id
         } else {
             ObjectId::Wall(index)
         };
@@ -388,7 +433,9 @@ fn append_doorway(
         .unwrap_or_else(|| LevelSurfaces::new(level).clear_ceiling_height_along(wall, at));
     let shape = match placement {
         DoorwayPlacement::Arched(shape) => shape,
-        DoorwayPlacement::Rectangular | DoorwayPlacement::WithLeaf => OpeningShape::Rectangle,
+        DoorwayPlacement::Rectangular
+        | DoorwayPlacement::WithLeaf
+        | DoorwayPlacement::StyledLeaf(_) => OpeningShape::Rectangle,
     };
     let (width, min_length): (f32, f32) = match shape {
         OpeningShape::FloorArch => (2.4, 2.6),

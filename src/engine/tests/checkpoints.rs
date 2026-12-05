@@ -8,11 +8,11 @@ use crate::engine::{
     collision_index::CollisionIndex,
     entities::{EntityWorld, WorldContext},
     level::{ActionDef, LevelDef, WalkableFloor},
-    physics::{BodyMotion, ItemWorld, PhysicsDef, ShapeDef},
+    physics::{BodyMotion, ItemPose, ItemWorld, PhysicsDef, PlayerContext, ShapeDef},
     project::ProjectPath,
     scripting::ScriptSource,
 };
-use glam::Vec3;
+use glam::{Quat, Vec3};
 
 #[test]
 fn checkpoint_reconstructs_luau_locals_without_replaying_start() -> Result<(), String> {
@@ -178,6 +178,83 @@ fn sphere_at(key: u64, position: Vec3) -> Result<ItemWorld, String> {
         1.0,
     )?;
     Ok(world)
+}
+
+#[test]
+fn checkpoint_reconstructs_installed_mounts_and_refuses_loose_mounts() -> Result<(), String> {
+    let authored = [(7, "item".into(), "fixture".into())];
+    let key = 20;
+    let position = Vec3::new(0.0, 0.8, 0.0);
+    let install = |items: &mut ItemWorld| {
+        items.spawn_mounted_item(
+            key,
+            &PhysicsDef {
+                motion: BodyMotion::Dynamic,
+                pickup: true,
+                ..PhysicsDef::default()
+            },
+            (Vec3::new(-0.7, 0.0, -0.025), Vec3::new(0.7, 0.16, 0.025)),
+            ItemPose {
+                position,
+                rotation: Quat::IDENTITY,
+            },
+            1.0,
+        )
+    };
+    let mut original = sphere(7)?;
+    install(&mut original)?;
+    let player = PlayerContext {
+        eye: Vec3::new(0.0, 1.6, 1.0),
+        feet: Vec3::Z,
+        yaw: 0.0,
+        view: Vec3::NEG_Z,
+        height: 1.8,
+        half: crate::engine::collision::PLAYER_RADIUS,
+        active: true,
+    };
+    let saved = original.checkpoint_for_player(&authored, player)?;
+    assert_eq!(saved.len(), 1, "the mount is rebuilt from source");
+    let mut candidate = sphere(7)?;
+    install(&mut candidate)?;
+    candidate.restore_player_checkpoint(&authored, &saved, player)?;
+    assert!(candidate.mounted_item_installed(key));
+    let blocked_player = PlayerContext {
+        feet: Vec3::ZERO,
+        eye: Vec3::new(0.0, 1.6, 0.0),
+        ..player
+    };
+    assert!(
+        original
+            .checkpoint_for_player(&authored, blocked_player)
+            .is_err_and(|problem| problem.contains("installed barricade board")),
+        "a player overlapping a mount cannot replace a valid checkpoint"
+    );
+    assert!(
+        candidate
+            .restore_player_checkpoint(&authored, &saved, blocked_player)
+            .is_err_and(|problem| problem.contains("player pose is obstructed"))
+    );
+    let mut obstructing_item = sphere_at(7, position)?;
+    let obstructed = obstructing_item.checkpoint(&authored)?;
+    install(&mut obstructing_item)?;
+    assert!(
+        obstructing_item
+            .checkpoint_for_player(&authored, player)
+            .is_err_and(|problem| problem.contains("overlaps an installed barricade board")),
+        "a checkpoint that would fail restoration must also fail capture"
+    );
+    assert!(
+        candidate
+            .restore_player_checkpoint(&authored, &obstructed, player)
+            .is_err_and(|problem| problem.contains("overlaps an installed barricade board"))
+    );
+    assert!(original.release_mounted_item(key, Vec3::Z));
+    assert!(
+        original
+            .checkpoint_for_player(&authored, player)
+            .is_err_and(|problem| problem.contains("barricade board is loose"))
+    );
+    Ok(())
 }
 
 // LSR-04: light hysteresis is gameplay time, independent of navigation state.

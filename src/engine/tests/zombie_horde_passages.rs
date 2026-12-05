@@ -144,3 +144,18 @@ fn zombie_horde_passage_rejects_a_wall_deeper_than_a_single_clamber() -> Result<
     );
     Ok(())
 }
+
+#[test]
+fn zombie_horde_rejects_a_blocking_board_beyond_strike_reach() -> Result<(), String> {
+    let mut level = fixture()?;
+    let wall = level.walls.first_mut().ok_or("missing wall")?;
+    wall.depth = 1.5;
+    let opening = wall.openings.first_mut().ok_or("missing opening")?;
+    let slots = crate::engine::level::zombie_horde::WindowEntry::fit_boards(opening, 1)?;
+    opening.horde_entry.as_mut().ok_or("missing entry")?.boards = slots;
+    let problem = resolve_passages(&level)
+        .err()
+        .ok_or("distant board was accepted")?;
+    assert!(problem.contains("strike reach"), "{problem}");
+    Ok(())
+}
