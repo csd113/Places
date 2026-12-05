@@ -113,6 +113,10 @@ impl MannequinFit {
 }
 
 impl PlayerModel {
+    pub(super) const fn is_spawned(&self) -> bool {
+        self.spawned
+    }
+
     pub fn reset(&mut self, renderer: &mut Renderer, world: &mut ItemWorld) {
         if self.spawned {
             renderer.cancel_ragdoll(PLAYER_MODEL_ID, world);

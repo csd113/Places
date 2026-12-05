@@ -2,6 +2,7 @@
 
 use super::PlayerName;
 use super::discovery::Incoming;
+use super::horde::{Scene, SceneUpdate, Scenes};
 use super::package::{self, DownloadRetention, ReadyPackage, SourceMap};
 use super::play::{ChatText, Colours, Peer, PeerPose, PeerVisit, Pose};
 use super::protocol::LocalGame;
@@ -55,6 +56,10 @@ pub(in crate::game) enum Command {
         epoch: u32,
         frame: WorldFrame,
     },
+    HordeIntent {
+        member: String,
+        intent: super::horde::Intent,
+    },
 }
 
 impl Command {
@@ -69,16 +74,14 @@ impl Command {
                     body: _,
                     released: false
                 }
-            } | Self::WorldState {
+            }
+        ) || matches!(
+            self,
+            Self::WorldState {
                 member: _,
                 epoch: _,
-                frame: WorldFrame::Records {
-                    items: _,
-                    lights: _,
-                    light_version: _,
-                    ready: _
-                }
-            }
+                frame,
+            } if frame.is_snapshot_or_delta()
         )
     }
 }
@@ -106,6 +109,10 @@ pub(in crate::game) enum SessionEvent {
         sight: Arc<super::sight::MemberSight>,
     },
     WorldDeparted,
+    HordeIntent {
+        member: String,
+        intent: super::horde::Intent,
+    },
     Ended(Result<(), String>),
 }
 
@@ -116,6 +123,7 @@ pub(in crate::game) struct Session {
     events: mpsc::Receiver<SessionEvent>,
     outcome: Arc<Mutex<Option<Result<(), String>>>>,
     poses: Arc<active::Poses>,
+    horde_scenes: Arc<Scenes>,
     cancelled: Arc<AtomicBool>,
     progress: Arc<AtomicU64>,
     thread: JoinHandle<()>,
@@ -158,11 +166,13 @@ impl Session {
         let cancelled = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(AtomicU64::new(0));
         let poses = Arc::new(active::Poses::default());
+        let horde_scenes = Arc::new(Scenes::default());
         let outcome = Arc::new(Mutex::new(None));
         let worker = Worker {
             cancelled: Arc::clone(&cancelled),
             progress: Arc::clone(&progress),
             poses: Arc::clone(&poses),
+            horde_scenes: Arc::clone(&horde_scenes),
             updates,
             requests,
             world_requests,
@@ -187,6 +197,7 @@ impl Session {
             events,
             outcome,
             poses,
+            horde_scenes,
             cancelled,
             progress,
             thread,
@@ -209,6 +220,30 @@ impl Session {
 
     pub(in crate::game) fn share_pose(&self, member: &str, pose: Pose) {
         self.poses.share(member, pose);
+    }
+
+    pub(in crate::game) fn share_horde(&self, member: String, epoch: u32, scene: Scene) -> bool {
+        if self.role != Role::Host || self.stopping {
+            return false;
+        }
+        let Ok(mut slot) = self.horde_scenes.outgoing.lock() else {
+            return false;
+        };
+        *slot = Some(SceneUpdate {
+            member,
+            epoch,
+            scene: Box::new(scene),
+        });
+        true
+    }
+
+    pub(in crate::game) fn take_peer_horde(&self) -> Option<(String, u32, Scene)> {
+        let SceneUpdate {
+            member,
+            epoch,
+            scene,
+        } = self.horde_scenes.incoming.lock().ok()?.take()?;
+        Some((member, epoch, *scene))
     }
 
     pub(in crate::game) fn peer_pose(&self, member: &str) -> Option<PeerPose> {
@@ -264,6 +299,7 @@ struct Worker {
     cancelled: Arc<AtomicBool>,
     progress: Arc<AtomicU64>,
     poses: Arc<active::Poses>,
+    horde_scenes: Arc<Scenes>,
     updates: mpsc::SyncSender<SessionEvent>,
     requests: mpsc::Receiver<Command>,
     world_requests: mpsc::Receiver<Command>,

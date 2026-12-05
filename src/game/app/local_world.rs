@@ -29,7 +29,7 @@ impl FrameLoop<'_> {
             .map(|loaded| loaded.entry.id.as_str())
     }
 
-    fn shared_live_member(&self) -> Option<&str> {
+    pub(super) fn shared_live_member(&self) -> Option<&str> {
         if matches!(self.load_intent, None | Some(LoadIntent::Graphics)) {
             self.shared_member()
         } else {
@@ -38,6 +38,16 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn shared_host_layout(&self, level: &LevelDef) -> Result<MemberWorld, String> {
+        crate::game::zombie_horde::validate_lan_character_capacity(
+            level,
+            self.renderer.placed_character_count(),
+        )?;
+        if !self.local_horde_has_headroom() {
+            return Err(
+                "Zombie Horde needs another live character slot before a LAN player can join"
+                    .into(),
+            );
+        }
         let mut layout = MemberWorld::new(
             level,
             SharedLighting::from_world(self.game.entities(), level),
@@ -70,11 +80,25 @@ impl FrameLoop<'_> {
         id: u64,
         intent: LoadIntent,
         level: &LevelDef,
+        placed_characters: usize,
     ) -> Result<(), String> {
         self.multiplayer.world.pending_layout = None;
         if matches!(intent, LoadIntent::Play)
             && let Some(role) = self.shared_role()
         {
+            if crate::engine::level::zombie_horde::enabled(level)
+                && !(role == Role::Guest
+                    && self
+                        .multiplayer
+                        .pending_join
+                        .as_ref()
+                        .is_some_and(|(request, package)| {
+                            *request == id && package.source.entry.id == level.id
+                        }))
+            {
+                return Err("Join the host directly on the Zombie Horde map. Linked travel into LAN Horde is unavailable.".into());
+            }
+            crate::game::zombie_horde::validate_lan_character_capacity(level, placed_characters)?;
             let layout = MemberWorld::new(level, SharedLighting::inspect(level))?;
             if role == Role::Host
                 && let Some(previous) = self.multiplayer.world.members.get(&level.id)
@@ -120,8 +144,10 @@ impl FrameLoop<'_> {
                     self.seed_shared_props(&mut initial)?;
                     let _previous = self.multiplayer.world.members.insert(member_id, initial);
                 }
+                self.multiplayer.world.replace_host_horde_world();
             }
             Role::Guest => {
+                self.clear_local_horde_replica();
                 self.multiplayer.world.replica = Some(initial);
                 self.multiplayer.world.reset_baseline();
             }
@@ -130,6 +156,7 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn shared_departed_guest(&mut self) {
+        self.multiplayer.horde_actions.clear();
         let was_resident = self
             .multiplayer
             .world
@@ -145,6 +172,7 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn clear_shared_guest_world(&mut self) {
+        self.clear_local_horde_replica();
         if let Some(replica) = self.multiplayer.world.replica.take() {
             let _released = self.items.world.release_held_for_reset();
             for item in replica.items.into_values() {
@@ -547,7 +575,12 @@ impl FrameLoop<'_> {
                 }
                 self.apply_guest_lights(lights, light_version);
                 self.multiplayer.world.ready |= ready;
-                if ready {
+                if ready
+                    && self
+                        .multiplayer
+                        .world
+                        .guest_can_play(self.game.entities().has_horde())
+                {
                     self.shared_guest_ready();
                 }
             }
@@ -675,8 +708,10 @@ impl FrameLoop<'_> {
                 self.finish_expired_remote_drops();
             }
         }
-        if role == Role::Host
-            && let Some((member, epoch, frame)) = self.multiplayer.world.outgoing()
+        if role != Role::Host {
+            return;
+        }
+        if let Some((member, epoch, frame)) = self.multiplayer.world.outgoing()
             && self
                 .session_request(Command::WorldState {
                     member,

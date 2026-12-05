@@ -1,6 +1,6 @@
 //! Native input and physics adapters over the shared map tool state.
 use super::{AppState, FrameLoop};
-use crate::game::input::Control;
+use crate::game::{input::Control, multiplayer::horde::Action as HordeAction};
 use crate::{
     engine::rules::pistol::Trigger,
     game::pistol::{self, Cue, ToolInput},
@@ -17,6 +17,10 @@ impl FrameLoop<'_> {
         self.input_handler.clear_gameplay_inputs();
         self.items.input.invalidate();
         self.items.target = None;
+        if self.game.is_horde_guest() {
+            self.send_local_horde_action(HordeAction::Retry);
+            return true;
+        }
         let horde = self.game.entities().has_horde();
         match self.game.retry_after_death() {
             Err(problem) => self.console.write(problem),
@@ -66,13 +70,20 @@ impl FrameLoop<'_> {
         while let Some(action) = self.items.input.take_tool_action(allowed) {
             match action {
                 ToolInput::ToggleCrowbar => {
-                    let _toggled = self.game.toggle_tool();
+                    if self.game.toggle_tool() && self.game.is_horde_guest() {
+                        self.send_local_horde_action(HordeAction::CancelReload);
+                    }
                 }
                 ToolInput::TogglePistol => {
-                    let _toggled = self.game.toggle_pistol();
+                    if self.game.toggle_pistol() && self.game.is_horde_guest() {
+                        self.send_local_horde_action(HordeAction::CancelReload);
+                    }
                 }
                 ToolInput::Reload => {
                     if self.items.world.held().is_none() && self.game.begin_pistol_reload() {
+                        if self.game.is_horde_guest() {
+                            self.send_local_horde_action(HordeAction::Reload);
+                        }
                         self.pistol_sound(Cue::MagazineOut, None);
                     }
                 }
@@ -106,6 +117,9 @@ impl FrameLoop<'_> {
             Trigger::Ignored => (),
             Trigger::Empty => self.pistol_sound(Cue::Empty, None),
             Trigger::Fired => {
+                if self.game.is_horde_guest() {
+                    self.send_local_horde_action(HordeAction::Pistol);
+                }
                 self.pistol_sound(Cue::Fire, None);
                 if let Some(impact) = &shot.impact {
                     self.pistol_sound(Cue::Impact, Some(impact.position));
@@ -176,6 +190,10 @@ impl FrameLoop<'_> {
             return;
         }
         if !self.game.advance_tool_frame() {
+            return;
+        }
+        if self.game.is_horde_guest() {
+            self.send_local_horde_action(HordeAction::Crowbar);
             return;
         }
         let authored = &self.items.authored;

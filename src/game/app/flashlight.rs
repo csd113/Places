@@ -121,7 +121,9 @@ impl crate::game::app::FrameLoop<'_> {
             .iter()
             .find(|frame| frame.instance_id == id)
             .and_then(|frame| frame.transform)
-            .map(|(base, _)| Vec3::new(base.x, base.y + 1.0, base.z));
+            .map(|(base, _)| base)
+            .or_else(|| self.multiplayer.horde_scene.as_ref()?.actor_position(id))
+            .map(|base| Vec3::new(base.x, base.y + 1.0, base.z));
         if let Some(target) = position {
             let eye = self.game.player_position;
             let direction =
