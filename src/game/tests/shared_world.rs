@@ -1,8 +1,19 @@
 //! Host ownership and disconnected/re-entered baselines without sockets or maps.
 
 use super::{MemberWorld, Role, SharedBody, SharedItem, SharedLighting, SharedWorld, WorldFrame};
+use crate::engine::entities::horde::RoundStatus;
 use glam::{Quat, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
+
+fn peer_fixture() -> crate::engine::entities::horde::PeerStatus {
+    crate::engine::entities::horde::PeerStatus {
+        health: crate::engine::health::HealthState::default(),
+        points: 0,
+        ammo: crate::engine::rules::pistol::MagazineState::default().readout(),
+        notice: None,
+        request: 0,
+    }
+}
 
 fn layout() -> MemberWorld {
     let item = SharedItem {
@@ -61,6 +72,49 @@ fn shared_prop_leases_are_exclusive_and_revision_bound() -> Result<(), String> {
     Ok(())
 }
 
+// Bounds the actual serialized scene shape, including the largest supported
+// actor and board counts, without a renderer, network or authored map fixture.
+#[test]
+fn horde_scene_fits_the_dedicated_transport_frame() -> Result<(), String> {
+    use serde_json::json;
+
+    let actors: Vec<_> = (0..crate::engine::render::MAX_CHARACTERS.saturating_sub(2))
+        .map(|offset| json!({
+            "id": format!("horde:zombie:{}:{}", 10_000_000_000_000_000_000_u64.saturating_add(u64::try_from(offset).unwrap_or_default()), u64::MAX),
+            "robot": false, "position": [-12_345.678_f32, 0.000_032_876_54_f32, 87_654.32_f32],
+            "yaw": 357.302_12_f32,
+            "cue": {"clip":"zombie", "speed": 2.134_235_f32, "swing": 0.785_210_5_f32, "flinch": 0.918_734_1_f32},
+        }))
+        .collect();
+    let boards: Vec<_> = (0..crate::engine::level::MAX_LEVEL_PHYSICS_PROPS)
+        .map(|offset| {
+            json!({
+                "key": u64::MAX.saturating_sub(u64::try_from(offset).unwrap_or_default()),
+                "loose": {"position": [-12_345.678_f32, 0.000_032_876_54_f32, 87_654.32_f32],
+                          "rotation": [0.5_f32, -0.5_f32, 0.5_f32, 0.5_f32]}
+            })
+        })
+        .collect();
+    let scene = serde_json::from_value::<super::horde::Scene>(json!({
+        "state": {"version": 1_u8, "run": 1_u64, "round": 2_u16,
+                  "total": 256_u16, "defeated": 0_u16, "stalled": false},
+        "peer": peer_fixture(),
+        "actors": actors, "boards": boards,
+    }))
+    .map_err(|error| error.to_string())?;
+    assert!(scene.valid());
+    let message = super::super::transport::Control::Play {
+        event: super::super::transport::PlayMessage::Horde {
+            epoch: u32::MAX,
+            scene: Box::new(scene),
+        },
+    };
+    let bytes = serde_json::to_vec(&message).map_err(|error| error.to_string())?;
+    let len = u32::try_from(bytes.len()).map_err(|error| error.to_string())?;
+    assert!(super::super::transport::is_frame_length_valid(3, len));
+    Ok(())
+}
+
 // Leaving a member releases the remote lease without discarding its last
 // committed pose. A reconnect gets that pose in the new visit's snapshot.
 #[test]
@@ -106,5 +160,98 @@ fn reconnect_baseline_retains_the_last_committed_prop_pose() -> Result<(), Strin
     );
     assert!(guest.validate_frame(&items, &[], false));
     assert!(guest.validate_frame(&[], &[], true));
+    Ok(())
+}
+
+// Covers the independent Horde wire version and semantic bounds using only
+// in-memory frames. The ordinary world frame tests do not exercise these fields.
+#[test]
+fn horde_baseline_rejects_incompatible_and_impossible_wire_state() -> Result<(), String> {
+    use serde_json::{Value, json};
+
+    let encoded = json!({
+        "state": {"version": 1_u8, "run": 1_u64, "round": 2_u16,
+                  "total": 256_u16, "defeated": 256_u16, "stalled": false},
+        "peer": peer_fixture(),
+        "actors": [], "boards": []
+    });
+    let valid = |value: Value| {
+        serde_json::from_value::<super::horde::Scene>(value).is_ok_and(|scene| scene.valid())
+    };
+    assert!(valid(encoded.clone()));
+    for (field, value) in [
+        ("version", 2_u16),
+        ("run", 0_u16),
+        ("round", 0_u16),
+        ("total", 257_u16),
+        ("defeated", 257_u16),
+    ] {
+        let mut invalid = encoded.clone();
+        *invalid
+            .get_mut("state")
+            .and_then(|state| state.get_mut(field))
+            .ok_or("Missing Horde fixture field")? = json!(value);
+        assert!(!valid(invalid), "accepted invalid Horde {field}");
+    }
+    Ok(())
+}
+
+// A few state transitions protect reset and rejoin from retaining or applying
+// the wrong Horde run. No sockets, assets, or simulation are needed.
+#[test]
+fn horde_reset_and_rejoin_preserve_the_current_authoritative_run() -> Result<(), String> {
+    let start = RoundStatus {
+        number: 1,
+        total: 2,
+        defeated: 0,
+        stalled: false,
+    };
+    let advanced = RoundStatus { number: 2, ..start };
+    let mut host = SharedWorld::default();
+    let mut guest = SharedWorld::default();
+    let now = std::time::Instant::now();
+    let later = now
+        .checked_add(std::time::Duration::from_secs(1))
+        .ok_or("Invalid fixture time")?;
+    host.arrival("annex".into(), 3, None)?;
+    assert_eq!(host.outgoing_horde("different", 0, advanced, now)?, None);
+    let (epoch, old) = host
+        .outgoing_horde("annex", 0, advanced, now)?
+        .ok_or("Missing first Horde baseline")?;
+    assert_eq!(epoch, 3);
+    host.horde_state_sent(now);
+    guest.ready = true;
+    assert!(guest.guest_can_play(false));
+    assert!(!guest.guest_can_play(true));
+    guest.accept_horde_state(old);
+    assert!(guest.guest_can_play(true));
+    assert_eq!(host.outgoing_horde("annex", 0, advanced, now)?, None);
+
+    let (_, reset) = host
+        .outgoing_horde("annex", 1, start, later)?
+        .ok_or("Missing Horde reset baseline")?;
+    host.horde_state_sent(later);
+    guest.accept_horde_state(reset);
+    guest.accept_horde_state(old);
+    assert_eq!(guest.horde_replica, Some(reset));
+
+    assert_eq!(host.departed(), []);
+    guest.reset_baseline();
+    assert_eq!(guest.horde_replica, None);
+    assert!(!guest.guest_can_play(true));
+    host.arrival("annex".into(), 0, None)?;
+    assert_eq!(
+        host.outgoing_horde("annex", 1, start, later)?,
+        Some((0, reset))
+    );
+
+    host.replace_host_horde_world();
+    let (_, replacement) = host
+        .outgoing_horde("annex", 0, start, later)?
+        .ok_or("Missing reloaded Horde baseline")?;
+    assert_ne!(replacement, reset);
+    guest.accept_horde_state(replacement);
+    guest.accept_horde_state(reset);
+    assert_eq!(guest.horde_replica, Some(replacement));
     Ok(())
 }

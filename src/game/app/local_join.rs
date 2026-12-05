@@ -173,6 +173,7 @@ impl FrameLoop<'_> {
             let Some(event) = active.poll() else { break };
             self.apply_join_event(event, active.role(), active.stopping());
         }
+        self.poll_local_horde();
     }
 
     fn apply_join_event(&mut self, event: SessionEvent, role: Role, stopping: bool) {
@@ -227,6 +228,9 @@ impl FrameLoop<'_> {
                 }
             }
             SessionEvent::WorldDeparted if !stopping => self.shared_departed_guest(),
+            SessionEvent::HordeIntent { member, intent } if !stopping => {
+                self.multiplayer.horde_actions.push_back((member, intent));
+            }
             SessionEvent::Consent(_)
             | SessionEvent::Verifying
             | SessionEvent::Package(_)
@@ -248,7 +252,11 @@ impl FrameLoop<'_> {
                 layout: _,
                 sight: _,
             }
-            | SessionEvent::WorldDeparted => {}
+            | SessionEvent::WorldDeparted
+            | SessionEvent::HordeIntent {
+                member: _,
+                intent: _,
+            } => {}
         }
     }
 
@@ -377,7 +385,7 @@ impl FrameLoop<'_> {
 
     fn local_guest_offline(&mut self, notice: String) {
         self.close_local_games();
-        if self.multiplayer.active_temporary().is_some() {
+        if self.multiplayer.active_temporary().is_some() || self.game.entities().has_horde() {
             self.goto(AppState::MainMenu);
             if matches!(self.load_intent, Some(LoadIntent::Background)) {
                 self.multiplayer.end_notice = Some((self.load_generation, notice));

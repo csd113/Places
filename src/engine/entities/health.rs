@@ -187,6 +187,20 @@ impl EntityWorld {
         Ok(change)
     }
 
+    pub(crate) fn apply_horde_peer_hit(
+        &mut self,
+        handle: EntityHandle,
+        hp: u16,
+        timing: DamageTiming,
+    ) -> Result<Option<HealthChange>, HealthError> {
+        let change =
+            self.apply_entity_health_with_timing(handle, HealthAction::Damage { hp }, timing)?;
+        if change.is_some_and(HealthChange::became_dead) {
+            self.credit_horde_peer_kill(handle);
+        }
+        Ok(change)
+    }
+
     fn apply_entity_health_with_timing(
         &mut self,
         handle: EntityHandle,

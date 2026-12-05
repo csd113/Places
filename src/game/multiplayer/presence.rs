@@ -16,7 +16,7 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-const MODEL: &str = "@multiplayer-peer";
+pub(in crate::game) const MODEL: &str = "@multiplayer-peer";
 const CHAT_LINES: usize = 5;
 const CHAT_VISIBLE: Duration = Duration::from_secs(9);
 const CHAT_WIDTH: usize = 38;
@@ -61,6 +61,10 @@ struct Avatar {
 }
 
 impl Presence {
+    pub(in crate::game) const fn has_avatar(&self) -> bool {
+        self.avatar.is_some()
+    }
+
     pub(in crate::game) fn matches_world(&self, path: &Path, revision: &PackageRevision) -> bool {
         self.peer.as_ref().is_some_and(|peer| {
             peer.source.entry.path == path && peer.source.revision.same_archive(revision)

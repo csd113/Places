@@ -317,7 +317,13 @@ Aim at a switch to see its price and press **Interact** to buy. Ammo refills
 the reserve to one spare magazine. Healing restores missing health. A friendly
 robot spawns in clear space near the buyer and helps fight zombies. The game
 charges only for rewards it can deliver, and a second robot purchase is refused
-while the current robot lives. Zombie Horde currently runs solo.
+while the current robot lives.
+
+Open **Local Multiplayer** from the pause menu to host the current Horde map
+for one other player. Both players see the same zombies, rounds, and barricades
+and earn and spend their own points. The group shares one active robot. The host
+can carry and repair barricade boards, and both players see the result. A retry
+begins a fresh run for both players and restores the original barricades.
 
 ### Zombie Horde windows and spawns
 

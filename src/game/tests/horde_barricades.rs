@@ -1,4 +1,7 @@
-use super::{Barricades, Clearance, MountedBoard, RepairState, validate_character_capacity};
+use super::{
+    Barricades, Clearance, MountedBoard, RepairState, validate_character_capacity,
+    validate_lan_character_capacity,
+};
 use crate::engine::{
     entities::EntityWorld,
     health::{HealthAction, HealthTarget},
@@ -29,6 +32,11 @@ fn horde_admission_requires_one_slot_after_the_player() -> Result<(), String> {
         return Err("The player would claim the last slot".into());
     };
     assert!(error.contains("at least one zombie"), "{error}");
+    validate_lan_character_capacity(&level, MAX_CHARACTERS - 3)?;
+    let Err(lan_error) = validate_lan_character_capacity(&level, MAX_CHARACTERS - 2) else {
+        return Err("LAN would have no character slot left for a zombie".into());
+    };
+    assert!(lan_error.contains("both LAN players"), "{lan_error}");
     level.game_mode = None;
     validate_character_capacity(&level, MAX_CHARACTERS)?;
     Ok(())

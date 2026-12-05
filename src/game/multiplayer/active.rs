@@ -1,5 +1,6 @@
 //! Reliable gameplay controls and replaceable poses on the active LAN link.
 
+use super::super::horde::{Intent as HordeIntent, Scene, SceneUpdate};
 use super::super::play::{ChatText, PeerPose, PeerVisit, Pose, RegroupGrant, Visit};
 use super::super::shared_world::{Intent, MemberWorld, WorldPacket};
 use super::super::sight::MemberSight;
@@ -90,7 +91,7 @@ impl Worker {
                 connection.send(&Control::Ping)?;
                 ping = Instant::now();
             }
-            if let Some(control) = connection.poll_control()? {
+            if let Some(control) = connection.poll_play()? {
                 contact = Instant::now();
                 if !game.receive(self, connection, control)? {
                     return Ok(());
@@ -115,6 +116,9 @@ struct ActiveGame<'a> {
     travel_frames: Rate,
     world_controls: Rate,
     world_bulk: Rate,
+    horde_frames: Rate,
+    horde_intents: Rate,
+    last_horde_intent: u64,
     member_layouts: BTreeSet<String>,
     sight_cache: VecDeque<(String, Arc<MemberSight>)>,
 }
@@ -136,6 +140,9 @@ impl ActiveGame<'_> {
             travel_frames: Rate::new(8),
             world_controls: Rate::new(12),
             world_bulk: Rate::new(48),
+            horde_frames: Rate::new(24),
+            horde_intents: Rate::new(32),
+            last_horde_intent: 0,
             member_layouts: BTreeSet::new(),
             sight_cache: VecDeque::new(),
         }
@@ -169,6 +176,23 @@ impl ActiveGame<'_> {
         {
             self.send_command(worker, connection, command)?;
             self.last_world = Instant::now();
+        }
+        if let Some(SceneUpdate {
+            member,
+            epoch,
+            scene,
+        }) = worker
+            .horde_scenes
+            .outgoing
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+            && self.role == Role::Host
+            && self.peer.epoch() == epoch
+            && self.peer.settled() == Some(&member)
+            && self.local.settled() == Some(&member)
+        {
+            connection.play(PlayMessage::Horde { epoch, scene })?;
         }
         Ok(true)
     }
@@ -212,6 +236,16 @@ impl ActiveGame<'_> {
                     },
                 }
             }
+            Command::HordeIntent { member, intent }
+                if self.role == Role::Guest
+                    && self.local.settled() == Some(&member)
+                    && self.peer.settled() == Some(&member) =>
+            {
+                PlayMessage::HordeIntent {
+                    epoch: self.local.epoch(),
+                    intent,
+                }
+            }
             Command::WorldState {
                 member,
                 epoch,
@@ -233,6 +267,10 @@ impl ActiveGame<'_> {
                 member: _,
                 intent: _,
             }
+            | Command::HordeIntent {
+                member: _,
+                intent: _,
+            }
             | Command::WorldState {
                 member: _,
                 epoch: _,
@@ -251,7 +289,7 @@ impl ActiveGame<'_> {
         if !matches!(
             control,
             Control::Play {
-                event: PlayMessage::World { packet: _ }
+                event: PlayMessage::World { packet: _ } | PlayMessage::Horde { epoch: _, scene: _ }
             }
         ) {
             self.all_frames.accept()?;
@@ -375,11 +413,73 @@ impl ActiveGame<'_> {
                 worker.emit(SessionEvent::Regroup(member))?;
             }
             PlayMessage::World { packet } => self.receive_world(worker, packet)?,
+            PlayMessage::Horde { epoch, scene } => self.receive_horde(worker, epoch, scene)?,
+            PlayMessage::HordeIntent { epoch, intent } => {
+                self.receive_horde_intent(worker, epoch, intent)?;
+            }
             PlayMessage::Regroup
             | PlayMessage::RegroupTo { member: _ }
             | PlayMessage::RegroupDeclined => {
                 return Err("Unexpected multiplayer regroup message".into());
             }
+        }
+        Ok(())
+    }
+
+    fn receive_horde(
+        &mut self,
+        worker: &Worker,
+        epoch: u32,
+        scene: Box<Scene>,
+    ) -> Result<(), String> {
+        if self.role != Role::Guest || epoch > self.local.epoch() || !scene.valid() {
+            return Err("Invalid shared Zombie Horde scene".into());
+        }
+        self.horde_frames.accept()?;
+        if epoch == self.local.epoch()
+            && let Some(member) = self.local.settled()
+            && self.peer.settled() == Some(member)
+        {
+            let mut latest = worker
+                .horde_scenes
+                .incoming
+                .lock()
+                .map_err(|error| error.to_string())?;
+            if latest.as_ref().is_none_or(|queued| {
+                queued.epoch != epoch
+                    || queued.member != member
+                    || queued.scene.state.run() <= scene.state.run()
+            }) {
+                *latest = Some(SceneUpdate {
+                    member: member.into(),
+                    epoch,
+                    scene,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn receive_horde_intent(
+        &mut self,
+        worker: &Worker,
+        epoch: u32,
+        intent: HordeIntent,
+    ) -> Result<(), String> {
+        if self.role != Role::Host || epoch > self.peer.epoch() || !intent.aim.valid() {
+            return Err("Invalid shared Zombie Horde action".into());
+        }
+        self.horde_intents.accept()?;
+        if epoch == self.peer.epoch()
+            && intent.sequence.get() > self.last_horde_intent
+            && let Some(member) = self.peer.settled()
+            && self.local.settled() == Some(member)
+        {
+            self.last_horde_intent = intent.sequence.get();
+            worker.emit(SessionEvent::HordeIntent {
+                member: member.into(),
+                intent,
+            })?;
         }
         Ok(())
     }
@@ -450,6 +550,11 @@ impl ActiveGame<'_> {
                     .package
                     .revision
                     .open_related_level(&self.package.entry.path, member)?;
+                if member != self.package.entry.id
+                    && crate::engine::level::zombie_horde::enabled(&opened.level)
+                {
+                    return Err("Join the host directly on the Zombie Horde map".into());
+                }
                 let (lighting, targets) = SharedLighting::inspect_interactions(&opened.level);
                 let sight = Arc::new(MemberSight::prepare(&opened.level, &lighting, targets)?);
                 let layout = if self.member_layouts.insert(member.into()) {

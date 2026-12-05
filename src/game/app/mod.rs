@@ -12,6 +12,7 @@ pub(super) mod flashlight;
 mod item_input;
 mod item_runtime;
 mod loading;
+mod local_horde;
 mod local_join;
 mod local_play;
 mod local_world;
@@ -1067,6 +1068,7 @@ impl FrameLoop<'_> {
         self.subtitles.synchronize_conversation(self.game);
         self.update_simulation_frame();
         self.reconcile_gameplay_reset();
+        self.dispatch_remote_horde_actions();
         self.log_player_state();
         self.reconcile_cinematic_input();
         self.publish_frame_camera();
@@ -1138,7 +1140,8 @@ impl FrameLoop<'_> {
         let _clock_updated = self
             .game
             .set_world_time_scale(self.items.world.simulation_state().time_scale);
-        if !self.console.is_open() {
+        self.update_local_horde_role();
+        if !self.console.is_open() || self.hosted_horde_clock_active() {
             self.update_player_input();
         }
         if self.menu_active() {
@@ -1284,6 +1287,7 @@ impl FrameLoop<'_> {
         let visual_delta = self.game.scale_world_delta(player_visual_delta);
         self.sync_local_avatar(player_visual_delta);
         self.sync_shared_world();
+        self.publish_local_horde();
         let _representation_synced = self.console_runtime.representation.sync(
             self.renderer,
             Vec3::new(
@@ -1306,9 +1310,14 @@ impl FrameLoop<'_> {
                 .entities_mut()
                 .publish_ragdoll(id, position, bounds);
         }
-        let characters = self
-            .renderer
-            .advance_characters(visual_delta, self.game.entity_frames());
+        let characters = if let Some(scene) = &self.multiplayer.horde_scene {
+            let mut frames = self.game.entity_frames().to_vec();
+            scene.append_frames(&mut frames);
+            self.renderer.advance_characters(visual_delta, &frames)
+        } else {
+            self.renderer
+                .advance_characters(visual_delta, self.game.entity_frames())
+        };
         let external_player_view = self.bench.camera_position_override().is_some()
             || (!self.game.player_is_dead() && self.cinematic_controls_blocked());
         self.console_runtime.player_model.refresh(
@@ -1415,7 +1424,7 @@ impl FrameLoop<'_> {
             )
     }
     fn simulation_active(&self) -> bool {
-        self.gameplay_active() || self.menu_active()
+        self.gameplay_active() || self.menu_active() || self.hosted_horde_clock_active()
     }
 
     /// The common clock/input gate; world scaling is applied only after this gate.
@@ -1517,6 +1526,10 @@ impl FrameLoop<'_> {
             return;
         };
         if self.shared_switch(index) {
+            return;
+        }
+        if self.game.is_horde_guest() && self.game.entities().horde_reward_at(index).is_some() {
+            self.send_local_horde_action(game::multiplayer::horde::Action::Purchase);
             return;
         }
         if self.game.try_horde_purchase(index) {
@@ -1777,7 +1790,8 @@ impl FrameLoop<'_> {
                     if horde_character
                         && !crate::game::zombie_horde::admits_horde_character(
                             self.renderer,
-                            reward_robot,
+                            usize::from(reward_robot)
+                                .saturating_add(usize::from(self.reserves_horde_peer_slot())),
                         )
                     {
                         let entities = self.game.entities_mut();
@@ -4333,7 +4347,12 @@ impl FrameLoop<'_> {
         prepared: &loading::PreparedWorld,
     ) -> Result<(), String> {
         self.renderer.check_prepared_atlas(&prepared.build)?;
-        self.check_shared_admission(id, intent, &prepared.loaded.level)
+        self.check_shared_admission(
+            id,
+            intent,
+            &prepared.loaded.level,
+            prepared.characters.characters().len(),
+        )
     }
 
     fn advance_prepared_upload(&mut self) {
@@ -5296,7 +5315,7 @@ impl FrameLoop<'_> {
         if let Some(subtitle) = self.game.entities().encounter_subtitle() {
             ui::draw_text(self.ui_scratch, subtitle, 160.0, 235.0, 1.0, [1.0; 3]);
         }
-        self.game.append_horde_hud(self.ui_scratch);
+        self.append_local_horde_hud();
         if let Some(prompt) = self
             .game
             .death_retry_prompt(&self.settings.bindings.interact)
@@ -5474,7 +5493,7 @@ impl FrameLoop<'_> {
             "encounter".into(),
             self.game.entities().encounter_snapshot(),
         ));
-        drop(fields.insert("zombie_horde".into(), self.game.entities().horde_snapshot()));
+        drop(fields.insert("zombie_horde".into(), self.local_horde_diagnostic()));
         drop(fields.insert("tools".into(), self.game.tool_snapshot()));
         drop(fields.insert(
             "player_model".into(),

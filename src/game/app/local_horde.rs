@@ -1,0 +1,401 @@
+//! Native hooks for the LAN Horde projection and host simulation clock.
+
+use super::{AppState, FrameLoop, Instant};
+use crate::engine::{health::DamageTiming, rules::pistol};
+use crate::game::multiplayer::{
+    Command, PEER_CHARACTER, PeerPose, Role,
+    horde::{Action, Intent, Scene},
+    shared_world::Aim,
+};
+use std::num::NonZeroU64;
+
+impl FrameLoop<'_> {
+    pub(super) fn local_horde_diagnostic(&self) -> serde_json::Value {
+        if let Some(scene) = &self.multiplayer.horde_scene {
+            return scene.diagnostic();
+        }
+        let mut diagnostic = self.game.entities().horde_snapshot();
+        if let Some(fields) = diagnostic.as_object_mut() {
+            drop(fields.insert(
+                "peer".into(),
+                serde_json::json!(self.game.entities().horde_peer_status()),
+            ));
+            let boards: Vec<_> = self.game.barricades.board_keys().map(|key| {
+                serde_json::json!({"key": key, "loose": self.items.world.loose_mount_pose(key)})
+            }).collect();
+            drop(fields.insert("boards".into(), serde_json::json!(boards)));
+        }
+        diagnostic
+    }
+
+    pub(super) fn append_local_horde_hud(&mut self) {
+        if let Some(scene) = &self.multiplayer.horde_scene {
+            let status = scene.state.status_label(scene.peer.points);
+            crate::game::ui::draw_text(self.ui_scratch, &status, 12.0, 12.0, 0.85, [1.0; 3]);
+            if let Some(notice) = scene.peer.notice {
+                crate::game::ui::draw_text(
+                    self.ui_scratch,
+                    notice.message(),
+                    12.0,
+                    25.0,
+                    0.85,
+                    [1.0; 3],
+                );
+            }
+        } else {
+            self.game.append_horde_hud(self.ui_scratch);
+        }
+    }
+
+    pub(super) fn local_horde_role(&self) -> Option<Role> {
+        if !self.game.entities().has_horde() {
+            return None;
+        }
+        match self.shared_role()? {
+            Role::Guest => Some(Role::Guest),
+            Role::Host
+                if self.shared_live_member().is_some_and(|member| {
+                    self.multiplayer.world.guest.as_deref() == Some(member)
+                }) =>
+            {
+                Some(Role::Host)
+            }
+            Role::Host => None,
+        }
+    }
+
+    pub(super) fn hosted_horde_clock_active(&self) -> bool {
+        self.local_horde_role() == Some(Role::Host)
+            && self.load_intent.is_none()
+            && self.outcome.is_none()
+            && self.message.is_none()
+            && matches!(
+                self.game.app_state(),
+                AppState::Playing | AppState::Paused | AppState::PauseSettings
+            )
+    }
+
+    pub(super) const fn reserves_horde_peer_slot(&self) -> bool {
+        self.multiplayer.host.is_some()
+            && self.game.entities().has_horde()
+            && !self.multiplayer.presence.has_avatar()
+    }
+
+    pub(super) const fn local_horde_has_headroom(&self) -> bool {
+        !self.game.entities().has_horde()
+            || crate::game::zombie_horde::admits_horde_character(
+                self.renderer,
+                if self.console_runtime.player_model.is_spawned() {
+                    0
+                } else {
+                    1
+                },
+            )
+    }
+
+    pub(super) fn update_local_horde_role(&mut self) {
+        let role = self.local_horde_role();
+        self.game.set_local_horde_role(role);
+        if self.game.entities().has_horde() {
+            let hosting = role == Some(Role::Host);
+            let feet = self
+                .multiplayer
+                .session
+                .as_ref()
+                .zip(self.shared_live_member())
+                .filter(|_| hosting)
+                .and_then(|(session, member)| session.peer_pose(member))
+                .filter(|pose| pose.received.elapsed() < std::time::Duration::from_secs(1))
+                .map(|pose| pose.pose.feet());
+            let host_alive = !self.game.player_is_dead();
+            self.game
+                .entities_mut()
+                .set_horde_peer(hosting, feet, host_alive);
+        }
+    }
+
+    pub(super) fn publish_local_horde(&mut self) {
+        if let Err(error) = self.share_local_horde() {
+            self.local_gameplay_error(error);
+        }
+    }
+
+    fn share_local_horde(&mut self) -> Result<(), String> {
+        let Some(session) = self
+            .multiplayer
+            .session
+            .as_ref()
+            .filter(|session| session.role() == Role::Host && !session.stopping())
+        else {
+            return Ok(());
+        };
+        let Some((round, peer)) = self
+            .game
+            .entities()
+            .horde_round()
+            .zip(self.game.entities().horde_peer_status())
+        else {
+            return Ok(());
+        };
+        let Some(member) = self.shared_live_member().map(str::to_owned) else {
+            return Ok(());
+        };
+        let now = Instant::now();
+        if let Some((epoch, state)) = self.multiplayer.world.outgoing_horde(
+            &member,
+            self.game.world_reset_count(),
+            round,
+            now,
+        )? && session.share_horde(
+            member,
+            epoch,
+            Scene::sample(state, peer, self.game, &self.items.world),
+        ) {
+            self.multiplayer.world.horde_state_sent(now);
+        }
+        Ok(())
+    }
+
+    pub(super) fn poll_local_horde(&mut self) {
+        let update = self
+            .multiplayer
+            .session
+            .as_ref()
+            .filter(|session| session.role() == Role::Guest && !session.stopping())
+            .and_then(crate::game::multiplayer::Session::take_peer_horde);
+        let Some((member, epoch, scene)) = update else {
+            return;
+        };
+        if self.shared_live_member() != Some(member.as_str())
+            || self.multiplayer.world.local_epoch != epoch
+        {
+            return;
+        }
+        if let Err(error) = self.apply_local_horde_scene(scene) {
+            self.local_gameplay_error(error);
+        }
+    }
+
+    fn apply_local_horde_scene(&mut self, scene: Scene) -> Result<(), String> {
+        if self
+            .game
+            .entities()
+            .horde_round()
+            .is_none_or(|round| round.total != scene.state.total)
+        {
+            return Err("The host sent Zombie Horde state for a different map".into());
+        }
+        if scene.peer.health.max_hp() != self.game.health_settings().player_max_hp {
+            return Err("The host sent Zombie Horde health for different map rules".into());
+        }
+        if let Some(previous) = &self.multiplayer.horde_scene {
+            if scene.state.run() < previous.state.run() {
+                return Ok(());
+            }
+            if scene.state.run() > previous.state.run() {
+                self.game.reset_to_spawn();
+                self.reconcile_gameplay_reset();
+                self.multiplayer.horde_pending_ammo = 0;
+            }
+        }
+        if let Err(error) = scene.apply(
+            self.multiplayer.horde_scene.as_ref(),
+            self.game,
+            &mut self.items.world,
+            self.renderer,
+        ) {
+            scene.clear_visuals(self.renderer);
+            return Err(error);
+        }
+        self.game.set_local_horde_health(scene.peer.health);
+        if scene.peer.request >= self.multiplayer.horde_pending_ammo {
+            self.game.reconcile_horde_peer_ammo(scene.peer.ammo);
+        }
+        self.multiplayer.world.accept_horde_state(scene.state);
+        self.multiplayer.horde_scene = Some(scene);
+        if self.multiplayer.world.guest_can_play(true) {
+            self.shared_guest_ready();
+        }
+        Ok(())
+    }
+
+    pub(super) fn clear_local_horde_replica(&mut self) {
+        self.multiplayer.horde_pending_ammo = 0;
+        if let Some(scene) = self.multiplayer.horde_scene.take() {
+            scene.clear_visuals(self.renderer);
+        }
+    }
+
+    pub(super) fn send_local_horde_action(&mut self, action: Action) {
+        let Some((scene, member)) = self
+            .multiplayer
+            .horde_scene
+            .as_ref()
+            .zip(self.shared_live_member())
+        else {
+            return;
+        };
+        let Some(sequence) = self
+            .multiplayer
+            .horde_intent_sequence
+            .checked_add(1)
+            .and_then(NonZeroU64::new)
+        else {
+            self.local_gameplay_error("Zombie Horde action sequence exhausted".into());
+            return;
+        };
+        let intent = Intent {
+            run: scene.state.run(),
+            sequence,
+            action,
+            aim: Aim::new(self.game.view_position(), self.game.view_direction()),
+        };
+        if let Err(error) = self.session_request(Command::HordeIntent {
+            member: member.into(),
+            intent,
+        }) {
+            self.local_gameplay_error(error);
+        } else {
+            self.multiplayer.horde_intent_sequence = sequence.get();
+            if matches!(
+                action,
+                Action::Pistol | Action::Reload | Action::CancelReload | Action::Purchase
+            ) {
+                self.multiplayer.horde_pending_ammo = sequence.get();
+            }
+        }
+    }
+
+    pub(super) fn dispatch_remote_horde_actions(&mut self) {
+        // Stage purchases after the simulation has rolled back any earlier
+        // unconfirmed spawn. The renderer can then admit this frame's robot.
+        while let Some((member, intent)) = self.multiplayer.horde_actions.pop_front() {
+            self.apply_local_horde_intent(&member, intent);
+        }
+    }
+
+    fn apply_local_horde_intent(&mut self, member: &str, intent: Intent) {
+        if self.local_horde_role() != Some(Role::Host)
+            || self.shared_live_member() != Some(member)
+            || !self
+                .multiplayer
+                .world
+                .current_horde_run(self.game.world_reset_count(), intent)
+            || !self.game.health_settings().enabled
+            || !self
+                .game
+                .entities_mut()
+                .acknowledge_horde_request(intent.sequence.get())
+        {
+            return;
+        }
+        let Some(health) = self.game.entities().horde_peer_health() else {
+            return;
+        };
+        if health.is_dead() {
+            if intent.action == Action::Retry {
+                self.game.reset_to_spawn();
+                self.reconcile_gameplay_reset_with_layout(true);
+                self.trace_world("horde_peer_retried");
+            }
+            return;
+        }
+        let Some(pose) = self
+            .multiplayer
+            .session
+            .as_ref()
+            .and_then(|session| session.peer_pose(member))
+            .filter(|pose| intent.aim.matches(pose))
+        else {
+            return;
+        };
+        match intent.action {
+            Action::Pistol | Action::Crowbar => {
+                self.apply_local_horde_attack(intent.action, intent.aim);
+            }
+            Action::Reload => self.game.entities_mut().horde_peer_reload(),
+            Action::CancelReload => self.game.entities_mut().horde_peer_cancel_reload(),
+            Action::Purchase => self.apply_local_horde_purchase(&pose, intent.aim),
+            Action::Retry => {}
+        }
+    }
+
+    fn apply_local_horde_attack(&mut self, action: Action, aim: Aim) {
+        let tools = self.game.entities().tool_settings();
+        let eye = aim.eye();
+        let direction = aim.direction();
+        let (target, hp, timing) = match action {
+            Action::Pistol if self.game.entities_mut().horde_peer_shoot() => {
+                let shot = crate::game::pistol::trace_player_shot(
+                    &mut self.items.world,
+                    self.renderer,
+                    eye,
+                    direction,
+                    PEER_CHARACTER,
+                );
+                self.pistol_sound(crate::game::pistol::Cue::Fire, Some(eye));
+                let target = shot.and_then(|hit| {
+                    self.pistol_sound(crate::game::pistol::Cue::Impact, Some(hit.position));
+                    self.game
+                        .entities()
+                        .horde_zombie_handle(hit.character.as_deref()?)
+                });
+                (target, pistol::DAMAGE_HP, DamageTiming::Immediate)
+            }
+            Action::Crowbar if self.game.entities_mut().horde_peer_strike() => (
+                crate::game::tools::horde_crowbar_target(
+                    self.game,
+                    &mut self.items.world,
+                    self.renderer,
+                    eye,
+                    direction,
+                ),
+                tools.damage_hp,
+                DamageTiming::AuthoredCooldown,
+            ),
+            Action::Pistol
+            | Action::Crowbar
+            | Action::Reload
+            | Action::CancelReload
+            | Action::Purchase
+            | Action::Retry => return,
+        };
+        if let Some(handle) = target {
+            let _damage = self
+                .game
+                .entities_mut()
+                .apply_horde_peer_hit(handle, hp, timing);
+            self.trace_world("horde_peer_hit");
+        }
+    }
+
+    fn apply_local_horde_purchase(&mut self, pose: &PeerPose, aim: Aim) {
+        let eye = aim.eye();
+        let view = aim.direction();
+        let Some(index) = self.game.interaction_target_from(eye, view) else {
+            return;
+        };
+        let Some(switch) = self.game.entities().horde_reward_at(index) else {
+            return;
+        };
+        let Some(target) = self.game.interactables().get(index) else {
+            return;
+        };
+        let Some(distance) =
+            crate::engine::interact::target_distance(eye, view, target, self.game.door_colliders())
+        else {
+            return;
+        };
+        if self
+            .items
+            .world
+            .first_body_hit(eye, view, distance)
+            .is_some_and(|(_, hit)| hit < distance)
+        {
+            return;
+        }
+        self.game
+            .try_horde_peer_purchase(switch, pose.pose.feet(), pose.pose.yaw());
+        self.trace_world("horde_peer_purchase");
+    }
+}
