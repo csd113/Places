@@ -4599,6 +4599,16 @@
       }
     },
     {
+      "id": "outdoor:tex_showcase_asphalt",
+      "display_name": "Showcase Asphalt Albedo",
+      "asset_class": "environment",
+      "theme": "outdoor",
+      "asset_type": "texture",
+      "source": "file",
+      "model": "environments/outdoor/textures/floors/showcase_asphalt_01.png",
+      "surface": "floor"
+    },
+    {
       "id": "outdoor:showcase_asphalt",
       "display_name": "Showcase Asphalt",
       "asset_class": "environment",
@@ -4606,11 +4616,11 @@
       "asset_type": "material",
       "source": "definition",
       "surface": "floor",
-      "texture": "outdoor:tex_concrete_pavement_01",
+      "texture": "outdoor:tex_showcase_asphalt",
       "tile_metres": 2.0,
       "color": "#35373c",
       "shine": 0.06,
-      "description": "Dark neutral road albedo using the existing tileable concrete grain."
+      "description": "Dark neutral asphalt grain for tiled road surfaces."
     },
     {
       "id": "outdoor:showcase_road_marking",
@@ -11247,6 +11257,16 @@
       "description": "Matching cast concrete with a localized crack and exposed reinforcement."
     },
     {
+      "id": "maintenance:tex_concrete_floor_01",
+      "display_name": "Maintenance Slab Albedo",
+      "asset_class": "environment",
+      "theme": "janitor_closet",
+      "asset_type": "texture",
+      "source": "file",
+      "model": "environments/maintenance/textures/floors/concrete_floor_01.png",
+      "surface": "floor"
+    },
+    {
       "id": "maintenance:concrete_floor_01",
       "display_name": "Floor / concrete",
       "asset_class": "environment",
@@ -11254,10 +11274,10 @@
       "asset_type": "material",
       "source": "definition",
       "surface": "floor",
-      "texture": "outdoor:tex_concrete_pavement_01",
+      "texture": "maintenance:tex_concrete_floor_01",
       "tile_metres": 4.0,
       "shine": 0.03,
-      "description": "Matte cast-concrete slabs with control joints. Reuses the existing tileable concrete grain."
+      "description": "Matte poured concrete with fine grain for maintenance room floors."
     },
     {
       "id": "maintenance:concrete_wall_01",
@@ -11299,8 +11319,8 @@
       "solid": false,
       "description": "Rear-centred wall housing. Use the Warm Bulkhead fixture to cast light.",
       "authoring": {
-        "tool": "blender",
-        "source": "environments/maintenance/props/warm_bulkhead.blend"
+        "tool": "completed",
+        "source": "completed-models.json"
       }
     },
     {

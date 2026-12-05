@@ -34,7 +34,7 @@ Adapted GLBs: assets/environments/backrooms/props/fluorescent_surface_passive.gl
 
 Lowpoly Wall Clock by AspectStudios (https://sketchfab.com/AspectStudio)
 Source: https://sketchfab.com/3d-models/lowpoly-wall-clock-4f302dd158cc492cbf4fa2c2eacf3331
-Adapted GLBs: assets/environments/backrooms/props/wall_clock_institutional.glb
+Retained prior-source PNGs: assets/environments/backrooms/props/wall_clock_institutional_sketchfab_01.png
 
 School wall mount speaker by Zixel (https://sketchfab.com/Zixel_3d)
 Source: https://sketchfab.com/3d-models/school-wall-mount-speaker-170610808bad49a2b202a0284f1e6111
@@ -42,7 +42,7 @@ Adapted GLBs: assets/environments/backrooms/props/wall_speaker_institutional.glb
 
 Old CRT TV - PSX/PS1 Style Low Poly by Potato Head (https://sketchfab.com/potato_head)
 Source: https://sketchfab.com/3d-models/old-crt-tv-psxps1-style-low-poly-159d1c197c014bb183ffa66bda09a992
-Adapted GLBs: assets/environments/home/props/crt_tv.glb, assets/shared/props/tv.glb
+Prior CRT source sheets: assets/environments/home/props/crt_tv_sketchfab_02.png, assets/shared/props/tv_sketchfab_01.png. The fitted screen retains Places artwork.
 
 Simple Light Switch by BillieBones (https://sketchfab.com/BillieBones)
 Source: https://sketchfab.com/3d-models/simple-light-switch-32d02fa06d474f4db5a433aa134be612
@@ -54,7 +54,7 @@ Adapted GLBs: assets/environments/janitor_closet/models/cardboard_supply_box.glb
 
 Low Poly Metal Shelf - Game Ready by Rashad Ibrahimli (https://sketchfab.com/rashad-ibrahimli)
 Source: https://sketchfab.com/3d-models/low-poly-metal-shelf-game-ready-3d5b26f0f6b8498c92ebde021b0c117e
-Adapted GLBs: assets/environments/janitor_closet/models/metal_storage_rack.glb
+Retained prior-source PNGs: assets/environments/janitor_closet/models/metal_storage_rack_sketchfab_*.png
 
 Wet Floor Sign by louis-muir (https://sketchfab.com/louir-muir)
 Source: https://sketchfab.com/3d-models/wet-floor-sign-d340f904c4684645a4e5282b5fbe963b
@@ -62,23 +62,23 @@ Adapted GLBs: assets/environments/janitor_closet/models/wet_floor_sign.glb
 
 Industrial Bulkhead Wall Lamp Lowpoly by iwanPlays (https://sketchfab.com/iwanPlays)
 Source: https://sketchfab.com/3d-models/industrial-bulkhead-wall-lamp-lowpoly-4c50439bcbc247629fe2194862d7acc9
-Adapted GLBs: assets/environments/maintenance/props/warm_bulkhead.glb
+Retained prior-source PNGs: assets/environments/maintenance/props/warm_bulkhead_sketchfab_*.png
 
 Low-Poly Takeaway Coffee Cup by PickledCactusAlan (https://sketchfab.com/PickledCactusAlan)
 Source: https://sketchfab.com/3d-models/low-poly-takeaway-coffee-cup-9c6836087036459b98a1b978d02c2e00
-Adapted GLBs: assets/environments/mall/props/takeaway_coffee_cup.glb
+Retained prior-source PNGs: assets/environments/mall/props/takeaway_coffee_cup_sketchfab_*.png
 
 PSX Office Chair by emnix (https://sketchfab.com/emnix)
 Source: https://sketchfab.com/3d-models/psx-office-chair-715256fa219e46ef9e793f2a06f04904
-Adapted GLBs: assets/environments/office/props/chair.glb
+Used for the Office chair in earlier Places builds.
 
 PSX-Style Cork Board, Notes, Polaroids & Pins by Icevanilla (https://sketchfab.com/vanillao03)
 Source: https://sketchfab.com/3d-models/psx-style-cork-board-notes-polaroids-pins-92c8eed11d404a01b0ca2237919c79c6
-Adapted GLBs: assets/environments/office/props/office_noticeboard.glb
+Retained prior-source PNG: assets/environments/office/props/office_noticeboard_sketchfab_01.png
 
 Low Poly Exit Sign – Emergency Light 3D Model by KenVeel (https://sketchfab.com/KenVeel)
 Source: https://sketchfab.com/3d-models/low-poly-exit-sign-emergency-light-3d-model-fdbada9b16c4448c9fc6377a8e6b271d
-Adapted GLBs: assets/shared/props/exit_sign.glb
+Retained prior-source PNGs: assets/shared/props/exit_sign_sketchfab_*.png
 
 ========================================================================
 Text ID: 861399f8c21c042b
@@ -8230,3 +8230,109 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 MIT KEMAR HRTF measurements: Bill Gardner and Keith Martin, MIT Media Laboratory, 1994. Free with no restrictions on use provided the authors are cited. See assets/audio/hrtf/KEMAR.txt for source, attribution and derivation.
+
+========================================================================
+Places 0.15.0 environment refresh - Poly Haven models and surface sources
+License: Creative Commons CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+https://polyhaven.com/license
+https://docs.ambientcg.com/license/
+
+Places fitted model bounds and shelf supports to existing placements, reduced
+texture and geometry costs, retained its own CRT screen artwork, and adapted
+scalar surface response and independently controlled diffuser emission.
+
+Television 02 by Benny Weimer
+https://polyhaven.com/a/television_02
+Adapted GLB: assets/environments/home/props/crt_tv.glb
+
+Worn Metal Rack by Luca B
+https://polyhaven.com/a/worn_metal_rack
+Adapted GLB: assets/environments/janitor_closet/models/metal_storage_rack.glb
+
+Industrial Wall Lamp by Kuutti Siitonen
+https://polyhaven.com/a/industrial_wall_lamp
+Adapted GLB: assets/environments/maintenance/props/warm_bulkhead.glb
+
+Wall Clock by PierreB3D
+https://polyhaven.com/a/wall_clock
+Adapted GLB: assets/environments/backrooms/props/wall_clock_institutional.glb
+
+Rubber Duck Toy by Plat251
+https://polyhaven.com/a/rubber_duck_toy
+Adapted GLB: assets/environments/pool/props/rubber_duck.glb
+
+Wooden Bookshelf Worn by Ulan Cabanilla
+https://polyhaven.com/a/wooden_bookshelf_worn
+Adapted GLB: assets/shared/props/bookshelf.glb
+
+Places retinted the albedos, preserved the authored grout and tile layout,
+and stored each final square repeating albedo as a PNG.
+
+Carpet016 by ambientCG
+https://ambientcg.com/a/Carpet016
+Adapted PNGs:
+  assets/environments/home/textures/floors/carpet_cream_01.png
+  assets/environments/office/textures/floors/carpet_beige_01.png
+
+WoodFloor051 by ambientCG
+https://ambientcg.com/a/WoodFloor051
+Adapted PNGs:
+  assets/environments/home/textures/floors/hardwood_oak_01.png
+  assets/environments/home/textures/floors/hardwood_oak_warm_01.png
+
+PaintedPlaster017 by ambientCG
+https://ambientcg.com/a/PaintedPlaster017
+Adapted PNGs:
+  assets/environments/home/textures/walls/wall_paint_blue_01.png
+  assets/environments/home/textures/walls/wall_paint_offwhite_01.png
+  assets/environments/home/textures/walls/wall_paint_warm_01.png
+
+Tiles135A by ambientCG
+https://ambientcg.com/a/Tiles135A
+Adapted PNGs:
+  assets/environments/pool/textures/floors/pool_tile_basin_01.png
+  assets/environments/pool/textures/walls/pool_band_01.png
+
+Terrazzo005 by ambientCG
+https://ambientcg.com/a/Terrazzo005
+Adapted PNGs:
+  assets/environments/mall/textures/floors/terrazzo_warm_01.png
+
+Asphalt031 by ambientCG
+https://ambientcg.com/a/Asphalt031
+Adapted PNGs:
+  assets/environments/outdoor/textures/floors/showcase_asphalt_01.png
+
+Concrete Floor 03 by Matterfield (photography) and Rob Tuytel (processing)
+https://polyhaven.com/a/concrete_floor_03
+Adapted PNGs:
+  assets/environments/maintenance/textures/floors/concrete_floor_01.png
+
+========================================================================
+Places 0.15.0 environment refresh - Sketchfab models
+License: Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+
+Office Chair by crow (https://sketchfab.com/crow.bite)
+Source: https://sketchfab.com/3d-models/office-chair-5cd859cd7b9a430db0195af2ba89949b
+Places fitted the seated pose, repaired and reduced the mesh, and darkened the albedo.
+Adapted GLB: assets/environments/office/props/chair.glb
+Adapted PNG: assets/environments/office/props/chair.png
+
+Corkboard by Sousinho
+Source: https://sketchfab.com/3d-models/corkboard-1e5469eaf8b54337aacfc42a713b3a98
+Places fitted the wall mount, reduced pin meshes and added its own Office notices.
+Adapted GLB: assets/environments/office/props/office_noticeboard.glb
+Adapted PNG: assets/environments/office/props/office_noticeboard_sf_albedo.png
+
+Aged Plastic Garden Chair by Nikoleta.Zhecheva
+Source: https://sketchfab.com/3d-models/aged-plastic-garden-chair-4a92b3b9964c446cb5ec9eff053d830c
+Places fitted the floor contact and seat height and softened the albedo weathering.
+Adapted GLB: assets/environments/pool/props/pool_chair.glb
+Adapted PNG: assets/environments/pool/props/pool_chair_sf_albedo.png
+
+Cofee Mug by MahdeyRabee
+Source: https://sketchfab.com/3d-models/cofee-mug-856c8e743e11439ebcb8e5da55b8fc73
+Places fitted the existing grip and bounds, reduced the mesh, applied a ceramic finish, and restored the coffee surface.
+Adapted GLB: assets/environments/home/props/mug.glb
