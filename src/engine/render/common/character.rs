@@ -1312,6 +1312,8 @@ pub struct Character {
     /// Optional simulation-driven playback for runtime visual representations.
     /// Other skinned actors derive movement from their own entity frames.
     runtime_locomotion: Option<LocomotionSnapshot>,
+    /// A self-ending animation override for a live runtime actor.
+    runtime_one_shot: Option<PoseCue>,
     /// A player visual can advance with unscaled time for the next pose pass.
     runtime_frame_delta: Option<f32>,
     /// Attached illumination owned by a runtime visual, independent of frames.
@@ -2173,6 +2175,7 @@ impl CharacterScene {
                 ),
                 opacity: 1.0,
                 runtime_locomotion: None,
+                runtime_one_shot: None,
                 runtime_frame_delta: None,
                 runtime_glow: None,
                 runtime_visible: true,
@@ -2312,6 +2315,7 @@ impl CharacterScene {
             pose_tilt: Quat::IDENTITY,
             opacity: 1.0,
             runtime_locomotion: None,
+            runtime_one_shot: None,
             runtime_frame_delta: None,
             runtime_glow: None,
             runtime_visible: true,
@@ -2442,6 +2446,39 @@ impl CharacterScene {
             return false;
         };
         character.runtime_locomotion = Some(locomotion);
+        true
+    }
+
+    /// Starts or restarts an authored runtime one-shot. `None` lets the next
+    /// pose pass use locomotion. Entity frame cues retain priority.
+    pub fn set_runtime_character_one_shot(
+        &mut self,
+        instance_id: &str,
+        clip: Option<&str>,
+    ) -> bool {
+        let Some(character) = self.runtime_character_mut(instance_id) else {
+            return false;
+        };
+        character.runtime_one_shot = if let Some(name) = clip {
+            if character.ragdoll.is_physical()
+                || !character
+                    .animator
+                    .clip_duration(name)
+                    .is_some_and(|duration| duration.is_finite() && duration > 0.0)
+            {
+                return false;
+            }
+            if character.animator.active_clip_time(name).is_some() {
+                character.animator.restart_cue();
+            }
+            Some(PoseCue::Clip {
+                name: name.into(),
+                once: true,
+                paused: false,
+            })
+        } else {
+            None
+        };
         true
     }
 
@@ -2973,6 +3010,13 @@ impl CharacterScene {
             return false;
         }
         let cleared = character.animator.clear_zombie_motion();
+        if let Some(cue) = character.runtime_one_shot.as_ref() {
+            let changed = character.animator.update_cued(animation_delta, cue);
+            if character.animator.take_cue_finished() {
+                character.runtime_one_shot = None;
+            }
+            return changed || cleared;
+        }
         let changed = if let Some(locomotion) = character.runtime_locomotion {
             if character.animator.is_rigid() {
                 character

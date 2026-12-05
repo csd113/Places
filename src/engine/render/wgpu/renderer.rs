@@ -3585,6 +3585,15 @@ impl WgpuRenderer {
             .set_runtime_character_locomotion(instance_id, locomotion)
     }
 
+    pub(crate) fn set_runtime_character_one_shot(
+        &mut self,
+        instance_id: &str,
+        clip: Option<&str>,
+    ) -> bool {
+        self.characters
+            .set_runtime_character_one_shot(instance_id, clip)
+    }
+
     /// Supplies one actor's next pose delta independently of scaled world time.
     pub fn set_runtime_character_frame_delta(
         &mut self,

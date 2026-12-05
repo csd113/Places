@@ -33,6 +33,8 @@ pub enum Control {
     Interact,
     /// Toggle the handheld flashlight (press once, not hold).
     Flashlight,
+    /// Wave (press once, not hold).
+    Wave,
 }
 
 impl Control {
@@ -51,6 +53,7 @@ impl Control {
             Self::Crouch => 1 << 9,
             Self::Interact => 1 << 10,
             Self::Flashlight => 1 << 11,
+            Self::Wave => 1 << 12,
         }
     }
 }
@@ -59,7 +62,7 @@ impl Control {
 ///
 /// The developer move script iterates this table so a scripted release always
 /// covers every control the script names; tests use it to drive each binding.
-pub const ALL_CONTROLS: [Control; 12] = [
+pub const ALL_CONTROLS: [Control; 13] = [
     Control::MoveForward,
     Control::MoveBackward,
     Control::StrafeLeft,
@@ -72,6 +75,7 @@ pub const ALL_CONTROLS: [Control; 12] = [
     Control::Crouch,
     Control::Interact,
     Control::Flashlight,
+    Control::Wave,
 ];
 
 /// One control hold from the `PLACES_MOVE_SCRIPT` developer override.
@@ -107,6 +111,7 @@ pub fn scripted_control(name: &str) -> Option<Control> {
         "crouch" => Some(Control::Crouch),
         "interact" => Some(Control::Interact),
         "flashlight" => Some(Control::Flashlight),
+        "wave" => Some(Control::Wave),
         _ => None,
     }
 }
@@ -163,8 +168,7 @@ pub fn parse_move_script(value: &str) -> (Vec<ScriptedHold>, Vec<String>) {
 /// Raw input state representing gameplay movement, camera looking and the
 /// accumulated relative mouse motion.
 ///
-/// The movement, look, jump, crouch, interact and flashlight controls are
-/// independent bits rather than separate `bool` fields: they are all set and cleared by the same
+/// Gameplay controls are independent bits set and cleared by the same
 /// binding lookup. Rising edges survive a release until the next gameplay
 /// frame, so short taps cannot disappear between event polling and simulation.
 /// `quit_requested` stays a named field because the game flips it itself
@@ -209,6 +213,8 @@ impl InputState {
             Some(Control::Interact)
         } else if name == bindings.flashlight {
             Some(Control::Flashlight)
+        } else if name == bindings.wave {
+            Some(Control::Wave)
         } else {
             None
         }
@@ -289,6 +295,10 @@ impl InputState {
 
     pub(crate) const fn clear_presses(&mut self) {
         self.pressed = 0;
+    }
+
+    pub(crate) const fn clear_press(&mut self, control: Control) {
+        self.pressed &= !control.bit();
     }
 
     /// Accumulates one relative mouse-motion event's pixel deltas.

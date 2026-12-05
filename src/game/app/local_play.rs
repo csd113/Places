@@ -2,17 +2,40 @@
 
 use super::{AppState, Event, FrameLoop, Keycode, LoadIntent, loading};
 use crate::engine::render::{DrawableSize, RenderCamera};
-use crate::game::input::pressed_key;
-use crate::game::multiplayer::{ChatText, Command, Pose, RegroupRequest, Session};
+use crate::game::input::{Control, pressed_key};
+use crate::game::multiplayer::{CHAT_KEY, ChatText, Command, Pose, RegroupRequest, Session};
 use sdl3::keyboard::Mod;
 
 impl FrameLoop<'_> {
+    pub(super) fn request_player_wave(&mut self) {
+        if self.input_handler.state().was_pressed(Control::Wave) && self.player_wave_available() {
+            self.console_runtime.player_model.request_wave(self.game);
+        }
+    }
+
+    fn player_wave_available(&self) -> bool {
+        self.window_focused
+            && self.multiplayer.presence.draft.is_none()
+            && self.local_play_overlay_available()
+    }
+
+    pub(super) fn retire_player_wave(&mut self) {
+        self.input_handler.state_mut().clear_press(Control::Wave);
+        self.console_runtime.player_model.cancel_wave(self.renderer);
+    }
+
     pub(super) fn sync_player_mannequin(&mut self, delta: f32) {
+        let wave_available = self.player_wave_available();
+        let model = &mut self.console_runtime.player_model;
+        let wave_requested = model.take_wave_request(self.game);
+        if !wave_available {
+            model.cancel_wave(self.renderer);
+        }
         let colour = self
             .multiplayer
             .presence
             .local_colour(self.settings.player_colour);
-        if let Err(problem) = self.console_runtime.player_model.sync(
+        if let Err(problem) = model.sync(
             self.game,
             colour,
             delta,
@@ -20,11 +43,25 @@ impl FrameLoop<'_> {
             &mut self.items.world,
         ) {
             crate::engine::logging::warn_once("player-model", format!("Player model: {problem}"));
+        } else if wave_available
+            && wave_requested
+            && model.start_wave(self.renderer)
+            && self.multiplayer.presence.peer.is_some()
+            && let (Some(session), Some(loaded)) =
+                (&self.multiplayer.session, self.current_level.as_ref())
+        {
+            session.share_wave(&loaded.entry.id, self.game.reset_count());
         }
     }
 
     pub(super) fn sync_local_avatar(&mut self, delta: f32) {
-        let pose = if self.load_intent.is_none()
+        let waves_active =
+            self.multiplayer.presence.peer.is_some() && self.local_play_overlay_available();
+        if let Some(session) = &self.multiplayer.session {
+            session.set_wave_receiving(waves_active);
+        }
+        let reset = self.game.reset_count();
+        let (pose, wave) = if self.load_intent.is_none()
             && self.multiplayer.presence.peer.is_some()
             && let (Some(session), Some(loaded), Some(revision)) = (
                 &self.multiplayer.session,
@@ -44,14 +81,20 @@ impl FrameLoop<'_> {
                 return;
             }
             let member = &loaded.entry.id;
-            session.share_pose(member, Pose::from_game(self.game));
-            session.peer_pose(member)
+            session.share_pose(member, Pose::from_game(self.game), reset);
+            let wave = session.take_peer_wave(member, reset);
+            (session.peer_pose(member), wave)
         } else {
-            None
+            (None, None)
         };
-        self.multiplayer
-            .presence
-            .sync_avatar(self.renderer, pose, delta);
+        self.multiplayer.presence.sync_avatar(
+            self.renderer,
+            pose,
+            wave,
+            reset,
+            waves_active,
+            delta,
+        );
     }
 
     pub(super) fn draw_local_play(&mut self, camera: RenderCamera, drawable: DrawableSize) {
@@ -187,7 +230,7 @@ impl FrameLoop<'_> {
             }
             return true;
         }
-        if pressed_key(event) == Some(Keycode::T) && self.local_chat_available() {
+        if pressed_key(event) == Some(CHAT_KEY) && self.local_chat_available() {
             self.multiplayer.presence.draft = Some(String::new());
             self.input_handler.clear_gameplay_inputs();
             self.game.reset_timing();
@@ -290,6 +333,7 @@ impl FrameLoop<'_> {
                 .as_ref()
                 .is_some_and(|loaded| loaded.entry.id != member)
         {
+            self.retire_player_wave();
             match self.session_request(Command::Travel {
                 member: member.into(),
                 regroup,

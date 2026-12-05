@@ -49,6 +49,7 @@ fn partial_settings_and_failed_saves_preserve_player_choices()
         settings.bindings.console, "`",
         "new controls receive defaults"
     );
+    assert_eq!(settings.bindings.wave, "K", "older settings gain Wave");
     assert_eq!(
         settings.quality_level(),
         QualityLevel::Low,
@@ -174,6 +175,31 @@ fn repaired_bindings_preserve_valid_owners_and_native_names()
     assert_eq!(
         reloaded, bindings,
         "repaired controls and unbound actions survive reload"
+    );
+
+    let mut before_wave: KeyBindings = serde_json::from_str(r#"{"console":"K"}"#)?;
+    before_wave.sanitize();
+    assert_eq!(before_wave.console, "K", "Wave preserves a prior K binding");
+    assert!(
+        before_wave.wave.is_empty(),
+        "a taken default remains unbound"
+    );
+    before_wave.set_key("wave", "J")?;
+    assert_eq!(
+        before_wave.get_key("wave"),
+        Some("J"),
+        "Wave can be rebound"
+    );
+    assert_eq!(
+        before_wave.set_key("wave", "t").err().as_deref(),
+        Some("Key 'T' opens multiplayer chat"),
+        "Controls must explain the chat conflict"
+    );
+    let mut reserved_wave: KeyBindings = serde_json::from_str(r#"{"wave":"T"}"#)?;
+    reserved_wave.sanitize();
+    assert_eq!(
+        reserved_wave.wave, "K",
+        "repair a hand-edited chat conflict"
     );
     Ok(())
 }

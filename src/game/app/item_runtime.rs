@@ -695,6 +695,7 @@ impl FrameLoop<'_> {
             self.flashlight.toggle();
             self.trace_world("flashlight_toggled");
         }
+        self.request_player_wave();
         self.game.update_player_movement_with_items(
             self.input_handler.state_mut(),
             self.settings,

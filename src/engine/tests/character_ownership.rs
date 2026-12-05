@@ -52,11 +52,60 @@ fn actor(id: &str, asset: Arc<LoadedPropAsset>) -> Result<Character, String> {
         pose_tilt: Quat::IDENTITY,
         opacity: 1.0,
         runtime_locomotion: None,
+        runtime_one_shot: None,
         runtime_frame_delta: None,
         runtime_glow: None,
         runtime_visible: true,
         shadow_only: false,
     })
+}
+
+// A single synthetic actor checks that runtime completion releases playback
+// to movement and never emits a level animation event. No asset or GPU work.
+#[test]
+fn runtime_one_shot_replays_then_returns_control_to_locomotion() -> Result<(), String> {
+    let mut scene = CharacterScene {
+        runtime: vec![actor("player", tiny_rig())?],
+        ..CharacterScene::default()
+    };
+    let locomotion = LocomotionSnapshot {
+        state: LocomotionState::Walking,
+        speed: 1.0,
+    };
+    assert!(
+        scene.set_runtime_character_locomotion("player", locomotion),
+        "the player must own current locomotion"
+    );
+    assert!(
+        !scene.set_runtime_character_one_shot("player", Some("missing")),
+        "missing clips must not fall back to another animation"
+    );
+    for step in [0.25, 0.125] {
+        assert!(
+            scene.set_runtime_character_one_shot("player", Some("walk")),
+            "a fresh request can start or replay the same clip"
+        );
+        let _updated = scene.update(step, &[]);
+        assert_eq!(
+            scene
+                .character("player")
+                .and_then(|actor| actor.animator.active_clip_time("walk")),
+            Some(step),
+            "the one-shot starts from zero"
+        );
+    }
+    assert!(
+        scene.update(1.0, &[]).finished.is_empty(),
+        "runtime gestures do not fire authored completion bindings"
+    );
+    let _updated = scene.update(0.1, &[]);
+    let animator = &scene.character("player").ok_or("missing player")?.animator;
+    assert!(!animator.has_pose_cue(), "the pose no longer owns playback");
+    assert!(
+        animator.state_weight(LocomotionState::Walking) > 0.0,
+        "the current movement state resumes"
+    );
+    Ok(())
 }
 
 fn tiny_rig() -> Arc<LoadedPropAsset> {

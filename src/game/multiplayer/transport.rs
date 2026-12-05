@@ -4,6 +4,7 @@ use super::horde::{Intent, Scene};
 use super::play::Pose;
 use super::protocol::{Invitation, map_display_name};
 use super::shared_world::WorldPacket;
+use super::wave::Wave;
 use crate::engine::package::archive::MAX_PROJECT_TRANSPORT_BYTES;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read as _, Write as _};
@@ -11,7 +12,7 @@ use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-pub(super) const VERSION: u16 = 5;
+pub(super) const VERSION: u16 = 6;
 pub(super) const CHUNK_BYTES: usize = 64 * 1024;
 const CONTROL_BYTES: usize = 4096;
 // A full scene can contain both the maximum rendered actor count and every
@@ -87,16 +88,39 @@ pub(super) enum Control {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum PlayMessage {
-    Pose { pose: Pose },
-    Chat { message: String },
-    Travel { member: String, regroup: bool },
-    Arrived { member: String },
+    Pose {
+        pose: Pose,
+        stamp: u64,
+        reset: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wave: Option<Wave>,
+    },
+    Chat {
+        message: String,
+    },
+    Travel {
+        member: String,
+        regroup: bool,
+    },
+    Arrived {
+        member: String,
+    },
     Regroup,
-    RegroupTo { member: Option<String> },
+    RegroupTo {
+        member: Option<String>,
+    },
     RegroupDeclined,
-    World { packet: WorldPacket },
-    Horde { epoch: u32, scene: Box<Scene> },
-    HordeIntent { epoch: u32, intent: Intent },
+    World {
+        packet: WorldPacket,
+    },
+    Horde {
+        epoch: u32,
+        scene: Box<Scene>,
+    },
+    HordeIntent {
+        epoch: u32,
+        intent: Intent,
+    },
 }
 
 pub(super) struct Connection<'a> {

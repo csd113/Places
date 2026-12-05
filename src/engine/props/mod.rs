@@ -19,6 +19,7 @@ pub(crate) mod extractor_hood;
 pub(crate) mod feltling_carry;
 pub(crate) mod feltling_costume;
 mod humanoid_motion;
+pub(crate) use humanoid_motion::TWO_ARM_WAVE;
 pub(crate) use humanoid_motion::aliases as motion_aliases;
 pub(crate) use humanoid_motion::paths as motion_dependencies;
 #[cfg(test)]
@@ -497,15 +498,16 @@ impl PropAssets {
                 supplement.append(&mut model, &supplement_bytes)?;
             }
         }
-        if let Some(supplement) = humanoid_motion::pistol_supplement(model_path)
-            && (self.model_identities.contains_key(supplement.path)
+        for supplement in humanoid_motion::optional_supplements(model_path) {
+            if (self.model_identities.contains_key(supplement.path)
                 || self
                     .root
                     .as_ref()
                     .is_some_and(|root| root.join(supplement.path).is_file()))
-            && let Some(supplement_bytes) = self.motion_input(supplement.path)?
-        {
-            supplement.append(&mut model, &supplement_bytes)?;
+                && let Some(supplement_bytes) = self.motion_input(supplement.path)?
+            {
+                supplement.append(&mut model, &supplement_bytes)?;
+            }
         }
         if model_path == feltling_carry::BASE_MODEL {
             feltling_carry::ensure_neutral_stand(&mut model);

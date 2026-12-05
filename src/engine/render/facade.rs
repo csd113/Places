@@ -993,6 +993,16 @@ impl Renderer {
             .set_runtime_character_locomotion(instance_id, locomotion)
     }
 
+    /// Starts an authored runtime one-shot or clears it with `None`.
+    pub(crate) fn set_runtime_character_one_shot(
+        &mut self,
+        instance_id: &str,
+        clip: Option<&str>,
+    ) -> bool {
+        self.renderer
+            .set_runtime_character_one_shot(instance_id, clip)
+    }
+
     /// Uses unscaled time for one runtime actor's next animation pass.
     /// Non-finite or negative deltas are refused; the override is consumed once.
     pub fn set_runtime_character_frame_delta(

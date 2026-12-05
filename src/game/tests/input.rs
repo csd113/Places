@@ -43,6 +43,7 @@ fn taps_repeats_and_screen_resets_share_one_press_contract() {
     for (key, control) in [
         (Keycode::E, Control::Interact),
         (Keycode::F, Control::Flashlight),
+        (Keycode::K, Control::Wave),
         (Keycode::Space, Control::Jump),
     ] {
         input.handle_gameplay_event(&key_event(key, true, false), &bindings);

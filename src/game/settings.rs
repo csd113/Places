@@ -117,6 +117,13 @@ pub fn is_reserved_key(name: &str) -> bool {
     canonical_key_name(name).is_some_and(|normalized| RESERVED_KEYS.contains(&normalized.as_str()))
 }
 
+fn wave_uses_chat_key(action: &str, key: &str) -> bool {
+    action == "wave"
+        && super::multiplayer::CHAT_KEY
+            .name()
+            .eq_ignore_ascii_case(key)
+}
+
 /// Player-facing label of a bindable action (`strafe_right` → `Strafe Right`).
 ///
 /// The settings screen shows this instead of the internal `snake_case` name in
@@ -181,7 +188,7 @@ impl WindowMode {
 ///
 /// The defaults are the conventional desktop layout: `W`/`A`/`S`/`D` for
 /// movement, the arrow keys for looking, `SPACE` to jump (and swim up), `C` to
-/// crouch, `E` to interact and `F` to toggle the flashlight.
+/// crouch, `E` to interact, `F` to toggle the flashlight and `K` to wave.
 /// Each action can be rebound in Settings.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -223,6 +230,8 @@ pub struct KeyBindings {
     pub flashlight: String,
     /// Open or close the opt-in developer console. Defaults to backtick.
     pub console: String,
+    /// Play the player mannequin's wave once per press.
+    pub wave: String,
 }
 
 impl Default for KeyBindings {
@@ -241,6 +250,7 @@ impl Default for KeyBindings {
             interact: default_interact_binding(),
             flashlight: default_flashlight_binding(),
             console: "`".to_string(),
+            wave: "K".to_string(),
         }
     }
 }
@@ -291,6 +301,7 @@ impl KeyBindings {
             "interact" => Some(&self.interact),
             "flashlight" => Some(&self.flashlight),
             "console" => Some(&self.console),
+            "wave" => Some(&self.wave),
             _ => None,
         }
     }
@@ -310,7 +321,7 @@ impl KeyBindings {
     }
 
     /// Every bindable action, in settings-screen order.
-    pub const ACTIONS: [&'static str; 13] = [
+    pub const ACTIONS: [&'static str; 14] = [
         "forward",
         "strafe_left",
         "strafe_right",
@@ -324,6 +335,7 @@ impl KeyBindings {
         "interact",
         "flashlight",
         "console",
+        "wave",
     ];
 
     /// Rebinds an action to a new key if there is no conflict.
@@ -343,6 +355,9 @@ impl KeyBindings {
             return Err(format!(
                 "Key '{key}' is reserved for pause/help/overlay/diagnostics"
             ));
+        }
+        if wave_uses_chat_key(action, &key) {
+            return Err(format!("Key '{key}' opens multiplayer chat"));
         }
         if let Some(conflicting) = self.check_conflict(action, &key) {
             return Err(format!(
@@ -374,6 +389,7 @@ impl KeyBindings {
             "interact" => self.interact = key,
             "flashlight" => self.flashlight = key,
             "console" => self.console = key,
+            "wave" => self.wave = key,
             _ => return Err(format!("Unknown action: {action}")),
         }
         Ok(())
@@ -403,6 +419,7 @@ impl KeyBindings {
                 String::new()
             } else if let Some(key) = canonical_key_name(current)
                 && !is_reserved_key(&key)
+                && !wave_uses_chat_key(action, &key)
                 && !used.contains(&key)
             {
                 used.push(key.clone());
