@@ -83,6 +83,14 @@ fn session_frame_sizes_are_bounded_before_reading() {
     assert!(is_frame_length_valid(2, 65536), "data boundary rejected");
     assert!(!is_frame_length_valid(2, 65537), "oversized data accepted");
     assert!(
+        is_frame_length_valid(3, 98304),
+        "Horde scene boundary rejected"
+    );
+    assert!(
+        !is_frame_length_valid(3, 98305),
+        "oversized Horde scene accepted"
+    );
+    assert!(
         !is_frame_length_valid(2, 0),
         "empty data could stall the transfer"
     );

@@ -77,16 +77,22 @@ pub(super) struct Actor {
 struct Swing {
     interval: f32,
     pending: bool,
-    target: HealthTarget,
+    target: CombatTarget,
 }
 struct AttackIntent {
     goal: Vec3,
     speed: f32,
     reach: f32,
     interval: f32,
-    target: HealthTarget,
+    target: CombatTarget,
     hp: u16,
     animation: MeleeAnimation,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum CombatTarget {
+    Authored(HealthTarget),
+    HordePeer,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -481,12 +487,19 @@ impl EntityWorld {
                 });
             let speed = (ctx.player_walk_speed * if zombie.fast { 1.1 } else { 0.9 })
                 .min(*NAVIGATION_OVERRIDE_SPEED_MPS.end());
-            self.zombie_combat(zombie, position, goal, speed, target, ctx);
+            self.zombie_combat(
+                zombie,
+                position,
+                goal,
+                speed,
+                CombatTarget::Authored(target),
+                ctx,
+            );
         }
         for robot in &mut encounter.robots {
             // Zombie contacts may have killed this companion after its cooldown update.
             if !robot.dead && self.combat_has_hp(&robot.id) {
-                self.advance_companion(robot, encounter.zombies.iter(), ctx);
+                self.advance_companion(robot, encounter.zombies.iter(), ctx, ctx.feet);
             }
         }
     }
@@ -497,7 +510,7 @@ impl EntityWorld {
         position: Vec3,
         goal: Vec3,
         speed: f32,
-        target: HealthTarget,
+        target: CombatTarget,
         ctx: &WorldContext<'_>,
     ) {
         self.combat_step(
@@ -520,6 +533,7 @@ impl EntityWorld {
         robot: &mut Actor,
         zombies: impl Iterator<Item = &'a Actor>,
         ctx: &WorldContext<'_>,
+        follow: Vec3,
     ) {
         let Some(position) = self.combat_position(&robot.id) else {
             return;
@@ -558,9 +572,9 @@ impl EntityWorld {
                         .min(*NAVIGATION_OVERRIDE_SPEED_MPS.end()),
                     reach: rules.reach_m,
                     interval: rules.swings_per_second.recip(),
-                    target: HealthTarget::Entity {
+                    target: CombatTarget::Authored(HealthTarget::Entity {
                         id: zombie.id.clone(),
-                    },
+                    }),
                     hp: rules.damage_hp,
                     animation: MeleeAnimation::Crowbar,
                 },
@@ -569,8 +583,8 @@ impl EntityWorld {
         } else {
             robot.target_enemy = None;
             robot.swing = None;
-            let destination = if position.distance(ctx.feet) > 2.5 {
-                ctx.feet
+            let destination = if position.distance(follow) > 2.5 {
+                follow
             } else {
                 position
             };
@@ -597,7 +611,7 @@ impl EntityWorld {
                     let _cleared = self.ai.force_state(&robot.id, AiState::Idle);
                 }
             }
-            self.ai.set_combat_facing(&robot.id, ctx.feet);
+            self.ai.set_combat_facing(&robot.id, follow);
         }
     }
     fn combat_step(
@@ -675,7 +689,13 @@ impl EntityWorld {
             && swing.target == intent.target
             && self.combat_sight_clear(ctx, position, intent.goal)
         {
-            let _hit = self.dispatch_health(&intent.target, HealthAction::Damage { hp: intent.hp });
+            let action = HealthAction::Damage { hp: intent.hp };
+            match &intent.target {
+                CombatTarget::Authored(target) => {
+                    let _hit = self.dispatch_health(target, action);
+                }
+                CombatTarget::HordePeer => self.hit_horde_peer(action),
+            }
         }
     }
     fn combat_sight_clear(&self, ctx: &WorldContext<'_>, position: Vec3, goal: Vec3) -> bool {
@@ -805,10 +825,10 @@ impl Actor {
         self.contact_this_tick = false;
     }
 
-    pub(super) fn set_robot_target(&mut self, target: &HealthTarget) {
+    pub(super) fn set_robot_target(&mut self, target: &CombatTarget) {
         self.target_robot = match target {
-            HealthTarget::Player => None,
-            HealthTarget::Entity { id } => Some(id.clone()),
+            CombatTarget::Authored(HealthTarget::Player) | CombatTarget::HordePeer => None,
+            CombatTarget::Authored(HealthTarget::Entity { id }) => Some(id.clone()),
         };
     }
 

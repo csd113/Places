@@ -376,6 +376,101 @@ fn only_direct_lethal_hits_pay_once_and_a_retry_resets_points() -> Result<(), St
     Ok(())
 }
 
+// Solo coverage cannot distinguish two accounts or exercise a guest's finite
+// weapon state. Reuse one small navigation fixture and no network or renderer.
+#[test]
+fn horde_peer_kill_credit_and_robot_debit_stay_with_the_peer() -> Result<(), String> {
+    let (mut world, _, navigation) = fixture()?;
+    let floor = world.floor.clone();
+    let index = CollisionIndex::empty();
+    let ctx = round_context(&floor, &index, &navigation);
+    let mut boards = Boards::default();
+    world.set_horde_peer(true, Some(ctx.feet), true);
+    world.tool_settings.pistol = true;
+    assert!(world.acknowledge_horde_request(1));
+    assert!(!world.acknowledge_horde_request(1));
+    let magazine = crate::engine::rules::pistol::MAGAZINE;
+    assert!(world.horde_peer_shoot());
+    assert!(
+        !world.horde_peer_shoot(),
+        "a second shot in the same host frame must wait for cycling"
+    );
+    let cycle = |entities: &mut EntityWorld| -> Result<(), String> {
+        let peer = entities.horde_peer.as_mut().ok_or("Missing peer")?;
+        let _cues = peer.pistol.advance(0.11);
+        Ok(())
+    };
+    for _ in 1..magazine {
+        cycle(&mut world)?;
+        assert!(world.horde_peer_shoot());
+    }
+    cycle(&mut world)?;
+    assert!(!world.horde_peer_shoot());
+    world.horde_peer_reload();
+    assert!(!world.horde_peer_shoot());
+
+    let (zombie, _) = wait_for_spawn(&mut world, &ctx, &mut boards)?;
+    let ammo = world.horde_peer_status().ok_or("Missing peer state")?.ammo;
+    assert_eq!(ammo.loaded, magazine);
+    assert_eq!(ammo.reserve, 0);
+    world
+        .buy_horde_peer_ammo()
+        .map_err(PurchaseNotice::message)?;
+    assert_eq!(world.buy_horde_peer_ammo(), Err(PurchaseNotice::AmmoFull));
+    let _host_hit = world
+        .apply_player_hit(zombie, 5, DamageTiming::Immediate)
+        .map_err(|error| error.to_string())?;
+    let peer_hit = |entities: &mut EntityWorld| {
+        entities
+            .apply_horde_peer_hit(zombie, 2, DamageTiming::Immediate)
+            .map_err(|error| error.to_string())
+    };
+    assert!(peer_hit(&mut world)?.is_some_and(crate::engine::health::HealthChange::became_dead));
+    assert!(peer_hit(&mut world)?.is_none());
+    assert_eq!(world.horde_peer_status().map(|peer| peer.points), Some(100));
+    assert_eq!(world.horde_player_points(), Some(0));
+
+    let buy = |entities: &mut EntityWorld| {
+        entities
+            .stage_horde_robot_for(Buyer::Peer, Vec3::new(0.0, 0.0, 5.0), 0.0, 25)
+            .map_err(PurchaseNotice::message)?;
+        entities
+            .commands
+            .iter()
+            .find_map(|command| {
+                if let WorldCommand::SpawnDynamic {
+                    entity,
+                    model: _,
+                    character_texture: _,
+                    position: _,
+                    yaw_degrees: _,
+                    scale: _,
+                } = command
+                {
+                    entities.is_horde_reward_robot(*entity).then_some(*entity)
+                } else {
+                    None
+                }
+            })
+            .ok_or("Missing peer robot render key")
+    };
+    let refused = buy(&mut world)?;
+    assert!(world.finish_horde_robot_spawn(refused, false));
+    assert_eq!(world.horde_peer_status().map(|peer| peer.points), Some(100));
+    let admitted = buy(&mut world)?;
+    assert!(world.finish_horde_robot_spawn(admitted, true));
+    assert!(!world.finish_horde_robot_spawn(admitted, true));
+    assert_eq!(
+        buy(&mut world),
+        Err(PurchaseNotice::RobotAlreadyActive.message())
+    );
+    assert_eq!(world.horde_peer_status().map(|peer| peer.points), Some(75));
+    assert_eq!(world.horde_player_points(), Some(0));
+    world.reset_runtime();
+    assert_eq!(world.horde_peer_status().map(|peer| peer.points), Some(0));
+    Ok(())
+}
+
 // Failure and repeated GPU replies must never charge the player twice or
 // leave an unusable actor behind. Reuse the tiny Horde fixture.
 #[test]
@@ -391,7 +486,7 @@ fn robot_purchase_charges_only_after_render_admission() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let start_purchase = |entities: &mut EntityWorld| {
         entities
-            .stage_horde_robot(Vec3::new(0.0, 0.0, 5.0), 0.0, 25)
+            .stage_horde_robot_for(Buyer::Player, Vec3::new(0.0, 0.0, 5.0), 0.0, 25)
             .map_err(PurchaseNotice::message)?;
         entities
             .commands

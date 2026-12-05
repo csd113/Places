@@ -2,6 +2,7 @@
 
 mod computer_name;
 mod discovery;
+pub(super) mod horde;
 mod package;
 mod play;
 mod presence;
@@ -13,8 +14,8 @@ mod transport;
 
 pub(super) use discovery::{Discovery, Host};
 pub(super) use package::{DownloadRetention, ReadyPackage};
-pub(super) use play::{ChatText, Pose};
-pub(super) use presence::{Presence, RegroupRequest, roster_key};
+pub(super) use play::{ChatText, PeerPose, Pose};
+pub(super) use presence::{MODEL as PEER_CHARACTER, Presence, RegroupRequest, roster_key};
 pub(super) use protocol::{Availability, LocalGame};
 pub(super) use session::{Command, Role, Session, SessionEvent};
 pub(super) use transport::PackageOffer;
@@ -32,6 +33,10 @@ pub(super) struct LocalMultiplayer {
     pub(super) end_notice: Option<(u64, String)>,
     pub(super) presence: Presence,
     pub(super) world: shared_world::SharedWorld,
+    pub(super) horde_scene: Option<horde::Scene>,
+    pub(super) horde_intent_sequence: u64,
+    pub(super) horde_pending_ammo: u64,
+    pub(super) horde_actions: std::collections::VecDeque<(String, horde::Intent)>,
 }
 
 pub(super) struct JoinedArchive {
@@ -74,6 +79,10 @@ impl LocalMultiplayer {
             end_notice: None,
             presence: Presence::default(),
             world: shared_world::SharedWorld::default(),
+            horde_scene: None,
+            horde_intent_sequence: 0,
+            horde_pending_ammo: 0,
+            horde_actions: std::collections::VecDeque::new(),
         }
     }
 
@@ -92,6 +101,8 @@ impl LocalMultiplayer {
             .map_err(Clone::clone)?
             .clone();
         self.session = Some(Session::guest(game, name, colour, location)?);
+        self.horde_intent_sequence = 0;
+        self.horde_pending_ammo = 0;
         Ok(())
     }
 

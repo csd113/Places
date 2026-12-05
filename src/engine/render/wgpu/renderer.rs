@@ -3617,6 +3617,10 @@ impl WgpuRenderer {
         self.characters.len()
     }
 
+    pub(crate) fn placed_character_count(&self) -> usize {
+        self.characters.characters().len()
+    }
+
     /// Activates the current posed skeleton in the shared physics world.
     ///
     /// # Errors

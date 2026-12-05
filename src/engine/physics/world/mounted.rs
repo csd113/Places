@@ -144,6 +144,46 @@ impl ItemWorld {
             .is_some_and(|entry| entry.is_mount() && entry.motion == BodyMotion::Fixed)
     }
 
+    pub(crate) fn loose_mount_pose(&self, key: u64) -> Option<ItemPose> {
+        let entry = self.runtime.as_ref()?.entries.get(&key)?;
+        (entry.is_mount() && entry.motion != BodyMotion::Fixed).then_some(entry.current)
+    }
+
+    /// Applies the host's mount state to the corresponding authored board.
+    /// Loose replicas are kinematic and keep the host's exact placement.
+    pub(crate) fn apply_mount_replica(&mut self, key: u64, loose: Option<ItemPose>) -> bool {
+        let Some(runtime) = &mut self.runtime else {
+            return false;
+        };
+        let Some(entry) = runtime
+            .entries
+            .get_mut(&key)
+            .filter(|entry| entry.is_mount())
+        else {
+            return false;
+        };
+        if let Some(pose) = loose {
+            if !pose.position.is_finite() || !pose.rotation.is_normalized() {
+                return false;
+            }
+            if entry.motion == BodyMotion::Kinematic && entry.current == pose {
+                return true;
+            }
+            entry.motion = BodyMotion::Kinematic;
+            entry.access = ItemAccess::Ordinary;
+            if let Some(collider) = runtime.world.colliders.get_mut(entry.collider) {
+                collider.set_collision_groups(loose_item_groups());
+            }
+            runtime.restore_resting_pose(key, pose);
+        } else if entry.motion != BodyMotion::Fixed {
+            runtime.restore_mount(key);
+        } else {
+            return true;
+        }
+        runtime.refresh_queries();
+        true
+    }
+
     #[must_use]
     pub(crate) fn held_mounted_item(&self) -> Option<u64> {
         let runtime = self.runtime.as_ref()?;

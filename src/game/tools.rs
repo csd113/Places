@@ -295,26 +295,17 @@ pub fn strike(
     let rules = game.tools.settings;
     let eye = game.view_position();
     let aim = game.view_direction().normalize_or(Vec3::NEG_Z);
-    let end = point_along(eye, aim, rules.reach_m);
-    let mut limit = game
-        .camera_sweep(eye, end, 0.01)
-        .distance(eye)
-        .min(rules.reach_m);
+    let mut limit = strike_reach(game, eye, aim, rules.reach_m);
     let mut item = world.first_body_hit(eye, aim, limit);
     if let Some((_, distance)) = item {
         limit = distance;
     }
-    let mut character = None;
-    for id in game.entities().tool_target_ids() {
-        if !world.has_ragdoll(id)
-            && let Some(bounds) = renderer.character_strike_bounds(id)
-            && let Some(distance) = ray_entry(bounds, eye, aim, limit)
-        {
+    let character =
+        strike_character(game, world, renderer, eye, aim, limit).map(|(id, distance)| {
             limit = distance;
-            character = Some(id.to_string());
             item = None;
-        }
-    }
+            id.to_string()
+        });
     if let Some(id) = world.strike_ragdoll(eye, aim, limit) {
         game.tools.contacts = game.tools.contacts.saturating_add(1);
         return format!("Crowbar hit ragdoll {id}");
@@ -351,6 +342,51 @@ pub fn strike(
         },
         |(key, _)| format!("Crowbar hit physics item {key}"),
     )
+}
+
+fn strike_reach(game: &Game, eye: Vec3, aim: Vec3, reach: f32) -> f32 {
+    let end = point_along(eye, aim, reach);
+    game.camera_sweep(eye, end, 0.01).distance(eye).min(reach)
+}
+
+fn strike_character<'a>(
+    game: &'a Game,
+    world: &ItemWorld,
+    renderer: &Renderer,
+    eye: Vec3,
+    aim: Vec3,
+    mut limit: f32,
+) -> Option<(&'a str, f32)> {
+    let mut character = None;
+    for id in game.entities().tool_target_ids() {
+        if !world.has_ragdoll(id)
+            && let Some(bounds) = renderer.character_strike_bounds(id)
+            && let Some(distance) = ray_entry(bounds, eye, aim, limit)
+        {
+            limit = distance;
+            character = Some((id, distance));
+        }
+    }
+    character
+}
+
+pub(super) fn horde_crowbar_target(
+    game: &Game,
+    world: &mut ItemWorld,
+    renderer: &Renderer,
+    eye: Vec3,
+    aim: Vec3,
+) -> Option<crate::engine::entities::id::EntityHandle> {
+    let reach = strike_reach(game, eye, aim, game.entities().tool_settings().reach_m);
+    let limit = world
+        .first_body_hit(eye, aim, reach)
+        .map_or(reach, |(_, distance)| distance);
+    let (id, distance) = strike_character(game, world, renderer, eye, aim, limit)?;
+    world
+        .strike_ragdoll(eye, aim, distance)
+        .is_none()
+        .then(|| game.entities().horde_zombie_handle(id))
+        .flatten()
 }
 
 const fn point_along(origin: Vec3, aim: Vec3, distance: f32) -> Vec3 {

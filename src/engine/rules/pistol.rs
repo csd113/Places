@@ -28,7 +28,7 @@ pub fn is_pickup(
     level.tools.pistol && prop.model == MAGAZINE_PROP
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AmmoMode {
     #[default]
@@ -50,7 +50,8 @@ pub struct ReloadCues {
     pub slide_released: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct AmmoReadout {
     pub loaded: u16,
     pub reserve: u16,
@@ -121,6 +122,13 @@ impl MagazineState {
         true
     }
 
+    pub(crate) fn reconcile_horde_ammo(&mut self, authoritative: AmmoReadout) {
+        if self.mode == AmmoMode::Off && self.reload.is_none() && !authoritative.reloading {
+            self.loaded = authoritative.loaded;
+            self.reserve = authoritative.reserve;
+        }
+    }
+
     pub fn pull_trigger(&mut self) -> Trigger {
         if self.reload.is_some() {
             return Trigger::Ignored;
@@ -133,6 +141,13 @@ impl MagazineState {
         }
         self.since_shot = 0.0;
         Trigger::Fired
+    }
+
+    pub(crate) fn pull_horde_peer_trigger(&mut self) -> Trigger {
+        if self.since_shot < CYCLE_SECONDS {
+            return Trigger::Ignored;
+        }
+        self.pull_trigger()
     }
 
     pub const fn begin_reload(&mut self) -> bool {

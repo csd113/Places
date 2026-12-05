@@ -97,9 +97,14 @@ impl Default for ZombieHordeSettings {
 }
 
 impl ZombieHordeSettings {
+    pub(crate) const MAX_ZOMBIES_PER_ROUND: u16 = 256;
+
     fn validate(&self) -> Result<(), String> {
-        if !(1..=256).contains(&self.zombies_per_round) {
-            return Err("Zombie Horde zombies per round must be between 1 and 256".into());
+        if !(1..=Self::MAX_ZOMBIES_PER_ROUND).contains(&self.zombies_per_round) {
+            return Err(format!(
+                "Zombie Horde zombies per round must be between 1 and {}",
+                Self::MAX_ZOMBIES_PER_ROUND
+            ));
         }
         let speed = 0.1..=10.0;
         if !speed.contains(&self.initial_speed_mps) || !speed.contains(&self.speed_cap_mps) {

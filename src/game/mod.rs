@@ -466,6 +466,7 @@ pub struct Game {
     /// player-side state being re-seeded.
     world: EntityWorld,
     pub(crate) barricades: zombie_horde::Barricades,
+    local_horde_role: Option<multiplayer::Role>,
     local_elevator_trip: Option<elevator_transport::LocalTrip>,
     /// The installed baked navigation mesh, queried by the AI runtime. This
     /// is uploaded from the package; the player never builds or repairs it.
@@ -630,6 +631,7 @@ impl Game {
             ladders: world.ladders,
             world: world.world,
             barricades: zombie_horde::Barricades::default(),
+            local_horde_role: None,
             navigation: world.navigation,
             ground_surfaces: world.ground_surfaces,
             horizontal_velocity: Vec2::ZERO,
@@ -791,6 +793,7 @@ impl Game {
         self.ladders = world.ladders;
         self.world = world.world;
         self.barricades = zombie_horde::Barricades::default();
+        self.local_horde_role = None;
         self.configured_walk_speed = self
             .world
             .mode_walk_speed()
@@ -990,7 +993,9 @@ impl Game {
             floor: &self.floor,
             index: &self.collision_index,
         };
-        let mut boards = if let Some(item_world) = items.filter(|_| self.world.has_horde()) {
+        let mut boards = if let Some(item_world) = items.filter(|_| {
+            self.world.has_horde() && self.local_horde_role != Some(multiplayer::Role::Guest)
+        }) {
             item_world.sync_context(self.physical_player_context(), self.world.door_colliders());
             self.world.sync_item_obstacles(item_world);
             Some(zombie_horde::LiveEntryBoards {
@@ -1361,20 +1366,29 @@ impl Game {
         // While paused or in menus, do not update player movement or looking
         if self.app_state != AppState::Playing {
             self.last_command_velocity = Vec3::ZERO;
+            if self.local_horde_role == Some(multiplayer::Role::Host) {
+                self.tick_stationary_horde(contacts.items_mut());
+            }
             return;
         }
 
-        self.tick_player_health();
+        if !self.is_horde_guest() {
+            self.tick_player_health();
+        }
         if self.world.health_settings().enabled && self.player_health.is_dead() {
             let _belt_time = self.latch_escalator_time(self.sim_delta_seconds, contacts.items());
             self.last_command_velocity = Vec3::ZERO;
             input.release_all();
-            let feet = Vec3::new(
-                self.player_position.x,
-                self.feet_y(),
-                self.player_position.z,
-            );
-            self.update_world(feet);
+            if self.local_horde_role == Some(multiplayer::Role::Host) {
+                self.tick_stationary_horde(contacts.items_mut());
+            } else {
+                let feet = Vec3::new(
+                    self.player_position.x,
+                    self.feet_y(),
+                    self.player_position.z,
+                );
+                self.update_world(feet);
+            }
             return;
         }
 
@@ -1417,6 +1431,28 @@ impl Game {
                 self.ceiling_contact_this_frame
             ));
         }
+    }
+
+    const fn set_local_horde_role(&mut self, role: Option<multiplayer::Role>) {
+        self.local_horde_role = role;
+    }
+
+    const fn is_horde_guest(&self) -> bool {
+        matches!(self.local_horde_role, Some(multiplayer::Role::Guest))
+    }
+
+    const fn set_local_horde_health(&mut self, health: crate::engine::health::HealthState) {
+        self.player_health = health;
+    }
+
+    fn tick_stationary_horde(&mut self, items: Option<&mut ItemWorld>) {
+        let feet = Vec3::new(
+            self.player_position.x,
+            self.feet_y(),
+            self.player_position.z,
+        );
+        self.trigger_trace.begin_frame(feet);
+        self.update_world_from_motion(feet, items);
     }
 
     /// Camera ownership suppresses control, not physics, world clocks or scripts.
@@ -2028,15 +2064,21 @@ impl Game {
     /// nearer obstruction. Noclip only permits a reachable light control.
     #[must_use]
     pub fn interaction_target(&self) -> Option<usize> {
+        self.interaction_target_from(self.player_position, self.view_direction())
+            .filter(|index| {
+                !self.noclip_enabled() || self.world.is_light_switch_interaction(*index)
+            })
+    }
+
+    fn interaction_target_from(&self, eye: Vec3, view: Vec3) -> Option<usize> {
         nearest_target_indexed(
-            self.player_position,
-            self.view_direction(),
+            eye,
+            view,
             self.world.interactables().items(),
             &self.collision_index,
             &self.walls,
             self.world.door_colliders(),
         )
-        .filter(|index| !self.noclip_enabled() || self.world.is_light_switch_interaction(*index))
     }
 
     /// While carrying, E uses a reachable aimed door or carry-capable NPC.

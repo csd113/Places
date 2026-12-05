@@ -260,7 +260,7 @@ impl Session {
 
         self.game.update_timing();
         self.game.set_benchmark_simulation_delta(seconds);
-        self.game.sync_horde_character_slot(renderer);
+        self.game.sync_horde_character_slot(renderer, 0);
         if !self.gameplay_controls_blocked() && self.input.state().was_pressed(Control::Flashlight)
         {
             self.flashlight = !self.flashlight;
