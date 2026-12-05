@@ -2,6 +2,8 @@
 use crate::engine::gltf::{PropModel, parse_animation_supplement};
 
 const MANNEQUIN: &str = "entities/mannequin/model/mannequin.glb";
+const MANNEQUIN_WAVE: &str = "entities/mannequin/model/mannequin_wave_motion.glb";
+pub const TWO_ARM_WAVE: &str = "Waving_Both_Arms";
 const SKELETON: &str = "entities/skeleton/model/skeleton.glb";
 const COLLECTION: &str = "entities/skeleton/model/collection_skeleton.glb";
 const PUMPKIN: &str = "entities/pumpkin-skeleton/model/pumpkin-skeleton.glb";
@@ -12,21 +14,24 @@ enum Group {
     Travel,
     Interaction,
     Pistol,
+    TwoArmWave,
 }
 
-pub(super) const fn pistol_supplement(model_path: &str) -> Option<Supplement> {
-    if matches!(
-        model_path.as_bytes(),
-        b"entities/mannequin/model/mannequin.glb"
-    ) {
-        Some(Supplement {
-            path: crate::engine::rules::pistol::NPC_MOTION,
-            group: Group::Pistol,
+/// Installed player and tool motion can supplement old packages without
+/// changing the map's required humanoid files.
+pub(super) fn optional_supplements(model_path: &str) -> impl Iterator<Item = Supplement> + use<> {
+    (model_path == MANNEQUIN)
+        .then_some([
+            (crate::engine::rules::pistol::NPC_MOTION, Group::Pistol),
+            (MANNEQUIN_WAVE, Group::TwoArmWave),
+        ])
+        .into_iter()
+        .flatten()
+        .map(|(path, group)| Supplement {
+            path,
+            group,
             model: MANNEQUIN,
         })
-    } else {
-        None
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -94,7 +99,7 @@ pub fn aliases(model: &str) -> &'static [(&'static str, &'static str)] {
     match model {
         super::feltling_carry::BASE_MODEL | "entities/feltling/model/feltling.glb#elf" => &[
             ("point", "Pointing"),
-            ("wave", "Waving_Both_Arms"),
+            ("wave", TWO_ARM_WAVE),
             ("turn_to_face_left", "turn_in_place_left"),
             ("turn_to_face_right", "turn_in_place_right"),
         ],
@@ -252,6 +257,7 @@ impl Supplement {
                 &[],
             ],
             Group::Pistol => [&["pistol_idle", "pistol_walk"], &[], &[], &[], &[]],
+            Group::TwoArmWave => [&[TWO_ARM_WAVE], &[], &[], &[], &[]],
         }
     }
 

@@ -160,6 +160,7 @@ pub(in crate::game) struct PeerPose {
     pub(in crate::game) member: String,
     pub(in crate::game) pose: Pose,
     pub(in crate::game) received: Instant,
+    pub(super) actor: super::wave::Actor,
 }
 
 #[derive(Default)]

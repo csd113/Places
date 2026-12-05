@@ -7,8 +7,8 @@ use std::num::NonZeroU16;
 pub(super) const PACKET_BYTES: usize = 192;
 const MAP_BYTES: usize = 93;
 pub(super) const COMPUTER_BYTES: usize = 24;
-const PROBE: &[u8] = b"PLACES-LAN\x05Q";
-const OFFER: &[u8] = b"PLACES-LAN\x05A";
+const PROBE: &[u8] = b"PLACES-LAN\x06Q";
+const OFFER: &[u8] = b"PLACES-LAN\x06A";
 pub(super) type Invitation = [u8; 16];
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]

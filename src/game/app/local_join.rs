@@ -121,6 +121,7 @@ impl FrameLoop<'_> {
             session.stop(graceful);
             self.shared_link_closed(role);
         }
+        self.retire_player_wave();
         self.multiplayer.presence.clear(self.renderer);
     }
 
@@ -187,6 +188,7 @@ impl FrameLoop<'_> {
             SessionEvent::Verifying if !stopping => self.show_join_stage(JoinStage::Verifying),
             SessionEvent::Package(package) if !stopping => self.load_join_package(*package),
             SessionEvent::Connected(peer) if !stopping => {
+                self.retire_player_wave();
                 let name = peer.name.clone();
                 self.multiplayer.presence.peer = Some(peer);
                 if role == Role::Host {
@@ -312,6 +314,7 @@ impl FrameLoop<'_> {
 
     fn local_session_ended(&mut self, role: Role, stopping: bool, result: Result<(), String>) {
         self.multiplayer.session = None;
+        self.retire_player_wave();
         self.shared_link_closed(role);
         let traveling_guest = role == Role::Guest && self.multiplayer.presence.travel.is_some();
         self.multiplayer.presence.clear(self.renderer);

@@ -5,6 +5,7 @@ use glam::{Mat4, Quat, Vec3};
 use super::{AppState, Game, player_colour::PlayerColour};
 use crate::engine::{
     physics::ItemWorld,
+    props::TWO_ARM_WAVE,
     render::{RenderCamera, Renderer},
 };
 
@@ -51,6 +52,7 @@ enum Life {
 #[derive(Default)]
 pub struct PlayerModel {
     serial: Option<(u64, u64)>,
+    wave_request: Option<(u64, u64)>,
     spawned: bool,
     pose: MannequinFit,
     colour: Option<PlayerColour>,
@@ -110,11 +112,36 @@ impl MannequinFit {
             yaw,
         )
     }
+
+    pub(super) fn wave(renderer: &mut Renderer, id: &str) -> bool {
+        renderer.set_runtime_character_one_shot(id, Some(TWO_ARM_WAVE))
+    }
 }
 
 impl PlayerModel {
     pub(super) const fn is_spawned(&self) -> bool {
         self.spawned
+    }
+
+    pub(super) const fn request_wave(&mut self, game: &Game) {
+        self.wave_request = Some(model_serial(game));
+    }
+
+    pub(super) fn take_wave_request(&mut self, game: &Game) -> bool {
+        self.wave_request.take() == Some(model_serial(game))
+    }
+
+    pub(super) fn start_wave(&self, renderer: &mut Renderer) -> bool {
+        self.spawned
+            && matches!(self.life, Life::Alive)
+            && MannequinFit::wave(renderer, PLAYER_MODEL_ID)
+    }
+
+    pub(super) fn cancel_wave(&mut self, renderer: &mut Renderer) {
+        self.wave_request = None;
+        if self.spawned {
+            let _cancelled = renderer.set_runtime_character_one_shot(PLAYER_MODEL_ID, None);
+        }
     }
 
     pub fn reset(&mut self, renderer: &mut Renderer, world: &mut ItemWorld) {
@@ -148,7 +175,7 @@ impl PlayerModel {
         renderer: &mut Renderer,
         world: &mut ItemWorld,
     ) -> Result<(), String> {
-        let serial = (game.entities().generation(), game.reset_count());
+        let serial = model_serial(game);
         if self.serial != Some(serial) {
             self.reset(renderer, world);
             self.serial = Some(serial);
@@ -185,6 +212,7 @@ impl PlayerModel {
                 .set_runtime_character_locomotion(PLAYER_MODEL_ID, game.locomotion_snapshot());
             let _clock = renderer.set_runtime_character_frame_delta(PLAYER_MODEL_ID, delta);
             if game.player_is_dead() {
+                self.cancel_wave(renderer);
                 self.life = Life::Unavailable;
                 let head = renderer
                     .character_socket_transform(PLAYER_MODEL_ID, "head")
@@ -223,6 +251,10 @@ impl PlayerModel {
     pub fn snapshot(&self) -> serde_json::Value {
         serde_json::json!({"id":PLAYER_MODEL_ID,"model":"mannequin","spawned":self.spawned,"colour":self.colour,"ragdoll":matches!(self.life,Life::Ragdoll(_)),"head":self.head,"camera":self.camera.map(|camera|serde_json::json!({"position":camera.position,"yaw":camera.yaw,"pitch":camera.pitch,"up":camera.up}))})
     }
+}
+
+const fn model_serial(game: &Game) -> (u64, u64) {
+    (game.entities().generation(), game.reset_count())
 }
 
 const fn feet(game: &Game) -> Vec3 {
