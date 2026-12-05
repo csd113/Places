@@ -3,7 +3,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{App, actions::Pending, process::CompileJob, projects::Operation};
+use super::{
+    App, actions::Pending, operation_feedback::Kind as OperationKind, process::CompileJob,
+    projects::Operation,
+};
 use crate::engine::package::archive;
 use crate::map_compiler::BuildReport;
 
@@ -70,21 +73,22 @@ impl App {
     }
 
     pub(super) fn update_package(&mut self, then: Option<Pending>) -> Result<(), String> {
-        self.save()?;
+        self.save_for(OperationKind::UpdatePackage)?;
         let package = self
             .package_session
             .as_ref()
             .ok_or("Open a source-bearing package first")?;
         let document = self.document.as_ref().ok_or("Open a project first")?;
-        self.compile = Some(CompileJob::export_project(
+        let job = CompileJob::export_project(
             &self.tools,
             document.root(),
             &package.origin,
             Some(&package.fingerprint),
             self.bake_preferences,
-        )?);
-        self.project_operation = Some(Operation::UpdatePackage(then));
+        );
         self.status = format!("Building update for {}", package.origin.display());
+        self.compile = Some(self.track_compiler_start(OperationKind::UpdatePackage, job)?);
+        self.project_operation = Some(Operation::UpdatePackage(then));
         self.popup = None;
         Ok(())
     }
@@ -99,7 +103,10 @@ impl App {
         match operation {
             Operation::Import => self.load(output)?,
             Operation::Check => self.status = "Project validated. Version 1 is supported; no conversion needed; no files changed.".into(),
-            Operation::Export => self.status = format!("Exported complete project: {}", output.display()),
+            Operation::Export => {
+                self.export_retry = None;
+                self.status = format!("Exported complete project: {}", output.display());
+            }
             Operation::OpenPackage(mut package) => {
                 package.record_fingerprint(&report.fingerprint)?;
                 self.load(output)?;

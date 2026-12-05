@@ -26,34 +26,44 @@ pub(super) enum GameplayChoice {
     HealthKitAction,
 }
 
-pub(super) const NUMBER_SETTINGS: [GameplaySetting; 20] = [
-    GameplaySetting::Brightness,
-    GameplaySetting::Range,
-    GameplaySetting::Red,
-    GameplaySetting::Green,
-    GameplaySetting::Blue,
-    GameplaySetting::Emission,
-    GameplaySetting::Gain,
-    GameplaySetting::Mass,
-    GameplaySetting::Swing,
-    GameplaySetting::Speed,
-    GameplaySetting::Cooldown,
-    GameplaySetting::FogDensity,
-    GameplaySetting::FogFalloff,
-    GameplaySetting::Lifetime,
-    GameplaySetting::AudioNear,
-    GameplaySetting::AudioFar,
-    GameplaySetting::ZoneCooldown,
-    GameplaySetting::ZoneCount,
-    GameplaySetting::ZoneWidth,
-    GameplaySetting::ZoneDepth,
+const NUMBER_SETTINGS: [(GameplaySetting, &str); 20] = [
+    (GameplaySetting::Brightness, "Power"),
+    (GameplaySetting::Range, "Range m"),
+    (GameplaySetting::Red, "Red"),
+    (GameplaySetting::Green, "Green"),
+    (GameplaySetting::Blue, "Blue"),
+    (GameplaySetting::Emission, "Face glow"),
+    (GameplaySetting::Gain, "Gain"),
+    (GameplaySetting::Mass, "Mass kg"),
+    (GameplaySetting::Swing, "Swing deg"),
+    (GameplaySetting::Speed, "Speed deg/s"),
+    (GameplaySetting::Cooldown, "Cooldown s"),
+    (GameplaySetting::FogDensity, "Density / m"),
+    (GameplaySetting::FogFalloff, "Edge fade m"),
+    (GameplaySetting::Lifetime, "Lifetime s"),
+    (GameplaySetting::AudioNear, "Near m"),
+    (GameplaySetting::AudioFar, "Far m"),
+    (GameplaySetting::ZoneCooldown, "Cooldown s"),
+    (GameplaySetting::ZoneCount, "Count"),
+    (GameplaySetting::ZoneWidth, "Width m"),
+    (GameplaySetting::ZoneDepth, "Depth m"),
 ];
+
+pub(super) fn number_setting(field: usize) -> Option<(GameplaySetting, &'static str)> {
+    NUMBER_SETTINGS.get(field.checked_sub(100)?).copied()
+}
 
 pub(super) fn number_field(setting: GameplaySetting) -> Option<usize> {
     NUMBER_SETTINGS
         .iter()
-        .position(|v| *v == setting)
-        .map(|v| v.saturating_add(100))
+        .position(|(kind, _)| *kind == setting)
+        .map(|index| index.saturating_add(100))
+}
+
+pub(super) fn number_label(setting: GameplaySetting) -> &'static str {
+    number_field(setting)
+        .and_then(number_setting)
+        .map_or_else(|| setting.key(), |(_, label)| label)
 }
 
 impl App {
@@ -107,6 +117,7 @@ impl App {
             }
             Action::GameplayActions => self.popup = Some(Popup::GameplayActions),
             Action::GamePick(choice) => {
+                self.browser.popup_choice = None;
                 self.browser.query.clear();
                 self.browser.theme = 0;
                 self.popup = Some(Popup::GameplayChoices { choice, page: 0 });
@@ -114,10 +125,7 @@ impl App {
             Action::GameChoose(choice, index) => self.choose_gameplay(choice, index)?,
             Action::GameSetting(setting) => {
                 if let Some(field) = number_field(setting) {
-                    self.popup = Some(Popup::Number {
-                        field,
-                        value: format!("{:.3}", self.field(field)?),
-                    });
+                    self.open_number(field)?;
                 } else {
                     let id = self.selected.ok_or("Select an object first")?;
                     let doc = self.document.as_mut().ok_or("Open a project first")?;
@@ -321,7 +329,8 @@ impl App {
         let event = self.selected_event();
         let doc = self.document.as_mut().ok_or("Open a project first")?;
         match choice {
-            GameplayChoice::Fixture | GameplayChoice::Sound | GameplayChoice::EntityModel => {
+            GameplayChoice::Fixture => return Err("Use Place or Apply".into()),
+            GameplayChoice::Sound | GameplayChoice::EntityModel => {
                 doc.set_gameplay_asset(id, &value, &self.catalog)?;
             }
             GameplayChoice::CharacterAppearance => {
@@ -450,10 +459,7 @@ impl App {
     }
 
     pub(super) fn gameplay_number(&self, field: usize) -> Result<f32, String> {
-        let setting = NUMBER_SETTINGS
-            .get(field.saturating_sub(100))
-            .copied()
-            .ok_or("Unknown gameplay value")?;
+        let (setting, _label) = number_setting(field).ok_or("Unknown gameplay value")?;
         let value = self
             .document
             .as_ref()
@@ -463,10 +469,7 @@ impl App {
     }
 
     pub(super) fn apply_gameplay_number(&mut self, field: usize, value: f32) -> Result<(), String> {
-        let setting = NUMBER_SETTINGS
-            .get(field.saturating_sub(100))
-            .copied()
-            .ok_or("Unknown gameplay value")?;
+        let (setting, _label) = number_setting(field).ok_or("Unknown gameplay value")?;
         self.document
             .as_mut()
             .ok_or("Open a project first")?

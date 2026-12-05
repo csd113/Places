@@ -94,7 +94,7 @@ impl App {
         }
         match action {
             Action::ComponentField(field) => self.open_component_field(id, field)?,
-            Action::ComponentApply => self.apply_component_text()?,
+            Action::ComponentApply => self.apply_component_text(),
             Action::BindingSelect(forward) => {
                 self.select_component_binding();
                 let count = self
@@ -191,6 +191,7 @@ impl App {
                     ),
                     value: String::new(),
                     page: 1,
+                    error: None,
                 });
             }
             Action::StateRemove(index) => {
@@ -295,27 +296,41 @@ impl App {
                 field,
                 value,
                 page: self.component_selection.page,
+                error: None,
             });
         }
         Ok(())
     }
 
-    fn apply_component_text(&mut self) -> Result<(), String> {
-        let Some(Popup::ComponentText { field, value, page }) = &self.popup else {
-            return Ok(());
+    fn apply_component_text(&mut self) {
+        let Some(Popup::ComponentText {
+            field,
+            value,
+            page,
+            error,
+        }) = &mut self.popup
+        else {
+            return;
         };
-        let (edited_field, edited_value, edited_page) = (*field, value.clone(), *page);
-        self.document
+        let result = self
+            .document
             .as_mut()
-            .ok_or("Open a project")?
-            .set_component_field(
-                self.selected.unwrap_or(ObjectId::Prop(0)),
-                edited_field,
-                &edited_value,
-            )?;
+            .ok_or_else(|| "Open a project".to_string())
+            .and_then(|document| {
+                document.set_component_field(
+                    self.selected.unwrap_or(ObjectId::Prop(0)),
+                    *field,
+                    value,
+                )
+            });
+        if let Err(message) = result {
+            crate::engine::logging::warn(&message);
+            *error = Some(message);
+            return;
+        }
+        let edited_page = *page;
         self.changed();
         self.popup = Some(Popup::Components { page: edited_page });
-        Ok(())
     }
 
     #[expect(
@@ -327,6 +342,7 @@ impl App {
             field: _,
             value,
             page,
+            error,
         }) = &mut self.popup
         else {
             return false;
@@ -341,6 +357,7 @@ impl App {
                     && !text.chars().any(char::is_control)
                 {
                     value.push_str(text);
+                    *error = None;
                 }
             }
             Event::KeyDown {
@@ -354,6 +371,7 @@ impl App {
                 raw: _,
             } => {
                 let _removed = value.pop();
+                *error = None;
             }
             Event::KeyDown {
                 keycode: Some(Keycode::A),
@@ -364,7 +382,10 @@ impl App {
                 repeat: _,
                 which: _,
                 raw: _,
-            } if super::input::command(*keymod) => value.clear(),
+            } if super::input::command(*keymod) => {
+                value.clear();
+                *error = None;
+            }
             Event::KeyDown {
                 keycode: Some(Keycode::Return),
                 repeat: false,
@@ -375,8 +396,7 @@ impl App {
                 which: _,
                 raw: _,
             } => {
-                let result = self.apply_component_text();
-                self.report(result);
+                self.apply_component_text();
             }
             Event::KeyDown {
                 keycode: Some(Keycode::Escape),

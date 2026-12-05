@@ -114,7 +114,9 @@ fn zombie_horde_routes_reach_exact_exterior_endpoints_but_never_an_ordinary_wind
     let collision = CompiledCollision::from_level(&level);
     let mesh = navigation(&level, &collision)?;
     let routes = resolve_routes(&level, &collision, &mesh)?;
-    let (passage, waypoints) = routes.get("yard_spawn").ok_or("missing spawn route")?;
+    let route = routes.get("yard_spawn").ok_or("missing spawn route")?;
+    let passage = route.passage;
+    let waypoints = &route.exterior;
     assert_eq!(waypoints.first(), Some(&Vec3::from_array(spawn.position)));
     assert_eq!(waypoints.last(), Some(&passage.approach));
     assert!(waypoints.iter().all(|point| point.z <= -0.4));

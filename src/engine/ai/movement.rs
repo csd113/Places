@@ -12,7 +12,7 @@
 use glam::{Vec2, Vec3};
 
 use crate::engine::collision::{
-    DoorCollider, WallAabb, disc_segment_blocked, door_segment_blocked,
+    DoorCollider, HorizontalWorld, WallAabb, disc_segment_blocked, door_segment_blocked,
     dynamic_disc_segment_blocked,
 };
 use crate::engine::collision_index::CollisionIndex;
@@ -141,6 +141,41 @@ impl AgentMove {
         leaves: &[DoorCollider],
         solids: &[WallAabb],
     ) -> MoveStep {
+        self.step_in_world(
+            waypoint,
+            delta,
+            &HorizontalWorld {
+                index,
+                walls,
+                doors: leaves,
+                ceiling,
+                floor,
+                debug: false,
+            },
+            solids,
+            arrival_radius(self.radius),
+        )
+    }
+
+    /// Walks an already validated route leg all the way to its waypoint.
+    pub(in crate::engine) fn step_exact(
+        &mut self,
+        waypoint: Vec3,
+        delta: f32,
+        world: &HorizontalWorld<'_>,
+        solids: &[WallAabb],
+    ) -> MoveStep {
+        self.step_in_world(waypoint, delta, world, solids, 0.0)
+    }
+
+    fn step_in_world(
+        &mut self,
+        waypoint: Vec3,
+        delta: f32,
+        world: &HorizontalWorld<'_>,
+        solids: &[WallAabb],
+        arrival_m: f32,
+    ) -> MoveStep {
         if !waypoint.is_finite() || !self.position.is_finite() {
             return MoveStep::Blocked;
         }
@@ -151,7 +186,14 @@ impl AgentMove {
                 speed_mps: 0.0,
             };
         }
-        if !headroom_clear(self, self.position, floor, ceiling, index, walls) {
+        if !headroom_clear(
+            self,
+            self.position,
+            world.floor,
+            world.ceiling,
+            world.index,
+            world.walls,
+        ) {
             return MoveStep::Blocked;
         }
         let step_delta = delta.clamp(0.0, MAX_MOVE_STEP_S);
@@ -161,7 +203,13 @@ impl AgentMove {
             waypoint.z - self.position.z,
         );
         let distance = flat.length();
-        if waypoint.distance(self.position) <= arrival_radius(self.radius) {
+        let exact = arrival_m <= 0.0;
+        if if exact {
+            distance <= 0.0
+                && (waypoint.y - self.position.y).abs() <= crate::engine::collision::STEP_EPS
+        } else {
+            waypoint.distance(self.position) <= arrival_m
+        } {
             return MoveStep::Arrived;
         }
         let Some(direction) = flat.try_normalize() else {
@@ -188,53 +236,76 @@ impl AgentMove {
         )]
         let count = substep_count as u32;
         let mut moved = 0.0_f32;
-        for _ in 0..count {
+        for step in 1..=count {
             #[expect(
                 clippy::arithmetic_side_effects,
                 reason = "glam vector addition, subtraction and scaling intentionally use ordinary f32 arithmetic; no integer sizing or indexing is performed here."
             )]
-            let candidate = self.position + direction * substep;
-            let Some(floor_y) =
-                support_step(self, self.position, candidate, floor, ceiling, index, walls)
-            else {
-                return self.progress(moved, step_delta);
+            let candidate = if exact && step == count && travel >= distance {
+                waypoint
+            } else {
+                self.position + direction * substep
             };
-            let from = Vec2::new(self.position.x, self.position.z);
-            let to = Vec2::new(candidate.x, candidate.z);
-            let feet = self.position.y.min(floor_y);
-            let sweep_height = self.height + (floor_y - self.position.y).abs();
-            if [from, to].into_iter().any(|point| {
-                ceiling
-                    .ceiling_above_disc(point.x, point.y, self.radius, feet)
-                    .is_some_and(|underside| {
-                        feet + sweep_height > underside + crate::engine::collision::CONTACT_EPS
-                    })
-            }) {
-                return self.progress(moved, step_delta);
-            }
-            if disc_segment_blocked(
+            let Some(next) = self.substep(candidate, world, solids) else {
+                return self.progress(moved, step_delta, exact);
+            };
+            moved += self.position.distance(next);
+            self.position = next;
+        }
+        self.progress(moved, step_delta, exact)
+    }
+
+    fn substep(
+        &self,
+        candidate: Vec3,
+        world: &HorizontalWorld<'_>,
+        solids: &[WallAabb],
+    ) -> Option<Vec3> {
+        let floor_y = support_step(
+            self,
+            self.position,
+            candidate,
+            world.floor,
+            world.ceiling,
+            world.index,
+            world.walls,
+        )?;
+        let from = Vec2::new(self.position.x, self.position.z);
+        let to = Vec2::new(candidate.x, candidate.z);
+        let feet = self.position.y.min(floor_y);
+        let sweep_height = self.height + (floor_y - self.position.y).abs();
+        let head_blocked = [from, to].into_iter().any(|point| {
+            world
+                .ceiling
+                .ceiling_above_disc(point.x, point.y, self.radius, feet)
+                .is_some_and(|underside| {
+                    feet + sweep_height > underside + crate::engine::collision::CONTACT_EPS
+                })
+        });
+        if head_blocked
+            || disc_segment_blocked(
                 from,
                 to,
                 self.radius,
                 feet,
                 sweep_height,
                 self.step_height,
-                index,
-                walls,
-            ) || dynamic_disc_segment_blocked(from, to, self.radius, feet, sweep_height, solids)
-                || door_segment_blocked(from, to, self.radius, feet, sweep_height, leaves)
-            {
-                return self.progress(moved, step_delta);
-            }
-            let next = Vec3::new(candidate.x, floor_y, candidate.z);
-            moved += self.position.distance(next);
-            self.position = next;
+                world.index,
+                world.walls,
+            )
+            || dynamic_disc_segment_blocked(from, to, self.radius, feet, sweep_height, solids)
+            || door_segment_blocked(from, to, self.radius, feet, sweep_height, world.doors)
+        {
+            return None;
         }
-        self.progress(moved, step_delta)
+        Some(Vec3::new(candidate.x, floor_y, candidate.z))
     }
 
-    fn progress(&self, moved: f32, delta: f32) -> MoveStep {
-        if moved <= 1.0e-6 {
+    fn progress(&self, moved: f32, delta: f32, exact: bool) -> MoveStep {
+        // A collision-checked exact waypoint may have a sub-micrometre
+        // residual. Keep that final motion so the next leg can begin.
+        let threshold = if exact { 0.0 } else { 1.0e-6 };
+        if moved <= threshold {
             MoveStep::Blocked
         } else {
             MoveStep::Moved {

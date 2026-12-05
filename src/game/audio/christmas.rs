@@ -67,6 +67,15 @@ struct Bell {
 }
 
 impl Props {
+    pub(super) fn restart_playback(&mut self) {
+        self.boxes.clear();
+        for bell in &mut self.bells {
+            bell.cooldown = 0.0;
+            bell.moving = false;
+        }
+        self.witness = Witness::default();
+    }
+
     pub(super) fn prepare(&mut self, level: &LevelDef) {
         self.bells = level
             .props

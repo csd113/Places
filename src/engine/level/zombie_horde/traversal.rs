@@ -5,14 +5,18 @@ use glam::{Vec2, Vec3};
 
 use crate::engine::{
     collision::{
-        CONTACT_EPS, CROUCH_HEIGHT, HorizontalWorld, STEP_EPS, WallAabb, disc_segment_blocked,
-        door_segment_blocked, dynamic_disc_segment_blocked,
+        CONTACT_EPS, CROUCH_HEIGHT, DoorCollider, HorizontalWorld, STEP_EPS, WallAabb,
+        disc_segment_blocked, door_segment_blocked, dynamic_disc_segment_blocked,
     },
+    entities::encounter::ZOMBIE_SMACK_REACH_M,
     nav::{NAV_MOVE_SUBSTEP_M, reference_class},
     progress::check_cancelled,
+    spatial::Aabb,
 };
 
-use super::{ExteriorSide, LevelDef, LevelSurfaces, WallAxis, WallDef, enabled, entries};
+use super::{
+    ExteriorSide, LevelDef, LevelSurfaces, WallAxis, WallDef, WallOpeningDef, enabled, entries,
+};
 use crate::engine::level::WallSlice;
 
 /// Standing approach and landing with the feet height used for crossing in a crouch.
@@ -62,7 +66,7 @@ pub(super) fn resolve_passages<'a>(
             .wall_openings_at_centres(wall)
             .find_map(|(cutout, slice)| std::ptr::eq(cutout, opening).then_some(slice))
             .ok_or_else(|| format!("Zombie Horde entry '{}' has no resolved opening", entry.id))?;
-        let viable = resolve_passage(level, world, wall, aperture, entry.exterior)
+        let viable = resolve_passage(level, world, wall, opening, aperture, entry)
             .map_err(|error| format!("Zombie Horde entry '{}': {error}", entry.id))?;
         drop(passages.insert(entry.id.as_str(), viable));
     }
@@ -76,8 +80,9 @@ fn resolve_passage(
     level: &LevelDef,
     world: &HorizontalWorld<'_>,
     wall: &WallDef,
+    opening: &WallOpeningDef,
     aperture: WallSlice,
-    exterior: ExteriorSide,
+    entry: &super::WindowEntry,
 ) -> Result<Vec<Passage>, String> {
     let class = reference_class();
     if wall.thickness() > MAX_CLAMBER_DEPTH_M {
@@ -88,7 +93,12 @@ fn resolve_passage(
     if aperture.end - aperture.start < body_width || highest_crossing < aperture.bottom {
         return Err("clear opening must fit the humanoid crouched body".into());
     }
-    let [outside, inside] = faces(wall, aperture, exterior);
+    let clearance = if entry.boards.is_empty() {
+        0.0
+    } else {
+        super::boards::wall_clearance(aperture.end - aperture.start)
+    };
+    let [outside, inside] = faces(wall, aperture, entry.exterior, clearance);
     if !outside.is_finite() || !inside.is_finite() {
         return Err("opening faces must have finite world positions".into());
     }
@@ -104,8 +114,13 @@ fn resolve_passage(
     // Retain one usable landing per exterior height. A later route can then
     // choose a passage on the spawning actor's reachable storey.
     let mut height_in_reach = false;
+    let mut boards_out_of_reach = false;
     let mut viable = Vec::new();
     let mut crossings = BTreeMap::new();
+    let boards: Vec<_> = entry
+        .board_poses(wall, opening, aperture)
+        .map(super::BoardPose::bounds)
+        .collect();
     for approach in approaches {
         for &landing in &landings {
             check_cancelled()?;
@@ -133,13 +148,22 @@ fn resolve_passage(
                 ),
             };
             if clear {
+                if boards
+                    .iter()
+                    .any(|&board| passage.hits_board(board) && !passage.reaches_board(board))
+                {
+                    boards_out_of_reach = true;
+                    continue;
+                }
                 viable.push(passage);
                 break;
             }
         }
     }
     if viable.is_empty() {
-        return Err(if height_in_reach {
+        return Err(if boards_out_of_reach {
+            "an installed board blocks the crossing beyond the zombie's strike reach"
+        } else if height_in_reach {
             "solid geometry blocks the clamber between the approach and landing"
         } else {
             "support heights exceed the humanoid's standing reach"
@@ -149,18 +173,27 @@ fn resolve_passage(
     Ok(viable)
 }
 
-fn faces(wall: &WallDef, aperture: WallSlice, exterior: ExteriorSide) -> [Vec2; 2] {
+fn faces(
+    wall: &WallDef,
+    aperture: WallSlice,
+    exterior: ExteriorSide,
+    interior_clearance: f32,
+) -> [Vec2; 2] {
     let (x, z) = wall.min_corner();
     let across = reference_class().radius + STEP_EPS;
     let along = f32::midpoint(aperture.start, aperture.end);
+    let (min_clearance, max_clearance) = match exterior {
+        ExteriorSide::Min => (0.0, interior_clearance),
+        ExteriorSide::Max => (interior_clearance, 0.0),
+    };
     let [min_side, max_side] = match wall.axis() {
         WallAxis::X => [
-            Vec2::new(x + along, z - across),
-            Vec2::new(x + along, z + wall.thickness() + across),
+            Vec2::new(x + along, z - across - min_clearance),
+            Vec2::new(x + along, z + wall.thickness() + across + max_clearance),
         ],
         WallAxis::Z => [
-            Vec2::new(x - across, z + along),
-            Vec2::new(x + wall.thickness() + across, z + along),
+            Vec2::new(x - across - min_clearance, z + along),
+            Vec2::new(x + wall.thickness() + across + max_clearance, z + along),
         ],
     };
     match exterior {
@@ -251,6 +284,94 @@ pub(super) fn open_column(
 }
 
 impl Passage {
+    fn reaches_board(self, board: Aabb) -> bool {
+        let shoulder = self
+            .approach
+            .with_y(reference_class().height.mul_add(0.75, self.approach.y));
+        let nearest = shoulder.clamp(Vec3::from_array(board.min), Vec3::from_array(board.max));
+        shoulder.distance_squared(nearest) <= ZOMBIE_SMACK_REACH_M * ZOMBIE_SMACK_REACH_M
+    }
+
+    pub(crate) fn overlaps_clamber(self, other: Self) -> bool {
+        let class = reference_class();
+        let pad = class.radius + 0.01;
+        let bounds = |passage: Self| {
+            let lower = passage.approach.min(passage.landing);
+            let upper = passage.approach.max(passage.landing);
+            (
+                Vec3::new(lower.x - pad, lower.y, lower.z - pad),
+                Vec3::new(
+                    upper.x + pad,
+                    passage.crossing_y + class.height,
+                    upper.z + pad,
+                ),
+            )
+        };
+        let (lower, upper) = bounds(self);
+        let (other_lower, other_upper) = bounds(other);
+        lower.cmplt(other_upper).all() && other_lower.cmplt(upper).all()
+    }
+
+    /// Tests the approved body envelope against current dynamic obstruction.
+    pub(crate) fn blocked_by(self, solids: &[WallAabb]) -> bool {
+        solids.iter().any(|bounds| self.hits_bounds(bounds))
+    }
+
+    fn hits_bounds(self, bounds: &WallAabb) -> bool {
+        let class = reference_class();
+        let horizontal = |point: Vec3| Vec2::new(point.x, point.z);
+        [self.approach, self.landing].into_iter().any(|point| {
+            let transition_height = class.height.max(self.crossing_y - point.y + CROUCH_HEIGHT);
+            bounds.blocks_body(point.y, transition_height)
+                && bounds.overlaps_disc(point.x, point.z, class.radius)
+        }) || dynamic_disc_segment_blocked(
+            horizontal(self.approach),
+            horizontal(self.landing),
+            class.radius,
+            self.crossing_y,
+            CROUCH_HEIGHT,
+            std::slice::from_ref(bounds),
+        )
+    }
+
+    /// True if an installed collider blocks this approved clamber's rise,
+    /// crouch sweep or landing transition.
+    pub(crate) fn hits_board(self, board: Aabb) -> bool {
+        let [min_x, min_y, min_z] = board.min;
+        let [max_x, max_y, max_z] = board.max;
+        let bounds = WallAabb::with_y(
+            min_x,
+            min_y,
+            min_z,
+            max_x - min_x,
+            max_y - min_y,
+            max_z - min_z,
+        );
+        self.hits_bounds(&bounds)
+    }
+
+    pub(crate) fn blocked_by_doors(self, doors: &[DoorCollider]) -> bool {
+        let class = reference_class();
+        let horizontal = |point: Vec3| Vec2::new(point.x, point.z);
+        [self.approach, self.landing].into_iter().any(|point| {
+            door_segment_blocked(
+                horizontal(point),
+                horizontal(point),
+                class.radius,
+                point.y,
+                class.height.max(self.crossing_y - point.y + CROUCH_HEIGHT),
+                doors,
+            )
+        }) || door_segment_blocked(
+            horizontal(self.approach),
+            horizontal(self.landing),
+            class.radius,
+            self.crossing_y,
+            CROUCH_HEIGHT,
+            doors,
+        )
+    }
+
     fn vertical_clear(&self, world: &HorizontalWorld<'_>) -> bool {
         let class = reference_class();
         [self.approach, self.landing].into_iter().all(|point| {

@@ -98,10 +98,10 @@ impl App {
     }
 }
 pub(super) fn draw(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
-    ui::text(v, "Test here in the editor", 140.0, 76.0, ui::INK, 60);
+    ui::text(v, "Test the unsaved scene", 140.0, 76.0, ui::INK, 60);
     ui::text(
         v,
-        "Temporary pose; saved spawn is unchanged.",
+        "Start at a temporary pose. The authored spawn stays put.",
         140.0,
         92.0,
         ui::INK,

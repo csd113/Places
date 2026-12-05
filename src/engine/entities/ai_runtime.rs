@@ -358,7 +358,10 @@ impl EntityWorld {
                 speed_mps: agent.speed_mps,
             };
         }
-        if let Some(cue) = self.encounter_pose(&agent.instance_id, agent.speed_mps) {
+        if let Some(cue) = self
+            .horde_pose(agent.handle, agent.speed_mps)
+            .or_else(|| self.encounter_pose(&agent.instance_id, agent.speed_mps))
+        {
             return cue;
         }
         let cue = if agent.authored_pose() {

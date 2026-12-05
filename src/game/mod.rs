@@ -26,6 +26,7 @@ pub mod settings;
 pub mod tools;
 pub mod ui;
 pub mod world_labels;
+pub mod zombie_horde;
 
 pub(crate) use app::flashlight::update as update_flashlight;
 pub use app::run;
@@ -61,6 +62,7 @@ mod portal_movement;
 mod recovery;
 mod trigger_trace;
 mod water;
+pub(crate) use player_items::CarriedItemTarget;
 use player_items::PlayerContacts;
 use recovery::{PlayableSpace, RecoveryDestination};
 
@@ -328,6 +330,18 @@ impl CollisionWorld {
             playable_space: PlayableSpace::from_level(level),
         }
     }
+
+    pub(crate) fn from_compiled_playable(
+        level: &LevelDef,
+        statics: crate::engine::package::collision::CompiledCollision,
+        navigation: crate::engine::nav::NavMesh,
+    ) -> Result<Self, String> {
+        let approved =
+            crate::engine::level::zombie_horde::resolve_routes(level, &statics, &navigation)?;
+        let mut world = Self::from_compiled(level, statics, Some(navigation));
+        world.world.configure_horde(level, approved)?;
+        Ok(world)
+    }
 }
 
 /// Eye position for a level's authored spawn.
@@ -451,6 +465,7 @@ pub struct Game {
     /// Private with [`Game::world`] so no caller can replace it without the
     /// player-side state being re-seeded.
     world: EntityWorld,
+    pub(crate) barricades: zombie_horde::Barricades,
     local_elevator_trip: Option<elevator_transport::LocalTrip>,
     /// The installed baked navigation mesh, queried by the AI runtime. This
     /// is uploaded from the package; the player never builds or repairs it.
@@ -614,6 +629,7 @@ impl Game {
             water: world.water,
             ladders: world.ladders,
             world: world.world,
+            barricades: zombie_horde::Barricades::default(),
             navigation: world.navigation,
             ground_surfaces: world.ground_surfaces,
             horizontal_velocity: Vec2::ZERO,
@@ -774,6 +790,7 @@ impl Game {
         self.ceiling = world.ceiling;
         self.ladders = world.ladders;
         self.world = world.world;
+        self.barricades = zombie_horde::Barricades::default();
         self.configured_walk_speed = self
             .world
             .mode_walk_speed()
@@ -938,10 +955,14 @@ impl Game {
     /// Advances the entity runtime by one frame and applies its outcome.
     fn update_world(&mut self, feet_from: Vec3) {
         self.trigger_trace.begin_frame(feet_from);
-        self.update_world_from_motion(feet_from);
+        self.update_world_from_motion(feet_from, None);
     }
 
-    fn update_world_from_motion(&mut self, feet_from: Vec3) {
+    fn update_world_from_motion(
+        &mut self,
+        feet_from: Vec3,
+        items: Option<&mut crate::engine::physics::ItemWorld>,
+    ) {
         let delta = self.world_delta_seconds();
         let feet = Vec3::new(
             self.player_position.x,
@@ -969,9 +990,22 @@ impl Game {
             floor: &self.floor,
             index: &self.collision_index,
         };
+        let mut boards = if let Some(item_world) = items.filter(|_| self.world.has_horde()) {
+            item_world.sync_context(self.physical_player_context(), self.world.door_colliders());
+            self.world.sync_item_obstacles(item_world);
+            Some(zombie_horde::LiveEntryBoards {
+                barricades: &self.barricades,
+                items: item_world,
+            })
+        } else {
+            None
+        };
+        let board_access = boards
+            .as_mut()
+            .map(|access| -> &mut dyn crate::engine::entities::horde::EntryBoards { access });
         let tick = self
             .world
-            .tick_with_routes(&ctx, &routes, Some(&self.walls));
+            .tick_with_routes(&ctx, &routes, Some(&self.walls), board_access);
         self.last_tick = tick;
         if tick.player_reset {
             // `reset_to_start` ends the frame: the player is at the spawn and
@@ -1370,7 +1404,7 @@ impl Game {
             self.finish_pending_local_elevator_departure(false);
             return;
         }
-        self.update_world_from_motion(trigger_origin);
+        self.update_world_from_motion(trigger_origin, contacts.items_mut());
         // Finish the local handoff after the source movement sweep. The cargo
         // transaction checks destination clearance before committing passengers.
         self.finish_pending_local_elevator_departure(true);
