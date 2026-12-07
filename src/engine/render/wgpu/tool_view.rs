@@ -270,7 +270,7 @@ impl WgpuRenderer {
             Some(environment),
         ) = (
             self.tool_view.as_ref().filter(|view| view.visible),
-            post.scene_view(),
+            post.resolved_scene_view(),
             self.scene_pipeline.as_ref(),
             self.world.as_ref(),
             self.world_textures.as_ref(),

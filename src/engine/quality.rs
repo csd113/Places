@@ -671,6 +671,8 @@ pub struct GraphicsSpec {
     pub filtering: &'static str,
     /// Whether the emissive/bloom chain runs.
     pub bloom: bool,
+    /// Whether the scene receives FXAA before the visual style and UI.
+    pub anti_aliasing: bool,
     /// The lightmap atlas quality the level's variant must provide.
     pub lightmaps: LightmapQuality,
     /// Whether probe cubemaps and the planar mirror exist.
@@ -684,6 +686,7 @@ impl GraphicsSpec {
         lighting: QualityLevel::DEFAULT,
         filtering: "high",
         bloom: true,
+        anti_aliasing: false,
         lightmaps: LightmapQuality::DEFAULT,
         reflections: ReflectionQuality::DEFAULT,
     };

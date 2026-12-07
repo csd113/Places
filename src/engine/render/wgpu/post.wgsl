@@ -97,6 +97,42 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     return select(high, low, c <= vec3<f32>(0.04045));
 }
 
+fn fxaa_luma(color: vec3<f32>) -> f32 {
+    let perceptual = sqrt(max(color, vec3<f32>(0.0)));
+    return dot(perceptual, vec3<f32>(0.299, 0.587, 0.114));
+}
+
+@fragment
+fn fs_fxaa(in: QuadOut) -> @location(0) vec4<f32> {
+    let texel = vec2<f32>(1.0) / vec2<f32>(textureDimensions(source_texture));
+    let uv = clamp(in.uv, vec2<f32>(0.0), vec2<f32>(1.0));
+    let northwest = fxaa_luma(textureSample(source_texture, source_sampler, uv + vec2<f32>(-1.0, -1.0) * texel).rgb);
+    let northeast = fxaa_luma(textureSample(source_texture, source_sampler, uv + vec2<f32>(1.0, -1.0) * texel).rgb);
+    let southwest = fxaa_luma(textureSample(source_texture, source_sampler, uv + vec2<f32>(-1.0, 1.0) * texel).rgb);
+    let southeast = fxaa_luma(textureSample(source_texture, source_sampler, uv + vec2<f32>(1.0, 1.0) * texel).rgb);
+    let middle = fxaa_luma(textureSample(source_texture, source_sampler, uv).rgb);
+    let luma_min = min(middle, min(min(northwest, northeast), min(southwest, southeast)));
+    let luma_max = max(middle, max(max(northwest, northeast), max(southwest, southeast)));
+    if (luma_max - luma_min < max(0.0312, luma_max * 0.125)) {
+        return vec4<f32>(textureSample(source_texture, source_sampler, uv).rgb, 1.0);
+    }
+    let luma_average = (northwest + northeast + southwest + southeast) * 0.25;
+    let direction = vec2<f32>(
+        -((northwest + northeast) - (southwest + southeast)),
+        (northwest + southwest) - (northeast + southeast),
+    );
+    let reduce = 1.0 / (min(abs(direction.x), abs(direction.y)) + max((northwest + northeast + southwest + southeast) * 0.03125, 0.0078125));
+    let offset = clamp(direction * reduce, vec2<f32>(-8.0), vec2<f32>(8.0)) * texel;
+    let first = textureSample(source_texture, source_sampler, uv + offset * (1.0 / 3.0 - 0.5)).rgb;
+    let second = textureSample(source_texture, source_sampler, uv + offset * (2.0 / 3.0 - 0.5)).rgb;
+    let near = 0.5 * (first + second);
+    let far = near * 0.5 + 0.25 * (
+        textureSample(source_texture, source_sampler, uv - offset * 0.5).rgb
+        + textureSample(source_texture, source_sampler, uv + offset * 0.5).rgb
+    );
+    return vec4<f32>(select(near, far, fxaa_luma(far) < luma_average), 1.0);
+}
+
 // Copy an already encoded presented image without another conversion.
 @fragment
 fn fs_present_raw(in: QuadOut) -> @location(0) vec4<f32> {

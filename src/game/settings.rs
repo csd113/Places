@@ -149,19 +149,22 @@ pub enum WindowMode {
     #[default]
     Windowed,
     /// Borderless fullscreen at the display's own resolution.
+    Borderless,
+    /// Exclusive fullscreen at a display mode reported by the active monitor.
     Fullscreen,
 }
 
 impl WindowMode {
     /// Every mode, in settings-screen order.
-    pub const ALL: [Self; 2] = [Self::Windowed, Self::Fullscreen];
+    pub const ALL: [Self; 3] = [Self::Windowed, Self::Borderless, Self::Fullscreen];
 
     /// Stable lowercase name, as written in `settings.json`.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Windowed => "windowed",
-            Self::Fullscreen => "fullscreen",
+            Self::Borderless => "borderless",
+            Self::Fullscreen => "exclusive",
         }
     }
 
@@ -170,14 +173,27 @@ impl WindowMode {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Windowed => "Windowed",
+            Self::Borderless => "Borderless",
             Self::Fullscreen => "Fullscreen",
         }
     }
 
+    /// Whether this mode covers the display rather than a movable window.
+    #[must_use]
+    pub const fn covers_display(self) -> bool {
+        matches!(self, Self::Borderless | Self::Fullscreen)
+    }
+
     /// Parses a mode name, case-insensitively. Unknown names are `None`.
+    ///
+    /// `"fullscreen"` is the legacy name for borderless desktop fullscreen and
+    /// keeps that meaning; exclusive fullscreen is saved as `"exclusive"`.
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
         let trimmed = name.trim();
+        if trimmed.eq_ignore_ascii_case("fullscreen") {
+            return Some(Self::Borderless);
+        }
         Self::ALL
             .into_iter()
             .find(|mode| mode.name().eq_ignore_ascii_case(trimmed))
@@ -472,8 +488,8 @@ pub struct StartupOverrides {
 )]
 pub struct SettingsApply {
     /// The requested graphics configuration changed (quality, filtering,
-    /// lightmaps, reflections or bloom): apply the whole graphics transaction
-    /// once, against the values in [`Settings`] at apply time.
+    /// lightmaps, reflections, bloom or anti-aliasing): apply the whole graphics
+    /// transaction once, against the values in [`Settings`] at apply time.
     pub graphics: bool,
     /// The swap interval must be re-applied to the window.
     pub vsync: bool,
@@ -583,6 +599,9 @@ pub struct Settings {
     /// process.
     #[serde(default = "default_bloom")]
     pub bloom: bool,
+    /// Smooth scene edges with FXAA before the visual style and UI are composed.
+    #[serde(default)]
+    pub anti_aliasing: bool,
     /// Aesthetic presentation, independent of texture, lighting and hardware quality.
     #[serde(default)]
     pub visual_style: VisualStyle,
@@ -617,8 +636,9 @@ pub struct Settings {
     /// Expensive realtime opaque-character self-occlusion. Explicit opt-in.
     #[serde(default)]
     pub real_character_self_shadows: bool,
-    /// Windowed or borderless fullscreen. Persisted as `"windowed"` /
-    /// `"fullscreen"`; an unknown value falls back to `"windowed"` rather than
+    /// Windowed, borderless or exclusive fullscreen. Persisted as `"windowed"`,
+    /// `"borderless"` or `"exclusive"`; the legacy `"fullscreen"` reads as
+    /// borderless, and an unknown value falls back to `"windowed"` rather than
     /// invalidating the file.
     #[serde(default = "default_window_mode")]
     pub window_mode: String,
@@ -628,6 +648,17 @@ pub struct Settings {
     /// Windowed height in logical pixels.
     #[serde(default = "default_window_height")]
     pub window_height: u32,
+    /// Exclusive fullscreen mode width in physical pixels. Zero uses the
+    /// active monitor's current mode.
+    #[serde(default)]
+    pub fullscreen_width: u32,
+    /// Exclusive fullscreen mode height in physical pixels.
+    #[serde(default)]
+    pub fullscreen_height: u32,
+    /// Exclusive fullscreen refresh in thousandths of a hertz; zero accepts
+    /// whatever refresh the selected size reports.
+    #[serde(default)]
+    pub fullscreen_refresh_millihz: u32,
     /// Session-only startup overrides. Never serialized.
     #[serde(skip)]
     pub overrides: StartupOverrides,
@@ -764,6 +795,7 @@ impl Default for Settings {
             texture_filtering: "high".to_string(),
             quality: default_quality(),
             bloom: default_bloom(),
+            anti_aliasing: false,
             visual_style: VisualStyle::Standard,
             blood: true,
             reflections: ReflectionQuality::DEFAULT.name().to_string(),
@@ -773,6 +805,9 @@ impl Default for Settings {
             window_mode: default_window_mode(),
             window_width: default_window_width(),
             window_height: default_window_height(),
+            fullscreen_width: 0,
+            fullscreen_height: 0,
+            fullscreen_refresh_millihz: 0,
             overrides: StartupOverrides::default(),
             pending: SettingsApply::default(),
         }
@@ -1136,6 +1171,28 @@ impl Settings {
         self.overrides.bloom.is_some()
     }
 
+    /// Whether scene anti-aliasing runs before the visual style and UI.
+    #[must_use]
+    pub const fn anti_aliasing_enabled(&self) -> bool {
+        self.anti_aliasing
+    }
+
+    pub const fn set_anti_aliasing(&mut self, enabled: bool) -> bool {
+        let changed = self.anti_aliasing != enabled;
+        self.anti_aliasing = enabled;
+        if changed {
+            self.pending.graphics = true;
+        }
+        changed
+    }
+
+    pub const fn toggle_anti_aliasing(&mut self) -> bool {
+        let next = !self.anti_aliasing;
+        self.anti_aliasing = next;
+        self.pending.graphics = true;
+        next
+    }
+
     /// The saved quality level, ignoring any startup override.
     fn saved_quality(&self) -> QualityLevel {
         QualityLevel::parse(&self.quality).unwrap_or_default()
@@ -1374,6 +1431,47 @@ impl Settings {
         self.window_height = height.clamp(1, MAX_WINDOW_EDGE);
     }
 
+    /// The saved exclusive fullscreen mode, in physical pixels and millihertz.
+    #[must_use]
+    pub const fn fullscreen_mode(&self) -> Option<(u32, u32, u32)> {
+        if self.fullscreen_width == 0 || self.fullscreen_height == 0 {
+            None
+        } else {
+            Some((
+                self.fullscreen_width,
+                self.fullscreen_height,
+                self.fullscreen_refresh_millihz,
+            ))
+        }
+    }
+
+    /// Selects an exclusive fullscreen mode, applied at the next apply.
+    pub fn set_fullscreen_mode(&mut self, width: u32, height: u32, refresh_millihz: u32) -> bool {
+        let next = (
+            width.clamp(1, MAX_WINDOW_EDGE),
+            height.clamp(1, MAX_WINDOW_EDGE),
+            refresh_millihz,
+        );
+        let changed = self.fullscreen_mode() != Some(next);
+        self.fullscreen_width = next.0;
+        self.fullscreen_height = next.1;
+        self.fullscreen_refresh_millihz = next.2;
+        if changed {
+            self.pending.window = true;
+        }
+        changed
+    }
+
+    /// Records the exclusive mode the platform actually selected.
+    ///
+    /// Used when the saved mode is unavailable on the active monitor; the menu
+    /// then shows and persists the mode that is really in force.
+    pub const fn adopt_fullscreen_mode(&mut self, width: u32, height: u32, refresh_millihz: u32) {
+        self.fullscreen_width = width;
+        self.fullscreen_height = height;
+        self.fullscreen_refresh_millihz = refresh_millihz;
+    }
+
     /// Turns vertical-look inversion on or off.
     ///
     /// A scalar the simulation reads every frame, so no apply flag is needed.
@@ -1435,6 +1533,15 @@ impl Settings {
         std::mem::take(&mut self.pending)
     }
 
+    #[must_use]
+    pub const fn window_apply_pending(&self) -> bool {
+        self.pending.window
+    }
+
+    pub const fn clear_pending_window(&mut self) {
+        self.pending.window = false;
+    }
+
     /// The effective graphics configuration as one comparable value.
     ///
     /// Every field is read through its effective getter, so a startup override
@@ -1450,6 +1557,7 @@ impl Settings {
             lighting: self.lighting_quality(),
             filtering: self.texture_filtering_preset(),
             bloom: self.bloom_enabled(),
+            anti_aliasing: self.anti_aliasing_enabled(),
             lightmaps: self.lightmap_quality(),
             reflections: self.reflection_quality(),
         }

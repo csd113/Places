@@ -114,7 +114,16 @@ pub fn prepare_runtime_transport(
             .and_then(|field| field.local_direct.as_ref())
             .is_none()
     {
-        return None;
+        return if loaded.level.elevators.is_empty() {
+            None
+        } else {
+            build_surface_scene(
+                &loaded.level,
+                &build.mesh,
+                &build.batches,
+                &loaded.materials,
+            )
+        };
     }
     build_transport_scene(
         &loaded.level,

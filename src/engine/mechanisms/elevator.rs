@@ -4,7 +4,32 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::collision::DoorCollider;
 use crate::engine::interact::Interactable;
+use crate::engine::lighting::transport::TransportScene;
 use crate::engine::spatial::Aabb;
+
+pub(crate) const CALL_STATION_X: f32 = -0.96;
+pub(crate) const CALL_STATION_Y: f32 = 1.08;
+
+pub(crate) fn landing_wall_depth(
+    elevator: &ElevatorDef,
+    floor: f32,
+    x: f32,
+    y: f32,
+    scene: &TransportScene,
+) -> Option<f32> {
+    let (sin, cos) = elevator.rotation_degrees.to_radians().sin_cos();
+    let inward = Vec3::new(sin, 0.0, cos);
+    let origin = elevator.point(x, floor + y, -0.35);
+    let (distance, index) = scene.intersect(origin.into(), inward.into())?;
+    let hit = scene.hit_triangle(index)?;
+    if Vec3::from(hit.normal).dot(inward) > -0.99 {
+        return None;
+    }
+    let depth = elevator
+        .local(inward.mul_add(Vec3::splat(distance), origin))
+        .z;
+    (depth <= 0.021).then_some(depth)
+}
 
 pub const WIDTH: f32 = 2.4;
 pub const DEPTH: f32 = 2.4;
@@ -256,6 +281,7 @@ pub struct Elevator {
     ambience: f32,
     ambience_count: u32,
     departure_sent: bool,
+    call_depths: [f32; MAX_STOPS],
 }
 
 #[derive(Clone, Debug)]
@@ -411,8 +437,25 @@ impl Elevator {
             ambience: 8.0,
             ambience_count: 0,
             departure_sent: false,
+            call_depths: [0.0; MAX_STOPS],
         }
     }
+    pub(crate) fn reset_runtime(&mut self) {
+        let mut initial = Self::new(&self.def);
+        initial.call_depths = self.call_depths;
+        *self = initial;
+    }
+
+    pub(crate) fn fit_call_stations(&mut self, scene: &TransportScene) {
+        for (depth, stop) in self.call_depths.iter_mut().zip(&self.def.stops) {
+            if stop.is_landing() {
+                *depth =
+                    landing_wall_depth(&self.def, stop.y, CALL_STATION_X, CALL_STATION_Y, scene)
+                        .unwrap_or(0.0);
+            }
+        }
+    }
+
     #[must_use]
     pub fn contains(&self, feet: Vec3, margin: f32) -> bool {
         let local = self.def.local(feet);
@@ -601,16 +644,13 @@ impl Elevator {
             .enumerate()
             .filter(|(_, sin)| sin.is_landing())
         {
-            for (x0, x1) in [(-0.795, -0.715), (0.715, 0.795)] {
-                visit(self.box_collider_at(stop.y, [x0, -0.004, -0.17], [x1, 2.28, -0.105]));
+            for (x0, x1) in [(-0.75, -0.688), (0.688, 0.75)] {
+                visit(self.box_collider_at(stop.y, [x0, -0.004, 0.0], [x1, 2.25, 0.138]));
             }
             for (x0, x1) in [(-1.425, -0.675), (0.675, 1.425)] {
                 visit(self.box_collider_at(stop.y, [x0, -0.012, 0.195], [x1, 2.23, 0.225]));
             }
-            for (x0, x1) in [(-0.79, -0.710), (0.710, 0.79)] {
-                visit(self.box_collider_at(stop.y, [x0, -0.012, -0.105], [x1, 2.23, 0.025]));
-            }
-            visit(self.box_collider_at(stop.y, [-0.715, DOOR_HEIGHT, -0.15], [0.715, 2.29, 0.24]));
+            visit(self.box_collider_at(stop.y, [-0.688, DOOR_HEIGHT, 0.0], [0.688, 2.25, 0.138]));
             let opening = self.landing_opening(i);
             for side in [-1.0, 1.0] {
                 visit(self.leaf(stop.y, side, LANDING_DOOR_Z, opening));
@@ -687,7 +727,11 @@ impl Elevator {
                 controls.push(self.control(
                     i,
                     false,
-                    [-0.96, stop.y + 1.08, -0.12],
+                    [
+                        CALL_STATION_X,
+                        stop.y + CALL_STATION_Y,
+                        self.call_depths.get(i).copied().unwrap_or(0.0) - 0.05,
+                    ],
                     &format!("Call elevator / {}", stop.label),
                 ));
             }

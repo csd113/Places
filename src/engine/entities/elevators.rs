@@ -14,10 +14,20 @@ impl EntityWorld {
     }
     pub(super) fn reset_elevators(&mut self) {
         for elevator in &mut self.elevators {
-            *elevator = Elevator::new(&elevator.def);
+            elevator.reset_runtime();
         }
         self.local_elevator_departure = None;
         self.elevator_sounds.clear();
+    }
+
+    pub(crate) fn fit_elevator_call_stations(
+        &mut self,
+        scene: &crate::engine::lighting::transport::TransportScene,
+    ) {
+        for elevator in &mut self.elevators {
+            elevator.fit_call_stations(scene);
+        }
+        self.sync_elevator_controls();
     }
 
     #[must_use]

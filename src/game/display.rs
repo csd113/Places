@@ -1,5 +1,5 @@
-//! Desktop display configuration: window modes, the windowed resolution
-//! choices, and the work-area fitting rule.
+//! Desktop display configuration: window modes, monitor modes, and the
+//! work-area fitting rule.
 //!
 //! Everything here is pure except [`DisplayStatus`], which is a snapshot of
 //! what the windowing backend reports. Keeping the policy pure means the
@@ -8,20 +8,17 @@
 //!
 //! ## Window size versus drawable size
 //!
-//! The values here are **logical window dimensions** (what the player sees and
-//! drags). On a Retina/high-DPI display the GPU drawable is larger — see
-//! [`crate::engine::render::DrawableSize`] — and the renderer always uses the drawable
-//! for viewports, framebuffers and projection. The two concepts are never
-//! mixed.
+//! Windowed sizes here are **logical window dimensions** (what the player sees
+//! and drags). On a Retina/high-DPI display the GPU drawable is larger — see
+//! [`crate::engine::render::DrawableSize`] — and the renderer always uses the
+//! drawable for viewports, framebuffers and projection. Exclusive fullscreen
+//! modes retain their reported physical pixels and are never mixed with the
+//! logical window size.
 
 use crate::game::settings::{DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, Settings, WindowMode};
 
-/// Windowed client sizes offered in Display, smallest first.
-///
-/// A deliberately short list of the common 16:9 desktop modes. It is filtered
-/// against the active display's work area (see [`resolution_choices`]) rather
-/// than being an exhaustive mode database.
-pub const COMMON_WINDOW_SIZES: [(u32, u32); 5] = [
+/// Windowed client sizes offered only when a backend reports no display modes.
+pub const FALLBACK_WINDOW_SIZES: [(u32, u32); 5] = [
     (1280, 720),
     (1600, 900),
     (1920, 1080),
@@ -29,19 +26,81 @@ pub const COMMON_WINDOW_SIZES: [(u32, u32); 5] = [
     (3840, 2160),
 ];
 
+/// One fullscreen display mode reported by the active monitor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DisplayModeInfo {
+    /// Physical mode width in pixels.
+    pub width: u32,
+    /// Physical mode height in pixels.
+    pub height: u32,
+    /// Refresh rate in thousandths of a hertz; zero when unreported.
+    pub refresh_millihz: u32,
+}
+
+impl DisplayModeInfo {
+    #[must_use]
+    pub const fn new(width: u32, height: u32, refresh_millihz: u32) -> Self {
+        Self {
+            width,
+            height,
+            refresh_millihz,
+        }
+    }
+
+    /// Player-facing mode label (`3840 x 2160 @ 60 Hz`).
+    #[must_use]
+    pub fn label(self) -> String {
+        let size = format_resolution((self.width, self.height));
+        match self.refresh_millihz {
+            0 => size,
+            refresh if refresh % 1000 == 0 => format!("{size} @ {} Hz", refresh / 1000),
+            refresh if refresh % 10 == 0 => {
+                format!(
+                    "{size} @ {}.{:02} Hz",
+                    refresh / 1000,
+                    (refresh % 1000) / 10
+                )
+            }
+            refresh => format!("{size} @ {}.{:03} Hz", refresh / 1000, refresh % 1000),
+        }
+    }
+
+    /// Compact label (`3840x2160@60`) for the one-line monitor summary.
+    #[must_use]
+    pub fn compact_label(self) -> String {
+        let size = format!("{}x{}", self.width, self.height);
+        match self.refresh_millihz {
+            0 => size,
+            refresh if refresh % 1000 == 0 => format!("{size}@{}", refresh / 1000),
+            refresh if refresh % 10 == 0 => {
+                format!("{size}@{}.{:02}", refresh / 1000, (refresh % 1000) / 10)
+            }
+            refresh => format!("{size}@{}.{:03}", refresh / 1000, refresh % 1000),
+        }
+    }
+}
+
 /// A snapshot of the display configuration the window is actually running on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DisplayStatus {
-    /// Windowed or fullscreen, as the backend currently reports it (not just
-    /// what `settings.json` asks for).
+    /// Windowed, borderless or exclusive fullscreen, as the backend currently
+    /// reports it (not just what `settings.json` asks for).
     pub mode: WindowMode,
     /// Actual logical window size.
     pub window_size: (u32, u32),
+    /// Actual drawable size in physical pixels.
+    pub drawable_size: (u32, u32),
     /// The active display's usable work area, in logical pixels. `(0, 0)` when
     /// the backend could not report it.
     pub usable_bounds: (u32, u32),
-    /// The active display's own resolution, in logical pixels.
-    pub desktop_size: (u32, u32),
+    pub logical_modes: Vec<(u32, u32)>,
+    /// Opaque backend display identity, for detecting a monitor move.
+    pub display_id: u32,
+    /// The active monitor's current desktop mode in physical pixels.
+    pub desktop_mode: Option<DisplayModeInfo>,
+    /// The exclusive mode actually in force, when one is active.
+    pub active_mode: Option<DisplayModeInfo>,
+    pub modes: Vec<DisplayModeInfo>,
 }
 
 impl Default for DisplayStatus {
@@ -49,30 +108,66 @@ impl Default for DisplayStatus {
         Self {
             mode: WindowMode::default(),
             window_size: (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT),
+            drawable_size: (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT),
             usable_bounds: (0, 0),
-            desktop_size: (0, 0),
+            logical_modes: Vec::new(),
+            display_id: 0,
+            desktop_mode: None,
+            active_mode: None,
+            modes: Vec::new(),
         }
     }
 }
 
 impl DisplayStatus {
-    /// The windowed sizes the Display screen offers on this display.
-    ///
-    /// The common 16:9 modes that fit the work area, plus the current size if
-    /// it is not one of them (so the selector can always show and return to
-    /// whatever the window actually is). Never empty.
+    /// The mode list including the desktop and active modes when the backend
+    /// omits them from its fullscreen list.
     #[must_use]
-    pub fn resolution_choices(self, current: (u32, u32)) -> Vec<(u32, u32)> {
-        let mut choices: Vec<(u32, u32)> = COMMON_WINDOW_SIZES
-            .into_iter()
+    pub fn fullscreen_choices(&self) -> Vec<DisplayModeInfo> {
+        let mut choices = self.modes.clone();
+        for mode in [self.desktop_mode, self.active_mode].into_iter().flatten() {
+            if !choices.contains(&mode) {
+                choices.push(mode);
+            }
+        }
+        choices.sort_unstable();
+        choices.dedup();
+        choices
+    }
+
+    /// The windowed logical sizes offered on this display.
+    ///
+    /// Every reported mode is converted to logical pixels using their
+    /// reported pixel density and filtered against the work area. The current size is
+    /// always included so the selector can show and return to whatever the
+    /// window actually is. Never empty.
+    #[must_use]
+    pub fn resolution_choices(&self, current: (u32, u32)) -> Vec<(u32, u32)> {
+        let mut choices: Vec<(u32, u32)> = self
+            .logical_modes
+            .iter()
+            .copied()
             .filter(|size| fits(*size, self.usable_bounds))
             .collect();
+        if choices.is_empty() {
+            choices.extend(
+                FALLBACK_WINDOW_SIZES
+                    .into_iter()
+                    .filter(|size| fits(*size, self.usable_bounds)),
+            );
+        }
         if !choices.contains(&current) {
             choices.push(current);
         }
         choices.sort_unstable();
         choices.dedup();
         choices
+    }
+
+    /// The mode the active monitor currently uses for its desktop.
+    #[must_use]
+    pub fn current_mode(&self) -> Option<DisplayModeInfo> {
+        self.active_mode.or(self.desktop_mode)
     }
 }
 
@@ -112,6 +207,57 @@ pub fn step_resolution(
         if next < choices.len() { next } else { 0 }
     };
     choices.get(next).copied()
+}
+
+#[must_use]
+pub fn step_display_mode(
+    choices: &[DisplayModeInfo],
+    current: Option<DisplayModeInfo>,
+    direction: i32,
+) -> Option<DisplayModeInfo> {
+    if choices.is_empty() {
+        return None;
+    }
+    let index = current
+        .and_then(|mode| choices.iter().position(|candidate| *candidate == mode))
+        .unwrap_or(0);
+    let next = if direction < 0_i32 {
+        index
+            .checked_sub(1)
+            .unwrap_or_else(|| choices.len().saturating_sub(1))
+    } else {
+        let next = index.saturating_add(1);
+        if next < choices.len() { next } else { 0 }
+    };
+    choices.get(next).copied()
+}
+
+/// Selects the fullscreen mode to apply.
+///
+/// The saved mode wins only when the active monitor reports it. Otherwise the
+/// monitor's current desktop mode is used, exactly like the fallback rule for a
+/// moved window or a disconnected display.
+#[must_use]
+pub fn select_fullscreen_mode(
+    choices: &[DisplayModeInfo],
+    saved: Option<(u32, u32, u32)>,
+    current: Option<DisplayModeInfo>,
+) -> Option<DisplayModeInfo> {
+    if let Some((width, height, refresh)) = saved {
+        let mut matches = choices.iter().copied().filter(|mode| {
+            mode.width == width
+                && mode.height == height
+                && (refresh == 0 || mode.refresh_millihz == refresh)
+        });
+        if refresh == 0 {
+            if let Some(best) = matches.max_by_key(|mode| mode.refresh_millihz) {
+                return Some(best);
+            }
+        } else if let Some(mode) = matches.next() {
+            return Some(mode);
+        }
+    }
+    current.or_else(|| choices.last().copied())
 }
 
 /// Index of the choice closest to `current` by width, then height.
@@ -182,21 +328,38 @@ pub fn format_resolution(size: (u32, u32)) -> String {
 }
 
 /// The player-facing value of the Resolution row for the current state.
-///
-/// In fullscreen the window follows the display, and the row says so with the
-/// display's own resolution: the menu always describes the configuration
-/// actually in force.
 #[must_use]
-pub fn resolution_label(settings: &Settings, status: DisplayStatus) -> String {
-    match status.mode {
+pub fn resolution_label(settings: &Settings, status: &DisplayStatus) -> String {
+    match settings.window_mode() {
         WindowMode::Windowed => format_resolution(settings.window_size()),
-        WindowMode::Fullscreen => {
-            let desktop = status.desktop_size;
-            if desktop.0 == 0 || desktop.1 == 0 {
-                "Follows Display".to_string()
-            } else {
-                format!("{} (display)", format_resolution(desktop))
-            }
+        WindowMode::Borderless => status.current_mode().map_or_else(
+            || "Follows Display".to_string(),
+            DisplayModeInfo::compact_label,
+        ),
+        WindowMode::Fullscreen => settings
+            .fullscreen_mode()
+            .map(|(width, height, refresh)| {
+                DisplayModeInfo::new(width, height, refresh).compact_label()
+            })
+            .or_else(|| status.current_mode().map(DisplayModeInfo::compact_label))
+            .unwrap_or_else(|| "Follows Display".to_string()),
+    }
+}
+
+/// One monitor line: the current mode, with the desktop mode only when it
+/// differs.
+#[must_use]
+pub fn monitor_label(status: &DisplayStatus) -> String {
+    match (status.current_mode(), status.desktop_mode) {
+        (Some(current), Some(desktop)) if current == desktop => {
+            format!("{} desktop", current.compact_label())
         }
+        (Some(current), Some(desktop)) => format!(
+            "{}x{}/{}x{}",
+            current.width, current.height, desktop.width, desktop.height
+        ),
+        (Some(current), None) => current.compact_label(),
+        (None, Some(desktop)) => format!("Desktop {}", desktop.compact_label()),
+        (None, None) => "Unavailable".to_string(),
     }
 }

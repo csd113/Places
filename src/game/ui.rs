@@ -4,7 +4,10 @@ use std::hash::{Hash, Hasher};
 use crate::engine::font::{get_char_uv, get_white_uv};
 use crate::engine::render::{DrawableSize, Vertex};
 use crate::game::AppState;
-use crate::game::display::{DisplayStatus, resolution_label, step_resolution};
+use crate::game::display::{
+    DisplayModeInfo, DisplayStatus, monitor_label, resolution_label, step_display_mode,
+    step_resolution,
+};
 use crate::game::multiplayer::{DownloadRetention, LocalGame, PackageOffer, PlayerName};
 use crate::game::settings::{AudioVolume, KeyBindings, Settings, WindowMode};
 
@@ -72,13 +75,12 @@ impl SettingsPage {
         match self {
             Self::Root => SETTINGS_SECTIONS.len().saturating_add(2),
             Self::Audio => 7,
-            Self::Display => 3,
-            Self::Multiplayer => 4,
+            Self::Display | Self::Multiplayer => 4,
             Self::Graphics => {
                 if advanced_expanded {
-                    12
+                    13
                 } else {
-                    9
+                    10
                 }
             }
             Self::Controls => KeyBindings::ACTIONS.len().saturating_add(7),
@@ -129,6 +131,7 @@ pub enum SettingsValue {
     GraphicsQuality,
     VisualStyle,
     Bloom,
+    AntiAliasing,
     Blood,
     Reflections,
     RealCharacterSelfShadows,
@@ -137,6 +140,7 @@ pub enum SettingsValue {
     Filtering,
     WindowMode,
     Resolution,
+    Monitor,
     SpatialAudio,
     Volume(AudioVolume),
     Mute,
@@ -458,7 +462,11 @@ fn ui_signature(
     ui_state.details_open.hash(&mut hasher);
     ui_state.resume_offer.hash(&mut hasher);
     ui_state.resume_index.hash(&mut hasher);
-    display.hash(&mut hasher);
+    if ui_state.settings_page == SettingsPage::Display {
+        display.current_mode().hash(&mut hasher);
+        display.desktop_mode.hash(&mut hasher);
+        settings.fullscreen_mode().hash(&mut hasher);
+    }
     version.hash(&mut hasher);
 
     settings.player_colour.hash(&mut hasher);
@@ -494,6 +502,7 @@ fn ui_signature(
     // The *effective* values: a startup override changes what the screen says.
     settings.vsync_enabled().hash(&mut hasher);
     settings.bloom_enabled().hash(&mut hasher);
+    settings.anti_aliasing_enabled().hash(&mut hasher);
     settings.reflection_quality().hash(&mut hasher);
     settings.lightmap_quality().hash(&mut hasher);
     settings.quality_level().hash(&mut hasher);
@@ -830,6 +839,10 @@ const fn on_off(value: bool) -> &'static str {
     if value { "On" } else { "Off" }
 }
 
+const fn anti_aliasing_label(enabled: bool) -> &'static str {
+    if enabled { "FXAA" } else { "Off" }
+}
+
 /// Player-facing label of a Texture Filtering value.
 ///
 /// The three names are the whole vocabulary: no filtering, sampler or
@@ -975,6 +988,12 @@ fn graphics_rows(settings: &Settings, advanced_expanded: bool) -> Vec<SettingsRo
     );
     push_row(
         &mut rows,
+        "Anti-aliasing",
+        selector(anti_aliasing_label(settings.anti_aliasing_enabled())),
+        SettingsRowKind::Value(SettingsValue::AntiAliasing),
+    );
+    push_row(
+        &mut rows,
         "Field of View",
         selector(&format!("{:.0} deg", settings.fov_degrees)),
         SettingsRowKind::Value(SettingsValue::Fov),
@@ -1049,7 +1068,6 @@ fn graphics_rows(settings: &Settings, advanced_expanded: bool) -> Vec<SettingsRo
     rows
 }
 
-/// Display: the window mode and, while windowed, the resolution.
 fn display_rows(settings: &Settings, display: &DisplayStatus) -> Vec<SettingsRow> {
     let mut rows = Vec::with_capacity(SettingsPage::Display.item_count(false));
     push_row(
@@ -1061,8 +1079,14 @@ fn display_rows(settings: &Settings, display: &DisplayStatus) -> Vec<SettingsRow
     push_row(
         &mut rows,
         "Resolution",
-        selector(&resolution_label(settings, *display)),
+        selector(&resolution_label(settings, display)),
         SettingsRowKind::Value(SettingsValue::Resolution),
+    );
+    push_row(
+        &mut rows,
+        "Monitor",
+        monitor_label(display),
+        SettingsRowKind::Value(SettingsValue::Monitor),
     );
     push_row(&mut rows, "Back", String::new(), SettingsRowKind::Back);
     rows
@@ -1256,6 +1280,13 @@ fn adjust_value(
             }
             ui_state.set_status(format!("Graphics quality: {}", next.label()), false);
         }
+        SettingsValue::AntiAliasing => {
+            let next = settings.toggle_anti_aliasing();
+            ui_state.set_status(
+                format!("Anti-aliasing: {}", anti_aliasing_label(next)),
+                false,
+            );
+        }
         SettingsValue::Blood => adjust_blood(ui_state, settings),
         SettingsValue::PlayerColour => adjust_player_colour(ui_state, settings, direction),
         SettingsValue::Bloom => adjust_bloom(ui_state, settings),
@@ -1292,6 +1323,7 @@ fn adjust_value(
             ui_state.set_status(format!("Window mode: {}", mode.label()), false);
         }
         SettingsValue::Resolution => adjust_resolution(ui_state, settings, display, direction),
+        SettingsValue::Monitor => {}
         SettingsValue::VisualStyle => adjust_style(ui_state, settings, direction),
         SettingsValue::SpatialAudio => adjust_spatial_audio(ui_state, settings),
         SettingsValue::Volume(control) => {
@@ -1386,20 +1418,37 @@ fn adjust_resolution(
     display: &DisplayStatus,
     direction: i32,
 ) {
-    if display.mode == WindowMode::Fullscreen {
-        ui_state.set_status("Resolution follows the display in fullscreen mode", false);
-    } else {
-        let choices = display.resolution_choices(settings.window_size());
-        if let Some(next) = step_resolution(&choices, settings.window_size(), direction)
-            && settings.set_window_size(next.0, next.1)
-        {
-            ui_state.set_status(
-                format!(
-                    "Resolution: {}",
-                    crate::game::display::format_resolution(next)
-                ),
-                false,
-            );
+    match settings.window_mode() {
+        WindowMode::Windowed => {
+            let choices = display.resolution_choices(settings.window_size());
+            if let Some(next) = step_resolution(&choices, settings.window_size(), direction)
+                && settings.set_window_size(next.0, next.1)
+            {
+                ui_state.set_status(
+                    format!(
+                        "Window size: {}",
+                        crate::game::display::format_resolution(next)
+                    ),
+                    false,
+                );
+            }
+        }
+        WindowMode::Borderless => {
+            ui_state.set_status("Borderless uses the active monitor's current mode", false);
+        }
+        WindowMode::Fullscreen => {
+            let choices = display.fullscreen_choices();
+            let current = settings
+                .fullscreen_mode()
+                .map(|(width, height, refresh)| DisplayModeInfo::new(width, height, refresh))
+                .or_else(|| display.current_mode());
+            if let Some(next) = step_display_mode(&choices, current, direction) {
+                let _changed =
+                    settings.set_fullscreen_mode(next.width, next.height, next.refresh_millihz);
+                ui_state.set_status(format!("Fullscreen mode: {}", next.label()), false);
+            } else {
+                ui_state.set_status("This display reports no fullscreen modes", false);
+            }
         }
     }
 }
