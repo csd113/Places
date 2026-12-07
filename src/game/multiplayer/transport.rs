@@ -20,6 +20,8 @@ const CONTROL_BYTES: usize = 4096;
 const HORDE_BYTES: usize = 96 * 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(150);
+#[cfg(windows)]
+const WRITE_RETRY: Duration = Duration::from_millis(2);
 const CONTROL: u8 = 1;
 const DATA: u8 = 2;
 const HORDE: u8 = 3;
@@ -134,6 +136,7 @@ impl<'a> Connection<'a> {
         stream.set_ttl(1)?;
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(POLL))?;
+        #[cfg(not(windows))]
         stream.set_write_timeout(Some(POLL))?;
         Ok(Self { stream, cancelled })
     }
@@ -168,6 +171,28 @@ impl<'a> Connection<'a> {
         if !is_frame_length_valid(kind, size) {
             return Err("Invalid outgoing multiplayer frame length".into());
         }
+        #[cfg(not(windows))]
+        {
+            self.write_frame(kind, size, bytes)
+        }
+        #[cfg(windows)]
+        {
+            // Winsock leaves the stream in an indeterminate state after a blocking
+            // send times out. Retrying the same bytes can duplicate part of a frame.
+            // This worker owns both directions, so switch modes only while writing.
+            self.stream
+                .set_nonblocking(true)
+                .map_err(|error| error.to_string())?;
+            let result = self.write_frame(kind, size, bytes);
+            result.and(
+                self.stream
+                    .set_nonblocking(false)
+                    .map_err(|error| error.to_string()),
+            )
+        }
+    }
+
+    fn write_frame(&mut self, kind: u8, size: u32, bytes: &[u8]) -> Result<(), String> {
         let started = Instant::now();
         self.write(&[kind], started)?;
         self.write(&size.to_be_bytes(), started)?;
@@ -289,7 +314,13 @@ impl<'a> Connection<'a> {
                         .get(written..)
                         .ok_or("Multiplayer write exceeds the buffer")?;
                 }
-                Err(error) if retryable(&error) => {}
+                #[cfg(windows)]
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(WRITE_RETRY);
+                }
+                Err(error)
+                    if retryable(&error)
+                        && !(cfg!(windows) && error.kind() == io::ErrorKind::TimedOut) => {}
                 Err(error) => return Err(error.to_string()),
             }
         }
