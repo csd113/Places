@@ -76,12 +76,12 @@ impl SettingsPage {
             Self::Multiplayer => 4,
             Self::Graphics => {
                 if advanced_expanded {
-                    11
+                    12
                 } else {
-                    8
+                    9
                 }
             }
-            Self::Controls => KeyBindings::ACTIONS.len().saturating_add(8),
+            Self::Controls => KeyBindings::ACTIONS.len().saturating_add(7),
         }
     }
 }
@@ -952,8 +952,7 @@ fn root_rows() -> Vec<SettingsRow> {
     rows
 }
 
-/// Graphics: the quality level, the always-visible preferences, then the
-/// collapsible Advanced group (Texture Filtering and Reflections).
+/// Graphics rows, with extra options under the collapsible Advanced group.
 ///
 /// The advanced rows are the only place their values are offered; the
 /// strings are the player-facing labels, never an internal parameter.
@@ -973,6 +972,12 @@ fn graphics_rows(settings: &Settings, advanced_expanded: bool) -> Vec<SettingsRo
             settings.quality_overridden(),
         ),
         SettingsRowKind::Value(SettingsValue::GraphicsQuality),
+    );
+    push_row(
+        &mut rows,
+        "Field of View",
+        selector(&format!("{:.0} deg", settings.fov_degrees)),
+        SettingsRowKind::Value(SettingsValue::Fov),
     );
     push_row(
         &mut rows,
@@ -1136,12 +1141,6 @@ fn controls_rows(settings: &Settings) -> Vec<SettingsRow> {
         "Default Walk Speed",
         selector(&format!("{:.1} m/s", settings.walk_speed)),
         SettingsRowKind::Value(SettingsValue::WalkSpeed),
-    );
-    push_row(
-        &mut rows,
-        "Field of View",
-        selector(&format!("{:.0} deg", settings.fov_degrees)),
-        SettingsRowKind::Value(SettingsValue::Fov),
     );
     push_row(
         &mut rows,

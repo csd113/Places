@@ -3580,15 +3580,12 @@ impl Game {
                 return false;
             };
             if jump_pressed {
-                // Jumping off the ladder: launch with the ordinary jump so the
-                // rest of the vertical integration is the standard ballistic
-                // one, and let normal physics own the frame. Any water climb
-                // this attachment superseded is stale.
+                // Detaching from a ladder also clears any stale water-climb state.
                 self.climbing = None;
                 self.grounded = false;
                 self.swimming = false;
                 self.water_exit = None;
-                self.vertical_velocity = JUMP_VELOCITY;
+                self.vertical_velocity = portal_movement::LADDER_DETACH_SPEED;
                 self.vertical_accumulator = 0.0;
                 return false;
             }

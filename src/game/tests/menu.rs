@@ -580,7 +580,7 @@ fn expanded_graphics_pointer_scroll_reaches_lighting_and_respects_static_reflect
             scrolled.contains_scroll_area(gap),
             "the wheel can scroll between rows"
         );
-        for _ in 0_u8..2 {
+        for _ in 0_u8..3 {
             ui.scroll_menu(state, 1);
         }
         let tail = menu_layout(state, &ui, &settings, &display);

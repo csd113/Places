@@ -20,12 +20,9 @@
 //! image. The HUD blends over that display image; the final surface copy
 //! preserves its bytes. Identity resolve still encodes linear scene colour.
 //!
-//! The resolve's five parameters are authored constants
-//! ([`PostSettings`]). The engine can only produce the three quality levels
-//! with bloom off or on, so one uniform buffer per combination is created once
-//! and [`PostProcess::encode_resolve`] selects the matching one; no buffer is
-//! ever written in the frame path, and the resolve/present pipelines only
-//! change when the surface format does.
+//! The resolve uses two uniform buffers, one per bloom state. They are
+//! rewritten only when the resolve parameters change. The resolve/present
+//! pipelines only change when the surface format does.
 
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
@@ -155,8 +152,12 @@ impl Default for PostTargetStats {
 /// offset  8  tone_knee         f32
 /// offset 12  grade_saturation  f32
 /// offset 16  grade_contrast    f32
-/// offset 20  _padding          f32 x3
-/// ------------------------------------------ 32 bytes, 16-byte aligned
+/// offset 20  visual_style      f32
+/// offset 24  time              f32
+/// offset 28  crt_width         f32
+/// offset 32  crt_height        f32
+/// offset 36  _padding          f32 x3
+/// ------------------------------------------ 48 bytes
 /// ```
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
@@ -168,11 +169,13 @@ struct PostParams {
     grade_contrast: f32,
     visual_style: f32,
     time: f32,
-    _padding: f32,
+    crt_width: f32,
+    crt_height: f32,
+    _padding: [f32; 3],
 }
 
 impl PostParams {
-    const fn from_settings(settings: PostSettings) -> Self {
+    fn from_settings(settings: PostSettings, crt: DrawableSize) -> Self {
         Self {
             bloom_strength: settings.bloom_strength,
             exposure: settings.exposure,
@@ -181,7 +184,9 @@ impl PostParams {
             grade_contrast: settings.grade_contrast,
             visual_style: settings.visual_style,
             time: settings.time,
-            _padding: 0.0,
+            crt_width: dimension_f32(crt.width),
+            crt_height: dimension_f32(crt.height),
+            _padding: [0.0; 3],
         }
     }
 }
@@ -540,7 +545,7 @@ pub struct PostProcess {
     quad_buffer: wgpu::Buffer,
     /// One uniform per [`RESOLVE_VARIANTS`] entry, in the same order.
     post_uniforms: Vec<wgpu::Buffer>,
-    uploaded_settings: [PostSettings; 2],
+    uploaded_params: [PostParams; 2],
     surface_format: wgpu::TextureFormat,
     targets: Option<PostTargets>,
 }
@@ -613,15 +618,11 @@ impl PostProcess {
             contents: bytemuck::cast_slice(&PRESENT_QUAD),
             usage: wgpu::BufferUsages::VERTEX,
         });
-        let post_uniforms = RESOLVE_VARIANTS
+        let uploaded_params = RESOLVE_VARIANTS
+            .map(|settings| PostParams::from_settings(settings, DrawableSize::new(0, 0)));
+        let post_uniforms = uploaded_params
             .iter()
-            .map(|settings| {
-                create_uniform_buffer(
-                    device,
-                    "places-wgpu-post-params",
-                    &PostParams::from_settings(*settings),
-                )
-            })
+            .map(|params| create_uniform_buffer(device, "places-wgpu-post-params", params))
             .collect();
         Self {
             layouts,
@@ -638,27 +639,35 @@ impl PostProcess {
             ),
             quad_buffer,
             post_uniforms,
-            uploaded_settings: RESOLVE_VARIANTS,
+            uploaded_params,
             surface_format,
             targets: None,
         }
     }
 
-    /// A still level writes nothing; an authored change updates two 32-byte slots.
-    pub fn upload_settings(&mut self, queue: &wgpu::Queue, settings: PostSettings) {
-        let next = [settings.with_bloom(false), settings.with_bloom(true)];
+    /// Uploads changed resolve parameters only, including the CRT reference on resize.
+    pub fn upload_settings(
+        &mut self,
+        queue: &wgpu::Queue,
+        settings: PostSettings,
+        drawable: DrawableSize,
+    ) {
+        // Match Low's rounded grid using the drawable, regardless of scene quality.
+        let crt = if settings.visual_style > 0.5 && settings.visual_style < 1.5 {
+            scene_target_size(QualityLevel::Low, drawable)
+        } else {
+            DrawableSize::new(0, 0)
+        };
+        let next = [settings.with_bloom(false), settings.with_bloom(true)]
+            .map(|variant| PostParams::from_settings(variant, crt));
         for ((buffer, previous), value) in self
             .post_uniforms
             .iter()
-            .zip(&mut self.uploaded_settings)
+            .zip(&mut self.uploaded_params)
             .zip(next)
         {
             if *previous != value {
-                queue.write_buffer(
-                    buffer,
-                    0,
-                    bytemuck::bytes_of(&PostParams::from_settings(value)),
-                );
+                queue.write_buffer(buffer, 0, bytemuck::bytes_of(&value));
                 *previous = value;
             }
         }

@@ -7,7 +7,9 @@ pub const UNIT: f32 = 0.025;
 pub const TICK: f32 = 0.015;
 pub const WALK_SPEED: f32 = 150.0 * UNIT;
 pub const GRAVITY: f32 = 600.0 * UNIT;
-pub const JUMP_SPEED: f32 = 160.0 * UNIT;
+pub const LADDER_DETACH_SPEED: f32 = 160.0 * UNIT;
+/// At fixed gravity, scaling launch speed by `sqrt(2)` doubles the jump apex.
+pub const JUMP_SPEED: f32 = LADDER_DETACH_SPEED * std::f32::consts::SQRT_2;
 pub const DUCK_SECONDS: f32 = 0.4;
 pub const UNDUCK_SECONDS: f32 = 0.2;
 
