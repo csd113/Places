@@ -43,9 +43,7 @@ pub enum SettingsPage {
     Audio,
     /// Bindings and control preferences.
     Controls,
-    /// Personal mannequin appearance.
-    Player,
-    /// Local multiplayer identity and download preferences.
+    /// Local multiplayer identity, appearance and download preferences.
     Multiplayer,
 }
 
@@ -59,7 +57,6 @@ impl SettingsPage {
             Self::Display => "DISPLAY",
             Self::Audio => "AUDIO",
             Self::Controls => "CONTROLS",
-            Self::Player => "PLAYER",
             Self::Multiplayer => "MULTIPLAYER",
         }
     }
@@ -75,8 +72,8 @@ impl SettingsPage {
         match self {
             Self::Root => SETTINGS_SECTIONS.len().saturating_add(2),
             Self::Audio => 7,
-            Self::Display | Self::Multiplayer => 3,
-            Self::Player => 2,
+            Self::Display => 3,
+            Self::Multiplayer => 4,
             Self::Graphics => {
                 if advanced_expanded {
                     11
@@ -803,12 +800,11 @@ fn row_y(index: usize, line_h: f32, start_y: f32) -> f32 {
 }
 
 /// The section entries the Settings root offers, in menu order.
-pub const SETTINGS_SECTIONS: [SettingsPage; 6] = [
+pub const SETTINGS_SECTIONS: [SettingsPage; 5] = [
     SettingsPage::Graphics,
     SettingsPage::Display,
     SettingsPage::Audio,
     SettingsPage::Controls,
-    SettingsPage::Player,
     SettingsPage::Multiplayer,
 ];
 
@@ -822,7 +818,6 @@ impl SettingsPage {
             Self::Display => "Display",
             Self::Audio => "Audio",
             Self::Controls => "Controls",
-            Self::Player => "Player",
             Self::Multiplayer => "Multiplayer",
         }
     }
@@ -902,24 +897,8 @@ pub fn settings_rows(
         SettingsPage::Display => display_rows(settings, display),
         SettingsPage::Audio => audio_rows(settings),
         SettingsPage::Controls => controls_rows(settings),
-        SettingsPage::Player => player_rows(settings),
         SettingsPage::Multiplayer => multiplayer_rows(settings),
     }
-}
-
-fn player_rows(settings: &Settings) -> Vec<SettingsRow> {
-    vec![
-        SettingsRow {
-            label: "Body colour".into(),
-            value: settings.player_colour.label().into(),
-            kind: SettingsRowKind::Value(SettingsValue::PlayerColour),
-        },
-        SettingsRow {
-            label: "Back".into(),
-            value: String::new(),
-            kind: SettingsRowKind::Back,
-        },
-    ]
 }
 
 fn multiplayer_rows(settings: &Settings) -> Vec<SettingsRow> {
@@ -938,6 +917,11 @@ fn multiplayer_rows(settings: &Settings) -> Vec<SettingsRow> {
             }
             .into(),
             kind: SettingsRowKind::KeepDownloadedMaps,
+        },
+        SettingsRow {
+            label: "Body colour".into(),
+            value: settings.player_colour.label().into(),
+            kind: SettingsRowKind::Value(SettingsValue::PlayerColour),
         },
         SettingsRow {
             label: "Back".into(),

@@ -48,6 +48,72 @@ fn multiplayer_page_preserves_legacy_name_and_persists_download_preference() -> 
     Ok(())
 }
 
+// The Player appearance control lives in Multiplayer exactly once, under its
+// own heading, and still steps the existing persisted value. Tiny layout only.
+#[test]
+fn multiplayer_page_owns_the_single_player_colour_control() -> Result<(), String> {
+    let mut settings = Settings::default();
+    settings.player_colour = settings.player_colour.step(1);
+    let display = DisplayStatus::default();
+    let mut ui = UiState::new();
+    ui.settings_page = SettingsPage::Multiplayer;
+    let rows = settings_rows(ui.settings_page, &settings, &display, false);
+    assert_eq!(rows.len(), ui.settings_page.item_count(false));
+    let colours: Vec<_> = rows
+        .iter()
+        .filter(|row| row.kind == SettingsRowKind::Value(SettingsValue::PlayerColour))
+        .collect();
+    assert_eq!(colours.len(), 1, "colour must not be duplicated");
+    let colour = colours.first().ok_or("missing body colour row")?;
+    assert_eq!(colour.label, "Body colour");
+    assert_eq!(colour.value, "Slate blue");
+    assert!(
+        text_width(&colour.value, 0.875) <= 96.0,
+        "a non-default colour name must fit the value column"
+    );
+
+    let layout = menu_layout(AppState::Settings, &ui, &settings, &display);
+    assert!(
+        layout
+            .headings
+            .iter()
+            .any(|(heading, _)| heading == "Player"),
+        "the appearance control needs its Player section label"
+    );
+    let body = layout
+        .rows
+        .iter()
+        .find(|row| row.label == "Body colour")
+        .ok_or("missing body colour row")?;
+    let hit = layout
+        .hit_test([430.0, body.bounds.top + 4.0])
+        .ok_or("body colour has no hit target")?;
+    assert_eq!(hit.intent, MenuIntent::Adjust(1));
+    assert_eq!(
+        activate_settings_item(
+            SettingsPage::Multiplayer,
+            hit.index,
+            &mut ui,
+            &mut settings,
+            &display,
+            1
+        ),
+        SettingsAction::Save
+    );
+    assert_eq!(settings.player_colour.label(), "Terracotta");
+    let root = settings_rows(SettingsPage::Root, &settings, &display, false);
+    assert!(
+        root.iter()
+            .any(|row| row.kind == SettingsRowKind::Open(SettingsPage::Multiplayer)),
+        "Multiplayer must remain reachable from the root"
+    );
+    assert!(
+        root.iter().all(|row| row.label != "Player"),
+        "the standalone Player section must be removed"
+    );
+    Ok(())
+}
+
 #[test]
 fn full_error_pages_retain_long_unicode_paths_and_own_input() {
     let message = format!(

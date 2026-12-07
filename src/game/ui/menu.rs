@@ -87,6 +87,8 @@ pub struct MenuRow {
 #[derive(Debug, Default)]
 pub struct MenuLayout {
     pub rows: Vec<MenuRow>,
+    /// Non-interactive group labels drawn above their first row.
+    pub headings: Vec<(String, f32)>,
     pub scroll: Option<(usize, usize, usize)>,
     pub rebinding: bool,
     pub loading: bool,
@@ -483,6 +485,14 @@ fn settings_layout(
     };
     let mut top = 70.0;
     for (index, setting) in rows.iter().enumerate().skip(offset).take(visible) {
+        // The Player appearance control keeps its own labelled group inside
+        // Multiplayer; the heading is layout only and never a selectable row.
+        if ui.settings_page == SettingsPage::Multiplayer
+            && setting.kind == SettingsRowKind::Value(SettingsValue::PlayerColour)
+        {
+            top += 12.0;
+            layout.headings.push(("Player".to_string(), top - 11.0));
+        }
         let warning =
             setting.kind == SettingsRowKind::Value(SettingsValue::RealCharacterSelfShadows);
         let extra = if warning { 10.0 } else { 0.0 };
@@ -705,6 +715,9 @@ fn draw_rows(vertices: &mut Vec<Vertex>, layout: &MenuLayout, state: AppState, u
         }
         draw_value(vertices, entry, ui, color);
     }
+    for (heading, y) in &layout.headings {
+        draw_text(vertices, heading, LEFT + 8.0, *y, 0.75, MUTED);
+    }
     draw_scroll(vertices, layout, ui);
 }
 
@@ -923,9 +936,8 @@ fn description(
                 Some(SettingsRowKind::Open(SettingsPage::Controls)) => {
                     "Key bindings, mouse look and movement."
                 }
-                Some(SettingsRowKind::Open(SettingsPage::Player)) => "Your mannequin colour.",
                 Some(SettingsRowKind::Open(SettingsPage::Multiplayer)) => {
-                    "Local player name and download preferences."
+                    "Local player name, appearance and download preferences."
                 }
                 Some(SettingsRowKind::MultiplayerName) => "Name shown to local players.",
                 Some(SettingsRowKind::KeepDownloadedMaps) => "Applies to future downloads.",
@@ -1078,7 +1090,6 @@ fn screen_titles(state: AppState, ui: &UiState) -> (&str, &str) {
                 SettingsPage::Graphics => "Settings / Graphics",
                 SettingsPage::Display => "Settings / Display",
                 SettingsPage::Audio => "Settings / Audio",
-                SettingsPage::Player => "Settings / Player",
                 SettingsPage::Multiplayer => "Settings / Multiplayer",
                 SettingsPage::Controls => {
                     if ui.settings_idx < 11 {
@@ -1207,13 +1218,6 @@ fn draw_menu_status(
     settings: &Settings,
     version: &str,
 ) {
-    if matches!(state, AppState::Settings | AppState::PauseSettings)
-        && ui.settings_page == SettingsPage::Player
-    {
-        let hex = settings.player_colour.hex();
-        let x = text_width(&hex, 0.75).mul_add(-0.5, 372.0);
-        draw_text(vertices, &hex, x, 91.0, 0.75, MUTED);
-    }
     if let Some(message) = &ui.status_message {
         if !ui.status_is_modal() {
             draw_status(vertices, message, false);
