@@ -296,7 +296,7 @@ fn ramp_side_review_sees_jumpable_rims_and_respects_tall_barriers() -> Result<()
     let object = raw.as_object_mut().ok_or("scene object")?;
     let _walls = object.insert("walls".into(), serde_json::json!([]));
     let _ramps = object.insert("ramps".into(),serde_json::json!([{"x":1.0_f32,"z":2.0_f32,"width":6.0_f32,"depth":1.0_f32,"rise":2.0_f32}]));
-    let _recess = object.insert("floor_regions".into(),serde_json::json!([{"x":1.0_f32,"z":6.0_f32,"width":2.0_f32,"depth":2.0_f32,"offset_y":-2.0_f32}]));
+    let _recess = object.insert("floor_regions".into(),serde_json::json!([{"x":1.0_f32,"z":6.0_f32,"width":2.0_f32,"depth":2.0_f32,"offset_y":-2.5_f32}]));
     let level = serde_json::from_value(raw.clone()).map_err(|error| error.to_string())?;
     let mut open = report();
     boundaries::check(&level, &mut open);

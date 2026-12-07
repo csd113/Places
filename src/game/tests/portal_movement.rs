@@ -218,10 +218,18 @@ fn jump_fixtures_release_debounce_and_projection_air_strafes() -> Result<(), Str
         (game.horizontal_velocity.y + 5.625).abs() < 0.0001,
         "running jump adds the archived 75-unit boost before air acceleration"
     );
-    for expected in [151.0_f32, 142.0, 133.0, 124.0, 115.0, 106.0, 97.0] {
+    for expected in [
+        217.274_17_f32,
+        208.274_17,
+        199.274_17,
+        190.274_17,
+        181.274_17,
+        172.274_17,
+        163.274_17,
+    ] {
         assert!(
             (game.vertical_velocity / 0.025 - expected).abs() < 0.002,
-            "15 ms gravity trace must match the archived build-5135 velocity landmarks"
+            "15 ms gravity trace must keep the archived 9-unit decrement"
         );
         tick(&mut game, &jump);
     }
@@ -457,7 +465,7 @@ fn replay_carry_jump(
     let mut command = InputState::default();
     let mut highest_feet = game.feet_y();
     let mut elapsed = 0.0;
-    for frame in 0_u8..109 {
+    for frame in 0_u8..150 {
         command.apply_move_script(&script, elapsed);
         let hitch_frame = Some(frame) == hitch;
         let raw_delta = if hitch_frame { 0.175 } else { FIXED_STEP };

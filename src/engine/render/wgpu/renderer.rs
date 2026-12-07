@@ -6674,7 +6674,7 @@ impl WgpuRenderer {
         let Some(post) = self.post.as_mut() else {
             return false;
         };
-        post.upload_settings(&self.queue, settings);
+        post.upload_settings(&self.queue, settings, self.drawable_size);
         let stats = post.ensure(&self.device, self.quality, self.drawable_size);
         let ready = post.is_ready();
         if stats.created {
