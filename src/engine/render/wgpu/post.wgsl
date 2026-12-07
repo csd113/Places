@@ -27,9 +27,13 @@ struct PostParams {
     grade_saturation: f32,
     // The reference's `u_grade_contrast`.
     grade_contrast: f32,
-    // Explicit tail padding; the struct is 32 bytes, 16-byte-aligned.
     visual_style: f32,
     time: f32,
+    crt_width: f32,
+    crt_height: f32,
+    // Explicit tail padding to match the 48-byte host uniform.
+    _padding0: f32,
+    _padding1: f32,
     _padding2: f32,
 };
 
@@ -177,8 +181,11 @@ fn resolve_color(in: QuadOut) -> vec3<f32> {
     let size = vec2<f32>(textureDimensions(source_texture));
     if (post.visual_style > 2.5) {
         // Tape time-base error, chroma bleed and head switching. World resolution stays intact.
-        let band = smoothstep(0.94, 1.0, uv.y);
-        uv.x += sin(uv.y * 210.0 + post.time * 2.1) * 0.0007 + band * sin(post.time * 11.0) * 0.004;
+        uv.x += sin(uv.y * 28.0 + post.time * 1.6) * 0.0004;
+        let head = smoothstep(0.972, 0.996, uv.y);
+        let line = floor(uv.y * size.y);
+        let tear = fract(sin(line * 12.9898 + floor(post.time * 24.0) * 78.233) * 43758.5453);
+        uv.x += head * (0.0012 + 0.0020 * tear);
     }
     var color = textureSample(source_texture, source_sampler, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0))).rgb;
     if (post.visual_style > 2.5) {
@@ -201,8 +208,8 @@ fn resolve_color(in: QuadOut) -> vec3<f32> {
     color = mix(vec3<f32>(luma), color, post.grade_saturation);
     color = clamp((color - 0.5) * post.grade_contrast + 0.5, vec3<f32>(0.0), vec3<f32>(1.0));
     if (post.visual_style > 0.5 && post.visual_style < 1.5) {
-        let scan = 0.92 + 0.08 * cos(in.uv.y * size.y * 3.14159265);
-        let mask = 0.96 + 0.04 * cos(in.uv.x * size.x * 2.0943951 + vec3<f32>(0.0, 2.0943951, 4.1887902));
+        let scan = 0.92 + 0.08 * cos(in.uv.y * post.crt_height * 3.14159265);
+        let mask = 0.96 + 0.04 * cos(in.uv.x * post.crt_width * 2.0943951 + vec3<f32>(0.0, 2.0943951, 4.1887902));
         let p = in.uv * 2.0 - 1.0;
         color *= scan * mask * (1.0 - 0.16 * dot(p * p, p * p));
     } else if (post.visual_style > 1.5 && post.visual_style < 2.5) {
