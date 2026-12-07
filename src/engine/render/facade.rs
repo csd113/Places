@@ -438,6 +438,14 @@ impl Renderer {
         self.renderer.set_bloom_enabled(enabled);
     }
 
+    /// Switches scene anti-aliasing on or off.
+    ///
+    /// The gate applies at the next frame's post settings, before the visual
+    /// style and UI composition. No world resources are rebuilt.
+    pub const fn set_anti_aliasing(&mut self, enabled: bool) {
+        self.renderer.set_anti_aliasing(enabled);
+    }
+
     /// A cheap status: whether a graphics transition is in flight.
     ///
     /// GPU resources are prepared while the previous world keeps rendering.

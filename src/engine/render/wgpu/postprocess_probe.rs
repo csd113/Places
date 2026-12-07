@@ -82,7 +82,7 @@ fn measure(
 ) -> Result<([u8; 4], [u8; 4]), String> {
     let mut post = PostProcess::new(device, format);
     let size = DrawableSize::new(1, 1);
-    let _targets_created = post.ensure(device, QualityLevel::High, size);
+    let _targets_created = post.ensure(device, QualityLevel::High, size, false);
     let targets = post
         .targets
         .as_ref()

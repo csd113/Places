@@ -593,6 +593,8 @@ struct GraphicsConfig {
     filtering: TextureFiltering,
     /// Whether the emissive/bloom chain runs.
     bloom: bool,
+    /// Whether the scene receives FXAA before the visual style and UI.
+    anti_aliasing: bool,
     /// Whether a baked lightmap atlas exists and how dense it is.
     lightmaps: LightmapQuality,
     /// Whether probe cubemaps and the planar mirror exist.
@@ -606,6 +608,7 @@ impl Default for GraphicsConfig {
             lighting_quality: QualityLevel::default(),
             filtering: TextureFiltering::DEFAULT,
             bloom: true,
+            anti_aliasing: false,
             lightmaps: LightmapQuality::default(),
             reflections: ReflectionQuality::default(),
         }
@@ -618,6 +621,7 @@ impl GraphicsConfig {
         serde_json::json!({
             "quality": self.quality.name(), "lighting": self.lighting_quality.name(),
             "filtering": self.filtering.name(), "bloom": self.bloom,
+            "anti_aliasing": self.anti_aliasing,
             "lightmaps": self.lightmaps.name(), "reflections": self.reflections.name(),
         })
     }
@@ -629,6 +633,7 @@ impl GraphicsConfig {
             lighting: self.lighting_quality != next.lighting_quality,
             filtering: self.filtering != next.filtering,
             bloom: self.bloom != next.bloom,
+            anti_aliasing: self.anti_aliasing != next.anti_aliasing,
             lightmaps: self.lightmaps != next.lightmaps,
             reflections: self.reflections != next.reflections,
         }
@@ -646,6 +651,7 @@ impl GraphicsConfig {
             lighting: self.lighting_quality,
             filtering: self.filtering.name(),
             bloom: self.bloom,
+            anti_aliasing: self.anti_aliasing,
             lightmaps: self.lightmaps,
             reflections: self.reflections,
         }
@@ -677,6 +683,7 @@ struct GraphicsDelta {
     filtering: bool,
     /// The bloom gate (recorded only).
     bloom: bool,
+    anti_aliasing: bool,
     /// The atlas exists/density: the one flag that needs a CPU build.
     lightmaps: bool,
     /// Probe cubemaps and the planar gate.
@@ -686,10 +693,8 @@ struct GraphicsDelta {
 impl GraphicsDelta {
     /// True when any GPU resource work is owed.
     ///
-    /// Filtering is a sampler handle the bind groups swap at bind time, and
-    /// bloom is a per-frame post gate, so neither ever rebuilds a resource:
-    /// this is the predicate that proves a filtering-only or bloom-only change
-    /// is zero-work.
+    /// Filtering is a sampler handle the bind groups swap at bind time;
+    /// bloom and anti-aliasing are post gates and do not rebuild world resources.
     const fn needs_gpu_work(self) -> bool {
         self.quality || self.lighting || self.lightmaps || self.reflections
     }
@@ -923,6 +928,8 @@ pub struct WgpuRenderer {
     /// Whether the player asked for bloom. The emissive/bloom pass gates on it;
     /// recorded here so `set_bloom_enabled` can be applied without a rebuild.
     bloom_requested: bool,
+    /// Whether the scene is anti-aliased before the visual style and HUD.
+    anti_aliasing_requested: bool,
     visual_style: f32,
     visual_time: f32,
     #[cfg(feature = "visual-diagnostics")]
@@ -1491,6 +1498,7 @@ impl WgpuRenderer {
             entity_lighting_revision: 0,
             fog: LevelFog::global_only(),
             bloom_requested: true,
+            anti_aliasing_requested: false,
             visual_style: 0.0,
             visual_time: 0.0,
             #[cfg(feature = "visual-diagnostics")]
@@ -3919,6 +3927,7 @@ impl WgpuRenderer {
         self.graphics_requested = self.graphics_applied;
         self.graphics_requested.filtering = self.filtering;
         self.graphics_requested.bloom = self.bloom_requested;
+        self.graphics_requested.anti_aliasing = self.anti_aliasing_requested;
         self.quality = self.graphics_applied.quality;
         self.lighting_quality = self.graphics_applied.lighting_quality;
         #[cfg(feature = "visual-diagnostics")]
@@ -6124,6 +6133,15 @@ impl WgpuRenderer {
         self.graphics_requested.bloom = enabled;
     }
 
+    /// Records whether scene anti-aliasing runs.
+    ///
+    /// The gate applies at the next frame's post settings; the AA target is
+    /// allocated on demand and no world resource is rebuilt.
+    pub const fn set_anti_aliasing(&mut self, enabled: bool) {
+        self.anti_aliasing_requested = enabled;
+        self.graphics_requested.anti_aliasing = enabled;
+    }
+
     /// Records the requested Lightmaps quality.
     ///
     /// The atlas configuration follows this value, never the overall quality
@@ -6675,7 +6693,12 @@ impl WgpuRenderer {
             return false;
         };
         post.upload_settings(&self.queue, settings, self.drawable_size);
-        let stats = post.ensure(&self.device, self.quality, self.drawable_size);
+        let stats = post.ensure(
+            &self.device,
+            self.quality,
+            self.drawable_size,
+            self.anti_aliasing_requested,
+        );
         let ready = post.is_ready();
         if stats.created {
             logging::info(format!(
@@ -6778,7 +6801,7 @@ impl WgpuRenderer {
             let (scene_totals, pass_draws) = self.encode_scene_body(
                 &mut pass,
                 frame,
-                u8::from(self.refraction_region.is_some()),
+                u8::from(self.refraction_region.is_some() || self.anti_aliasing_requested),
             );
             totals = scene_totals;
             drop(pass);
@@ -6786,8 +6809,9 @@ impl WgpuRenderer {
                 active_timer.record_pass_draws(beginning_query, pass_draws);
             }
         }
-        let transparent = self.encode_refraction_transparency(encoder, frame, timer);
-        if self.refraction_region.is_some() {
+        post.encode_antialias(encoder, timer);
+        let transparent = self.encode_scene_overlays(encoder, frame, timer);
+        if self.refraction_region.is_some() || self.anti_aliasing_requested {
             totals.translucent_draws = transparent.translucent_draws;
         }
         totals.absorb(transparent);
@@ -6813,47 +6837,55 @@ impl WgpuRenderer {
         totals
     }
 
-    fn encode_refraction_transparency(
+    fn encode_scene_overlays(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         frame: &super::world::WorldFrame,
         timer: Option<&GpuTimer>,
     ) -> WorldDrawTotals {
-        let (Some(region), Some(post)) = (self.refraction_region, self.post.as_ref()) else {
+        let Some(post) = self.post.as_ref() else {
             return WorldDrawTotals::default();
         };
-        if let Some(snapshot) = self.refraction_snapshot.as_ref() {
+        let refraction = self
+            .refraction_snapshot
+            .as_ref()
+            .zip(self.refraction_region);
+        if let Some((snapshot, region)) = refraction {
             post.copy_opaque_scene(encoder, snapshot, region);
-            if let (Some(scene), Some(depth)) = (post.scene_view(), post.scene_depth_view()) {
-                let checkpoint = timer.map(GpuTimer::pass_checkpoint);
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("places-refraction-transparency"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: scene,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: depth,
-                        depth_ops: None,
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: timer
-                        .and_then(|value| value.pass_writes("refraction-transparency")),
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                let (transparent, draws) = self.encode_scene_body(&mut pass, frame, 2);
-                drop(pass);
-                if let (Some(active_timer), Some(beginning_query)) = (timer, checkpoint) {
-                    active_timer.record_pass_draws(beginning_query, draws);
-                }
-                return transparent;
+        }
+        if (refraction.is_some() || self.anti_aliasing_requested)
+            && let (Some(scene), Some(depth)) =
+                (post.resolved_scene_view(), post.scene_depth_view())
+        {
+            let checkpoint = timer.map(GpuTimer::pass_checkpoint);
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("places-refraction-transparency"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: scene,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth,
+                    depth_ops: None,
+                    stencil_ops: None,
+                }),
+                timestamp_writes: timer
+                    .and_then(|value| value.pass_writes("refraction-transparency")),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            let phase = if refraction.is_some() { 2 } else { 3 };
+            let (transparent, draws) = self.encode_scene_body(&mut pass, frame, phase);
+            drop(pass);
+            if let (Some(active_timer), Some(beginning_query)) = (timer, checkpoint) {
+                active_timer.record_pass_draws(beginning_query, draws);
             }
+            return transparent;
         }
         WorldDrawTotals::default()
     }
@@ -6936,7 +6968,7 @@ impl WgpuRenderer {
         let diagnostic_active = false;
         // The night sky paints the cleared background first; the world body
         // draws over it with depth testing, so a solid ceiling always hides it.
-        if phase != 2
+        if phase < 2
             && let Some((sky, sky_pipeline)) = self.scene_sky()
         {
             sky_pipeline.encode_scene(pass, sky, self.filtering);
@@ -6957,7 +6989,7 @@ impl WgpuRenderer {
             cull: self.culling,
         };
         totals = match phase {
-            2 => {
+            2 | 3 => {
                 let mut under_glass = WorldDrawTotals::default();
                 self.encode_globe_snow(
                     pass,
@@ -6969,12 +7001,12 @@ impl WgpuRenderer {
             }
             _ => pipeline.encode_opaque(pass, inputs),
         };
-        if phase == 2 {
+        if phase >= 2 {
             totals.translucent_draws = totals.visible_batches;
         }
         #[cfg(feature = "visual-diagnostics")]
         {
-            if phase != 2 {
+            if phase < 2 {
                 additional_draws =
                     additional_draws.saturating_add(self.encode_probe_visualization(
                         pass,

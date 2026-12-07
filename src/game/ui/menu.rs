@@ -511,8 +511,9 @@ fn settings_layout(
         entry.enabled = match setting.kind {
             SettingsRowKind::Value(SettingsValue::Reflections) => settings.lightmaps_enabled(),
             SettingsRowKind::Value(SettingsValue::Resolution) => {
-                display.mode != WindowMode::Fullscreen
+                settings.window_mode() != WindowMode::Borderless
             }
+            SettingsRowKind::Value(SettingsValue::Monitor) => false,
             SettingsRowKind::Value(_)
             | SettingsRowKind::Advanced
             | SettingsRowKind::Binding(_)
@@ -907,6 +908,10 @@ const fn volume_description(control: AudioVolume) -> &'static str {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "One exhaustive description table keeps every menu row's help next to its behavior."
+)]
 fn description(
     state: AppState,
     ui: &UiState,
@@ -957,6 +962,9 @@ fn description(
                     SettingsValue::GraphicsQuality => {
                         "Texture detail. Lighting preferences stay independent."
                     }
+                    SettingsValue::AntiAliasing => {
+                        "Smooth 3D edges before the visual style and UI are drawn."
+                    }
                     SettingsValue::Blood => {
                         "Dynamic blood marks and droplets. Turning off clears all existing effects."
                     }
@@ -975,11 +983,25 @@ fn description(
                     SettingsValue::RealCharacterSelfShadows => {
                         "Realtime body and mouth self shadows. Major performance hit; floor shadows stay enabled."
                     }
-                    SettingsValue::WindowMode => "Windowed or borderless fullscreen.",
-                    SettingsValue::Resolution if display.mode == WindowMode::Fullscreen => {
-                        "Fullscreen uses your display's size."
+                    SettingsValue::WindowMode => {
+                        "Windowed, borderless, or a monitor-reported fullscreen mode."
                     }
-                    SettingsValue::Resolution => "Window size. The game adapts to display scaling.",
+                    SettingsValue::Resolution
+                        if settings.window_mode() == WindowMode::Fullscreen =>
+                    {
+                        "Exclusive fullscreen mode reported by the active monitor."
+                    }
+                    SettingsValue::Resolution
+                        if settings.window_mode() == WindowMode::Borderless =>
+                    {
+                        "Borderless uses the active monitor's current mode."
+                    }
+                    SettingsValue::Resolution => {
+                        "Window size in logical pixels. The game adapts to display scaling."
+                    }
+                    SettingsValue::Monitor => {
+                        "The current display mode. The desktop mode is shown when it differs."
+                    }
                     SettingsValue::SpatialAudio => {
                         "Choose stereo speakers or measured headphone HRTF."
                     }
