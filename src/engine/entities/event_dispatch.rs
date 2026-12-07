@@ -30,6 +30,44 @@ impl TerminalDispatch {
 }
 
 impl EntityWorld {
+    pub(crate) fn dispatch_replica_travel(&mut self) {
+        for _ in 0..MAX_EVENTS_PER_TICK {
+            let Some((event, _)) = self.events.pop_dispatch() else {
+                break;
+            };
+            if !self.event_is_live(&event)
+                || event.actor != Some(crate::engine::ai::PLAYER_TARGET_HANDLE)
+            {
+                continue;
+            }
+            let requested_level = self
+                .match_event_bindings(&event)
+                .into_iter()
+                .flatten()
+                .filter_map(|slot| self.bindings_by_owner.get(&event.subject)?.get(slot))
+                .filter_map(|index| self.bindings.get(*index))
+                .filter(|binding| {
+                    !(binding.once && binding.fired) && binding.cooldown_remaining <= 0.0
+                })
+                .flat_map(|binding| &binding.actions)
+                .find_map(|action| {
+                    if let ActionDef::ChangeLevel { level } = action
+                        && self.permits_transition(level)
+                    {
+                        Some(level.clone())
+                    } else {
+                        None
+                    }
+                });
+            if let Some(target) = requested_level {
+                let _queued = Self::queue_level_transition(
+                    &mut self.commands,
+                    super::LevelTransition::Script(target),
+                );
+            }
+        }
+    }
+
     pub(super) fn clear_event_dispatch(&mut self) {
         self.events.clear();
         self.trigger_loops.clear();

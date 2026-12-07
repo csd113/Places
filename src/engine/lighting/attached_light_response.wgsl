@@ -61,5 +61,26 @@ fn flashlight_term(normal: vec3<f32>, receiver_normal: vec3<f32>, world_position
             }
         }
     }
+    // The peer's beam has no second shadow map. The shared static visibility
+    // trace still keeps it behind opaque architecture, so it follows the remote
+    // aim without leaking through walls.
+    let peer = dynamic_lights.remote_flashlight;
+    if (peer.outer_enabled.y > 0.5) {
+        let to_light = peer.position_range.xyz - world_position;
+        let distance = length(to_light);
+        if (distance > 1.0e-6 && distance < peer.position_range.w) {
+            let direction = to_light / distance;
+            let angular = dot(peer.direction_inner.xyz, -direction);
+            let cone = smoothstep(peer.outer_enabled.x, peer.direction_inner.w, angular);
+            let ndl = max(dot(normal, direction), 0.0);
+            if (cone > 0.0 && ndl > 0.0 &&
+                static_world_visible(world_position + normal * 0.001, peer.position_range.xyz)) {
+                let relative = distance / peer.position_range.w;
+                let window = max(1.0 - relative * relative * relative * relative, 0.0);
+                let falloff = window * window / (1.0 + distance * distance);
+                sum += peer.color_strength.rgb * peer.color_strength.w * cone * falloff * ndl;
+            }
+        }
+    }
     return sum;
 }

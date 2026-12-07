@@ -269,6 +269,22 @@ pub struct Checkpoint {
     open: bool,
 }
 
+/// The live cabin and leaf state needed to render a host-owned lift elsewhere.
+///
+/// This is not a checkpoint: `Moving` and `Loading` are retained so a late
+/// joiner observes the same phase as the host instead of restarting the ride.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MotionSnapshot {
+    pub id: String,
+    pub y: f32,
+    pub opening: f32,
+    pub phase: Phase,
+    pub at: usize,
+    pub target: usize,
+    pub obstructed: bool,
+}
+
 pub struct Elevator {
     pub def: ElevatorDef,
     pub y: f32,
@@ -577,6 +593,63 @@ impl Elevator {
             stop: self.at,
             open: self.phase == Phase::Open,
         })
+    }
+
+    /// Captures the live cabin pose, including an in-progress door or ride.
+    #[must_use]
+    pub fn motion_snapshot(&self) -> MotionSnapshot {
+        MotionSnapshot {
+            id: self.def.id.clone(),
+            y: self.y,
+            opening: self.opening,
+            phase: self.phase,
+            at: self.at,
+            target: self.target,
+            obstructed: self.obstructed,
+        }
+    }
+
+    /// Applies an authoritative live cabin pose without advancing the lift.
+    ///
+    /// A replica marks its departure as already sent so the local state machine
+    /// cannot originate a second ride from a host-owned snapshot.
+    /// # Errors
+    /// Rejects an identity or coordinate that this authored cabin cannot own.
+    pub fn restore_motion(&mut self, snapshot: &MotionSnapshot) -> Result<(), String> {
+        self.validate_motion(snapshot)?;
+        self.y = snapshot.y;
+        self.opening = snapshot.opening;
+        self.phase = snapshot.phase;
+        self.at = snapshot.at;
+        self.target = snapshot.target;
+        self.obstructed = snapshot.obstructed;
+        self.travel_elapsed = 0.0;
+        self.departure_sent = true;
+        Ok(())
+    }
+
+    pub(crate) fn validate_motion(&self, snapshot: &MotionSnapshot) -> Result<(), String> {
+        if snapshot.id != self.def.id
+            || !snapshot.y.is_finite()
+            || !snapshot.opening.is_finite()
+            || !(0.0..=1.0).contains(&snapshot.opening)
+            || self.def.stops.get(snapshot.at).is_none()
+            || self.def.stops.get(snapshot.target).is_none()
+            || snapshot.y.abs() > 10_000.0
+        {
+            return Err("Invalid authoritative elevator motion".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn matches_motion(&self, snapshot: &MotionSnapshot) -> bool {
+        self.def.id == snapshot.id
+            && self.y.to_bits() == snapshot.y.to_bits()
+            && self.opening.to_bits() == snapshot.opening.to_bits()
+            && self.phase == snapshot.phase
+            && self.at == snapshot.at
+            && self.target == snapshot.target
+            && self.obstructed == snapshot.obstructed
     }
     /// # Errors
     /// Rejects unknown identities and non-local landing records.

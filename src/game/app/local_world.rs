@@ -5,10 +5,12 @@ use crate::engine::entities::{SharedLight, SharedLighting};
 use crate::engine::level::LevelDef;
 use crate::engine::physics::SharedBody;
 use crate::game::multiplayer::{
-    Command, Role,
+    Command, Role, Session,
+    scene::{LevelScene, RemoteScene},
     shared_world::{Aim, Intent, MemberWorld, SharedItem, WorldFrame},
 };
 use glam::Vec3;
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 impl FrameLoop<'_> {
@@ -122,6 +124,8 @@ impl FrameLoop<'_> {
             .shared_member()
             .ok_or("The shared map was not installed")?
             .to_owned();
+        self.game
+            .set_replica_mechanisms(role == Role::Guest && !self.game.entities().has_horde());
         match role {
             Role::Host => {
                 if let Some(member) = self.multiplayer.world.members.get_mut(&member_id) {
@@ -156,6 +160,7 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn shared_departed_guest(&mut self) {
+        self.clear_remote_scene();
         self.multiplayer.horde_actions.clear();
         let was_resident = self
             .multiplayer
@@ -172,6 +177,7 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn clear_shared_guest_world(&mut self) {
+        self.game.set_replica_mechanisms(false);
         self.clear_local_horde_replica();
         if let Some(replica) = self.multiplayer.world.replica.take() {
             let _released = self.items.world.release_held_for_reset();
@@ -305,6 +311,261 @@ impl FrameLoop<'_> {
         Aim::new(self.game.player_position, self.game.view_direction())
     }
 
+    /// Sends a guest's aimed authored interaction to the host. Returns true
+    /// whenever this client is a guest, including while the shared baseline is
+    /// still arriving, so a local replica can never act twice.
+    pub(super) fn shared_guest_interaction(&mut self, index: usize) -> bool {
+        if self.shared_role() != Some(Role::Guest) {
+            return false;
+        }
+        let Some(member) = self.shared_member().map(str::to_owned) else {
+            return true;
+        };
+        if !self
+            .multiplayer
+            .session
+            .as_ref()
+            .and_then(Session::peer_visit)
+            .is_some_and(|visit| visit.is_here(&member))
+        {
+            return false;
+        }
+        let Some(target) = self
+            .game
+            .interactables()
+            .get(index)
+            .map(|item| item.id.clone())
+        else {
+            return true;
+        };
+        if self
+            .game
+            .entities()
+            .linked_elevator_destination(&target)
+            .is_some()
+        {
+            return false;
+        }
+        if !self.multiplayer.world.ready {
+            return true;
+        }
+        let intent = Intent::Interact {
+            target,
+            aim: self.local_aim(),
+        };
+        if self
+            .session_request(Command::WorldIntent { member, intent })
+            .is_err()
+        {
+            self.local_gameplay_error("Could not send the shared interaction".into());
+        }
+        true
+    }
+
+    fn host_guest_interaction(&mut self, member: &str, target: &str, aim: Aim) {
+        if self.shared_live_member() != Some(member) {
+            return;
+        }
+        if !self
+            .multiplayer
+            .session
+            .as_ref()
+            .and_then(|session| session.peer_pose(member))
+            .is_some_and(|peer| aim.matches(&peer))
+        {
+            return;
+        }
+        let Some((index, item)) = self
+            .game
+            .interactables()
+            .index_of(target)
+            .and_then(|index| {
+                self.game
+                    .interactables()
+                    .get(index)
+                    .map(|item| (index, item))
+            })
+        else {
+            return;
+        };
+        let Some(distance) = crate::engine::interact::target_distance(
+            aim.eye(),
+            aim.direction(),
+            item,
+            self.game.door_colliders(),
+        ) else {
+            return;
+        };
+        let carried = self
+            .multiplayer
+            .world
+            .members
+            .get(member)
+            .and_then(|layout| {
+                layout
+                    .items
+                    .values()
+                    .find(|prop| prop.holder == Some(Role::Guest))
+            })
+            .map(|prop| prop.native_key);
+        if self
+            .items
+            .world
+            .first_body_hit_excluding(aim.eye(), aim.direction(), distance, carried)
+            .is_some_and(|(_, hit)| hit < distance)
+        {
+            return;
+        }
+        let reachable = crate::engine::interact::nearest_target_indexed(
+            aim.eye(),
+            aim.direction(),
+            self.game.interactables().items(),
+            self.game.collision_index(),
+            self.game.walls(),
+            self.game.door_colliders(),
+        )
+        .and_then(|selected| self.game.interactables().get(selected))
+        .is_some_and(|selected| selected.id == item.id);
+        if !reachable {
+            return;
+        }
+        let Some(report) = self
+            .game
+            .entities_mut()
+            .dispatch_peer_interaction(index, aim.eye())
+        else {
+            return;
+        };
+        self.interaction_audio_feedback(index, &report);
+        self.trace_world("shared_guest_interaction");
+    }
+
+    /// Samples and sends the host's live level projection when the guest is
+    /// resident in the same authored level.
+    pub(super) fn sync_local_level_scene(&mut self) {
+        if self.shared_role() != Some(Role::Host) || self.game.entities().has_horde() {
+            return;
+        }
+        if self
+            .multiplayer
+            .last_scene
+            .is_some_and(|last| last.elapsed() < Duration::from_millis(50))
+        {
+            return;
+        }
+        let Some(member) = self.shared_live_member().map(str::to_owned) else {
+            return;
+        };
+        let Some(epoch) = self.multiplayer.world.guest_epoch() else {
+            return;
+        };
+        if self.multiplayer.world.guest.as_deref() != Some(member.as_str()) {
+            return;
+        }
+        let scene = match LevelScene::sample(self.game, self.renderer) {
+            Ok(scene) => scene,
+            Err(error) => {
+                self.local_gameplay_error(error);
+                return;
+            }
+        };
+        self.multiplayer.last_scene = Some(Instant::now());
+        if let Some(session) = &self.multiplayer.session {
+            session.share_scene(member, epoch, scene);
+        }
+    }
+
+    /// Applies a host scene only to the guest's matching level and visit. Any
+    /// older member or epoch is ignored before it can mutate the current map.
+    pub(super) fn apply_local_level_scene(&mut self, member: &str, epoch: u32, scene: &LevelScene) {
+        let peer_here = self
+            .multiplayer
+            .session
+            .as_ref()
+            .and_then(Session::peer_visit)
+            .is_some_and(|visit| visit.is_here(member));
+        if self.shared_role() != Some(Role::Guest)
+            || self.game.entities().has_horde()
+            || self.shared_live_member() != Some(member)
+            || self.multiplayer.world.local_epoch != epoch
+            || !peer_here
+            || !scene.valid()
+        {
+            return;
+        }
+        let local_travel_lift = self.game.guest_travel_lift().map(str::to_owned);
+        if let Err(error) = self.game.entities_mut().restore_remote_mechanisms(
+            scene.doors(),
+            scene.animated_doors(),
+            scene.elevators(),
+            local_travel_lift.as_deref(),
+        ) {
+            self.local_gameplay_error(error);
+            return;
+        }
+
+        let previous = self.multiplayer.remote_scene.take();
+        let mut spawned = previous
+            .as_ref()
+            .filter(|old| old.member == member && old.epoch == epoch)
+            .map_or_else(BTreeSet::new, |old| old.spawned.clone());
+        let mut live = BTreeSet::new();
+        for (id, model, texture, scale) in scene.dynamic_actors() {
+            let _inserted = live.insert(id.to_owned());
+            if spawned.contains(id) && self.renderer.has_runtime_character(id) {
+                continue;
+            }
+            if self.renderer.has_runtime_character(id) {
+                // A script or the local level build may have already created
+                // this actor. It is still host-owned while a guest is resident,
+                // so adopt it into the remote cleanup set.
+                let _adopted = spawned.insert(id.to_owned());
+                continue;
+            }
+            let initial = scene.actor_pose(id).unwrap_or((Vec3::ZERO, 0.0));
+            if let Err(error) = self.renderer.spawn_runtime_character(
+                id,
+                model,
+                initial.0.to_array(),
+                initial.1.to_degrees(),
+                scale,
+            ) {
+                crate::engine::logging::warn_once(
+                    format!("multiplayer-scene-spawn:{id}"),
+                    format!("The LAN scene could not spawn a remote actor: {error}"),
+                );
+                continue;
+            }
+            let _spawned = spawned.insert(id.to_owned());
+            if let Err(error) = self.renderer.set_runtime_character_texture(id, texture) {
+                crate::engine::logging::warn_once(
+                    format!("multiplayer-scene-texture:{id}"),
+                    format!("The LAN scene could not texture a remote actor: {error}"),
+                );
+            }
+        }
+        for id in spawned.difference(&live) {
+            let _removed = self.renderer.despawn_runtime_character(id);
+        }
+        spawned.retain(|id| live.contains(id));
+        self.multiplayer.remote_scene = Some(RemoteScene {
+            member: member.into(),
+            epoch,
+            frames: scene.frames(),
+            spawned,
+        });
+        self.shared_guest_ready();
+    }
+
+    pub(super) fn clear_remote_scene(&mut self) {
+        self.multiplayer.last_scene = None;
+        if let Some(mut remote) = self.multiplayer.remote_scene.take() {
+            for id in std::mem::take(&mut remote.spawned) {
+                let _removed = self.renderer.despawn_runtime_character(&id);
+            }
+        }
+    }
+
     pub(super) fn apply_shared_intent(&mut self, member: &str, intent: Intent) {
         if self.multiplayer.world.guest.as_deref() != Some(member) {
             return;
@@ -325,6 +586,9 @@ impl FrameLoop<'_> {
                 if self.guest_can_use_switch(member, slot, aim) {
                     self.host_switch(member, slot, Some(version));
                 }
+            }
+            Intent::Interact { target, aim } => {
+                self.host_guest_interaction(member, &target, aim);
             }
             Intent::Motion {
                 slot,
@@ -711,6 +975,7 @@ impl FrameLoop<'_> {
         if role != Role::Host {
             return;
         }
+        self.sync_local_level_scene();
         if let Some((member, epoch, frame)) = self.multiplayer.world.outgoing()
             && self
                 .session_request(Command::WorldState {

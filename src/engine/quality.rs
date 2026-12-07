@@ -646,6 +646,57 @@ impl ReflectionQuality {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AntiAliasing {
+    #[default]
+    Off,
+    Fxaa,
+    Smaa,
+}
+
+impl AntiAliasing {
+    #[must_use]
+    pub const fn enabled(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Fxaa => "FXAA",
+            Self::Smaa => "SMAA",
+        }
+    }
+
+    #[must_use]
+    pub const fn step(self, forward: bool) -> Self {
+        match (self, forward) {
+            (Self::Off, true) | (Self::Smaa, false) => Self::Fxaa,
+            (Self::Fxaa, true) | (Self::Off, false) => Self::Smaa,
+            (Self::Smaa, true) | (Self::Fxaa, false) => Self::Off,
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for AntiAliasing {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Saved {
+            Legacy(bool),
+            Mode(String),
+        }
+        Ok(match Saved::deserialize(deserializer)? {
+            Saved::Legacy(true) => Self::Fxaa,
+            Saved::Mode(name) if name == "fxaa" => Self::Fxaa,
+            Saved::Mode(name) if name == "smaa" => Self::Smaa,
+            Saved::Legacy(false) | Saved::Mode(_) => Self::Off,
+        })
+    }
+}
+
 /// The effective graphics settings as one comparable value.
 ///
 /// The game loop needs to answer one question every frame: *is the
@@ -672,7 +723,7 @@ pub struct GraphicsSpec {
     /// Whether the emissive/bloom chain runs.
     pub bloom: bool,
     /// Whether the scene receives FXAA before the visual style and UI.
-    pub anti_aliasing: bool,
+    pub anti_aliasing: AntiAliasing,
     /// The lightmap atlas quality the level's variant must provide.
     pub lightmaps: LightmapQuality,
     /// Whether probe cubemaps and the planar mirror exist.
@@ -686,7 +737,7 @@ impl GraphicsSpec {
         lighting: QualityLevel::DEFAULT,
         filtering: "high",
         bloom: true,
-        anti_aliasing: false,
+        anti_aliasing: AntiAliasing::Off,
         lightmaps: LightmapQuality::DEFAULT,
         reflections: ReflectionQuality::DEFAULT,
     };

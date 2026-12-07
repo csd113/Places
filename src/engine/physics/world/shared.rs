@@ -345,13 +345,57 @@ impl ItemWorld {
         if self.shared_body_clear(key, state) {
             return self.apply_shared_body(key, state, false);
         }
-        if self.apply_shared_body(key, state.at_rest(), true)
-            && let Some(runtime) = &mut self.runtime
-        {
-            let _inserted = runtime.shared_releases.insert(key);
-            true
+        let applied = self.apply_shared_body(key, state.at_rest(), true);
+        if applied {
+            self.clear_shared_replica(key);
+            if let Some(runtime) = &mut self.runtime {
+                let _inserted = runtime.shared_releases.insert(key);
+            }
+        }
+        applied
+    }
+
+    /// Advances the render-only pose of every remote-held kinematic prop.
+    /// Authority, collision and the solver remain at the latest received pose.
+    pub(crate) fn smooth_remote_visuals(&mut self, delta: f32) {
+        let Some(runtime) = self.runtime.as_mut() else {
+            return;
+        };
+        let step = if delta.is_finite() {
+            delta.clamp(0.0, 0.1)
         } else {
-            false
+            0.0
+        };
+        if step <= 0.0 {
+            return;
+        }
+        let weight = 1.0 - (-step / 0.045).exp();
+        for entry in runtime.entries.values_mut() {
+            let Some(target) = entry.replica_target else {
+                continue;
+            };
+            let Some(mut visual) = entry.replica_render else {
+                continue;
+            };
+            if visual.position.distance_squared(target.position) > 4.0 {
+                entry.replica_render = Some(target);
+                continue;
+            }
+            visual = visual.interpolate(target, weight, entry.interpolation_center);
+            entry.replica_render = Some(visual);
+        }
+    }
+
+    /// Clears only the visual smoothing state; the solver/collider pose stays
+    /// at its last authoritative value.
+    pub(crate) fn clear_shared_replica(&mut self, key: u64) {
+        if let Some(entry) = self
+            .runtime
+            .as_mut()
+            .and_then(|runtime| runtime.entries.get_mut(&key))
+        {
+            entry.replica_render = None;
+            entry.replica_target = None;
         }
     }
     pub(crate) fn sample_shared_body(&self, key: u64) -> Option<SharedBody> {
@@ -411,6 +455,18 @@ impl ItemWorld {
         let Some(model) = runtime.entries.get_mut(&key) else {
             return false;
         };
+        if replica {
+            let snap = model
+                .replica_render
+                .is_none_or(|visual| visual.position.distance_squared(target.position) > 4.0);
+            if snap {
+                model.replica_render = Some(target);
+            }
+            model.replica_target = Some(target);
+        } else {
+            model.replica_render = None;
+            model.replica_target = None;
+        }
         let Some(body) = runtime.world.bodies.get_mut(handle) else {
             return false;
         };

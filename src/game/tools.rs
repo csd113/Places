@@ -19,6 +19,16 @@ enum SelectedTool {
     Pistol,
 }
 
+/// The camera-owned tool a remote observer can attach to the peer mannequin.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum EquippedTool {
+    #[default]
+    Holstered,
+    Crowbar,
+    Pistol,
+}
+
 #[derive(Default)]
 pub(super) struct PlayerTools {
     serial: Option<(u64, u64)>,
@@ -187,6 +197,19 @@ impl Game {
         self.tools.selected == SelectedTool::Crowbar
             && !self.player_is_dead()
             && self.form_model().is_none()
+    }
+
+    /// The current inventory selection after reconciliation, for replication.
+    pub(crate) fn equipped_tool(&mut self) -> EquippedTool {
+        self.reconcile_tools();
+        if self.player_is_dead() || self.form_model().is_some() {
+            return EquippedTool::Holstered;
+        }
+        match self.tools.selected {
+            SelectedTool::Holstered => EquippedTool::Holstered,
+            SelectedTool::Crowbar => EquippedTool::Crowbar,
+            SelectedTool::Pistol => EquippedTool::Pistol,
+        }
     }
 
     pub fn tool_ready(&mut self) -> bool {
