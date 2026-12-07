@@ -41,11 +41,11 @@ use glam::Vec3;
 use sdl3::event::{Event, WindowEvent};
 use sdl3::keyboard::Keycode;
 use sdl3::mouse::{MouseButton, MouseWheelDirection};
-use sdl3::video::{Display, FullscreenType, Window};
+use sdl3::video::{Display, DisplayMode, FullscreenType, Window};
 use sdl3::{EventPump, Sdl, VideoSubsystem};
 
 use bench::Bench;
-use display::DisplayStatus;
+use display::{DisplayModeInfo, DisplayStatus};
 use game::{AppState, CollisionWorld, Game};
 use input::{InputHandler, MenuNavEvent, ScriptedHold, keycode_to_str, parse_move_script};
 use render::{DrawableSize, GraphicsTransition, Renderer, Vertex};
@@ -224,10 +224,78 @@ fn usable_display_bounds(display: Display) -> (u32, u32) {
 ///
 /// `(0, 0)` when the backend cannot report it; the Display screen then shows
 /// "Follows Display" instead of a stale number.
-fn display_bounds(display: Display) -> (u32, u32) {
-    display
-        .get_bounds()
-        .map_or((0, 0), |rect| (rect.width(), rect.height()))
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "SDL reports positive pixel dimensions and a finite refresh; the value is clamped before conversion."
+)]
+fn display_mode_info(mode: DisplayMode) -> Option<DisplayModeInfo> {
+    let width = u32::try_from(mode.w).ok().filter(|width| *width > 0)?;
+    let height = u32::try_from(mode.h).ok().filter(|height| *height > 0)?;
+    let refresh = (f64::from(mode.refresh_rate) * 1000.0).round();
+    let refresh_millihz = if refresh.is_finite() && refresh > 0.0_f64 {
+        refresh.clamp(0.0, f64::from(u32::MAX)) as u32
+    } else {
+        0
+    };
+    Some(DisplayModeInfo::new(width, height, refresh_millihz))
+}
+
+fn find_display_mode(modes: &[DisplayMode], target: DisplayModeInfo) -> Option<DisplayMode> {
+    modes
+        .iter()
+        .copied()
+        .find(|mode| display_mode_info(*mode) == Some(target))
+}
+
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "Logical dimensions are checked and clamped before conversion."
+)]
+fn logical_mode_size(mode: DisplayMode) -> Option<(u32, u32)> {
+    let mode_info = display_mode_info(mode)?;
+    let density = f64::from(mode.pixel_density);
+    let scale = if density.is_finite() && density > 0.0_f64 {
+        density
+    } else {
+        1.0_f64
+    };
+    let logical = |edge| {
+        (f64::from(edge) / scale)
+            .round()
+            .clamp(1.0, f64::from(u32::MAX)) as u32
+    };
+    Some((logical(mode_info.width), logical(mode_info.height)))
+}
+
+fn select_exclusive_mode(
+    display: Display,
+    saved: Option<(u32, u32, u32)>,
+) -> Result<(DisplayMode, DisplayModeInfo), String> {
+    let modes = display.get_fullscreen_modes().unwrap_or_default();
+    let current = display.get_mode().ok().and_then(display_mode_info);
+    let reported = modes
+        .iter()
+        .copied()
+        .filter_map(display_mode_info)
+        .collect::<Vec<_>>();
+    let selected = display::select_fullscreen_mode(&reported, saved, current)
+        .ok_or("The active monitor reports no fullscreen mode")?;
+    if let Some(mode) = find_display_mode(&modes, selected) {
+        return Ok((mode, selected));
+    }
+    if let Ok(mode) = display.get_mode()
+        && display_mode_info(mode) == Some(selected)
+    {
+        return Ok((mode, selected));
+    }
+    Err(format!(
+        "The active monitor no longer reports {}",
+        selected.label()
+    ))
 }
 
 /// The window's display, falling back to the primary one.
@@ -242,14 +310,38 @@ fn window_display(window: &Window, video: &VideoSubsystem) -> Option<Display> {
         .ok()
 }
 
+fn apply_exclusive_mode(
+    window: &mut Window,
+    video: &VideoSubsystem,
+    settings: &mut Settings,
+) -> Result<(), String> {
+    let display = window_display(window, video).ok_or("Cannot identify the active display")?;
+    let (mode, selected) = select_exclusive_mode(display, settings.fullscreen_mode())?;
+    window
+        .set_display_mode(Some(mode))
+        .map_err(|error| format!("Cannot select {}: {error}", selected.label()))?;
+    window
+        .set_fullscreen(true)
+        .map_err(|error| format!("Cannot enter exclusive fullscreen: {error}"))?;
+    let selected_identity = (selected.width, selected.height, selected.refresh_millihz);
+    if settings.fullscreen_mode() != Some(selected_identity) {
+        settings.adopt_fullscreen_mode(
+            selected_identity.0,
+            selected_identity.1,
+            selected_identity.2,
+        );
+    }
+    Ok(())
+}
+
 /// Creates the game window from the effective display settings.
 ///
 /// The window opens at the saved windowed resolution ([`crate::game::settings::DEFAULT_WINDOW_WIDTH`]
 /// x [`crate::game::settings::DEFAULT_WINDOW_HEIGHT`] on a fresh install), reduced to
-/// fit the active display's work area when necessary, or as borderless
-/// fullscreen when that is the selected mode. `high_pixel_density` keeps the
-/// drawable at the Retina backing scale; the renderer reads the pixel size,
-/// never the logical size.
+/// fit the active display's work area when necessary, as borderless fullscreen,
+/// or as the selected exclusive mode. `high_pixel_density` keeps the drawable
+/// at the Retina backing scale; the renderer reads the pixel size, never the
+/// logical size.
 ///
 /// A size that had to be reduced to fit is adopted back into `settings` (and
 /// therefore persisted and shown in Display), so the menu and the window never
@@ -270,19 +362,33 @@ fn create_window(video: &VideoSubsystem, settings: &mut Settings) -> Result<Wind
         ));
     }
 
+    let mode = settings.window_mode();
     let mut builder = video.window("Places", width, height);
     let _configured_position_centered =
         builder.position_centered().resizable().high_pixel_density();
-    if settings.window_mode() == WindowMode::Fullscreen {
-        // A window asked for fullscreen without an explicit display mode is
-        // borderless desktop fullscreen.
+    if mode == WindowMode::Borderless {
         let _configured_fullscreen = builder.fullscreen();
     }
-    let window = builder
+    let mut window = builder
         .build()
         .map_err(|e| format!("Failed to create window: {e}"))?;
+    if mode == WindowMode::Fullscreen
+        && let Err(exclusive_error) = apply_exclusive_mode(&mut window, video, settings)
+    {
+        logging::warn(format!(
+            "[display] could not restore exclusive fullscreen: {exclusive_error}"
+        ));
+        window
+            .set_display_mode(None::<DisplayMode>)
+            .map_err(|error| error.to_string())?;
+        window
+            .set_fullscreen(false)
+            .map_err(|error| error.to_string())?;
+        let _changed = settings.set_window_mode(WindowMode::Windowed);
+        settings.clear_pending_window();
+    }
 
-    if settings.window_mode() == WindowMode::Fullscreen {
+    if mode.covers_display() {
         // SDL3 applies window state asynchronously: the fullscreen request made
         // through the builder is finalized after the window exists, so the boot
         // frame, the drawable the renderer configures and a first-frame capture
@@ -302,7 +408,7 @@ fn create_window(video: &VideoSubsystem, settings: &mut Settings) -> Result<Wind
     }
 
     let actual = window.size();
-    if settings.window_mode() == WindowMode::Windowed
+    if mode == WindowMode::Windowed
         && actual.0 > 0
         && actual.1 > 0
         && actual != settings.window_size()
@@ -571,10 +677,11 @@ fn apply_spawn_override(
 
 /// Opens one screen on the first frame for a capture, from `PLACES_SCREEN`.
 ///
-/// Developer diagnostic like `PLACES_PAUSE`: `settings`, `graphics` or
-/// `advanced` (the Graphics page with the Advanced group expanded) opens that
-/// screen so the one-shot capture can show it without a keyboard. Inert unless
-/// the variable names a screen; it changes nothing about how a screen draws.
+/// Developer diagnostic like `PLACES_PAUSE`: `settings`, `graphics`, `display`
+/// or `advanced` (the Graphics page with the Advanced group expanded) opens
+/// that screen so the one-shot capture can show it without a keyboard. Inert
+/// unless the variable names a screen; it changes nothing about how a screen
+/// draws.
 fn apply_screen_request(game: &mut Game, ui_state: &mut UiState) {
     let Ok(request) = std::env::var("PLACES_SCREEN") else {
         return;
@@ -588,6 +695,10 @@ fn apply_screen_request(game: &mut Game, ui_state: &mut UiState) {
         "graphics" | "advanced" => {
             ui_state.settings_page = SettingsPage::Graphics;
             ui_state.advanced_expanded = request.trim().eq_ignore_ascii_case("advanced");
+            game.set_app_state(AppState::Settings);
+        }
+        "display" => {
+            ui_state.settings_page = SettingsPage::Display;
             game.set_app_state(AppState::Settings);
         }
         _ => {}
@@ -653,6 +764,7 @@ struct PendingCommit {
     physical: Option<item_runtime::PreparedItems>,
     intent: LoadIntent,
     lease: loading::PreparedLease,
+    transport: Option<std::sync::Arc<crate::engine::lighting::transport::TransportScene>>,
 }
 
 /// Where startup is in bringing up the first world.
@@ -673,6 +785,26 @@ struct PresentationState {
     pending_scene: Option<u64>,
 }
 
+#[derive(Clone, Copy)]
+struct DisplayRestore {
+    mode: WindowMode,
+    window_size: (u32, u32),
+    position: (i32, i32),
+    display_id: u32,
+    fullscreen: Option<DisplayModeInfo>,
+}
+
+struct DisplayConfirmation {
+    restore: DisplayRestore,
+    expires: Instant,
+}
+
+const DISPLAY_CONFIRM_SECONDS: u32 = 10;
+
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "These independent window, input and display flags describe separate runtime states; folding them into enums would not simplify the frame loop."
+)]
 struct FrameLoop<'a> {
     checkpoints: checkpoints::Session,
     campaign: crate::game::campaign::CampaignSave,
@@ -719,6 +851,8 @@ struct FrameLoop<'a> {
     /// What the windowing backend reports: actual window state, used by the
     /// Display screen and refreshed once per frame.
     display_status: &'a mut DisplayStatus,
+    display_refresh_due: bool,
+    display_confirmation: Option<DisplayConfirmation>,
     /// True on the frame a windowed size was just applied, so the size read
     /// back from the backend is not mistaken for a player resize.
     window_apply_in_flight: bool,
@@ -1057,6 +1191,7 @@ impl FrameLoop<'_> {
         // frame; it is two enum checks when nothing is in flight.
         self.refresh_graphics_status_hint();
         self.refresh_display_status();
+        self.update_display_confirmation();
         self.reconcile_console();
         self.reconcile_local_chat();
         self.sync_menu_pointer();
@@ -1971,11 +2106,35 @@ impl FrameLoop<'_> {
     /// already resident, leaving the player, camera and pause state untouched.
     fn apply_pending_settings(&mut self) {
         let apply = self.settings.take_pending_apply();
-        if apply.window
-            && let Err(error) = self.apply_window_settings()
-        {
-            self.ui_state
-                .set_status(format!("Could not change the window: {error}"), true);
+        if apply.window {
+            let previous = self.display_restore();
+            let requested = self.settings.window_mode();
+            let fullscreen_changed = requested == WindowMode::Fullscreen
+                && previous.mode == WindowMode::Fullscreen
+                && previous.fullscreen
+                    != self
+                        .settings
+                        .fullscreen_mode()
+                        .map(|(width, height, refresh)| {
+                            DisplayModeInfo::new(width, height, refresh)
+                        });
+            let should_confirm = (requested != previous.mode
+                && (requested.covers_display() || previous.mode.covers_display()))
+                || fullscreen_changed;
+            match self.apply_window_settings() {
+                Ok(()) => {
+                    if should_confirm {
+                        self.begin_display_confirmation(previous);
+                    } else {
+                        self.save_settings();
+                    }
+                }
+                Err(error) => {
+                    let _restored = self.restore_display(previous);
+                    self.ui_state
+                        .set_status(format!("Could not change the window: {error}"), true);
+                }
+            }
         }
         if apply.audio {
             self.renderer.set_visual_style(
@@ -2116,6 +2275,8 @@ impl FrameLoop<'_> {
             .set_real_character_self_shadows(self.settings.real_character_self_shadows);
         self.renderer
             .set_bloom_enabled(self.settings.bloom_enabled());
+        self.renderer
+            .set_anti_aliasing(self.settings.anti_aliasing_enabled());
         self.renderer
             .set_texture_filtering(self.settings.texture_filtering_preset());
     }
@@ -2399,24 +2560,49 @@ impl FrameLoop<'_> {
     /// adopted back into the settings, so restoring from fullscreen always
     /// lands on a usable window and the menu shows the real one.
     fn apply_window_settings(&mut self) -> Result<(), String> {
-        if self.settings.window_mode() == WindowMode::Fullscreen {
-            // SDL3 has one fullscreen boolean; with no display mode set it is
-            // borderless desktop fullscreen, the mode Places uses.
-            return self
-                .window
-                .set_fullscreen(true)
-                .map_err(|error| error.to_string());
-        }
-        self.window
-            .set_fullscreen(false)
-            .map_err(|error| error.to_string())?;
-        let requested = self.settings.window_size();
-        let fitted = display::fit_window_to_bounds(requested, self.display_status.usable_bounds);
-        self.window
-            .set_size(fitted.0, fitted.1)
-            .map_err(|error| error.to_string())?;
-        if fitted != requested {
-            self.settings.adopt_window_size(fitted.0, fitted.1);
+        let mode = self.settings.window_mode();
+        match mode {
+            WindowMode::Windowed => {
+                let was_fullscreen = self.window.fullscreen_state() != FullscreenType::Off;
+                self.window
+                    .set_fullscreen(false)
+                    .map_err(|error| error.to_string())?;
+                if was_fullscreen && !self.window.sync() {
+                    return Err("The window did not exit fullscreen".to_string());
+                }
+                self.window
+                    .set_display_mode(None::<DisplayMode>)
+                    .map_err(|error| error.to_string())?;
+                let requested = self.settings.window_size();
+                let fitted =
+                    display::fit_window_to_bounds(requested, self.display_status.usable_bounds);
+                self.window
+                    .set_size(fitted.0, fitted.1)
+                    .map_err(|error| error.to_string())?;
+                if was_fullscreen && !self.window.sync() {
+                    return Err("The window did not finish resizing".to_string());
+                }
+                if fitted != requested {
+                    self.settings.adopt_window_size(fitted.0, fitted.1);
+                }
+            }
+            WindowMode::Borderless => {
+                self.window
+                    .set_fullscreen(false)
+                    .map_err(|error| error.to_string())?;
+                self.window
+                    .set_display_mode(None::<DisplayMode>)
+                    .map_err(|error| error.to_string())?;
+                self.window
+                    .set_fullscreen(true)
+                    .map_err(|error| error.to_string())?;
+            }
+            WindowMode::Fullscreen => {
+                self.window
+                    .set_fullscreen(false)
+                    .map_err(|error| error.to_string())?;
+                apply_exclusive_mode(self.window, self.video_subsystem, self.settings)?;
+            }
         }
         // The backend may report the pre-apply size for a frame; do not mistake
         // that for a player resize (see `refresh_display_status`).
@@ -2424,22 +2610,62 @@ impl FrameLoop<'_> {
         Ok(())
     }
 
+    fn refresh_display_modes(&mut self, display: Option<Display>, display_id: u32) {
+        let Some(active_display) = display else {
+            self.display_status.display_id = 0;
+            self.display_status.desktop_mode = None;
+            self.display_status.modes.clear();
+            self.display_status.logical_modes.clear();
+            return;
+        };
+        self.display_status.display_id = display_id;
+        let desktop = active_display.get_mode().ok();
+        let modes = active_display.get_fullscreen_modes().unwrap_or_default();
+        self.display_status.desktop_mode = desktop.and_then(display_mode_info);
+        self.display_status.modes = modes
+            .iter()
+            .copied()
+            .filter_map(display_mode_info)
+            .collect();
+        self.display_status.logical_modes = modes
+            .into_iter()
+            .chain(desktop)
+            .filter_map(logical_mode_size)
+            .collect();
+        if logging::verbose() {
+            let mode_list = self
+                .display_status
+                .modes
+                .iter()
+                .map(|reported| reported.label())
+                .collect::<Vec<_>>()
+                .join(", ");
+            logging::info(format!(
+                "[display] monitor {display_id} desktop {} modes [{mode_list}]",
+                self.display_status
+                    .desktop_mode
+                    .map_or_else(|| "unknown".to_string(), DisplayModeInfo::label),
+            ));
+        }
+    }
+
     /// Refreshes the actual window/display state the Display screen reports.
     ///
     /// The backend is the source of truth: a fullscreen request the platform
-    /// refused, a manual window resize and a monitor or backing-scale change all
-    /// show up here (and a manual resize is adopted into the settings, so the
-    /// menu and the persisted configuration follow the real window).
+    /// refused, a manual window resize, a monitor move and a display or
+    /// backing-scale change all show up here (and a manual resize is adopted
+    /// into the settings, so the menu and the persisted configuration follow
+    /// the real window).
     fn refresh_display_status(&mut self) {
         let mode = match self.window.fullscreen_state() {
             FullscreenType::Off => WindowMode::Windowed,
-            // SDL3 has no separate desktop-fullscreen flag: a borderless
-            // desktop fullscreen window reports `True`, while the crate's
-            // `Desktop` variant tests a flag bit SDL3 uses for
-            // `SDL_WINDOW_MODAL`, so it is never produced. Places only ever
-            // requests borderless desktop fullscreen, so `Off` vs not-`Off` is
-            // exact.
-            FullscreenType::True | FullscreenType::Desktop => WindowMode::Fullscreen,
+            FullscreenType::True | FullscreenType::Desktop => {
+                if self.window.display_mode().is_some() {
+                    WindowMode::Fullscreen
+                } else {
+                    WindowMode::Borderless
+                }
+            }
         };
         let window_size = self.window.size();
         if mode == WindowMode::Windowed
@@ -2453,21 +2679,39 @@ impl FrameLoop<'_> {
         }
         self.window_apply_in_flight = false;
         let display = window_display(self.window, self.video_subsystem);
+        let display_id = display.map_or(0, |handle| handle.to_ll().0);
+        let previous_id = self.display_status.display_id;
+        let display_changed = previous_id != 0 && previous_id != display_id;
+        if self.display_refresh_due || previous_id != display_id {
+            self.display_refresh_due = false;
+            self.refresh_display_modes(display, display_id);
+        }
         let usable_bounds = display.map_or((0, 0), usable_display_bounds);
-        let desktop_size = display.map_or((0, 0), display_bounds);
-        self.display_status.mode = mode;
-        self.display_status.window_size = window_size;
         self.display_status.usable_bounds = if usable_bounds == (0, 0) {
             self.display_status.usable_bounds
         } else {
             usable_bounds
         };
-        self.display_status.desktop_size = desktop_size;
+        if display_changed && self.display_confirmation.is_some() {
+            self.revert_display_mode();
+        } else if display_changed
+            && self.settings.window_mode() == WindowMode::Fullscreen
+            && let Err(error) = self.apply_window_settings()
+        {
+            logging::warn(format!(
+                "[display] the moved window could not enter its fullscreen mode: {error}"
+            ));
+            let _changed = self.settings.set_window_mode(WindowMode::Windowed);
+        }
+        self.display_status.mode = mode;
+        self.display_status.window_size = window_size;
+        self.display_status.active_mode = self.window.display_mode().and_then(display_mode_info);
 
         // Report the logical and drawable sizes (and their ratio) once per
         // change when telemetry is on: this is the line that proves the
         // renderer is using Retina pixels rather than the logical window size.
         let (drawable_width, drawable_height) = self.window.size_in_pixels();
+        self.display_status.drawable_size = (drawable_width, drawable_height);
         let logged = (
             window_size.0,
             window_size.1,
@@ -2480,11 +2724,12 @@ impl FrameLoop<'_> {
                 "window_size_observed",
                 self.load_generation,
                 &serde_json::json!({"logical":[window_size.0,window_size.1],
-                    "drawable":[drawable_width,drawable_height]})
+                    "drawable":[drawable_width,drawable_height],
+                    "mode": mode.name()})
                 .to_string(),
             );
             logging::info(format!(
-                "[window] logical {}x{} | drawable {}x{} pixels | backing scale {:.1}x{}",
+                "[window] logical {}x{} | drawable {}x{} pixels | backing scale {:.1} | {}",
                 window_size.0,
                 window_size.1,
                 drawable_width,
@@ -2494,12 +2739,151 @@ impl FrameLoop<'_> {
                 } else {
                     f64::from(drawable_width) / f64::from(window_size.0)
                 },
-                if mode == WindowMode::Fullscreen {
-                    " | fullscreen"
-                } else {
-                    ""
-                }
+                mode.label(),
             ));
+        }
+    }
+
+    fn display_restore(&self) -> DisplayRestore {
+        DisplayRestore {
+            mode: self.display_status.mode,
+            window_size: if self.display_status.mode == WindowMode::Windowed {
+                self.display_status.window_size
+            } else {
+                self.settings.window_size()
+            },
+            position: self.window.position(),
+            display_id: self.display_status.display_id,
+            fullscreen: if self.display_status.mode == WindowMode::Fullscreen {
+                self.display_status.active_mode
+            } else {
+                self.settings
+                    .fullscreen_mode()
+                    .map(|(w, h, hz)| DisplayModeInfo::new(w, h, hz))
+            },
+        }
+    }
+
+    fn begin_display_confirmation(&mut self, restore: DisplayRestore) {
+        let expires = Instant::now()
+            .checked_add(std::time::Duration::from_secs(u64::from(
+                DISPLAY_CONFIRM_SECONDS,
+            )))
+            .unwrap_or_else(Instant::now);
+        self.display_confirmation = Some(DisplayConfirmation { restore, expires });
+        logging::info(format!(
+            "[display] confirming {} from {}",
+            self.settings.window_mode().label(),
+            restore.mode.label()
+        ));
+    }
+
+    fn confirm_display_mode(&mut self) {
+        let Some(confirmation) = self.display_confirmation.as_ref() else {
+            return;
+        };
+        if !self.window.sync() || Instant::now() >= confirmation.expires {
+            self.revert_display_mode();
+            return;
+        }
+        let monitor_matches = self
+            .window
+            .get_display()
+            .is_ok_and(|display| display.to_ll().0 == confirmation.restore.display_id);
+        let fullscreen = self.window.fullscreen_state() != FullscreenType::Off;
+        let selected = self.window.display_mode().and_then(display_mode_info);
+        let mode_matches = match self.settings.window_mode() {
+            WindowMode::Windowed => {
+                !fullscreen && self.window.size() == self.settings.window_size()
+            }
+            WindowMode::Borderless => fullscreen && selected.is_none(),
+            WindowMode::Fullscreen => {
+                fullscreen
+                    && selected.map(|mode| (mode.width, mode.height, mode.refresh_millihz))
+                        == self.settings.fullscreen_mode()
+            }
+        };
+        if monitor_matches && mode_matches {
+            self.display_confirmation = None;
+            logging::info("[display] fullscreen change confirmed by input");
+            self.save_settings();
+        } else {
+            self.revert_display_mode();
+        }
+    }
+
+    fn revert_display_mode(&mut self) {
+        let Some(confirmation) = self.display_confirmation.take() else {
+            return;
+        };
+        logging::info("[display] fullscreen change not confirmed; restoring previous mode");
+        if self.restore_display(confirmation.restore) {
+            self.ui_state
+                .set_status("Previous display mode restored", false);
+        }
+    }
+
+    fn restore_display(&mut self, restore: DisplayRestore) -> bool {
+        let original_display = self
+            .video_subsystem
+            .displays()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|display| display.to_ll().0 == restore.display_id);
+        let fallback_display = window_display(self.window, self.video_subsystem);
+        if let Some(display) = original_display.or(fallback_display) {
+            self.display_status.usable_bounds = usable_display_bounds(display);
+        }
+        let mode = if original_display.is_some() {
+            restore.mode
+        } else {
+            WindowMode::Windowed
+        };
+        let _changed = self.settings.set_window_mode(mode);
+        self.settings
+            .adopt_window_size(restore.window_size.0, restore.window_size.1);
+        let (width, height, refresh) = restore.fullscreen.map_or((0, 0, 0), |exclusive| {
+            (exclusive.width, exclusive.height, exclusive.refresh_millihz)
+        });
+        self.settings.adopt_fullscreen_mode(width, height, refresh);
+
+        let _exited = self.window.set_fullscreen(false);
+        let _synced = self.window.sync();
+        if original_display.is_some() {
+            let _positioned = self
+                .window
+                .set_position(restore.position.0.into(), restore.position.1.into());
+        }
+        let result = self.apply_window_settings();
+        self.settings.clear_pending_window();
+        match result {
+            Ok(()) => {
+                self.save_settings();
+                original_display.is_some()
+            }
+            Err(error) => {
+                let _fallback_changed = self.settings.set_window_mode(WindowMode::Windowed);
+                let fallback = self.apply_window_settings();
+                self.settings.clear_pending_window();
+                if fallback.is_ok() {
+                    self.save_settings();
+                }
+                self.ui_state.set_status(
+                    format!("Could not restore the previous display mode: {error}"),
+                    true,
+                );
+                false
+            }
+        }
+    }
+
+    fn update_display_confirmation(&mut self) {
+        if self
+            .display_confirmation
+            .as_ref()
+            .is_some_and(|confirmation| Instant::now() >= confirmation.expires)
+        {
+            self.revert_display_mode();
         }
     }
 
@@ -3054,12 +3438,24 @@ impl FrameLoop<'_> {
     }
 
     fn handle_menu_window_event(&mut self, event: &Event) -> bool {
+        if let Event::Display {
+            timestamp: _,
+            display: _,
+            display_event: _,
+        } = event
+        {
+            self.display_refresh_due = true;
+            return true;
+        }
         if let Event::Window {
             win_event,
             timestamp: _,
             window_id: _,
         } = event
         {
+            if matches!(win_event, WindowEvent::DisplayChanged(_)) {
+                self.display_refresh_due = true;
+            }
             if matches!(win_event, WindowEvent::FocusLost | WindowEvent::FocusGained) {
                 self.items
                     .input
@@ -3090,9 +3486,42 @@ impl FrameLoop<'_> {
         false
     }
 
+    const fn display_input_confirms(event: &Event) -> bool {
+        matches!(
+            event,
+            Event::KeyDown {
+                timestamp: _,
+                window_id: _,
+                keycode: _,
+                scancode: _,
+                keymod: _,
+                repeat: false,
+                which: _,
+                raw: _,
+            } | Event::MouseButtonDown {
+                timestamp: _,
+                window_id: _,
+                which: _,
+                mouse_btn: _,
+                clicks: _,
+                x: _,
+                y: _,
+            }
+        )
+    }
+
     /// Handles one SDL event; returns `false` when the pump should stop.
     fn handle_event(&mut self, event: &Event) -> bool {
         self.observe_item_mouse(event);
+        self.update_display_confirmation();
+        if self.display_confirmation.is_some() && Self::display_input_confirms(event) {
+            if input::pressed_key(event) == Some(Keycode::Escape) {
+                self.revert_display_mode();
+            } else {
+                self.confirm_display_mode();
+            }
+            return true;
+        }
         if self.release_local_roster(event) {
             return true;
         }
@@ -3441,10 +3870,7 @@ impl FrameLoop<'_> {
                         let label = crate::game::settings::action_label(action);
                         self.ui_state
                             .set_status(format!("Bound {label} to [{key_str}]"), false);
-                        if let Err(error) = self.settings.save() {
-                            self.ui_state
-                                .set_status(settings_save_problem(&error), true);
-                        }
+                        self.save_settings();
                     }
                     Err(err) => {
                         self.ui_state.set_status(err, true);
@@ -3646,6 +4072,9 @@ impl FrameLoop<'_> {
 
     /// Persists settings after a change, surfacing a failure to the player.
     fn save_settings(&mut self) {
+        if self.settings.window_apply_pending() || self.display_confirmation.is_some() {
+            return;
+        }
         self.update_local_game_description();
         if let Err(error) = self.settings.save() {
             self.ui_state
@@ -4311,7 +4740,7 @@ impl FrameLoop<'_> {
                     }
                     self.renderer.set_prepared_geometry(geometry);
                     self.renderer.set_prepared_caustics(caustics);
-                    self.renderer.set_prepared_transport(transport);
+                    self.renderer.set_prepared_transport(transport.clone());
                     let campaign = self.take_resume_binding();
                     self.pending_commit = Some(PendingCommit {
                         cargo,
@@ -4326,6 +4755,7 @@ impl FrameLoop<'_> {
                         physical,
                         intent,
                         lease,
+                        transport,
                     });
                     if let Err(error) = self.notify_upload() {
                         self.fatal_error = Some(error);
@@ -4890,14 +5320,23 @@ impl FrameLoop<'_> {
         })
     }
 
-    fn install_resumed_game(&mut self, resumed: Option<Box<Game>>, collision: CollisionWorld) {
+    fn install_resumed_game(
+        &mut self,
+        resumed: Option<Box<Game>>,
+        collision: CollisionWorld,
+        transport: Option<&crate::engine::lighting::transport::TransportScene>,
+    ) {
         if let Some(candidate) = resumed {
             *self.game = *candidate;
         } else {
             self.game
                 .reset_level(*self.spawn_pos, *self.spawn_yaw, collision);
         }
+        if let Some(scene) = transport {
+            self.game.entities_mut().fit_elevator_call_stations(scene);
+        }
         self.console_runtime.adopt_world_reset_counters(self.game);
+        self.elevator_arrival = None;
     }
     fn install_checkpoint_presentation(
         &mut self,
@@ -5010,6 +5449,7 @@ impl FrameLoop<'_> {
             physical,
             intent,
             lease,
+            transport,
         } = pending;
         self.elevator_cargo = cargo;
         if !matches!(intent, LoadIntent::Graphics) {
@@ -5043,8 +5483,7 @@ impl FrameLoop<'_> {
             install_timer.step("dynamic-content");
             *self.spawn_pos = game::spawn_position(&loaded.level);
             *self.spawn_yaw = loaded.level.spawn.yaw_degrees.to_radians();
-            self.install_resumed_game(resumed, collision);
-            self.elevator_arrival = None;
+            self.install_resumed_game(resumed, collision, transport.as_deref());
             self.sync_mechanisms();
             if let Some(binding) = campaign {
                 self.game
@@ -6168,6 +6607,10 @@ fn log_ready_catalog(manager: &loader::LevelManager) {
     perf::startup_mark("asset catalog");
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "The player constructor initializes the frame loop once; splitting it would separate fields from their ownership setup."
+)]
 fn run_player(
     interrupted: bool,
     multiplayer: game::multiplayer::LocalMultiplayer,
@@ -6243,6 +6686,8 @@ fn run_player(
         spawn_yaw: &mut spawn_yaw,
         current_level: &mut current_level,
         display_status: &mut display_status,
+        display_refresh_due: true,
+        display_confirmation: None,
         window_apply_in_flight: false,
         last_logged_window: (0, 0, 0, 0),
         window_focused: true,

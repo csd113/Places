@@ -74,6 +74,7 @@ pub const POST_PRESENT_FRAGMENT_ENTRY: &str = "fs_present";
 pub const POST_PRESENT_RAW_FRAGMENT_ENTRY: &str = "fs_present_raw";
 /// Name of the bloom blur fragment entry point.
 pub const POST_BLUR_FRAGMENT_ENTRY: &str = "fs_blur";
+pub const POST_FXAA_FRAGMENT_ENTRY: &str = "fs_fxaa";
 
 /// Preserve display values on a raw surface; only an sRGB surface needs the
 /// decode that cancels its hardware encode.
@@ -348,6 +349,7 @@ struct PostPipelines {
     present: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
     prefilter: wgpu::RenderPipeline,
+    fxaa: wgpu::RenderPipeline,
 }
 
 impl PostPipelines {
@@ -411,6 +413,14 @@ impl PostPipelines {
                 &layouts.blur,
                 POST_BLUR_FRAGMENT_ENTRY,
                 BLOOM_FORMAT,
+            ),
+            fxaa: build_pass_pipeline(
+                device,
+                "places-wgpu-fxaa",
+                &shader,
+                &layouts.present,
+                POST_FXAA_FRAGMENT_ENTRY,
+                SCENE_FORMAT,
             ),
         }
     }
@@ -499,6 +509,10 @@ struct PostTargets {
     /// Horizontal-blur scratch destination.
     _blur_b_texture: wgpu::Texture,
     blur_b_view: wgpu::TextureView,
+    /// Resolved scene edges, sampled by the resolve and present copies.
+    aa_texture: Option<wgpu::Texture>,
+    aa_view: Option<wgpu::TextureView>,
+    aa_bind: Option<wgpu::BindGroup>,
     /// The tone-mapped, display-space image the UI blends into: the backend's
     /// equivalent of the reference's default framebuffer, so the HUD blends in
     /// raw display space before the final sRGB encode.
@@ -547,6 +561,7 @@ pub struct PostProcess {
     post_uniforms: Vec<wgpu::Buffer>,
     uploaded_params: [PostParams; 2],
     surface_format: wgpu::TextureFormat,
+    anti_aliasing: bool,
     targets: Option<PostTargets>,
 }
 
@@ -641,6 +656,7 @@ impl PostProcess {
             post_uniforms,
             uploaded_params,
             surface_format,
+            anti_aliasing: false,
             targets: None,
         }
     }
@@ -690,6 +706,7 @@ impl PostProcess {
         device: &wgpu::Device,
         level: QualityLevel,
         drawable: DrawableSize,
+        anti_aliasing: bool,
     ) -> PostTargetStats {
         let (scene, bloom, presented) = target_sizes(level, drawable);
         if scene.is_empty() || presented.is_empty() {
@@ -701,9 +718,11 @@ impl PostProcess {
                 created: false,
             };
         }
-        if self.targets.as_ref().is_some_and(|targets| {
-            targets.scene_size == scene && targets.presented_size == presented
-        }) {
+        if self.anti_aliasing == anti_aliasing
+            && self.targets.as_ref().is_some_and(|targets| {
+                targets.scene_size == scene && targets.presented_size == presented
+            })
+        {
             return PostTargetStats {
                 scene,
                 bloom,
@@ -711,7 +730,8 @@ impl PostProcess {
                 created: false,
             };
         }
-        self.targets = Some(self.create_targets(device, scene, bloom, presented));
+        self.anti_aliasing = anti_aliasing;
+        self.targets = Some(self.create_targets(device, scene, bloom, presented, anti_aliasing));
         PostTargetStats {
             scene,
             bloom,
@@ -736,7 +756,11 @@ impl PostProcess {
             return;
         };
         let ([x, y], extent) = region;
-        let mut source = targets.scene_texture.as_image_copy();
+        let mut source = targets
+            .aa_texture
+            .as_ref()
+            .unwrap_or(&targets.scene_texture)
+            .as_image_copy();
         let mut destination = snapshot.color.as_image_copy();
         source.origin = wgpu::Origin3d { x, y, z: 0 };
         destination.origin = source.origin;
@@ -757,6 +781,12 @@ impl PostProcess {
     #[must_use]
     pub fn scene_view(&self) -> Option<&wgpu::TextureView> {
         self.targets.as_ref().map(|targets| &targets.scene_view)
+    }
+
+    pub fn resolved_scene_view(&self) -> Option<&wgpu::TextureView> {
+        self.targets
+            .as_ref()
+            .map(|targets| targets.aa_view.as_ref().unwrap_or(&targets.scene_view))
     }
 
     /// The scene depth target, for the world body's main pass and, through
@@ -845,6 +875,27 @@ impl PostProcess {
             &targets.blur_a_view,
             &self.pipelines.blur,
             &targets.blur_v_bind,
+            &self.quad_buffer,
+            timer,
+        );
+    }
+
+    /// Resolves scene edges into the anti-aliased source, when enabled.
+    ///
+    /// A no-op when the setting is off or the targets do not exist.
+    pub fn encode_antialias(&self, encoder: &mut wgpu::CommandEncoder, timer: Option<&GpuTimer>) {
+        let Some(targets) = self.targets.as_ref() else {
+            return;
+        };
+        let (Some(view), Some(bind)) = (&targets.aa_view, &targets.aa_bind) else {
+            return;
+        };
+        encode_fullscreen(
+            encoder,
+            "places-wgpu-fxaa",
+            view,
+            &self.pipelines.fxaa,
+            bind,
             &self.quad_buffer,
             timer,
         );
@@ -1134,13 +1185,37 @@ impl PostProcess {
         (prefilter_size, prefilter_bind)
     }
 
+    fn optional_aa_target(
+        device: &wgpu::Device,
+        scene_size: DrawableSize,
+        enabled: bool,
+        usage: wgpu::TextureUsages,
+    ) -> (Option<wgpu::Texture>, Option<wgpu::TextureView>) {
+        if !enabled {
+            return (None, None);
+        }
+        let (texture, view) = create_target_texture(
+            device,
+            "places-wgpu-fxaa",
+            scene_size,
+            SCENE_FORMAT,
+            usage | wgpu::TextureUsages::COPY_SRC,
+        );
+        (Some(texture), Some(view))
+    }
+
     /// Creates the whole size-dependent target set and its bindings.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "One size-dependent target set is created and bound as a unit so no half-rebuilt state can be observed."
+    )]
     fn create_targets(
         &self,
         device: &wgpu::Device,
         scene_size: DrawableSize,
         bloom_size: DrawableSize,
         presented_size: DrawableSize,
+        anti_aliasing: bool,
     ) -> PostTargets {
         let attachment =
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
@@ -1165,6 +1240,9 @@ impl PostProcess {
             EMISSIVE_FORMAT,
             attachment,
         );
+        let (aa_texture, aa_view) =
+            Self::optional_aa_target(device, scene_size, anti_aliasing, attachment);
+        let source_view = aa_view.as_ref().unwrap_or(&scene_view);
         let bloom_target =
             |label| create_target_texture(device, label, bloom_size, BLOOM_FORMAT, attachment);
         let (scratch_texture, scratch_view) = bloom_target("places-wgpu-bloom-a");
@@ -1200,8 +1278,11 @@ impl PostProcess {
         let resolve_binds = self
             .post_uniforms
             .iter()
-            .map(|params| self.resolve_bind(device, &scene_view, &scratch_view, params))
+            .map(|params| self.resolve_bind(device, source_view, &scratch_view, params))
             .collect();
+        let aa_bind = aa_view
+            .as_ref()
+            .map(|_| self.present_bind(device, &scene_view));
         let (presented_texture, presented_view) = create_target_texture(
             device,
             "places-wgpu-presented",
@@ -1209,7 +1290,7 @@ impl PostProcess {
             PRESENTED_FORMAT,
             attachment,
         );
-        let present_bind = self.present_bind(device, &scene_view);
+        let present_bind = self.present_bind(device, source_view);
         let presented_present_bind = self.present_bind(device, &presented_view);
         PostTargets {
             scene_texture,
@@ -1218,6 +1299,9 @@ impl PostProcess {
             depth_view,
             _emissive_texture: emissive_texture,
             emissive_view,
+            aa_texture,
+            aa_view,
+            aa_bind,
             _blur_a_texture: scratch_texture,
             blur_a_view: scratch_view,
             _blur_b_texture: bloom_texture,

@@ -4,7 +4,7 @@
 use super::ui_view_projection;
 use crate::engine::render::DrawableSize;
 use crate::game::AppState;
-use crate::game::display::{COMMON_WINDOW_SIZES, DisplayStatus};
+use crate::game::display::DisplayStatus;
 use crate::game::settings::{Settings, WindowMode};
 use crate::game::ui::{UiGeometryCache, UiState, build_ui_geometry, menu_layout};
 use glam::Vec3;
@@ -29,15 +29,16 @@ fn menu_backdrop_reaches_drawable_edges_without_moving_content_or_hits() {
     let mut cache = UiGeometryCache::new();
     for mode in [WindowMode::Windowed, WindowMode::Fullscreen] {
         display.mode = mode;
-        for (width, height) in COMMON_WINDOW_SIZES.into_iter().chain([
+        for (width, height) in [
             (480, 272),
+            (1920, 1080),
             (3440, 1440),
             (5120, 1440),
             (720, 1280),
             (1201, 801),
             (1921, 1081),
             (2880, 1800),
-        ]) {
+        ] {
             let drawable = DrawableSize::new(width, height);
             let viewport = drawable.ui_viewport();
             let projection = ui_view_projection(drawable);

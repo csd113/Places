@@ -1,8 +1,9 @@
 //! Authored passenger-lift meshes. Gameplay remains the only transform owner.
 use super::dynamic::{DynamicId, DynamicScene, SpawnOrientation};
 use crate::engine::elevator::{
-    CABIN_DOOR_Z, DOOR_BUTTON_GLYPH, DOOR_LEAF_SEAL, Elevator, ElevatorDef, LANDING_DOOR_Z,
-    MODEL_IDS, Stop, door_button_height, door_leaf_x,
+    CABIN_DOOR_Z, CALL_STATION_X, CALL_STATION_Y, DOOR_BUTTON_GLYPH, DOOR_LEAF_SEAL, Elevator,
+    ElevatorDef, LANDING_DOOR_Z, MODEL_IDS, Stop, door_button_height, door_leaf_x,
+    landing_wall_depth,
 };
 use crate::engine::gltf::{PropModel, PropSubmesh, PropVertex};
 use crate::engine::lighting::attached_lights::DynamicLight;
@@ -30,51 +31,50 @@ const FASCIA_FRONT: f32 = 0.020;
 const FASCIA_TOP: f32 = 2.55;
 // Keep the back face just inside the opaque support to avoid a coplanar draw.
 const MOUNT_INSET: f32 = 0.001;
+const CALL_STATION_BACK: f32 = -0.110;
+const CALL_STATION_LEFT: f32 = -1.061;
+const CALL_STATION_RIGHT: f32 = -0.859;
+const CALL_STATION_BOTTOM: f32 = 0.979;
+const CALL_STATION_TOP: f32 = 1.181;
+const SEARCH_START: f32 = -0.35;
 
 #[derive(Clone, Copy)]
-struct IndicatorMount {
+struct FrameMount {
     y_shift: f32,
     depth: f32,
+    call_depth: f32,
 }
 
-impl IndicatorMount {
+impl FrameMount {
     fn fit(elevator: &ElevatorDef, floor: f32, scene: Option<&TransportScene>) -> Self {
-        scene
-            .and_then(|transport| Self::wall_depth(elevator, floor, transport))
-            .map_or(
-                Self {
-                    y_shift: FASCIA_TOP - INDICATOR_TOP,
-                    depth: FASCIA_FRONT,
-                },
-                |depth| Self {
-                    y_shift: 0.0,
-                    depth,
-                },
-            )
+        let indicator = scene.and_then(|transport| Self::wall_depth(elevator, floor, transport));
+        let call_depth = scene
+            .and_then(|transport| {
+                landing_wall_depth(elevator, floor, CALL_STATION_X, CALL_STATION_Y, transport)
+            })
+            .unwrap_or(0.0);
+        indicator.map_or(
+            Self {
+                y_shift: FASCIA_TOP - INDICATOR_TOP,
+                depth: FASCIA_FRONT,
+                call_depth,
+            },
+            |depth| Self {
+                y_shift: 0.0,
+                depth,
+                call_depth,
+            },
+        )
     }
 
     fn wall_depth(elevator: &ElevatorDef, floor: f32, scene: &TransportScene) -> Option<f32> {
         // Search in the same clear landing air used by the light receiver.
         // The support must cover the footprint above the door, including at
         // rotated landings and the shaped facade saved by editor placement.
-        const SEARCH_START: f32 = -0.35;
-        let (sin, cos) = elevator.rotation_degrees.to_radians().sin_cos();
-        let inward = Vec3::new(sin, 0.0, cos);
         let mut nearest = FASCIA_FRONT;
         let mut furthest = SEARCH_START;
         for (x, y) in [(-0.10, 2.415), (0.10, 2.415), (-0.10, 2.565), (0.10, 2.565)] {
-            let origin = elevator.point(x, floor + y, SEARCH_START);
-            let (distance, index) = scene.intersect(origin.into(), inward.into())?;
-            let hit = scene.hit_triangle(index)?;
-            if Vec3::from(hit.normal).dot(inward) > -0.99 {
-                return None;
-            }
-            let depth = elevator
-                .local(inward.mul_add(Vec3::splat(distance), origin))
-                .z;
-            if depth > FASCIA_FRONT + MOUNT_INSET {
-                return None;
-            }
+            let depth = landing_wall_depth(elevator, floor, x, y, scene)?;
             nearest = nearest.min(depth);
             furthest = furthest.max(depth);
         }
@@ -83,22 +83,32 @@ impl IndicatorMount {
 
     fn apply(self, frame: &mut PropModel) {
         let depth_shift = self.depth + MOUNT_INSET - INDICATOR_BACK;
+        let call_shift = self.call_depth + MOUNT_INSET - CALL_STATION_BACK;
         for vertex in &mut frame.vertices {
             let [x, y, z] = vertex.pos;
             if x.abs() <= 0.11 && (2.40..=2.58).contains(&y) && z < 0.0 {
                 vertex.pos = [x, y + self.y_shift, z + depth_shift];
+            } else if (CALL_STATION_LEFT..=CALL_STATION_RIGHT).contains(&x)
+                && (CALL_STATION_BOTTOM..=CALL_STATION_TOP).contains(&y)
+                && z < 0.0
+            {
+                vertex.pos[2] += call_shift;
             }
         }
     }
 
-    const fn identity(self) -> [u32; 2] {
-        [self.y_shift.to_bits(), self.depth.to_bits()]
+    const fn identity(self) -> [u32; 3] {
+        [
+            self.y_shift.to_bits(),
+            self.depth.to_bits(),
+            self.call_depth.to_bits(),
+        ]
     }
 }
 
 struct Models {
     cabins: Vec<Option<PropModel>>,
-    frames: Vec<([u32; 2], PropModel)>,
+    frames: Vec<([u32; 3], PropModel)>,
     frame_slots: Vec<Option<usize>>,
     leaf: PropModel,
 }
@@ -123,7 +133,7 @@ impl Models {
             return Err("Missing manufactured elevator part".into());
         };
         let mut cabins = Vec::with_capacity(elevator.stops.len());
-        let mut frames: Vec<([u32; 2], PropModel)> = Vec::new();
+        let mut frames: Vec<([u32; 3], PropModel)> = Vec::new();
         let mut frame_slots = Vec::with_capacity(elevator.stops.len());
         for (landing, stop) in elevator.stops.iter().enumerate() {
             if !stop.is_landing() {
@@ -138,7 +148,7 @@ impl Models {
                 landing,
                 elevator.disabled_basement,
             )?));
-            let mount = IndicatorMount::fit(elevator, stop.y, scene);
+            let mount = FrameMount::fit(elevator, stop.y, scene);
             let key = mount.identity();
             let frame_slot = frames
                 .iter()
