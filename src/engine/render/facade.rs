@@ -26,7 +26,7 @@ use super::{RenderCamera, SurfaceKind, Vertex};
 use crate::engine::level::LevelDef;
 use crate::engine::loader::{LoadedLevel, RawImage};
 use crate::engine::props::PropAssetStats;
-use crate::engine::quality::{LightmapQuality, QualityLevel, ReflectionQuality};
+use crate::engine::quality::{AntiAliasing, LightmapQuality, QualityLevel, ReflectionQuality};
 use crate::engine::scene::LocomotionSnapshot;
 
 /// CPU-only packed world plan. Construction creates no GPU resources; worker
@@ -133,6 +133,11 @@ impl Renderer {
     /// Sets the renderer-neutral handheld spotlight; invalid values are refused.
     pub fn set_flashlight(&mut self, light: Option<super::common::Flashlight>) -> bool {
         self.renderer.set_flashlight(light)
+    }
+
+    /// Sets the peer's visible beam; invalid values are refused.
+    pub fn set_remote_flashlight(&mut self, light: Option<super::common::Flashlight>) -> bool {
+        self.renderer.set_remote_flashlight(light)
     }
 
     /// Shared scene visibility for resolving a handheld origin against nearby geometry.
@@ -442,7 +447,7 @@ impl Renderer {
     ///
     /// The gate applies at the next frame's post settings, before the visual
     /// style and UI composition. No world resources are rebuilt.
-    pub const fn set_anti_aliasing(&mut self, enabled: bool) {
+    pub const fn set_anti_aliasing(&mut self, enabled: AntiAliasing) {
         self.renderer.set_anti_aliasing(enabled);
     }
 
@@ -942,6 +947,12 @@ impl Renderer {
             .spawn_runtime_character(instance_id, model, position, yaw_degrees, scale)
     }
 
+    /// Whether a runtime actor with this id is already resident.
+    #[must_use]
+    pub fn has_runtime_character(&self, instance_id: &str) -> bool {
+        self.renderer.has_runtime_character(instance_id)
+    }
+
     /// Removes a runtime actor; true when one existed.
     ///
     /// The GPU side is rebuilt by the next [`Self::sync_characters`].
@@ -1095,6 +1106,10 @@ impl Renderer {
     #[must_use]
     pub fn character_has_clip(&self, id: &str, clip: &str) -> bool {
         self.renderer.character_has_clip(id, clip)
+    }
+
+    pub(crate) fn character_clip_progress(&self, id: &str, clip: &str) -> Option<f32> {
+        self.renderer.character_clip_progress(id, clip)
     }
 
     pub(crate) fn character_clip_time(&self, id: &str, clip: &str) -> Option<f32> {

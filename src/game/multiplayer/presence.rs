@@ -1,6 +1,6 @@
 //! Session-only presentation of the remote mannequin and recent chat.
 
-use super::play::{ChatText, Peer, PeerPose, PeerVisit};
+use super::play::{ChatText, Peer, PeerPose, PeerVisit, Pose};
 use super::session::Role;
 use super::wave::{Actor, PeerWave};
 use crate::engine::collision::{PLAYER_HEIGHT, ray_aabb_entry};
@@ -11,6 +11,7 @@ use crate::engine::props::TWO_ARM_WAVE;
 use crate::engine::render::{DrawableSize, RenderCamera, Renderer, Vertex};
 use crate::game::player_colour::PlayerColour;
 use crate::game::player_model::MannequinFit;
+use crate::game::tools::EquippedTool;
 use crate::game::{Game, settings::KeyBindings, ui, world_labels};
 use glam::{Quat, Vec3};
 use sdl3::keyboard::Keycode;
@@ -26,6 +27,8 @@ const CHAT_STEP: f32 = 8.0;
 const CHAT_SCALE: f32 = 0.7;
 const CHAT_COOLDOWN: Duration = Duration::from_millis(350);
 const STALE_POSE: Duration = Duration::from_millis(750);
+const REMOTE_TOOL_KEY: u64 = u64::MAX - 3000;
+const CROWBAR_MODEL: &str = "shared/tools/crowbar.glb";
 
 #[derive(Default)]
 pub(in crate::game) struct Presence {
@@ -37,6 +40,9 @@ pub(in crate::game) struct Presence {
     last_message: Option<Instant>,
     messages: VecDeque<ChatLine>,
     avatar: Option<Avatar>,
+    tool_key: Option<u64>,
+    tool_model: Option<&'static str>,
+    remote_flashlight: Option<crate::engine::render::Flashlight>,
     wave_view_reset: Option<u64>,
     avatar_frame_at: Option<Instant>,
     spawn_failed: bool,
@@ -63,6 +69,7 @@ struct Avatar {
     feet: Vec3,
     yaw: f32,
     actor: Actor,
+    tool: EquippedTool,
 }
 
 impl Presence {
@@ -78,7 +85,77 @@ impl Presence {
 
     pub(in crate::game) fn clear(&mut self, renderer: &mut Renderer) {
         self.remove_avatar(renderer);
+        self.remove_tool(renderer);
         *self = Self::default();
+    }
+
+    #[must_use]
+    pub(in crate::game) const fn remote_flashlight(
+        &self,
+    ) -> Option<crate::engine::render::Flashlight> {
+        self.remote_flashlight
+    }
+
+    /// Attaches the peer's third-person inventory model to the live hand
+    /// socket. The model is a world attachment, never the local first-person
+    /// tool view and never a second physical prop.
+    pub(in crate::game) fn sync_tool(&mut self, renderer: &mut Renderer) {
+        let Some(avatar) = &self.avatar else {
+            self.remove_tool(renderer);
+            return;
+        };
+        let (model, grip) = match avatar.tool {
+            EquippedTool::Crowbar => (
+                CROWBAR_MODEL,
+                glam::Mat4::from_translation(Vec3::new(0.0, 0.055, 0.012)).mul_mat4(
+                    &glam::Mat4::from_quat(glam::Quat::from_rotation_z(
+                        -std::f32::consts::FRAC_PI_2,
+                    )),
+                ),
+            ),
+            EquippedTool::Pistol => (
+                crate::engine::rules::pistol::NPC_MODEL,
+                glam::Mat4::from_translation(Vec3::new(0.0, 0.061, 0.0)).mul_mat4(
+                    &glam::Mat4::from_quat(glam::Quat::from_rotation_z(
+                        -std::f32::consts::FRAC_PI_2,
+                    )),
+                ),
+            ),
+            EquippedTool::Holstered => {
+                self.remove_tool(renderer);
+                return;
+            }
+        };
+        if self.tool_model != Some(model) {
+            self.remove_tool(renderer);
+        }
+        let Some(hand) = renderer.character_socket_transform(MODEL, "hand.R") else {
+            self.remove_tool(renderer);
+            return;
+        };
+        let world_grip = hand.mul_mat4(&grip);
+        let (scale, rotation, position) = world_grip.to_scale_rotation_translation();
+        let key = self.tool_key.unwrap_or(REMOTE_TOOL_KEY);
+        if self.tool_model.is_none() {
+            if !renderer.spawn_runtime_model(key, model, position.to_array(), 0.0, scale.x) {
+                crate::engine::logging::warn_once(
+                    "multiplayer-remote-tool",
+                    "The remote third-person tool could not be created",
+                );
+                self.tool_model = Some(model);
+                return;
+            }
+            self.tool_key = Some(key);
+            self.tool_model = Some(model);
+        }
+        let _posed = renderer.set_runtime_model_pose(key, position.to_array(), rotation.to_array());
+    }
+
+    fn remove_tool(&mut self, renderer: &mut Renderer) {
+        if let Some(key) = self.tool_key.take() {
+            let _removed = renderer.despawn_runtime_model(key);
+        }
+        self.tool_model = None;
     }
 
     pub(in crate::game) fn local_colour(&self, saved: PlayerColour) -> PlayerColour {
@@ -242,9 +319,15 @@ impl Presence {
             .filter(|(_, current)| current.received.elapsed() < STALE_POSE)
         else {
             self.remove_avatar(renderer);
+            self.remote_flashlight = None;
             return;
         };
         let colour = peer.remote_colour;
+        self.remote_flashlight = current
+            .pose
+            .flashlight()
+            .then(|| remote_flashlight(current.pose));
+        let tool = current.pose.tool();
         let now = Instant::now();
         let frame_time = self
             .avatar_frame_at
@@ -269,6 +352,9 @@ impl Presence {
                     }
                 }
             }
+        }
+        if let Some(avatar) = &mut self.avatar {
+            avatar.tool = tool;
         }
         if self.avatar.is_some() {
             if reset_changed || !waves_active {
@@ -297,6 +383,8 @@ impl Presence {
         if self.avatar.take().is_some() {
             let _removed = renderer.despawn_runtime_character(MODEL);
         }
+        self.remove_tool(renderer);
+        self.remote_flashlight = None;
         self.spawn_failed = false;
         self.name_visible = false;
         self.avatar_frame_at = None;
@@ -392,6 +480,7 @@ impl Avatar {
             feet,
             yaw,
             actor: current.actor,
+            tool: current.pose.tool(),
         })
     }
 
@@ -414,6 +503,13 @@ impl Avatar {
         let _clock = renderer.set_runtime_character_frame_delta(MODEL, delta);
         renderer.set_runtime_character_pose(MODEL, position.to_array(), rotation.to_array())
     }
+}
+
+fn remote_flashlight(pose: Pose) -> crate::engine::render::Flashlight {
+    let eye = pose.eye();
+    let direction = pose.view_direction();
+    let right = Vec3::new(pose.yaw().cos(), 0.0, pose.yaw().sin());
+    crate::engine::lighting::flashlight::camera_attached_light(eye, direction, right, |_, _| 1.0)
 }
 
 fn aimed_at_avatar(camera: RenderCamera, feet: Vec3, head_y: f32) -> Option<(Vec3, f32)> {

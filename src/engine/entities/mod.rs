@@ -1256,6 +1256,7 @@ impl EntityWorld {
                 handle,
                 Renderable {
                     model: prop.model.clone(),
+                    character_texture: None,
                     material: None,
                     visible: true,
                     shadow_only: prop.shadow_only,
@@ -1319,6 +1320,7 @@ impl EntityWorld {
                 handle,
                 Renderable {
                     model: String::new(),
+                    character_texture: None,
                     material: def.material.clone(),
                     visible: true,
                     shadow_only: false,
@@ -2735,6 +2737,40 @@ impl EntityWorld {
             report.lights_toggled = report.lights_toggled.saturating_add(1);
         }
         Some(report)
+    }
+
+    pub(crate) fn dispatch_peer_interaction(
+        &mut self,
+        target: usize,
+        origin: Vec3,
+    ) -> Option<DispatchReport> {
+        let queued = self.commands.len();
+        let report = self.dispatch_interaction_from(Some(target), Some(origin));
+        let mut index = 0_usize;
+        self.commands.retain(|command| {
+            index = index.saturating_add(1);
+            index <= queued
+                || !matches!(
+                    command,
+                    WorldCommand::PlayerHealth { action: _ }
+                        | WorldCommand::PlayerForm { model: _, scale: _ }
+                        | WorldCommand::SaveCheckpoint { name: _ }
+                        | WorldCommand::ResumeCheckpoint
+                        | WorldCommand::ChangeLevel(_)
+                        | WorldCommand::EndRun {
+                            won: _,
+                            title: _,
+                            detail: _
+                        }
+                        | WorldCommand::ShowMessage { title: _, lines: _ }
+                        | WorldCommand::ShowConversation {
+                            actors: _,
+                            title: _,
+                            line: _
+                        }
+                )
+        });
+        report
     }
 
     /// Runs one ordered batch of actions programmatically.
@@ -4293,6 +4329,7 @@ impl EntityWorld {
             handle,
             Renderable {
                 model: spawn_template.model.clone(),
+                character_texture: spawn_template.character_texture.clone(),
                 material: None,
                 visible: true,
                 shadow_only: spawn_template.shadow_only,
@@ -4487,6 +4524,26 @@ impl EntityWorld {
     #[must_use]
     pub fn instance_id_of(&self, handle: EntityHandle) -> Option<&str> {
         self.id_of(handle)
+    }
+
+    /// Model, optional character texture, scale and dynamic membership for an
+    /// entity id. A replica needs this only when it must spawn a runtime actor
+    /// that does not exist in its own level world.
+    #[must_use]
+    pub fn render_identity(&self, instance_id: &str) -> Option<(&str, Option<&str>, f32, bool)> {
+        let handle = self.handle_of(instance_id)?;
+        let renderable = self.components.renderables.get(handle)?;
+        let scale = self
+            .components
+            .transforms
+            .get(handle)
+            .map_or(1.0, |transform| transform.scale);
+        Some((
+            renderable.model.as_str(),
+            renderable.character_texture.as_deref(),
+            scale,
+            self.live_spawns.contains(&handle),
+        ))
     }
 
     // ---- tick ----------------------------------------------------------

@@ -17,18 +17,12 @@ pub(super) const fn pause_action(state: &LocalHostStatus) -> &'static str {
     match state {
         LocalHostStatus::Open | LocalHostStatus::Hosting(_) => "Close Local Multiplayer",
         LocalHostStatus::Joining | LocalHostStatus::Guest(_) => "Leave Local Multiplayer",
-        LocalHostStatus::Closed | LocalHostStatus::Stopped(_) | LocalHostStatus::Offline(_) => {
-            "Open Map to Local Multiplayer"
-        }
+        LocalHostStatus::Closed | LocalHostStatus::Stopped(_) => "Open Map to Local Multiplayer",
     }
 }
 
-pub(super) const fn resume_action(state: &LocalHostStatus) -> &'static str {
-    if matches!(state, LocalHostStatus::Offline(_)) {
-        "Resume Offline"
-    } else {
-        "Resume"
-    }
+pub(super) const fn resume_action(_state: &LocalHostStatus) -> &'static str {
+    "Resume"
 }
 
 pub(super) fn dialog_layout(layout: &mut MenuLayout, join: &JoinDialog) {
@@ -62,10 +56,10 @@ pub(super) fn dialog_geometry(
         JoinStage::Consent { offer, retention } => {
             let detail = match retention {
                 DownloadRetention::Keep => {
-                    format!("Save {} in your Places Levels folder?", mb(offer.bytes))
+                    format!("Save whole map? All linked levels, {}", mb(offer.bytes))
                 }
                 DownloadRetention::Session => {
-                    format!("Download {} for this session?", mb(offer.bytes))
+                    format!("Download whole map? All linked levels, {}", mb(offer.bytes))
                 }
             };
             panel(&mut vertices, "DOWNLOAD MAP?", &detail, false);
@@ -219,7 +213,7 @@ pub(super) fn draw_session_status(
             );
         }
         LocalHostStatus::Joining => draw_status(vertices, "Waiting for the local host", false),
-        LocalHostStatus::Stopped(message) | LocalHostStatus::Offline(message) => {
+        LocalHostStatus::Stopped(message) => {
             draw_status(vertices, message, true);
         }
         LocalHostStatus::Closed => {}

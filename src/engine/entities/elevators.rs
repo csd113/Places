@@ -20,6 +20,80 @@ impl EntityWorld {
         self.elevator_sounds.clear();
     }
 
+    /// Applies the host's live door and lift state as a rendering/collision
+    /// replica. Both pose owners are rebuilt together so the drawn slab and the
+    /// collider sampled by the local player cannot disagree.
+    /// # Errors
+    /// Rejects a snapshot for a different authored level or a malformed pose.
+    pub(crate) fn restore_remote_mechanisms(
+        &mut self,
+        doors: &[crate::engine::door::Checkpoint],
+        animated: &[crate::engine::animated_door::MotionSnapshot],
+        elevators: &[crate::engine::elevator::MotionSnapshot],
+        local_travel_lift: Option<&str>,
+    ) -> Result<(), String> {
+        if elevators.len() != self.elevators.len()
+            || elevators
+                .iter()
+                .zip(&self.elevators)
+                .any(|(snapshot, root)| snapshot.id != root.def.id)
+        {
+            return Err("The host sent elevator state for a different map".into());
+        }
+        let doors_changed = !self.doors.matches_checkpoint(doors);
+        if animated.len() != self.fixed_mechanisms.animated_doors.len()
+            || self
+                .fixed_mechanisms
+                .animated_doors
+                .iter()
+                .zip(animated)
+                .any(|(door, motion)| !door.accepts_motion(motion))
+        {
+            return Err("Invalid authoritative animated door motion".into());
+        }
+        for (root, snapshot) in self.elevators.iter().zip(elevators) {
+            root.validate_motion(snapshot)?;
+        }
+        if doors_changed {
+            self.doors.restore_checkpoint(doors)?;
+        }
+        let mut lifts_changed = false;
+        for (root, snapshot) in self.elevators.iter_mut().zip(elevators) {
+            // A guest's own level transition must finish independently of the host.
+            if local_travel_lift != Some(snapshot.id.as_str()) && !root.matches_motion(snapshot) {
+                root.restore_motion(snapshot)?;
+                lifts_changed = true;
+            }
+        }
+        let mut animated_changed = false;
+        for (door, motion) in self
+            .fixed_mechanisms
+            .animated_doors
+            .iter_mut()
+            .zip(animated)
+        {
+            animated_changed |= door.apply_motion(motion);
+        }
+        if doors_changed || animated_changed || lifts_changed {
+            self.rebuild_door_colliders();
+        }
+        if doors_changed || animated_changed {
+            self.sync_door_interactables();
+        }
+        if lifts_changed {
+            self.sync_elevator_controls();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn animated_door_motion(&self) -> Vec<crate::engine::animated_door::MotionSnapshot> {
+        self.fixed_mechanisms
+            .animated_doors
+            .iter()
+            .map(crate::engine::animated_door::AnimatedDoor::motion_snapshot)
+            .collect()
+    }
+
     pub(crate) fn fit_elevator_call_stations(
         &mut self,
         scene: &crate::engine::lighting::transport::TransportScene,
@@ -109,6 +183,22 @@ impl EntityWorld {
             self.sync_elevator_controls();
         }
     }
+
+    pub(crate) fn release_replica_lifts(&mut self, local_lift: Option<&str>) {
+        let mut changed = false;
+        for lift in &mut self.elevators {
+            if local_lift != Some(lift.def.id.as_str())
+                && matches!(lift.phase, Phase::Loading | Phase::Moving)
+            {
+                lift.reopen();
+                changed = true;
+            }
+        }
+        if changed {
+            self.rebuild_door_colliders();
+            self.sync_elevator_controls();
+        }
+    }
     /// # Errors
     /// Arrival must name a lift carried by the destination package.
     pub fn arrive_elevator(&mut self, id: &str) -> Result<(Vec3, f32), String> {
@@ -184,7 +274,14 @@ impl EntityWorld {
         }
         self.interactables = crate::engine::interact::Interactables::with_items(items);
     }
-    pub fn update_elevators(&mut self, ctx: &WorldContext<'_>) {
+    pub(crate) fn linked_elevator_destination(&self, target: &str) -> Option<&str> {
+        let (id, stop_index) = target.strip_prefix("@elevator:")?.split_once(":floor:")?;
+        let lift = self.elevators.iter().find(|lift| lift.def.id == id)?;
+        let stop = lift.def.stops.get(stop_index.parse::<usize>().ok()?)?;
+        (!stop.is_landing()).then_some(lift.def.id.as_str())
+    }
+
+    pub(crate) fn update_elevators(&mut self, ctx: &WorldContext<'_>, only: Option<&str>) {
         if self.elevators.is_empty() {
             return;
         }
@@ -197,6 +294,9 @@ impl EntityWorld {
         let mut moved = false;
         let mut controls_changed = false;
         for elevator in &mut self.elevators {
+            if only.is_some_and(|id| elevator.def.id != id) {
+                continue;
+            }
             let before_aperture = aperture(elevator);
             let before_controls = controls(elevator);
             let step = elevator.advance(ctx.delta_seconds, ctx.feet, |leaf| {

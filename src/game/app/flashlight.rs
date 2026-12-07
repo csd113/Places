@@ -91,6 +91,8 @@ impl crate::game::app::FrameLoop<'_> {
                 }
             },
         );
+        let remote = self.multiplayer.presence.remote_flashlight();
+        let _remote = self.renderer.set_remote_flashlight(remote);
         crate::engine::render::RenderCamera::new(eye, yaw, pitch, self.settings.fov_degrees)
     }
 

@@ -76,7 +76,7 @@ use crate::engine::lighting::transport::TransportScene;
 use crate::engine::loader::LoadedLevel;
 use crate::engine::logging;
 use crate::engine::quality::{
-    GraphicsSpec, LightmapQuality, QualityLevel, ReflectionQuality, TextureClass,
+    AntiAliasing, GraphicsSpec, LightmapQuality, QualityLevel, ReflectionQuality, TextureClass,
 };
 use crate::engine::render::RenderCamera;
 use crate::engine::render::common::SurfaceKind;
@@ -593,8 +593,8 @@ struct GraphicsConfig {
     filtering: TextureFiltering,
     /// Whether the emissive/bloom chain runs.
     bloom: bool,
-    /// Whether the scene receives FXAA before the visual style and UI.
-    anti_aliasing: bool,
+    /// Scene edge smoothing before the visual style and UI.
+    anti_aliasing: AntiAliasing,
     /// Whether a baked lightmap atlas exists and how dense it is.
     lightmaps: LightmapQuality,
     /// Whether probe cubemaps and the planar mirror exist.
@@ -608,7 +608,7 @@ impl Default for GraphicsConfig {
             lighting_quality: QualityLevel::default(),
             filtering: TextureFiltering::DEFAULT,
             bloom: true,
-            anti_aliasing: false,
+            anti_aliasing: AntiAliasing::Off,
             lightmaps: LightmapQuality::default(),
             reflections: ReflectionQuality::default(),
         }
@@ -813,6 +813,7 @@ pub struct WgpuRenderer {
     world_pipeline: Option<WorldPipeline>,
     startup_pipelines: Option<startup::StartupPipelines>,
     flashlight: Option<crate::engine::render::common::Flashlight>,
+    remote_flashlight: Option<crate::engine::render::common::Flashlight>,
     flashlight_shadow: Option<super::flashlight::FlashlightShadow>,
     flashlight_pipeline: Option<WorldPipeline>,
     flashlight_characters: PosedVisibilityCache,
@@ -929,7 +930,7 @@ pub struct WgpuRenderer {
     /// recorded here so `set_bloom_enabled` can be applied without a rebuild.
     bloom_requested: bool,
     /// Whether the scene is anti-aliased before the visual style and HUD.
-    anti_aliasing_requested: bool,
+    anti_aliasing_requested: AntiAliasing,
     visual_style: f32,
     visual_time: f32,
     #[cfg(feature = "visual-diagnostics")]
@@ -1442,6 +1443,7 @@ impl WgpuRenderer {
             world_pipeline: None,
             startup_pipelines: None,
             flashlight: None,
+            remote_flashlight: None,
             flashlight_shadow: None,
             flashlight_pipeline: None,
             flashlight_characters: PosedVisibilityCache::default(),
@@ -1498,7 +1500,7 @@ impl WgpuRenderer {
             entity_lighting_revision: 0,
             fog: LevelFog::global_only(),
             bloom_requested: true,
-            anti_aliasing_requested: false,
+            anti_aliasing_requested: AntiAliasing::Off,
             visual_style: 0.0,
             visual_time: 0.0,
             #[cfg(feature = "visual-diagnostics")]
@@ -2042,6 +2044,18 @@ impl WgpuRenderer {
             return false;
         }
         self.flashlight = light;
+        true
+    }
+
+    /// Replaces the peer's visible beam; it never owns the local shadow target.
+    pub fn set_remote_flashlight(
+        &mut self,
+        light: Option<crate::engine::render::common::Flashlight>,
+    ) -> bool {
+        if light.is_some_and(|candidate| !candidate.is_well_formed()) {
+            return false;
+        }
+        self.remote_flashlight = light;
         true
     }
 
@@ -2777,6 +2791,7 @@ impl WgpuRenderer {
         self.fixture_sheets.clear();
         self.material_animations = LevelEmissionAnimations::default();
         self.flashlight = None;
+        self.remote_flashlight = None;
         self.flashlight_characters.clear();
         self.blacklights = crate::engine::lighting::ultraviolet::BlacklightSet::default();
         self.textures.release_profile_textures();
@@ -3541,6 +3556,11 @@ impl WgpuRenderer {
         Ok(())
     }
 
+    #[must_use]
+    pub fn has_runtime_character(&self, instance_id: &str) -> bool {
+        self.characters.runtime_character(instance_id).is_some()
+    }
+
     /// Removes a runtime actor; true when one existed.
     ///
     /// The GPU side is rebuilt by the next [`Self::sync_characters`].
@@ -3693,6 +3713,13 @@ impl WgpuRenderer {
         self.characters
             .character(id)
             .is_some_and(|character| character.animator().clip_index(clip).is_some())
+    }
+
+    pub(crate) fn character_clip_progress(&self, id: &str, clip: &str) -> Option<f32> {
+        self.characters
+            .character(id)?
+            .animator()
+            .active_clip_progress(clip)
     }
 
     pub fn character_clip_time(&self, id: &str, clip: &str) -> Option<f32> {
@@ -6137,7 +6164,7 @@ impl WgpuRenderer {
     ///
     /// The gate applies at the next frame's post settings; the AA target is
     /// allocated on demand and no world resource is rebuilt.
-    pub const fn set_anti_aliasing(&mut self, enabled: bool) {
+    pub const fn set_anti_aliasing(&mut self, enabled: AntiAliasing) {
         self.anti_aliasing_requested = enabled;
         self.graphics_requested.anti_aliasing = enabled;
     }
@@ -6376,7 +6403,11 @@ impl WgpuRenderer {
             .lights()
             .iter()
             .chain(self.elevator_draws.lights());
-        let lights = DynamicLightsUniform::with_flashlight(attached_lights, self.flashlight);
+        let lights = DynamicLightsUniform::with_flashlights(
+            attached_lights,
+            self.flashlight,
+            self.remote_flashlight,
+        );
         if plane_index.is_some() {
             if let Some(pipeline) = self.capture_pipeline.as_mut() {
                 pipeline.update_light_uniform(&self.queue, &lights);
@@ -6695,6 +6726,7 @@ impl WgpuRenderer {
         post.upload_settings(&self.queue, settings, self.drawable_size);
         let stats = post.ensure(
             &self.device,
+            &self.queue,
             self.quality,
             self.drawable_size,
             self.anti_aliasing_requested,
@@ -6801,7 +6833,9 @@ impl WgpuRenderer {
             let (scene_totals, pass_draws) = self.encode_scene_body(
                 &mut pass,
                 frame,
-                u8::from(self.refraction_region.is_some() || self.anti_aliasing_requested),
+                u8::from(
+                    self.refraction_region.is_some() || self.anti_aliasing_requested.enabled(),
+                ),
             );
             totals = scene_totals;
             drop(pass);
@@ -6811,7 +6845,7 @@ impl WgpuRenderer {
         }
         post.encode_antialias(encoder, timer);
         let transparent = self.encode_scene_overlays(encoder, frame, timer);
-        if self.refraction_region.is_some() || self.anti_aliasing_requested {
+        if self.refraction_region.is_some() || self.anti_aliasing_requested.enabled() {
             totals.translucent_draws = transparent.translucent_draws;
         }
         totals.absorb(transparent);
@@ -6853,7 +6887,7 @@ impl WgpuRenderer {
         if let Some((snapshot, region)) = refraction {
             post.copy_opaque_scene(encoder, snapshot, region);
         }
-        if (refraction.is_some() || self.anti_aliasing_requested)
+        if (refraction.is_some() || self.anti_aliasing_requested.enabled())
             && let (Some(scene), Some(depth)) =
                 (post.resolved_scene_view(), post.scene_depth_view())
         {
