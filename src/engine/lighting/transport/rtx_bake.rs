@@ -12,7 +12,7 @@ use crate::engine::lighting::lightmap::{Chart, LightmapConfig, LightmapPatch};
 use crate::engine::lighting::transport_surfaces::{AlbedoResolution, albedo::AlbedoJobs};
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-pub(in crate::engine::lighting) const FULL_TRIANGLE_LIMIT: usize = 524_288;
+pub(in crate::engine::lighting) const FULL_TRIANGLE_LIMIT: usize = 2_000_000;
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) mod device;
