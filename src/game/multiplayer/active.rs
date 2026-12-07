@@ -1,13 +1,14 @@
 //! Reliable gameplay controls and replaceable poses on the active LAN link.
 
-use super::super::horde::{Intent as HordeIntent, Scene, SceneUpdate};
+use super::super::horde::{Intent as HordeIntent, Scene};
 use super::super::play::{ChatText, PeerPose, PeerVisit, Pose, RegroupGrant, Visit};
 use super::super::protocol::Invitation;
+use super::super::scene::{LevelScene, SceneUpdate};
 use super::super::shared_world::{Intent, MemberWorld, WorldPacket};
 use super::super::sight::MemberSight;
 use super::super::transport::PlayMessage;
 use super::super::wave::{Actor, Clock, Visits, Wave};
-use super::{Command, Connection, Control, Role, SessionEvent, SourceMap, Worker};
+use super::{Command, Connection, Control, EndReason, Role, SessionEvent, SourceMap, Worker};
 use crate::engine::entities::SharedLighting;
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -16,6 +17,7 @@ use std::time::{Duration, Instant};
 const HEARTBEAT: Duration = Duration::from_secs(2);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(12);
 const POSE_INTERVAL: Duration = Duration::from_millis(33);
+const SCENE_INTERVAL: Duration = Duration::from_millis(50);
 const WORLD_INTERVAL: Duration = Duration::from_millis(30);
 
 #[derive(Default)]
@@ -85,7 +87,7 @@ impl Worker {
         role: Role,
         package: &SourceMap,
         invitation: Invitation,
-    ) -> Result<(), String> {
+    ) -> Result<EndReason, String> {
         let mut game = ActiveGame::new(role, package, invitation);
         game.reset_waves(self, false);
         self.poses.set_visit(PeerVisit::Settled {
@@ -100,7 +102,7 @@ impl Worker {
         let mut ping = contact;
         while contact.elapsed() < IDLE_TIMEOUT {
             if !game.send(self, connection)? {
-                return Ok(());
+                return Ok(EndReason::LocalLeave);
             }
             if ping.elapsed() >= HEARTBEAT {
                 connection.send(&Control::Ping)?;
@@ -109,7 +111,7 @@ impl Worker {
             if let Some(control) = connection.poll_play()? {
                 contact = Instant::now();
                 if !game.receive(self, connection, control)? {
-                    return Ok(());
+                    return Ok(EndReason::PeerLeft);
                 }
             }
         }
@@ -126,12 +128,14 @@ struct ActiveGame<'a> {
     last_pose: Instant,
     wave_clock: Clock,
     last_world: Instant,
+    last_scene: Instant,
     regroup: RegroupGrant,
     all_frames: Rate,
     chat_frames: Rate,
     travel_frames: Rate,
     world_controls: Rate,
     world_bulk: Rate,
+    scene_frames: Rate,
     horde_frames: Rate,
     horde_intents: Rate,
     last_horde_intent: u64,
@@ -151,12 +155,14 @@ impl ActiveGame<'_> {
             last_pose: Instant::now(),
             wave_clock: Clock::new(invitation),
             last_world: Instant::now(),
+            last_scene: Instant::now(),
             regroup: RegroupGrant::Idle,
             all_frames: Rate::new(96),
             chat_frames: Rate::new(5),
             travel_frames: Rate::new(8),
             world_controls: Rate::new(12),
             world_bulk: Rate::new(48),
+            scene_frames: Rate::new(32),
             horde_frames: Rate::new(24),
             horde_intents: Rate::new(32),
             last_horde_intent: 0,
@@ -243,6 +249,30 @@ impl ActiveGame<'_> {
         {
             connection.play(PlayMessage::Horde { epoch, scene })?;
         }
+
+        if self.last_scene.elapsed() >= SCENE_INTERVAL
+            && let Some(SceneUpdate {
+                member,
+                epoch,
+                scene,
+            }) = worker
+                .level_scenes
+                .outgoing
+                .lock()
+                .ok()
+                .and_then(|mut slot| slot.take())
+            && self.role == Role::Host
+            && self.peer.epoch() == epoch
+            && self.peer.settled() == Some(&member)
+            && self.local.settled() == Some(&member)
+        {
+            connection.play(PlayMessage::Scene {
+                epoch,
+                host_epoch: self.local.epoch(),
+                scene,
+            })?;
+            self.last_scene = Instant::now();
+        }
         Ok(true)
     }
 
@@ -257,6 +287,7 @@ impl ActiveGame<'_> {
                 message: text.into_string(),
             },
             Command::Travel { member, regroup } => {
+                worker.level_scenes.clear();
                 if regroup {
                     self.accept_regroup(&member)?;
                 }
@@ -400,6 +431,7 @@ impl ActiveGame<'_> {
             }
             PlayMessage::Travel { member, regroup } => {
                 self.travel_frames.accept()?;
+                worker.level_scenes.clear();
                 if regroup {
                     if self.role != Role::Host {
                         return Err("The guest cannot approve regrouping".into());
@@ -410,9 +442,7 @@ impl ActiveGame<'_> {
                 self.peer.depart(self.package, member, regroup)?;
                 self.reset_waves(worker, false);
                 worker.poses.set_visit(PeerVisit::Travelling);
-                if self.role == Role::Host {
-                    worker.emit(SessionEvent::WorldDeparted)?;
-                }
+                worker.emit(SessionEvent::WorldDeparted)?;
             }
             PlayMessage::Arrived { member } => {
                 self.travel_frames.accept()?;
@@ -460,6 +490,13 @@ impl ActiveGame<'_> {
                 worker.emit(SessionEvent::Regroup(member))?;
             }
             PlayMessage::World { packet } => self.receive_world(worker, packet)?,
+            PlayMessage::Scene {
+                epoch,
+                host_epoch,
+                scene,
+            } => {
+                self.receive_scene(worker, epoch, host_epoch, scene)?;
+            }
             PlayMessage::Horde { epoch, scene } => self.receive_horde(worker, epoch, scene)?,
             PlayMessage::HordeIntent { epoch, intent } => {
                 self.receive_horde_intent(worker, epoch, intent)?;
@@ -504,6 +541,36 @@ impl ActiveGame<'_> {
             {
                 worker.waves.receive(current);
             }
+        }
+        Ok(())
+    }
+
+    fn receive_scene(
+        &mut self,
+        worker: &Worker,
+        epoch: u32,
+        host_epoch: u32,
+        scene: Box<LevelScene>,
+    ) -> Result<(), String> {
+        if self.role != Role::Guest
+            || epoch > self.local.epoch()
+            || host_epoch > self.peer.epoch()
+            || !scene.valid()
+        {
+            return Err("Invalid shared level scene".into());
+        }
+        self.scene_frames.accept()?;
+        if epoch == self.local.epoch()
+            && host_epoch == self.peer.epoch()
+            && let Some(member) = self.local.settled()
+            && self.peer.settled() == Some(member)
+            && let Ok(mut slot) = worker.level_scenes.incoming.lock()
+        {
+            *slot = Some(SceneUpdate {
+                member: member.into(),
+                epoch,
+                scene,
+            });
         }
         Ok(())
     }

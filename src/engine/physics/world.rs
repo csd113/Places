@@ -300,6 +300,9 @@ pub(super) struct BodyEntry {
     pub reset_group: Option<Box<str>>,
     pub previous: ItemPose,
     pub current: ItemPose,
+    /// Render-only smoothing for a remote owner's kinematic handoff.
+    pub replica_render: Option<ItemPose>,
+    pub replica_target: Option<ItemPose>,
     pub solver_pose: Option<rapier3d::prelude::Pose>,
     trigger_path: TriggerPath,
     impact_motion: ImpactMotion,
@@ -720,6 +723,10 @@ impl ItemWorld {
         )
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one body admission transaction; splitting would duplicate solver bootstrap state"
+    )]
     fn spawn_with_admission(
         &mut self,
         key: u64,
@@ -817,6 +824,8 @@ impl ItemWorld {
                 reset_group: def.reset_group.as_deref().map(Into::into),
                 previous: initial,
                 current: initial,
+                replica_render: None,
+                replica_target: None,
                 solver_pose: None,
                 trigger_path,
                 impact_motion: ImpactMotion::default(),
@@ -2278,6 +2287,8 @@ impl Runtime {
         );
         entry.dormant = entry.npc_only_movement() || (entry.authored && entry.motion.is_movable());
         entry.recovery.reset(rest);
+        entry.replica_render = None;
+        entry.replica_target = None;
         if let Some(water) = entry.water.as_mut() {
             water.submerged_fraction = 0.0;
         }

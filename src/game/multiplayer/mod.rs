@@ -7,6 +7,7 @@ mod package;
 mod play;
 mod presence;
 mod protocol;
+pub(super) mod scene;
 mod session;
 pub(super) mod shared_world;
 mod sight;
@@ -18,7 +19,7 @@ pub(super) use package::{DownloadRetention, ReadyPackage};
 pub(super) use play::{ChatText, PeerPose, Pose};
 pub(super) use presence::{MODEL as PEER_CHARACTER, Presence, RegroupRequest, roster_key};
 pub(super) use protocol::{Availability, LocalGame};
-pub(super) use session::{Command, Role, Session, SessionEvent};
+pub(super) use session::{Command, EndReason, Role, Session, SessionEvent};
 pub(super) use transport::PackageOffer;
 
 use super::player_colour::PlayerColour;
@@ -33,9 +34,12 @@ pub(super) struct LocalMultiplayer {
     pub(super) session: Option<Session>,
     pub(super) pending_join: Option<(u64, ReadyPackage)>,
     pub(super) joined_archive: Option<JoinedArchive>,
-    pub(super) end_notice: Option<(u64, String)>,
+    pub(super) end_notice: Option<(u64, String, bool)>,
+    pub(super) end_notice_pending: Option<(String, bool)>,
     pub(super) presence: Presence,
     pub(super) world: shared_world::SharedWorld,
+    pub(super) remote_scene: Option<scene::RemoteScene>,
+    pub(super) last_scene: Option<std::time::Instant>,
     pub(super) horde_scene: Option<horde::Scene>,
     pub(super) horde_intent_sequence: u64,
     pub(super) horde_pending_ammo: u64,
@@ -80,8 +84,11 @@ impl LocalMultiplayer {
             pending_join: None,
             joined_archive: None,
             end_notice: None,
+            end_notice_pending: None,
             presence: Presence::default(),
             world: shared_world::SharedWorld::default(),
+            remote_scene: None,
+            last_scene: None,
             horde_scene: None,
             horde_intent_sequence: 0,
             horde_pending_ammo: 0,

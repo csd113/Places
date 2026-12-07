@@ -861,6 +861,9 @@ impl FrameLoop<'_> {
             );
         }
         let elapsed = started.elapsed().as_secs_f64() * 1000.0_f64;
+        self.items
+            .world
+            .smooth_remote_visuals(self.game.delta_seconds());
         self.items.world.for_each_pose(|key, pose| {
             self.renderer.publish_physics_prop_pose(
                 key,

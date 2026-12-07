@@ -198,7 +198,6 @@ pub(super) enum LocalHostStatus {
     Hosting(PlayerName),
     Joining,
     Guest(PlayerName),
-    Offline(String),
     Stopped(String),
 }
 
@@ -502,7 +501,7 @@ fn ui_signature(
     // The *effective* values: a startup override changes what the screen says.
     settings.vsync_enabled().hash(&mut hasher);
     settings.bloom_enabled().hash(&mut hasher);
-    settings.anti_aliasing_enabled().hash(&mut hasher);
+    settings.anti_aliasing.hash(&mut hasher);
     settings.reflection_quality().hash(&mut hasher);
     settings.lightmap_quality().hash(&mut hasher);
     settings.quality_level().hash(&mut hasher);
@@ -839,10 +838,6 @@ const fn on_off(value: bool) -> &'static str {
     if value { "On" } else { "Off" }
 }
 
-const fn anti_aliasing_label(enabled: bool) -> &'static str {
-    if enabled { "FXAA" } else { "Off" }
-}
-
 /// Player-facing label of a Texture Filtering value.
 ///
 /// The three names are the whole vocabulary: no filtering, sampler or
@@ -989,7 +984,7 @@ fn graphics_rows(settings: &Settings, advanced_expanded: bool) -> Vec<SettingsRo
     push_row(
         &mut rows,
         "Anti-aliasing",
-        selector(anti_aliasing_label(settings.anti_aliasing_enabled())),
+        selector(settings.anti_aliasing.label()),
         SettingsRowKind::Value(SettingsValue::AntiAliasing),
     );
     push_row(
@@ -1281,11 +1276,8 @@ fn adjust_value(
             ui_state.set_status(format!("Graphics quality: {}", next.label()), false);
         }
         SettingsValue::AntiAliasing => {
-            let next = settings.toggle_anti_aliasing();
-            ui_state.set_status(
-                format!("Anti-aliasing: {}", anti_aliasing_label(next)),
-                false,
-            );
+            let next = settings.step_anti_aliasing(direction >= 0_i32);
+            ui_state.set_status(format!("Anti-aliasing: {}", next.label()), false);
         }
         SettingsValue::Blood => adjust_blood(ui_state, settings),
         SettingsValue::PlayerColour => adjust_player_colour(ui_state, settings, direction),

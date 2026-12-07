@@ -266,6 +266,8 @@ impl Default for Transform {
 pub struct Renderable {
     /// Catalogue model id or path the renderer resolves.
     pub model: String,
+    /// Optional shared mannequin texture applied when this entity spawns.
+    pub character_texture: Option<String>,
     /// Material override authored on the entity, when it has one.
     pub material: Option<String>,
     /// False hides the entity without removing it.

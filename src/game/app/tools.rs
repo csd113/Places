@@ -167,7 +167,7 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn advance_pistol(&mut self) {
-        if !self.simulation_active() || self.gameplay_controls_blocked() {
+        if !self.gameplay_active() || self.gameplay_controls_blocked() {
             return;
         }
         let cues = self.game.advance_pistol();

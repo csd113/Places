@@ -634,7 +634,7 @@ impl ItemWorld {
         self.first_body_hit_excluding(eye, direction, max_distance, self.held())
     }
 
-    fn first_body_hit_excluding(
+    pub(crate) fn first_body_hit_excluding(
         &self,
         eye: Vec3,
         direction: Vec3,

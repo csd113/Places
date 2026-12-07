@@ -33,7 +33,9 @@ use std::path::{Path, PathBuf};
 
 use crate::engine::game_mode::PLAYER_WALK_SPEED_MPS;
 use crate::engine::input::canonical_key_name;
-use crate::engine::quality::{GraphicsSpec, LightmapQuality, QualityLevel, ReflectionQuality};
+use crate::engine::quality::{
+    AntiAliasing, GraphicsSpec, LightmapQuality, QualityLevel, ReflectionQuality,
+};
 
 pub const DEFAULT_SETTINGS_PATH: &str = "settings.json";
 
@@ -599,9 +601,9 @@ pub struct Settings {
     /// process.
     #[serde(default = "default_bloom")]
     pub bloom: bool,
-    /// Smooth scene edges with FXAA before the visual style and UI are composed.
+    /// Smooth scene edges before the visual style and UI are composed.
     #[serde(default)]
-    pub anti_aliasing: bool,
+    pub anti_aliasing: AntiAliasing,
     /// Aesthetic presentation, independent of texture, lighting and hardware quality.
     #[serde(default)]
     pub visual_style: VisualStyle,
@@ -795,7 +797,7 @@ impl Default for Settings {
             texture_filtering: "high".to_string(),
             quality: default_quality(),
             bloom: default_bloom(),
-            anti_aliasing: false,
+            anti_aliasing: AntiAliasing::Off,
             visual_style: VisualStyle::Standard,
             blood: true,
             reflections: ReflectionQuality::DEFAULT.name().to_string(),
@@ -1171,26 +1173,10 @@ impl Settings {
         self.overrides.bloom.is_some()
     }
 
-    /// Whether scene anti-aliasing runs before the visual style and UI.
-    #[must_use]
-    pub const fn anti_aliasing_enabled(&self) -> bool {
-        self.anti_aliasing
-    }
-
-    pub const fn set_anti_aliasing(&mut self, enabled: bool) -> bool {
-        let changed = self.anti_aliasing != enabled;
-        self.anti_aliasing = enabled;
-        if changed {
-            self.pending.graphics = true;
-        }
-        changed
-    }
-
-    pub const fn toggle_anti_aliasing(&mut self) -> bool {
-        let next = !self.anti_aliasing;
-        self.anti_aliasing = next;
+    pub const fn step_anti_aliasing(&mut self, forward: bool) -> AntiAliasing {
+        self.anti_aliasing = self.anti_aliasing.step(forward);
         self.pending.graphics = true;
-        next
+        self.anti_aliasing
     }
 
     /// The saved quality level, ignoring any startup override.
@@ -1557,7 +1543,7 @@ impl Settings {
             lighting: self.lighting_quality(),
             filtering: self.texture_filtering_preset(),
             bloom: self.bloom_enabled(),
-            anti_aliasing: self.anti_aliasing_enabled(),
+            anti_aliasing: self.anti_aliasing,
             lightmaps: self.lightmap_quality(),
             reflections: self.reflection_quality(),
         }

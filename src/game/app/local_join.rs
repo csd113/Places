@@ -3,7 +3,7 @@
 use super::{AppState, FrameLoop, LoadIntent, MenuNavEvent, loading};
 use crate::engine::logging;
 use crate::game::multiplayer::{
-    Command, DownloadRetention, JoinedArchive, ReadyPackage, Role, Session, SessionEvent,
+    Command, DownloadRetention, EndReason, JoinedArchive, ReadyPackage, Role, Session, SessionEvent,
 };
 use crate::game::ui::{JoinDialog, JoinStage, LocalHostStatus};
 
@@ -18,6 +18,7 @@ impl FrameLoop<'_> {
         else {
             return;
         };
+        self.clear_remote_scene();
         let result = self.multiplayer.start_guest(
             game,
             self.settings.multiplayer_name.clone(),
@@ -121,6 +122,7 @@ impl FrameLoop<'_> {
             session.stop(graceful);
             self.shared_link_closed(role);
         }
+        self.clear_remote_scene();
         self.retire_player_wave();
         self.multiplayer.presence.clear(self.renderer);
     }
@@ -174,7 +176,18 @@ impl FrameLoop<'_> {
             let Some(event) = active.poll() else { break };
             self.apply_join_event(event, active.role(), active.stopping());
         }
+        if let Some((member, epoch, scene)) = self
+            .multiplayer
+            .session
+            .as_ref()
+            .and_then(Session::take_peer_scene)
+        {
+            self.apply_local_level_scene(&member, epoch, &scene);
+        }
         self.poll_local_horde();
+        if self.is_local_guest() {
+            self.shared_guest_ready();
+        }
     }
 
     fn apply_join_event(&mut self, event: SessionEvent, role: Role, stopping: bool) {
@@ -229,7 +242,13 @@ impl FrameLoop<'_> {
                     Err(error) => self.local_gameplay_error(error),
                 }
             }
-            SessionEvent::WorldDeparted if !stopping => self.shared_departed_guest(),
+            SessionEvent::WorldDeparted if !stopping => match role {
+                Role::Host => self.shared_departed_guest(),
+                Role::Guest => {
+                    self.clear_remote_scene();
+                    self.game.release_replica_lifts();
+                }
+            },
             SessionEvent::HordeIntent { member, intent } if !stopping => {
                 self.multiplayer.horde_actions.push_back((member, intent));
             }
@@ -299,7 +318,7 @@ impl FrameLoop<'_> {
                 drop(package.guard);
             }
             if let Err(error) = ready {
-                self.local_guest_offline(error);
+                self.local_guest_offline(error, true);
             }
         }
     }
@@ -312,9 +331,15 @@ impl FrameLoop<'_> {
             .request(command)
     }
 
-    fn local_session_ended(&mut self, role: Role, stopping: bool, result: Result<(), String>) {
+    fn local_session_ended(
+        &mut self,
+        role: Role,
+        stopping: bool,
+        result: Result<EndReason, String>,
+    ) {
         self.multiplayer.session = None;
         self.retire_player_wave();
+        self.clear_remote_scene();
         self.shared_link_closed(role);
         let traveling_guest = role == Role::Guest && self.multiplayer.presence.travel.is_some();
         self.multiplayer.presence.clear(self.renderer);
@@ -336,15 +361,22 @@ impl FrameLoop<'_> {
                 if self.game.app_state() == AppState::LocalGames {
                     self.multiplayer.joined_archive = None;
                 }
-                if !stopping {
-                    let notice = result
-                        .err()
-                        .unwrap_or_else(|| "The host left local multiplayer".into());
-                    if self.game.app_state() == AppState::LocalGames {
-                        self.ui_state.set_status(notice, true);
-                    } else {
-                        self.local_guest_offline(notice);
-                    }
+                if stopping {
+                    self.ui_state.local_host_status = LocalHostStatus::Closed;
+                    return;
+                }
+                let (notice, host_left) = match result {
+                    Ok(EndReason::PeerLeft) => ("The host left the game".into(), true),
+                    Ok(EndReason::LocalLeave) => ("Local multiplayer ended".into(), false),
+                    Err(error) => (format!("Lost connection to the host: {error}"), false),
+                };
+                if host_left {
+                    logging::info("[multiplayer] host left; returning to the main menu");
+                }
+                if self.game.app_state() == AppState::LocalGames {
+                    self.ui_state.set_status(notice, false);
+                } else {
+                    self.local_guest_offline(notice, true);
                 }
             }
         }
@@ -358,7 +390,24 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn shared_guest_ready(&mut self) {
-        if !matches!(self.ui_state.local_host_status, LocalHostStatus::Joining) {
+        let horde = self.game.entities().has_horde();
+        if !matches!(self.ui_state.local_host_status, LocalHostStatus::Joining)
+            || !self.multiplayer.world.guest_can_play(horde)
+            || (!horde
+                && !self.shared_live_member().is_some_and(|member| {
+                    let host_here = self
+                        .multiplayer
+                        .session
+                        .as_ref()
+                        .and_then(Session::peer_visit)
+                        .is_some_and(|visit| visit.is_here(member));
+                    !host_here
+                        || self.multiplayer.remote_scene.as_ref().is_some_and(|scene| {
+                            scene.member == member
+                                && scene.epoch == self.multiplayer.world.local_epoch
+                        })
+                }))
+        {
             return;
         }
         if let Some(name) = self
@@ -379,44 +428,59 @@ impl FrameLoop<'_> {
         let guest = self.is_local_guest();
         self.stop_local_session(false);
         if guest {
-            self.local_guest_offline(error);
+            self.local_guest_offline(error, true);
         } else {
             self.ui_state.local_host_status = LocalHostStatus::Open;
             logging::warn(format!("[multiplayer] {error}"));
         }
     }
 
-    fn local_guest_offline(&mut self, notice: String) {
+    fn local_guest_offline(&mut self, notice: String, error: bool) {
         self.close_local_games();
-        if self.multiplayer.active_temporary().is_some() || self.game.entities().has_horde() {
-            self.goto(AppState::MainMenu);
-            if matches!(self.load_intent, Some(LoadIntent::Background)) {
-                self.multiplayer.end_notice = Some((self.load_generation, notice));
-            } else {
-                if let Some(background_error) = self.ui_state.status_message.as_deref() {
-                    logging::warn(background_error);
-                }
-                self.ui_state.set_status(notice, true);
-            }
-            return;
+        // A joiner's world is session-owned even when its package happens to
+        // exist locally. Always return to a fully usable menu rather than a
+        // paused world whose authority has gone away.
+        self.goto(AppState::MainMenu);
+        if self.load_intent.is_some() {
+            // The menu world is being installed under a generation this call
+            // cannot know yet. Keep the notice until that background commit,
+            // and show it now in case the destination is already resident.
+            self.multiplayer.end_notice_pending = Some((notice.clone(), error));
         }
-        self.goto(AppState::Paused);
-        self.ui_state.pause_menu_idx = 0;
-        self.ui_state.local_host_status = LocalHostStatus::Offline(notice);
+        if let Some(background_error) = self.ui_state.status_message.as_deref() {
+            logging::warn(background_error);
+        }
+        self.ui_state.set_status(notice, error);
+        self.ui_state.local_host_status = LocalHostStatus::Closed;
     }
 
     pub(super) fn world_loaded_status(&mut self, intent: LoadIntent, generation: u64) {
-        self.ui_state.clear_status();
-        if let Some((expected, notice)) = self.multiplayer.end_notice.take()
-            && matches!(intent, LoadIntent::Background)
-            && expected == generation
-        {
-            self.ui_state.set_status(notice, true);
+        let expected = if matches!(intent, LoadIntent::Background) {
+            self.multiplayer
+                .end_notice
+                .take()
+                .filter(|(expected, _, _)| *expected == generation)
+        } else {
+            None
+        };
+        let pending = if matches!(intent, LoadIntent::Background) {
+            self.multiplayer.end_notice_pending.take()
+        } else {
+            None
+        };
+        if expected.is_none() && pending.is_none() {
+            self.ui_state.clear_status();
+        }
+        if let Some((_, notice, error)) = expected {
+            self.ui_state.set_status(notice, error);
+        } else if let Some((notice, error)) = pending {
+            self.ui_state.set_status(notice, error);
         }
     }
 
     pub(super) fn discard_local_end_notice(&mut self, generation: u64) {
         drop(self.take_local_end_notice(generation));
+        self.multiplayer.end_notice_pending = None;
     }
 
     pub(super) fn take_local_end_notice(&mut self, generation: u64) -> Option<String> {
@@ -424,9 +488,12 @@ impl FrameLoop<'_> {
             .multiplayer
             .end_notice
             .as_ref()
-            .is_some_and(|(expected, _)| *expected == generation)
+            .is_some_and(|(expected, _, _)| *expected == generation)
         {
-            self.multiplayer.end_notice.take().map(|(_, notice)| notice)
+            self.multiplayer
+                .end_notice
+                .take()
+                .map(|(_, notice, _)| notice)
         } else {
             None
         }

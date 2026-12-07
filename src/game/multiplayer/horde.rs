@@ -10,7 +10,6 @@ use crate::game::Game;
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU64;
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const VERSION: u8 = 1;
@@ -453,18 +452,6 @@ impl Scene {
             "boards": self.boards,
         })
     }
-}
-
-pub(super) struct SceneUpdate {
-    pub(super) member: String,
-    pub(super) epoch: u32,
-    pub(super) scene: Box<Scene>,
-}
-
-#[derive(Default)]
-pub(super) struct Scenes {
-    pub(super) outgoing: Mutex<Option<SceneUpdate>>,
-    pub(super) incoming: Mutex<Option<SceneUpdate>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

@@ -1175,17 +1175,22 @@ pub struct DynamicLightsUniform {
     /// The frame's attached lights, the live ones first in insertion order.
     pub lights: [GpuDynamicLight; MAX_DYNAMIC_LIGHTS],
     pub flashlight: GpuFlashlight,
+    /// The peer's beam. It shares the cone response but uses a conservative
+    /// static-visibility test instead of the local shadow map.
+    pub remote_flashlight: GpuFlashlight,
 }
 
 impl DynamicLightsUniform {
     /// Packs the shared light state once for all render targets.
     #[must_use]
-    pub fn with_flashlight<'a>(
+    pub fn with_flashlights<'a>(
         lights: impl IntoIterator<Item = &'a crate::engine::render::common::DynamicLight>,
         flashlight: Option<crate::engine::render::common::Flashlight>,
+        remote_flashlight: Option<crate::engine::render::common::Flashlight>,
     ) -> Self {
         let mut uniform = Self::zeroed();
         uniform.flashlight = GpuFlashlight::new(flashlight);
+        uniform.remote_flashlight = GpuFlashlight::new(remote_flashlight);
         for (slot, light) in uniform.lights.iter_mut().zip(lights) {
             *slot = GpuDynamicLight::new(light);
             uniform.count = uniform.count.saturating_add(1);
@@ -1196,7 +1201,7 @@ impl DynamicLightsUniform {
     /// Packs one frame's light set; every unused slot stays zero.
     #[must_use]
     pub fn new(lights: &DynamicLightSet) -> Self {
-        Self::with_flashlight(lights.lights(), None)
+        Self::with_flashlights(lights.lights(), None, None)
     }
 }
 

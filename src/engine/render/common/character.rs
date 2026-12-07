@@ -4418,6 +4418,13 @@ impl CharacterAnimator {
             .map(|cue| cue.time)
     }
 
+    pub(crate) fn active_clip_progress(&self, name: &str) -> Option<f32> {
+        let index = self.clip_index(name)?;
+        let duration = self.clip_duration(name)?;
+        let state = self.cue.as_ref().filter(|cue| cue.clip == index)?;
+        (duration > 0.0).then(|| (state.time / duration).clamp(0.0, 1.0))
+    }
+
     /// Samples the exact clip fraction owned by a gameplay mechanism. This
     /// uses the same channel interpolation and hierarchy as ordinary animation.
     pub fn sample_fraction(&mut self, name: &str, progress: f32) -> bool {

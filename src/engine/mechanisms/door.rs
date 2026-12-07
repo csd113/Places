@@ -111,7 +111,7 @@ pub struct DoorRuntime {
     reverse_guard: f32,
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Checkpoint {
     id: String,
@@ -124,6 +124,19 @@ pub struct Checkpoint {
 }
 
 impl Doors {
+    pub(crate) fn matches_checkpoint(&self, records: &[Checkpoint]) -> bool {
+        records.len() == self.len()
+            && self.iter().zip(records).all(|(door, record)| {
+                door.def.id == record.id
+                    && door.angle.to_bits() == record.angle.to_bits()
+                    && door.open_angle.to_bits() == record.open_angle.to_bits()
+                    && door.phase.name() == record.phase
+                    && door.locked == record.locked
+                    && door.obstructed == record.obstructed
+                    && door.reverse_guard.to_bits() == record.reverse_guard.to_bits()
+            })
+    }
+
     #[must_use]
     pub fn checkpoint(&self) -> Vec<Checkpoint> {
         self.iter()
@@ -144,7 +157,14 @@ impl Doors {
         if records.len() != self.len() {
             return Err("Checkpoint door count mismatch".into());
         }
-        for (door, record) in self.runtimes.iter_mut().zip(records) {
+        let phase = |name: &str| match name {
+            "closed" => Some(DoorPhase::Closed),
+            "opening" => Some(DoorPhase::Opening),
+            "open" => Some(DoorPhase::Open),
+            "closing" => Some(DoorPhase::Closing),
+            _ => None,
+        };
+        for (door, record) in self.iter().zip(records) {
             if record.id != door.def.id {
                 return Err("Checkpoint door identity mismatch".into());
             }
@@ -155,13 +175,12 @@ impl Doors {
             if record.reverse_guard < 0.0 || record.open_angle.abs() < record.angle.abs() {
                 return Err("Invalid checkpoint door motion".into());
             }
-            door.phase = match record.phase.as_str() {
-                "closed" => DoorPhase::Closed,
-                "opening" => DoorPhase::Opening,
-                "open" => DoorPhase::Open,
-                "closing" => DoorPhase::Closing,
-                _ => return Err("Invalid checkpoint door phase".into()),
-            };
+            if phase(&record.phase).is_none() {
+                return Err("Invalid checkpoint door phase".into());
+            }
+        }
+        for (door, record) in self.runtimes.iter_mut().zip(records) {
+            door.phase = phase(&record.phase).unwrap_or(DoorPhase::Closed);
             door.angle = record.angle;
             door.open_angle = record.open_angle;
             door.locked = record.locked;

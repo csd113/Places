@@ -38,6 +38,7 @@ struct DynamicLights {
     _pad2: u32,
     lights: array<DynamicLight, 8>,
     flashlight: Flashlight,
+    remote_flashlight: Flashlight,
 };
 
 @group(4) @binding(0)

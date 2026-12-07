@@ -3,6 +3,7 @@
 use super::horde::{Intent, Scene};
 use super::play::Pose;
 use super::protocol::{Invitation, map_display_name};
+use super::scene::LevelScene;
 use super::shared_world::WorldPacket;
 use super::wave::Wave;
 use crate::engine::package::archive::MAX_PROJECT_TRANSPORT_BYTES;
@@ -12,19 +13,21 @@ use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-pub(super) const VERSION: u16 = 6;
+pub(super) const VERSION: u16 = 7;
 pub(super) const CHUNK_BYTES: usize = 64 * 1024;
 const CONTROL_BYTES: usize = 4096;
 // A full scene can contain both the maximum rendered actor count and every
 // physical slot, including long actor identifiers and round-trip float text.
-const HORDE_BYTES: usize = 96 * 1024;
+const BULK_BYTES: usize = 96 * 1024;
+const LEVEL_SCENE_BYTES: usize = 256 * 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(150);
 #[cfg(windows)]
 const WRITE_RETRY: Duration = Duration::from_millis(2);
 const CONTROL: u8 = 1;
 const DATA: u8 = 2;
-const HORDE: u8 = 3;
+const BULK: u8 = 3;
+const LEVEL_SCENE: u8 = 4;
 
 #[derive(Clone, Debug, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -119,6 +122,11 @@ pub(super) enum PlayMessage {
         epoch: u32,
         scene: Box<Scene>,
     },
+    Scene {
+        epoch: u32,
+        host_epoch: u32,
+        scene: Box<LevelScene>,
+    },
     HordeIntent {
         epoch: u32,
         intent: Intent,
@@ -153,10 +161,36 @@ impl<'a> Connection<'a> {
     }
 
     pub(super) fn play(&mut self, event: PlayMessage) -> Result<(), String> {
-        if matches!(event, PlayMessage::Horde { epoch: _, scene: _ }) {
+        if matches!(
+            event,
+            PlayMessage::Scene {
+                scene: _,
+                epoch: _,
+                host_epoch: _
+            }
+        ) {
+            let mut control = Control::Play { event };
+            let mut bytes = serde_json::to_vec(&control).map_err(|error| error.to_string())?;
+            if bytes.len() > BULK_BYTES
+                && let Control::Play {
+                    event:
+                        PlayMessage::Scene {
+                            scene,
+                            epoch: _,
+                            host_epoch: _,
+                        },
+                } = &mut control
+            {
+                // A crowded level should keep its actor list and clip progress
+                // rather than disconnect just because joint overrides don't fit.
+                scene.omit_joint_overrides();
+                bytes = serde_json::to_vec(&control).map_err(|error| error.to_string())?;
+            }
+            self.send_frame(LEVEL_SCENE, &bytes)
+        } else if matches!(event, PlayMessage::Horde { scene: _, epoch: _ }) {
             let bytes =
                 serde_json::to_vec(&Control::Play { event }).map_err(|error| error.to_string())?;
-            self.send_frame(HORDE, &bytes)
+            self.send_frame(BULK, &bytes)
         } else {
             self.send(&Control::Play { event })
         }
@@ -211,22 +245,31 @@ impl<'a> Connection<'a> {
         let Some((kind, len, started)) = self.read_header()? else {
             return Ok(None);
         };
-        if kind != CONTROL && !(active && kind == HORDE) {
+        if kind != CONTROL && !(active && matches!(kind, BULK | LEVEL_SCENE)) {
             return Err("Unexpected data in the multiplayer conversation".into());
         }
         let mut bytes = vec![0; len];
         self.read_body(&mut bytes, started)?;
         let message = serde_json::from_slice(&bytes)
             .map_err(|error| format!("Invalid multiplayer message: {error}"))?;
-        if (kind == HORDE)
-            != matches!(
-                message,
-                Control::Play {
-                    event: PlayMessage::Horde { epoch: _, scene: _ }
+        let is_horde = matches!(
+            message,
+            Control::Play {
+                event: PlayMessage::Horde { epoch: _, scene: _ }
+            }
+        );
+        let is_scene = matches!(
+            message,
+            Control::Play {
+                event: PlayMessage::Scene {
+                    epoch: _,
+                    host_epoch: _,
+                    scene: _
                 }
-            )
-        {
-            return Err("Invalid Zombie Horde frame type".into());
+            }
+        );
+        if (kind == BULK) != is_horde || (kind == LEVEL_SCENE) != is_scene {
+            return Err("Invalid bulk scene frame type".into());
         }
         Ok(Some(message))
     }
@@ -332,7 +375,8 @@ pub(super) fn is_frame_length_valid(kind: u8, size: u32) -> bool {
     let limit = match kind {
         CONTROL => CONTROL_BYTES,
         DATA => CHUNK_BYTES,
-        HORDE => HORDE_BYTES,
+        BULK => BULK_BYTES,
+        LEVEL_SCENE => LEVEL_SCENE_BYTES,
         _ => return false,
     };
     size > 0 && usize::try_from(size).is_ok_and(|length| length <= limit)

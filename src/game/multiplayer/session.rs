@@ -2,10 +2,11 @@
 
 use super::PlayerName;
 use super::discovery::Incoming;
-use super::horde::{Scene, SceneUpdate, Scenes};
+use super::horde::Scene;
 use super::package::{self, DownloadRetention, ReadyPackage, SourceMap};
 use super::play::{ChatText, Colours, Peer, PeerPose, PeerVisit, Pose};
 use super::protocol::LocalGame;
+use super::scene::{LevelScene, SceneUpdate, Scenes};
 use super::shared_world::{Intent, MemberWorld, WorldFrame};
 use super::transport::{Connection, Control, PackageOffer, VERSION};
 use super::wave::{Mailbox, PeerWave};
@@ -63,6 +64,12 @@ pub(in crate::game) enum Command {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::game) enum EndReason {
+    LocalLeave,
+    PeerLeft,
+}
+
 impl Command {
     const fn is_world_bulk(&self) -> bool {
         matches!(
@@ -114,7 +121,7 @@ pub(in crate::game) enum SessionEvent {
         member: String,
         intent: super::horde::Intent,
     },
-    Ended(Result<(), String>),
+    Ended(Result<EndReason, String>),
 }
 
 pub(in crate::game) struct Session {
@@ -122,10 +129,11 @@ pub(in crate::game) struct Session {
     commands: mpsc::SyncSender<Command>,
     world_commands: mpsc::SyncSender<Command>,
     events: mpsc::Receiver<SessionEvent>,
-    outcome: Arc<Mutex<Option<Result<(), String>>>>,
+    outcome: Arc<Mutex<Option<Result<EndReason, String>>>>,
     poses: Arc<active::Poses>,
     waves: Arc<Mailbox>,
-    horde_scenes: Arc<Scenes>,
+    horde_scenes: Arc<Scenes<Scene>>,
+    level_scenes: Arc<Scenes<LevelScene>>,
     cancelled: Arc<AtomicBool>,
     progress: Arc<AtomicU64>,
     thread: JoinHandle<()>,
@@ -160,7 +168,7 @@ impl Session {
 
     fn spawn(
         role: Role,
-        run: impl FnOnce(&Worker) -> Result<(), String> + Send + 'static,
+        run: impl FnOnce(&Worker) -> Result<EndReason, String> + Send + 'static,
     ) -> Result<Self, String> {
         let (commands, requests) = mpsc::sync_channel(8);
         let (world_commands, world_requests) = mpsc::sync_channel(8);
@@ -170,6 +178,7 @@ impl Session {
         let poses = Arc::new(active::Poses::default());
         let waves = Arc::new(Mailbox::default());
         let horde_scenes = Arc::new(Scenes::default());
+        let level_scenes = Arc::new(Scenes::default());
         let outcome = Arc::new(Mutex::new(None));
         let worker = Worker {
             cancelled: Arc::clone(&cancelled),
@@ -177,6 +186,7 @@ impl Session {
             poses: Arc::clone(&poses),
             waves: Arc::clone(&waves),
             horde_scenes: Arc::clone(&horde_scenes),
+            level_scenes: Arc::clone(&level_scenes),
             updates,
             requests,
             world_requests,
@@ -203,6 +213,7 @@ impl Session {
             poses,
             waves,
             horde_scenes,
+            level_scenes,
             cancelled,
             progress,
             thread,
@@ -266,6 +277,31 @@ impl Session {
             scene,
         } = self.horde_scenes.incoming.lock().ok()?.take()?;
         Some((member, epoch, *scene))
+    }
+
+    pub(in crate::game) fn share_scene(&self, member: String, epoch: u32, scene: LevelScene) {
+        if self.role == Role::Host
+            && !self.stopping
+            && let Ok(mut slot) = self.level_scenes.outgoing.lock()
+        {
+            *slot = Some(SceneUpdate {
+                member,
+                epoch,
+                scene: Box::new(scene),
+            });
+        }
+    }
+
+    pub(in crate::game) fn take_peer_scene(&self) -> Option<(String, u32, Box<LevelScene>)> {
+        if self.stopping {
+            return None;
+        }
+        let SceneUpdate {
+            member,
+            epoch,
+            scene,
+        } = self.level_scenes.incoming.lock().ok()?.take()?;
+        Some((member, epoch, scene))
     }
 
     pub(in crate::game) fn peer_pose(&self, member: &str) -> Option<PeerPose> {
@@ -332,7 +368,8 @@ struct Worker {
     progress: Arc<AtomicU64>,
     poses: Arc<active::Poses>,
     waves: Arc<Mailbox>,
-    horde_scenes: Arc<Scenes>,
+    horde_scenes: Arc<Scenes<Scene>>,
+    level_scenes: Arc<Scenes<LevelScene>>,
     updates: mpsc::SyncSender<SessionEvent>,
     requests: mpsc::Receiver<Command>,
     world_requests: mpsc::Receiver<Command>,
@@ -351,7 +388,7 @@ impl Worker {
         name: &PlayerName,
         colour: PlayerColour,
         map: &SourceMap,
-    ) -> Result<(), String> {
+    ) -> Result<EndReason, String> {
         let stream = incoming.stream().map_err(|error| error.to_string())?;
         let mut connection =
             Connection::new(stream, &self.cancelled).map_err(|error| error.to_string())?;
@@ -384,11 +421,11 @@ impl Worker {
             package: package.clone(),
         })?;
         if !Self::host_prepare_guest(&mut connection, &package, &mut file)? {
-            return Ok(());
+            return Ok(EndReason::PeerLeft);
         }
         let received = connection.wait_control(PREPARE_TIMEOUT)?;
         if matches!(received, Control::Leave) {
-            return Ok(());
+            return Ok(EndReason::PeerLeft);
         }
         if !matches!(received, Control::Ready { digest, member } if digest == package.digest && member == package.member)
         {
@@ -435,7 +472,7 @@ impl Worker {
         name: &PlayerName,
         colour: PlayerColour,
         levels: &InstallRoot,
-    ) -> Result<(), String> {
+    ) -> Result<EndReason, String> {
         let stream = TcpStream::connect_timeout(&SocketAddr::V4(game.endpoint), CONNECT_TIMEOUT)
             .map_err(|error| {
                 format!(

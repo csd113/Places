@@ -1276,12 +1276,31 @@ impl FrameLoop<'_> {
             .game
             .set_world_time_scale(self.items.world.simulation_state().time_scale);
         self.update_local_horde_role();
+        let replica = self.shared_role() == Some(game::multiplayer::Role::Guest)
+            && !self.game.entities().has_horde()
+            && self.shared_live_member().is_some_and(|member| {
+                self.multiplayer
+                    .session
+                    .as_ref()
+                    .and_then(game::multiplayer::Session::peer_visit)
+                    .is_some_and(|visit| visit.is_here(member))
+            });
+        self.game.set_replica_mechanisms(replica);
         if !self.console.is_open() || self.hosted_horde_clock_active() {
             self.update_player_input();
         }
         if self.menu_active() {
             self.ready_seconds = (self.ready_seconds + self.game.sim_delta_seconds()).min(1.0e6);
             self.game.update_menu_world(&self.items.world);
+        } else if self.lan_world_active()
+            && matches!(
+                self.game.app_state(),
+                AppState::Paused | AppState::PauseSettings
+            )
+            && self.local_horde_role() != Some(game::multiplayer::Role::Host)
+        {
+            self.ready_seconds = (self.ready_seconds + self.game.sim_delta_seconds()).min(1.0e6);
+            self.game.update_paused_world(&self.items.world);
         }
     }
 
@@ -1445,7 +1464,24 @@ impl FrameLoop<'_> {
                 .entities_mut()
                 .publish_ragdoll(id, position, bounds);
         }
-        let characters = if let Some(scene) = &self.multiplayer.horde_scene {
+        let remote_frames = if self.shared_role() == Some(game::multiplayer::Role::Guest)
+            && !self.game.entities().has_horde()
+        {
+            self.current_level
+                .as_ref()
+                .zip(self.multiplayer.remote_scene.as_ref())
+                .filter(|(loaded, remote)| {
+                    remote.member == loaded.entry.id
+                        && remote.epoch == self.multiplayer.world.local_epoch
+                })
+                .map(|(_, remote)| remote.frames.as_slice())
+        } else {
+            None
+        };
+        let remote_frames_active = remote_frames.is_some();
+        let characters = if let Some(frames) = remote_frames {
+            self.renderer.advance_characters(visual_delta, frames)
+        } else if let Some(scene) = &self.multiplayer.horde_scene {
             let mut frames = self.game.entity_frames().to_vec();
             scene.append_frames(&mut frames);
             self.renderer.advance_characters(visual_delta, &frames)
@@ -1465,6 +1501,7 @@ impl FrameLoop<'_> {
         {
             crate::engine::logging::warn_once("companion-tool", problem);
         }
+        self.multiplayer.presence.sync_tool(self.renderer);
         self.items
             .pistol
             .sync_npcs(self.game.entities(), self.renderer);
@@ -1476,10 +1513,12 @@ impl FrameLoop<'_> {
             .update_water_player(self.game.player_position, self.game.feet_y());
         let _update_stats = self.renderer.update_dynamic(visual_delta);
         self.renderer.sync_characters();
-        for instance_id in &characters.finished {
-            self.game
-                .entities_mut()
-                .notify_animation_complete(instance_id, "");
+        if !remote_frames_active {
+            for instance_id in &characters.finished {
+                self.game
+                    .entities_mut()
+                    .notify_animation_complete(instance_id, "");
+            }
         }
         self.finish_checkpoint();
     }
@@ -1559,7 +1598,25 @@ impl FrameLoop<'_> {
             )
     }
     fn simulation_active(&self) -> bool {
-        self.gameplay_active() || self.menu_active() || self.hosted_horde_clock_active()
+        self.gameplay_active()
+            || self.menu_active()
+            || self.hosted_horde_clock_active()
+            || (self.lan_world_active()
+                && matches!(
+                    self.game.app_state(),
+                    AppState::Paused | AppState::PauseSettings
+                ))
+    }
+
+    /// True while both peers have an active local session and this client is
+    /// on the shared level. A pause is local input suspension only.
+    fn lan_world_active(&self) -> bool {
+        self.multiplayer.presence.peer.is_some()
+            && self.load_intent.is_none()
+            && (self.multiplayer.host.is_some()
+                || self.multiplayer.session.as_ref().is_some_and(|session| {
+                    session.role() == crate::game::multiplayer::Role::Guest && !session.stopping()
+                }))
     }
 
     /// The common clock/input gate; world scaling is applied only after this gate.
@@ -1671,9 +1728,22 @@ impl FrameLoop<'_> {
             self.trace_world("horde_purchase");
             return;
         }
+        if self.shared_guest_interaction(index) {
+            return;
+        }
+        let guest_lift = (self.shared_role() == Some(game::multiplayer::Role::Guest))
+            .then(|| self.game.interactables().get(index))
+            .flatten()
+            .and_then(|item| self.game.entities().linked_elevator_destination(&item.id))
+            .map(str::to_owned);
         let Some(report) = self.game.dispatch_interaction_at(Some(index)) else {
             return;
         };
+        if let Some(lift) = guest_lift
+            && report.actions_run > 0
+        {
+            self.game.begin_guest_lift_travel(lift);
+        }
         self.interaction_audio_feedback(index, &report);
         if report.player_reset {
             crate::engine::logging::info(
@@ -2275,8 +2345,7 @@ impl FrameLoop<'_> {
             .set_real_character_self_shadows(self.settings.real_character_self_shadows);
         self.renderer
             .set_bloom_enabled(self.settings.bloom_enabled());
-        self.renderer
-            .set_anti_aliasing(self.settings.anti_aliasing_enabled());
+        self.renderer.set_anti_aliasing(self.settings.anti_aliasing);
         self.renderer
             .set_texture_filtering(self.settings.texture_filtering_preset());
     }
@@ -4230,7 +4299,13 @@ impl FrameLoop<'_> {
     }
 
     fn unload_world_for_menu(&mut self) {
-        self.stop_local_session(self.is_local_guest());
+        // Hosts are closed by stop_local_host so its Hosting status owns the
+        // graceful Leave frame. Calling the generic stop path first would
+        // cancel the worker and turn the guest's confirmed exit into a lost
+        // connection.
+        if self.is_local_guest() {
+            self.stop_local_session(true);
+        }
         self.stop_local_host();
         self.effective_camera = None;
         self.elevator_cargo = elevator_cargo::Ledger::default();

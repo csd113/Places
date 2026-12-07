@@ -467,6 +467,8 @@ pub struct Game {
     world: EntityWorld,
     pub(crate) barricades: zombie_horde::Barricades,
     local_horde_role: Option<multiplayer::Role>,
+    replica_mechanisms: bool,
+    guest_travel_lift: Option<String>,
     local_elevator_trip: Option<elevator_transport::LocalTrip>,
     /// The installed baked navigation mesh, queried by the AI runtime. This
     /// is uploaded from the package; the player never builds or repairs it.
@@ -632,6 +634,8 @@ impl Game {
             world: world.world,
             barricades: zombie_horde::Barricades::default(),
             local_horde_role: None,
+            replica_mechanisms: false,
+            guest_travel_lift: None,
             navigation: world.navigation,
             ground_surfaces: world.ground_surfaces,
             horizontal_velocity: Vec2::ZERO,
@@ -794,6 +798,8 @@ impl Game {
         self.world = world.world;
         self.barricades = zombie_horde::Barricades::default();
         self.local_horde_role = None;
+        self.replica_mechanisms = false;
+        self.guest_travel_lift = None;
         self.configured_walk_speed = self
             .world
             .mode_walk_speed()
@@ -973,6 +979,11 @@ impl Game {
             self.player_position.z,
         );
         self.trigger_trace.finish_frame(feet);
+        if self.replica_mechanisms {
+            self.trigger_sweep_ready = true;
+            self.last_tick = WorldTick::default();
+            return;
+        }
         let ctx = WorldContext {
             player_walk_speed: self.configured_walk_speed,
             delta_seconds: delta,
@@ -1022,6 +1033,17 @@ impl Game {
     /// Advances a non-playable menu world through the normal scripts, AI and door runtime.
     /// The fixed camera/player has no locomotion or gameplay input.
     pub(crate) fn update_menu_world(&mut self, items: &ItemWorld) {
+        self.update_world_without_player(items);
+    }
+
+    /// Advances the world while one local player's input and movement are
+    /// suspended. Used by a LAN pause menu: the other peer, authored mechanics
+    /// and network-driven entities continue to run.
+    pub(crate) fn update_paused_world(&mut self, items: &ItemWorld) {
+        self.update_world_without_player(items);
+    }
+
+    fn update_world_without_player(&mut self, items: &ItemWorld) {
         let _belt_time = self.latch_escalator_time(self.sim_delta_seconds(), Some(items));
         self.update_doors(self.sim_delta_seconds());
         self.finish_pending_local_elevator_departure(true);
@@ -1046,6 +1068,15 @@ impl Game {
         items: impl Iterator<Item = crate::engine::entities::TriggerItem<'a>> + Clone,
     ) {
         if !std::mem::take(&mut self.trigger_sweep_ready) {
+            return;
+        }
+        if self.replica_mechanisms {
+            self.world.update_volume_paths_iter(
+                &self.trigger_trace.points,
+                Some(&self.trigger_trace.times),
+                std::iter::empty(),
+            );
+            self.world.dispatch_replica_travel();
             return;
         }
         self.world.update_volume_paths_iter(
@@ -2275,8 +2306,40 @@ impl Game {
             index: &self.collision_index,
             floor: &self.floor,
         };
-        let _ = self.world.update_doors(&ctx);
-        self.world.update_elevators(&ctx);
+        if !self.replica_mechanisms {
+            let _ = self.world.update_doors(&ctx);
+        }
+        if !self.replica_mechanisms || self.guest_travel_lift.is_some() {
+            self.world
+                .update_elevators(&ctx, self.guest_travel_lift.as_deref());
+        }
+        if self.guest_travel_lift.as_deref().is_some_and(|id| {
+            self.world
+                .elevators()
+                .iter()
+                .any(|lift| lift.def.id == id && lift.settled())
+        }) {
+            self.guest_travel_lift = None;
+        }
+    }
+
+    /// A linked-level guest receives host lift poses; its local lift state
+    /// machine must not originate a second ride.
+    pub(crate) const fn set_replica_mechanisms(&mut self, replica: bool) {
+        self.replica_mechanisms = replica;
+    }
+
+    pub(crate) fn begin_guest_lift_travel(&mut self, lift: String) {
+        self.guest_travel_lift = Some(lift);
+    }
+
+    pub(crate) fn guest_travel_lift(&self) -> Option<&str> {
+        self.guest_travel_lift.as_deref()
+    }
+
+    pub(crate) fn release_replica_lifts(&mut self) {
+        self.world
+            .release_replica_lifts(self.guest_travel_lift.as_deref());
     }
 
     fn transfer_local_elevator(
