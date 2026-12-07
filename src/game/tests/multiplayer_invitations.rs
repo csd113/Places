@@ -1,7 +1,69 @@
-use super::{INVITATION_TTL, Observation, STALE_AGE, Ticket, Tickets};
+use super::{INVITATION_TTL, Nearby, Observation, STALE_AGE, Ticket, Tickets};
 use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::{Duration, Instant};
+
+// A deterministic boundary fixture protects the one-pass fallback from
+// probing a guessed subnet, its own host, or an unbounded address range.
+#[test]
+fn nearby_discovery_only_probes_usable_peers_on_a_small_lan() -> Result<(), String> {
+    let own = Ipv4Addr::new(192, 168, 1, 129);
+    let mask = Ipv4Addr::new(255, 255, 255, 252);
+    let peer = Ipv4Addr::new(192, 168, 1, 130);
+    let outside = Ipv4Addr::new(192, 168, 1, 126);
+    let mut nearby = Nearby::new(own, mask).ok_or("A private /30 LAN should be eligible")?;
+    assert_eq!(
+        nearby.addresses().collect::<Vec<_>>(),
+        vec![peer],
+        "Only the other usable address belongs to this subnet"
+    );
+    assert!(
+        nearby.addresses().next().is_none(),
+        "Nearby discovery must never sweep the same addresses twice"
+    );
+    assert!(
+        nearby.contains_peer(peer) && !nearby.contains_peer(own) && !nearby.contains_peer(outside),
+        "Only verified peers on the selected subnet can be refreshed by unicast"
+    );
+    for disallowed_mask in [
+        Ipv4Addr::UNSPECIFIED,
+        Ipv4Addr::new(255, 255, 254, 0),
+        Ipv4Addr::new(255, 255, 255, 250),
+        Ipv4Addr::new(255, 255, 255, 254),
+    ] {
+        assert!(
+            Nearby::new(own, disallowed_mask).is_none(),
+            "Invalid, large, or point-to-point ranges cannot be probed: {disallowed_mask}"
+        );
+    }
+    assert!(
+        Nearby::new(Ipv4Addr::new(203, 0, 113, 129), mask).is_none(),
+        "Public addresses must never be probed"
+    );
+    Ok(())
+}
+
+// Port-unreachable from a previously probed neighbor must not skip the next
+// address, and a persistently failing peer must not keep the pass alive.
+#[test]
+fn nearby_discovery_retries_an_interrupted_destination_within_its_budget() -> Result<(), String> {
+    let own = Ipv4Addr::new(10, 0, 0, 1);
+    let mask = Ipv4Addr::new(255, 255, 255, 252);
+    let peer = Ipv4Addr::new(10, 0, 0, 2);
+    let mut nearby = Nearby::new(own, mask).ok_or("A private /30 LAN should be eligible")?;
+    let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+    for expected in 1..=3 {
+        let (address, attempt) = nearby.next_attempt().ok_or("Retry skipped a live peer")?;
+        assert_eq!(
+            (address, attempt),
+            (peer, expected),
+            "Retry must target the same peer"
+        );
+        nearby.retry_send(address, attempt, &reset);
+    }
+    assert!(!nearby.has_work(), "Attempts must stop at the retry limit");
+    Ok(())
+}
 
 // One in-memory invitation exercises source binding, retransmission reuse,
 // replay rejection and expiry without a network, sleep or map package.

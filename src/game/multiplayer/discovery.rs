@@ -6,6 +6,7 @@ use super::protocol::{
     encode_offer, encode_probe,
 };
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
+use std::ops::Range;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::{collections::VecDeque, io};
@@ -17,12 +18,17 @@ const DISCOVERY_ADDR: SocketAddrV4 = SocketAddrV4::new(GROUP, DISCOVERY_PORT);
 const PACKETS_PER_POLL: usize = 16;
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 const SEARCH_INTERVAL: Duration = Duration::from_millis(500);
-const SEARCH_DURATION: Duration = Duration::from_secs(2);
+const SEARCH_DURATION: Duration = Duration::from_secs(4);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
+const NEARBY_DELAY: Duration = Duration::from_secs(1);
+const NEARBY_INTERVAL: Duration = Duration::from_millis(100);
+const NEARBY_BATCH: usize = 16;
+const NEARBY_ATTEMPTS: u8 = 3;
 const SAMPLE_AGE: Duration = Duration::from_secs(3);
 const STALE_AGE: Duration = Duration::from_secs(6);
 const REMOVE_AGE: Duration = Duration::from_secs(12);
-const RECENT_PROBES: usize = 8;
+// Retain both the multicast samples and a full paced nearby pass.
+const RECENT_PROBES: usize = 32;
 const MAX_RESULTS: usize = 32;
 const MAX_INVITATIONS: usize = 64;
 const INVITATION_TTL: Duration = Duration::from_secs(90);
@@ -104,7 +110,6 @@ impl Incoming {
 
 pub(in crate::game) struct Host {
     probes: UdpSocket,
-    responses: UdpSocket,
     listener: TcpListener,
     game: LocalGame,
     last_poll: Option<Instant>,
@@ -121,17 +126,14 @@ impl Host {
 
         let probes = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, DISCOVERY_PORT))?;
         probes.join_multicast_v4(&GROUP, &ip)?;
+        probes.set_ttl(1)?;
         probes.set_nonblocking(true)?;
-        let responses = UdpSocket::bind(local)?;
-        responses.set_nonblocking(true)?;
-        responses.set_ttl(1)?;
 
         let endpoint = SocketAddrV4::new(ip, listener.local_addr()?.port());
         let mut game = LocalGame::new(endpoint, player, map);
         game.computer = super::computer_name::local();
         Ok(Self {
             probes,
-            responses,
             listener,
             game,
             last_poll: None,
@@ -174,15 +176,17 @@ impl Host {
                         } else {
                             None
                         };
+                        // Reply from the port the guest contacted so the guest's
+                        // firewall can recognize the reply to a directed probe.
                         // A bad or unreachable peer must not shut down the host.
                         drop(
-                            self.responses
+                            self.probes
                                 .send_to(&encode_offer(probe, &self.game, invitation), source),
                         );
                     }
                 }
                 Ok(_) => {}
-                Err(error) if ignored_datagram(&error) => {}
+                Err(error) if ignored_datagram(&error) || ignored_unicast_error(&error) => {}
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                 Err(error) => return Err(error),
             }
@@ -250,30 +254,117 @@ impl Observation {
     }
 }
 
+struct Nearby {
+    hosts: Range<u32>,
+    remaining: Range<u32>,
+    own: u32,
+    retry: Option<(Ipv4Addr, u8)>,
+}
+
+impl Nearby {
+    fn for_interface(ip: Ipv4Addr) -> Option<Self> {
+        if_addrs::get_if_addrs()
+            .ok()?
+            .into_iter()
+            .find_map(|iface| {
+                if !iface.is_oper_up() || iface.is_p2p() {
+                    return None;
+                }
+                let if_addrs::IfAddr::V4(address) = iface.addr else {
+                    return None;
+                };
+                (address.ip == ip)
+                    .then(|| Self::new(ip, address.netmask))
+                    .flatten()
+            })
+    }
+
+    fn new(ip: Ipv4Addr, netmask: Ipv4Addr) -> Option<Self> {
+        let host_bits = !netmask.to_bits();
+        // Only a contiguous /24 through /30, never a guessed /24 or large VPN subnet.
+        if !is_lan(ip)
+            || !(3..=255).contains(&host_bits)
+            || !host_bits.saturating_add(1).is_power_of_two()
+        {
+            return None;
+        }
+        let own = ip.to_bits();
+        let network = own & !host_bits;
+        let hosts = network.saturating_add(1)..(network | host_bits);
+        hosts.contains(&own).then(|| Self {
+            remaining: hosts.clone(),
+            hosts,
+            own,
+            retry: None,
+        })
+    }
+
+    fn contains_peer(&self, ip: Ipv4Addr) -> bool {
+        let address = ip.to_bits();
+        address != self.own && self.hosts.contains(&address)
+    }
+
+    fn addresses(&mut self) -> impl Iterator<Item = Ipv4Addr> + '_ {
+        let own = self.own;
+        self.remaining
+            .by_ref()
+            .filter(move |address| *address != own)
+            .map(Ipv4Addr::from)
+    }
+
+    fn has_work(&self) -> bool {
+        self.retry.is_some() || !self.remaining.is_empty()
+    }
+
+    fn next_attempt(&mut self) -> Option<(Ipv4Addr, u8)> {
+        self.retry
+            .take()
+            .or_else(|| self.addresses().next().map(|peer| (peer, 1)))
+    }
+
+    fn retry_send(&mut self, peer: Ipv4Addr, attempt: u8, error: &io::Error) {
+        if attempt < NEARBY_ATTEMPTS
+            && (ignored_unicast_error(error)
+                || matches!(
+                    error.kind(),
+                    io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                ))
+        {
+            self.retry = Some((peer, attempt.saturating_add(1)));
+        }
+    }
+}
+
 pub(in crate::game) struct Discovery {
     socket: UdpSocket,
+    nearby: Option<Nearby>,
     search: u64,
     next_sample: u64,
     pending: VecDeque<(u64, Instant)>,
     observed: Vec<Observation>,
     started: Instant,
     last_probe: Option<Instant>,
+    last_nearby_probe: Option<Instant>,
     last_poll: Option<Instant>,
 }
 
 impl Discovery {
     pub(in crate::game) fn start(now: Instant) -> io::Result<Self> {
-        let socket = UdpSocket::bind((lan_interface()?, 0))?;
+        let ip = lan_interface()?;
+        let socket = UdpSocket::bind((ip, 0))?;
         socket.set_multicast_ttl_v4(1)?;
+        socket.set_ttl(1)?;
         socket.set_nonblocking(true)?;
         let mut discovery = Self {
             socket,
+            nearby: Nearby::for_interface(ip),
             search: getrandom::u64().map_err(io::Error::other)?,
             next_sample: 0,
             pending: VecDeque::with_capacity(RECENT_PROBES),
             observed: Vec::with_capacity(MAX_RESULTS),
             started: now,
             last_probe: Some(now),
+            last_nearby_probe: None,
             last_poll: None,
         };
         discovery.send_probe()?;
@@ -281,18 +372,75 @@ impl Discovery {
     }
 
     fn send_probe(&mut self) -> io::Result<()> {
-        let probe = Probe {
+        let probe = self.next_probe();
+        let packet = encode_probe(probe);
+        let sent = Instant::now();
+        let multicast = self.socket.send_to(&packet, DISCOVERY_ADDR);
+        if let Some(nearby) = &self.nearby {
+            // Refresh a previously validated local host directly even if
+            // subsequent multicast packets never reach it.
+            let mut peers: Vec<_> = self
+                .observed
+                .iter()
+                .map(|offer| *offer.endpoint.ip())
+                .filter(|peer| nearby.contains_peer(*peer))
+                .collect();
+            peers.sort_unstable();
+            peers.dedup();
+            for peer in peers {
+                drop(self.socket.send_to(&packet, (peer, DISCOVERY_PORT)));
+            }
+        }
+        self.remember_probe(probe, sent);
+        multicast.map(|_| ())
+    }
+
+    const fn next_probe(&self) -> Probe {
+        Probe {
             search: self.search,
             sample: self.next_sample,
-        };
-        let sent = Instant::now();
-        let _bytes = self.socket.send_to(&encode_probe(probe), DISCOVERY_ADDR)?;
+        }
+    }
+
+    fn remember_probe(&mut self, probe: Probe, sent: Instant) {
         self.next_sample = self.next_sample.saturating_add(1);
         if self.pending.len() >= RECENT_PROBES {
             let _oldest = self.pending.pop_front();
         }
         self.pending.push_back((probe.sample, sent));
-        Ok(())
+    }
+
+    fn probe_nearby(&mut self, now: Instant, joinable: bool) {
+        // One paced pass per user-started search, and only after multicast
+        // hasn't found a joinable game. Reuse the same versioned probe and checks.
+        if now.saturating_duration_since(self.started) < NEARBY_DELAY
+            || (joinable && self.last_nearby_probe.is_none())
+        {
+            return;
+        }
+        let probe = self.next_probe();
+        let Some(nearby) = &mut self.nearby else {
+            return;
+        };
+        if !nearby.has_work() || !poll_due(&mut self.last_nearby_probe, now, NEARBY_INTERVAL) {
+            return;
+        }
+        let packet = encode_probe(probe);
+        let sent = Instant::now();
+        for _ in 0..NEARBY_BATCH {
+            let Some((peer, attempt)) = nearby.next_attempt() else {
+                break;
+            };
+            if let Err(error) = self.socket.send_to(&packet, (peer, DISCOVERY_PORT)) {
+                // Winsock may report an earlier datagram's port-unreachable on
+                // this send, before the newly selected peer gets its probe.
+                nearby.retry_send(peer, attempt, &error);
+                if error.kind() == io::ErrorKind::WouldBlock {
+                    break;
+                }
+            }
+        }
+        self.remember_probe(probe, sent);
     }
 
     /// Keeps bounded, live offers up to date while the browser is open.
@@ -301,24 +449,30 @@ impl Discovery {
         now: Instant,
         games: &mut Vec<LocalGame>,
     ) -> io::Result<bool> {
-        let searching = now.saturating_duration_since(self.started) < SEARCH_DURATION;
+        let fast = now.saturating_duration_since(self.started) < SEARCH_DURATION;
         if !poll_due(&mut self.last_poll, now, POLL_INTERVAL) {
-            return Ok(searching);
+            return Ok(fast || self.nearby_in_progress());
         }
         self.receive_offers(games)?;
         self.expire(now, games);
-        let interval = if searching {
+        let interval = if fast {
             SEARCH_INTERVAL
         } else {
             REFRESH_INTERVAL
         };
         if poll_due(&mut self.last_probe, now, interval)
             && let Err(error) = self.send_probe()
+            && !ignored_unicast_error(&error)
             && error.kind() != io::ErrorKind::WouldBlock
         {
             return Err(error);
         }
-        Ok(searching)
+        self.probe_nearby(now, games.iter().any(LocalGame::joinable));
+        Ok(fast || self.nearby_in_progress())
+    }
+
+    fn nearby_in_progress(&self) -> bool {
+        self.last_nearby_probe.is_some() && self.nearby.as_ref().is_some_and(Nearby::has_work)
     }
 
     fn receive_offers(&mut self, games: &mut Vec<LocalGame>) -> io::Result<()> {
@@ -334,7 +488,7 @@ impl Discovery {
                     }
                 }
                 Ok(_) => {}
-                Err(error) if ignored_datagram(&error) => {}
+                Err(error) if ignored_datagram(&error) || ignored_unicast_error(&error) => {}
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                 Err(error) => return Err(error),
             }
@@ -437,4 +591,13 @@ fn ignored_datagram(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::Interrupted
         // Winsock discards an oversized datagram and returns WSAEMSGSIZE.
         || (cfg!(windows) && error.raw_os_error() == Some(10040))
+}
+
+fn ignored_unicast_error(error: &io::Error) -> bool {
+    // A probe to a neighbour without a Places host can produce an asynchronous
+    // UDP port-unreachable error on the shared discovery socket.
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionRefused | io::ErrorKind::ConnectionReset
+    )
 }
