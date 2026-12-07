@@ -61,6 +61,8 @@ impl FrameLoop<'_> {
             session.set_wave_receiving(waves_active);
         }
         let reset = self.game.reset_count();
+        let tool = self.game.equipped_tool();
+        let flashlight = self.flashlight_is_lit();
         let (pose, wave) = if self.load_intent.is_none()
             && self.multiplayer.presence.peer.is_some()
             && let (Some(session), Some(loaded), Some(revision)) = (
@@ -81,7 +83,7 @@ impl FrameLoop<'_> {
                 return;
             }
             let member = &loaded.entry.id;
-            session.share_pose(member, Pose::from_game(self.game), reset);
+            session.share_pose(member, Pose::from_game(self.game, tool, flashlight), reset);
             let wave = session.take_peer_wave(member, reset);
             (session.peer_pose(member), wave)
         } else {
@@ -334,6 +336,7 @@ impl FrameLoop<'_> {
                 .is_some_and(|loaded| loaded.entry.id != member)
         {
             self.retire_player_wave();
+            self.clear_remote_scene();
             match self.session_request(Command::Travel {
                 member: member.into(),
                 regroup,

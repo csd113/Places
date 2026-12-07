@@ -22,7 +22,8 @@ pub const STRING_NODE_NAMES: [&str; 12] = [
 ];
 
 /// One sampled balloon pose in the placement's local coordinates.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct BalloonPose {
     /// Fixed tie point; it never follows body sway or bob.
     pub anchor: Vec3,

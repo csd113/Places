@@ -30,10 +30,13 @@ use wgpu::util::DeviceExt;
 use super::gpu_timing::GpuTimer;
 use super::surface::{DEPTH_FORMAT, surface_format_is_srgb};
 use crate::engine::logging;
-use crate::engine::quality::QualityLevel;
+use crate::engine::quality::{AntiAliasing, QualityLevel};
 use crate::engine::render::common::framebuffer::scene_target_size;
 use crate::engine::render::common::postprocess::{PostSettings, bloom_target_size};
 use crate::engine::render::common::view::{DrawableSize, dimension_f32};
+
+#[path = "smaa.rs"]
+mod smaa;
 
 #[cfg(feature = "visual-diagnostics")]
 #[path = "postprocess_probe.rs"]
@@ -513,6 +516,7 @@ struct PostTargets {
     aa_texture: Option<wgpu::Texture>,
     aa_view: Option<wgpu::TextureView>,
     aa_bind: Option<wgpu::BindGroup>,
+    smaa: Option<smaa::Targets>,
     /// The tone-mapped, display-space image the UI blends into: the backend's
     /// equivalent of the reference's default framebuffer, so the HUD blends in
     /// raw display space before the final sRGB encode.
@@ -561,7 +565,8 @@ pub struct PostProcess {
     post_uniforms: Vec<wgpu::Buffer>,
     uploaded_params: [PostParams; 2],
     surface_format: wgpu::TextureFormat,
-    anti_aliasing: bool,
+    anti_aliasing: AntiAliasing,
+    smaa: Option<smaa::Programs>,
     targets: Option<PostTargets>,
 }
 
@@ -656,7 +661,8 @@ impl PostProcess {
             post_uniforms,
             uploaded_params,
             surface_format,
-            anti_aliasing: false,
+            anti_aliasing: AntiAliasing::Off,
+            smaa: None,
             targets: None,
         }
     }
@@ -704,9 +710,10 @@ impl PostProcess {
     pub fn ensure(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         level: QualityLevel,
         drawable: DrawableSize,
-        anti_aliasing: bool,
+        anti_aliasing: AntiAliasing,
     ) -> PostTargetStats {
         let (scene, bloom, presented) = target_sizes(level, drawable);
         if scene.is_empty() || presented.is_empty() {
@@ -731,6 +738,15 @@ impl PostProcess {
             };
         }
         self.anti_aliasing = anti_aliasing;
+        if anti_aliasing == AntiAliasing::Smaa && self.smaa.is_none() {
+            match smaa::Programs::new(device, queue) {
+                Ok(programs) => self.smaa = Some(programs),
+                Err(error) => logging::warn_once(
+                    "smaa-lookup",
+                    format!("SMAA lookup textures unavailable; using FXAA: {error}"),
+                ),
+            }
+        }
         self.targets = Some(self.create_targets(device, scene, bloom, presented, anti_aliasing));
         PostTargetStats {
             scene,
@@ -890,6 +906,10 @@ impl PostProcess {
         let (Some(view), Some(bind)) = (&targets.aa_view, &targets.aa_bind) else {
             return;
         };
+        if let (Some(programs), Some(smaa_targets)) = (&self.smaa, &targets.smaa) {
+            programs.encode(smaa_targets, encoder, view, &self.quad_buffer, timer);
+            return;
+        }
         encode_fullscreen(
             encoder,
             "places-wgpu-fxaa",
@@ -1196,7 +1216,7 @@ impl PostProcess {
         }
         let (texture, view) = create_target_texture(
             device,
-            "places-wgpu-fxaa",
+            "places-wgpu-antialias-output",
             scene_size,
             SCENE_FORMAT,
             usage | wgpu::TextureUsages::COPY_SRC,
@@ -1215,7 +1235,7 @@ impl PostProcess {
         scene_size: DrawableSize,
         bloom_size: DrawableSize,
         presented_size: DrawableSize,
-        anti_aliasing: bool,
+        anti_aliasing: AntiAliasing,
     ) -> PostTargets {
         let attachment =
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
@@ -1241,7 +1261,7 @@ impl PostProcess {
             attachment,
         );
         let (aa_texture, aa_view) =
-            Self::optional_aa_target(device, scene_size, anti_aliasing, attachment);
+            Self::optional_aa_target(device, scene_size, anti_aliasing.enabled(), attachment);
         let source_view = aa_view.as_ref().unwrap_or(&scene_view);
         let bloom_target =
             |label| create_target_texture(device, label, bloom_size, BLOOM_FORMAT, attachment);
@@ -1283,6 +1303,19 @@ impl PostProcess {
         let aa_bind = aa_view
             .as_ref()
             .map(|_| self.present_bind(device, &scene_view));
+        let smaa = self
+            .smaa
+            .as_ref()
+            .filter(|_| anti_aliasing == AntiAliasing::Smaa)
+            .map(|programs| {
+                programs.targets(
+                    device,
+                    scene_size,
+                    &scene_view,
+                    &self.nearest_sampler,
+                    &self.linear_sampler,
+                )
+            });
         let (presented_texture, presented_view) = create_target_texture(
             device,
             "places-wgpu-presented",
@@ -1302,6 +1335,7 @@ impl PostProcess {
             aa_texture,
             aa_view,
             aa_bind,
+            smaa,
             _blur_a_texture: scratch_texture,
             blur_a_view: scratch_view,
             _blur_b_texture: bloom_texture,

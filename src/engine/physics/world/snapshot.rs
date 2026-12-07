@@ -69,10 +69,12 @@ impl ItemWorld {
             if entry.recovery.suspended {
                 continue;
             }
-            let interpolated = entry.render_pose(
-                alpha,
-                runtime.held.as_ref().is_some_and(|held| held.key == key),
-            );
+            let interpolated = entry.replica_render.unwrap_or_else(|| {
+                entry.render_pose(
+                    alpha,
+                    runtime.held.as_ref().is_some_and(|held| held.key == key),
+                )
+            });
             visit(key, interpolated);
         }
     }

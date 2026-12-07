@@ -116,10 +116,20 @@ pub(in crate::game) struct Pose {
     yaw: f32,
     speed: f32,
     stance: Stance,
+    #[serde(default)]
+    pitch: f32,
+    #[serde(default)]
+    tool: crate::game::tools::EquippedTool,
+    #[serde(default)]
+    flashlight: bool,
 }
 
 impl Pose {
-    pub(in crate::game) fn from_game(game: &Game) -> Self {
+    pub(in crate::game) fn from_game(
+        game: &Game,
+        tool: crate::game::tools::EquippedTool,
+        flashlight: bool,
+    ) -> Self {
         let steps = game.locomotion_snapshot();
         Self {
             feet: [
@@ -130,6 +140,11 @@ impl Pose {
             yaw: game.player_yaw.rem_euclid(std::f32::consts::TAU),
             speed: steps.speed.clamp(0.0, 100.0),
             stance: steps.state.into(),
+            pitch: game
+                .player_pitch
+                .clamp(-crate::game::MAX_PITCH, crate::game::MAX_PITCH),
+            tool,
+            flashlight,
         }
     }
 
@@ -137,6 +152,8 @@ impl Pose {
         self.feet.iter().all(|axis| axis.abs() <= 100_000.0)
             && (0.0..=std::f32::consts::TAU).contains(&self.yaw)
             && (0.0..=100.0).contains(&self.speed)
+            && self.pitch.is_finite()
+            && self.pitch.abs() <= crate::game::MAX_PITCH
     }
 
     pub(in crate::game) const fn feet(self) -> Vec3 {
@@ -147,11 +164,43 @@ impl Pose {
         self.yaw
     }
 
+    pub(in crate::game) const fn tool(self) -> crate::game::tools::EquippedTool {
+        self.tool
+    }
+
+    pub(in crate::game) const fn flashlight(self) -> bool {
+        self.flashlight
+    }
+
     pub(in crate::game) fn locomotion(self) -> LocomotionSnapshot {
         LocomotionSnapshot {
-            state: self.stance.into(),
+            state: if self.stance == Stance::Airborne && self.speed < 0.05 {
+                LocomotionState::Idle
+            } else {
+                self.stance.into()
+            },
             speed: self.speed,
         }
+    }
+
+    /// The eye offset used by the remote beam and observer-facing pose.
+    pub(in crate::game) fn eye(self) -> Vec3 {
+        let feet = self.feet();
+        let height = match self.stance {
+            Stance::Crouching | Stance::CrouchWalking => crate::game::CROUCH_EYE_HEIGHT,
+            Stance::Idle
+            | Stance::Walking
+            | Stance::Airborne
+            | Stance::Swimming
+            | Stance::SurfaceSwimming => crate::game::EYE_HEIGHT,
+        };
+        Vec3::new(feet.x, feet.y + height, feet.z)
+    }
+
+    pub(in crate::game) fn view_direction(self) -> Vec3 {
+        let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
+        let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
+        Vec3::new(sin_yaw * cos_pitch, sin_pitch, -cos_yaw * cos_pitch)
     }
 }
 

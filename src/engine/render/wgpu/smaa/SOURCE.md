@@ -1,0 +1,1 @@
+SMAA 1x shader port and lookup textures: dmnsgn/shaders-smaa, revision 1d73155c07e1bd68a53536c5b517ece08c2cae11 (MIT). The WGSL entry points and fullscreen coordinates are adapted for Places; luma edge detection converts the linear scene to sRGB. See LICENSE.md.

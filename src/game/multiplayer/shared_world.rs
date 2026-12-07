@@ -61,7 +61,7 @@ impl Aim {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub(in crate::game) enum Intent {
     PickUp {
@@ -83,6 +83,12 @@ pub(in crate::game) enum Intent {
     Switch {
         slot: u64,
         version: u32,
+        aim: Aim,
+    },
+    /// A guest's ordinary interaction with an authored target. The host
+    /// re-resolves the target against the peer pose before dispatching it.
+    Interact {
+        target: String,
         aim: Aim,
     },
 }
@@ -111,6 +117,12 @@ impl Intent {
                 slot: _,
                 version: _,
             } => true,
+            Self::Interact { target, aim } => {
+                !target.trim().is_empty()
+                    && target.len() <= 128
+                    && !target.chars().any(char::is_control)
+                    && aim.valid()
+            }
         }
     }
 }
@@ -643,6 +655,10 @@ impl SharedWorld {
         intent: horde::Intent,
     ) -> bool {
         self.horde_host.matches(reset_count, intent.run)
+    }
+
+    pub(in crate::game) fn guest_epoch(&self) -> Option<u32> {
+        self.guest.as_ref().map(|_| self.guest_epoch)
     }
 
     pub(in crate::game) const fn replace_host_horde_world(&mut self) {

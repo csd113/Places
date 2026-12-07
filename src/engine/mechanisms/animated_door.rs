@@ -62,7 +62,49 @@ pub struct AnimatedDoor {
     colliders: Vec<DoorCollider>,
 }
 
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MotionSnapshot {
+    id: String,
+    progress: f32,
+    target: f32,
+    obstructed: bool,
+    locked: bool,
+}
+
 impl AnimatedDoor {
+    pub(crate) fn motion_snapshot(&self) -> MotionSnapshot {
+        MotionSnapshot {
+            id: self.id.clone(),
+            progress: self.progress,
+            target: self.target,
+            obstructed: self.obstructed,
+            locked: self.locked,
+        }
+    }
+
+    pub(crate) fn accepts_motion(&self, motion: &MotionSnapshot) -> bool {
+        motion.id == self.id
+            && [motion.progress, motion.target]
+                .iter()
+                .all(|value| (0.0..=1.0).contains(value))
+    }
+
+    pub(crate) fn apply_motion(&mut self, motion: &MotionSnapshot) -> bool {
+        let moved = self.progress.to_bits() != motion.progress.to_bits();
+        if moved {
+            self.progress = motion.progress;
+            self.colliders = self.sample(self.progress);
+        }
+        let changed = moved
+            || self.target.to_bits() != motion.target.to_bits()
+            || self.obstructed != motion.obstructed
+            || self.locked != motion.locked;
+        self.target = motion.target;
+        self.obstructed = motion.obstructed;
+        self.locked = motion.locked;
+        changed
+    }
     /// Resolve every named box and prove the clip stays upright at bounded
     /// samples. Invalid rigs cannot silently become a visual-only door.
     /// # Errors
