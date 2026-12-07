@@ -2,7 +2,7 @@
 //! Four triangles cover differing landing faces and rotations without assets
 //! or a map bake. There is no coverage for this fitting in the door state tests.
 
-use super::{FASCIA_FRONT, FASCIA_TOP, INDICATOR_TOP, IndicatorMount};
+use super::{FASCIA_FRONT, FASCIA_TOP, FrameMount, INDICATOR_TOP};
 use crate::engine::{
     elevator::ElevatorDef,
     lighting::transport::{TransportScene, TransportTriangle},
@@ -40,7 +40,7 @@ fn indicator_seats_on_each_landing_face_or_on_the_cabin_header() -> Result<(), S
         triangles.extend(face(&definition, 3.5, 0.0)?);
         let scene = TransportScene::new(triangles, vec![]).ok_or("Landing wall scene")?;
         for (floor, depth) in [(0.0, -0.06), (3.5, 0.0)] {
-            let mount = IndicatorMount::fit(&definition, floor, Some(&scene));
+            let mount = FrameMount::fit(&definition, floor, Some(&scene));
             assert!(
                 mount.y_shift.abs() < f32::EPSILON,
                 "Wall preserves indicator height"
@@ -50,7 +50,7 @@ fn indicator_seats_on_each_landing_face_or_on_the_cabin_header() -> Result<(), S
                 "Mount follows the actual landing face"
             );
         }
-        let detached = IndicatorMount::fit(&definition, 7.0, Some(&scene));
+        let detached = FrameMount::fit(&definition, 7.0, Some(&scene));
         assert!(
             (detached.depth - FASCIA_FRONT).abs() < f32::EPSILON
                 && (INDICATOR_TOP + detached.y_shift - FASCIA_TOP).abs() < f32::EPSILON,
