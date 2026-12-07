@@ -69,6 +69,8 @@ sha2 = "0.11.2"
 rayon = "1.12.0"
 # OS-generated, one-use invitations for LAN session admission.
 getrandom = "0.4.3"
+# Read the selected interface's actual subnet before trying on-link discovery.
+if-addrs = "0.15.0"
 # Static, preloaded WAV playback; the browser target uses the engine's silent
 # backend. No streaming decoder or general-purpose async runtime is enabled.
 kira = { version = "0.12.6", default-features = false, features = ["wav", "pcm"] }
