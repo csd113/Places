@@ -745,6 +745,10 @@ pub fn with_full_request<T>(
     }));
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let _resident_scope = transport::post::ResidentScope::new();
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let _resident_device = device::ResidentScope::new();
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let _resident_transport = transport::ResidentScope::new();
     let result = operation();
     let report = ACTIVE.with(RefCell::take);
     drop(restore);

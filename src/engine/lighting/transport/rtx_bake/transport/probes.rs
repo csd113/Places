@@ -7,15 +7,17 @@ use super::super::super::{
 use super::super::{ProbeActivationReport, ProbeCompressionReport};
 use super::{
     AtomicBool, Compute, ComputePass, DiffuseReport, GpuLight, GpuReceiver, Instant, Ordering,
-    Parameters, Pod, RECEIVERS_PER_DISPATCH, RtxBakeReport, SceneData, TransportScene, Usage,
-    Zeroable, assign_counts, buffer_binding, bytes, device, elapsed_ms, index, map_copies,
-    transport_pipeline, vector, xyz,
+    Parameters, Pod, RtxBakeReport, SceneData, TransportScene, Usage, Zeroable, assign_counts,
+    buffer_binding, bytes, device, elapsed_ms, index, map_copies, transport_pipeline, vector, xyz,
 };
 
 pub(in super::super::super) mod phase;
 
 const ACTIVATION_WORKGROUP_SIZE: u32 = 64;
 const COMPRESSION_WORKGROUP_SIZE: u32 = 64;
+/// Probe activation and dispatch retain the previously validated batch size;
+/// larger probe batches correlated with coverage mismatches on Metal.
+const PROBE_RECEIVERS_PER_DISPATCH: u32 = 1_024;
 const PROBE_LEAF: u32 = 0x4000_0000;
 
 #[repr(C)]
@@ -103,7 +105,7 @@ pub(in super::super::super) fn solve(
     )?;
     let start_dispatch = Instant::now();
     let [group, _] = &compute.groups;
-    for start in (0..count).step_by(usize::try_from(RECEIVERS_PER_DISPATCH).unwrap_or(1024)) {
+    for start in (0..count).step_by(usize::try_from(PROBE_RECEIVERS_PER_DISPATCH).unwrap_or(1024)) {
         if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
             || std::env::var("PLACES_BAKE_RTX_TEST_FAILURE").as_deref() == Ok("dispatch")
         {
@@ -111,11 +113,14 @@ pub(in super::super::super) fn solve(
         }
         params.dispatch = [
             first_index.saturating_add(start),
-            count.saturating_sub(start).min(RECEIVERS_PER_DISPATCH),
+            count
+                .saturating_sub(start)
+                .min(PROBE_RECEIVERS_PER_DISPATCH),
             index(PROBE_BAKE_RAYS)?,
             first_index,
         ];
-        compute.dispatch(&params, group)?;
+        let submission = compute.dispatch(&params, group)?;
+        device::wait(&compute.device, submission)?;
     }
     stats.dispatch_ms = elapsed_ms(start_dispatch);
     if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
@@ -130,11 +135,7 @@ pub(in super::super::super) fn solve(
     stats.probe_activation = Some(applied);
     assign_counts(&compute.download::<u32>(&compute.counters)?, &mut stats)?;
     stats.readback_ms = elapsed_ms(readback);
-    if stats.gpu_rays != u64::try_from(stats.receiver_rays).unwrap_or(u64::MAX)
-        || stats.gpu_rays != stats.hits.saturating_add(stats.misses)
-    {
-        return Err("RTX probe coverage failed validation".into());
-    }
+    validate_coverage(&stats)?;
     let clearance = lighting.base.then(|| {
         activations
             .iter()
@@ -146,6 +147,20 @@ pub(in super::super::super) fn solve(
         report.base_probe_clearance = Some(mask);
     }
     Ok((output, stats))
+}
+
+fn validate_coverage(stats: &DiffuseReport) -> Result<(), String> {
+    if stats.gpu_rays != u64::try_from(stats.receiver_rays).unwrap_or(u64::MAX)
+        || stats.gpu_rays != stats.hits.saturating_add(stats.misses)
+    {
+        return Err(format!(
+            "RTX probe coverage failed validation: traced={} expected={} hits_plus_misses={}",
+            stats.gpu_rays,
+            stats.receiver_rays,
+            stats.hits.saturating_add(stats.misses)
+        ));
+    }
+    Ok(())
 }
 
 fn unpack_probes(
@@ -196,7 +211,7 @@ fn prepare_activation(
     let started = Instant::now();
     let gpu = &compute.device;
     let queue = &compute.queue;
-    let batch_size = count.min(RECEIVERS_PER_DISPATCH);
+    let batch_size = count.min(PROBE_RECEIVERS_PER_DISPATCH);
     let groups = batch_size.div_ceil(ACTIVATION_WORKGROUP_SIZE);
     let end = first.checked_add(count).ok_or("GPU probe range overflow")?;
     let end_bytes = u64::from(end).saturating_mul(bytes::<GpuReceiver>(1));
@@ -211,9 +226,9 @@ fn prepare_activation(
         selected: probe_clearance_parameters(scene, scene.probe_phase_rooms().is_some())?,
         ..*params
     };
+    let pipeline = transport_pipeline(gpu, "prepare_probe_activation")?;
     let memory = gpu.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let validation = gpu.push_error_scope(wgpu::ErrorFilter::Validation);
-    let pipeline = transport_pipeline(gpu, "prepare_probe_activation");
     let written = device::storage(
         gpu,
         bytes::<u32>(8),
@@ -235,7 +250,8 @@ fn prepare_activation(
             buffer_binding(11, activation),
         ],
     });
-    for offset in (0..count).step_by(usize::try_from(RECEIVERS_PER_DISPATCH).unwrap_or(1024)) {
+    for offset in (0..count).step_by(usize::try_from(PROBE_RECEIVERS_PER_DISPATCH).unwrap_or(1024))
+    {
         if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
             break;
         }
@@ -251,7 +267,8 @@ fn prepare_activation(
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(batch_count.div_ceil(ACTIVATION_WORKGROUP_SIZE), 1, 1);
         }
-        let _submitted = queue.submit([encoder.finish()]);
+        let submission = queue.submit([encoder.finish()]);
+        device::wait(gpu, submission)?;
     }
     let validation_error = pollster::block_on(validation.pop());
     let memory_error = pollster::block_on(memory.pop());
@@ -364,9 +381,9 @@ fn compress_fields(
         dispatch: [index(first)?, count, 0, 0],
         ..Parameters::default()
     };
+    let pipeline = transport_pipeline(gpu, "compress_probes")?;
     let memory = gpu.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let validation = gpu.push_error_scope(wgpu::ErrorFilter::Validation);
-    let pipeline = transport_pipeline(gpu, "compress_probes");
     let compressed = device::storage(
         gpu,
         size,

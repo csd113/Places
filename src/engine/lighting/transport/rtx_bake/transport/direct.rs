@@ -5,10 +5,12 @@ use crate::engine::lighting::transport::{
 
 use super::{
     Accumulator, Arc, AtomicBool, GpuLight, GpuReceiver, Ordering, Parameters, RtxBakeReport,
-    SceneData, TransportScene, Usage, Zeroable, bytes, device, download, index, upload, vector,
+    SceneData, TransportScene, Usage, Zeroable, bytes, device, index, map_copies, upload, vector,
 };
 
 pub(in super::super::super) const TILE: usize = 1024;
+pub(in super::super::super) const BATCH: usize = TILE.saturating_mul(4);
+const COMPLETED_ROW: u32 = 1 << 31;
 
 pub(in super::super::super) struct DirectTransport {
     device: wgpu::Device,
@@ -98,10 +100,10 @@ impl DirectTransport {
                 ("scene", bytes::<[f32; 4]>(packed.0.len())),
                 (
                     "receiver tile",
-                    bytes::<GpuReceiver>(TILE.saturating_mul(64)),
+                    bytes::<GpuReceiver>(BATCH.saturating_mul(64)),
                 ),
             ],
-            bytes::<GpuLight>(TILE).saturating_add(bytes::<[u32; 4]>(TILE)),
+            bytes::<GpuLight>(BATCH).saturating_add(bytes::<[u32; 4]>(BATCH)),
         )?;
         crate::engine::logging::info(format_args!(
             "[bake-rtx-direct] emitters={} prepared_source_vectors={}",
@@ -122,21 +124,21 @@ impl DirectTransport {
         let packed_scene = upload(&device, "Direct source data", &packed.0, Usage::STORAGE);
         let receivers = device::storage(
             &device,
-            bytes::<GpuReceiver>(TILE.saturating_mul(64)),
+            bytes::<GpuReceiver>(BATCH.saturating_mul(64)),
             "Direct stencil receivers",
             Usage::STORAGE | Usage::COPY_DST,
         );
         let light = device::storage(
             &device,
-            bytes::<GpuLight>(TILE),
+            bytes::<GpuLight>(BATCH),
             "Direct light field",
             Usage::STORAGE | Usage::COPY_SRC,
         );
         let metrics = device::storage(
             &device,
-            bytes::<[u32; 4]>(TILE),
+            bytes::<[u32; 4]>(BATCH),
             "Direct visibility edge, rays, fine rays and water taps",
-            Usage::STORAGE | Usage::COPY_SRC,
+            Usage::STORAGE | Usage::COPY_SRC | Usage::COPY_DST,
         );
         let parameters = device::storage(
             &device,
@@ -187,7 +189,7 @@ impl DirectTransport {
         if rows.is_empty() {
             return Ok(Vec::new());
         }
-        if rows.len() > TILE
+        if rows.len() > BATCH
             || !(1..=64).contains(&stride)
             || rows.iter().any(|row| row.len() > stride)
         {
@@ -212,6 +214,7 @@ impl DirectTransport {
             dispatch: [0, count, index(stride)?, self.config.dispatch[3]],
             ..self.config
         };
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         self.queue
             .write_buffer(&self.receivers, 0, bytemuck::cast_slice(&data));
         self.queue
@@ -219,57 +222,74 @@ impl DirectTransport {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.clear_buffer(&self.metrics, 0, Some(bytes::<[u32; 4]>(rows.len())));
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.group, &[]);
             pass.dispatch_workgroups(count, 1, 1);
         }
-        device::wait(&self.device, self.queue.submit(Some(encoder.finish())))?;
+        let _submission = self.queue.submit(Some(encoder.finish()));
+        if let Some(error) = pollster::block_on(validation.pop()) {
+            return Err(error.to_string());
+        }
+        let light_bytes = bytes::<GpuLight>(rows.len());
+        let metric_bytes = bytes::<[u32; 4]>(rows.len());
+        let field = map_copies(
+            &self.device,
+            &self.queue,
+            &[(&self.light, light_bytes), (&self.metrics, metric_bytes)],
+            |mapped| unpack_rows(mapped, light_bytes, rows),
+        )?;
         if self.failed.load(Ordering::Relaxed) {
             return Err("GPU device failed during direct transport".into());
         }
-        let light = download::<GpuLight>(
-            &self.device,
-            &self.queue,
-            &self.light,
-            bytes::<GpuLight>(rows.len()),
-        )?;
-        let metrics = download::<[u32; 4]>(
-            &self.device,
-            &self.queue,
-            &self.metrics,
-            bytes::<[u32; 4]>(rows.len()),
-        )?;
-        if light.len() != rows.len() || metrics.len() != rows.len() {
-            return Err("RTX direct result has incomplete rows".into());
-        }
-        let field = light
-            .into_iter()
-            .zip(metrics)
-            .zip(rows)
-            .map(
-                |((packed_light, [edge, rays, fine_rect_rays, water_taps]), row)| {
-                    let actual_water_taps =
-                        usize::try_from(water_taps).map_err(|error| error.to_string())?;
-                    if actual_water_taps != row.len() {
-                        return Err(
-                            "GPU direct water coverage does not match the active taps".to_owned()
-                        );
-                    }
-                    Ok(DirectReceiver {
-                        light: packed_light.into(),
-                        refined: edge != 0,
-                        rays: usize::try_from(rays).unwrap_or(0),
-                        fine_rect_rays: usize::try_from(fine_rect_rays).unwrap_or(0),
-                        water_taps: actual_water_taps,
-                    })
-                },
-            )
-            .collect::<Result<Vec<_>, String>>()?;
         if field.iter().any(|value| !value.light.is_finite()) {
             return Err("RTX direct result failed finite-light validation".into());
         }
         Ok(field)
     }
+}
+
+fn unpack_rows(
+    mapped: &[u8],
+    light_bytes: u64,
+    rows: &[Vec<FootprintGeometry>],
+) -> Result<Vec<DirectReceiver>, String> {
+    let split = usize::try_from(light_bytes).map_err(|error| error.to_string())?;
+    let (light_bytes_mapped, metric_bytes_mapped) = mapped
+        .split_at_checked(split)
+        .ok_or("RTX direct readback was incomplete")?;
+    let light = bytemuck::try_cast_slice::<u8, GpuLight>(light_bytes_mapped)
+        .map_err(|error| error.to_string())?;
+    let metrics = bytemuck::try_cast_slice::<u8, [u32; 4]>(metric_bytes_mapped)
+        .map_err(|error| error.to_string())?;
+    if light.len() != rows.len() || metrics.len() != rows.len() {
+        return Err("RTX direct result has incomplete rows".into());
+    }
+    light
+        .iter()
+        .zip(metrics)
+        .zip(rows)
+        .enumerate()
+        .map(
+            |(row_index, ((packed_light, [edge, rays, fine_rect_rays, water_taps]), row))| {
+                if water_taps & COMPLETED_ROW == 0 {
+                    return Err(format!("GPU direct stencil did not complete row {row_index} of {}", rows.len()));
+                }
+                let actual_water_taps = usize::try_from(water_taps & !COMPLETED_ROW)
+                    .map_err(|error| error.to_string())?;
+                if actual_water_taps != row.len() {
+                    return Err(format!("GPU direct stencil row {row_index} used {actual_water_taps} taps, expected {}", row.len()));
+                }
+                Ok(DirectReceiver {
+                    light: (*packed_light).into(),
+                    refined: *edge != 0,
+                    rays: usize::try_from(*rays).unwrap_or(0),
+                    fine_rect_rays: usize::try_from(*fine_rect_rays).unwrap_or(0),
+                    water_taps: actual_water_taps,
+                })
+            },
+        )
+        .collect::<Result<Vec<_>, String>>()
 }

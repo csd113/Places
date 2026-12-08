@@ -1,5 +1,7 @@
 //! RTX diffuse solve. Geometry, radiance and directional moments stay on the
 //! device through every bounce order. Readback returns the complete field.
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::sync::{Arc, atomic::Ordering, mpsc};
 use std::time::Instant;
 
@@ -21,7 +23,8 @@ pub(in crate::engine::lighting) mod post;
 pub(in super::super) mod probes;
 pub(super) mod wall_shadows;
 
-const RECEIVERS_PER_DISPATCH: u32 = 1024;
+const RECEIVERS_PER_DISPATCH: u32 = 4_096;
+const MAX_QUEUED_RECEIVERS: usize = 16_384;
 const DIRECTIONS_PER_ORDER: usize = super::super::MAX_BOUNCE_RAYS;
 
 #[repr(C)]
@@ -314,6 +317,104 @@ pub(in super::super) struct DiffuseInput<'a> {
     pub cancel: Option<&'a AtomicBool>,
 }
 
+#[derive(Default)]
+struct Resident {
+    acceleration: Option<(Arc<()>, wgpu::Tlas)>,
+    device: Option<wgpu::Device>,
+    pipelines: BTreeMap<&'static str, wgpu::ComputePipeline>,
+}
+
+thread_local! {
+    static RESIDENT: RefCell<Option<Resident>> = const { RefCell::new(None) };
+}
+
+/// Restores the caller's resident pipelines and structures when one attempt ends.
+pub(in crate::engine::lighting) struct ResidentScope(Option<Resident>);
+
+impl ResidentScope {
+    pub(in crate::engine::lighting) fn new() -> Self {
+        Self(RESIDENT.with(|slot| slot.replace(Some(Resident::default()))))
+    }
+}
+
+impl Drop for ResidentScope {
+    fn drop(&mut self) {
+        RESIDENT.with(|slot| {
+            let _previous = slot.replace(self.0.take());
+        });
+    }
+}
+
+fn resident_pipeline(
+    gpu: &wgpu::Device,
+    entry: &'static str,
+    build: impl FnOnce() -> Result<wgpu::ComputePipeline, String>,
+) -> Result<wgpu::ComputePipeline, String> {
+    let cached = RESIDENT.with(|slot| {
+        slot.borrow().as_ref().and_then(|resident| {
+            (resident.device.as_ref() == Some(gpu))
+                .then(|| resident.pipelines.get(entry).cloned())
+                .flatten()
+        })
+    });
+    if let Some(pipeline) = cached {
+        return Ok(pipeline);
+    }
+    let pipeline = build()?;
+    RESIDENT.with(|slot| {
+        if let Some(resident) = slot.borrow_mut().as_mut() {
+            if resident.device.as_ref() != Some(gpu) {
+                resident.device = Some(gpu.clone());
+                resident.acceleration = None;
+                resident.pipelines.clear();
+            }
+            let _previous = resident.pipelines.insert(entry, pipeline.clone());
+        }
+    });
+    Ok(pipeline)
+}
+
+fn resident_scene_acceleration(
+    gpu: &wgpu::Device,
+    scene_key: &Arc<()>,
+    build: impl FnOnce() -> Result<wgpu::Tlas, String>,
+) -> Result<wgpu::Tlas, String> {
+    let cached = RESIDENT.with(|slot| {
+        slot.borrow().as_ref().and_then(|resident| {
+            (resident.device.as_ref() == Some(gpu))
+                .then(|| {
+                    resident
+                        .acceleration
+                        .as_ref()
+                        .and_then(|(key, acceleration)| {
+                            Arc::ptr_eq(key, scene_key).then(|| acceleration.clone())
+                        })
+                })
+                .flatten()
+        })
+    });
+    if let Some(acceleration) = cached {
+        return Ok(acceleration);
+    }
+    RESIDENT.with(|slot| {
+        if let Some(resident) = slot.borrow_mut().as_mut() {
+            resident.acceleration = None;
+        }
+    });
+    let acceleration = build()?;
+    RESIDENT.with(|slot| {
+        if let Some(resident) = slot.borrow_mut().as_mut() {
+            if resident.device.as_ref() != Some(gpu) {
+                resident.device = Some(gpu.clone());
+                resident.acceleration = None;
+                resident.pipelines.clear();
+            }
+            resident.acceleration = Some((Arc::clone(scene_key), acceleration.clone()));
+        }
+    });
+    Ok(acceleration)
+}
+
 struct Compute {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -401,25 +502,34 @@ fn pipeline_and_acceleration(
     geometry: &materials::MaterialGeometry<'_>,
     entry: &'static str,
 ) -> Result<(wgpu::ComputePipeline, wgpu::Tlas), String> {
-    let scope = gpu.push_error_scope(wgpu::ErrorFilter::Validation);
-    let acceleration =
-        device::build_as_geometry(gpu, queue, &geometry.vertices, geometry.opaque_vertices)?;
-    let pipeline = transport_pipeline(gpu, entry);
-    if let Some(error) = pollster::block_on(scope.pop()) {
-        return Err(error.to_string());
-    }
+    let pipeline = transport_pipeline(gpu, entry)?;
+    let acceleration = resident_scene_acceleration(gpu, geometry.resident_key, || {
+        device::build_as_geometry(gpu, queue, &geometry.vertices, geometry.opaque_vertices)
+    })?;
     Ok((pipeline, acceleration))
 }
 
-fn transport_pipeline(gpu: &wgpu::Device, entry: &'static str) -> wgpu::ComputePipeline {
-    let module = gpu.create_shader_module(wgpu::include_wgsl!("full_transport.wgsl"));
-    gpu.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("Places offline lighting transport"),
-        layout: None,
-        module: &module,
-        entry_point: Some(entry),
-        compilation_options: wgpu::PipelineCompilationOptions::default(),
-        cache: None,
+fn transport_pipeline(
+    gpu: &wgpu::Device,
+    entry: &'static str,
+) -> Result<wgpu::ComputePipeline, String> {
+    resident_pipeline(gpu, entry, || {
+        let memory = gpu.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = gpu.push_error_scope(wgpu::ErrorFilter::Validation);
+        let module = gpu.create_shader_module(wgpu::include_wgsl!("full_transport.wgsl"));
+        let pipeline = gpu.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("Places offline lighting transport"),
+            layout: None,
+            module: &module,
+            entry_point: Some(entry),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+        let validation_error = pollster::block_on(validation.pop());
+        let memory_error = pollster::block_on(memory.pop());
+        validation_error
+            .or(memory_error)
+            .map_or(Ok(pipeline), |error| Err(error.to_string()))
     })
 }
 
@@ -484,7 +594,7 @@ impl Compute {
         );
         let counters = device::storage(
             &device,
-            bytes::<u32>(8),
+            bytes::<u32>(9),
             "Transport hardware counts",
             Usage::STORAGE | Usage::COPY_SRC,
         );
@@ -528,7 +638,11 @@ impl Compute {
         })
     }
 
-    fn dispatch(&self, params: &Parameters, group: &wgpu::BindGroup) -> Result<(), String> {
+    fn dispatch(
+        &self,
+        params: &Parameters,
+        group: &wgpu::BindGroup,
+    ) -> Result<wgpu::SubmissionIndex, String> {
         self.queue
             .write_buffer(&self.params, 0, bytemuck::bytes_of(params));
         let mut encoder = self
@@ -541,11 +655,11 @@ impl Compute {
             let [_, count, _, _] = params.dispatch;
             pass.dispatch_workgroups(count, 1, 1);
         }
-        device::wait(&self.device, self.queue.submit(Some(encoder.finish())))?;
+        let submission = self.queue.submit(Some(encoder.finish()));
         if self.failed.load(Ordering::Relaxed) {
             return Err("GPU device failed during diffuse transport".into());
         }
-        Ok(())
+        Ok(submission)
     }
 
     fn download<T: Pod>(&self, source: &wgpu::Buffer) -> Result<Vec<T>, String> {
@@ -625,6 +739,10 @@ fn elapsed_ms(started: Instant) -> f64 {
     started.elapsed().as_secs_f64() * 1_000.0
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one hardware diffuse pass with explicit batching, validation and counters"
+)]
 pub(in super::super) fn diffuse(
     input: &DiffuseInput<'_>,
     report: &mut RtxBakeReport,
@@ -677,6 +795,8 @@ pub(in super::super) fn diffuse(
         setup_ms: elapsed_ms(setup),
         ..DiffuseReport::default()
     };
+    let mut queued_receivers = 0_usize;
+    let mut last_submission = None;
     let [even, odd] = &compute.groups;
     for order in 0..input.options.bounces {
         crate::engine::progress::stage(format!("RTX diffuse bounce {}", order.saturating_add(1)));
@@ -700,15 +820,30 @@ pub(in super::super) fn diffuse(
             if std::env::var("PLACES_BAKE_RTX_TEST_FAILURE").as_deref() == Ok("dispatch") {
                 return Err("injected RTX diffuse dispatch failure".into());
             }
-            params.dispatch = [
-                start,
-                count.saturating_sub(start).min(RECEIVERS_PER_DISPATCH),
-                index(samples)?,
-                u32::from(order),
-            ];
-            compute.dispatch(&params, group)?;
+            let rows = count.saturating_sub(start).min(RECEIVERS_PER_DISPATCH);
+            params.dispatch = [start, rows, index(samples)?, u32::from(order)];
+            last_submission = Some(compute.dispatch(&params, group)?);
+            queued_receivers =
+                queued_receivers.saturating_add(usize::try_from(rows).unwrap_or(usize::MAX));
+            if queued_receivers >= MAX_QUEUED_RECEIVERS
+                && let Some(submission) = last_submission.take()
+            {
+                device::wait(&compute.device, submission)?;
+                queued_receivers = 0;
+                if compute.failed.load(Ordering::Relaxed) {
+                    return Err("GPU device failed during diffuse transport".into());
+                }
+            }
         }
         stats.dispatch_ms += elapsed_ms(started);
+    }
+    let wait_started = Instant::now();
+    if let Some(submission) = last_submission.take() {
+        device::wait(&compute.device, submission)?;
+    }
+    stats.dispatch_ms += elapsed_ms(wait_started);
+    if compute.failed.load(Ordering::Relaxed) {
+        return Err("GPU device failed during diffuse transport".into());
     }
     let readback = Instant::now();
     let result = compute
@@ -716,7 +851,15 @@ pub(in super::super) fn diffuse(
         .into_iter()
         .map(Accumulator::from)
         .collect::<Vec<_>>();
-    assign_counts(&compute.download::<u32>(&compute.counters)?, &mut stats)?;
+    let counters = compute.download::<u32>(&compute.counters)?;
+    assign_counts(&counters, &mut stats)?;
+    let expected_rows = u64::from(count).saturating_mul(u64::from(input.options.bounces));
+    if counters.get(8).copied().map(u64::from) != Some(expected_rows) {
+        return Err(format!(
+            "RTX diffuse receiver coverage mismatch: completed={} expected={expected_rows}",
+            counters.get(8).copied().unwrap_or(0)
+        ));
+    }
     stats.receiver_rays = receiver_count
         .saturating_mul(samples)
         .saturating_mul(usize::from(input.options.bounces));
@@ -741,6 +884,7 @@ fn assign_counts(counters: &[u32], stats: &mut DiffuseReport) -> Result<(), Stri
         hit_hi,
         miss_hi,
         connection_hi,
+        ..,
     ] = counters
     else {
         return Err("missing RTX transport counters".into());

@@ -67,11 +67,7 @@ fn run(
         ],
         field_bytes.saturating_add(counter_bytes),
     )?;
-    let validation = gpu.push_error_scope(wgpu::ErrorFilter::Validation);
-    let pipeline = transport_pipeline(&gpu, "separate_indirect");
-    if let Some(error) = pollster::block_on(validation.pop()) {
-        return Err(error.to_string());
-    }
+    let pipeline = transport_pipeline(&gpu, "separate_indirect")?;
     let mut result = Vec::with_capacity(combined.len());
     let mut gpu_texels = 0_usize;
     let mut dispatches = 0_usize;
