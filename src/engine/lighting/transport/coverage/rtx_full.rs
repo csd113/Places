@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use super::super::rtx_bake::{
     self, DirectReport, RtxBakeReport,
-    transport::direct::{DirectTransport, TILE},
+    transport::direct::{BATCH, DirectTransport},
 };
 use super::super::{MAX_TRANSPORT_WORKERS, add_scaled};
 use super::{
@@ -63,11 +63,11 @@ fn run(
     let mut gpu_water_taps = 0_usize;
     let mut output = Vec::with_capacity(pass.receivers.len());
     let base_axis = pass.base_axis();
-    for first in (0..pass.receivers.len()).step_by(TILE) {
+    for first in (0..pass.receivers.len()).step_by(BATCH) {
         if cancelled(cancel) {
             return Err("RTX direct transport cancelled".into());
         }
-        let end = first.saturating_add(TILE).min(pass.receivers.len());
+        let end = first.saturating_add(BATCH).min(pass.receivers.len());
         let footprints = (first..end)
             .map(|index| pass.footprint(index))
             .collect::<Vec<_>>();

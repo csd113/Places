@@ -236,6 +236,10 @@ impl TransportScene {
             *self.blend_nodes.get_mut(index)? = blended;
         }
         self.surface_alpha = surfaces;
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            self.acceleration_identity = std::sync::Arc::new(());
+        }
         Some(self)
     }
 
