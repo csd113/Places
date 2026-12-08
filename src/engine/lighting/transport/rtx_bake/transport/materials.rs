@@ -22,7 +22,12 @@ impl<'a> MaterialGeometry<'a> {
         report: &mut RtxBakeReport,
     ) -> Result<Self, String> {
         let total = scene.ray_triangles.len();
-        super::device::check_full_triangle_budget(total)?;
+        let limit = if report.triangle_limit == 0 {
+            super::super::FULL_TRIANGLE_LIMIT
+        } else {
+            report.triangle_limit
+        };
+        super::device::check_full_triangle_budget(total, limit)?;
         let mut vertices = Vec::new();
         let mut opaque_surfaces = Vec::new();
         let mut alpha_vertices = Vec::new();
@@ -51,14 +56,17 @@ impl<'a> MaterialGeometry<'a> {
         }
         let opaque_vertices = vertices.len();
         vertices.append(&mut alpha_vertices);
+        report.input_triangles = total;
+        report.opaque_triangles = opaque_surfaces.len();
         report.triangles = opaque_surfaces.len().saturating_add(alpha_surfaces.len());
         report.excluded_triangles = total.saturating_sub(report.triangles);
         report.alpha_cutout_triangles = alpha_surfaces.len().saturating_sub(blends);
         report.alpha_blend_triangles = blends;
         crate::engine::logging::info(format_args!(
-            "[bake-rtx-geometry] triangles={total} opaque={} alpha_cutout={} alpha_blend={blends} excluded_transmissive={}",
+            "[bake-rtx-geometry] input_triangles={total} submitted_opaque={} submitted_alpha_cutout={} submitted_alpha_blend={blends} submitted_total={} excluded_transmissive={} limit={limit}",
             opaque_surfaces.len(),
             report.alpha_cutout_triangles,
+            report.triangles,
             report.excluded_triangles,
         ));
         Ok(Self {

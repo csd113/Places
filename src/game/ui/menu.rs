@@ -1,7 +1,7 @@
 //! Small reference-space layouts shared by rendering and pointer input.
 use super::{
     LocalHostStatus, SettingsPage, SettingsRowKind, SettingsValue, UiState, add_rect,
-    add_rect_rgba, draw_text, fit_text, row_y, settings_rows, text_width,
+    add_rect_rgba, draw_text, fit_text, row_y, settings_rows, text_width, wrap_text,
 };
 use crate::{
     engine::render::{DrawableSize, Vertex},
@@ -20,7 +20,6 @@ const MUTED: [f32; 3] = [0.65, 0.65, 0.59];
 const ACCENT: [f32; 3] = [1.0, 0.86, 0.25];
 const LEFT: f32 = 36.0;
 const RIGHT: f32 = 444.0;
-const SETTINGS_VISIBLE_ROWS: usize = 7;
 const LOCAL_GAME_VISIBLE_ROWS: usize = 4;
 const VOLUME_LEFT: f32 = 324.0;
 const VOLUME_RIGHT: f32 = 420.0;
@@ -81,6 +80,8 @@ pub struct MenuRow {
     pub value: String,
     pub adjustable: bool,
     pub enabled: bool,
+    /// Measured width available to a non-adjustable value on its row.
+    pub value_max: f32,
     pub slider: Option<(AudioVolume, f32)>,
 }
 
@@ -225,6 +226,7 @@ fn row(index: usize, label: String, value: String, top: f32, height: f32) -> Men
         bounds: rect(LEFT, top, RIGHT, top + height),
         adjustable: false,
         enabled: true,
+        value_max: 140.0,
         slider: None,
     }
 }
@@ -471,44 +473,14 @@ fn settings_layout(
 ) {
     let rows = settings_rows(ui.settings_page, settings, display, ui.advanced_expanded);
     let total = rows.len().saturating_sub(1);
-    let visible = total.min(SETTINGS_VISIBLE_ROWS);
-    let offset = visible_offset(ui.settings_scroll, ui.settings_idx, total, visible);
-    let height = if ui.settings_page == SettingsPage::Root {
-        18.0
-    } else {
-        16.0
-    };
-    let spacing = if ui.settings_page == SettingsPage::Root {
-        19.0
-    } else {
-        17.0
-    };
-    let mut top = 70.0;
-    for (index, setting) in rows.iter().enumerate().skip(offset).take(visible) {
-        // The Player appearance control keeps its own labelled group inside
-        // Multiplayer; the heading is layout only and never a selectable row.
-        if ui.settings_page == SettingsPage::Multiplayer
-            && setting.kind == SettingsRowKind::Value(SettingsValue::PlayerColour)
-        {
-            top += 12.0;
-            layout.headings.push(("Player".to_string(), top - 11.0));
-        }
+    let mut measured = Vec::with_capacity(total);
+    for (index, setting) in rows.iter().take(total).enumerate() {
+        let player_heading = ui.settings_page == SettingsPage::Multiplayer
+            && setting.kind == SettingsRowKind::Value(SettingsValue::PlayerColour);
         let warning =
             setting.kind == SettingsRowKind::Value(SettingsValue::RealCharacterSelfShadows);
-        let extra = if warning { 10.0 } else { 0.0 };
-        let mut entry = row(
-            index,
-            setting.label.clone(),
-            setting.value.clone(),
-            top,
-            height + extra,
-        );
-        top += spacing + extra;
-        entry.adjustable = matches!(setting.kind, SettingsRowKind::Value(_));
-        if let SettingsRowKind::Value(SettingsValue::Volume(control)) = setting.kind {
-            entry.slider = Some((control, settings.audio_volume(control)));
-        }
-        entry.enabled = match setting.kind {
+        let row_adjustable = matches!(setting.kind, SettingsRowKind::Value(_));
+        let enabled = match setting.kind {
             SettingsRowKind::Value(SettingsValue::Reflections) => settings.lightmaps_enabled(),
             SettingsRowKind::Value(SettingsValue::Resolution) => {
                 settings.window_mode() != WindowMode::Borderless
@@ -523,13 +495,94 @@ fn settings_layout(
             | SettingsRowKind::RestoreDefaults
             | SettingsRowKind::Back => true,
         };
+        let adjustable = row_adjustable && enabled;
+        let label_width = text_width(&setting.label, 1.0);
+        let clean = clean_setting_value(&setting.value, row_adjustable);
+        let value_width = text_width(&clean, 0.875);
+        let label_end = LEFT + 8.0 + label_width.min(388.0);
+        let one_line_value = (RIGHT - 8.0 - label_end - 8.0).max(0.0);
+        let value_area = if row_adjustable { 248.0 } else { 388.0 };
+        let value_lines = wrap_text(&clean, value_area, 0.75);
+        let two_line = label_width > 236.0
+            || (adjustable && value_width > 96.0)
+            || (!adjustable && value_width > one_line_value)
+            || value_lines.len() > 1;
+        let height = if warning {
+            26.0
+        } else if two_line {
+            f32::from(u16::try_from(value_lines.len().saturating_sub(1)).unwrap_or(0))
+                .mul_add(10.0, 26.0)
+        } else if ui.settings_page == SettingsPage::Root {
+            18.0
+        } else {
+            16.0
+        };
+        let mut entry = row(
+            index,
+            setting.label.clone(),
+            setting.value.clone(),
+            0.0,
+            height,
+        );
+        entry.adjustable = row_adjustable;
+        entry.value_max = one_line_value;
+        if let SettingsRowKind::Value(SettingsValue::Volume(control)) = setting.kind {
+            entry.slider = Some((control, settings.audio_volume(control)));
+        }
+        entry.enabled = enabled;
+        measured.push((entry, height, if player_heading { 12.0 } else { 0.0 }));
+    }
+    let mut offset = ui.settings_scroll.min(total.saturating_sub(1));
+    if ui.settings_idx < total {
+        offset = offset.min(ui.settings_idx);
+        let mut height: f32 = measured
+            .iter()
+            .take(ui.settings_idx.saturating_add(1))
+            .skip(offset)
+            .map(|(_, height, heading)| height + heading + 1.0)
+            .sum();
+        while height > 137.0 && offset < ui.settings_idx {
+            let Some((_, row_height, heading)) = measured.get(offset) else {
+                break;
+            };
+            height -= row_height + heading + 1.0;
+            offset = offset.saturating_add(1);
+        }
+    }
+    let mut top = 70.0;
+    let mut visible = 0usize;
+    for (mut entry, height, heading) in measured.into_iter().skip(offset) {
+        if top + height + heading > 206.0 && visible > 0 {
+            break;
+        }
+        if heading > 0.0 {
+            layout.headings.push(("Player".to_string(), top + 1.0));
+        }
+        top += heading;
+        entry.bounds = rect(LEFT, top, RIGHT, top + height);
+        top += height + 1.0;
+        visible = visible.saturating_add(1);
         layout.rows.push(entry);
     }
     layout
         .rows
         .push(row(total, "Back".to_string(), String::new(), 208.0, 16.0));
-    if total > visible {
-        layout.scroll = Some((offset, visible, total));
+    if total > visible || offset > 0 {
+        layout.scroll = Some((offset, visible.max(1), total));
+    }
+}
+
+fn clean_setting_value(value: &str, adjustable: bool) -> String {
+    if adjustable {
+        value
+            .strip_prefix("< ")
+            .and_then(|selected| selected.split_once(" >"))
+            .map_or_else(
+                || value.to_string(),
+                |(inner, marker)| format!("{inner}{marker}"),
+            )
+    } else {
+        value.to_string()
     }
 }
 
@@ -574,14 +627,9 @@ fn panel(vertices: &mut Vec<Vertex>, title: &str, subtitle: &str, transparent: b
         [0.12, 0.11, 0.10, opacity],
     );
     draw_text(vertices, title, LEFT, 26.0, 2.0, ACCENT);
-    draw_text(
-        vertices,
-        &fit_text(subtitle, 408.0, 0.875),
-        LEFT,
-        50.0,
-        0.875,
-        MUTED,
-    );
+    for (line, text) in wrap_text(subtitle, 408.0, 0.75).iter().take(2).enumerate() {
+        draw_text(vertices, text, LEFT, row_y(line, 7.0, 49.0), 0.75, MUTED);
+    }
     add_rect(vertices, LEFT, 62.0, RIGHT, 63.0, [0.25, 0.24, 0.19]);
 }
 
@@ -686,40 +734,62 @@ fn draw_rows(vertices: &mut Vec<Vertex>, layout: &MenuLayout, state: AppState, u
             lan::draw_game(vertices, bounds, game, color);
             continue;
         }
-        let has_icon = state == AppState::LevelSelect
-            && ui.resume_offer.is_none()
-            && entry.index < ui.level_entries.len();
-        if has_icon {
-            draw_level_card(vertices, entry, color);
-        } else if !matches!(state, AppState::Settings | AppState::PauseSettings)
-            || !draw_warning_label(vertices, entry, color)
-        {
-            let main = state == AppState::MainMenu;
-            let width = if main {
-                140.0
-            } else if state == AppState::LevelSelect && ui.resume_offer.is_none() {
-                bounds.right - bounds.left - 16.0
-            } else if entry.value.is_empty() {
-                360.0
-            } else {
-                236.0
-            };
-            let scale = if main { 1.4 } else { 1.0 };
-            draw_text(
-                vertices,
-                &fit_text(&entry.label, width, scale),
-                bounds.left + 8.0,
-                bounds.top + 5.0,
-                scale,
-                color,
-            );
-        }
-        draw_value(vertices, entry, ui, color);
+        draw_row_label(vertices, entry, state, ui, color);
+        draw_value(vertices, entry, state, ui, color);
     }
     for (heading, y) in &layout.headings {
         draw_text(vertices, heading, LEFT + 8.0, *y, 0.75, MUTED);
     }
     draw_scroll(vertices, layout, ui);
+}
+
+fn draw_row_label(
+    vertices: &mut Vec<Vertex>,
+    entry: &MenuRow,
+    state: AppState,
+    ui: &UiState,
+    color: [f32; 3],
+) {
+    let bounds = entry.bounds;
+    let has_icon = state == AppState::LevelSelect
+        && ui.resume_offer.is_none()
+        && entry.index < ui.level_entries.len();
+    if has_icon {
+        draw_level_card(vertices, entry, color);
+        return;
+    }
+    if matches!(state, AppState::Settings | AppState::PauseSettings)
+        && draw_warning_label(vertices, entry, color)
+    {
+        return;
+    }
+    let settings_page = matches!(state, AppState::Settings | AppState::PauseSettings);
+    let main = state == AppState::MainMenu;
+    let width = if main {
+        140.0
+    } else if state == AppState::LevelSelect && ui.resume_offer.is_none() {
+        bounds.right - bounds.left - 8.0
+    } else if settings_page {
+        388.0
+    } else if entry.value.is_empty() {
+        360.0
+    } else {
+        236.0
+    };
+    let scale = if main { 1.4 } else { 1.0 };
+    let tall = settings_page && bounds.bottom - bounds.top > 20.0;
+    draw_text(
+        vertices,
+        &fit_text(&entry.label, width, scale),
+        bounds.left + 8.0,
+        if tall {
+            bounds.top + 4.0
+        } else {
+            bounds.top + 5.0
+        },
+        scale,
+        color,
+    );
 }
 
 fn draw_level_card(vertices: &mut Vec<Vertex>, entry: &MenuRow, color: [f32; 3]) {
@@ -816,7 +886,13 @@ fn draw_scroll(vertices: &mut Vec<Vertex>, layout: &MenuLayout, ui: &UiState) {
     }
 }
 
-fn draw_value(vertices: &mut Vec<Vertex>, entry: &MenuRow, ui: &UiState, color: [f32; 3]) {
+fn draw_value(
+    vertices: &mut Vec<Vertex>,
+    entry: &MenuRow,
+    state: AppState,
+    ui: &UiState,
+    color: [f32; 3],
+) {
     let bounds = entry.bounds;
     if let Some((_, amount)) = entry.slider {
         let y = bounds.top + 10.0;
@@ -839,23 +915,53 @@ fn draw_value(vertices: &mut Vec<Vertex>, entry: &MenuRow, ui: &UiState, color: 
             0.75,
             color,
         );
-        draw_text(vertices, "<", 308.0, bounds.top + 5.0, 1.0, color);
-        draw_text(vertices, ">", 428.0, bounds.top + 5.0, 1.0, color);
+        for (marker_x, intent, symbol) in [
+            (308.0, MenuIntent::Adjust(-1), "<"),
+            (428.0, MenuIntent::Adjust(1), ">"),
+        ] {
+            if ui.pointer.hover
+                == Some(MenuHit {
+                    index: entry.index,
+                    intent,
+                })
+            {
+                add_rect(
+                    vertices,
+                    marker_x - 8.0,
+                    bounds.top,
+                    marker_x + 16.0,
+                    bounds.bottom,
+                    [0.36, 0.32, 0.19],
+                );
+            }
+            draw_text(vertices, symbol, marker_x, bounds.top + 5.0, 1.0, color);
+        }
         return;
     }
     if !entry.value.is_empty() {
-        let adjusted = if entry.adjustable {
-            entry
-                .value
-                .strip_prefix("< ")
-                .and_then(|value| value.split_once(" >"))
-                .map(|(value, marker)| format!("{value}{marker}"))
-        } else {
-            None
-        };
-        let clean = adjusted.as_deref().unwrap_or(&entry.value);
+        let clean = clean_setting_value(&entry.value, entry.adjustable);
+        let tall = matches!(state, AppState::Settings | AppState::PauseSettings)
+            && bounds.bottom - bounds.top > 20.0
+            && !entry.label.contains(" (WARNING ");
+        if tall {
+            let value_area = if entry.adjustable { 248.0 } else { 388.0 };
+            for (line, text) in wrap_text(&clean, value_area, 0.75).iter().enumerate() {
+                draw_text(
+                    vertices,
+                    text,
+                    bounds.left + 8.0,
+                    row_y(line, 10.0, bounds.top + 15.0),
+                    0.75,
+                    color,
+                );
+            }
+            if entry.adjustable && entry.enabled {
+                draw_adjust_arrows(vertices, entry, ui, color, bounds.top + 15.0);
+            }
+            return;
+        }
         if entry.adjustable && entry.enabled {
-            let value = fit_text(clean, 96.0, 0.875);
+            let value = fit_text(&clean, 96.0, 0.875);
             draw_text(
                 vertices,
                 &value,
@@ -864,29 +970,9 @@ fn draw_value(vertices: &mut Vec<Vertex>, entry: &MenuRow, ui: &UiState, color: 
                 0.875,
                 color,
             );
-            for (x, intent, symbol) in [
-                (308.0, MenuIntent::Adjust(-1), "<"),
-                (428.0, MenuIntent::Adjust(1), ">"),
-            ] {
-                if ui.pointer.hover
-                    == Some(MenuHit {
-                        index: entry.index,
-                        intent,
-                    })
-                {
-                    add_rect(
-                        vertices,
-                        x - 8.0,
-                        bounds.top,
-                        x + 16.0,
-                        bounds.bottom,
-                        [0.36, 0.32, 0.19],
-                    );
-                }
-                draw_text(vertices, symbol, x, bounds.top + 5.0, 1.0, color);
-            }
+            draw_adjust_arrows(vertices, entry, ui, color, bounds.top + 5.0);
         } else {
-            let value = fit_text(clean, 140.0, 0.875);
+            let value = fit_text(&clean, entry.value_max.max(1.0), 0.875);
             draw_text(
                 vertices,
                 &value,
@@ -896,6 +982,37 @@ fn draw_value(vertices: &mut Vec<Vertex>, entry: &MenuRow, ui: &UiState, color: 
                 color,
             );
         }
+    }
+}
+
+fn draw_adjust_arrows(
+    vertices: &mut Vec<Vertex>,
+    entry: &MenuRow,
+    ui: &UiState,
+    color: [f32; 3],
+    y: f32,
+) {
+    let bounds = entry.bounds;
+    for (x, intent, symbol) in [
+        (308.0, MenuIntent::Adjust(-1), "<"),
+        (428.0, MenuIntent::Adjust(1), ">"),
+    ] {
+        if ui.pointer.hover
+            == Some(MenuHit {
+                index: entry.index,
+                intent,
+            })
+        {
+            add_rect(
+                vertices,
+                x - 8.0,
+                bounds.top,
+                x + 16.0,
+                bounds.bottom,
+                [0.36, 0.32, 0.19],
+            );
+        }
+        draw_text(vertices, symbol, x, y, 1.0, color);
     }
 }
 
@@ -1197,20 +1314,41 @@ pub(super) fn geometry(
         draw_description(&mut vertices, ui);
         return vertices;
     }
+    draw_page_help(&mut vertices, state, ui, settings, display, version);
+    draw_modals(&mut vertices, ui);
+    if ui.status_is_modal() {
+        draw_error(&mut vertices, ui);
+    }
+
+    vertices
+}
+
+fn draw_page_help(
+    vertices: &mut Vec<Vertex>,
+    state: AppState,
+    ui: &UiState,
+    settings: &Settings,
+    display: &DisplayStatus,
+    version: &str,
+) {
     let help_y = if matches!(state, AppState::LevelSelect | AppState::LocalGames) {
         0.0
     } else {
         226.0
     };
     if help_y > 0.0 && !ui.status_is_error {
-        small_line(
-            &mut vertices,
-            description(state, ui, settings, display),
-            help_y,
-            MUTED,
-        );
+        let help = description(state, ui, settings, display);
+        let wrapped = wrap_text(help, 408.0, 0.75);
+        let start = if wrapped.len() > 1 {
+            help_y - 4.0
+        } else {
+            help_y
+        };
+        for (line, text) in wrapped.iter().take(2).enumerate() {
+            draw_text(vertices, text, LEFT, row_y(line, 8.0, start), 0.75, MUTED);
+        }
     }
-    draw_menu_status(&mut vertices, state, ui, settings, version);
+    draw_menu_status(vertices, state, ui, settings, version);
     let legend = if state == AppState::MainMenu {
         "Click / Enter: select   W/S or arrows: move"
     } else if state == AppState::Paused {
@@ -1223,14 +1361,8 @@ pub(super) fn geometry(
         "Click / Enter: select   W/S or arrows: move   Esc: back"
     };
     if !ui.loading_map && ui.rebinding_action.is_none() {
-        small_line(&mut vertices, legend, 250.0, MUTED);
+        small_line(vertices, legend, 250.0, MUTED);
     }
-    draw_modals(&mut vertices, ui);
-    if ui.status_is_modal() {
-        draw_error(&mut vertices, ui);
-    }
-
-    vertices
 }
 
 fn draw_menu_status(
@@ -1565,15 +1697,6 @@ impl UiState {
                 games.entries.len(),
                 LOCAL_GAME_VISIBLE_ROWS,
             );
-        } else if matches!(state, AppState::Settings | AppState::PauseSettings) {
-            self.settings_scroll = visible_offset(
-                self.settings_scroll,
-                self.settings_idx,
-                self.settings_page
-                    .item_count(self.advanced_expanded)
-                    .saturating_sub(1),
-                SETTINGS_VISIBLE_ROWS,
-            );
         }
     }
 
@@ -1598,7 +1721,7 @@ impl UiState {
         }
     }
 
-    pub fn scroll_menu(&mut self, state: AppState, direction: i32) {
+    pub fn scroll_menu(&mut self, state: AppState, direction: i32, layout: &MenuLayout) {
         if self.status_is_modal() {
             self.scroll_details(direction);
             return;
@@ -1620,19 +1743,29 @@ impl UiState {
                 LOCAL_GAME_VISIBLE_ROWS,
             )
         } else if matches!(state, AppState::Settings | AppState::PauseSettings) {
-            let total = self
-                .settings_page
-                .item_count(self.advanced_expanded)
-                .saturating_sub(1);
-            if self.restore_confirmation.is_some() || total <= SETTINGS_VISIBLE_ROWS {
+            let Some((offset, visible, total)) = layout.scroll else {
+                return;
+            };
+            if self.restore_confirmation.is_some() {
                 return;
             }
-            (
-                &mut self.settings_scroll,
-                &mut self.settings_idx,
-                total,
-                SETTINGS_VISIBLE_ROWS,
-            )
+            self.settings_scroll = if direction < 0_i32 {
+                offset.saturating_sub(1)
+            } else if offset.saturating_add(visible) < total {
+                offset.saturating_add(1)
+            } else {
+                offset
+            };
+            if self.settings_idx < total {
+                self.settings_idx = self.settings_idx.clamp(
+                    self.settings_scroll,
+                    self.settings_scroll
+                        .saturating_add(visible.saturating_sub(1))
+                        .min(total.saturating_sub(1)),
+                );
+            }
+            self.pointer.invalidate();
+            return;
         } else {
             return;
         };

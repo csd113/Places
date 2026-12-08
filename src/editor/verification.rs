@@ -333,6 +333,7 @@ impl Verification {
     }
     fn checkpoint(&self, app: &App, window: &Window, name: &str) -> Result<(), String> {
         let (_, controls) = ui::build(app);
+        let safety = safety_snapshot(app);
         let mut value = serde_json::json!({
             "step": self.next, "document": app.document.as_ref().map(super::Document::raw),
             "dirty": app.document.as_ref().is_some_and(super::Document::is_dirty),
@@ -362,13 +363,7 @@ impl Verification {
             "thumbnail_cache_tiles":app.browser.cached_tiles(),
             "bake_rows":app.bakes.rows.iter().map(|(id,result)|serde_json::json!({"id":id,"report":result.as_ref().ok(),"error":result.as_ref().err()})).collect::<Vec<_>>(),
             "drawable": window.size_in_pixels(), "camera_target": app.viewport.target(),
-            "safety": app.safety_report.as_ref().map(|report| report.findings.iter().map(|finding| serde_json::json!({
-                "check":finding.check,"title":finding.title,"category":finding.category.label(),
-                "severity":finding.severity.label(),"risk":finding.risk,"position":finding.position,"bounds":{"min":finding.bounds.min,"max":finding.bounds.max},
-                "objects":finding.objects.iter().map(|object|format!("{object:?}")).collect::<Vec<_>>(),
-                "placement_ignore":finding.placement_ignore.as_ref().map(|state|serde_json::json!({"key":state.key,"active":state.active})),
-                "surface_count":finding.surfaces.len(),"fix":finding.fix.as_ref().map(|fix|&fix.title)
-            })).collect::<Vec<_>>()),
+            "safety": safety,
         });
         for (key, entry) in [
             ("room_edge_handles", serde_json::json!(app.viewport.room_edge_handles())),
@@ -700,6 +695,28 @@ fn key_event(
         }
     };
     dispatch(app, window, &event);
+}
+
+fn safety_snapshot(app: &App) -> Option<serde_json::Value> {
+    let report = app.safety_report.as_ref()?;
+    let findings = report
+        .findings
+        .iter()
+        .map(|finding| {
+            serde_json::json!({
+                "check":finding.check,"title":finding.title,"category":finding.category.label(),
+                "severity":finding.severity.label(),"risk":finding.risk,"position":finding.position,"bounds":{"min":finding.bounds.min,"max":finding.bounds.max},
+                "objects":finding.objects.iter().map(|object|format!("{object:?}")).collect::<Vec<_>>(),
+                "placement_ignore":finding.placement_ignore.as_ref().map(|state|serde_json::json!({"key":state.key,"active":state.active})),
+                "surface_count":finding.surfaces.len(),"fix":finding.fix.as_ref().map(|fix|&fix.title)
+            })
+        })
+        .collect::<Vec<_>>();
+    Some(serde_json::json!({
+        "total_findings":report.total_findings,
+        "omitted_findings":report.omitted_findings,
+        "findings":findings,
+    }))
 }
 
 fn window_point(window: &Window, [x, y]: [f32; 2]) -> Result<[f32; 2], String> {

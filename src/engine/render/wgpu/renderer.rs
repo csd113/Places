@@ -433,6 +433,7 @@ struct PreparedInstall {
     world: Option<WgpuWorldGeometry>,
     world_upload: Option<super::world::WorldUpload>,
     texture_cursor: usize,
+    auxiliary_texture_budget: super::texture::AuxiliaryTextureBudget,
     texture_job: Option<super::texture::TextureJob>,
     texture_ready: std::collections::VecDeque<super::texture::PreparedImage>,
     texture_batch_end: usize,
@@ -464,6 +465,15 @@ struct PreparedInstall {
 }
 
 impl PreparedInstall {
+    fn verify_atlas(&self) -> Result<(), String> {
+        if self.atlas.as_ref().is_some_and(LightmapAtlas::is_resident)
+            != self.build.lightmaps.is_some()
+        {
+            return Err("The prepared lightmap atlas did not become resident".into());
+        }
+        Ok(())
+    }
+
     fn fence_upload(&mut self, queue: &wgpu::Queue) {
         // At most two bounded units can be in flight. The callback owns only
         // a flag, so cancellation never retains a map.
@@ -4057,7 +4067,15 @@ impl WgpuRenderer {
         assets: &crate::engine::props::PropAssets,
         world_bytes: usize,
     ) -> Result<(), crate::engine::resources::MapAdmissionError> {
-        let next = Self::map_gpu_charge(loaded, build, assets, world_bytes);
+        let charge_quality = self.graphics_requested.quality;
+        let next = Self::map_gpu_charge(
+            loaded,
+            build,
+            assets,
+            world_bytes,
+            charge_quality,
+            self.device.limits().max_texture_dimension_2d,
+        );
         let old = self.map_gpu_charge;
         let limit = crate::engine::resources::gpu_budget();
         let total = old.saturating_add(next);
@@ -4090,6 +4108,8 @@ impl WgpuRenderer {
         build: &LevelBuild,
         assets: &crate::engine::props::PropAssets,
         world_bytes: usize,
+        quality: QualityLevel,
+        device_max_edge: u32,
     ) -> u64 {
         let mesh_bytes = |mesh: &crate::engine::render::LevelMesh| {
             // Reactive architecture can expand its visibility grid; reserve
@@ -4120,27 +4140,61 @@ impl WgpuRenderer {
         let atlas = atlas_stats.resident_bytes.saturating_add(
             usize::try_from(super::lightmap::PAIR_LOOKUP_BYTES).unwrap_or(usize::MAX),
         );
-        let images = loaded
-            .materials
+        let charge = |image: &crate::engine::materials::RawImage, class| {
+            let edge = super::texture::texture_edge(image, quality, class, device_max_edge);
+            super::texture::ultra_chain_bytes(image, edge)
+        };
+        let table = &loaded.materials;
+        let mut semantic_counts = vec![(false, false); table.textures().len()];
+        for material in table.entries() {
+            if let Some(uses) = semantic_counts
+                .get_mut(usize::try_from(material.texture_index).unwrap_or(usize::MAX))
+            {
+                uses.0 = true;
+            }
+            for index in [
+                material.response.normal,
+                material.emission.mask,
+                material.response.fluorescence.mask,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if let Some(uses) =
+                    semantic_counts.get_mut(usize::try_from(index).unwrap_or(usize::MAX))
+                {
+                    uses.1 = true;
+                }
+            }
+        }
+        let mut staging = 0u64;
+        let resident = table
             .textures()
             .iter()
-            .map(|texture| texture.image.rgba.capacity())
+            .zip(semantic_counts)
+            .map(|(texture, (color, data))| {
+                let bytes = charge(&texture.image, texture.class);
+                if color || data {
+                    staging = staging.max(bytes);
+                }
+                bytes.saturating_mul(u64::from(color).saturating_add(u64::from(data)))
+            })
             .chain(
                 loaded
                     .light_sheets
                     .iter()
-                    .map(|sheet| sheet.image.rgba.capacity()),
+                    .map(|sheet| charge(&sheet.image, TextureClass::FixtureFace)),
             )
-            .fold(0_usize, usize::saturating_add)
-            .saturating_add(assets.stats().texture_bytes);
-        // Three image payloads cover both semantic identities and mip chains.
-        u64::try_from(
-            geometry
-                .saturating_add(atlas)
-                .saturating_add(images.saturating_mul(3)),
-        )
-        .unwrap_or(u64::MAX)
-        .saturating_add(128 * 1024 * 1024)
+            .fold(0_u64, u64::saturating_add);
+        let image_charge = resident.saturating_add(staging).saturating_add(
+            u64::try_from(assets.stats().texture_bytes)
+                .unwrap_or(u64::MAX)
+                .saturating_mul(3),
+        );
+        u64::try_from(geometry.saturating_add(atlas))
+            .unwrap_or(u64::MAX)
+            .saturating_add(image_charge)
+            .saturating_add(128 * 1024 * 1024)
     }
 
     pub fn install_prepared(
@@ -4183,6 +4237,9 @@ impl WgpuRenderer {
             world: None,
             world_upload: None,
             texture_cursor: 0,
+            auxiliary_texture_budget: super::texture::AuxiliaryTextureBudget::new(
+                self.map_gpu_charge,
+            ),
             texture_job: None,
             texture_ready: std::collections::VecDeque::new(),
             texture_batch_end: 0,
@@ -4227,6 +4284,15 @@ impl WgpuRenderer {
         alternate_decals: Option<super::decals::DecalUpload>,
     ) {
         if let Some(pending) = &mut self.prepared_install {
+            pending.auxiliary_texture_budget.base =
+                self.map_gpu_charge.saturating_add(Self::map_gpu_charge(
+                    &pending.loaded,
+                    &pending.build,
+                    &pending.assets,
+                    geometry.geometry_bytes(),
+                    pending.graphics.quality,
+                    self.device.limits().max_texture_dimension_2d,
+                ));
             pending.decal_upload = Some(decals);
             pending.static_decal_upload = alternate_decals;
             pending.world_upload = Some(geometry);
@@ -4542,6 +4608,12 @@ impl WgpuRenderer {
 
     fn advance_texture_job(&self, pending: &mut PreparedInstall) -> bool {
         if let Some(image) = pending.texture_ready.pop_front() {
+            if image.key().class == TextureClass::Sky
+                && let Err(error) = pending.auxiliary_texture_budget.check(&image, false)
+            {
+                pending.upload_error = Some(error);
+                return true;
+            }
             let hold_key = (matches!(pending.phase, UploadPhase::Auxiliary)
                 && pending.item_sheets.is_some()
                 && image
@@ -4583,18 +4655,21 @@ impl WgpuRenderer {
             return;
         }
         let table = &pending.loaded.materials;
+        let batch: usize = if pending.graphics.quality == QualityLevel::Ultra {
+            1
+        } else {
+            4
+        };
         let end = pending
             .texture_cursor
-            .saturating_add(4)
+            .saturating_add(batch)
             .min(table.textures().len());
         if let Some(sources) = table
             .textures()
             .get(pending.texture_cursor..end)
             .filter(|sources| !sources.is_empty())
         {
-            // Prepare at most four source images / eight semantic requests
-            // off the UI thread (at most 43 MiB fitted mip scratch).
-            let mut requests = Vec::with_capacity(8);
+            let mut requests = Vec::with_capacity(batch.saturating_mul(2));
             for (offset, texture) in sources.iter().enumerate() {
                 let slot = u32::try_from(pending.texture_cursor.saturating_add(offset))
                     .unwrap_or(u32::MAX);
@@ -4637,7 +4712,10 @@ impl WgpuRenderer {
                 pending.texture_cursor = end;
                 return;
             }
-            match super::texture::TextureJob::start(requests) {
+            match super::texture::TextureJob::start(
+                requests,
+                self.device.limits().max_texture_dimension_2d,
+            ) {
                 Ok(Some(job)) => {
                     pending.texture_job = Some(job);
                     pending.texture_batch_end = end;
@@ -4670,7 +4748,10 @@ impl WgpuRenderer {
                     image: Arc::clone(&sheet.image),
                     origin: sheet.origin,
                 };
-                match super::texture::TextureJob::start(vec![request]) {
+                match super::texture::TextureJob::start(
+                    vec![request],
+                    self.device.limits().max_texture_dimension_2d,
+                ) {
                     Ok(Some(job)) => {
                         pending.texture_job = Some(job);
                         pending.texture_batch_end = pending.texture_cursor.saturating_add(1);
@@ -4813,6 +4894,7 @@ impl WgpuRenderer {
         world: &WgpuWorldGeometry,
     ) {
         let geometry_stats = world.stats();
+        let charge_quality = self.graphics_requested.quality;
         self.map_gpu_charge = Self::map_gpu_charge(
             loaded,
             build,
@@ -4820,6 +4902,8 @@ impl WgpuRenderer {
             geometry_stats
                 .vertex_bytes
                 .saturating_add(geometry_stats.index_bytes),
+            charge_quality,
+            self.device.limits().max_texture_dimension_2d,
         );
     }
 
@@ -4837,6 +4921,7 @@ impl WgpuRenderer {
     }
 
     fn commit_prepared_install(&mut self, pending: PreparedInstall) -> Result<(), String> {
+        pending.verify_atlas()?;
         let PreparedInstall {
             loaded,
             build,
@@ -4867,6 +4952,7 @@ impl WgpuRenderer {
             atlas_cursor: _,
             world_upload: _,
             texture_cursor: _,
+            auxiliary_texture_budget,
             texture_job: _,
             texture_ready: _,
             texture_batch_end: _,
@@ -4893,12 +4979,12 @@ impl WgpuRenderer {
         else {
             return Err("Incomplete GPU level preparation".into());
         };
-        if build.lightmaps.is_some() != prepared_atlas.is_resident() {
-            return Err("The prepared lightmap atlas did not become resident".into());
-        }
         let inherit_playback = self.inherit_playback(&loaded, preserve_playback, &mut characters);
         let animation_seconds = self.animation_seconds;
         self.charge_prepared_world(&loaded, &build, &assets, &prepared_world);
+        self.map_gpu_charge = self
+            .map_gpu_charge
+            .saturating_add(auxiliary_texture_budget.resident);
         self.prop_catalog = loaded.catalog.as_ref().clone();
         self.prop_assets = assets;
         self.textures = textures;
@@ -9451,6 +9537,7 @@ impl WgpuRenderer {
                 &self.queue,
                 &mut pending.textures,
                 pending.graphics.quality,
+                &mut pending.auxiliary_texture_budget,
             ) {
                 Ok(true) => {}
                 Ok(false) => return,
@@ -9482,6 +9569,7 @@ impl WgpuRenderer {
                         &self.queue,
                         &mut pending.textures,
                         pending.graphics.quality,
+                        &mut pending.auxiliary_texture_budget,
                     ) {
                         Ok(true) => {}
                         Ok(false) => return,
@@ -9709,17 +9797,25 @@ impl WgpuRenderer {
     }
 
     /// False means every sky request has settled (including optional failures).
-    fn upload_sky_step(pending: &mut PreparedInstall) -> bool {
+    fn upload_sky_step(&self, pending: &mut PreparedInstall) -> bool {
         if let Some(plan) = pending.sky_plan.as_ref() {
             while let Some(source) = plan.sources.get(pending.sky_cursor) {
-                if pending.textures.upload_is_cached(
-                    &source.key,
-                    crate::engine::materials::TextureOrigin::Catalog,
-                ) {
+                if let Some(texture) = pending.textures.prepared_texture(&source.key) {
+                    if let Err(error) = pending.auxiliary_texture_budget.charge(
+                        &source.key,
+                        texture.meta().resident_bytes,
+                        true,
+                    ) {
+                        pending.upload_error = Some(error);
+                        return true;
+                    }
                     pending.sky_cursor = pending.sky_cursor.saturating_add(1);
                     continue;
                 }
-                match super::texture::TextureJob::start_sky(source.clone()) {
+                match super::texture::TextureJob::start_sky(
+                    source.clone(),
+                    self.device.limits().max_texture_dimension_2d,
+                ) {
                     Ok(Some(job)) => {
                         pending.texture_job = Some(job);
                         pending.sky_cursor = pending.sky_cursor.saturating_add(1);
@@ -9772,7 +9868,7 @@ impl WgpuRenderer {
             }
         }
         if sources.is_empty() {
-            if Self::upload_sky_step(pending) {
+            if self.upload_sky_step(pending) {
                 return;
             }
             let ready = if pending.characters.is_empty() {
@@ -9788,10 +9884,17 @@ impl WgpuRenderer {
             }
             return;
         }
-        // At most two fitted prop sheets (about 11 MiB) await installation.
-        let count = sources.len().min(2);
+        let max_batch = if pending.graphics.quality == QualityLevel::Ultra {
+            1
+        } else {
+            2
+        };
+        let count = sources.len().min(max_batch);
         let batch = sources.iter().take(count).cloned().collect();
-        match super::texture::TextureJob::start(batch) {
+        match super::texture::TextureJob::start(
+            batch,
+            self.device.limits().max_texture_dimension_2d,
+        ) {
             Ok(Some(job)) => {
                 pending.texture_job = Some(job);
                 for _ in 0..count {

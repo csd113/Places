@@ -314,7 +314,7 @@ fn prepared_library_cancellation_allows_restart_and_drop_releases_shared_samples
 }
 
 // Protects the native source-replacement policy at the actual Kira lifecycle
-// boundary. Three full batches of held loops must free all 48 slots before a
+// boundary. Three full batches of held loops must free every mixer slot before a
 // query; audible loops retain their 12 ms fade. No SDL/assets/map bake.
 #[test]
 fn held_loop_replacements_retire_without_waiting_for_path_admission() -> Result<(), String> {

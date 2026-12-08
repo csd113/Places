@@ -1018,11 +1018,11 @@ fn validate_shafts(level: &crate::engine::level::LevelDef) -> Result<(), String>
     for def in &level.elevators {
         let local: Vec<_> = def.stops.iter().filter(|stop| stop.is_landing()).collect();
         objects = objects.saturating_add(local.len().saturating_mul(6));
-        if objects > 128 {
-            return Err(
-                "Elevators and hinged doors together exceed the reserved 128 dynamic objects"
-                    .into(),
-            );
+        if objects > crate::engine::render::MAX_RUNTIME_DYNAMIC_OBJECTS {
+            return Err(format!(
+                "Elevators and hinged doors together exceed the reserved {} dynamic objects",
+                crate::engine::render::MAX_RUNTIME_DYNAMIC_OBJECTS
+            ));
         }
         let low = local
             .iter()

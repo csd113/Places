@@ -491,12 +491,24 @@ pub(super) fn check_storage(
     Ok(())
 }
 
-pub(super) fn check_full_triangle_budget(count: usize) -> Result<(), String> {
-    if count > FULL_TRIANGLE_LIMIT {
+pub(super) fn check_full_triangle_budget(count: usize, limit: usize) -> Result<(), String> {
+    let effective = if limit == 0 {
+        FULL_TRIANGLE_LIMIT
+    } else {
+        limit
+    };
+    if count > effective {
         return Err(format!(
-            "RTX scene has {count} triangles; application limit is {FULL_TRIANGLE_LIMIT}"
+            "RTX scene has {count} input triangles; application limit is {effective} (production default {FULL_TRIANGLE_LIMIT})"
         ));
     }
+    let vertex_bytes = u64::try_from(count)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(3)
+        .saturating_mul(12);
+    crate::engine::logging::info(format_args!(
+        "[bake-rtx-admission] input_triangles={count} limit={effective} vertex_bytes={vertex_bytes} implicit_primitives={count}"
+    ));
     Ok(())
 }
 
@@ -523,6 +535,11 @@ pub(super) fn build_as_geometry(
             "RTX BLAS vertices need {vertex_bytes} bytes, buffer limit is {limit}"
         ));
     }
+    crate::engine::logging::info(format_args!(
+        "[bake-rtx-as] vertices={} vertex_bytes={vertex_bytes} buffer_limit={limit} headroom={}",
+        vertices.len(),
+        limit.saturating_sub(vertex_bytes),
+    ));
     let opaque = u32::try_from(opaque_vertices).map_err(|error| error.to_string())?;
     let total = u32::try_from(vertices.len()).map_err(|error| error.to_string())?;
     let nonopaque = total

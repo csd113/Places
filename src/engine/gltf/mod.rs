@@ -445,15 +445,19 @@ pub(crate) fn parse_glb_with_clamped_overscan(bytes: &[u8]) -> Result<PropModel,
     parse::parse_glb_with_limits(bytes, 1.05, MAX_PROP_TRIANGLES)
 }
 
-/// Maximum reviewed static detail; ordinary imports retain the 6,000 limit.
-pub(crate) const MAX_REVIEWED_PROP_TRIANGLES: usize = 16_240;
+/// Maximum reviewed static detail; ordinary imports retain the engine ceiling.
+///
+/// This profile may not be stricter than the ordinary parser: an asset admitted
+/// by [`MAX_PROP_TRIANGLES`] must also fit the reviewed range when its exact
+/// export hash is reviewed.
+pub(crate) const MAX_REVIEWED_PROP_TRIANGLES: usize = MAX_PROP_TRIANGLES;
 
 /// Used only after the asset cache verifies an explicitly reviewed export hash.
 pub(crate) fn parse_glb_with_reviewed_triangle_budget(
     bytes: &[u8],
     triangle_limit: usize,
 ) -> Result<PropModel, GltfError> {
-    if !(MAX_PROP_TRIANGLES..=MAX_REVIEWED_PROP_TRIANGLES).contains(&triangle_limit) {
+    if !(1..=MAX_REVIEWED_PROP_TRIANGLES).contains(&triangle_limit) {
         return Err(GltfError::new(
             "reviewed triangle limit is outside its bounded profile",
         ));

@@ -285,6 +285,7 @@ impl App {
     fn report(&mut self, result: Result<(), String>) {
         if let Err(error) = result {
             logging::warn(&error);
+            self.retain_operation_failure(operation_feedback::Kind::Operation, error.clone());
             self.status = error;
         }
     }

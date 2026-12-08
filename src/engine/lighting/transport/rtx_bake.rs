@@ -13,6 +13,35 @@ use crate::engine::lighting::transport_surfaces::{AlbedoResolution, albedo::Albe
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(in crate::engine::lighting) const FULL_TRIANGLE_LIMIT: usize = 2_000_000;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(in crate::engine::lighting) const FULL_TRIANGLE_TRIAL_LIMIT: usize = 4_000_000;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(in crate::engine::lighting) const FULL_TRIANGLE_LIMIT_ENV: &str = "PLACES_BAKE_FULL_TRIANGLES";
+
+/// The production admission limit, unless an explicit bounded trial opts in.
+///
+/// The default stays at two million. A trial value is accepted only between
+/// the production limit and four million; the existing transport ceiling,
+/// device buffer/binding checks and phase storage budget still apply after
+/// this admission check.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(in crate::engine::lighting) fn configured_full_triangle_limit() -> Result<usize, String> {
+    let Ok(value) = std::env::var(FULL_TRIANGLE_LIMIT_ENV) else {
+        return Ok(FULL_TRIANGLE_LIMIT);
+    };
+    if value.trim().is_empty() {
+        return Ok(FULL_TRIANGLE_LIMIT);
+    }
+    let limit = value.trim().parse::<usize>().map_err(|error| {
+        format!("{FULL_TRIANGLE_LIMIT_ENV} must be a whole triangle count: {error}")
+    })?;
+    if !(FULL_TRIANGLE_LIMIT..=FULL_TRIANGLE_TRIAL_LIMIT).contains(&limit) {
+        return Err(format!(
+            "{FULL_TRIANGLE_LIMIT_ENV}={limit} is outside the explicit trial range {FULL_TRIANGLE_LIMIT}..={FULL_TRIANGLE_TRIAL_LIMIT}"
+        ));
+    }
+    Ok(limit)
+}
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) mod device;
@@ -328,8 +357,17 @@ pub struct RtxBakeReport {
     pub(super) stencil_plan_ms: f64,
     pub(super) stencil_apply_ms: f64,
     pub(super) base_direct_ms: f64,
+    /// Input triangles before transmissive exclusions.
+    input_triangles: usize,
+    /// Submitted opaque triangles in the hardware primitive mapping.
+    opaque_triangles: usize,
+    /// Submitted opaque plus alpha triangles.
     triangles: usize,
     excluded_triangles: usize,
+    /// Effective Full admission limit for this attempt (2M by default, bounded
+    /// trial up to 4M only when explicitly requested).
+    #[serde(default)]
+    triangle_limit: usize,
     alpha_cutout_triangles: usize,
     alpha_blend_triangles: usize,
     batches: usize,
@@ -638,12 +676,14 @@ pub(in crate::engine::lighting) fn prepare_material_albedo(
     let Some(mut report) = request().filter(|report| report.full_transport) else {
         return AlbedoResolution::RequiredFailure;
     };
-    let outcome = jobs.validate(triangles.len()).and_then(|destinations| {
-        if destinations == 0 {
-            return Ok(None);
-        }
-        transport::material_albedo::solve(jobs, triangles, destinations, &mut report).map(Some)
-    });
+    let outcome = jobs
+        .validate(triangles.len(), report.triangle_limit)
+        .and_then(|destinations| {
+            if destinations == 0 {
+                return Ok(None);
+            }
+            transport::material_albedo::solve(jobs, triangles, destinations, &mut report).map(Some)
+        });
     let result = match outcome {
         Ok(stage) => {
             report.material_albedo = stage;
@@ -733,12 +773,25 @@ pub fn with_full_request<T>(
             HardwareBackend::Vulkan => "Vulkan RTX lightmap baking is only enabled on Windows",
         }
     };
+    let triangle_limit = match configured_full_triangle_limit() {
+        Ok(limit) => limit,
+        Err(error) => {
+            crate::engine::logging::warn(format_args!("[bake-rtx-admission] {error}"));
+            FULL_TRIANGLE_LIMIT
+        }
+    };
+    if triangle_limit > FULL_TRIANGLE_LIMIT {
+        crate::engine::logging::info(format_args!(
+            "[bake-rtx-admission] explicit Full triangle trial limit={triangle_limit} default={FULL_TRIANGLE_LIMIT} trial_max={FULL_TRIANGLE_TRIAL_LIMIT}"
+        ));
+    }
     let restore = Restore(ACTIVE.with(|state| {
         state.replace(Some(RtxBakeReport {
             hardware,
             unchecked,
             full_transport,
             require_full,
+            triangle_limit,
             fallback_reason: Some(reason.into()),
             ..RtxBakeReport::default()
         }))

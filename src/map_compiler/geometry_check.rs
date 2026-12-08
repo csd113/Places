@@ -727,6 +727,15 @@ pub struct Marker {
     pub z: f32,
 }
 
+/// Full counts for one check, including findings omitted from the retained
+/// detail list by [`MAX_FINDINGS_PER_CHECK`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CheckTally {
+    pub errors: usize,
+    pub warnings: usize,
+    pub total: usize,
+}
+
 /// Everything one checker run found.
 #[derive(Clone, Debug)]
 pub struct CheckReport {
@@ -736,8 +745,13 @@ pub struct CheckReport {
     pub level_id: String,
     /// Whether the loader's own validation accepted the level.
     pub validated: bool,
-    /// Every finding, in deterministic order.
+    /// Every retained finding, in deterministic order. A capped check keeps its
+    /// first [`MAX_FINDINGS_PER_CHECK`] findings plus one explicit summary.
     pub findings: Vec<Finding>,
+    /// Full per-check counts, including detail omitted from `findings`.
+    pub counts: BTreeMap<String, CheckTally>,
+    /// Full finding count across every check, before the detail cap.
+    pub total_findings: usize,
     /// How many findings were suppressed by a `geometry_intent` annotation.
     pub suppressed: BTreeMap<String, usize>,
 }
@@ -759,6 +773,26 @@ impl CheckReport {
             .iter()
             .filter(|finding| finding.severity == Severity::Warning)
             .count()
+    }
+
+    /// Confirmed defects across every check, including omitted detail.
+    #[must_use]
+    pub fn total_error_count(&self) -> usize {
+        self.counts.values().map(|tally| tally.errors).sum()
+    }
+
+    /// Heuristic warnings across every check, including omitted detail.
+    #[must_use]
+    pub fn total_warning_count(&self) -> usize {
+        self.counts.values().map(|tally| tally.warnings).sum()
+    }
+
+    /// Checks whose detail list was capped by [`MAX_FINDINGS_PER_CHECK`].
+    pub fn capped_checks(&self) -> impl Iterator<Item = (&str, usize)> {
+        self.counts
+            .iter()
+            .filter(|(_, tally)| tally.total > MAX_FINDINGS_PER_CHECK)
+            .map(|(check, tally)| (check.as_str(), tally.total))
     }
 
     /// The process exit status the report implies.
@@ -795,24 +829,31 @@ impl CheckReport {
                 " [loader validation failed]"
             }
         );
-        let mut by_check: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
-        for finding in &self.findings {
-            let entry = by_check.entry(finding.check).or_insert((0, 0));
-            if finding.severity == Severity::Error {
-                entry.0 = entry.0.saturating_add(1);
-            } else {
-                entry.1 = entry.1.saturating_add(1);
-            }
-        }
-        for (check, (errors, warnings)) in &by_check {
-            let _formatted_check_errors =
-                writeln!(out, "  {check}: {errors} error(s), {warnings} warning(s)");
+        for (check, tally) in &self.counts {
+            let _formatted_check_errors = writeln!(
+                out,
+                "  {check}: {} error(s), {} warning(s)",
+                tally.errors, tally.warnings
+            );
         }
         for (check, count) in &self.suppressed {
             if *count > 0 {
                 let _formatted_check_count =
                     writeln!(out, "  {check}: {count} suppressed by geometry_intent");
             }
+        }
+        let capped: Vec<String> = self
+            .capped_checks()
+            .map(|(check, total)| {
+                format!("{check} ({total}; first {MAX_FINDINGS_PER_CHECK} retained plus a summary)")
+            })
+            .collect();
+        if !capped.is_empty() {
+            let _formatted_capped = writeln!(
+                out,
+                "  detail capped for: {}; totals above count every finding",
+                capped.join(", ")
+            );
         }
         for finding in &self.findings {
             if !verbose && finding.severity == Severity::Warning {
@@ -835,9 +876,11 @@ impl CheckReport {
         }
         let _formatted_summary_error = writeln!(
             out,
-            "summary: {} error(s), {} warning(s){}",
-            self.error_count(),
-            self.warning_count(),
+            "summary: {} finding(s), {} error(s), {} warning(s), {} retained detail record(s){}",
+            self.total_findings,
+            self.total_error_count(),
+            self.total_warning_count(),
+            self.findings.len(),
             if self.suppressed.values().sum::<usize>() > 0 {
                 ", some warnings suppressed by intent annotations"
             } else {
@@ -854,29 +897,43 @@ impl CheckReport {
     /// Returns the `serde_json` error if the report cannot be serialized,
     /// which cannot happen for finite geometry; callers may treat it as fatal.
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
-        let mut checks: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
-        for finding in &self.findings {
-            let entry = checks.entry(finding.check).or_insert((0, 0));
-            if finding.severity == Severity::Error {
-                entry.0 = entry.0.saturating_add(1);
-            } else {
-                entry.1 = entry.1.saturating_add(1);
-            }
-        }
+        let checks = self
+            .counts
+            .iter()
+            .map(|(check, tally)| {
+                (
+                    check.clone(),
+                    serde_json::json!({
+                        "errors": tally.errors,
+                        "warnings": tally.warnings,
+                        "findings": tally.total,
+                        "retained": self
+                            .findings
+                            .iter()
+                            .filter(|finding| finding.check == check)
+                            .count(),
+                    }),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>();
+        let capped = self
+            .capped_checks()
+            .map(|(check, total)| (check.to_string(), serde_json::Value::from(total)))
+            .collect::<serde_json::Map<_, _>>();
         let report = serde_json::json!({
             "format": CHECK_FORMAT,
             "version": CHECK_VERSION,
             "level": { "id": self.level_id, "source": self.source, "validated": self.validated },
             "summary": {
-                "errors": self.error_count(),
-                "warnings": self.warning_count(),
-                "findings": self.findings.len(),
-                "checks": checks
-                    .into_iter()
-                    .map(|(check, (errors, warnings))| {
-                        (check.to_string(), serde_json::json!({ "errors": errors, "warnings": warnings }))
-                    })
-                    .collect::<serde_json::Map<_, _>>(),
+                "errors": self.total_error_count(),
+                "warnings": self.total_warning_count(),
+                "findings": self.total_findings,
+                "total_errors": self.total_error_count(),
+                "total_warnings": self.total_warning_count(),
+                "total_findings": self.total_findings,
+                "retained_findings": self.findings.len(),
+                "detail_capped_checks": capped,
+                "checks": checks,
                 "suppressed": self.suppressed,
             },
             "findings": self.findings,
@@ -1081,11 +1138,19 @@ fn check_controlled<'a>(
         routes::check(&mut checker);
         seams::check(&mut checker);
     }
+    let total_findings = checker.counts.values().map(|tally| tally.total).sum();
+    let counts = checker
+        .counts
+        .iter()
+        .map(|(check, tally)| ((*check).to_string(), *tally))
+        .collect();
     let mut report = CheckReport {
         source: source.to_string(),
         level_id: level.id.clone(),
         validated,
         findings: checker.findings,
+        counts,
+        total_findings,
         suppressed: checker.suppressed,
     };
     report.findings.sort_by(|a, b| {
@@ -1135,9 +1200,25 @@ pub fn run(options: &CliOptions) -> Result<i32, String> {
                 position: [0.0, 0.0, 0.0],
                 surfaces: Vec::new(),
             }],
+            counts: BTreeMap::from([(
+                "level-invalid".to_string(),
+                CheckTally {
+                    errors: 1,
+                    warnings: 0,
+                    total: 1,
+                },
+            )]),
+            total_findings: 1,
             suppressed: BTreeMap::new(),
         };
         let checked = check_level(&level, &path.display().to_string(), false);
+        report.total_findings = report.total_findings.saturating_add(checked.total_findings);
+        for (check, tally) in checked.counts {
+            let entry = report.counts.entry(check).or_default();
+            entry.errors = entry.errors.saturating_add(tally.errors);
+            entry.warnings = entry.warnings.saturating_add(tally.warnings);
+            entry.total = entry.total.saturating_add(tally.total);
+        }
         report.findings.extend(checked.findings);
         report.suppressed = checked.suppressed;
         return finish(&report, options);
@@ -1201,7 +1282,7 @@ fn write_prop_instance_manifest(
 )]
 fn finish(report: &CheckReport, options: &CliOptions) -> Result<i32, String> {
     let status = report.exit_status(options.strict);
-    if options.verbose || report.error_count() > 0 {
+    if options.verbose || report.error_count() > 0 || report.capped_checks().next().is_some() {
         print!("{}", report.to_human(options.verbose));
     }
     if let Some(path) = &options.json {
@@ -1565,7 +1646,7 @@ struct Checker<'a> {
     level: &'a LevelDef,
     findings: Vec<Finding>,
     suppressed: BTreeMap<String, usize>,
-    counts: HashMap<&'static str, usize>,
+    counts: HashMap<&'static str, CheckTally>,
     cancel: Option<&'a AtomicBool>,
 }
 
@@ -1607,10 +1688,15 @@ impl<'a> Checker<'a> {
             *entry = entry.saturating_add(1);
             return;
         }
-        let count = self.counts.entry(check).or_insert(0);
-        *count = count.saturating_add(1);
-        if *count > MAX_FINDINGS_PER_CHECK {
-            if *count == MAX_FINDINGS_PER_CHECK.saturating_add(1) {
+        let tally = self.counts.entry(check).or_default();
+        tally.total = tally.total.saturating_add(1);
+        match severity {
+            Severity::Error => tally.errors = tally.errors.saturating_add(1),
+            Severity::Warning => tally.warnings = tally.warnings.saturating_add(1),
+        }
+        let count = tally.total;
+        if count > MAX_FINDINGS_PER_CHECK {
+            if count == MAX_FINDINGS_PER_CHECK.saturating_add(1) {
                 self.findings.push(Finding {
                     check,
                     severity,
@@ -1652,7 +1738,7 @@ impl<'a> Checker<'a> {
             && self
                 .counts
                 .get(check)
-                .is_some_and(|count| *count <= MAX_FINDINGS_PER_CHECK)
+                .is_some_and(|tally| tally.total <= MAX_FINDINGS_PER_CHECK)
             && let Some(finding) = self.findings.last_mut()
         {
             finding.surfaces = vec![first.points, second.points];

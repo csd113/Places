@@ -88,6 +88,8 @@ fn reviewed(raw: &Value) -> SafetyReport {
             finding(1, "desk-overlap"),
             finding(0, "desk-support"),
         ],
+        total_findings: 3,
+        omitted_findings: 0,
         limitations: String::new(),
     };
     annotate_report(raw, &mut report);
@@ -168,6 +170,8 @@ fn placement_ignore_persists_isolates_instances_and_clears_with_undo() -> Result
     same_placement.objects = vec![ObjectId::Prop(1)];
     let mut moved_index = SafetyReport {
         findings: vec![same_placement],
+        total_findings: 1,
+        omitted_findings: 0,
         limitations: String::new(),
     };
     annotate_report(&reordered, &mut moved_index);

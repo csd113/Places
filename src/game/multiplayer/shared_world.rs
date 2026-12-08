@@ -11,7 +11,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
 const RECORDS_PER_FRAME: usize = 12;
-const OBJECT_LIMIT: usize = 256;
+// Shareable authored items follow the movable-prop policy. Lights retain their
+// own established bound: widening props must not widen the lighting wire set.
+const ITEM_LIMIT: usize = crate::engine::physics::MAX_BODIES;
+const LIGHT_LIMIT: usize = 256;
 const SETTLEMENT_TIME: Duration = Duration::from_millis(1800);
 
 #[cfg(test)]
@@ -258,8 +261,15 @@ impl MemberWorld {
                 }
             }
         }
-        if items.len() > OBJECT_LIMIT || lights.states().count() > OBJECT_LIMIT {
-            return Err("This map has too many shared multiplayer objects".into());
+        if items.len() > ITEM_LIMIT {
+            return Err(format!(
+                "This map has too many shareable multiplayer props (limit {ITEM_LIMIT})"
+            ));
+        }
+        if lights.states().count() > LIGHT_LIMIT {
+            return Err(format!(
+                "This map has too many shared multiplayer lights (limit {LIGHT_LIMIT})"
+            ));
         }
         Ok(Self {
             items,

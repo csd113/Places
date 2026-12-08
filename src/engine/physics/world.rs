@@ -41,7 +41,7 @@ use super::recovery::{RecoverySpace, RecoveryState, RecoveryTracker};
 use super::surfaces::{FloorContactHooks, FloorSurfaces, SurfaceMaterials};
 use super::trigger_path::{ItemPhysicalBody, ItemTriggerBody, TriggerBounds, TriggerPath};
 use super::water::{WaterBody, WaterWork};
-use super::{FIXED_STEP, GRAVITY, MAX_BODIES};
+use super::{FIXED_STEP, GRAVITY, MAX_BODIES, MAX_FIXED_PROP_SHAPES};
 
 #[path = "checkpoint.rs"]
 pub mod checkpoint;
@@ -54,7 +54,6 @@ mod snapshot;
 const MAX_SUBSTEPS: usize = 12;
 const MAX_FRAME_SECONDS: f32 = 0.1;
 const MAX_IMPACTS: usize = 32;
-const MAX_FIXED_PROP_SHAPES: usize = 1024;
 // Articulated ragdolls use bits 6 and above. Give the prescribed player
 // proxy its own bit so walking contacts can be excluded without changing
 // scenery, prop or ragdoll-to-ragdoll contacts.
@@ -852,7 +851,8 @@ impl ItemWorld {
     ///
     /// # Errors
     /// Rejects non-fixed/implicit profiles, invalid shapes or transforms and
-    /// more than 1024 explicit fixed placements. No partial insertion occurs.
+    /// more than [`MAX_FIXED_PROP_SHAPES`] explicit fixed placements. No
+    /// partial insertion occurs.
     pub fn install_fixed_shape(
         &mut self,
         def: &PhysicsDef,
@@ -881,7 +881,9 @@ impl ItemWorld {
             return Err("fixed scenery requires an explicit fixed shape".into());
         }
         if self.fixed_props.len() >= MAX_FIXED_PROP_SHAPES {
-            return Err("explicit fixed physics shape limit reached (1024)".into());
+            return Err(format!(
+                "explicit fixed physics shape limit reached ({MAX_FIXED_PROP_SHAPES})"
+            ));
         }
         let length = input_rotation.length_squared();
         if !position.is_finite()

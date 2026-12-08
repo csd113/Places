@@ -450,7 +450,7 @@ impl NavDoorState for ExteriorNavigation<'_> {
         let feet = from.y.min(to.y);
         let body_band = height + (from.y - to.y).abs();
         // A cell may name only one portal. Check every authored-pose leaf
-        // independently, bounded by the validated level's 24-door limit.
+        // independently, bounded by the validated level's 64-door limit.
         self.cancelled.load(Ordering::Relaxed)
             || door_segment_blocked(
                 horizontal(from),

@@ -83,7 +83,7 @@ pub(in crate::editor) fn safety_popup(
         hits,
         finding,
         index,
-        report.findings.len(),
+        report,
         report
             .findings
             .iter()
@@ -147,16 +147,16 @@ fn finding_details(
     hits: &mut Vec<Hit>,
     finding: &SafetyFinding,
     index: usize,
-    total: usize,
+    report: &crate::editor::safety::SafetyReport,
     ignored: usize,
     [previous_active, next_active]: [bool; 2],
 ) {
     text(
         v,
         &format!(
-            "{} of {} / {} / {}",
+            "{} of {} detail(s) / {} / {}",
             index.saturating_add(1),
-            total,
+            report.findings.len(),
             finding.placement_ignore.as_ref().map_or_else(
                 || finding.severity.label(),
                 |state| {
@@ -170,8 +170,23 @@ fn finding_details(
             finding.category.label()
         ),
         128.0,
-        68.0,
+        64.0,
         MUTED,
+        94,
+    );
+    text(
+        v,
+        &format!(
+            "{} finding(s); {} omitted; the list summarises capped detail.",
+            report.total_findings, report.omitted_findings
+        ),
+        128.0,
+        76.0,
+        if report.omitted_findings > 0 {
+            super::ERROR
+        } else {
+            MUTED
+        },
         94,
     );
     text(v, &finding.title, 128.0, 81.0, INK, 94);

@@ -9,8 +9,8 @@ use crate::game::AppState;
 use crate::game::multiplayer::{DownloadRetention, LocalGame};
 use crate::game::settings::KeyBindings;
 use crate::game::ui::{
-    JoinDialog, JoinStage, LocalHostStatus, UiState, add_rect, draw_text, fit_middle, row_y,
-    text_width,
+    JoinDialog, JoinStage, LocalHostStatus, UiState, add_rect, draw_text, fit_middle, fit_text,
+    row_y, text_width, wrap_text,
 };
 
 pub(super) const fn pause_action(state: &LocalHostStatus) -> &'static str {
@@ -68,12 +68,7 @@ pub(super) fn dialog_geometry(
             }
         }
         JoinStage::Downloading { offer, received } => {
-            panel(
-                &mut vertices,
-                "DOWNLOADING MAP",
-                &fit_middle(&offer.title, 58),
-                false,
-            );
+            panel(&mut vertices, "DOWNLOADING MAP", &offer.title, false);
             let text = format!("{} received / {} total", mb(*received), mb(offer.bytes));
             draw_text(&mut vertices, &text, LEFT, 84.0, 1.0, TEXT);
             let per_mille = received
@@ -122,26 +117,31 @@ pub(super) fn draw_game(
     color: [f32; 3],
 ) {
     let left = bounds.left + 8.0;
-    let title = fit_middle(&game.map, 40);
-    draw_text(vertices, &title, left, bounds.top + 4.0, 0.875, color);
-    let host = game.host.as_str();
-    let secondary_y = bounds.top + 16.0;
-    draw_text(vertices, host, left, secondary_y, 0.75, color);
+    let title = wrap_text(&game.map, 322.0 - left, 0.725);
+    for (line, text) in title.iter().take(2).enumerate() {
+        draw_text(
+            vertices,
+            text,
+            left,
+            row_y(line, 7.0, bounds.top + 3.0),
+            0.725,
+            color,
+        );
+    }
+    let host = fit_text(game.host.as_str(), 150.0, 0.75);
+    let secondary_y = bounds.top + 19.0;
+    draw_text(vertices, &host, left, secondary_y, 0.75, color);
     let computer = if game.computer.is_empty() {
         "Local computer"
     } else {
         &game.computer
     };
-    let remaining = 44usize.saturating_sub(host.len());
-    let detail = fit_middle(computer, remaining);
-    draw_text(
-        vertices,
-        &detail,
-        left + text_width(host, 0.75) + 11.0,
-        secondary_y,
-        0.75,
-        MUTED,
-    );
+    let detail_left = left + text_width(&host, 0.75) + 11.0;
+    let detail_width = (322.0 - detail_left).max(0.0);
+    if detail_width >= 8.0 {
+        let detail = fit_text(computer, detail_width, 0.75);
+        draw_text(vertices, &detail, detail_left, secondary_y, 0.75, MUTED);
+    }
 
     draw_text(
         vertices,
