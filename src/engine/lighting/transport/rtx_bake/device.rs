@@ -1,6 +1,7 @@
 //! Hardware traversal returns a primitive ID or miss. The checked mode
 //! certifies opaque candidates using the reference triangle and BVH predicates.
 
+use std::cell::RefCell;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -37,6 +38,38 @@ const TILE_RAYS: u32 = 65_536;
 const MISS: u32 = u32::MAX;
 const WAIT: Duration = Duration::from_secs(8);
 const IDENTITY: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+
+/// One device kept alive for the stages of a single compiler Full attempt.
+#[derive(Default)]
+struct ResidentDevice {
+    adapter: String,
+    device: Option<wgpu::Device>,
+    failed: Option<Arc<AtomicBool>>,
+    full_transport: bool,
+    hardware: HardwareBackend,
+    queue: Option<wgpu::Queue>,
+}
+
+thread_local! {
+    static RESIDENT_DEVICE: RefCell<Option<ResidentDevice>> = const { RefCell::new(None) };
+}
+
+/// Restores the caller's resident device when one compiler attempt ends.
+pub(super) struct ResidentScope(Option<ResidentDevice>);
+
+impl ResidentScope {
+    pub(super) fn new() -> Self {
+        Self(RESIDENT_DEVICE.with(|slot| slot.replace(Some(ResidentDevice::default()))))
+    }
+}
+
+impl Drop for ResidentScope {
+    fn drop(&mut self) {
+        RESIDENT_DEVICE.with(|slot| {
+            let _previous = slot.replace(self.0.take());
+        });
+    }
+}
 
 #[cfg(target_os = "windows")]
 #[repr(C)]
@@ -242,20 +275,28 @@ type DeviceParts = (
     Arc<AtomicBool>,
 );
 
-pub(super) fn open_device(
-    report: &mut RtxBakeReport,
-) -> Result<(wgpu::Device, wgpu::Queue, Arc<AtomicBool>), String> {
-    let hardware = report.hardware;
-    if !hardware.is_native() {
-        return Err(format!(
-            "the compiler has no native {hardware:?} bake backend"
-        ));
-    }
-    if hardware == HardwareBackend::Vulkan
-        && std::env::var("PLACES_BAKE_RTX_TEST_FAILURE").as_deref() == Ok("setup")
-    {
-        return Err("injected RTX setup failure".into());
-    }
+fn resident_device(
+    hardware: HardwareBackend,
+    full_transport: bool,
+) -> Option<(String, wgpu::Device, wgpu::Queue, Arc<AtomicBool>)> {
+    RESIDENT_DEVICE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|session| {
+                session.hardware == hardware && session.full_transport == full_transport
+            })
+            .and_then(|session| {
+                Some((
+                    session.adapter.clone(),
+                    session.device.clone()?,
+                    session.queue.clone()?,
+                    session.failed.clone()?,
+                ))
+            })
+    })
+}
+
+fn select_adapter(hardware: HardwareBackend) -> Result<wgpu::Adapter, String> {
     let backends = match hardware {
         HardwareBackend::Vulkan => wgpu::Backends::VULKAN,
         HardwareBackend::Metal => wgpu::Backends::METAL,
@@ -264,7 +305,7 @@ pub(super) fn open_device(
         backends,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
-    let adapter = pollster::block_on(instance.enumerate_adapters(backends))
+    pollster::block_on(instance.enumerate_adapters(backends))
         .into_iter()
         .find(|adapter| {
             let info = adapter.get_info();
@@ -287,12 +328,54 @@ pub(super) fn open_device(
                     .features()
                     .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
         })
-        .ok_or(match hardware {
+        .ok_or_else(|| match hardware {
             HardwareBackend::Vulkan => {
-                "no NVIDIA discrete Vulkan adapter with hardware ray queries"
+                "no NVIDIA discrete Vulkan adapter with hardware ray queries".to_string()
             }
-            HardwareBackend::Metal => "no native Metal GPU with hardware ray queries",
-        })?;
+            HardwareBackend::Metal => "no native Metal GPU with hardware ray queries".to_string(),
+        })
+}
+
+fn store_resident_device(
+    hardware: HardwareBackend,
+    full_transport: bool,
+    adapter: String,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    failed: &Arc<AtomicBool>,
+) {
+    RESIDENT_DEVICE.with(|slot| {
+        if let Some(session) = slot.borrow_mut().as_mut() {
+            session.adapter = adapter;
+            session.device = Some(device.clone());
+            session.failed = Some(failed.clone());
+            session.full_transport = full_transport;
+            session.hardware = hardware;
+            session.queue = Some(queue.clone());
+        }
+    });
+}
+
+pub(super) fn open_device(
+    report: &mut RtxBakeReport,
+) -> Result<(wgpu::Device, wgpu::Queue, Arc<AtomicBool>), String> {
+    let hardware = report.hardware;
+    if !hardware.is_native() {
+        return Err(format!(
+            "the compiler has no native {hardware:?} bake backend"
+        ));
+    }
+    if hardware == HardwareBackend::Vulkan
+        && std::env::var("PLACES_BAKE_RTX_TEST_FAILURE").as_deref() == Ok("setup")
+    {
+        return Err("injected RTX setup failure".into());
+    }
+    if let Some((adapter, device, queue, failed)) = resident_device(hardware, report.full_transport)
+    {
+        report.adapter = Some(adapter);
+        return Ok((device, queue, failed));
+    }
+    let adapter = select_adapter(hardware)?;
     let info = adapter.get_info();
     report.adapter = Some(format!(
         "{} / {:?} / {:#06x}:{:#06x} / {} {} / EXPERIMENTAL_RAY_QUERY",
@@ -343,6 +426,14 @@ pub(super) fn open_device(
     device.set_device_lost_callback(move |_reason, _message| {
         lost.store(true, Ordering::Relaxed);
     });
+    store_resident_device(
+        hardware,
+        report.full_transport,
+        report.adapter.clone().unwrap_or_default(),
+        &device,
+        &queue,
+        &failed,
+    );
     Ok((device, queue, failed))
 }
 
@@ -432,12 +523,6 @@ pub(super) fn build_as_geometry(
             "RTX BLAS vertices need {vertex_bytes} bytes, buffer limit is {limit}"
         ));
     }
-    let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-    let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("Places opaque triangle vertices"),
-        contents: bytemuck::cast_slice(vertices),
-        usage: wgpu::BufferUsages::BLAS_INPUT,
-    });
     let opaque = u32::try_from(opaque_vertices).map_err(|error| error.to_string())?;
     let total = u32::try_from(vertices.len()).map_err(|error| error.to_string())?;
     let nonopaque = total
@@ -446,6 +531,13 @@ pub(super) fn build_as_geometry(
     if opaque == 0 || !opaque.is_multiple_of(3) || !nonopaque.is_multiple_of(3) {
         return Err("invalid RTX triangle geometry".into());
     }
+    let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("Places opaque triangle vertices"),
+        contents: bytemuck::cast_slice(vertices),
+        usage: wgpu::BufferUsages::BLAS_INPUT,
+    });
     let descriptor = |vertex_count, flags| wgpu::BlasTriangleGeometrySizeDescriptor {
         vertex_format: wgpu::VertexFormat::Float32x3,
         vertex_count,
@@ -507,7 +599,9 @@ pub(super) fn build_as_geometry(
     };
     encoder.build_acceleration_structures(Some(&build), Some(&tlas));
     let completion = wait(device, queue.submit(Some(encoder.finish())));
-    if let Some(error) = pollster::block_on(memory.pop()) {
+    let validation_error = pollster::block_on(validation.pop());
+    let memory_error = pollster::block_on(memory.pop());
+    if let Some(error) = validation_error.or(memory_error) {
         return Err(error.to_string());
     }
     completion?;

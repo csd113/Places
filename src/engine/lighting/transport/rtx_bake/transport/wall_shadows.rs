@@ -102,8 +102,9 @@ impl WallGpu {
             ],
             receipt_bytes.saturating_mul(2),
         )?;
-        let acceleration =
-            device::build_as_geometry(&gpu, &queue, &geometry.vertices, geometry.opaque_vertices)?;
+        let acceleration = super::resident_scene_acceleration(&gpu, geometry.resident_key, || {
+            device::build_as_geometry(&gpu, &queue, &geometry.vertices, geometry.opaque_vertices)
+        })?;
         let memory = gpu.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = gpu.push_error_scope(wgpu::ErrorFilter::Validation);
         let pipeline = wall_pipeline(&gpu);

@@ -12,8 +12,8 @@ use super::super::{SurfacePostReport, full_transport_required, record, request};
 use super::{
     Accumulator, Arc, AtomicBool, GpuLight, GpuReceiver, Instant, Ordering, Parameters, Pod,
     RtxBakeReport, SceneData, TransportReceiver, TransportScene, Usage, Zeroable, buffer_binding,
-    bytes, device, download, elapsed_ms, index, map_copies, pipeline_and_acceleration, upload,
-    vector, xyz,
+    bytes, device, download, elapsed_ms, index, map_copies, pipeline_and_acceleration,
+    transport_pipeline, upload, vector, xyz,
 };
 
 const TEXELS_PER_TILE: usize = 65_536;
@@ -288,20 +288,7 @@ fn check_cancel(cancel: Option<&AtomicBool>) -> Result<(), String> {
 }
 
 fn recovery_pipeline(device: &wgpu::Device) -> Result<wgpu::ComputePipeline, String> {
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let shader = device.create_shader_module(wgpu::include_wgsl!("../full_transport.wgsl"));
-    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("Places RTX authored baseline recovery"),
-        layout: None,
-        module: &shader,
-        entry_point: Some("recover_surfaces"),
-        compilation_options: wgpu::PipelineCompilationOptions::default(),
-        cache: None,
-    });
-    if let Some(error) = pollster::block_on(scope.pop()) {
-        return Err(error.to_string());
-    }
-    Ok(pipeline)
+    transport_pipeline(device, "recover_surfaces")
 }
 
 struct PostBuffers {
