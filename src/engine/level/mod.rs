@@ -2963,10 +2963,12 @@ pub fn fixture_face_uses_private_material(level: &LevelDef, light: &LightFixture
 ///
 /// A door draws its frame and its leaf as two dynamic objects (the moving
 /// geometry path), and one level's dynamic scene is bounded by
-/// [`crate::engine::render::MAX_DYNAMIC_OBJECTS`]. This cap reserves room in that
-/// budget for the level's other dynamic content (floating props, the
-/// demonstration drum) while keeping a door-heavy level's draw count sane.
-pub const MAX_LEVEL_DOORS: u64 = 24;
+/// [`crate::engine::render::MAX_DYNAMIC_OBJECTS`]. The complete 64-door pair
+/// budget consumes 128 of the 256 runtime slots, leaving the former 128-slot
+/// allowance for elevators and other runtime entities. Ordinary items retain
+/// their own `MAX_ITEM_BODIES` slots, and LAN replication keeps its separate
+/// 128 combined ordinary/animated door cap.
+pub const MAX_LEVEL_DOORS: u64 = 64;
 /// Largest door dimension (width, height or thickness) in metres.
 pub const MAX_DOOR_DIMENSION_M: f32 = 12.0;
 /// Smallest meaningful opening swing, in degrees.
@@ -6819,7 +6821,12 @@ pub const MAX_LEVEL_LIGHT_SOURCES: u64 = 1_000_000;
 pub const PROP_FALLBACK_SIZE: [f32; 3] = [0.6, 0.9, 0.6];
 
 /// Largest number of authored movable rigid props in one level.
-pub const MAX_LEVEL_PHYSICS_PROPS: usize = 256;
+///
+/// This is the single movable-slot policy shared by authoring validation, the
+/// loader, the item solver and the dynamic renderer. Fixed explicit collision
+/// shapes have their own independent budget, and transient fragments, casings
+/// and ragdolls retain their existing separate reserves.
+pub const MAX_LEVEL_PHYSICS_PROPS: usize = 512;
 
 const fn default_prop_scale() -> f32 {
     1.0
@@ -8060,11 +8067,13 @@ pub const PROP_TRIANGLE_BUDGET: usize = 1_500;
 pub const ENTITY_TRIANGLE_BUDGET: usize = 3_000;
 /// Hard engine ceiling on one prop model's triangle count.
 ///
-/// Four times the art budget: far above anything the Places visual language
-/// wants, and still small enough that one model's vertices and the level's
-/// instance budget stay bounded on a desktop. A file above this is genuinely
-/// unsupported rather than merely over budget.
-pub const MAX_PROP_TRIANGLES: usize = 6_000;
+/// Sixteen times the static art budget: far above anything the Places visual
+/// language wants, and still small enough that one model's vertices and the
+/// level's instance budget stay bounded on a desktop. The separate 65,535
+/// vertex ceiling and the primitive, material, image and placed-geometry
+/// bounds are unchanged. A file above this is genuinely unsupported rather
+/// than merely over budget.
+pub const MAX_PROP_TRIANGLES: usize = 24_000;
 /// Engine ceiling on the primitives (draw ranges) one prop model may declare.
 ///
 /// Production GLBs split a model per material, so a handful is normal; the cap
@@ -8110,11 +8119,12 @@ pub const PROP_TEXTURE_NATIVE_SIZE: u32 = 256;
 ///
 /// Matches the surface decoder's [`crate::engine::assets::MAX_TEXTURE_DIMENSION`]: a
 /// GLB may carry a texture up to the same size any other asset may, and the
-/// runtime quality level decides what actually reaches the GPU.
-pub const MAX_PROP_TEXTURE_SIZE: u32 = 1_024;
+/// runtime quality level decides what actually reaches the GPU. High retains
+/// its 1024 px budget; Ultra may use the original source edge.
+pub const MAX_PROP_TEXTURE_SIZE: u32 = crate::engine::assets::MAX_TEXTURE_DIMENSION;
 /// Decoded RGBA8 memory one prop texture may hold at the engine ceiling.
 ///
-/// One 1024x1024 image (4 MiB). The parser rejects a larger edge before any
+/// One 8192x8192 image (256 MiB). The parser rejects a larger edge before any
 /// decode, so this is the largest allocation one embedded image can request.
 pub const MAX_PROP_TEXTURE_BYTES: usize =
     crate::engine::assets::decoded_rgba_bytes(MAX_PROP_TEXTURE_SIZE, MAX_PROP_TEXTURE_SIZE);

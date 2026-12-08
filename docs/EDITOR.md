@@ -168,7 +168,7 @@ outlines. These bitmap controls do not imply screen-reader support.
 Christmas snow globes have contained snowfall at close range. Enable Physics
 on a globe or gingerbread house in Object settings to make it carryable.
 A hard drop fractures it on impact, while a gentle placement leaves it intact.
-Each level can contain up to 256 movable physics props. Broken bottles,
+Each level can contain up to 512 movable physics props. Broken bottles,
 gingerbread houses and snow globes share a separate 20-piece reserve. Their
 fragments cannot be picked up. New breakups retire the oldest complete debris
 as needed, leaving the broken original hidden until reset. Transient pieces

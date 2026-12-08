@@ -1,6 +1,5 @@
 //! Evaluate compiler albedo with one resident pipeline and one encoded image at a time.
 
-use crate::engine::assets::MAX_TEXTURE_DIMENSION;
 use crate::engine::lighting::transport::TransportTriangle;
 use crate::engine::lighting::transport_surfaces::albedo::{AlbedoJobs, AlbedoSource};
 use crate::engine::materials::RawImage;
@@ -126,11 +125,15 @@ struct AlbedoGpu {
     failed: Arc<AtomicBool>,
 }
 
+/// Established compiler albedo sheet edge. Display quality and Ultra source
+/// dimensions do not change the bake's sampling resolution.
+const BAKE_ALBEDO_EDGE: u32 = 1_024;
+
 impl AlbedoGpu {
     fn new(report: &mut RtxBakeReport) -> Result<Self, String> {
         let (gpu, queue, failed) = device::open_device(report)?;
         let row_size = bytes::<Row>(ALBEDO_TILE);
-        let image_bytes = u64::from(MAX_TEXTURE_DIMENSION).pow(2).saturating_mul(4);
+        let image_bytes = u64::from(BAKE_ALBEDO_EDGE).pow(2).saturating_mul(4);
         let output_size = bytes::<[f32; 4]>(ALBEDO_TILE);
         let counter_bytes = bytes::<u32>(COUNTER_SIZE);
         device::check_storage(
@@ -208,20 +211,25 @@ impl AlbedoGpu {
         let Some(source_image) = image.filter(|entry| entry.width > 0 && entry.height > 0) else {
             return Ok([0, 0]);
         };
-        let [width, height] = [source_image.width, source_image.height];
+        // The bake samples at its established 1024px material sheet contract.
+        // Ultra display sources may be larger; downscale only this GPU albedo
+        // input so bake quality and buffer sizes stay unchanged.
+        let fitted = source_image.downscaled_to(BAKE_ALBEDO_EDGE);
+        let fitted_image = fitted.as_ref().unwrap_or(source_image);
+        let [width, height] = [fitted_image.width, fitted_image.height];
         let size = u64::from(width)
             .saturating_mul(u64::from(height))
             .saturating_mul(4);
-        if width > MAX_TEXTURE_DIMENSION
-            || height > MAX_TEXTURE_DIMENSION
-            || u64::try_from(source_image.rgba.len()) != Ok(size)
+        if width > BAKE_ALBEDO_EDGE
+            || height > BAKE_ALBEDO_EDGE
+            || u64::try_from(fitted_image.rgba.len()) != Ok(size)
             || size > self.images.size()
         {
             return Err("material albedo source exceeds the RGBA8 sheet contract".into());
         }
         let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        self.queue.write_buffer(&self.images, 0, &source_image.rgba);
+        self.queue.write_buffer(&self.images, 0, &fitted_image.rgba);
         let validation_error = pollster::block_on(validation.pop());
         let memory_error = pollster::block_on(memory.pop());
         if let Some(error) = validation_error.or(memory_error) {

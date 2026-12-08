@@ -204,8 +204,11 @@ pub(in crate::engine) fn validate_prop_physics(level: &LevelDef) -> Result<(), S
         .iter()
         .filter(|prop| prop.has_fixed_physics_shape())
         .count();
-    if fixed_count > 1024 {
-        return Err("Level contains too many explicit fixed physics shapes (limit: 1024)".into());
+    if fixed_count > crate::engine::physics::MAX_FIXED_PROP_SHAPES {
+        return Err(format!(
+            "Level contains too many explicit fixed physics shapes: {fixed_count} (limit: {})",
+            crate::engine::physics::MAX_FIXED_PROP_SHAPES
+        ));
     }
     let count = level
         .props

@@ -1,35 +1,36 @@
 //! Places' quality levels: how much texture data may reach the GPU, how the
 //! world is rendered and how the static lighting is baked.
 //!
-//! Three player-facing levels — [`QualityLevel::Low`], [`QualityLevel::Medium`]
-//! and [`QualityLevel::High`] — answer one question: **how much work may the
-//! renderer do?** There are no hardware-specific tiers, no auto-detection and
-//! no per-setting zoo.
+//! Four player-facing levels — [`QualityLevel::Low`], [`QualityLevel::Medium`],
+//! [`QualityLevel::High`] and [`QualityLevel::Ultra`] — answer one question:
+//! **how much work may the renderer do?** There are no hardware-specific tiers,
+//! no auto-detection and no per-setting zoo.
 //!
 //! ```text
-//! source PNG (asset)  ──decode──▶  High runtime image  (native artwork)
+//! source PNG (asset)  ──decode──▶  Ultra runtime image (original source)
+//!                     ──decode──▶  High runtime image  (native artwork)
 //!                     ──decode──▶  Medium runtime image (384 px sheet budget)
 //!                     ──decode──▶  Low runtime image (a quarter of it)
 //! ```
 //!
-//! All three levels use the same assets and the same source images. A lower
+//! All four levels use the same assets and the same source images. A lower
 //! level is not a second art library: it is the same PNG, downscaled further,
 //! so the visual identity (and every id, material and fixture) stays identical.
 //!
 //! High uploads the native artwork unchanged — a 256x256 prop atlas stays
-//! 256x256, and a 1024x1024 surface sheet stays 1024x1024. Medium and Low are
-//! optional display-budget reductions for players who want them: sheets at 384
-//! and 256, and native 256 px prop atlases at 192 and 128. The trade is an
+//! 256x256, and a 1024x1024 surface sheet stays 1024x1024. Ultra removes the
+//! class budgets and retains the accepted source dimensions, including GLB
+//! images, within the decoder, device and checked memory bounds. Medium and Low
+//! are optional display-budget reductions for players who want them: sheets at
+//! 384 and 256, and native 256 px prop atlases at 192 and 128. The trade is an
 //! intentional quality/performance choice, not a hardware requirement of the
-//! desktop target, and it never changes the size
-//! of the asset stored in the repository.
+//! desktop target, and it never changes the size of the asset stored in the
+//! repository.
 //!
 //! Ordinary images remain bounded by [`crate::engine::assets::MAX_TEXTURE_DIMENSION`];
 //! 2:1 skies have their own [`crate::engine::assets::MAX_SKY_TEXTURE_DIMENSION`] limit.
-//! Ordinary prop atlases retain their 256x256 native size; reviewed large print
-//! surfaces may use the engine's 1024x1024 ceiling. A quality level only
-//! decides how much of an *accepted* source reaches the GPU; it never raises
-//! the source limit.
+//! A quality level only decides how much of an *accepted* source reaches the
+//! GPU; it never upscales or raises the source limit.
 //!
 //! Texture quality is independent of player-selected lighting. Static retains
 //! the cheaper vertex-lighting path; Full loads the offline full-quality bake.
@@ -252,7 +253,7 @@ impl QualityProfile {
     }
 }
 
-/// One of Places' three player-facing quality levels.
+/// One of Places' four player-facing quality levels.
 ///
 /// The level is the authoritative player setting and the one every renderer
 /// subsystem is parameterised by. It answers with the texture edge budgets
@@ -264,7 +265,8 @@ impl QualityProfile {
 ///
 /// Low and High delegate to the validated [`QualityProfile`] values, so a level
 /// can never drift from the profile the lightmap planner and content key use;
-/// only [`Self::Medium`] introduces new intermediate values.
+/// Medium introduces intermediate values, and Ultra retains the source image
+/// while matching High for every non-texture preset decision.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum QualityLevel {
     /// The reduced presentation: quarter-size sheets and the cheapest bake.
@@ -275,11 +277,22 @@ pub enum QualityLevel {
     /// The intended normal Places presentation: native textures, unchanged.
     #[default]
     High,
+    /// Original source dimensions for every texture class, within device and
+    /// checked memory budgets. Render scale, filtering and bake behavior match
+    /// High.
+    Ultra,
 }
+
+/// Texture budget sentinel meaning "retain the accepted source dimensions".
+///
+/// It is never a texel edge: [`crate::engine::materials::RawImage::downscaled_to`]
+/// treats zero as no reduction, so no upscale or synthetic 0-pixel image can
+/// result. Device limits are checked by the uploader.
+pub const SOURCE_TEXTURE_BUDGET: u32 = 0;
 
 impl QualityLevel {
     /// Every level, in player-facing order.
-    pub const ALL: [Self; 3] = [Self::Low, Self::Medium, Self::High];
+    pub const ALL: [Self; 4] = [Self::Low, Self::Medium, Self::High, Self::Ultra];
 
     /// The level a fresh install runs with.
     pub const DEFAULT: Self = Self::High;
@@ -291,6 +304,7 @@ impl QualityLevel {
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
+            Self::Ultra => "ultra",
         }
     }
 
@@ -301,6 +315,7 @@ impl QualityLevel {
             Self::Low => "Low",
             Self::Medium => "Medium",
             Self::High => "High",
+            Self::Ultra => "Ultra",
         }
     }
 
@@ -329,7 +344,7 @@ impl QualityLevel {
     pub const fn profile(self) -> QualityProfile {
         match self {
             Self::Low => QualityProfile::Low,
-            Self::Medium | Self::High => QualityProfile::Full,
+            Self::Medium | Self::High | Self::Ultra => QualityProfile::Full,
         }
     }
 
@@ -352,6 +367,7 @@ impl QualityLevel {
                 TextureClass::Sky => MEDIUM_SKY_EDGE,
             },
             Self::High => QualityProfile::Full.budget(class),
+            Self::Ultra => SOURCE_TEXTURE_BUDGET,
         }
     }
 
@@ -364,7 +380,9 @@ impl QualityLevel {
     pub const fn draws_surface_response(self) -> bool {
         match self {
             Self::Low => QualityProfile::Low.draws_surface_response(),
-            Self::Medium | Self::High => QualityProfile::Full.draws_surface_response(),
+            Self::Medium | Self::High | Self::Ultra => {
+                QualityProfile::Full.draws_surface_response()
+            }
         }
     }
 
@@ -378,7 +396,7 @@ impl QualityLevel {
     pub const fn shadow_taps_per_axis(self) -> u8 {
         match self {
             Self::Low => QualityProfile::Low.shadow_taps_per_axis(),
-            Self::Medium | Self::High => QualityProfile::Full.shadow_taps_per_axis(),
+            Self::Medium | Self::High | Self::Ultra => QualityProfile::Full.shadow_taps_per_axis(),
         }
     }
 
@@ -392,7 +410,7 @@ impl QualityLevel {
         match self {
             Self::Low => QualityProfile::Low.prop_occlusion_cell_m(),
             Self::Medium => MEDIUM_PROP_OCCLUSION_CELL_M,
-            Self::High => QualityProfile::Full.prop_occlusion_cell_m(),
+            Self::High | Self::Ultra => QualityProfile::Full.prop_occlusion_cell_m(),
         }
     }
 
@@ -416,7 +434,7 @@ impl QualityLevel {
                 padding: full.padding,
                 bytes_per_texel: full.bytes_per_texel,
             },
-            Self::High => full,
+            Self::High | Self::Ultra => full,
         }
     }
 
@@ -437,7 +455,7 @@ impl QualityLevel {
                 },
                 prop_occlusion_cell_m: MEDIUM_PROP_OCCLUSION_CELL_M,
             },
-            Self::High => full,
+            Self::High | Self::Ultra => full,
         }
     }
 }
@@ -564,7 +582,7 @@ impl LightmapQuality {
     pub const fn default_for(quality: QualityLevel) -> Self {
         match quality {
             QualityLevel::Low => Self::Off,
-            QualityLevel::Medium | QualityLevel::High => Self::Full,
+            QualityLevel::Medium | QualityLevel::High | QualityLevel::Ultra => Self::Full,
         }
     }
 }
@@ -641,7 +659,7 @@ impl ReflectionQuality {
         match quality {
             QualityLevel::Low => Self::Off,
             QualityLevel::Medium => Self::Medium,
-            QualityLevel::High => Self::Full,
+            QualityLevel::High | QualityLevel::Ultra => Self::Full,
         }
     }
 }
@@ -815,13 +833,7 @@ pub fn graphics_action(
     GraphicsAction::Schedule
 }
 
-/// Returns the image a texture uploads with under `level`.
-///
-/// High keeps the decoded image exactly as it is — native 256x256 prop sheets
-/// and 1024x1024 surfaces are uploaded unchanged, with no rescale and no copy.
-/// Medium and Low box-filter it until it fits the level's budget for its class.
-/// The caller does this at upload time and keeps the result with the texture it
-/// uploaded, so an image is never rescaled per frame, nor twice for one upload.
+/// Applies only the preset's edge cap; device and GPU budget checks belong to upload.
 #[must_use]
 pub fn fit_image(
     image: &crate::engine::materials::RawImage,

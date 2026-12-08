@@ -69,6 +69,8 @@ OPTIONS:
   PLACES_BAKE_BACKEND (environment): auto (default), cpu, rtx-full-required,
                        metal-full-required, or diagnostics metal-certified (Mac),
                        rtx, rtx-unchecked and rtx-full.
+  PLACES_BAKE_FULL_TRIANGLES (environment): explicit Full-bake trial limit from
+                       2000000 to 4000000; default 2000000.
   --events            build/export/import/check/optimize: versioned NDJSON progress/result on stdout.
                       Stdin accepts {\"command\":\"cancel\"}; EOF cancels safely.
   --progress <mode>   Build feedback on stderr (default: auto). Auto redraws on

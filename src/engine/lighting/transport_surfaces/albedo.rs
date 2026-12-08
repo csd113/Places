@@ -172,7 +172,9 @@ enum AlbedoDestination {
 impl AlbedoJobs {
     const fn reserve(&mut self, faces: usize) -> bool {
         let total = self.destinations.saturating_add(faces);
-        if self.invalid || total > rtx_bake::FULL_TRIANGLE_LIMIT {
+        // Job construction stays bounded by the largest explicit trial profile;
+        // the final admission check still applies the attempt's effective limit.
+        if self.invalid || total > rtx_bake::FULL_TRIANGLE_TRIAL_LIMIT {
             self.invalid = true;
             return false;
         }
@@ -228,9 +230,17 @@ impl AlbedoJobs {
     pub(in crate::engine::lighting) fn validate(
         &self,
         triangle_count: usize,
+        limit: usize,
     ) -> Result<usize, String> {
-        if self.invalid || triangle_count > rtx_bake::FULL_TRIANGLE_LIMIT {
-            return Err("material albedo exceeds the Full geometry budget".into());
+        let effective = if limit == 0 {
+            rtx_bake::FULL_TRIANGLE_LIMIT
+        } else {
+            limit
+        };
+        if self.invalid || triangle_count > effective {
+            return Err(format!(
+                "material albedo exceeds the Full geometry budget ({triangle_count} > {effective})"
+            ));
         }
         let mut used = vec![false; triangle_count];
         let mut total = 0_usize;

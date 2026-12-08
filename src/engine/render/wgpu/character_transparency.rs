@@ -1,7 +1,7 @@
 //! View-dependent triangle order for animated BLEND primitives only.
 //!
-//! Storage is sized once from admitted model topology (at most 16,240 triangles
-//! per reviewed model, 128 characters). Invisible/offscreen instances do no work.
+//! Storage is sized once from admitted model topology (at most the engine's
+//! reviewed model ceiling, 128 characters). Invisible/offscreen instances do no work.
 //! A settled pose retains its CPU positions; an unchanged eye/placement/pose
 //! retains the index upload. Sorting is in-place O(T log T), with no per-frame
 //! allocations or GPU readback. Other character materials keep shared indices.

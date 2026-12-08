@@ -45,7 +45,7 @@ impl Drop for RealtimeGuard {
 }
 
 /// Maximum simultaneously live mixer voices, including loops.
-pub const MAX_VOICES: usize = 48;
+pub const MAX_VOICES: usize = 64;
 /// Maximum decoded sample memory retained across every cue and variant.
 pub const MAX_DECODED_BYTES: usize = (64 * 1024 + 256) * 1024;
 

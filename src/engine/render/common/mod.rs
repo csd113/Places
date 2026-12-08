@@ -72,7 +72,7 @@ pub use decals::{
 pub use dynamic::{
     DEMO_DRUM_ID, DEMO_MACHINE_ID, DEMO_SPIN_DEGREES_PER_SECOND, DynamicId, DynamicMesh,
     DynamicObject, DynamicScene, DynamicSubmesh, DynamicUpdate, MAX_DYNAMIC_MESHES,
-    MAX_DYNAMIC_OBJECTS, PROBE_EPSILON_M,
+    MAX_DYNAMIC_OBJECTS, MAX_RUNTIME_DYNAMIC_OBJECTS, PROBE_EPSILON_M,
 };
 use fixtures::{add_flush_mount_fixture, add_panel_fixture, add_round_fixture, add_wall_fixture};
 use geometry::build_level_geometry_mesh;

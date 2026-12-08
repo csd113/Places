@@ -69,12 +69,21 @@ use crate::engine::materials::{MaterialAlpha, MaterialEmission};
 use crate::engine::props::{LoadedPropAsset, PropAssets};
 use crate::engine::spatial::Aabb;
 
+/// Slots reserved for doors, elevators, floats and other runtime entities.
+///
+/// The 64-door ceiling consumes 128 frame/leaf objects, so the former 128-slot
+/// reserve is raised once to leave the same 128 slots for elevator landings and
+/// other runtime entities. Static scenery remains batched, and the aggregate
+/// dynamic mesh geometry budget is unchanged.
+pub const MAX_RUNTIME_DYNAMIC_OBJECTS: usize = 256;
+
 /// Most dynamic objects one scene holds.
 ///
-/// Keeps the existing 128 slots for doors, floats and other runtime entities
-/// alongside all ordinary items and transient fracture visuals. Static scenery
-/// remains batched, and the aggregate dynamic mesh geometry budget is unchanged.
-pub const MAX_DYNAMIC_OBJECTS: usize = crate::engine::physics::MAX_ITEM_BODIES.saturating_add(128);
+/// All ordinary items and transient fracture visuals plus the dedicated
+/// runtime reserve. Static scenery remains batched, and the aggregate dynamic
+/// mesh geometry budget is unchanged.
+pub const MAX_DYNAMIC_OBJECTS: usize =
+    crate::engine::physics::MAX_ITEM_BODIES.saturating_add(MAX_RUNTIME_DYNAMIC_OBJECTS);
 
 /// Most distinct dynamic meshes one scene holds, each with a vertex buffer.
 ///

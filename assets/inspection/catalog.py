@@ -236,9 +236,9 @@ MAX_SEQUENCE_ANIMATION_TIMEOUT_S = 120.0
 MAX_LEVEL_SPAWN_TEMPLATES = 64
 MAX_LEVEL_SPAWN_POINTS = 256
 MAX_LEVEL_SPAWN_GROUPS = 64
-# Mirrors src/engine/level.rs: two dynamic objects per door against the renderer's
-# MAX_DYNAMIC_OBJECTS budget, leaving room for floats and demonstration objects.
-MAX_LEVEL_DOORS = 24
+# Mirrors src/engine/level/mod.rs: two dynamic objects per door; the complete
+# 64-door pair budget uses 128 of the renderer's 256 reserved dynamic slots.
+MAX_LEVEL_DOORS = 64
 DEFAULT_STEAM_MATERIAL = "core:steam_01"
 MAX_LEVEL_EFFECTS = 64
 MAX_EFFECT_PARTICLES = 128

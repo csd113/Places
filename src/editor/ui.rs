@@ -306,8 +306,23 @@ pub(super) fn text(
     color: [f32; 4],
     limit: usize,
 ) {
-    let max_width = (f32::from(u16::try_from(limit).unwrap_or(u16::MAX)) * 3.5).min(475.0 - x);
-    let fitted = crate::game::ui::fit_text(value, max_width, 0.5);
+    // The editor glyph advances four pixels; treat `limit` as that many
+    // characters instead of the former 3.5 px approximation.
+    let max_width = f32::from(u16::try_from(limit).unwrap_or(u16::MAX)).mul_add(4.0, 0.0);
+    text_px(vertices, value, x, y, color, max_width);
+}
+
+/// Draws one line fitted to a measured pixel width.
+pub(super) fn text_px(
+    vertices: &mut Vec<Vertex>,
+    value: &str,
+    x: f32,
+    y: f32,
+    color: [f32; 4],
+    max_width: f32,
+) {
+    let clamped_width = max_width.min(475.0 - x).max(0.0);
+    let fitted = crate::game::ui::fit_text(value, clamped_width, 0.5);
     let mut cursor = x;
     for character in fitted.chars() {
         bitmap_glyph(vertices, character, cursor, y, color);
@@ -369,14 +384,13 @@ pub(super) fn button(
             LINE,
         );
     }
-    let fitted = crate::game::ui::fit_text(label, width - 6.0, 0.5);
-    text(
+    text_px(
         vertices,
-        &fitted,
+        label,
         x + 3.0,
         (height - 7.0).mul_add(0.5, y),
         if active { INK } else { MUTED },
-        68,
+        width - 6.0,
     );
     if active {
         hits.push(Hit {
@@ -400,10 +414,11 @@ pub(super) fn popup_slider(
     let [x, y, width, height] = bounds;
     popup_button(vertices, hits, bounds, "", action);
     let center = height.mul_add(0.5, y);
-    let travel = width * fraction;
+    let travel = width * fraction.clamp(0.0, 1.0);
     rect(vertices, [x, center - 0.7, width, 1.4], MUTED);
     rect(vertices, [x, center - 0.7, travel, 1.4], ACCENT);
-    rounded_rect(vertices, [x + travel - 2.0, center - 4.0, 4.0, 8.0], INK);
+    let knob = (x + travel - 2.0).clamp(x, x + (width - 4.0).max(0.0));
+    rounded_rect(vertices, [knob, center - 4.0, 4.0, 8.0], INK);
 }
 
 fn rounded_rect(

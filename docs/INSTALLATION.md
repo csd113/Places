@@ -481,7 +481,11 @@ the legacy `PLACES_BAKE_METAL=1` setting. Use
 `PLACES_BAKE_BACKEND=metal-full-required` on Mac with `--force`, a Full variant
 and reflection capture to require GPU transport and reflection prefiltering.
 The `rtx`, `rtx-unchecked`, `rtx-full` and Mac `metal-certified` diagnostic
-modes remain available.
+modes remain available. `PLACES_BAKE_FULL_TRIANGLES=2000000..4000000` is an
+explicit Full-bake trial opt-in; the production default remains 2,000,000. The
+trial still has to pass the adapter buffer/binding, acceleration-structure,
+staging, phase-storage and eight-second wait checks, and no default is promoted
+without strict Metal and Vulkan validation.
 
 For a fresh comparison, use the same editor-saved project and `--variants full
 --force --json` with a new output and the same worker count for both backends.

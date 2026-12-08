@@ -302,8 +302,9 @@ impl App {
                         .filter(|finding| finding.placement_ignore.is_some())
                         .count();
                     self.status = format!(
-                        "Safety review: {} active entries, {ignored} saved placement ignores. Checks are bounded; review in context.",
-                        report.findings.len().saturating_sub(ignored)
+                        "Safety review: {} active entries, {ignored} saved placement ignores, {} detail(s) omitted. Checks are bounded; review in context.",
+                        report.total_findings.saturating_sub(ignored),
+                        report.omitted_findings
                     );
                     self.safety_choices.clear();
                     self.safety_report = Some(report);

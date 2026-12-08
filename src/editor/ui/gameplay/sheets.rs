@@ -114,7 +114,7 @@ pub(super) fn audio_sheet(
         vertices,
         "Play on load off lets triggers start the cue.",
         140.0,
-        167.0,
+        174.0,
         MUTED,
         68,
     );
@@ -206,7 +206,7 @@ pub(super) fn spawn_sheet(
         button(
             vertices,
             hits,
-            [140.0, 179.0, 117.0, 11.0],
+            [140.0, 190.0, 117.0, 11.0],
             "Template NPC pistol >",
             Action::Components(20),
             true,
@@ -433,7 +433,7 @@ pub(super) fn prop_sheet(
         vertices,
         "Shadow only: real flashlight shadow; mesh hidden.",
         140.0,
-        129.0,
+        133.0,
         MUTED,
         68,
     );

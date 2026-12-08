@@ -20,8 +20,12 @@ const LARGEST_SHADOW_DRAWABLE_HEIGHT: u32 = 1_801;
 #[must_use]
 pub const fn shadow_edge(quality: QualityLevel, drawable_height: u32) -> u32 {
     match (quality, drawable_height) {
-        (QualityLevel::High, LARGEST_SHADOW_DRAWABLE_HEIGHT..) => LARGEST_SHADOW_EDGE,
-        (QualityLevel::High, LARGE_SHADOW_DRAWABLE_HEIGHT..) => LARGE_SHADOW_EDGE,
+        (QualityLevel::High | QualityLevel::Ultra, LARGEST_SHADOW_DRAWABLE_HEIGHT..) => {
+            LARGEST_SHADOW_EDGE
+        }
+        (QualityLevel::High | QualityLevel::Ultra, LARGE_SHADOW_DRAWABLE_HEIGHT..) => {
+            LARGE_SHADOW_EDGE
+        }
         _ => BASE_SHADOW_EDGE,
     }
 }

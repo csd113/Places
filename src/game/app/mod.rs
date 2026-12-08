@@ -3163,7 +3163,7 @@ impl FrameLoop<'_> {
                         AppState::Settings | AppState::PauseSettings | AppState::LocalGames
                     ) && layout.contains_scroll_area(point))
                 {
-                    self.ui_state.scroll_menu(state, step);
+                    self.ui_state.scroll_menu(state, step, &layout);
                 }
             }
             return true;
@@ -3269,7 +3269,10 @@ impl FrameLoop<'_> {
             ui::MenuIntent::CancelRebind => self.ui_state.cancel_rebinding(),
             ui::MenuIntent::CancelLoad => self.cancel_loading(),
             ui::MenuIntent::Scroll(direction) => {
-                self.ui_state.scroll_menu(self.game.app_state(), direction);
+                if let Some((layout, _)) = self.menu_pointer_target(x, y) {
+                    self.ui_state
+                        .scroll_menu(self.game.app_state(), direction, &layout);
+                }
             }
             ui::MenuIntent::Activate | ui::MenuIntent::Adjust(_) => {
                 if self.ui_state.multiplayer_name_draft.is_some() {

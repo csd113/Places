@@ -41,6 +41,9 @@ impl PreparedImage {
             .as_ref()
             .map(|source| source.as_ptr().addr())
     }
+    pub(super) const fn resident_bytes(&self) -> u64 {
+        self.pixels.resident_bytes
+    }
     pub const fn is_diagnostic(&self) -> bool {
         self.diagnostic
     }
@@ -56,7 +59,10 @@ impl Drop for TextureJob {
     }
 }
 impl TextureJob {
-    pub fn start(sources: Vec<TextureSource>) -> Result<Option<Self>, String> {
+    pub fn start(
+        sources: Vec<TextureSource>,
+        device_max_edge: u32,
+    ) -> Result<Option<Self>, String> {
         Self::start_with(move |flag| {
             let mut prepared = Vec::with_capacity(sources.len());
             for mut source in sources {
@@ -76,6 +82,7 @@ impl TextureJob {
                     source.key.level,
                     source.key.class,
                     source.key.semantic,
+                    device_max_edge,
                 );
                 prepared.push(PreparedImage {
                     key: source.key,
@@ -95,6 +102,7 @@ impl TextureJob {
         root: Option<std::path::PathBuf>,
         id: Option<String>,
         level: crate::engine::quality::QualityLevel,
+        device_max_edge: u32,
     ) -> Result<Option<Self>, String> {
         Self::start_with(move |flag| {
             if flag.load(Ordering::Acquire) {
@@ -133,7 +141,8 @@ impl TextureJob {
                 level,
                 wrap: super::TextureWrap::Repeat,
             };
-            let pixels = PreparedTexture::prepare(&image, level, key.class, key.semantic);
+            let pixels =
+                PreparedTexture::prepare(&image, level, key.class, key.semantic, device_max_edge);
             vec![PreparedImage {
                 key,
                 origin: TextureOrigin::Catalog,
@@ -147,6 +156,7 @@ impl TextureJob {
     /// One bounded sky PNG shares the existing process-wide preparation slot.
     pub(in crate::engine::render::wgpu) fn start_sky(
         source: super::super::sky::SkySource,
+        device_max_edge: u32,
     ) -> Result<Option<Self>, String> {
         Self::start_with(move |flag| {
             if flag.load(Ordering::Acquire) {
@@ -163,6 +173,7 @@ impl TextureJob {
                 source.key.level,
                 source.key.class,
                 source.key.semantic,
+                device_max_edge,
             );
             vec![PreparedImage {
                 key: source.key,
