@@ -126,6 +126,10 @@ impl EntityWorld {
         Ok(())
     }
 
+    pub(crate) fn ragdoll_ids(&self) -> impl Iterator<Item = &str> {
+        self.physics_actors.keys().map(String::as_str)
+    }
+
     /// Cancels competing movement/sequence ownership after physical creation succeeds.
     pub fn set_ragdoll_owned(&mut self, id: &str, owned: bool) {
         let Some(handle) = self.handle_of(id) else {

@@ -47,6 +47,7 @@ pub use crate::engine::lighting::ultraviolet::MAX_BLACKLIGHTS;
 pub use common::blood::ShotImpact;
 pub use common::blood::{BloodEmission, MAX_REQUESTS as MAX_BLOOD_REQUESTS};
 pub use common::camera::RenderCamera;
+pub(crate) use common::character::PhysicalCharacterPose;
 pub(crate) use common::level_build::{
     LightmapFillOutcome, PreparedLightmapBuild, dump_lightmaps_for_level,
     fill_lightmaps_cancellable, lightmap_content_key, prepare_compiled_level_geometry,

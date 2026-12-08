@@ -1102,6 +1102,15 @@ impl Renderer {
     pub fn sync_ragdolls(&mut self, world: &crate::engine::physics::ItemWorld) {
         self.renderer.sync_ragdolls(world);
     }
+    /// Exact placement and local skeleton while native physics owns a character.
+    #[must_use]
+    pub(crate) fn character_physical_pose(
+        &self,
+        id: &str,
+    ) -> Option<super::PhysicalCharacterPose<'_>> {
+        self.renderer.character_physical_pose(id)
+    }
+
     /// Current posed node matrix, for actual physical prop attachment.
     #[must_use]
     pub fn character_socket_transform(&self, id: &str, socket: &str) -> Option<glam::Mat4> {
