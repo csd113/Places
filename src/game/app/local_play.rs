@@ -342,6 +342,8 @@ impl FrameLoop<'_> {
         {
             self.retire_player_wave();
             self.clear_remote_scene();
+            self.clear_local_horde_replica();
+            self.multiplayer.horde_actions.clear();
             match self.session_request(Command::Travel {
                 member: member.into(),
                 regroup,
@@ -361,6 +363,7 @@ impl FrameLoop<'_> {
             self.multiplayer.world.local_epoch =
                 self.multiplayer.world.local_epoch.saturating_add(1);
             self.multiplayer.world.reset_baseline();
+            self.clear_local_horde_replica();
         }
         if let Some(loaded) = self.current_level.as_ref()
             && let Err(error) = self.session_request(Command::Arrived(loaded.entry.id.clone()))

@@ -8,7 +8,9 @@ use crate::game::display::{
     DisplayModeInfo, DisplayStatus, monitor_label, resolution_label, step_display_mode,
     step_resolution,
 };
-use crate::game::multiplayer::{DownloadRetention, LocalGame, PackageOffer, PlayerName};
+use crate::game::multiplayer::{
+    DownloadRetention, LanLifecycle, LocalGame, PackageOffer, PlayerName,
+};
 use crate::game::settings::{AudioVolume, KeyBindings, Settings, WindowMode};
 
 mod health;
@@ -204,6 +206,19 @@ pub(super) enum LocalHostStatus {
 impl LocalHostStatus {
     pub(super) const fn can_regroup(&self) -> bool {
         matches!(self, Self::Guest(_))
+    }
+}
+
+impl From<&LanLifecycle> for LocalHostStatus {
+    fn from(lifecycle: &LanLifecycle) -> Self {
+        match lifecycle {
+            LanLifecycle::Closed => Self::Closed,
+            LanLifecycle::HostOpen => Self::Open,
+            LanLifecycle::Hosting(name) => Self::Hosting(name.clone()),
+            LanLifecycle::GuestJoining => Self::Joining,
+            LanLifecycle::Guest(name) => Self::Guest(name.clone()),
+            LanLifecycle::Stopped(message) => Self::Stopped(message.clone()),
+        }
     }
 }
 

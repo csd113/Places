@@ -2,7 +2,7 @@
 
 use super::{AppState, Event, FrameLoop, Instant, Keycode};
 use crate::engine::logging;
-use crate::game::multiplayer::{Discovery, Host, PlayerName, Role};
+use crate::game::multiplayer::{Discovery, Host, LanLifecycle, PlayerName, Role};
 use crate::game::ui::{LocalGames, LocalHostStatus};
 use sdl3::keyboard::Mod;
 
@@ -10,6 +10,8 @@ impl FrameLoop<'_> {
     pub(super) fn toggle_local_host(&mut self) {
         if self.is_local_guest() {
             self.stop_local_session(true);
+            self.multiplayer.lifecycle = LanLifecycle::Closed;
+            self.ui_state.local_host_status = LocalHostStatus::from(&self.multiplayer.lifecycle);
             self.goto(AppState::MainMenu);
             return;
         }
@@ -41,7 +43,9 @@ impl FrameLoop<'_> {
                     .world
                     .members
                     .insert(loaded.level.id.clone(), layout);
-                self.ui_state.local_host_status = LocalHostStatus::Open;
+                self.multiplayer.lifecycle = LanLifecycle::HostOpen;
+                self.ui_state.local_host_status =
+                    LocalHostStatus::from(&self.multiplayer.lifecycle);
             }
             Err(error) => self
                 .ui_state
@@ -65,7 +69,8 @@ impl FrameLoop<'_> {
             self.multiplayer.world.members.clear();
             self.multiplayer.member_sights.clear();
         }
-        self.ui_state.local_host_status = LocalHostStatus::Closed;
+        self.multiplayer.lifecycle = LanLifecycle::Closed;
+        self.ui_state.local_host_status = LocalHostStatus::from(&self.multiplayer.lifecycle);
     }
 
     pub(super) fn update_local_game_description(&mut self) {
@@ -135,7 +140,9 @@ impl FrameLoop<'_> {
                 self.stop_local_host();
                 let message = format!("Local multiplayer stopped: {error}");
                 logging::warn(&message);
-                self.ui_state.local_host_status = LocalHostStatus::Stopped(message.clone());
+                self.multiplayer.lifecycle = LanLifecycle::Stopped(message.clone());
+                self.ui_state.local_host_status =
+                    LocalHostStatus::from(&self.multiplayer.lifecycle);
                 self.ui_state.set_status(message, true);
             }
         }

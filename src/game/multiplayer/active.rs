@@ -1,14 +1,16 @@
 //! Reliable gameplay controls and replaceable poses on the active LAN link.
 
 use super::super::horde::{Intent as HordeIntent, Scene};
-use super::super::play::{ChatText, PeerPose, PeerVisit, Pose, RegroupGrant, Visit};
+use super::super::play::{ChatText, PeerPose, PeerVisit, Pose, RegroupGrant, Visit, VisitLinks};
 use super::super::protocol::Invitation;
 use super::super::scene::{LevelScene, SceneUpdate};
-use super::super::shared_world::{Intent, WorldPacket};
+use super::super::shared_world::{Aim, Intent, WorldPacket};
 use super::super::transport::PlayMessage;
 use super::super::wave::{Actor, Clock, Visits, Wave};
 use super::{Command, Connection, Control, EndReason, Role, SessionEvent, SourceMap, Worker};
-use std::sync::Mutex;
+use std::collections::{BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 const HEARTBEAT: Duration = Duration::from_secs(2);
@@ -16,12 +18,24 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(12);
 const POSE_INTERVAL: Duration = Duration::from_millis(33);
 const SCENE_INTERVAL: Duration = Duration::from_millis(50);
 const WORLD_INTERVAL: Duration = Duration::from_millis(30);
+// Link metadata is prepared while the visit settles. A travel command waits
+// only this long for exact-revision metadata before the session fails clearly.
+const LINK_WAIT: Duration = HEARTBEAT;
+const DEFERRED_PLAY_FRAMES: usize = 32;
+
+const PEER_POSES: usize = 16;
 
 #[derive(Default)]
 pub(super) struct Poses {
     local: Mutex<Option<LocalPose>>,
-    peer: Mutex<Option<PeerPose>>,
+    peer: Mutex<PeerHistory>,
     pub(super) visit: Mutex<Option<PeerVisit>>,
+}
+
+#[derive(Default)]
+struct PeerHistory {
+    latest: Option<PeerPose>,
+    recent: VecDeque<PeerPose>,
 }
 
 struct LocalPose {
@@ -53,8 +67,28 @@ impl Poses {
         self.peer
             .lock()
             .ok()?
+            .latest
             .as_ref()
             .filter(|pose| pose.member == member)
+            .cloned()
+    }
+
+    /// Binds an aimed action to a recent accepted pose from the same visit.
+    /// The action message carries no pose stamp, so this is the narrowest
+    /// match the current protocol permits; a miss is rejected rather than
+    /// falling back to a different visit or a later unrelated sample.
+    pub(super) fn peer_for_action(&self, member: &str, epoch: u32, aim: Aim) -> Option<PeerPose> {
+        let mut history = self.peer.lock().ok()?;
+        history.recent.retain(|pose| {
+            pose.received.elapsed() < Duration::from_secs(1)
+                && pose.member == member
+                && pose.actor.visit == epoch
+        });
+        history
+            .recent
+            .iter()
+            .rev()
+            .find(|pose| aim.matches(pose))
             .cloned()
     }
 
@@ -72,7 +106,16 @@ impl Poses {
 
     fn replace_peer(&self, pose: Option<PeerPose>) {
         if let Ok(mut slot) = self.peer.lock() {
-            *slot = pose;
+            if let Some(next) = pose {
+                slot.latest = Some(next.clone());
+                if slot.recent.len() == PEER_POSES {
+                    let _oldest = slot.recent.pop_front();
+                }
+                slot.recent.push_back(next);
+            } else {
+                slot.latest = None;
+                slot.recent.clear();
+            }
         }
     }
 }
@@ -87,6 +130,7 @@ impl Worker {
     ) -> Result<EndReason, String> {
         let mut game = ActiveGame::new(role, package, invitation);
         game.reset_waves(self, false);
+        game.start_initial_links()?;
         self.poses.set_visit(PeerVisit::Settled {
             member: package.entry.id.clone(),
             title: game.peer_title.clone(),
@@ -98,26 +142,212 @@ impl Worker {
         }
         let mut contact = Instant::now();
         let mut ping = contact;
-        while contact.elapsed() < IDLE_TIMEOUT {
-            self.flush_events()?;
-            if !game.send(self, connection)? {
+        loop {
+            if self.leave_requested.load(Ordering::Acquire) {
+                connection.leave_active()?;
                 return Ok(EndReason::LocalLeave);
             }
+            if contact.elapsed() >= IDLE_TIMEOUT {
+                return Err("The other player stopped responding".into());
+            }
+            let outgoing = self
+                .flush_events()
+                .and_then(|()| game.send(self, connection));
+            if self.leave_requested.load(Ordering::Acquire) {
+                continue;
+            }
+            outgoing?;
             if ping.elapsed() >= HEARTBEAT {
-                connection.send(&Control::Ping)?;
+                connection.queue_control(&Control::Ping)?;
                 ping = Instant::now();
             }
+            connection.flush_active()?;
             let deadline = contact
                 .checked_add(IDLE_TIMEOUT)
                 .ok_or("The multiplayer idle deadline overflowed")?;
-            if let Some(control) = connection.poll_play(deadline)? {
+            if let Some(control) = connection.poll_active(deadline)? {
                 contact = Instant::now();
                 if !game.receive(self, connection, control)? {
                     return Ok(EndReason::PeerLeft);
                 }
             }
         }
-        Err("The other player stopped responding".into())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LinkTarget {
+    Local,
+    Peer,
+}
+
+struct LinkJob {
+    target: LinkTarget,
+    member: String,
+    epoch: u32,
+    cancelled: Arc<AtomicBool>,
+    result: mpsc::Receiver<Result<VisitLinks, String>>,
+}
+
+struct DeferredPeerTravel {
+    member: String,
+    regroup: bool,
+    since: Instant,
+    events: VecDeque<PlayMessage>,
+}
+
+const fn deferred_is_travel(event: &PlayMessage) -> bool {
+    matches!(
+        event,
+        PlayMessage::Travel {
+            member: _,
+            regroup: _
+        }
+    )
+}
+
+const fn deferred_is_arrival(event: &PlayMessage) -> bool {
+    matches!(event, PlayMessage::Arrived { member: _ })
+}
+
+const fn deferred_pose_is_replaceable(event: &PlayMessage) -> bool {
+    matches!(
+        event,
+        PlayMessage::Pose {
+            pose: _,
+            stamp: _,
+            reset: _,
+            wave: None
+        }
+    )
+}
+
+const fn deferred_is_scene(event: &PlayMessage) -> bool {
+    matches!(
+        event,
+        PlayMessage::Scene {
+            epoch: _,
+            host_epoch: _,
+            scene: _
+        }
+    )
+}
+
+const fn deferred_is_horde(event: &PlayMessage) -> bool {
+    matches!(event, PlayMessage::Horde { epoch: _, scene: _ })
+}
+
+const fn deferred_is_replaceable(event: &PlayMessage) -> bool {
+    deferred_pose_is_replaceable(event) || deferred_is_scene(event) || deferred_is_horde(event)
+}
+
+const fn deferred_is_visit_update(event: &PlayMessage) -> bool {
+    matches!(
+        event,
+        PlayMessage::Pose {
+            pose: _,
+            stamp: _,
+            reset: _,
+            wave: _
+        }
+    ) || deferred_is_scene(event)
+        || deferred_is_horde(event)
+}
+
+const fn deferred_is_epoch_update(event: &PlayMessage) -> bool {
+    matches!(
+        event,
+        PlayMessage::World {
+            packet: WorldPacket::Intent {
+                epoch: _,
+                intent: _
+            }
+        } | PlayMessage::HordeIntent {
+            epoch: _,
+            intent: _
+        }
+    )
+}
+
+const fn deferred_coalesces(queued: &PlayMessage, new: &PlayMessage) -> bool {
+    (deferred_pose_is_replaceable(queued) && deferred_pose_is_replaceable(new))
+        || (deferred_is_scene(queued) && deferred_is_scene(new))
+        || (deferred_is_horde(queued) && deferred_is_horde(new))
+}
+
+fn push_deferred(deferred: &mut DeferredPeerTravel, event: PlayMessage) -> Result<(), String> {
+    if deferred.events.len() >= DEFERRED_PLAY_FRAMES {
+        return Err(
+            "The other player's map change is waiting for links and the pending event queue is full"
+                .into(),
+        );
+    }
+    deferred.events.push_back(event);
+    Ok(())
+}
+
+impl Drop for LinkJob {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+}
+
+impl LinkJob {
+    fn start(
+        package: &SourceMap,
+        target: LinkTarget,
+        member: String,
+        epoch: u32,
+    ) -> Result<Self, String> {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = Arc::clone(&cancelled);
+        let (send, result) = mpsc::sync_channel(1);
+        let revision = package.revision.clone();
+        let path = package.entry.path.clone();
+        let worker_member = member.clone();
+        let _worker = std::thread::Builder::new()
+            .name("places-lan-links".into())
+            .spawn(move || {
+                let budget =
+                    crate::engine::resources::DecodeBudget::new(Arc::clone(&worker_cancelled));
+                let _budget = crate::engine::resources::enter(Some(budget));
+                let prepared = (|| {
+                    crate::engine::resources::checkpoint()?;
+                    let mut links = revision.linked_members(&path, &worker_member)?;
+                    links.sort_unstable();
+                    links.dedup();
+                    let mut verified = BTreeSet::new();
+                    for link in &links {
+                        crate::engine::resources::checkpoint()?;
+                        if revision.inspect_related(&path, link).is_ok() {
+                            let _inserted = verified.insert(link.clone());
+                        }
+                    }
+                    crate::engine::resources::checkpoint()?;
+                    let members = revision.member_ids(&path)?.into_iter().collect();
+                    let title = revision
+                        .related_title(&path, &worker_member)
+                        .unwrap_or_else(|_| worker_member.clone());
+                    Ok(VisitLinks::new(
+                        worker_member,
+                        epoch,
+                        revision,
+                        links,
+                        verified,
+                        members,
+                        title,
+                    ))
+                })();
+                drop(send.send(prepared));
+            })
+            .map_err(|error| format!("Could not prepare shared map links: {error}"))?;
+        Ok(Self {
+            target,
+            member,
+            epoch,
+            cancelled,
+            result,
+        })
     }
 }
 
@@ -141,6 +371,13 @@ struct ActiveGame<'a> {
     horde_frames: Rate,
     horde_intents: Rate,
     last_horde_intent: u64,
+    local_links: Option<VisitLinks>,
+    peer_links: Option<VisitLinks>,
+    local_link_error: Option<(String, u32, String)>,
+    peer_link_error: Option<(String, u32, String)>,
+    link_jobs: Vec<LinkJob>,
+    pending_travel: Option<(Command, Instant)>,
+    deferred_peer_travel: Option<DeferredPeerTravel>,
 }
 
 impl ActiveGame<'_> {
@@ -166,6 +403,134 @@ impl ActiveGame<'_> {
             horde_frames: Rate::new(24),
             horde_intents: Rate::new(32),
             last_horde_intent: 0,
+            local_links: None,
+            peer_links: None,
+            local_link_error: None,
+            peer_link_error: None,
+            link_jobs: Vec::new(),
+            pending_travel: None,
+            deferred_peer_travel: None,
+        }
+    }
+
+    fn start_links(&mut self, target: LinkTarget) -> Result<(), String> {
+        self.cancel_link_jobs(target);
+        let (member, epoch) = match target {
+            LinkTarget::Local => (
+                self.local
+                    .settled()
+                    .ok_or("The host map is not settled for link preparation")?
+                    .to_owned(),
+                self.local.epoch(),
+            ),
+            LinkTarget::Peer => (
+                self.peer
+                    .settled()
+                    .ok_or("The guest map is not settled for link preparation")?
+                    .to_owned(),
+                self.peer.epoch(),
+            ),
+        };
+        match target {
+            LinkTarget::Local => {
+                self.local_links = None;
+                self.local_link_error = None;
+            }
+            LinkTarget::Peer => {
+                self.peer_links = None;
+                self.peer_link_error = None;
+            }
+        }
+        self.link_jobs
+            .push(LinkJob::start(self.package, target, member, epoch)?);
+        Ok(())
+    }
+
+    fn start_initial_links(&mut self) -> Result<(), String> {
+        self.start_links(LinkTarget::Local)?;
+        self.start_links(LinkTarget::Peer)
+    }
+
+    fn cancel_link_jobs(&mut self, target: LinkTarget) {
+        let mut index = 0;
+        while index < self.link_jobs.len() {
+            if self
+                .link_jobs
+                .get(index)
+                .is_some_and(|job| job.target == target)
+            {
+                let job = self.link_jobs.remove(index);
+                job.cancelled.store(true, Ordering::Release);
+            } else {
+                index = index.saturating_add(1);
+            }
+        }
+    }
+
+    fn link_error(&self, target: LinkTarget, member: &str, epoch: u32) -> Option<&str> {
+        match target {
+            LinkTarget::Local => self.local_link_error.as_ref(),
+            LinkTarget::Peer => self.peer_link_error.as_ref(),
+        }
+        .filter(|(known_member, known_epoch, _)| known_member == member && *known_epoch == epoch)
+        .map(|(_, _, error)| error.as_str())
+    }
+
+    fn poll_preparations(&mut self, worker: &Worker) {
+        let mut index = 0;
+        while index < self.link_jobs.len() {
+            let (target, member, epoch) = match self.link_jobs.get(index) {
+                Some(job) => (job.target, job.member.clone(), job.epoch),
+                None => return,
+            };
+            let current = match target {
+                LinkTarget::Local => {
+                    self.local.settled() == Some(member.as_str()) && self.local.epoch() == epoch
+                }
+                LinkTarget::Peer => {
+                    self.peer.settled() == Some(member.as_str()) && self.peer.epoch() == epoch
+                }
+            };
+            if !current {
+                let job = self.link_jobs.remove(index);
+                job.cancelled.store(true, Ordering::Release);
+                continue;
+            }
+            let result = match self.link_jobs.get(index).map(|job| job.result.try_recv()) {
+                Some(Ok(result)) => result,
+                Some(Err(mpsc::TryRecvError::Empty)) | None => {
+                    index = index.saturating_add(1);
+                    continue;
+                }
+                Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                    Err("Shared map link preparation stopped".into())
+                }
+            };
+            let _job = self.link_jobs.remove(index);
+            match result {
+                Ok(links) => match target {
+                    LinkTarget::Local => self.local_links = Some(links),
+                    LinkTarget::Peer => {
+                        self.peer_title = super::super::protocol::map_display_name(links.title());
+                        if let Some(current_member) = self.peer.settled() {
+                            worker.poses.set_visit(PeerVisit::Settled {
+                                member: current_member.into(),
+                                title: self.peer_title.clone(),
+                                epoch: self.peer.epoch(),
+                            });
+                        }
+                        self.peer_links = Some(links);
+                    }
+                },
+                Err(error) => match target {
+                    LinkTarget::Local => {
+                        self.local_link_error = Some((member, epoch, error));
+                    }
+                    LinkTarget::Peer => {
+                        self.peer_link_error = Some((member, epoch, error));
+                    }
+                },
+            }
         }
     }
 
@@ -186,13 +551,21 @@ impl ActiveGame<'_> {
         worker.waves.set_member(member, local_arrival);
     }
 
-    fn send(&mut self, worker: &Worker, connection: &mut Connection<'_>) -> Result<bool, String> {
-        if let Ok(command) = worker.requests.try_recv() {
-            if command == Command::Leave {
-                connection.send(&Control::Leave)?;
-                return Ok(false);
+    fn send(&mut self, worker: &Worker, connection: &mut Connection<'_>) -> Result<(), String> {
+        self.poll_preparations(worker);
+        self.advance_deferred_peer_travel(worker, connection)?;
+        let pending_travel = self.advance_pending_travel(worker, connection)?;
+        if !pending_travel && let Ok(command) = worker.requests.try_recv() {
+            if let Command::Travel { member, regroup } = command {
+                if let Some(links) = self.current_links(LinkTarget::Local) {
+                    self.send_travel(worker, connection, member, regroup, Some(&links))?;
+                } else {
+                    self.pending_travel =
+                        Some((Command::Travel { member, regroup }, Instant::now()));
+                }
+            } else {
+                self.send_command(worker, connection, command)?;
             }
-            self.send_command(worker, connection, command)?;
         }
         if self.last_pose.elapsed() >= POSE_INTERVAL {
             let latest = worker
@@ -215,7 +588,7 @@ impl ActiveGame<'_> {
                     .shared_visit()
                     .and_then(|(_, visits)| self.wave_clock.outgoing(visits, now))
                     .filter(|_| worker.waves.take_request(reset, now));
-                connection.play(PlayMessage::Pose {
+                connection.queue_play(PlayMessage::Pose {
                     pose,
                     stamp,
                     reset,
@@ -229,6 +602,17 @@ impl ActiveGame<'_> {
         {
             self.send_command(worker, connection, command)?;
             self.last_world = Instant::now();
+        }
+        self.send_scene_updates(worker, connection)
+    }
+
+    fn send_scene_updates(
+        &mut self,
+        worker: &Worker,
+        connection: &mut Connection<'_>,
+    ) -> Result<(), String> {
+        if self.deferred_peer_travel.is_some() {
+            return Ok(());
         }
         if let Some(SceneUpdate {
             member,
@@ -246,7 +630,7 @@ impl ActiveGame<'_> {
             && self.peer.settled() == Some(&member)
             && self.local.settled() == Some(&member)
         {
-            connection.play(PlayMessage::Horde { epoch, scene })?;
+            connection.queue_play(PlayMessage::Horde { epoch, scene })?;
         }
 
         if self.last_scene.elapsed() >= SCENE_INTERVAL
@@ -266,14 +650,80 @@ impl ActiveGame<'_> {
             && self.peer.settled() == Some(&member)
             && self.local.settled() == Some(&member)
         {
-            connection.play(PlayMessage::Scene {
+            connection.queue_play(PlayMessage::Scene {
                 epoch,
                 host_epoch: self.local.epoch(),
                 scene,
             })?;
             self.last_scene = Instant::now();
         }
+        Ok(())
+    }
+
+    fn current_links(&self, target: LinkTarget) -> Option<VisitLinks> {
+        let (member, epoch) = match target {
+            LinkTarget::Local => (self.local.settled()?, self.local.epoch()),
+            LinkTarget::Peer => (self.peer.settled()?, self.peer.epoch()),
+        };
+        match target {
+            LinkTarget::Local => self.local_links.as_ref(),
+            LinkTarget::Peer => self.peer_links.as_ref(),
+        }
+        .filter(|links| links.matches(member, epoch, &self.package.revision))
+        .cloned()
+    }
+
+    fn advance_pending_travel(
+        &mut self,
+        worker: &Worker,
+        connection: &mut Connection<'_>,
+    ) -> Result<bool, String> {
+        let Some((command, since)) = self.pending_travel.take() else {
+            return Ok(false);
+        };
+        let Command::Travel { member, regroup } = command else {
+            return Err("A deferred multiplayer command was not a map change".into());
+        };
+        if let Some(links) = self.current_links(LinkTarget::Local) {
+            self.send_travel(worker, connection, member, regroup, Some(&links))?;
+            return Ok(false);
+        }
+        if let Some(origin) = self.local.settled()
+            && let Some(error) = self.link_error(LinkTarget::Local, origin, self.local.epoch())
+        {
+            return Err(error.to_owned());
+        }
+        if since.elapsed() >= LINK_WAIT {
+            return Err("The shared map links were not ready for this travel".into());
+        }
+        self.pending_travel = Some((Command::Travel { member, regroup }, since));
         Ok(true)
+    }
+
+    fn send_travel(
+        &mut self,
+        worker: &Worker,
+        connection: &mut Connection<'_>,
+        member: String,
+        regroup: bool,
+        links: Option<&VisitLinks>,
+    ) -> Result<(), String> {
+        self.package
+            .revision
+            .check_named_file(&self.package.entry.path)?;
+        worker.level_scenes.clear();
+        worker.horde_scenes.clear();
+        if regroup {
+            self.accept_regroup(&member)?;
+        }
+        self.local
+            .depart(member.clone(), regroup, links, &self.package.revision)?;
+        worker.poses.clear_local();
+        self.reset_waves(worker, false);
+        self.local_links = None;
+        self.local_link_error = None;
+        connection.discard_replaceable_updates();
+        connection.queue_play(PlayMessage::Travel { member, regroup })
     }
 
     fn send_command(
@@ -287,19 +737,16 @@ impl ActiveGame<'_> {
                 message: text.into_string(),
             },
             Command::Travel { member, regroup } => {
-                worker.level_scenes.clear();
-                if regroup {
-                    self.accept_regroup(&member)?;
-                }
-                self.local.depart(self.package, member.clone(), regroup)?;
-                worker.poses.clear_local();
-                self.reset_waves(worker, false);
-                PlayMessage::Travel { member, regroup }
+                let links = self.current_links(LinkTarget::Local);
+                self.send_travel(worker, connection, member, regroup, links.as_ref())?;
+                return Ok(());
             }
             Command::Arrived(member) => {
                 let _changed = self.local.arrive(member.clone())?;
                 worker.poses.clear_local();
                 self.reset_waves(worker, true);
+                self.start_links(LinkTarget::Local)?;
+                connection.discard_replaceable_updates();
                 PlayMessage::Arrived { member }
             }
             Command::Regroup if self.role == Role::Guest && self.regroup.request() => {
@@ -342,7 +789,6 @@ impl ActiveGame<'_> {
             }
             Command::Download(_)
             | Command::Ready
-            | Command::Leave
             | Command::Regroup
             | Command::DeclineRegroup
             | Command::WorldIntent {
@@ -359,7 +805,7 @@ impl ActiveGame<'_> {
                 frame: _,
             } => return Ok(()),
         };
-        connection.play(event)
+        connection.queue_play(event)
     }
 
     fn receive(
@@ -370,15 +816,17 @@ impl ActiveGame<'_> {
     ) -> Result<bool, String> {
         if !matches!(
             control,
-            Control::Play {
-                event: PlayMessage::World { packet: _ } | PlayMessage::Horde { epoch: _, scene: _ }
-            }
+            Control::Leave
+                | Control::Play {
+                    event: PlayMessage::World { packet: _ }
+                        | PlayMessage::Horde { epoch: _, scene: _ }
+                }
         ) {
             self.all_frames.accept()?;
         }
         match control {
             Control::Play { event } => self.receive_event(worker, connection, event)?,
-            Control::Ping => connection.send(&Control::Pong)?,
+            Control::Ping => connection.queue_control(&Control::Pong)?,
             Control::Pong => {}
             Control::Leave => return Ok(false),
             Control::Hello {
@@ -417,6 +865,16 @@ impl ActiveGame<'_> {
         connection: &mut Connection<'_>,
         event: PlayMessage,
     ) -> Result<(), String> {
+        if self.deferred_peer_travel.is_some()
+            && !matches!(
+                event,
+                PlayMessage::World {
+                    packet: WorldPacket::State { epoch: _, frame: _ }
+                }
+            )
+        {
+            return self.defer_peer_event(event);
+        }
         match event {
             PlayMessage::Pose {
                 pose,
@@ -430,50 +888,9 @@ impl ActiveGame<'_> {
                 worker.emit(SessionEvent::Chat(text))?;
             }
             PlayMessage::Travel { member, regroup } => {
-                self.travel_frames.accept()?;
-                worker.level_scenes.clear();
-                if regroup {
-                    if self.role != Role::Host {
-                        return Err("The guest cannot approve regrouping".into());
-                    }
-                    self.accept_regroup(&member)?;
-                }
-                let departed = self
-                    .peer
-                    .settled()
-                    .map(str::to_owned)
-                    .ok_or("The other player was not in a shared map")?;
-                let departed_epoch = self.peer.epoch();
-                worker.poses.replace_peer(None);
-                self.peer.depart(self.package, member, regroup)?;
-                self.reset_waves(worker, false);
-                worker.poses.set_visit(PeerVisit::Travelling);
-                worker.emit(SessionEvent::WorldDeparted {
-                    member: departed,
-                    epoch: departed_epoch,
-                })?;
+                self.receive_travel(worker, connection, member, regroup)?;
             }
-            PlayMessage::Arrived { member } => {
-                self.travel_frames.accept()?;
-                if self.peer.arrive(member.clone())? {
-                    let title = self
-                        .package
-                        .revision
-                        .related_title(&self.package.entry.path, &member);
-                    self.peer_title = super::super::protocol::map_display_name(
-                        title.as_deref().unwrap_or(&member),
-                    );
-                }
-                self.reset_waves(worker, false);
-                worker.poses.set_visit(PeerVisit::Settled {
-                    member,
-                    title: self.peer_title.clone(),
-                    epoch: self.peer.epoch(),
-                });
-                if self.role == Role::Host {
-                    self.peer_world_entered(worker)?;
-                }
-            }
+            PlayMessage::Arrived { member } => self.receive_arrival(worker, member)?,
             PlayMessage::Regroup if self.role == Role::Host => {
                 self.travel_frames.accept()?;
                 if matches!(self.regroup, RegroupGrant::Approved(_)) {
@@ -488,7 +905,7 @@ impl ActiveGame<'_> {
                 {
                     self.regroup = RegroupGrant::Approved(target.clone());
                 }
-                connection.play(PlayMessage::RegroupTo { member })?;
+                connection.queue_play(PlayMessage::RegroupTo { member })?;
             }
             PlayMessage::RegroupDeclined if self.role == Role::Host => {
                 self.travel_frames.accept()?;
@@ -516,6 +933,178 @@ impl ActiveGame<'_> {
             | PlayMessage::RegroupDeclined => {
                 return Err("Unexpected multiplayer regroup message".into());
             }
+        }
+        Ok(())
+    }
+
+    fn receive_travel(
+        &mut self,
+        worker: &Worker,
+        connection: &mut Connection<'_>,
+        member: String,
+        regroup: bool,
+    ) -> Result<(), String> {
+        self.travel_frames.accept()?;
+        let origin = self
+            .peer
+            .settled()
+            .map(str::to_owned)
+            .ok_or("The other player was not in a shared map")?;
+        if !super::super::transport::valid_member(&member) || member == origin {
+            return Err("Invalid multiplayer travel destination".into());
+        }
+        if regroup && self.role != Role::Host {
+            return Err("The guest cannot approve regrouping".into());
+        }
+        if let Some(links) = self.current_links(LinkTarget::Peer) {
+            return self.complete_peer_travel(worker, connection, member, regroup, &links);
+        }
+        if let Some(error) = self.link_error(LinkTarget::Peer, &origin, self.peer.epoch()) {
+            return Err(format!(
+                "The other player's map change could not be verified: {error}"
+            ));
+        }
+        self.deferred_peer_travel = Some(DeferredPeerTravel {
+            member,
+            regroup,
+            since: Instant::now(),
+            events: VecDeque::new(),
+        });
+        Ok(())
+    }
+
+    fn complete_peer_travel(
+        &mut self,
+        worker: &Worker,
+        connection: &mut Connection<'_>,
+        member: String,
+        regroup: bool,
+        links: &VisitLinks,
+    ) -> Result<(), String> {
+        worker.level_scenes.clear();
+        worker.horde_scenes.clear();
+        if regroup {
+            if self.role != Role::Host {
+                return Err("The guest cannot approve regrouping".into());
+            }
+            self.accept_regroup(&member)?;
+        }
+        let departed = self
+            .peer
+            .settled()
+            .map(str::to_owned)
+            .ok_or("The other player was not in a shared map")?;
+        let departed_epoch = self.peer.epoch();
+        worker.poses.replace_peer(None);
+        self.package
+            .revision
+            .check_named_file(&self.package.entry.path)?;
+        self.peer
+            .depart(member, regroup, Some(links), &self.package.revision)?;
+        self.peer_links = None;
+        self.peer_link_error = None;
+        self.reset_waves(worker, false);
+        worker.poses.set_visit(PeerVisit::Travelling);
+        connection.discard_scene_updates();
+        worker.emit(SessionEvent::WorldDeparted {
+            member: departed,
+            epoch: departed_epoch,
+        })
+    }
+
+    fn advance_deferred_peer_travel(
+        &mut self,
+        worker: &Worker,
+        connection: &mut Connection<'_>,
+    ) -> Result<(), String> {
+        let Some(deferred_state) = self.deferred_peer_travel.as_ref() else {
+            return Ok(());
+        };
+        let member = deferred_state.member.clone();
+        let regroup = deferred_state.regroup;
+        let since = deferred_state.since;
+        if let Some(links) = self.current_links(LinkTarget::Peer) {
+            let deferred = self
+                .deferred_peer_travel
+                .take()
+                .ok_or("The deferred multiplayer travel disappeared")?;
+            self.complete_peer_travel(worker, connection, member, regroup, &links)?;
+            for event in deferred.events {
+                self.receive_event(worker, connection, event)?;
+            }
+            return Ok(());
+        }
+        if let Some(origin) = self.peer.settled() {
+            let preparation_error = self
+                .link_error(LinkTarget::Peer, origin, self.peer.epoch())
+                .map(str::to_owned);
+            if let Some(reason) = preparation_error {
+                self.deferred_peer_travel = None;
+                return Err(format!(
+                    "The other player's map change could not be verified: {reason}"
+                ));
+            }
+        }
+        if since.elapsed() >= LINK_WAIT {
+            self.deferred_peer_travel = None;
+            return Err(
+                "The other player's map change timed out waiting for shared map links".into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn defer_peer_event(&mut self, event: PlayMessage) -> Result<(), String> {
+        let Some(deferred) = self.deferred_peer_travel.as_mut() else {
+            return Err("A deferred multiplayer update lost its travel state".into());
+        };
+        let arrived = deferred
+            .events
+            .iter()
+            .rfind(|queued| deferred_is_arrival(queued) || deferred_is_travel(queued))
+            .is_some_and(deferred_is_arrival);
+        if deferred_is_travel(&event) && !arrived {
+            return Err(
+                "The other player changed maps again before the previous visit was ready".into(),
+            );
+        }
+        if deferred_is_arrival(&event) && arrived {
+            return Err("The other player arrived twice for one map change".into());
+        }
+        if !arrived && (deferred_is_visit_update(&event) || deferred_is_epoch_update(&event)) {
+            return Ok(());
+        }
+        if deferred_is_replaceable(&event)
+            && let Some(from_back) = deferred
+                .events
+                .iter()
+                .rev()
+                .take_while(|queued| deferred_is_replaceable(queued))
+                .position(|queued| deferred_coalesces(queued, &event))
+        {
+            let index = deferred
+                .events
+                .len()
+                .saturating_sub(from_back.saturating_add(1));
+            let _previous = deferred.events.remove(index);
+        }
+        push_deferred(deferred, event)
+    }
+
+    fn receive_arrival(&mut self, worker: &Worker, member: String) -> Result<(), String> {
+        self.travel_frames.accept()?;
+        if self.peer.arrive(member.clone())? {
+            self.peer_title = super::super::protocol::map_display_name(&member);
+        }
+        self.reset_waves(worker, false);
+        self.start_links(LinkTarget::Peer)?;
+        worker.poses.set_visit(PeerVisit::Settled {
+            member,
+            title: self.peer_title.clone(),
+            epoch: self.peer.epoch(),
+        });
+        if self.role == Role::Host {
+            self.peer_world_entered(worker)?;
         }
         Ok(())
     }

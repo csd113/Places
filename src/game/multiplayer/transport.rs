@@ -5,10 +5,11 @@ use super::play::Pose;
 use super::protocol::{Invitation, map_display_name};
 use super::scene::LevelScene;
 use super::session::Role;
-use super::shared_world::WorldPacket;
+use super::shared_world::{Intent as WorldIntent, WorldPacket};
 use super::wave::Wave;
 use crate::engine::package::archive::MAX_PROJECT_TRANSPORT_BYTES;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Read as _, Write as _};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,6 +25,14 @@ const LEVEL_SCENE_BYTES: usize = 256 * 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(150);
 const GAMEPLAY_POLL: Duration = Duration::from_millis(16);
+// One nonblocking step. A writable socket may accept many small frames, but a
+// bulk frame cannot monopolize the worker long enough to delay reads or local
+// controls.
+const ACTIVE_STEP_BYTES: usize = 64 * 1024;
+// Reliable world baselines are bounded by the authored item and light limits.
+// These caps reject a genuinely stuck peer instead of growing without limit.
+const OUTBOUND_FRAMES: usize = 256;
+const OUTBOUND_BYTES: usize = 2 * 1024 * 1024;
 const CONTROL: u8 = 1;
 const DATA: u8 = 2;
 const BULK: u8 = 3;
@@ -139,7 +148,47 @@ pub(super) struct Connection<'a> {
     role: Role,
     phase: &'static str,
     poll: Duration,
+    header: HeaderRead,
+    incoming: Option<IncomingFrame>,
+    outgoing: Option<OutboundFrame>,
+    urgent: VecDeque<OutboundFrame>,
+    reliable: VecDeque<OutboundFrame>,
+    replaceable: BTreeMap<u8, OutboundFrame>,
+    queued_bytes: usize,
 }
+
+#[derive(Default)]
+struct HeaderRead {
+    bytes: [u8; 5],
+    done: usize,
+    deadline: Option<Instant>,
+}
+
+struct IncomingFrame {
+    kind: u8,
+    body: Vec<u8>,
+    done: usize,
+    deadline: Instant,
+}
+
+struct OutboundFrame {
+    class: QueueClass,
+    kind: u8,
+    bytes: Vec<u8>,
+    offset: usize,
+    deadline: Option<Instant>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QueueClass {
+    Urgent,
+    Reliable,
+    Replaceable(u8),
+}
+
+const POSE_SLOT: u8 = 0;
+const SCENE_SLOT: u8 = 1;
+const HORDE_SLOT: u8 = 2;
 
 #[derive(Clone, Copy)]
 struct FrameInfo {
@@ -182,6 +231,13 @@ impl<'a> Connection<'a> {
             role,
             phase,
             poll: POLL,
+            header: HeaderRead::default(),
+            incoming: None,
+            outgoing: None,
+            urgent: VecDeque::new(),
+            reliable: VecDeque::new(),
+            replaceable: BTreeMap::new(),
+            queued_bytes: 0,
         })
     }
 
@@ -198,47 +254,248 @@ impl<'a> Connection<'a> {
         self.poll = GAMEPLAY_POLL;
     }
 
-    pub(super) fn play(&mut self, event: PlayMessage) -> Result<(), String> {
+    /// Queues one gameplay message without touching the socket. Poses and
+    /// whole-scene snapshots are explicitly replaceable; every other message
+    /// keeps its relative order in the reliable stream.
+    pub(super) fn queue_play(&mut self, event: PlayMessage) -> Result<(), String> {
         if matches!(
             event,
-            PlayMessage::Scene {
-                scene: _,
-                epoch: _,
-                host_epoch: _
+            PlayMessage::Pose {
+                pose: _,
+                stamp: _,
+                reset: _,
+                wave: Some(_)
             }
         ) {
-            let mut control = Control::Play { event };
-            let mut bytes = serde_json::to_vec(&control).map_err(|error| error.to_string())?;
-            if bytes.len() > BULK_BYTES
-                && let Control::Play {
-                    event:
-                        PlayMessage::Scene {
-                            scene,
-                            epoch: _,
-                            host_epoch: _,
-                        },
-                } = &mut control
-            {
-                // A crowded level should keep its actor list and clip progress
-                // rather than disconnect just because joint overrides don't fit.
-                scene.omit_joint_overrides();
-                bytes = serde_json::to_vec(&control).map_err(|error| error.to_string())?;
-                let size = u32::try_from(bytes.len()).map_err(|error| error.to_string())?;
-                if !is_frame_length_valid(LEVEL_SCENE, size) {
-                    return Err(
-                        "The shared level scene is too large even after optional joint data was removed"
-                            .into(),
-                    );
+            self.discard_replaceable_slot(POSE_SLOT);
+        }
+        if matches!(
+            event,
+            PlayMessage::HordeIntent {
+                epoch: _,
+                intent: _
+            } | PlayMessage::World {
+                packet: WorldPacket::Intent {
+                    epoch: _,
+                    intent: WorldIntent::PickUp {
+                        slot: _,
+                        version: _,
+                        ticket: _,
+                        aim: _
+                    } | WorldIntent::Switch {
+                        slot: _,
+                        version: _,
+                        aim: _
+                    } | WorldIntent::Interact { target: _, aim: _ }
                 }
             }
-            self.send_frame(LEVEL_SCENE, &bytes)
-        } else if matches!(event, PlayMessage::Horde { scene: _, epoch: _ }) {
-            let bytes =
-                serde_json::to_vec(&Control::Play { event }).map_err(|error| error.to_string())?;
-            self.send_frame(BULK, &bytes)
-        } else {
-            self.send(&Control::Play { event })
+        ) && let Some(mut pose) = self.replaceable.remove(&POSE_SLOT)
+        {
+            pose.class = QueueClass::Reliable;
+            self.reliable.push_back(pose);
         }
+        let class = match event {
+            PlayMessage::Pose {
+                pose: _,
+                stamp: _,
+                reset: _,
+                wave: None,
+            } => QueueClass::Replaceable(POSE_SLOT),
+            PlayMessage::Scene {
+                epoch: _,
+                host_epoch: _,
+                scene: _,
+            } => QueueClass::Replaceable(SCENE_SLOT),
+            PlayMessage::Horde { epoch: _, scene: _ } => QueueClass::Replaceable(HORDE_SLOT),
+            PlayMessage::Pose {
+                pose: _,
+                stamp: _,
+                reset: _,
+                wave: Some(_),
+            }
+            | PlayMessage::Chat { message: _ }
+            | PlayMessage::Travel {
+                member: _,
+                regroup: _,
+            }
+            | PlayMessage::Arrived { member: _ }
+            | PlayMessage::Regroup
+            | PlayMessage::RegroupTo { member: _ }
+            | PlayMessage::RegroupDeclined
+            | PlayMessage::World { packet: _ }
+            | PlayMessage::HordeIntent {
+                epoch: _,
+                intent: _,
+            } => QueueClass::Reliable,
+        };
+        let (kind, bytes) = encode_play(event)?;
+        self.queue_frame(class, kind, &bytes)
+    }
+
+    pub(super) fn queue_control(&mut self, control: &Control) -> Result<(), String> {
+        let class = match control {
+            Control::Ping | Control::Pong | Control::Leave => QueueClass::Urgent,
+            Control::Hello {
+                version: _,
+                invitation: _,
+                name: _,
+                preferred_colour: _,
+            }
+            | Control::Offer {
+                version: _,
+                package: _,
+            }
+            | Control::InvitationExpired
+            | Control::PackageUnavailable
+            | Control::Download
+            | Control::DownloadFinished
+            | Control::Preparing
+            | Control::Ready {
+                digest: _,
+                member: _,
+            }
+            | Control::Joined {
+                name: _,
+                host_colour: _,
+                guest_colour: _,
+            }
+            | Control::Play { event: _ } => QueueClass::Reliable,
+        };
+        let bytes = serde_json::to_vec(control).map_err(|error| error.to_string())?;
+        self.queue_frame(class, CONTROL, &bytes)
+    }
+
+    /// Advances at most one bounded write step. A frame already on the wire
+    /// keeps its cursor and original deadline until it is complete.
+    pub(super) fn flush_active(&mut self) -> Result<(), String> {
+        let mut budget = ACTIVE_STEP_BYTES;
+        while budget > 0 {
+            if self.outgoing.is_none() {
+                self.outgoing = self.pop_outbound();
+            }
+            let Some(mut frame) = self.outgoing.take() else {
+                return Ok(());
+            };
+            let deadline = match frame.deadline {
+                Some(deadline) => deadline,
+                None => deadline_after(FRAME_TIMEOUT)?,
+            };
+            frame.deadline = Some(deadline);
+            let complete = self.write_active(&mut frame, &mut budget)?;
+            if complete {
+                continue;
+            }
+            self.outgoing = Some(frame);
+            return Ok(());
+        }
+        Ok(())
+    }
+
+    /// Sends Leave after any partially written frame, dropping unsent traffic.
+    pub(super) fn leave_active(&mut self) -> Result<(), String> {
+        self.urgent.clear();
+        self.reliable.clear();
+        self.replaceable.clear();
+        self.queued_bytes = 0;
+        if self
+            .outgoing
+            .as_ref()
+            .is_some_and(|frame| frame.offset == 0)
+        {
+            self.outgoing = None;
+        }
+        self.queue_control(&Control::Leave)?;
+        let deadline = deadline_after(FRAME_TIMEOUT)?;
+        loop {
+            self.flush_active()?;
+            if self.outgoing.is_none() && !self.has_queued() {
+                return Ok(());
+            }
+            check_cancelled(self.cancelled)?;
+            let now = Instant::now();
+            if now >= deadline {
+                return Err("The multiplayer leave could not be sent in time".into());
+            }
+            let wait = self.poll.min(deadline.saturating_duration_since(now));
+            match readiness::wait(&self.stream, true, wait) {
+                Ok(_) => {}
+                Err(error) if interrupted(&error) => {}
+                Err(error) => {
+                    self.report_io("wait writable", FrameInfo::header(0), &error);
+                    return Err(error.to_string());
+                }
+            }
+        }
+    }
+
+    pub(super) fn discard_replaceable_updates(&mut self) {
+        while let Some((_, frame)) = self.replaceable.pop_first() {
+            self.queued_bytes = self.queued_bytes.saturating_sub(frame.bytes.len());
+        }
+        if self.outgoing.as_ref().is_some_and(|frame| {
+            frame.offset == 0 && matches!(frame.class, QueueClass::Replaceable(_))
+        }) {
+            self.outgoing = None;
+        }
+    }
+
+    pub(super) fn discard_scene_updates(&mut self) {
+        self.discard_replaceable_slot(SCENE_SLOT);
+        self.discard_replaceable_slot(HORDE_SLOT);
+    }
+
+    fn discard_replaceable_slot(&mut self, slot: u8) {
+        if self
+            .outgoing
+            .as_ref()
+            .is_some_and(|frame| frame.offset == 0 && frame.class == QueueClass::Replaceable(slot))
+        {
+            self.outgoing = None;
+        }
+        if let Some(frame) = self.replaceable.remove(&slot) {
+            self.queued_bytes = self.queued_bytes.saturating_sub(frame.bytes.len());
+        }
+    }
+
+    /// Advances one bounded read step. Returns a message only when its whole
+    /// frame has arrived; otherwise local commands and writes keep running.
+    pub(super) fn poll_active(&mut self, wait_until: Instant) -> Result<Option<Control>, String> {
+        check_cancelled(self.cancelled)?;
+        if self.incoming.is_none() && !self.read_header_active(wait_until)? {
+            return Ok(None);
+        }
+        if !self.read_body_active(wait_until)? {
+            return Ok(None);
+        }
+        let frame = self
+            .incoming
+            .take()
+            .ok_or("The multiplayer frame disappeared")?;
+        if !matches!(frame.kind, CONTROL | BULK | LEVEL_SCENE) {
+            return Err("Unexpected data in the multiplayer conversation".into());
+        }
+        let message = serde_json::from_slice(&frame.body)
+            .map_err(|error| format!("Invalid multiplayer message: {error}"))?;
+        let is_horde = matches!(
+            message,
+            Control::Play {
+                event: PlayMessage::Horde { epoch: _, scene: _ }
+            }
+        );
+        let is_scene = matches!(
+            message,
+            Control::Play {
+                event: PlayMessage::Scene {
+                    epoch: _,
+                    host_epoch: _,
+                    scene: _
+                }
+            }
+        );
+        if (frame.kind == BULK) != is_horde || (frame.kind == LEVEL_SCENE) != is_scene {
+            return Err("Invalid bulk scene frame type".into());
+        }
+        Ok(Some(message))
     }
 
     pub(super) fn send_data(&mut self, bytes: &[u8]) -> Result<(), String> {
@@ -261,6 +518,282 @@ impl<'a> Connection<'a> {
         self.write_exact(bytes, started, FrameInfo::frame(kind, 5, total))
     }
 
+    fn queue_frame(&mut self, class: QueueClass, kind: u8, bytes: &[u8]) -> Result<(), String> {
+        let size = u32::try_from(bytes.len()).map_err(|error| error.to_string())?;
+        if !is_frame_length_valid(kind, size) {
+            return Err("Invalid outgoing multiplayer frame length".into());
+        }
+        let mut frame = Vec::with_capacity(bytes.len().saturating_add(5));
+        frame.push(kind);
+        frame.extend_from_slice(&size.to_be_bytes());
+        frame.extend_from_slice(bytes);
+        let queued_frame = OutboundFrame {
+            class,
+            kind,
+            bytes: frame,
+            offset: 0,
+            deadline: None,
+        };
+        let queued = self.queued_frames();
+        if queued >= OUTBOUND_FRAMES
+            || self
+                .queued_bytes
+                .saturating_add(queued_frame.bytes.len())
+                .saturating_add(
+                    self.outgoing
+                        .as_ref()
+                        .map_or(0, |outgoing| outgoing.bytes.len()),
+                )
+                > OUTBOUND_BYTES
+        {
+            return Err("The multiplayer send queue is full".into());
+        }
+        match class {
+            QueueClass::Urgent => self.urgent.push_back(queued_frame),
+            QueueClass::Reliable => self.reliable.push_back(queued_frame),
+            QueueClass::Replaceable(slot) => {
+                if let Some(replaced) = self.replaceable.insert(slot, queued_frame) {
+                    self.queued_bytes = self.queued_bytes.saturating_sub(replaced.bytes.len());
+                }
+            }
+        }
+        if let Some(added) = match class {
+            QueueClass::Urgent => self.urgent.back(),
+            QueueClass::Reliable => self.reliable.back(),
+            QueueClass::Replaceable(slot) => self.replaceable.get(&slot),
+        } {
+            self.queued_bytes = self.queued_bytes.saturating_add(added.bytes.len());
+        }
+        Ok(())
+    }
+
+    fn queued_frames(&self) -> usize {
+        self.urgent
+            .len()
+            .saturating_add(self.reliable.len())
+            .saturating_add(self.replaceable.len())
+            .saturating_add(usize::from(self.outgoing.is_some()))
+    }
+
+    fn has_queued(&self) -> bool {
+        self.outgoing.is_some()
+            || !self.urgent.is_empty()
+            || !self.reliable.is_empty()
+            || !self.replaceable.is_empty()
+    }
+
+    fn pop_outbound(&mut self) -> Option<OutboundFrame> {
+        if let Some(frame) = self.urgent.pop_front() {
+            self.queued_bytes = self.queued_bytes.saturating_sub(frame.bytes.len());
+            return Some(frame);
+        }
+        if let Some(frame) = self.reliable.pop_front() {
+            self.queued_bytes = self.queued_bytes.saturating_sub(frame.bytes.len());
+            return Some(frame);
+        }
+        let slot = *self.replaceable.keys().next()?;
+        let frame = self.replaceable.remove(&slot)?;
+        self.queued_bytes = self.queued_bytes.saturating_sub(frame.bytes.len());
+        Some(frame)
+    }
+
+    fn write_active(
+        &mut self,
+        frame: &mut OutboundFrame,
+        budget: &mut usize,
+    ) -> Result<bool, String> {
+        while frame.offset < frame.bytes.len() && *budget > 0 {
+            check_cancelled(self.cancelled)?;
+            let deadline = frame
+                .deadline
+                .ok_or("The multiplayer frame deadline is missing")?;
+            if Instant::now() >= deadline {
+                self.report_timeout(
+                    "write",
+                    FrameInfo::frame(frame.kind, frame.offset, frame.bytes.len()),
+                );
+                return Err("The multiplayer connection stopped responding".into());
+            }
+            let end = frame.offset.saturating_add(*budget).min(frame.bytes.len());
+            let portion = frame
+                .bytes
+                .get(frame.offset..end)
+                .ok_or("Multiplayer write exceeds the frame")?;
+            match self.stream.write(portion) {
+                Ok(0) => {
+                    self.report_io(
+                        "write",
+                        FrameInfo::frame(frame.kind, frame.offset, frame.bytes.len()),
+                        &io::Error::from(io::ErrorKind::UnexpectedEof),
+                    );
+                    return Err("The other player closed the connection".into());
+                }
+                Ok(written) => {
+                    frame.offset = frame.offset.saturating_add(written);
+                    *budget = budget.saturating_sub(written);
+                }
+                Err(error) if interrupted(&error) => {}
+                Err(error) if retryable(&error) => return Ok(false),
+                Err(error) => {
+                    self.report_io(
+                        "write",
+                        FrameInfo::frame(frame.kind, frame.offset, frame.bytes.len()),
+                        &error,
+                    );
+                    return Err(error.to_string());
+                }
+            }
+        }
+        Ok(frame.offset == frame.bytes.len())
+    }
+
+    fn read_header_active(&mut self, wait_until: Instant) -> Result<bool, String> {
+        loop {
+            if self.header.done == self.header.bytes.len() {
+                let [kind, a, b, c, d] = self.header.bytes;
+                let size = u32::from_be_bytes([a, b, c, d]);
+                if !is_frame_length_valid(kind, size) {
+                    return Err("Invalid multiplayer frame type or size".into());
+                }
+                let deadline = self
+                    .header
+                    .deadline
+                    .ok_or("The multiplayer frame deadline is missing")?;
+                self.incoming = Some(IncomingFrame {
+                    kind,
+                    body: vec![0; usize::try_from(size).map_err(|error| error.to_string())?],
+                    done: 0,
+                    deadline,
+                });
+                self.header = HeaderRead::default();
+                return Ok(true);
+            }
+            let now = Instant::now();
+            if let Some(deadline) = self.header.deadline
+                && now >= deadline
+            {
+                self.report_timeout("read header", FrameInfo::header(self.header.done));
+                return Err("The multiplayer connection stopped responding".into());
+            }
+            let until = self
+                .header
+                .deadline
+                .map_or(wait_until, |deadline| wait_until.min(deadline))
+                .min(now.checked_add(self.poll).unwrap_or(wait_until));
+            if !self.ready(false, until, FrameInfo::header(self.header.done))? {
+                if self
+                    .header
+                    .deadline
+                    .is_some_and(|deadline| Instant::now() >= deadline)
+                {
+                    self.report_timeout("read header", FrameInfo::header(self.header.done));
+                    return Err("The multiplayer connection stopped responding".into());
+                }
+                return Ok(false);
+            }
+            let done = self.header.done;
+            let end = done.saturating_add(5).min(self.header.bytes.len());
+            let Some(portion) = self.header.bytes.get_mut(done..end) else {
+                return Err("Multiplayer header read exceeds the buffer".into());
+            };
+            match self.stream.read(portion) {
+                Ok(0) => {
+                    self.report_io(
+                        "read header",
+                        FrameInfo::header(done),
+                        &io::Error::from(io::ErrorKind::UnexpectedEof),
+                    );
+                    return Err("The other player closed the connection".into());
+                }
+                Ok(read) => {
+                    if self.header.deadline.is_none() {
+                        self.header.deadline = Some(deadline_after(FRAME_TIMEOUT)?);
+                    }
+                    self.header.done = self.header.done.saturating_add(read);
+                }
+                Err(error) if interrupted(&error) => {}
+                Err(error) if retryable(&error) => return Ok(false),
+                Err(error) => {
+                    self.report_io("read header", FrameInfo::header(done), &error);
+                    return Err(error.to_string());
+                }
+            }
+        }
+    }
+
+    fn read_body_active(&mut self, wait_until: Instant) -> Result<bool, String> {
+        loop {
+            let Some((kind, done, len, deadline)) = self
+                .incoming
+                .as_ref()
+                .map(|frame| (frame.kind, frame.done, frame.body.len(), frame.deadline))
+            else {
+                return Ok(true);
+            };
+            if done == len {
+                return Ok(true);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                self.report_timeout(
+                    "read",
+                    FrameInfo::frame(kind, done.saturating_add(5), len.saturating_add(5)),
+                );
+                return Err("The multiplayer connection stopped responding".into());
+            }
+            let until = wait_until
+                .min(deadline)
+                .min(now.checked_add(self.poll).unwrap_or(wait_until));
+            if !self.ready(
+                false,
+                until,
+                FrameInfo::frame(kind, done.saturating_add(5), len.saturating_add(5)),
+            )? {
+                if Instant::now() >= deadline {
+                    self.report_timeout(
+                        "read",
+                        FrameInfo::frame(kind, done.saturating_add(5), len.saturating_add(5)),
+                    );
+                    return Err("The multiplayer connection stopped responding".into());
+                }
+                return Ok(false);
+            }
+            let end = done.saturating_add(ACTIVE_STEP_BYTES).min(len);
+            let Some(frame) = self.incoming.as_mut() else {
+                return Ok(true);
+            };
+            let Some(portion) = frame.body.get_mut(done..end) else {
+                return Err("Multiplayer read exceeds the frame".into());
+            };
+            match self.stream.read(portion) {
+                Ok(0) => {
+                    self.report_io(
+                        "read",
+                        FrameInfo::frame(kind, done.saturating_add(5), len.saturating_add(5)),
+                        &io::Error::from(io::ErrorKind::UnexpectedEof),
+                    );
+                    return Err("The other player closed the connection".into());
+                }
+                Ok(read) => {
+                    frame.done = frame.done.saturating_add(read);
+                    // One bounded step per poll so a bulk frame cannot starve
+                    // local controls even while more bytes are already queued.
+                    return Ok(frame.done == len);
+                }
+                Err(error) if interrupted(&error) => {}
+                Err(error) if retryable(&error) => return Ok(false),
+                Err(error) => {
+                    self.report_io(
+                        "read",
+                        FrameInfo::frame(kind, done.saturating_add(5), len.saturating_add(5)),
+                        &error,
+                    );
+                    return Err(error.to_string());
+                }
+            }
+        }
+    }
+
     pub(super) fn poll_control(&mut self) -> Result<Option<Control>, String> {
         self.poll_message(false, None)
     }
@@ -270,10 +803,6 @@ impl<'a> Connection<'a> {
         deadline: Instant,
     ) -> Result<Option<Control>, String> {
         self.poll_message(false, Some(deadline))
-    }
-
-    pub(super) fn poll_play(&mut self, deadline: Instant) -> Result<Option<Control>, String> {
-        self.poll_message(true, Some(deadline))
     }
 
     fn poll_message(
@@ -536,6 +1065,51 @@ impl<'a> Connection<'a> {
             "[multiplayer] role={:?} phase={} operation={} timeout frame={} bytes={}/{}",
             self.role, self.phase, operation, class, frame.done, frame.total
         ));
+    }
+}
+
+fn encode_play(event: PlayMessage) -> Result<(u8, Vec<u8>), String> {
+    if matches!(
+        event,
+        PlayMessage::Scene {
+            scene: _,
+            epoch: _,
+            host_epoch: _
+        }
+    ) {
+        let mut control = Control::Play { event };
+        let mut bytes = serde_json::to_vec(&control).map_err(|error| error.to_string())?;
+        if bytes.len() > BULK_BYTES
+            && let Control::Play {
+                event:
+                    PlayMessage::Scene {
+                        scene,
+                        epoch: _,
+                        host_epoch: _,
+                    },
+            } = &mut control
+        {
+            // A crowded level should keep its actor list and clip progress
+            // rather than disconnect just because joint overrides don't fit.
+            scene.omit_joint_overrides();
+            bytes = serde_json::to_vec(&control).map_err(|error| error.to_string())?;
+            let size = u32::try_from(bytes.len()).map_err(|error| error.to_string())?;
+            if !is_frame_length_valid(LEVEL_SCENE, size) {
+                return Err(
+                    "The shared level scene is too large even after optional joint data was removed"
+                        .into(),
+                );
+            }
+        }
+        Ok((LEVEL_SCENE, bytes))
+    } else if matches!(event, PlayMessage::Horde { scene: _, epoch: _ }) {
+        let bytes =
+            serde_json::to_vec(&Control::Play { event }).map_err(|error| error.to_string())?;
+        Ok((BULK, bytes))
+    } else {
+        let bytes =
+            serde_json::to_vec(&Control::Play { event }).map_err(|error| error.to_string())?;
+        Ok((CONTROL, bytes))
     }
 }
 
