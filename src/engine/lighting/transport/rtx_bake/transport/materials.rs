@@ -11,6 +11,7 @@ use super::{RtxBakeReport, SceneData, TransportScene, index};
 pub(super) struct MaterialGeometry<'a> {
     pub(super) vertices: Vec<[f32; 3]>,
     pub(super) opaque_vertices: usize,
+    pub(super) resident_key: &'a Arc<()>,
     opaque_surfaces: Vec<u32>,
     alpha_surfaces: Vec<(u32, &'a super::super::super::TransportAlphaSurface)>,
 }
@@ -63,6 +64,7 @@ impl<'a> MaterialGeometry<'a> {
         Ok(Self {
             vertices,
             opaque_vertices,
+            resident_key: &scene.acceleration_identity,
             opaque_surfaces,
             alpha_surfaces,
         })

@@ -1256,6 +1256,8 @@ impl Default for SolveOptions {
 /// Built once per package variant by the compiler and then queried from every
 /// worker; nothing in it changes during a solve.
 pub struct TransportScene {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    acceleration_identity: std::sync::Arc<()>,
     triangles: Vec<TransportTriangle>,
     /// Alpha coverage belongs to the authored material; geometry stays compact.
     surface_alpha: Vec<Option<TransportAlphaSurface>>,
@@ -1911,6 +1913,8 @@ impl TransportScene {
             ray_started.elapsed().as_secs_f64() * 1_000.0_f64
         ));
         Some(Self {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            acceleration_identity: std::sync::Arc::new(()),
             triangles,
             surface_alpha: Vec::new(),
             surface_materials: Vec::new(),

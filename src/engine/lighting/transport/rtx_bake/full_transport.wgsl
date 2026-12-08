@@ -745,7 +745,7 @@ fn direct_stencil(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoca
         atomicStore(&counters[group.x * 4u], gathered_counts[0].z);
         atomicStore(&counters[group.x * 4u + 1u], gathered_counts[0].w);
         atomicStore(&counters[group.x * 4u + 2u], gathered_counts[0].x);
-        atomicStore(&counters[group.x * 4u + 3u], gathered_counts[0].y);
+        atomicStore(&counters[group.x * 4u + 3u], gathered_counts[0].y | 0x80000000u);
     }
 }
 
@@ -775,6 +775,7 @@ fn bounce(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_ind
         output[index] = gathered[0];
         total[index] = add_light(total[index], gathered[0]);
         publish_counts(gathered_counts[0]);
+        atomicAdd(&counters[8], 1u);
     }
 }
 
