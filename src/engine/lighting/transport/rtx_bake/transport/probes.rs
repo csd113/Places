@@ -105,6 +105,55 @@ pub(in super::super::super) fn solve(
     )?;
     let start_dispatch = Instant::now();
     let [group, _] = &compute.groups;
+    dispatch_probes(
+        &compute,
+        &mut params,
+        group,
+        first_index,
+        count,
+        applied.active_probes,
+        cancel,
+    )?;
+    stats.dispatch_ms = elapsed_ms(start_dispatch);
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err("GPU probe compression cancelled".into());
+    }
+    // The compact readback includes on-device compression of both fields.
+    let readback = Instant::now();
+    let (baked, compression) = compress_fields(&compute, first, count)?;
+    stats.probe_compression = Some(compression);
+    let activations = compute.download::<[f32; 4]>(activation)?;
+    stats.receiver_rays = applied.active_probes.saturating_mul(PROBE_BAKE_RAYS);
+    stats.probe_activation = Some(applied);
+    assign_counts(&compute.download::<u32>(&compute.counters)?, &mut stats)?;
+    stats.readback_ms = elapsed_ms(readback);
+    validate_coverage(&stats, &compute, activation)?;
+    let clearance = lighting.base.then(|| {
+        activations
+            .iter()
+            .map(|state| state[3] > 0.0)
+            .collect::<std::sync::Arc<[bool]>>()
+    });
+    let output = unpack_probes(baked, activations, lattice.count())?;
+    if let Some(mask) = clearance {
+        report.base_probe_clearance = Some(mask);
+    }
+    Ok((output, stats))
+}
+
+fn dispatch_probes(
+    compute: &Compute,
+    params: &mut Parameters,
+    group: &wgpu::BindGroup,
+    first_index: u32,
+    count: u32,
+    active_probes: usize,
+    cancel: Option<&AtomicBool>,
+) -> Result<(), String> {
+    let expected_rays = u64::try_from(active_probes)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(u64::try_from(PROBE_BAKE_RAYS).unwrap_or(u64::MAX));
+    let mut completed_rays = 0_u64;
     for start in (0..count).step_by(usize::try_from(PROBE_RECEIVERS_PER_DISPATCH).unwrap_or(1024)) {
         if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
             || std::env::var("PLACES_BAKE_RTX_TEST_FAILURE").as_deref() == Ok("dispatch")
@@ -119,42 +168,40 @@ pub(in super::super::super) fn solve(
             index(PROBE_BAKE_RAYS)?,
             first_index,
         ];
-        let submission = compute.dispatch(&params, group)?;
+        let submission = compute.dispatch(params, group)?;
         device::wait(&compute.device, submission)?;
+        let counters = compute.download::<u32>(&compute.counters)?;
+        let traced = u64::from(counters.first().copied().unwrap_or(0))
+            | (u64::from(counters.get(4).copied().unwrap_or(0)) << 32_u32);
+        if traced < completed_rays || traced > expected_rays {
+            return Err(format!(
+                "RTX probe batch coverage mismatch: traced={traced} completed={completed_rays} expected={expected_rays}"
+            ));
+        }
+        completed_rays = traced;
     }
-    stats.dispatch_ms = elapsed_ms(start_dispatch);
-    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-        return Err("GPU probe compression cancelled".into());
+    if completed_rays != expected_rays {
+        return Err(format!(
+            "RTX probe coverage incomplete after dispatch: traced={completed_rays} expected={expected_rays}"
+        ));
     }
-    // The compact readback includes on-device compression of both fields.
-    let readback = Instant::now();
-    let (baked, compression) = compress_fields(&compute, first, count)?;
-    stats.probe_compression = Some(compression);
-    let activations = compute.download::<[f32; 4]>(activation)?;
-    stats.receiver_rays = applied.active_probes.saturating_mul(PROBE_BAKE_RAYS);
-    stats.probe_activation = Some(applied);
-    assign_counts(&compute.download::<u32>(&compute.counters)?, &mut stats)?;
-    stats.readback_ms = elapsed_ms(readback);
-    validate_coverage(&stats)?;
-    let clearance = lighting.base.then(|| {
-        activations
-            .iter()
-            .map(|state| state[3] > 0.0)
-            .collect::<std::sync::Arc<[bool]>>()
-    });
-    let output = unpack_probes(baked, activations, lattice.count())?;
-    if let Some(mask) = clearance {
-        report.base_probe_clearance = Some(mask);
-    }
-    Ok((output, stats))
+    Ok(())
 }
 
-fn validate_coverage(stats: &DiffuseReport) -> Result<(), String> {
+fn validate_coverage(
+    stats: &DiffuseReport,
+    compute: &Compute,
+    activation: &wgpu::Buffer,
+) -> Result<(), String> {
     if stats.gpu_rays != u64::try_from(stats.receiver_rays).unwrap_or(u64::MAX)
         || stats.gpu_rays != stats.hits.saturating_add(stats.misses)
     {
+        let active = compute
+            .download::<[f32; 4]>(activation)
+            .map(|rows| rows.iter().filter(|row| row[3] > 0.0).count())
+            .map_or_else(|error| error, |count| count.to_string());
         return Err(format!(
-            "RTX probe coverage failed validation: traced={} expected={} hits_plus_misses={}",
+            "RTX probe coverage failed validation: traced={} expected={} hits_plus_misses={} activation_active={active}",
             stats.gpu_rays,
             stats.receiver_rays,
             stats.hits.saturating_add(stats.misses)
