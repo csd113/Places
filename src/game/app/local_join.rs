@@ -4,7 +4,7 @@ use super::{AppState, FrameLoop, LoadIntent, MenuNavEvent, loading};
 use crate::engine::logging;
 use crate::game::multiplayer::{
     Command, DownloadRetention, EndReason, INITIAL_WORLD_TIMEOUT, JoinPhase, JoinedArchive,
-    ReadyPackage, Role, Session, SessionEvent,
+    LanLifecycle, ReadyPackage, Role, Session, SessionEvent,
 };
 use crate::game::ui::{JoinDialog, JoinStage, LocalHostStatus};
 use std::time::Instant;
@@ -29,6 +29,7 @@ impl FrameLoop<'_> {
         match result {
             Ok(()) => {
                 self.multiplayer.world.local_epoch = 0;
+                self.multiplayer.lifecycle = LanLifecycle::GuestJoining;
                 self.ui_state.local_games.searching = false;
                 self.ui_state.clear_status();
                 self.show_join_stage(JoinStage::Contacting);
@@ -98,9 +99,13 @@ impl FrameLoop<'_> {
         self.stop_local_session(false);
         self.multiplayer.join = None;
         self.ui_state.local_games.join = None;
-        if matches!(self.ui_state.local_host_status, LocalHostStatus::Joining) {
-            self.ui_state.local_host_status = LocalHostStatus::Closed;
+        if matches!(
+            self.multiplayer.lifecycle,
+            LanLifecycle::GuestJoining | LanLifecycle::Guest(_)
+        ) {
+            self.multiplayer.lifecycle = LanLifecycle::Closed;
         }
+        self.ui_state.local_host_status = LocalHostStatus::from(&self.multiplayer.lifecycle);
         self.ui_state.pointer.invalidate();
         if awaiting {
             self.goto(AppState::MainMenu);
@@ -136,7 +141,7 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn cancel_pending_host_join(&mut self) {
-        if matches!(self.ui_state.local_host_status, LocalHostStatus::Open)
+        if matches!(self.multiplayer.lifecycle, LanLifecycle::HostOpen)
             && self
                 .multiplayer
                 .session
@@ -214,19 +219,9 @@ impl FrameLoop<'_> {
     }
 
     fn sync_local_join_status(&mut self) {
-        let Some(join) = &self.multiplayer.join else {
-            return;
-        };
-        if join.phase == JoinPhase::Playing
-            || !self
-                .multiplayer
-                .session
-                .as_ref()
-                .is_some_and(|session| session.role() == Role::Guest && !session.stopping())
-        {
-            return;
-        }
-        self.ui_state.local_host_status = LocalHostStatus::Joining;
+        // The menu is a projection of app lifecycle state, never the control
+        // flow that decides whether a worker or listener exists.
+        self.ui_state.local_host_status = LocalHostStatus::from(&self.multiplayer.lifecycle);
     }
 
     fn apply_join_event(&mut self, event: SessionEvent, role: Role, stopping: bool) {
@@ -267,7 +262,7 @@ impl FrameLoop<'_> {
                     join.world_deadline = Instant::now().checked_add(INITIAL_WORLD_TIMEOUT);
                 }
                 if role == Role::Host {
-                    self.ui_state.local_host_status = LocalHostStatus::Hosting(name);
+                    self.multiplayer.lifecycle = LanLifecycle::Hosting(name);
                     logging::info("[multiplayer] local guest joined");
                     self.trace_world("multiplayer_connected");
                 }
@@ -284,7 +279,7 @@ impl FrameLoop<'_> {
                 epoch,
                 intent,
             } if self.multiplayer.world.guest_epoch() == Some(epoch) => {
-                self.apply_shared_intent(&member, intent);
+                self.apply_shared_intent(&member, epoch, intent);
             }
             SessionEvent::WorldState {
                 member,
@@ -303,6 +298,8 @@ impl FrameLoop<'_> {
                     if previous_visits_cleared || self.multiplayer.remote_scene.is_none() {
                         self.game.release_replica_lifts();
                     }
+                    self.clear_local_horde_replica();
+                    self.multiplayer.horde_actions.clear();
                 }
             },
             SessionEvent::HordeIntent {
@@ -340,10 +337,11 @@ impl FrameLoop<'_> {
         });
         if self.try_request_load(source, LoadIntent::Play) {
             self.multiplayer.pending_join = Some((self.load_generation, package));
-            self.ui_state.local_host_status = LocalHostStatus::Joining;
+            self.multiplayer.lifecycle = LanLifecycle::GuestJoining;
         } else {
             self.stop_local_session(false);
             self.multiplayer.joined_archive = None;
+            self.multiplayer.lifecycle = LanLifecycle::Closed;
         }
     }
 
@@ -401,9 +399,11 @@ impl FrameLoop<'_> {
         }
         match role {
             Role::Host => {
-                if matches!(self.ui_state.local_host_status, LocalHostStatus::Hosting(_)) {
-                    self.ui_state.local_host_status = LocalHostStatus::Open;
-                }
+                self.multiplayer.lifecycle = if self.multiplayer.host.is_some() {
+                    LanLifecycle::HostOpen
+                } else {
+                    LanLifecycle::Closed
+                };
                 if !stopping && let Err(error) = result {
                     logging::warn(format!("[multiplayer] guest connection ended: {error}"));
                 }
@@ -414,7 +414,7 @@ impl FrameLoop<'_> {
                     self.multiplayer.joined_archive = None;
                 }
                 if stopping {
-                    self.ui_state.local_host_status = LocalHostStatus::Closed;
+                    self.multiplayer.lifecycle = LanLifecycle::Closed;
                     return;
                 }
                 let (notice, host_left) = match result {
@@ -425,6 +425,7 @@ impl FrameLoop<'_> {
                 if host_left {
                     logging::info("[multiplayer] host left; returning to the main menu");
                 }
+                self.multiplayer.lifecycle = LanLifecycle::Closed;
                 if self.game.app_state() == AppState::LocalGames {
                     self.ui_state.set_status(notice, false);
                 } else {
@@ -443,9 +444,19 @@ impl FrameLoop<'_> {
 
     pub(super) fn shared_guest_ready(&mut self) {
         let horde = self.game.entities().has_horde();
+        let horde_ready = !horde
+            || self
+                .multiplayer
+                .horde_scene_visit
+                .as_ref()
+                .is_some_and(|(member, epoch)| {
+                    self.shared_live_member() == Some(member.as_str())
+                        && self.multiplayer.world.local_epoch == *epoch
+                        && self.multiplayer.horde_scene.is_some()
+                });
         if !self.multiplayer.join_waiting_for_world()
             || !self.multiplayer.world.guest_can_play()
-            || (horde && self.multiplayer.horde_scene.is_none())
+            || !horde_ready
             || (!horde && !self.initial_scene_ready())
         {
             return;
@@ -463,7 +474,7 @@ impl FrameLoop<'_> {
                 join.phase = JoinPhase::Playing;
                 join.world_deadline = None;
             }
-            self.ui_state.local_host_status = LocalHostStatus::Guest(name);
+            self.multiplayer.lifecycle = LanLifecycle::Guest(name);
             self.trace_world("multiplayer_connected");
         }
     }
@@ -492,7 +503,7 @@ impl FrameLoop<'_> {
         if guest {
             self.local_guest_offline(error, true);
         } else {
-            self.ui_state.local_host_status = LocalHostStatus::Open;
+            self.multiplayer.lifecycle = LanLifecycle::HostOpen;
             logging::warn(format!("[multiplayer] {error}"));
         }
     }
@@ -514,7 +525,8 @@ impl FrameLoop<'_> {
             logging::warn(background_error);
         }
         self.ui_state.set_status(notice, error);
-        self.ui_state.local_host_status = LocalHostStatus::Closed;
+        self.multiplayer.lifecycle = LanLifecycle::Closed;
+        self.ui_state.local_host_status = LocalHostStatus::from(&self.multiplayer.lifecycle);
     }
 
     pub(super) fn world_loaded_status(&mut self, intent: LoadIntent, generation: u64) {

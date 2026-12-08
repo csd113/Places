@@ -846,6 +846,19 @@ impl PackageRevision {
         Ok(self.open_related_level(path, id)?.level.transitions)
     }
 
+    /// Every member id declared by this exact verified archive. A project
+    /// grants arbitrary regroup destinations only to declared members.
+    pub(crate) fn member_ids(&self, path: &Path) -> Result<Vec<String>, String> {
+        read_package_file(path, Some(&self.file), |file| {
+            let mut reader = PackageReader::new(file).map_err(|error| error.to_string())?;
+            if let Some(index) = super::project::read_index(&mut reader)? {
+                return Ok(index.levels.into_iter().map(|level| level.id).collect());
+            }
+            Ok(vec![read_manifest(&mut reader)?.id])
+        })
+        .map(|(ids, _)| ids)
+    }
+
     pub(crate) fn open_related_level(
         &self,
         path: &Path,
