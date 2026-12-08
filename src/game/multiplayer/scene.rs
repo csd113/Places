@@ -52,7 +52,11 @@ const MAX_SCENE_ACTORS: usize = 128;
 const MAX_ID_BYTES: usize = 128;
 const MAX_MODEL_BYTES: usize = 160;
 const MAX_CLIP_BYTES: usize = 64;
-const MAX_JOINTS: usize = 64;
+/// Joint overrides one actor may send. This matches the engine's local rig
+/// ceiling; a larger rig falls back to clip sampling instead of a truncated
+/// skeleton. The ordinary 96 KiB scene frame and 256 KiB level-scene cap still
+/// decide whether any articulated overrides fit at all.
+const MAX_JOINTS: usize = crate::engine::level::MAX_PROP_JOINTS;
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -142,26 +146,32 @@ impl Cue {
                 name: name.clone(),
                 target: *target,
             },
-            PoseCue::Sample { name, progress } => Self::Sample {
-                name: name.clone(),
-                progress: *progress,
-            },
             PoseCue::Articulated {
                 name,
                 progress,
                 joints,
-            } => Self::Articulated {
+            } if joints.len() <= MAX_JOINTS => Self::Articulated {
                 name: name.clone(),
                 progress: *progress,
                 joints: joints
                     .iter()
-                    .take(MAX_JOINTS)
                     .map(|joint| Joint {
                         translation: joint.translation.to_array(),
                         rotation: joint.rotation.to_array(),
                         scale: joint.scale.to_array(),
                     })
                     .collect(),
+            },
+            // A rig above the wire budget is sent as its clip only. A clipped
+            // skeleton looks like a pose the host never authored.
+            PoseCue::Sample { name, progress }
+            | PoseCue::Articulated {
+                name,
+                progress,
+                joints: _,
+            } => Self::Sample {
+                name: name.clone(),
+                progress: *progress,
             },
             PoseCue::SampleBlend {
                 name,

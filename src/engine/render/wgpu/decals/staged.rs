@@ -63,12 +63,13 @@ impl DecalUpload {
         }
     }
 
-    pub fn advance(
+    pub(in crate::engine::render::wgpu) fn advance(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         cache: &mut TextureCache,
         quality: QualityLevel,
+        budget: &mut super::super::texture::AuxiliaryTextureBudget,
     ) -> Result<bool, String> {
         self.wrote = false;
         let began = std::time::Instant::now();
@@ -76,7 +77,7 @@ impl DecalUpload {
             if self.chunk_cursor < self.packer.chunks.len() {
                 self.advance_geometry(device, queue);
             } else {
-                return self.advance_sheet(device, queue, cache, quality);
+                return self.advance_sheet(device, queue, cache, quality, budget);
             }
             if began.elapsed() >= std::time::Duration::from_millis(4) {
                 return Ok(false);
@@ -171,12 +172,14 @@ impl DecalUpload {
         queue: &wgpu::Queue,
         cache: &mut TextureCache,
         quality: QualityLevel,
+        budget: &mut super::super::texture::AuxiliaryTextureBudget,
     ) -> Result<bool, String> {
         if self.value.sheets.len() > self.sheet_ids.len() {
             return Ok(true);
         }
         if let Some(image) = self.prepared.take() {
             let key = image.key().clone();
+            budget.check(&image, cache.prepared_texture(&key).is_some())?;
             self.diagnostics = self
                 .diagnostics
                 .saturating_add(usize::from(image.is_diagnostic()));
@@ -206,6 +209,7 @@ impl DecalUpload {
                 self.root.clone(),
                 id,
                 quality,
+                device.limits().max_texture_dimension_2d,
             )?;
         }
         Ok(false)

@@ -126,11 +126,11 @@ pub const MIN_TILE_METRES: f32 = 0.05;
 /// centimetres vs pixels).
 pub const MAX_TILE_METRES: f32 = 64.0;
 
-/// Maximum ordinary PNG edge length the runtime decoder accepts.
-pub const MAX_TEXTURE_DIMENSION: u32 = 1024;
+/// Source PNG edge limit, independent of graphics quality.
+pub const MAX_TEXTURE_DIMENSION: u32 = 8_192;
 
 /// Maximum sky PNG edge; its 2:1 panorama spans the entire viewing sphere.
-pub const MAX_SKY_TEXTURE_DIMENSION: u32 = 2048;
+pub const MAX_SKY_TEXTURE_DIMENSION: u32 = 8_192;
 
 /// Soft warning edge for shipped textures.
 ///
@@ -143,10 +143,11 @@ pub const PREFERRED_TEXTURE_DIMENSION: u32 = 256;
 
 /// Largest decoded RGBA8 surface sheet the renderer accepts.
 ///
-/// One 1024x1024 sheet is exactly 4 MiB of pixels
-/// (`4 * 1024 * 1024`), so this is the surface class's per-sheet byte budget:
-/// the upgraded Office/Pool artwork sits at it, and nothing may exceed it.
-pub const MAX_SURFACE_TEXTURE_BYTES: usize = 4 * 1024 * 1024;
+/// The source ceiling is 8192 square, or 256 MiB of RGBA8 pixels. This is a
+/// decoder/import bound, not the active preset budget: High still caps ordinary
+/// surfaces at 1024 px.
+pub const MAX_SURFACE_TEXTURE_BYTES: usize =
+    decoded_rgba_bytes(MAX_TEXTURE_DIMENSION, MAX_TEXTURE_DIMENSION);
 
 /// Decoded RGBA8 byte count of a `width` x `height` sheet.
 ///

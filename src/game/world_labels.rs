@@ -217,25 +217,39 @@ fn pixel_f32(value: u32) -> f32 {
 }
 
 /// Draws one floating label centred at `(x, y)` with a readable backing plate.
+///
+/// Authored display names and model ids are arbitrary, so the label is measured,
+/// fitted to the viewport, and its plate clamped inside the reference screen.
 pub(super) fn draw_world_label(vertices: &mut Vec<Vertex>, text: &str, x: f32, y: f32) {
-    // Reference-space layout arithmetic: fixed, bounded pixel offsets.
-    let width = crate::game::ui::text_width(text, LABEL_TEXT_SCALE);
-    let left = width.mul_add(-0.5, x);
-    let top = y - 3.0;
+    const EDGE: f32 = 2.0;
+    const SIDE_PADDING: f32 = 3.0;
+    const MAX_WIDTH: f32 = 470.0;
+    const PLATE_HEIGHT: f32 = 13.0;
+    let natural = crate::game::ui::text_width(text, LABEL_TEXT_SCALE);
+    let scale = if natural > MAX_WIDTH {
+        LABEL_TEXT_SCALE * (MAX_WIDTH / natural)
+    } else {
+        LABEL_TEXT_SCALE
+    };
+    let width = crate::game::ui::text_width(text, scale).min(MAX_WIDTH);
+    let plate_width = 2.0_f32.mul_add(SIDE_PADDING, width);
+    let left = (width.mul_add(-0.5, x) - SIDE_PADDING)
+        .clamp(EDGE, pixel_f32(UI_REFERENCE_WIDTH) - EDGE - plate_width);
+    let top = (y - 3.0).clamp(EDGE, pixel_f32(UI_REFERENCE_HEIGHT) - EDGE - PLATE_HEIGHT);
     crate::game::ui::add_rect_rgba(
         vertices,
-        left - 3.0,
+        left,
         top - 2.0,
-        left + width + 3.0,
+        left + plate_width,
         top + 11.0,
         [0.05, 0.05, 0.06, 0.62],
     );
     crate::game::ui::draw_text(
         vertices,
         text,
-        left,
+        left + SIDE_PADDING,
         top,
-        LABEL_TEXT_SCALE,
+        scale,
         [0.96, 0.94, 0.78],
     );
 }

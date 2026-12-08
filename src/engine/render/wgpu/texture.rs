@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::engine::materials::{RawImage, ResolvedTexture, TextureOrigin, decode_png};
-use crate::engine::quality::{QualityLevel, TextureClass, fit_image};
+use crate::engine::quality::{QualityLevel, TextureClass};
 
 /// Bytes per RGBA8 texel.
 const RGBA_BYTES: u32 = 4;
@@ -496,6 +496,20 @@ impl GpuTexture {
         upload: &TextureUpload<'_>,
     ) -> Self {
         let prepared = upload.prepared;
+        if upload.key.level == QualityLevel::Ultra {
+            crate::engine::logging::event(format_args!(
+                "[textures] quality=ultra class={:?} logical={} source={}x{} uploaded={}x{} mips={} resident_bytes={} reason={}",
+                upload.key.class,
+                upload.key.logical,
+                prepared.source_width,
+                prepared.source_height,
+                prepared.width,
+                prepared.height,
+                prepared.mip_levels,
+                prepared.resident_bytes,
+                prepared.fit_reason,
+            ));
+        }
         let format = upload.key.semantic.format();
         let mip_levels = prepared.mip_levels.max(1);
         let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -616,12 +630,70 @@ struct PreparedTexture {
     width: u32,
     /// Level-0 height in texels, after the fit.
     height: u32,
+    /// Original decoded width before any quality or device fit.
+    source_width: u32,
+    /// Original decoded height before any quality or device fit.
+    source_height: u32,
+    /// Why the uploaded edge differs from the source edge, if it does.
+    fit_reason: &'static str,
     /// Mip levels in [`Self::levels`].
     mip_levels: u32,
     /// Level 0 first, one owned image per allocated level.
     levels: Vec<RawImage>,
     /// Texel storage every level occupies, matching [`TextureMeta`].
     resident_bytes: u64,
+}
+
+pub(super) fn ultra_texture_edge_budget(image: &RawImage, device_max_edge: u32) -> u32 {
+    let budget = crate::engine::resources::gpu_budget() / 4;
+    let mut low = 1_u32;
+    let mut high = image.longest_edge().min(device_max_edge).max(1);
+    while low < high {
+        let mid = low.saturating_add(high.saturating_sub(low).div_ceil(2));
+        if ultra_chain_bytes(image, mid) <= budget {
+            low = mid;
+        } else {
+            high = mid.saturating_sub(1);
+        }
+    }
+    low
+}
+
+pub(super) fn texture_edge(
+    image: &RawImage,
+    quality: QualityLevel,
+    class: TextureClass,
+    device_max_edge: u32,
+) -> u32 {
+    if quality == QualityLevel::Ultra {
+        ultra_texture_edge_budget(image, device_max_edge)
+    } else {
+        quality.budget(class).min(device_max_edge)
+    }
+}
+
+/// Estimated RGBA8 mip-chain bytes after fitting one image to `edge`.
+#[must_use]
+pub(super) fn ultra_chain_bytes(image: &RawImage, edge: u32) -> u64 {
+    let (source_width, source_height) = image
+        .downscaled_dimensions(edge)
+        .unwrap_or((image.width, image.height));
+    let mut width = source_width.max(1);
+    let mut height = source_height.max(1);
+    let mut bytes = 0_u64;
+    loop {
+        bytes = bytes.saturating_add(
+            u64::from(width)
+                .saturating_mul(u64::from(height))
+                .saturating_mul(4),
+        );
+        if width == 1 && height == 1 {
+            break;
+        }
+        width = (width / 2).max(1);
+        height = (height / 2).max(1);
+    }
+    bytes
 }
 
 impl PreparedTexture {
@@ -635,23 +707,37 @@ impl PreparedTexture {
         level: QualityLevel,
         class: TextureClass,
         semantic: TextureSemantic,
+        device_max_edge: u32,
     ) -> Self {
+        let max_edge = texture_edge(image, level, class, device_max_edge);
         let fitted = if semantic == TextureSemantic::BaseColorDisplay {
-            image
-                .downscaled_dimensions(level.budget(class))
-                .map_or_else(
-                    || std::borrow::Cow::Borrowed(image),
-                    |(width, height)| {
-                        std::borrow::Cow::Owned(crate::engine::materials::color::resize_color(
-                            image, width, height,
-                        ))
-                    },
-                )
+            image.downscaled_dimensions(max_edge).map_or_else(
+                || std::borrow::Cow::Borrowed(image),
+                |(width, height)| {
+                    std::borrow::Cow::Owned(crate::engine::materials::color::resize_color(
+                        image, width, height,
+                    ))
+                },
+            )
         } else {
-            fit_image(image, level, class)
+            image.downscaled_to(max_edge).map_or_else(
+                || std::borrow::Cow::Borrowed(image),
+                std::borrow::Cow::Owned,
+            )
         };
         let width = fitted.width;
         let height = fitted.height;
+        let fit_reason = if width == image.width && height == image.height {
+            "source"
+        } else if level == QualityLevel::Ultra {
+            if max_edge < image.longest_edge().min(device_max_edge) {
+                "budget"
+            } else {
+                "device-limit"
+            }
+        } else {
+            "quality-budget"
+        };
         let mip_levels = mip_level_count(width, height);
         let mut levels: Vec<RawImage> =
             Vec::with_capacity(usize::try_from(mip_levels).unwrap_or(0));
@@ -676,6 +762,9 @@ impl PreparedTexture {
         Self {
             width,
             height,
+            source_width: image.width,
+            source_height: image.height,
+            fit_reason,
             mip_levels,
             levels,
             resident_bytes,
@@ -689,6 +778,9 @@ impl PreparedTexture {
         Self {
             width: image.width,
             height: image.height,
+            source_width: image.width,
+            source_height: image.height,
+            fit_reason: "source",
             mip_levels: 1,
             levels: vec![image],
             resident_bytes,
@@ -790,7 +882,10 @@ pub struct TextureUploadRequest<'a> {
 /// parameters; `Arc` handles, cache maps and GPU state never cross a thread.
 /// Unprepared slots remain `None` after a spawn failure or worker panic; the
 /// caller falls back to the identical serial preparation for those requests.
-fn prepare_textures(requests: &[&TextureUploadRequest<'_>]) -> Vec<Option<PreparedTexture>> {
+fn prepare_textures(
+    requests: &[&TextureUploadRequest<'_>],
+    device_max_edge: u32,
+) -> Vec<Option<PreparedTexture>> {
     let jobs = requests.len();
     let slots: Vec<Option<PreparedTexture>> = (0..jobs).map(|_| None).collect();
     if jobs == 0 {
@@ -819,6 +914,7 @@ fn prepare_textures(requests: &[&TextureUploadRequest<'_>]) -> Vec<Option<Prepar
                         request.key.level,
                         request.key.class,
                         request.key.semantic,
+                        device_max_edge,
                     );
                     if let Ok(mut locked_slots) = shared_slots.lock()
                         && let Some(slot) = locked_slots.get_mut(index)
@@ -1215,11 +1311,17 @@ impl TextureCache {
         }
 
         let mut uploaded: Vec<(CacheOutcome, Arc<GpuTexture>)> = Vec::with_capacity(misses.len());
-        // Eight maximum-sized world sheets bound the prepared mip staging to
-        // about 43 MiB. Upload/drop each group before preparing the next; the
-        // request plan preserves duplicate/cache semantics across groups.
-        for group in misses.chunks(8) {
-            let prepared = prepare_textures(group);
+        let batch_size = if misses
+            .iter()
+            .any(|request| request.key.level == QualityLevel::Ultra)
+        {
+            1
+        } else {
+            8
+        };
+        let device_max_edge = device.limits().max_texture_dimension_2d;
+        for group in misses.chunks(batch_size) {
+            let prepared = prepare_textures(group, device_max_edge);
             for (request, slot) in group.iter().zip(prepared) {
                 // A worker that never filled its slot (only possible if it
                 // panicked, which `thread::scope` would have propagated) falls back
@@ -1230,6 +1332,7 @@ impl TextureCache {
                         request.key.level,
                         request.key.class,
                         request.key.semantic,
+                        device_max_edge,
                     )
                 });
                 let texture = Arc::new(GpuTexture::upload_prepared(
@@ -1288,7 +1391,13 @@ impl TextureCache {
         if let Some(texture) = self.get(&key, origin).map(Arc::clone) {
             return (CacheOutcome::Reused, texture);
         }
-        let prepared = PreparedTexture::prepare(image, key.level, key.class, key.semantic);
+        let prepared = PreparedTexture::prepare(
+            image,
+            key.level,
+            key.class,
+            key.semantic,
+            device.limits().max_texture_dimension_2d,
+        );
         let texture = Arc::new(GpuTexture::upload_prepared(
             device,
             queue,
@@ -1592,6 +1701,51 @@ fn create_bind_group(
             },
         ],
     })
+}
+
+#[derive(Default)]
+pub(super) struct AuxiliaryTextureBudget {
+    pub(super) base: u64,
+    pub(super) resident: u64,
+    seen: std::collections::HashSet<TextureKey>,
+}
+
+impl AuxiliaryTextureBudget {
+    pub(super) fn new(base: u64) -> Self {
+        Self {
+            base,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn check(&mut self, image: &PreparedImage, cached: bool) -> Result<(), String> {
+        self.charge(image.key(), image.resident_bytes(), cached)
+    }
+
+    pub(super) fn charge(
+        &mut self,
+        key: &TextureKey,
+        bytes: u64,
+        cached: bool,
+    ) -> Result<(), String> {
+        let resident = if self.seen.contains(key) {
+            self.resident
+        } else {
+            self.resident.saturating_add(bytes)
+        };
+        let staging = if cached { 0 } else { bytes };
+        let total = self.base.saturating_add(resident).saturating_add(staging);
+        let limit = crate::engine::resources::gpu_budget();
+        if total > limit {
+            return Err(format!(
+                "[textures] Cannot fit {} in the map GPU budget: {total} bytes required, {limit} available.",
+                key.logical
+            ));
+        }
+        self.resident = resident;
+        let _new = self.seen.insert(key.clone());
+        Ok(())
+    }
 }
 
 mod worker;

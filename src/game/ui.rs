@@ -701,6 +701,64 @@ pub fn fit_text(text: &str, max_width: f32, scale: f32) -> String {
     format!("{kept}...")
 }
 
+/// Word-wraps `text` to measured pixel width at the active glyph scale.
+///
+/// The bitmap font advances exactly `8 * scale` pixels per character, so this
+/// is a real measurement rather than a character-count estimate. Long words
+/// break at a character boundary; paragraph breaks are preserved as empty
+/// lines. No text is discarded or ellipsized.
+#[must_use]
+pub fn wrap_text(text: &str, max_width: f32, scale: f32) -> Vec<String> {
+    let advance = 8.0 * scale;
+    if !advance.is_finite() || advance <= 0.0 || !max_width.is_finite() || max_width <= 0.0 {
+        return vec![text.to_string()];
+    }
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "A positive finite ratio is floored before conversion; any huge value saturates above the line width and is harmless."
+    )]
+    let max_chars = ((max_width / advance).floor() as usize).max(1);
+    let mut lines = Vec::new();
+    for paragraph in text.split('\n') {
+        let mut line = String::new();
+        for word in paragraph.split_whitespace() {
+            let word_len = word.chars().count();
+            if !line.is_empty()
+                && line
+                    .chars()
+                    .count()
+                    .saturating_add(word_len)
+                    .saturating_add(1)
+                    > max_chars
+            {
+                lines.push(line.trim_end().to_string());
+                line.clear();
+            }
+            if word_len > max_chars {
+                for character in word.chars() {
+                    if line.chars().count() >= max_chars {
+                        lines.push(line.trim_end().to_string());
+                        line.clear();
+                    }
+                    line.push(character);
+                }
+            } else {
+                if !line.is_empty() {
+                    line.push(' ');
+                }
+                line.push_str(word);
+            }
+        }
+        lines.push(line.trim_end().to_string());
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
 pub(super) fn fit_middle(text: &str, characters: usize) -> String {
     let length = text.chars().count();
     if length <= characters {
@@ -1631,15 +1689,34 @@ pub fn append_transition_loading(vertices: &mut Vec<Vertex>) {
 
 /// Action feedback for the target under the crosshair.
 pub fn append_interaction_prompt(vertices: &mut Vec<Vertex>, prompt: &str) {
-    let width = text_width(prompt, 1.0);
+    const MAX_WIDTH: f32 = 420.0;
+    const SCALE: f32 = 0.875;
+    let mut lines = wrap_text(prompt, MAX_WIDTH, SCALE);
+    if lines.len() > 2 {
+        lines = vec![fit_text(prompt, MAX_WIDTH, SCALE)];
+    }
+    let width = lines
+        .iter()
+        .map(|line| text_width(line, SCALE))
+        .fold(0.0_f32, f32::max);
     let left = (480.0 - width) * 0.5;
+    let plate_bottom = f32::from(u8::try_from(lines.len()).unwrap_or(1)).mul_add(9.0, 239.0);
     add_rect_rgba(
         vertices,
         left - 5.0,
         232.0,
         left + width + 5.0,
-        246.0,
+        plate_bottom,
         [0.06, 0.07, 0.075, 0.9],
     );
-    draw_text(vertices, prompt, left, 235.0, 1.0, [0.88, 0.88, 0.82]);
+    for (line, text) in lines.iter().enumerate() {
+        draw_text(
+            vertices,
+            text,
+            (480.0 - text_width(text, SCALE)) * 0.5,
+            row_y(line, 8.0, 235.0),
+            SCALE,
+            [0.88, 0.88, 0.82],
+        );
+    }
 }

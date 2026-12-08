@@ -35,7 +35,7 @@ pub fn scene_target_factor(level: QualityLevel, drawable_width: u32) -> f64 {
     match level {
         QualityLevel::Low => low,
         QualityLevel::Medium => low.max(0.5),
-        QualityLevel::High => 1.0,
+        QualityLevel::High | QualityLevel::Ultra => 1.0,
     }
 }
 

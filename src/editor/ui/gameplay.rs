@@ -320,7 +320,7 @@ pub(in crate::editor) fn action_popup(vertices: &mut Vec<Vertex>, hits: &mut Vec
     button(
         vertices,
         hits,
-        [330.0, 190.0, 50.0, 12.0],
+        [330.0, 203.0, 50.0, 12.0],
         "Back",
         Action::Components(4),
         true,

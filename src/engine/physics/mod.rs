@@ -38,6 +38,12 @@ pub const GRAVITY: f32 = 9.8;
 pub const FIXED_STEP: f32 = 1.0 / 120.0;
 /// Ordinary item limit, shared by authored and given items.
 pub const MAX_BODIES: usize = crate::engine::level::MAX_LEVEL_PHYSICS_PROPS;
+/// Independent budget for explicit fixed prop collision shapes.
+///
+/// A fixed shape is scenery with one immutable collider, not a movable slot:
+/// it never consumes a solver body, a dynamic render slot or a LAN item. The
+/// same bound is used by authoring validation, the loader and the solver.
+pub const MAX_FIXED_PROP_SHAPES: usize = 2_048;
 /// Shared transient reserve for bottle, gingerbread house and snow globe fragments.
 pub(crate) const MAX_BREAK_FRAGMENTS: usize = 20;
 /// Independent pool for cosmetic casings, so either effect can fill its reserve.

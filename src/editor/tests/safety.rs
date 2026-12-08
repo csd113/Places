@@ -28,6 +28,8 @@ fn raw_scene() -> Value {
 fn report() -> SafetyReport {
     SafetyReport {
         findings: Vec::new(),
+        total_findings: 0,
+        omitted_findings: 0,
         limitations: String::new(),
     }
 }

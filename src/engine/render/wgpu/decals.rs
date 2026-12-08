@@ -1059,7 +1059,11 @@ fn upload_sheets(
                 Arc::new(crate::engine::materials::missing_texture())
             }
         };
-        let fitted = fit_sheet(image.as_ref(), level);
+        let fitted = fit_sheet(
+            image.as_ref(),
+            level,
+            device.limits().max_texture_dimension_2d,
+        );
         // The diagnostic image uploads through the same path as authored
         // artwork, exactly like the reference; only the counters tell them
         // apart.
@@ -1241,7 +1245,22 @@ fn write_mip(queue: &wgpu::Queue, texture: &wgpu::Texture, level: u32, image: &R
 }
 
 /// Fits colour from the original artwork, preserving High's native pixels.
-fn fit_sheet(source: &RawImage, level: QualityLevel) -> std::borrow::Cow<'_, RawImage> {
+fn fit_sheet(
+    source: &RawImage,
+    level: QualityLevel,
+    device_max: u32,
+) -> std::borrow::Cow<'_, RawImage> {
+    if level == QualityLevel::Ultra {
+        let edge = super::texture::ultra_texture_edge_budget(source, device_max);
+        return source.downscaled_dimensions(edge).map_or_else(
+            || std::borrow::Cow::Borrowed(source),
+            |(width, height)| {
+                std::borrow::Cow::Owned(crate::engine::materials::color::resize_color(
+                    source, width, height,
+                ))
+            },
+        );
+    }
     let fit = fit_image(source, level, TextureClass::DecalSheet);
     if fit.width == source.width && fit.height == source.height {
         fit

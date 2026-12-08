@@ -284,6 +284,6 @@ pub const fn fog_region_cap(quality: QualityLevel) -> usize {
     match quality {
         QualityLevel::Low => 2,
         QualityLevel::Medium => 8,
-        QualityLevel::High => MAX_FOG_REGIONS,
+        QualityLevel::High | QualityLevel::Ultra => MAX_FOG_REGIONS,
     }
 }

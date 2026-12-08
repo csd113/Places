@@ -885,7 +885,7 @@ const fn texture_filtering_for(quality: QualityLevel) -> &'static str {
     match quality {
         QualityLevel::Low => "low",
         QualityLevel::Medium => "medium",
-        QualityLevel::High => "high",
+        QualityLevel::High | QualityLevel::Ultra => "high",
     }
 }
 
