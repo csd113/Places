@@ -1,10 +1,12 @@
 //! Bounded gameplay values and archive-scoped peer travel.
 
 use super::{PlayerName, display_character, package::SourceMap};
+use crate::engine::package::world::PackageRevision;
 use crate::engine::scene::{LocomotionSnapshot, LocomotionState};
 use crate::game::{Game, player_colour::PlayerColour};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::time::Instant;
 
 pub(in crate::game) const CHAT_BYTES: usize = 120;
@@ -292,6 +294,70 @@ impl PeerVisit {
     }
 }
 
+/// Exact-revision link metadata for one settled visit. It is prepared on a
+/// worker thread, then applied only while the member and epoch still match.
+#[derive(Clone)]
+pub(super) struct VisitLinks {
+    member: String,
+    epoch: u32,
+    revision: PackageRevision,
+    links: Vec<String>,
+    verified: BTreeSet<String>,
+    members: BTreeSet<String>,
+    title: String,
+}
+
+impl VisitLinks {
+    pub(super) const fn new(
+        member: String,
+        epoch: u32,
+        revision: PackageRevision,
+        links: Vec<String>,
+        verified: BTreeSet<String>,
+        members: BTreeSet<String>,
+        title: String,
+    ) -> Self {
+        Self {
+            member,
+            epoch,
+            revision,
+            links,
+            verified,
+            members,
+            title,
+        }
+    }
+
+    pub(super) fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub(super) fn matches(&self, member: &str, epoch: u32, revision: &PackageRevision) -> bool {
+        self.member == member && self.epoch == epoch && self.revision.same_archive(revision)
+    }
+
+    fn allows(&self, member: &str, regroup: bool) -> Result<(), String> {
+        // A regroup destination comes from the other player's settled visit
+        // and is separately checked against the granted target. It need not be
+        // a direct link from this origin, but it must still be declared by the
+        // exact archive revision.
+        if regroup {
+            return if self.members.contains(member) {
+                Ok(())
+            } else {
+                Err("The regroup destination is unavailable in the shared package".into())
+            };
+        }
+        if !self.links.iter().any(|link| link == member) {
+            return Err("Multiplayer travel must follow a link in the shared package".into());
+        }
+        if !self.verified.contains(member) {
+            return Err("The linked multiplayer map is unavailable in the shared package".into());
+        }
+        Ok(())
+    }
+}
+
 /// A peer can arrive only at its approved destination or return to the still
 /// resident origin after canceling or failing a load.
 pub(super) struct Visit {
@@ -319,9 +385,10 @@ impl Visit {
 
     pub(super) fn depart(
         &mut self,
-        package: &SourceMap,
         member: String,
         regroup: bool,
+        links: Option<&VisitLinks>,
+        revision: &PackageRevision,
     ) -> Result<(), String> {
         let origin = self
             .settled()
@@ -329,12 +396,10 @@ impl Visit {
         if !super::transport::valid_member(&member) || member == origin {
             return Err("Invalid multiplayer travel destination".into());
         }
-        let revision = &package.revision;
-        let path = &package.entry.path;
-        if !regroup && !revision.linked_members(path, origin)?.contains(&member) {
-            return Err("Multiplayer travel must follow a link in the shared package".into());
-        }
-        let _revision = revision.inspect_related(path, &member)?;
+        links
+            .filter(|metadata| metadata.matches(origin, self.epoch, revision))
+            .ok_or("The shared map links are still being prepared")?
+            .allows(&member, regroup)?;
         self.moving = Some(member);
         Ok(())
     }

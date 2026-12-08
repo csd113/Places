@@ -33,6 +33,19 @@ pub(super) const CHAT_KEY: sdl3::keyboard::Keycode = sdl3::keyboard::Keycode::T;
 
 pub(super) const INITIAL_WORLD_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// App-level LAN lifecycle. Socket and worker state live in `LocalMultiplayer`
+/// as `host`, `session`, and `join`; the menu only displays this derived state.
+#[derive(Clone, Debug, Default)]
+pub(super) enum LanLifecycle {
+    #[default]
+    Closed,
+    HostOpen,
+    Hosting(PlayerName),
+    GuestJoining,
+    Guest(PlayerName),
+    Stopped(String),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum JoinPhase {
     Connecting,
@@ -119,6 +132,7 @@ impl MemberPreparation {
 
 pub(super) struct LocalMultiplayer {
     install_location: Result<crate::engine::package::archive::InstallLocation, String>,
+    pub(super) lifecycle: LanLifecycle,
     pub(super) join: Option<LocalJoin>,
     pub(super) host: Option<Host>,
     pub(super) discovery: Option<Discovery>,
@@ -139,6 +153,7 @@ pub(super) struct LocalMultiplayer {
     pub(super) remote_scene: Option<scene::RemoteScene>,
     pub(super) last_scene: Option<std::time::Instant>,
     pub(super) horde_scene: Option<horde::Scene>,
+    pub(super) horde_scene_visit: Option<(String, u32)>,
     pub(super) horde_intent_sequence: u64,
     pub(super) horde_pending_ammo: u64,
     pub(super) horde_actions: std::collections::VecDeque<(String, u32, horde::Intent)>,
@@ -176,6 +191,7 @@ impl LocalMultiplayer {
         });
         Self {
             install_location,
+            lifecycle: LanLifecycle::Closed,
             join: None,
             host: None,
             discovery: None,
@@ -192,6 +208,7 @@ impl LocalMultiplayer {
             remote_scene: None,
             last_scene: None,
             horde_scene: None,
+            horde_scene_visit: None,
             horde_intent_sequence: 0,
             horde_pending_ammo: 0,
             horde_actions: std::collections::VecDeque::new(),
