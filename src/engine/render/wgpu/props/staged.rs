@@ -275,11 +275,14 @@ impl PropUpload {
             return Ok(());
         }
         if ctx.staged && !ctx.cache.upload_is_cached(&key, TextureOrigin::Catalog) {
-            cursor.job = super::super::texture::TextureJob::start(vec![TextureSource {
-                key,
-                image: Arc::clone(image),
-                origin: TextureOrigin::Catalog,
-            }])?;
+            cursor.job = super::super::texture::TextureJob::start(
+                vec![TextureSource {
+                    key,
+                    image: Arc::clone(image),
+                    origin: TextureOrigin::Catalog,
+                }],
+                ctx.device.limits().max_texture_dimension_2d,
+            )?;
             cursor.waiting = true;
             return Ok(());
         }

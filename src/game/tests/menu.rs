@@ -568,7 +568,7 @@ fn expanded_graphics_pointer_scroll_reaches_lighting_and_respects_static_reflect
             .hit_test([450.0, 190.0])
             .ok_or("missing scroll arrow")?;
         assert_eq!(down.intent, MenuIntent::Scroll(1));
-        ui.scroll_menu(state, 1);
+        ui.scroll_menu(state, 1, &layout);
         assert_eq!(ui.settings_scroll, 1);
         let scrolled = menu_layout(state, &ui, &settings, &display);
         let gap = [65.0, 86.0];
@@ -581,7 +581,8 @@ fn expanded_graphics_pointer_scroll_reaches_lighting_and_respects_static_reflect
             "the wheel can scroll between rows"
         );
         for _ in 0_u8..4 {
-            ui.scroll_menu(state, 1);
+            let current = menu_layout(state, &ui, &settings, &display);
+            ui.scroll_menu(state, 1, &current);
         }
         let tail = menu_layout(state, &ui, &settings, &display);
         let lighting = tail.rows.iter().find(|row| row.label == "Lighting");

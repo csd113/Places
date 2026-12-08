@@ -156,7 +156,7 @@ fn event_controls(
             binding.saturating_add(1) < count,
         ),
         (246.0, "+ New", Action::BindingNew, count < 16),
-        (307.0, "Remove", Action::BindingRemove, exists),
+        (323.0, "Remove", Action::BindingRemove, exists),
     ] {
         button(
             v,

@@ -17,6 +17,7 @@ pub(super) enum Kind {
     Check,
     Recover,
     OpenPackage,
+    Operation,
 }
 
 impl Kind {
@@ -29,6 +30,7 @@ impl Kind {
             Self::Check => "Project check",
             Self::Recover => "Source recovery",
             Self::OpenPackage => "Open package",
+            Self::Operation => "Editor operation",
         }
     }
 

@@ -316,7 +316,7 @@ impl SnowScene {
         let fraction = match quality {
             QualityLevel::Low => 2,
             QualityLevel::Medium => 3,
-            QualityLevel::High => 4,
+            QualityLevel::High | QualityLevel::Ultra => 4,
         };
         let prefix = self.budget().saturating_mul(fraction) / 4;
         let limit = (f32::from(u16::try_from(prefix).unwrap_or(0)) * self.config.intensity).floor();

@@ -130,7 +130,7 @@ fn draw_source(
             4,
         );
         let display: String = value.chars().skip(horizontal).take(128).collect();
-        ui::text(
+        ui::text_px(
             v,
             &display,
             20.0,
@@ -140,7 +140,7 @@ fn draw_source(
             } else {
                 ui::INK
             },
-            128,
+            455.0,
         );
         if scroll.saturating_add(index) == line {
             ui::rect(

@@ -1,6 +1,6 @@
 //! Contextual right dock: common edits first, precise and specialized work disclosed.
 
-use super::{ACCENT, Action, Hit, INK, MUTED, button, exact_text, rect, text};
+use super::{ACCENT, Action, Hit, INK, MUTED, button, rect, text, text_px};
 use crate::editor::App;
 use crate::editor::document::{GameplaySetting as Setting, ObjectId, Transform};
 use crate::editor::gameplay_actions::{GameplayChoice, number_label};
@@ -9,7 +9,9 @@ use crate::engine::render::Vertex;
 
 const LEFT: f32 = 379.0;
 const WIDTH: f32 = 96.0;
-const ROW: f32 = 11.5;
+/// Inspector rows keep a visible gap above the footer even when the 16-row
+/// Advanced wall form is fully expanded.
+const ROW: f32 = 10.4;
 
 pub(in crate::editor) fn inspector(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     text(vertices, "PROPERTIES", LEFT, 41.0, ACCENT, 24);
@@ -139,8 +141,8 @@ fn draw_focused_value(app: &App, vertices: &mut Vec<Vertex>) {
         (label, asset.to_owned())
     };
     rect(vertices, [131.0, 67.0, 239.0, 23.0], super::PANEL);
-    exact_text(vertices, label, [137.0, 70.0], MUTED);
-    exact_text(vertices, &value, [137.0, 80.0], INK);
+    text_px(vertices, label, 137.0, 70.0, MUTED, 233.0);
+    text_px(vertices, &value, 137.0, 80.0, INK, 233.0);
 }
 
 #[expect(

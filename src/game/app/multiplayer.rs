@@ -128,7 +128,10 @@ impl FrameLoop<'_> {
             self.stop_local_host();
             let message = format!("Local multiplayer stopped: {error}");
             logging::warn(&message);
-            self.ui_state.local_host_status = LocalHostStatus::Stopped(message);
+            self.ui_state.local_host_status = LocalHostStatus::Stopped(message.clone());
+            // The ordinary modal error pager retains the complete diagnostic;
+            // the one-line session status would otherwise truncate it.
+            self.ui_state.set_status(message, true);
         }
         self.poll_join_session();
         self.refresh_local_games(now);

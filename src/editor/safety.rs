@@ -78,7 +78,12 @@ impl SafetySeverity {
 
 #[derive(Clone, Debug)]
 pub struct SafetyReport {
+    /// Retained detail records, capped by [`MAX_FINDINGS`].
     pub findings: Vec<SafetyFinding>,
+    /// Full finding count before the interactive detail cap.
+    pub total_findings: usize,
+    /// Findings omitted from `findings` by the interactive detail cap.
+    pub omitted_findings: usize,
     pub limitations: String,
 }
 
@@ -161,6 +166,8 @@ pub fn analyze_cancellable(level: &LevelDef, raw: &Value, cancel: &AtomicBool) -
     if cancel.load(Ordering::Relaxed) {
         return SafetyReport {
             findings: Vec::new(),
+            total_findings: 0,
+            omitted_findings: 0,
             limitations: "Analysis cancelled; no corrections generated.".into(),
         };
     }
@@ -178,15 +185,21 @@ pub fn analyze_cancellable(level: &LevelDef, raw: &Value, cancel: &AtomicBool) -
     if cancel.load(Ordering::Relaxed) {
         return SafetyReport {
             findings: Vec::new(),
+            total_findings: 0,
+            omitted_findings: 0,
             limitations: "Analysis cancelled; no corrections generated.".into(),
         };
     }
+    let checked_total = checked.total_findings;
+    let checked_retained = checked.findings.len();
     let mut report = SafetyReport {
         findings: checked
             .findings
             .into_iter()
             .map(|finding| source_finding(level, finding))
             .collect(),
+        total_findings: checked_total,
+        omitted_findings: 0,
         limitations: LIMITATIONS.into(),
     };
     if !checked.suppressed.is_empty() {
@@ -203,6 +216,8 @@ pub fn analyze_cancellable(level: &LevelDef, raw: &Value, cancel: &AtomicBool) -
     if cancel.load(Ordering::Relaxed) {
         return SafetyReport {
             findings: Vec::new(),
+            total_findings: 0,
+            omitted_findings: 0,
             limitations: "Analysis cancelled; no corrections generated.".into(),
         };
     }
@@ -210,22 +225,32 @@ pub fn analyze_cancellable(level: &LevelDef, raw: &Value, cancel: &AtomicBool) -
     if cancel.load(Ordering::Relaxed) {
         return SafetyReport {
             findings: Vec::new(),
+            total_findings: 0,
+            omitted_findings: 0,
             limitations: "Analysis cancelled; no corrections generated.".into(),
         };
     }
     integrity::corrections(level, raw, &mut report, cancel);
     construction_review(level, &mut report);
+    let editor_extras = report.findings.len().saturating_sub(checked_retained);
+    report.total_findings = report.total_findings.saturating_add(editor_extras);
     prioritize(&mut report.findings);
+    let displayed = report.findings.len().min(MAX_FINDINGS);
+    report.omitted_findings = report.total_findings.saturating_sub(displayed);
     if report.findings.len() > MAX_FINDINGS {
-        let omitted = report.findings.len().saturating_sub(MAX_FINDINGS);
         report.findings.truncate(MAX_FINDINGS);
         let _limit_details = write!(
             report.limitations,
-            " Finding display limit reached; {omitted} additional findings omitted."
+            " Finding display limit reached; {} additional findings omitted. Full geometry detail may also be capped per check; the displayed total counts every finding.",
+            report.omitted_findings
         );
         report.findings.push(SafetyFinding {
             check: "finding-display-limit", category: SafetyCategory::Review, severity: SafetySeverity::Warning,
-            title: "Additional findings omitted".into(),risk: format!("The interactive display retained {MAX_FINDINGS} findings and omitted {omitted} more. This review is incomplete. Fix individually, then run Safety again."),
+            title: format!(
+                "Showing {MAX_FINDINGS} of {} findings",
+                report.total_findings
+            ),
+            risk: format!("The interactive display retained {MAX_FINDINGS} detail records and omitted {} more. This review is incomplete. Fix individually, then run Safety again.", report.omitted_findings),
             position: [0.0;3],bounds: marker_bounds([0.0;3]),objects: Vec::new(),surfaces: Vec::new(),fix: None, placement_ignore: None,
         });
     }
@@ -316,6 +341,8 @@ fn budget_report(reason: &str) -> SafetyReport {
             fix: None,
             placement_ignore: None,
         }],
+        total_findings: 1,
+        omitted_findings: 0,
         limitations: LIMITATIONS.into(),
     }
 }
@@ -637,6 +664,9 @@ fn structural_clearance_fixes(level: &LevelDef, raw: &Value, report: &mut Safety
         return;
     }
     if issues.len() > MAX_FINDINGS {
+        report.total_findings = report
+            .total_findings
+            .saturating_add(issues.len().saturating_sub(MAX_FINDINGS));
         let _limit = write!(
             report.limitations,
             " Structural clearance proposals are limited to {MAX_FINDINGS}; fix and rerun to review the rest."

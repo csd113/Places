@@ -89,21 +89,21 @@ fn label_release(
 }
 
 // Metadata only: the shared admission gate used by native authoring, the
-// compiler and the loader must accept exactly 256 movable placements.
+// compiler and the loader must accept exactly 512 movable placements.
 #[test]
-fn movable_prop_validation_accepts_256_and_rejects_257() -> Result<(), String> {
+fn movable_prop_validation_accepts_512_and_rejects_513() -> Result<(), String> {
     let mut level = fracture_level()?;
     let prototype = serde_json::from_str(
         r#"{"model":"core:beer_bottle","physics":{"motion":"dynamic","pickup":true}}"#,
     )
     .map_err(|error| error.to_string())?;
-    level.props = vec![prototype; 256];
+    level.props = vec![prototype; 512];
     crate::engine::loader::validate_prop_physics(&level)?;
     let extra = level.props.first().cloned().ok_or("missing test prop")?;
     level.props.push(extra);
     assert_eq!(
         crate::engine::loader::validate_prop_physics(&level),
-        Err("Level contains too many movable physics props: 257 (limit: 256)".into())
+        Err("Level contains too many movable physics props: 513 (limit: 512)".into())
     );
     Ok(())
 }
@@ -137,7 +137,7 @@ fn each_breakable_qualifies_and_rejects_fragment_pickup_at_authored_capacity() -
         let mut world = ItemWorld::from_level(&fracture_level()?, &[]);
         world.spawn_authored(BOTTLE, &profile(), BOUNDS, initial, 0.0, 1.0)?;
         world.register_breakable(BOTTLE, kind, 1.0);
-        for index in 2_u16..=256 {
+        for index in 2_u16..=512 {
             let at = Vec3::new(
                 f32::from(index % 16).mul_add(0.25, 4.0),
                 0.0,
@@ -147,7 +147,7 @@ fn each_breakable_qualifies_and_rejects_fragment_pickup_at_authored_capacity() -
         }
         step(&mut world, 1);
         assert_eq!(world.stats().active_bodies, 0);
-        assert_eq!(world.stats().dormant_bodies, 256);
+        assert_eq!(world.stats().dormant_bodies, 512);
         let runtime = world.runtime.as_ref().ok_or("missing solver world")?;
         assert_eq!(
             runtime.wake_targets.capacity(),
@@ -156,8 +156,8 @@ fn each_breakable_qualifies_and_rejects_fragment_pickup_at_authored_capacity() -
         );
         assert_eq!(runtime.wake_sweeps.capacity(), 0);
         assert_eq!(
-            world.spawn_authored(257, &profile(), BOUNDS, initial, 0.0, 1.0),
-            Err("physics body limit reached (256)".into())
+            world.spawn_authored(513, &profile(), BOUNDS, initial, 0.0, 1.0),
+            Err("physics body limit reached (512)".into())
         );
         assert_eq!(world.nearest_pickup(p.eye, p.view), Some(BOTTLE));
         assert!(world.pickup(BOTTLE, p.eye, p.view, p.yaw));
@@ -206,7 +206,7 @@ fn each_breakable_qualifies_and_rejects_fragment_pickup_at_authored_capacity() -
             assert!(!world.pickup(key, eye, Vec3::NEG_Z, 0.0));
             assert!(world.set_fixture_pose(key, plan.pose));
         }
-        assert_eq!(world.stats().dormant_bodies, 255);
+        assert_eq!(world.stats().dormant_bodies, 511);
     }
     Ok(())
 }

@@ -242,7 +242,7 @@ fn draw_hub(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     .enumerate()
     {
         let x = f32::from(u16::try_from(index % 2).unwrap_or(0)).mul_add(170.0, 126.0);
-        let y = f32::from(u16::try_from(index / 2).unwrap_or(0)).mul_add(18.0, 70.0);
+        let y = f32::from(u16::try_from(index / 2).unwrap_or(0)).mul_add(18.0, 62.0);
         ui::popup_button(
             v,
             hits,
@@ -263,7 +263,7 @@ fn draw_hub(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         v,
         "Select a room for ceiling or local surface overrides.",
         126.0,
-        205.0,
+        207.0,
         ui::INK,
         90,
     );

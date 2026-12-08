@@ -2,7 +2,7 @@
 use super::{
     Action, Hit, INK, MUTED, button,
     dock::{Catalog, Tab},
-    exact_text, popup_button, rect, text,
+    popup_button, rect, text, text_px,
 };
 use crate::editor::{
     App,
@@ -111,8 +111,8 @@ pub(in crate::editor) fn draw_grid(
             );
         }
     } else if let Some(id) = focused {
-        exact_text(v, asset_name(app, id), [123.0, 222.0], INK);
-        exact_text(v, id, [123.0, 242.0], MUTED);
+        text_px(v, asset_name(app, id), 123.0, 222.0, INK, 352.0);
+        text_px(v, id, 123.0, 242.0, MUTED, 352.0);
     }
     for (x, label, action) in [
         (123.0, "< Prev", Action::Page(false)),
@@ -462,7 +462,9 @@ fn draw_dock_details(app: &App, v: &mut Vec<Vertex>, focused: Option<&str>) {
             .saturating_add(2)
             .saturating_add(name.chars().count())
             .max(id.chars().count());
-        let width = f32::from(u16::try_from(columns).unwrap_or(0)).mul_add(4.0, 12.0);
+        let width = f32::from(u16::try_from(columns).unwrap_or(0))
+            .mul_add(4.0, 12.0)
+            .min(366.0);
         rect(v, [109.0, y, width, 20.0], super::PANEL);
         draw_asset_identity(v, role, name, id, [115.0, y + 2.0], color);
         y += 20.0;
@@ -478,8 +480,9 @@ fn draw_asset_identity(
     [x, y]: [f32; 2],
     color: [f32; 4],
 ) {
-    exact_text(v, &format!("{role}  {name}"), [x, y], color);
-    exact_text(v, id, [x, y + 9.0], MUTED);
+    let width = 475.0 - x;
+    text_px(v, &format!("{role}  {name}"), x, y, color, width);
+    text_px(v, id, x, y + 9.0, MUTED, width);
 }
 
 fn draw_dock_actions(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
@@ -493,6 +496,10 @@ fn draw_dock_actions(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         .map_or("Choose an asset", |id| asset_name(app, id));
     text(v, chosen, 5.0, if compact { 224.0 } else { 179.0 }, INK, 23);
     let y = if compact { 232.0 } else { 189.0 };
+    let focused_operation = operations
+        .iter()
+        .copied()
+        .find(|operation| app.focused_action() == Some(Action::Asset(*operation)));
     for (index, (&operation, x)) in operations.iter().zip([5.0, 52.0]).enumerate() {
         let target = app.asset_target(operation);
         button(
@@ -512,6 +519,11 @@ fn draw_dock_actions(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
             Ok(label) => (label.as_str(), INK),
             Err(reason) => (*reason, MUTED),
         };
+        if compact && focused_operation.map_or(index != 0, |focused| focused != operation) {
+            // The compact dock has room for one measured detail line. Show
+            // the focused operation's reason rather than overprinting both.
+            continue;
+        }
         let detail_y = if index == 0 { 202.0 } else { 211.0 };
         text(
             v,
@@ -573,7 +585,7 @@ fn draw_popup_actions(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
             },
         };
         if let Some((_label, name)) = super::inspector::asset_value(app, field) {
-            exact_text(v, &format!("Current  {name}"), [123.0, 222.0], MUTED);
+            text_px(v, &format!("Current  {name}"), 123.0, 222.0, MUTED, 352.0);
         }
     }
     let mut summary = String::new();
