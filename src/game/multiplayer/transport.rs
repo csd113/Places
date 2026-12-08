@@ -4,6 +4,7 @@ use super::horde::{Intent, Scene};
 use super::play::Pose;
 use super::protocol::{Invitation, map_display_name};
 use super::scene::LevelScene;
+use super::session::Role;
 use super::shared_world::WorldPacket;
 use super::wave::Wave;
 use crate::engine::package::archive::MAX_PROJECT_TRANSPORT_BYTES;
@@ -22,8 +23,7 @@ const BULK_BYTES: usize = 96 * 1024;
 const LEVEL_SCENE_BYTES: usize = 256 * 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(150);
-#[cfg(windows)]
-const WRITE_RETRY: Duration = Duration::from_millis(2);
+const GAMEPLAY_POLL: Duration = Duration::from_millis(16);
 const CONTROL: u8 = 1;
 const DATA: u8 = 2;
 const BULK: u8 = 3;
@@ -136,17 +136,57 @@ pub(super) enum PlayMessage {
 pub(super) struct Connection<'a> {
     stream: TcpStream,
     cancelled: &'a AtomicBool,
+    role: Role,
+    phase: &'static str,
+    poll: Duration,
+}
+
+#[derive(Clone, Copy)]
+struct FrameInfo {
+    kind: Option<u8>,
+    done: usize,
+    total: usize,
+}
+
+impl FrameInfo {
+    const fn header(done: usize) -> Self {
+        Self {
+            kind: None,
+            done,
+            total: 5,
+        }
+    }
+
+    const fn frame(kind: u8, done: usize, total: usize) -> Self {
+        Self {
+            kind: Some(kind),
+            done,
+            total,
+        }
+    }
 }
 
 impl<'a> Connection<'a> {
-    pub(super) fn new(stream: TcpStream, cancelled: &'a AtomicBool) -> io::Result<Self> {
-        stream.set_nonblocking(false)?;
+    pub(super) fn new(
+        stream: TcpStream,
+        cancelled: &'a AtomicBool,
+        role: Role,
+        phase: &'static str,
+    ) -> io::Result<Self> {
+        stream.set_nonblocking(true)?;
         stream.set_ttl(1)?;
         stream.set_nodelay(true)?;
-        stream.set_read_timeout(Some(POLL))?;
-        #[cfg(not(windows))]
-        stream.set_write_timeout(Some(POLL))?;
-        Ok(Self { stream, cancelled })
+        Ok(Self {
+            stream,
+            cancelled,
+            role,
+            phase,
+            poll: POLL,
+        })
+    }
+
+    pub(super) const fn set_phase(&mut self, phase: &'static str) {
+        self.phase = phase;
     }
 
     pub(super) fn send(&mut self, control: &Control) -> Result<(), String> {
@@ -154,10 +194,8 @@ impl<'a> Connection<'a> {
         self.send_frame(CONTROL, &bytes)
     }
 
-    pub(super) fn use_gameplay_poll(&self) -> Result<(), String> {
-        self.stream
-            .set_read_timeout(Some(Duration::from_millis(16)))
-            .map_err(|error| error.to_string())
+    pub(super) const fn use_gameplay_poll(&mut self) {
+        self.poll = GAMEPLAY_POLL;
     }
 
     pub(super) fn play(&mut self, event: PlayMessage) -> Result<(), String> {
@@ -185,6 +223,13 @@ impl<'a> Connection<'a> {
                 // rather than disconnect just because joint overrides don't fit.
                 scene.omit_joint_overrides();
                 bytes = serde_json::to_vec(&control).map_err(|error| error.to_string())?;
+                let size = u32::try_from(bytes.len()).map_err(|error| error.to_string())?;
+                if !is_frame_length_valid(LEVEL_SCENE, size) {
+                    return Err(
+                        "The shared level scene is too large even after optional joint data was removed"
+                            .into(),
+                    );
+                }
             }
             self.send_frame(LEVEL_SCENE, &bytes)
         } else if matches!(event, PlayMessage::Horde { scene: _, epoch: _ }) {
@@ -205,51 +250,49 @@ impl<'a> Connection<'a> {
         if !is_frame_length_valid(kind, size) {
             return Err("Invalid outgoing multiplayer frame length".into());
         }
-        #[cfg(not(windows))]
-        {
-            self.write_frame(kind, size, bytes)
-        }
-        #[cfg(windows)]
-        {
-            // Winsock leaves the stream in an indeterminate state after a blocking
-            // send times out. Retrying the same bytes can duplicate part of a frame.
-            // This worker owns both directions, so switch modes only while writing.
-            self.stream
-                .set_nonblocking(true)
-                .map_err(|error| error.to_string())?;
-            let result = self.write_frame(kind, size, bytes);
-            result.and(
-                self.stream
-                    .set_nonblocking(false)
-                    .map_err(|error| error.to_string()),
-            )
-        }
-    }
-
-    fn write_frame(&mut self, kind: u8, size: u32, bytes: &[u8]) -> Result<(), String> {
         let started = Instant::now();
-        self.write(&[kind], started)?;
-        self.write(&size.to_be_bytes(), started)?;
-        self.write(bytes, started)
+        let total = bytes.len().saturating_add(5);
+        self.write_exact(&[kind], started, FrameInfo::frame(kind, 0, total))?;
+        self.write_exact(
+            &size.to_be_bytes(),
+            started,
+            FrameInfo::frame(kind, 1, total),
+        )?;
+        self.write_exact(bytes, started, FrameInfo::frame(kind, 5, total))
     }
 
     pub(super) fn poll_control(&mut self) -> Result<Option<Control>, String> {
-        self.poll_message(false)
+        self.poll_message(false, None)
     }
 
-    pub(super) fn poll_play(&mut self) -> Result<Option<Control>, String> {
-        self.poll_message(true)
+    pub(super) fn poll_control_until(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<Option<Control>, String> {
+        self.poll_message(false, Some(deadline))
     }
 
-    fn poll_message(&mut self, active: bool) -> Result<Option<Control>, String> {
-        let Some((kind, len, started)) = self.read_header()? else {
+    pub(super) fn poll_play(&mut self, deadline: Instant) -> Result<Option<Control>, String> {
+        self.poll_message(true, Some(deadline))
+    }
+
+    fn poll_message(
+        &mut self,
+        active: bool,
+        deadline: Option<Instant>,
+    ) -> Result<Option<Control>, String> {
+        let Some((kind, len, frame_deadline)) = self.read_header(deadline)? else {
             return Ok(None);
         };
         if kind != CONTROL && !(active && matches!(kind, BULK | LEVEL_SCENE)) {
             return Err("Unexpected data in the multiplayer conversation".into());
         }
         let mut bytes = vec![0; len];
-        self.read_body(&mut bytes, started)?;
+        self.read_exact(
+            &mut bytes,
+            frame_deadline,
+            FrameInfo::frame(kind, 5, len.saturating_add(5)),
+        )?;
         let message = serde_json::from_slice(&bytes)
             .map_err(|error| format!("Invalid multiplayer message: {error}"))?;
         let is_horde = matches!(
@@ -275,9 +318,9 @@ impl<'a> Connection<'a> {
     }
 
     pub(super) fn wait_control(&mut self, time: Duration) -> Result<Control, String> {
-        let started = Instant::now();
-        while started.elapsed() < time {
-            if let Some(message) = self.poll_control()? {
+        let deadline = deadline_after(time)?;
+        while Instant::now() < deadline {
+            if let Some(message) = self.poll_control_until(deadline)? {
                 return Ok(message);
             }
         }
@@ -289,9 +332,9 @@ impl<'a> Connection<'a> {
         buffer: &'b mut [u8],
         remaining: u64,
     ) -> Result<&'b [u8], String> {
-        let start = Instant::now();
-        while start.elapsed() < FRAME_TIMEOUT {
-            let Some((kind, len, received)) = self.read_header()? else {
+        let deadline = deadline_after(FRAME_TIMEOUT)?;
+        while Instant::now() < deadline {
+            let Some((kind, len, frame_deadline)) = self.read_header(Some(deadline))? else {
                 continue;
             };
             if kind != DATA || u64::try_from(len).map_or(true, |size| size > remaining) {
@@ -300,25 +343,55 @@ impl<'a> Connection<'a> {
             let portion = buffer
                 .get_mut(..len)
                 .ok_or("Map data exceeds the receive buffer")?;
-            self.read_body(portion, received)?;
+            self.read_exact(
+                portion,
+                frame_deadline,
+                FrameInfo::frame(kind, 5, len.saturating_add(5)),
+            )?;
             return Ok(portion);
         }
         Err("The map download stopped responding".into())
     }
 
-    fn read_header(&mut self) -> Result<Option<(u8, usize, Instant)>, String> {
-        check_io(self.cancelled, Instant::now())?;
+    fn read_header(
+        &mut self,
+        phase: Option<Instant>,
+    ) -> Result<Option<(u8, usize, Instant)>, String> {
+        check_cancelled(self.cancelled)?;
         let mut kind = [0];
-        match self.stream.read(&mut kind) {
-            Ok(0) => return Err("The other player closed the connection".into()),
-            Ok(_) => {}
-            Err(error) if retryable(&error) => return Ok(None),
-            Err(error) => return Err(error.to_string()),
+        let poll = deadline_after(self.poll)?;
+        let until = phase.map_or(poll, |deadline| deadline.min(poll));
+        loop {
+            if !self.ready(false, until, FrameInfo::header(0))? {
+                return Ok(None);
+            }
+            match self.stream.read(&mut kind) {
+                Ok(0) => {
+                    self.report_io(
+                        "read header",
+                        FrameInfo::header(0),
+                        &io::Error::from(io::ErrorKind::UnexpectedEof),
+                    );
+                    return Err("The other player closed the connection".into());
+                }
+                Ok(_) => break,
+                Err(error) if interrupted(&error) => {}
+                Err(error) if retryable(&error) => {}
+                Err(error) => {
+                    self.report_io("read header", FrameInfo::header(0), &error);
+                    return Err(error.to_string());
+                }
+            }
         }
-        let started = Instant::now();
-        let mut length = [0; 4];
-        self.read_body(&mut length, started)?;
         let [frame_kind] = kind;
+        let frame = deadline_after(FRAME_TIMEOUT)?;
+        let frame_deadline = phase.map_or(frame, |deadline| deadline.min(frame));
+        let mut length = [0; 4];
+        self.read_exact(
+            &mut length,
+            frame_deadline,
+            FrameInfo::frame(frame_kind, 1, 5),
+        )?;
         let size = u32::from_be_bytes(length);
         if !is_frame_length_valid(frame_kind, size) {
             return Err("Invalid multiplayer frame type or size".into());
@@ -326,48 +399,143 @@ impl<'a> Connection<'a> {
         Ok(Some((
             frame_kind,
             usize::try_from(size).map_err(|error| error.to_string())?,
-            started,
+            frame_deadline,
         )))
     }
 
-    fn read_body(&mut self, mut buffer: &mut [u8], started: Instant) -> Result<(), String> {
+    fn read_exact(
+        &mut self,
+        mut buffer: &mut [u8],
+        deadline: Instant,
+        frame: FrameInfo,
+    ) -> Result<(), String> {
+        let mut done = frame.done;
         while !buffer.is_empty() {
-            check_io(self.cancelled, started)?;
+            check_cancelled(self.cancelled)?;
+            if !self.ready(false, deadline, FrameInfo { done, ..frame })? {
+                self.report_timeout("read", FrameInfo { done, ..frame });
+                return Err("The multiplayer connection stopped responding".into());
+            }
             match self.stream.read(buffer) {
-                Ok(0) => return Err("The other player closed the connection".into()),
+                Ok(0) => {
+                    self.report_io(
+                        "read",
+                        FrameInfo { done, ..frame },
+                        &io::Error::from(io::ErrorKind::UnexpectedEof),
+                    );
+                    return Err("The other player closed the connection".into());
+                }
                 Ok(read) => {
+                    done = done.saturating_add(read);
                     buffer = buffer
                         .get_mut(read..)
                         .ok_or("Multiplayer read exceeds the buffer")?;
                 }
+                Err(error) if interrupted(&error) => {}
                 Err(error) if retryable(&error) => {}
-                Err(error) => return Err(error.to_string()),
+                Err(error) => {
+                    self.report_io("read", FrameInfo { done, ..frame }, &error);
+                    return Err(error.to_string());
+                }
             }
         }
         Ok(())
     }
 
-    fn write(&mut self, mut buffer: &[u8], started: Instant) -> Result<(), String> {
+    fn write_exact(
+        &mut self,
+        mut buffer: &[u8],
+        started: Instant,
+        frame: FrameInfo,
+    ) -> Result<(), String> {
+        let mut done = frame.done;
         while !buffer.is_empty() {
-            check_io(self.cancelled, started)?;
+            check_cancelled(self.cancelled)?;
+            let deadline = started
+                .checked_add(FRAME_TIMEOUT)
+                .ok_or("The multiplayer frame deadline overflowed")?;
+            if !self.ready(true, deadline, FrameInfo { done, ..frame })? {
+                self.report_timeout("write", FrameInfo { done, ..frame });
+                return Err("The multiplayer connection stopped responding".into());
+            }
             match self.stream.write(buffer) {
-                Ok(0) => return Err("The other player closed the connection".into()),
+                Ok(0) => {
+                    self.report_io(
+                        "write",
+                        FrameInfo { done, ..frame },
+                        &io::Error::from(io::ErrorKind::UnexpectedEof),
+                    );
+                    return Err("The other player closed the connection".into());
+                }
                 Ok(written) => {
+                    done = done.saturating_add(written);
                     buffer = buffer
                         .get(written..)
                         .ok_or("Multiplayer write exceeds the buffer")?;
                 }
-                #[cfg(windows)]
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(WRITE_RETRY);
+                Err(error) if interrupted(&error) => {}
+                Err(error) if retryable(&error) => {}
+                Err(error) => {
+                    self.report_io("write", FrameInfo { done, ..frame }, &error);
+                    return Err(error.to_string());
                 }
-                Err(error)
-                    if retryable(&error)
-                        && !(cfg!(windows) && error.kind() == io::ErrorKind::TimedOut) => {}
-                Err(error) => return Err(error.to_string()),
             }
         }
         Ok(())
+    }
+
+    fn ready(&self, write: bool, until: Instant, frame: FrameInfo) -> Result<bool, String> {
+        loop {
+            check_cancelled(self.cancelled)?;
+            let now = Instant::now();
+            if now >= until {
+                return Ok(false);
+            }
+            let wait = self.poll.min(until.saturating_duration_since(now));
+            match readiness::wait(&self.stream, write, wait) {
+                Ok(true) => return Ok(true),
+                Ok(false) => {}
+                Err(error) if interrupted(&error) => {}
+                Err(error) => {
+                    self.report_io(
+                        if write {
+                            "wait writable"
+                        } else {
+                            "wait readable"
+                        },
+                        frame,
+                        &error,
+                    );
+                    return Err(error.to_string());
+                }
+            }
+        }
+    }
+
+    fn report_io(&self, operation: &str, frame: FrameInfo, error: &io::Error) {
+        let class = frame.kind.map_or("header", frame_class);
+        let raw = error
+            .raw_os_error()
+            .map_or_else(|| "none".to_owned(), |code| code.to_string());
+        crate::engine::logging::warn(format!(
+            "[multiplayer] role={:?} phase={} operation={} kind={:?} raw_os_error={} frame={} bytes={}/{}",
+            self.role,
+            self.phase,
+            operation,
+            error.kind(),
+            raw,
+            class,
+            frame.done,
+            frame.total
+        ));
+    }
+
+    fn report_timeout(&self, operation: &str, frame: FrameInfo) {
+        let class = frame.kind.map_or("header", frame_class);
+        crate::engine::logging::warn(format!(
+            "[multiplayer] role={:?} phase={} operation={} timeout frame={} bytes={}/{}",
+            self.role, self.phase, operation, class, frame.done, frame.total
+        ));
     }
 }
 
@@ -382,19 +550,105 @@ pub(super) fn is_frame_length_valid(kind: u8, size: u32) -> bool {
     size > 0 && usize::try_from(size).is_ok_and(|length| length <= limit)
 }
 
-fn check_io(cancelled: &AtomicBool, started: Instant) -> Result<(), String> {
+fn deadline_after(time: Duration) -> Result<Instant, String> {
+    Instant::now()
+        .checked_add(time)
+        .ok_or_else(|| "The multiplayer deadline overflowed".into())
+}
+
+fn check_cancelled(cancelled: &AtomicBool) -> Result<(), String> {
     if cancelled.load(Ordering::Acquire) {
         return Err("Local multiplayer cancelled".into());
-    }
-    if started.elapsed() >= FRAME_TIMEOUT {
-        return Err("The multiplayer connection stopped responding".into());
     }
     Ok(())
 }
 
+fn interrupted(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::Interrupted
+}
+
 fn retryable(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::Interrupted | io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-    )
+    // WSA_IO_PENDING (997) is not a nonblocking would-block result. A stream in
+    // that state must not be retried as if it had made no progress.
+    error.kind() == io::ErrorKind::WouldBlock && error.raw_os_error() != Some(997)
+}
+
+const fn frame_class(kind: u8) -> &'static str {
+    match kind {
+        CONTROL => "control",
+        DATA => "data",
+        BULK => "bulk",
+        LEVEL_SCENE => "level_scene",
+        _ => "unknown",
+    }
+}
+
+#[cfg(unix)]
+mod readiness {
+    use std::io;
+    use std::net::TcpStream;
+    use std::os::unix::io::AsRawFd as _;
+    use std::time::Duration;
+
+    pub(super) fn wait(stream: &TcpStream, write: bool, time: Duration) -> io::Result<bool> {
+        let timeout = i32::try_from(time.as_millis().max(1)).unwrap_or(i32::MAX);
+        let mut descriptor = libc::pollfd {
+            fd: stream.as_raw_fd(),
+            events: if write { libc::POLLOUT } else { libc::POLLIN },
+            revents: 0,
+        };
+        // SAFETY: `descriptor` is one initialized pollfd, owned by this call.
+        let result = unsafe { libc::poll(&raw mut descriptor, 1, timeout) };
+        match result {
+            -1 => Err(io::Error::last_os_error()),
+            _ => Ok(result > 0 && descriptor.revents != 0),
+        }
+    }
+}
+
+#[cfg(windows)]
+mod readiness {
+    use std::io;
+    use std::net::TcpStream;
+    use std::os::windows::io::AsRawSocket as _;
+    use std::time::Duration;
+
+    const POLLRDNORM: i16 = 0x0100;
+    const POLLWRNORM: i16 = 0x0010;
+
+    #[repr(C)]
+    struct PollFd {
+        socket: usize,
+        events: i16,
+        revents: i16,
+    }
+
+    #[link(name = "ws2_32")]
+    unsafe extern "system" {
+        fn WSAPoll(descriptors: *mut PollFd, count: u32, timeout: i32) -> i32;
+        fn WSAGetLastError() -> i32;
+    }
+
+    pub(super) fn wait(stream: &TcpStream, write: bool, time: Duration) -> io::Result<bool> {
+        let socket = usize::try_from(stream.as_raw_socket()).map_err(|error| {
+            io::Error::other(format!(
+                "The LAN socket handle did not fit a usize: {error}"
+            ))
+        })?;
+        let timeout = i32::try_from(time.as_millis().max(1)).unwrap_or(i32::MAX);
+        let mut descriptor = PollFd {
+            socket,
+            events: if write { POLLWRNORM } else { POLLRDNORM },
+            revents: 0,
+        };
+        // SAFETY: `descriptor` is initialized; the borrowed stream keeps the socket open.
+        let result = unsafe { WSAPoll(&raw mut descriptor, 1, timeout) };
+        match result {
+            -1 => {
+                // SAFETY: Reads the current thread's Winsock error after WSAPoll.
+                Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }))
+            }
+            _ => Ok(result > 0 && descriptor.revents != 0),
+        }
+    }
 }

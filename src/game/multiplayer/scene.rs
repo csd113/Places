@@ -15,6 +15,7 @@ use std::sync::Mutex;
 pub(super) struct SceneUpdate<T> {
     pub(super) member: String,
     pub(super) epoch: u32,
+    pub(super) host_epoch: u32,
     pub(super) scene: Box<T>,
 }
 
@@ -432,11 +433,11 @@ impl SceneActor {
 
     fn valid(&self) -> bool {
         text(&self.id, MAX_ID_BYTES)
-            && (self.model.is_empty() || text(&self.model, MAX_MODEL_BYTES))
+            && (self.model.is_empty() || resource(&self.model, MAX_MODEL_BYTES))
             && self
                 .texture
                 .as_deref()
-                .is_none_or(|texture| text(texture, MAX_MODEL_BYTES))
+                .is_none_or(|texture| resource(texture, MAX_MODEL_BYTES))
             && self.scale.is_finite()
             && (0.01..=100.0).contains(&self.scale)
             && self.transform.is_none_or(|(position, yaw)| {
@@ -613,12 +614,29 @@ impl LevelScene {
 pub(in crate::game) struct RemoteScene {
     pub(in crate::game) member: String,
     pub(in crate::game) epoch: u32,
+    pub(in crate::game) host_epoch: u32,
     pub(in crate::game) frames: Vec<EntityFrame>,
     pub(in crate::game) spawned: BTreeSet<String>,
+    pub(in crate::game) descriptors: std::collections::BTreeMap<String, RemoteActor>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::game) struct RemoteActor {
+    pub(in crate::game) model: String,
+    pub(in crate::game) texture: Option<String>,
+    pub(in crate::game) scale: f32,
 }
 
 fn text(value: &str, max: usize) -> bool {
     !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+}
+
+fn resource(value: &str, max: usize) -> bool {
+    text(value, max)
+        && !value.starts_with('/')
+        && !value.starts_with('\\')
+        && !value.contains("..")
+        && !value.contains('\\')
 }
 
 fn finite3(value: [f32; 3]) -> bool {

@@ -30,7 +30,7 @@ pub(in crate::game) struct MemberSight {
 }
 
 impl MemberSight {
-    pub(super) fn prepare(
+    pub(in crate::game) fn prepare(
         level: &LevelDef,
         lighting: &SharedLighting,
         targets: Vec<Interactable>,

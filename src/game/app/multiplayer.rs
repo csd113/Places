@@ -57,12 +57,13 @@ impl FrameLoop<'_> {
             .as_ref()
             .is_some_and(|session| session.role() == Role::Host)
         {
-            let graceful = matches!(self.ui_state.local_host_status, LocalHostStatus::Hosting(_));
+            let graceful = self.multiplayer.presence.peer.is_some();
             self.stop_local_session(graceful);
         }
         if was_hosting {
             self.shared_departed_guest();
             self.multiplayer.world.members.clear();
+            self.multiplayer.member_sights.clear();
         }
         self.ui_state.local_host_status = LocalHostStatus::Closed;
     }
@@ -125,13 +126,18 @@ impl FrameLoop<'_> {
             &self.settings.multiplayer_name,
             self.settings.player_colour,
         ) {
-            self.stop_local_host();
-            let message = format!("Local multiplayer stopped: {error}");
-            logging::warn(&message);
-            self.ui_state.local_host_status = LocalHostStatus::Stopped(message.clone());
-            // The ordinary modal error pager retains the complete diagnostic;
-            // the one-line session status would otherwise truncate it.
-            self.ui_state.set_status(message, true);
+            if self.multiplayer.session.is_some() {
+                logging::warn_once(
+                    "multiplayer-host-discovery",
+                    format!("[multiplayer] LAN discovery fault ignored while connected: {error}"),
+                );
+            } else {
+                self.stop_local_host();
+                let message = format!("Local multiplayer stopped: {error}");
+                logging::warn(&message);
+                self.ui_state.local_host_status = LocalHostStatus::Stopped(message.clone());
+                self.ui_state.set_status(message, true);
+            }
         }
         self.poll_join_session();
         self.refresh_local_games(now);

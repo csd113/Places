@@ -132,7 +132,7 @@ fn reconnect_baseline_retains_the_last_committed_prop_pose() -> Result<(), Strin
     let _accepted = member
         .motion(Role::Guest, 7, lease.version, moved, false)
         .ok_or("Motion refused")?;
-    assert_eq!(host.departed().len(), 1);
+    assert_eq!(host.departed("annex", 1).len(), 1);
     host.arrival("annex".into(), 2, None)?;
     let (_, epoch, frame) = host.outgoing().ok_or("Missing reconnect baseline")?;
     assert_eq!(epoch, 2);
@@ -215,30 +215,23 @@ fn horde_reset_and_rejoin_preserve_the_current_authoritative_run() -> Result<(),
         .ok_or("Invalid fixture time")?;
     host.arrival("annex".into(), 3, None)?;
     assert_eq!(host.outgoing_horde("different", 0, advanced, now)?, None);
-    let (epoch, old) = host
+    let (epoch, _old) = host
         .outgoing_horde("annex", 0, advanced, now)?
         .ok_or("Missing first Horde baseline")?;
     assert_eq!(epoch, 3);
     host.horde_state_sent(now);
     guest.ready = true;
-    assert!(guest.guest_can_play(false));
-    assert!(!guest.guest_can_play(true));
-    guest.accept_horde_state(old);
-    assert!(guest.guest_can_play(true));
+    assert!(guest.guest_can_play());
     assert_eq!(host.outgoing_horde("annex", 0, advanced, now)?, None);
 
     let (_, reset) = host
         .outgoing_horde("annex", 1, start, later)?
         .ok_or("Missing Horde reset baseline")?;
     host.horde_state_sent(later);
-    guest.accept_horde_state(reset);
-    guest.accept_horde_state(old);
-    assert_eq!(guest.horde_replica, Some(reset));
 
-    assert_eq!(host.departed(), []);
+    assert_eq!(host.departed("annex", 3), []);
     guest.reset_baseline();
-    assert_eq!(guest.horde_replica, None);
-    assert!(!guest.guest_can_play(true));
+    assert!(!guest.guest_can_play());
     host.arrival("annex".into(), 0, None)?;
     assert_eq!(
         host.outgoing_horde("annex", 1, start, later)?,
@@ -250,8 +243,5 @@ fn horde_reset_and_rejoin_preserve_the_current_authoritative_run() -> Result<(),
         .outgoing_horde("annex", 0, start, later)?
         .ok_or("Missing reloaded Horde baseline")?;
     assert_ne!(replacement, reset);
-    guest.accept_horde_state(replacement);
-    guest.accept_horde_state(reset);
-    assert_eq!(guest.horde_replica, Some(replacement));
     Ok(())
 }
