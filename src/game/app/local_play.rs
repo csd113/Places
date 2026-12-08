@@ -323,8 +323,13 @@ impl FrameLoop<'_> {
             .ok_or("The shared package revision is unavailable")?;
         let mut entry = loaded.entry.clone();
         member.clone_into(&mut entry.id);
-        let destination = revision.inspect_related(&entry.path, member)?;
-        Ok(Some(loading::Source::exact(entry, destination)))
+        let canonical = std::fs::canonicalize(&entry.path).map_err(|error| error.to_string())?;
+        let destination = revision.inspect_related(&canonical, member)?;
+        Ok(Some(loading::Source::exact_at(
+            entry,
+            destination,
+            canonical,
+        )))
     }
 
     pub(super) fn begin_local_travel(&mut self, member: &str, regroup: bool) {
