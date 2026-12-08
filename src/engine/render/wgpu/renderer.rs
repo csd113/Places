@@ -3711,6 +3711,15 @@ impl WgpuRenderer {
         self.characters.sync_ragdolls(world);
         cpu_trace_finish("ragdoll_pose", started);
     }
+    /// Exact placement and local skeleton while native physics owns a character.
+    #[must_use]
+    pub(crate) fn character_physical_pose(
+        &self,
+        id: &str,
+    ) -> Option<crate::engine::render::PhysicalCharacterPose<'_>> {
+        self.characters.physical_pose(id)
+    }
+
     /// Posed socket matrix for reusable physical item attachment.
     #[must_use]
     pub fn character_socket_transform(&self, id: &str, socket: &str) -> Option<glam::Mat4> {

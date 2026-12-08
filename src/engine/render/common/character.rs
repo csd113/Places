@@ -1328,6 +1328,51 @@ pub struct Character {
     previous_transform: Mat4,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum ReplicaRagdollPose {
+    Joints,
+    Bind,
+    Sample,
+}
+
+impl ReplicaRagdollPose {
+    fn from_frame(frame: &EntityFrame) -> Option<Self> {
+        let _rigid = frame.rigid_transform?;
+        let cue = frame.cue.as_ref()?;
+        if matches!(cue, PoseCue::Idle) {
+            Some(Self::Bind)
+        } else if matches!(cue, PoseCue::Articulated { name, progress, joints: _ }
+            if name == "ragdoll" && *progress == 0.0)
+        {
+            Some(Self::Joints)
+        } else if matches!(cue, PoseCue::Sample { name, progress }
+            if matches!(name.as_str(), "pose_stand" | "idle") && *progress == 0.0)
+        {
+            Some(Self::Sample)
+        } else {
+            None
+        }
+    }
+}
+
+struct ReplicaRagdollState {
+    original_transform: Mat4,
+    original_opacity: f32,
+    original_shadow_only: bool,
+    pose: ReplicaRagdollPose,
+    revision: Option<u64>,
+}
+
+pub struct PhysicalCharacterPose<'a> {
+    pub placement: Mat4,
+    pub joints: Option<Vec<crate::engine::entity::JointPose>>,
+    pub downed: (Vec3, Quat),
+    pub downed_clip: Option<&'a str>,
+    pub opacity: f32,
+    pub visible: bool,
+    pub shadow_only: bool,
+}
+
 impl Character {
     /// Stable birth identity; a despawn/reused script id cannot inherit marks.
     #[must_use]
@@ -1567,6 +1612,45 @@ impl Character {
         &self.animator
     }
 
+    fn physical_pose(&self) -> Option<PhysicalCharacterPose<'_>> {
+        if !self.ragdoll.is_physical() {
+            return None;
+        }
+        let (scale, orientation, origin) = self.transform.to_scale_rotation_translation();
+        let yaw = orientation.to_euler(glam::EulerRot::YXZ).0;
+        let downed_rotation =
+            Quat::from_rotation_y(yaw).mul_quat(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2));
+        let downed_bounds = transform_bounds(
+            &self.bind_bounds,
+            &Mat4::from_scale_rotation_translation(scale, downed_rotation, Vec3::ZERO),
+        );
+        let resting_anchor = |bounds: Aabb| {
+            let [x, _, z] = bounds.centre();
+            let [_, floor, _] = bounds.min;
+            Vec3::new(x, floor, z)
+        };
+        let downed_position = if self.world_bounds.is_empty() || downed_bounds.is_empty() {
+            origin
+        } else {
+            resting_anchor(downed_bounds).mul_add(Vec3::NEG_ONE, resting_anchor(self.world_bounds))
+        };
+        let clips = &self.animator.named;
+        let downed_clip = clips
+            .iter()
+            .find(|(name, _)| name == "pose_stand")
+            .or_else(|| clips.iter().find(|(name, _)| name == "idle"))
+            .map(|(name, _)| name.as_str());
+        Some(PhysicalCharacterPose {
+            placement: self.transform,
+            joints: self.animator.physical_joint_pose(),
+            downed: (downed_position, downed_rotation.normalize()),
+            downed_clip,
+            opacity: self.opacity(),
+            visible: self.runtime_visible,
+            shadow_only: self.shadow_only(),
+        })
+    }
+
     /// Moves the character to a live base position and yaw (radians).
     ///
     /// The yaw is radians with `0` facing world `+Z`, the same unit
@@ -1781,6 +1865,11 @@ impl CharacterScene {
             .iter()
             .chain(self.runtime.iter())
             .find(|character| character.instance_id.as_deref() == Some(instance_id))
+    }
+
+    /// A live physical placement and its exact local skeleton, when physics owns it.
+    pub(crate) fn physical_pose(&self, instance_id: &str) -> Option<PhysicalCharacterPose<'_>> {
+        self.character(instance_id)?.physical_pose()
     }
 
     pub(crate) fn fit_feltling_bell_reach(
@@ -2893,7 +2982,14 @@ impl CharacterScene {
                 && rotation.is_finite()
                 && (rotation.length_squared() - 1.0).abs() <= 0.001
             {
-                character.set_oriented_pose(position, rotation);
+                let transform = Mat4::from_scale_rotation_translation(
+                    Vec3::splat(character.scale),
+                    rotation,
+                    position,
+                );
+                if character.transform != transform {
+                    character.set_oriented_pose(position, rotation);
+                }
             }
             return;
         }
@@ -2942,6 +3038,7 @@ impl CharacterScene {
         delta_seconds: f32,
         frames: &[EntityFrame],
     ) -> bool {
+        let previous_ragdoll = character.animator.replica_ragdoll.take();
         if matches!(character.ragdoll, RagdollState::Animated) && delta_seconds > 0.0 {
             character
                 .pose_history
@@ -2953,57 +3050,52 @@ impl CharacterScene {
             .runtime_frame_delta
             .take()
             .unwrap_or(delta_seconds);
-        let previous_position = character.transform.w_axis.truncate();
         let frame = character
             .instance_id
             .as_deref()
             .and_then(|target_id| frames.iter().find(|frame| frame.instance_id == target_id));
+        let replica_pose = frame.and_then(ReplicaRagdollPose::from_frame);
+        let handed_back = replica_pose.is_none()
+            && !character.ragdoll.is_physical()
+            && previous_ragdoll.is_some();
+        if let Some(previous) = previous_ragdoll.as_ref().filter(|_| handed_back) {
+            Self::release_replica_ragdoll(character, previous);
+        }
+        let previous_position = character.transform.w_axis.truncate();
         if let Some(entity_frame) = frame {
+            let replica = replica_pose.map(|pose| {
+                let original = ReplicaRagdollState {
+                    original_transform: character.transform,
+                    original_opacity: character.opacity,
+                    original_shadow_only: character.shadow_only,
+                    pose,
+                    revision: None,
+                };
+                (pose, previous_ragdoll.unwrap_or(original))
+            });
             // Visibility/coverage never chooses the animation driver.
             character.set_opacity(entity_frame.opacity);
             character.shadow_only = entity_frame.shadow_only;
             if character.ragdoll.is_physical() {
                 return false;
             }
+            let previous_transform = character.transform;
             Self::apply_frame_transform(character, entity_frame);
+            let rigid_moved =
+                entity_frame.rigid_transform.is_some() && character.transform != previous_transform;
             if let Some(balloon) = entity_frame.balloon {
                 return character.set_balloon_pose(balloon);
             }
             if let Some(cue) = entity_frame.cue.as_ref() {
-                let base_changed = character.animator.update_cued(animation_delta, cue);
-                let posed = Self::apply_conversation_gaze(character, entity_frame.head_target);
-                let drawn = character
-                    .animator
-                    .set_zombie_motion(cue, base_changed || posed);
-                let changed = base_changed || posed || drawn;
-                if changed
-                    && matches!(
-                        cue,
-                        PoseCue::Sample {
-                            name: _,
-                            progress: _
-                        } | PoseCue::Articulated {
-                            name: _,
-                            progress: _,
-                            joints: _
-                        } | PoseCue::SampleBlend {
-                            name: _,
-                            progress: _,
-                            from: _,
-                            from_progress: _,
-                            weight: _
-                        }
-                    )
-                {
-                    let (local_bounds, world_bounds) = character.posed_bounds_pair();
-                    character.world_bounds = world_bounds;
-                    if character.lighting_local_bounds != local_bounds {
-                        character.lighting_local_bounds = local_bounds;
-                        character.lighting_local_centre = Vec3::from_array(local_bounds.centre());
-                        character.spatial_key = None;
-                    }
-                }
-                return changed;
+                let changed = Self::advance_frame_pose(
+                    character,
+                    entity_frame,
+                    cue,
+                    animation_delta,
+                    replica,
+                    rigid_moved,
+                );
+                return changed || handed_back;
             }
         }
         if character.ragdoll.is_physical() {
@@ -3015,7 +3107,7 @@ impl CharacterScene {
             if character.animator.take_cue_finished() {
                 character.runtime_one_shot = None;
             }
-            return changed || cleared;
+            return changed || cleared || handed_back;
         }
         let changed = if let Some(locomotion) = character.runtime_locomotion {
             if character.animator.is_rigid() {
@@ -3039,7 +3131,89 @@ impl CharacterScene {
                 actor_locomotion(displacement, animation_delta),
             )
         };
-        changed || cleared
+        changed || cleared || handed_back
+    }
+
+    fn release_replica_ragdoll(character: &mut Character, previous: &ReplicaRagdollState) {
+        character.transform = previous.original_transform;
+        character.set_opacity(previous.original_opacity);
+        character.shadow_only = previous.original_shadow_only;
+        character.animator.restore_bind_pose();
+        character.world_bounds = character_bounds(character.bind_bounds, &character.transform);
+        character.lighting_local_bounds = character.bind_bounds;
+        character.lighting_local_centre = Vec3::from_array(character.bind_bounds.centre());
+        character.spatial_key = None;
+    }
+
+    fn advance_frame_pose(
+        character: &mut Character,
+        entity_frame: &EntityFrame,
+        cue: &PoseCue,
+        animation_delta: f32,
+        replica: Option<(ReplicaRagdollPose, ReplicaRagdollState)>,
+        rigid_moved: bool,
+    ) -> bool {
+        let replica_pose = replica.as_ref().map(|(pose, _)| *pose);
+        let repeated = replica.as_ref().is_some_and(|(pose, previous)| {
+            previous.pose == *pose && previous.revision == Some(character.animator.revision)
+        });
+        let base_changed = match replica_pose {
+            Some(ReplicaRagdollPose::Bind) if !repeated => {
+                character.animator.restore_bind_pose();
+                true
+            }
+            Some(ReplicaRagdollPose::Bind) => false,
+            Some(ReplicaRagdollPose::Joints)
+                if repeated
+                    && character
+                        .animator
+                        .matches_articulated_cue(Some(cue), "ragdoll", 0.0) =>
+            {
+                false
+            }
+            Some(ReplicaRagdollPose::Joints | ReplicaRagdollPose::Sample) | None => {
+                character.animator.update_cued(animation_delta, cue)
+            }
+        };
+        let posed = Self::apply_conversation_gaze(character, entity_frame.head_target);
+        let drawn = character
+            .animator
+            .set_zombie_motion(cue, base_changed || posed);
+        let changed = base_changed || posed || drawn;
+        character.animator.replica_ragdoll = replica.map(|(pose, mut state)| {
+            state.pose = pose;
+            state.revision = Some(character.animator.revision);
+            state
+        });
+        if (changed || rigid_moved)
+            && (replica_pose == Some(ReplicaRagdollPose::Bind)
+                || matches!(
+                    cue,
+                    PoseCue::Sample {
+                        name: _,
+                        progress: _
+                    } | PoseCue::Articulated {
+                        name: _,
+                        progress: _,
+                        joints: _
+                    } | PoseCue::SampleBlend {
+                        name: _,
+                        progress: _,
+                        from: _,
+                        from_progress: _,
+                        weight: _
+                    }
+                ))
+        {
+            let (local_bounds, world_bounds) = character.posed_bounds_pair();
+            character.world_bounds = world_bounds;
+            if character.lighting_local_bounds != local_bounds {
+                character.lighting_local_bounds = local_bounds;
+                character.lighting_local_centre = Vec3::from_array(local_bounds.centre());
+                character.spatial_key = None;
+            }
+        }
+        changed
     }
 }
 
@@ -3290,6 +3464,7 @@ pub struct CharacterAnimator {
     /// Playback metadata can survive a blend or restored physical pose. Only
     /// an untouched authored sample may satisfy the exact clip/time cache.
     authored_sample: Option<(usize, u32)>,
+    replica_ragdoll: Option<ReplicaRagdollState>,
     /// Seconds into a cue's crossfade from the displayed pose retained in
     /// `clip_b` and `morph_b`; `None` once the pose has settled.
     cue_fade: Option<f32>,
@@ -3701,6 +3876,7 @@ impl CharacterAnimator {
             named,
             cue: None,
             authored_sample: None,
+            replica_ragdoll: None,
             cue_fade: None,
             cue_needs_sample: false,
             cue_finished: false,
@@ -4198,6 +4374,58 @@ impl CharacterAnimator {
                 scale: p.scale,
             })
             .collect()
+    }
+
+    /// Rebuilds the local pose represented by physics-written global bones.
+    fn physical_joint_pose(&self) -> Option<Vec<crate::engine::entity::JointPose>> {
+        if self.rig.nodes.len() > crate::engine::level::MAX_PROP_JOINTS {
+            return None;
+        }
+        let mut pose = Vec::with_capacity(self.rig.nodes.len());
+        for index in 0..self.rig.nodes.len() {
+            let global = *self.node_globals.get(index)?;
+            let local = if let Some(parent_index) = *self.rig.parent.get(index)? {
+                let parent_global = self.node_globals.get(usize::from(parent_index))?;
+                if !parent_global.is_finite() || parent_global.determinant() <= 0.0 {
+                    return None;
+                }
+                parent_global.inverse().mul_mat4(&global)
+            } else {
+                global
+            };
+            if !local.is_finite() || local.determinant() <= 0.0 {
+                return None;
+            }
+            let (scale, rotation, translation) = local.to_scale_rotation_translation();
+            let joint = crate::engine::entity::JointPose {
+                translation,
+                rotation: rotation.normalize(),
+                scale,
+            };
+            if !joint.is_valid()
+                || !local.abs_diff_eq(
+                    Mat4::from_scale_rotation_translation(scale, joint.rotation, translation),
+                    0.001,
+                )
+            {
+                return None;
+            }
+            pose.push(joint);
+        }
+        (!pose.is_empty()).then_some(pose)
+    }
+
+    fn restore_bind_pose(&mut self) {
+        for (local, node) in self.pose.iter_mut().zip(&self.rig.nodes) {
+            *local = LocalTrs::from_node(node);
+        }
+        self.morphs.clone_from(&self.morph_defaults);
+        self.cue = None;
+        self.authored_sample = None;
+        self.cue_fade = None;
+        self.compose_globals();
+        self.compute_deltas();
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Tests the exact gameplay-owned pose without copying the local joints.
