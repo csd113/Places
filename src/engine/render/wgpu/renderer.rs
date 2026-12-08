@@ -3571,6 +3571,11 @@ impl WgpuRenderer {
         self.characters.runtime_character(instance_id).is_some()
     }
 
+    #[must_use]
+    pub fn admits_runtime_character_asset(&self, model: &str) -> bool {
+        self.prop_catalog.get(model).model.is_some()
+    }
+
     /// Removes a runtime actor; true when one existed.
     ///
     /// The GPU side is rebuilt by the next [`Self::sync_characters`].

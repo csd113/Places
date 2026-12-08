@@ -578,7 +578,6 @@ pub(in crate::game) struct SharedWorld {
     pub(in crate::game) released: BTreeSet<(u64, u32)>,
     frames: VecDeque<WorldFrame>,
     horde_host: horde::HostRun,
-    horde_replica: Option<horde::State>,
 }
 
 impl SharedWorld {
@@ -605,12 +604,15 @@ impl SharedWorld {
         Ok(())
     }
 
-    pub(in crate::game) fn departed(&mut self) -> Vec<SharedItem> {
+    pub(in crate::game) fn departed(&mut self, member: &str, epoch: u32) -> Vec<SharedItem> {
+        if self.guest.as_deref() != Some(member) || self.guest_epoch != epoch {
+            return Vec::new();
+        }
         self.frames.clear();
         self.guest_sight = None;
         self.guest
             .take()
-            .and_then(|member| self.members.get_mut(&member))
+            .and_then(|target| self.members.get_mut(&target))
             .map_or_else(Vec::new, MemberWorld::reclaim_guest)
     }
 
@@ -675,12 +677,8 @@ impl SharedWorld {
         self.horde_host.replace_live_world();
     }
 
-    pub(in crate::game) fn accept_horde_state(&mut self, state: horde::State) {
-        state.accept(&mut self.horde_replica);
-    }
-
-    pub(in crate::game) const fn guest_can_play(&self, horde: bool) -> bool {
-        self.ready && (!horde || self.horde_replica.is_some())
+    pub(in crate::game) const fn guest_can_play(&self) -> bool {
+        self.ready
     }
 
     pub(in crate::game) fn reset_baseline(&mut self) {
@@ -689,7 +687,6 @@ impl SharedWorld {
         self.seen_items.clear();
         self.seen_lights.clear();
         self.released.clear();
-        self.horde_replica = None;
     }
 
     pub(in crate::game) fn validate_frame(
