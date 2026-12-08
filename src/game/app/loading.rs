@@ -77,7 +77,7 @@ impl Phase {
 #[derive(Clone, Debug)]
 pub struct SourceIdentity {
     revision: Option<PackageRevision>,
-    exact: bool,
+    exact_path: Option<PathBuf>,
 }
 
 impl SourceIdentity {
@@ -86,19 +86,27 @@ impl SourceIdentity {
             revision: PackageRevision::inspect_entry(entry)
                 .ok()
                 .map(|(revision, _)| revision),
-            exact: false,
+            exact_path: None,
         }
     }
 
     fn matches(&self, other: &Self) -> bool {
-        self.revision
-            .as_ref()
-            .zip(other.revision.as_ref())
-            .is_some_and(|(left, right)| left.allows_reuse(right))
+        self.exact_path == other.exact_path
+            && self
+                .revision
+                .as_ref()
+                .zip(other.revision.as_ref())
+                .is_some_and(|(left, right)| {
+                    if self.exact_path.is_some() {
+                        left == right
+                    } else {
+                        left.allows_reuse(right)
+                    }
+                })
     }
 
     fn check_revision(&self, revision: &PackageRevision) -> Result<(), String> {
-        if self.exact && self.revision.as_ref() != Some(revision) {
+        if self.exact_path.is_some() && self.revision.as_ref() != Some(revision) {
             return Err("Map package changed before preparation; select the level again".into());
         }
         Ok(())
@@ -124,12 +132,21 @@ impl Source {
         Self::Entry(entry, identity)
     }
 
-    pub(super) const fn exact(entry: LevelEntry, revision: PackageRevision) -> Self {
+    pub(super) fn exact(entry: LevelEntry, revision: PackageRevision) -> Self {
+        let canonical = entry.path.clone();
+        Self::exact_at(entry, revision, canonical)
+    }
+
+    pub(super) const fn exact_at(
+        entry: LevelEntry,
+        revision: PackageRevision,
+        canonical: PathBuf,
+    ) -> Self {
         Self::Entry(
             entry,
             SourceIdentity {
                 revision: Some(revision),
-                exact: true,
+                exact_path: Some(canonical),
             },
         )
     }
@@ -141,7 +158,7 @@ impl Source {
         revision: &PackageRevision,
     ) -> bool {
         matches!(self, Self::Entry(entry, identity) if
-            identity.exact && identity.revision.as_ref() == Some(revision)
+            identity.exact_path.as_deref() == Some(path) && identity.revision.as_ref() == Some(revision)
                 && entry.path == path && entry.id == level)
     }
 
@@ -809,7 +826,11 @@ fn prepare_world(
         Source::Entry(mut entry, identity) => {
             let canonical =
                 std::fs::canonicalize(&entry.path).map_err(|problem| problem.to_string())?;
-            if identity.exact && canonical != entry.path {
+            if identity
+                .exact_path
+                .as_ref()
+                .is_some_and(|expected| *expected != canonical)
+            {
                 return Err(
                     "Checkpoint installation changed before preparation; select the level again"
                         .into(),
