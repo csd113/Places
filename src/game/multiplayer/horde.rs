@@ -35,12 +35,6 @@ impl State {
             && self.defeated <= self.total
     }
 
-    pub(super) fn accept(self, replica: &mut Option<Self>) {
-        if replica.is_none_or(|current| self.run >= current.run) {
-            *replica = Some(self);
-        }
-    }
-
     pub(in crate::game) const fn run(self) -> NonZeroU64 {
         self.run
     }

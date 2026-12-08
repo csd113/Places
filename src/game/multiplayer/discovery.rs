@@ -96,10 +96,23 @@ pub(super) struct Incoming {
 }
 
 impl Incoming {
-    pub(super) fn stream(&self) -> io::Result<TcpStream> {
-        self.stream.try_clone()
+    pub(super) fn into_parts(self) -> (TcpStream, IncomingClaim) {
+        (
+            self.stream,
+            IncomingClaim {
+                source: self.source,
+                tickets: self.tickets,
+            },
+        )
     }
+}
 
+pub(super) struct IncomingClaim {
+    source: Ipv4Addr,
+    tickets: Arc<Mutex<Tickets>>,
+}
+
+impl IncomingClaim {
     pub(super) fn claim(&self, invitation: Invitation) -> bool {
         let Ok(mut tickets) = self.tickets.lock() else {
             return false;
@@ -367,7 +380,12 @@ impl Discovery {
             last_nearby_probe: None,
             last_poll: None,
         };
-        discovery.send_probe()?;
+        if let Err(error) = discovery.send_probe() {
+            crate::engine::logging::warn_once(
+                "multiplayer-discovery-send",
+                format!("[multiplayer] LAN discovery multicast send failed: {error}"),
+            );
+        }
         Ok(discovery)
     }
 
@@ -465,7 +483,10 @@ impl Discovery {
             && !ignored_unicast_error(&error)
             && error.kind() != io::ErrorKind::WouldBlock
         {
-            return Err(error);
+            crate::engine::logging::warn_once(
+                "multiplayer-discovery-send",
+                format!("[multiplayer] LAN discovery probe failed: {error}; trying direct probes"),
+            );
         }
         self.probe_nearby(now, games.iter().any(LocalGame::joinable));
         Ok(fast || self.nearby_in_progress())

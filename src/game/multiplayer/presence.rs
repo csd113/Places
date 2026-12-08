@@ -77,6 +77,10 @@ impl Presence {
         self.avatar.is_some()
     }
 
+    pub(in crate::game) fn source(&self) -> Option<&super::package::SourceMap> {
+        self.peer.as_ref().map(|peer| &peer.source)
+    }
+
     pub(in crate::game) fn matches_world(&self, path: &Path, revision: &PackageRevision) -> bool {
         self.peer.as_ref().is_some_and(|peer| {
             peer.source.entry.path == path && peer.source.revision.same_archive(revision)

@@ -3,9 +3,11 @@
 use super::{AppState, FrameLoop, LoadIntent, MenuNavEvent, loading};
 use crate::engine::logging;
 use crate::game::multiplayer::{
-    Command, DownloadRetention, EndReason, JoinedArchive, ReadyPackage, Role, Session, SessionEvent,
+    Command, DownloadRetention, EndReason, INITIAL_WORLD_TIMEOUT, JoinPhase, JoinedArchive,
+    ReadyPackage, Role, Session, SessionEvent,
 };
 use crate::game::ui::{JoinDialog, JoinStage, LocalHostStatus};
+use std::time::Instant;
 
 impl FrameLoop<'_> {
     pub(super) fn start_local_join(&mut self) {
@@ -66,6 +68,9 @@ impl FrameLoop<'_> {
         };
         let confirmed = offer.clone();
         let retention = DownloadRetention::from_preference(self.settings.keep_downloaded_maps);
+        if let Some(join) = &mut self.multiplayer.join {
+            join.phase = JoinPhase::Downloading;
+        }
         match self.session_request(Command::Download(retention)) {
             Ok(()) => self.show_join_stage(JoinStage::Downloading {
                 offer: confirmed,
@@ -91,6 +96,7 @@ impl FrameLoop<'_> {
             .as_ref()
             .is_some_and(|join| matches!(join.stage, JoinStage::AwaitingHost));
         self.stop_local_session(false);
+        self.multiplayer.join = None;
         self.ui_state.local_games.join = None;
         if matches!(self.ui_state.local_host_status, LocalHostStatus::Joining) {
             self.ui_state.local_host_status = LocalHostStatus::Closed;
@@ -122,6 +128,8 @@ impl FrameLoop<'_> {
             session.stop(graceful);
             self.shared_link_closed(role);
         }
+        self.multiplayer.join = None;
+        self.cancel_member_preparation();
         self.clear_remote_scene();
         self.retire_player_wave();
         self.multiplayer.presence.clear(self.renderer);
@@ -176,106 +184,144 @@ impl FrameLoop<'_> {
             let Some(event) = active.poll() else { break };
             self.apply_join_event(event, active.role(), active.stopping());
         }
-        if let Some((member, epoch, scene)) = self
+        if let Err(error) = self.poll_shared_member() {
+            self.local_gameplay_error(error);
+        }
+        if let Some((member, epoch, host_epoch, scene)) = self
             .multiplayer
             .session
             .as_ref()
             .and_then(Session::take_peer_scene)
         {
-            self.apply_local_level_scene(&member, epoch, &scene);
+            self.apply_local_level_scene(&member, epoch, host_epoch, &scene);
         }
         self.poll_local_horde();
         if self.is_local_guest() {
             self.shared_guest_ready();
         }
+        self.sync_local_join_status();
+        if self
+            .multiplayer
+            .join
+            .as_ref()
+            .and_then(|join| join.world_deadline)
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            self.local_gameplay_error(
+                "The local host did not deliver the initial world state in time.".into(),
+            );
+        }
+    }
+
+    fn sync_local_join_status(&mut self) {
+        let Some(join) = &self.multiplayer.join else {
+            return;
+        };
+        if join.phase == JoinPhase::Playing
+            || !self
+                .multiplayer
+                .session
+                .as_ref()
+                .is_some_and(|session| session.role() == Role::Guest && !session.stopping())
+        {
+            return;
+        }
+        self.ui_state.local_host_status = LocalHostStatus::Joining;
     }
 
     fn apply_join_event(&mut self, event: SessionEvent, role: Role, stopping: bool) {
+        if stopping {
+            if let SessionEvent::Ended(result) = event {
+                self.local_session_ended(role, true, result);
+            }
+            return;
+        }
         match event {
-            SessionEvent::Ended(result) => self.local_session_ended(role, stopping, result),
-            SessionEvent::Consent(offer) if !stopping => {
+            SessionEvent::Ended(result) => self.local_session_ended(role, false, result),
+            SessionEvent::Consent(offer) => {
+                if let Some(join) = &mut self.multiplayer.join {
+                    join.phase = JoinPhase::Consent;
+                }
                 let retention =
                     DownloadRetention::from_preference(self.settings.keep_downloaded_maps);
                 self.show_join_stage(JoinStage::Consent { offer, retention });
             }
-            SessionEvent::Verifying if !stopping => self.show_join_stage(JoinStage::Verifying),
-            SessionEvent::Package(package) if !stopping => self.load_join_package(*package),
-            SessionEvent::Connected(peer) if !stopping => {
+            SessionEvent::Verifying => {
+                if let Some(join) = &mut self.multiplayer.join {
+                    join.phase = JoinPhase::Verifying;
+                }
+                self.show_join_stage(JoinStage::Verifying);
+            }
+            SessionEvent::Package(package) => {
+                if let Some(join) = &mut self.multiplayer.join {
+                    join.phase = JoinPhase::Loading;
+                }
+                self.load_join_package(*package);
+            }
+            SessionEvent::Connected(peer) => {
                 self.retire_player_wave();
                 let name = peer.name.clone();
                 self.multiplayer.presence.peer = Some(peer);
+                if let Some(join) = &mut self.multiplayer.join {
+                    join.phase = JoinPhase::AwaitingWorld;
+                    join.world_deadline = Instant::now().checked_add(INITIAL_WORLD_TIMEOUT);
+                }
                 if role == Role::Host {
                     self.ui_state.local_host_status = LocalHostStatus::Hosting(name);
                     logging::info("[multiplayer] local guest joined");
                     self.trace_world("multiplayer_connected");
                 }
             }
-            SessionEvent::Chat(text) if !stopping => {
+            SessionEvent::Chat(text) => {
                 self.multiplayer.presence.chat_received(&text);
                 self.trace_world("multiplayer_chat_received");
             }
-            SessionEvent::Regroup(member) if !stopping => {
+            SessionEvent::Regroup(member) => {
                 self.apply_local_regroup(member.as_deref());
             }
-            SessionEvent::WorldIntent { member, intent } if !stopping => {
+            SessionEvent::WorldIntent {
+                member,
+                epoch,
+                intent,
+            } if self.multiplayer.world.guest_epoch() == Some(epoch) => {
                 self.apply_shared_intent(&member, intent);
             }
             SessionEvent::WorldState {
                 member,
                 epoch,
                 frame,
-            } if !stopping => {
+            } => {
                 self.apply_shared_frame(member, epoch, frame);
             }
-            SessionEvent::WorldEntered {
-                member,
-                epoch,
-                layout,
-                sight,
-            } if !stopping => {
-                match self
-                    .multiplayer
-                    .world
-                    .arrival(member, epoch, layout.map(|world| *world))
-                {
-                    Ok(()) => self.multiplayer.world.guest_sight = Some(sight),
-                    Err(error) => self.local_gameplay_error(error),
-                }
+            SessionEvent::WorldEntered { member, epoch } => {
+                self.shared_member_entered(member, epoch);
             }
-            SessionEvent::WorldDeparted if !stopping => match role {
-                Role::Host => self.shared_departed_guest(),
+            SessionEvent::WorldDeparted { member, epoch } => match role {
+                Role::Host => self.shared_departed_guest_visit(&member, epoch),
                 Role::Guest => {
-                    self.clear_remote_scene();
-                    self.game.release_replica_lifts();
+                    let previous_visits_cleared = self.clear_remote_scene_visit(&member, epoch);
+                    if previous_visits_cleared || self.multiplayer.remote_scene.is_none() {
+                        self.game.release_replica_lifts();
+                    }
                 }
             },
-            SessionEvent::HordeIntent { member, intent } if !stopping => {
-                self.multiplayer.horde_actions.push_back((member, intent));
+            SessionEvent::HordeIntent {
+                member,
+                epoch,
+                intent,
+            } if self.multiplayer.world.guest_epoch() == Some(epoch) => {
+                self.multiplayer
+                    .horde_actions
+                    .push_back((member, epoch, intent));
             }
-            SessionEvent::Consent(_)
-            | SessionEvent::Verifying
-            | SessionEvent::Package(_)
-            | SessionEvent::Connected(_)
-            | SessionEvent::Chat(_)
-            | SessionEvent::Regroup(_)
-            | SessionEvent::WorldIntent {
+            SessionEvent::WorldIntent {
                 member: _,
+                epoch: _,
                 intent: _,
             }
-            | SessionEvent::WorldState {
-                member: _,
-                epoch: _,
-                frame: _,
-            }
-            | SessionEvent::WorldEntered {
-                member: _,
-                epoch: _,
-                layout: _,
-                sight: _,
-            }
-            | SessionEvent::WorldDeparted
             | SessionEvent::HordeIntent {
                 member: _,
+                epoch: _,
                 intent: _,
             } => {}
         }
@@ -313,6 +359,10 @@ impl FrameLoop<'_> {
             self.close_local_games();
             self.game.set_app_state(AppState::Paused);
             self.show_join_stage(JoinStage::AwaitingHost);
+            if let Some(join) = &mut self.multiplayer.join {
+                join.phase = JoinPhase::AwaitingWorld;
+                join.world_deadline = Instant::now().checked_add(INITIAL_WORLD_TIMEOUT);
+            }
             let ready = self.session_request(Command::Ready);
             if let Some((_, package)) = verified_package {
                 drop(package.guard);
@@ -338,6 +388,8 @@ impl FrameLoop<'_> {
         result: Result<EndReason, String>,
     ) {
         self.multiplayer.session = None;
+        self.multiplayer.join = None;
+        self.cancel_member_preparation();
         self.retire_player_wave();
         self.clear_remote_scene();
         self.shared_link_closed(role);
@@ -391,22 +443,10 @@ impl FrameLoop<'_> {
 
     pub(super) fn shared_guest_ready(&mut self) {
         let horde = self.game.entities().has_horde();
-        if !matches!(self.ui_state.local_host_status, LocalHostStatus::Joining)
-            || !self.multiplayer.world.guest_can_play(horde)
-            || (!horde
-                && !self.shared_live_member().is_some_and(|member| {
-                    let host_here = self
-                        .multiplayer
-                        .session
-                        .as_ref()
-                        .and_then(Session::peer_visit)
-                        .is_some_and(|visit| visit.is_here(member));
-                    !host_here
-                        || self.multiplayer.remote_scene.as_ref().is_some_and(|scene| {
-                            scene.member == member
-                                && scene.epoch == self.multiplayer.world.local_epoch
-                        })
-                }))
+        if !self.multiplayer.join_waiting_for_world()
+            || !self.multiplayer.world.guest_can_play()
+            || (horde && self.multiplayer.horde_scene.is_none())
+            || (!horde && !self.initial_scene_ready())
         {
             return;
         }
@@ -419,9 +459,31 @@ impl FrameLoop<'_> {
         {
             self.close_local_games();
             self.goto(AppState::Playing);
+            if let Some(join) = &mut self.multiplayer.join {
+                join.phase = JoinPhase::Playing;
+                join.world_deadline = None;
+            }
             self.ui_state.local_host_status = LocalHostStatus::Guest(name);
             self.trace_world("multiplayer_connected");
         }
+    }
+
+    fn initial_scene_ready(&self) -> bool {
+        self.shared_live_member()
+            .zip(
+                self.multiplayer
+                    .session
+                    .as_ref()
+                    .and_then(Session::peer_visit),
+            )
+            .is_some_and(|(member, visit)| {
+                !visit.is_here(member)
+                    || self.multiplayer.remote_scene.as_ref().is_some_and(|scene| {
+                        scene.member == member
+                            && scene.epoch == self.multiplayer.world.local_epoch
+                            && visit.matches(member, scene.host_epoch)
+                    })
+            })
     }
 
     pub(super) fn local_gameplay_error(&mut self, error: String) {
@@ -436,6 +498,7 @@ impl FrameLoop<'_> {
     }
 
     fn local_guest_offline(&mut self, notice: String, error: bool) {
+        self.multiplayer.join = None;
         self.close_local_games();
         // A joiner's world is session-owned even when its package happens to
         // exist locally. Always return to a fully usable menu rather than a
@@ -501,6 +564,8 @@ impl FrameLoop<'_> {
 
     pub(super) fn release_local_download_owners(&mut self) {
         self.multiplayer.session = None;
+        self.multiplayer.join = None;
+        self.cancel_member_preparation();
         self.multiplayer.pending_join = None;
         self.multiplayer.joined_archive = None;
     }

@@ -1473,6 +1473,12 @@ impl FrameLoop<'_> {
                 .filter(|(loaded, remote)| {
                     remote.member == loaded.entry.id
                         && remote.epoch == self.multiplayer.world.local_epoch
+                        && self
+                            .multiplayer
+                            .session
+                            .as_ref()
+                            .and_then(game::multiplayer::Session::peer_visit)
+                            .is_some_and(|visit| visit.matches(&remote.member, remote.host_epoch))
                 })
                 .map(|(_, remote)| remote.frames.as_slice())
         } else {
