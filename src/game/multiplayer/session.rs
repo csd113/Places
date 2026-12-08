@@ -42,11 +42,9 @@ pub(in crate::game) enum Role {
     Guest,
 }
 
-#[derive(PartialEq)]
 pub(in crate::game) enum Command {
     Download(DownloadRetention),
     Ready,
-    Leave,
     Travel {
         member: String,
         regroup: bool,
@@ -146,6 +144,7 @@ pub(in crate::game) struct Session {
     horde_scenes: Arc<Scenes<Scene>>,
     level_scenes: Arc<Scenes<LevelScene>>,
     cancelled: Arc<AtomicBool>,
+    leave_requested: Arc<AtomicBool>,
     progress: Arc<AtomicU64>,
     thread: Option<JoinHandle<()>>,
     stopping: bool,
@@ -186,6 +185,7 @@ impl Session {
         let (updates, events) = mpsc::sync_channel(RELIABLE_EVENTS);
         let (world_updates, world_events) = mpsc::sync_channel(WORLD_EVENTS);
         let cancelled = Arc::new(AtomicBool::new(false));
+        let leave_requested = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(AtomicU64::new(0));
         let poses = Arc::new(active::Poses::default());
         let waves = Arc::new(Mailbox::default());
@@ -195,6 +195,7 @@ impl Session {
         let pending_events = Arc::new(Mutex::new(PendingEvents::default()));
         let worker = Worker {
             cancelled: Arc::clone(&cancelled),
+            leave_requested: Arc::clone(&leave_requested),
             progress: Arc::clone(&progress),
             poses: Arc::clone(&poses),
             waves: Arc::clone(&waves),
@@ -232,6 +233,7 @@ impl Session {
             horde_scenes,
             level_scenes,
             cancelled,
+            leave_requested,
             progress,
             thread: Some(thread),
             stopping: false,
@@ -347,6 +349,15 @@ impl Session {
         self.poses.peer(member)
     }
 
+    pub(in crate::game) fn peer_pose_for_action(
+        &self,
+        member: &str,
+        epoch: u32,
+        aim: super::shared_world::Aim,
+    ) -> Option<PeerPose> {
+        self.poses.peer_for_action(member, epoch, aim)
+    }
+
     pub(in crate::game) fn peer_visit(&self) -> Option<PeerVisit> {
         self.poses.visit.lock().ok()?.clone()
     }
@@ -396,7 +407,9 @@ impl Session {
     pub(in crate::game) fn stop(&mut self, graceful: bool) {
         self.stopping = true;
         self.waves.depart();
-        if !graceful || self.request(Command::Leave).is_err() {
+        if graceful {
+            self.leave_requested.store(true, Ordering::Release);
+        } else {
             self.cancelled.store(true, Ordering::Release);
         }
     }
@@ -415,6 +428,7 @@ impl Drop for Session {
 
 struct Worker {
     cancelled: Arc<AtomicBool>,
+    leave_requested: Arc<AtomicBool>,
     progress: Arc<AtomicU64>,
     poses: Arc<active::Poses>,
     waves: Arc<Mailbox>,
@@ -638,15 +652,19 @@ impl Worker {
         };
         offer.validate()?;
         connection.set_phase("lookup");
-        let package = self.guest_package(&mut connection, &offer, levels)?;
+        let Some(package) = self.guest_package(&mut connection, &offer, levels)? else {
+            return Ok(EndReason::LocalLeave);
+        };
         let map = package.source.clone();
         let _temporary_archive = package.temporary.clone();
         let _archive = map.revision.hold(&map.entry.path, &map.entry.id)?;
         connection.set_phase("preparation");
         connection.send(&Control::Preparing)?;
         self.emit(SessionEvent::Package(Box::new(package)))?;
-        if self.wait_command(&mut connection, PREPARE_TIMEOUT)? != Command::Ready {
-            return Err("The multiplayer map was not prepared".into());
+        match self.wait_command(&mut connection, PREPARE_TIMEOUT)? {
+            Some(Command::Ready) => {}
+            None => return Ok(EndReason::LocalLeave),
+            Some(_) => return Err("The multiplayer map was not prepared".into()),
         }
         connection.send(&Control::Ready {
             digest: offer.digest,
@@ -666,15 +684,17 @@ impl Worker {
         connection: &mut Connection<'_>,
         offer: &PackageOffer,
         levels: &InstallRoot,
-    ) -> Result<ReadyPackage, String> {
+    ) -> Result<Option<ReadyPackage>, String> {
         let local = package::find_local(offer, levels)?;
         if let Some(package) = local.ready {
-            return Ok(package);
+            return Ok(Some(package));
         }
         self.emit(SessionEvent::Consent(offer.clone()))?;
         connection.set_phase("consent");
-        let Command::Download(retention) = self.wait_command(connection, CONSENT_TIMEOUT)? else {
-            return Err("The multiplayer download was not confirmed".into());
+        let retention = match self.wait_command(connection, CONSENT_TIMEOUT)? {
+            Some(Command::Download(retention)) => retention,
+            None => return Ok(None),
+            Some(_) => return Err("The multiplayer download was not confirmed".into()),
         };
         if retention == DownloadRetention::Keep
             && let Some(error) = local.retained_error
@@ -687,24 +707,27 @@ impl Worker {
         package::receive_package(connection, offer, levels, &self.progress, retention, || {
             self.emit(SessionEvent::Verifying)
         })
+        .map(Some)
     }
 
     fn wait_command(
         &self,
         connection: &mut Connection<'_>,
         timeout: Duration,
-    ) -> Result<Command, String> {
+    ) -> Result<Option<Command>, String> {
         let deadline = Instant::now()
             .checked_add(timeout)
             .ok_or("The multiplayer join deadline overflowed")?;
-        while Instant::now() < deadline {
-            let command = self.requests.try_recv().ok();
-            if command == Some(Command::Leave) {
+        loop {
+            if self.leave_requested.load(Ordering::Acquire) {
                 connection.send(&Control::Leave)?;
-                return Err("Local multiplayer cancelled".into());
+                return Ok(None);
             }
-            if let Some(action) = command {
-                return Ok(action);
+            if Instant::now() >= deadline {
+                return Err("The local multiplayer join timed out".into());
+            }
+            if let Ok(action) = self.requests.try_recv() {
+                return Ok(Some(action));
             }
             self.flush_events()?;
             if connection.poll_control_until(deadline)?.is_some() {
@@ -713,7 +736,6 @@ impl Worker {
                 );
             }
         }
-        Err("The local multiplayer join timed out".into())
     }
 }
 

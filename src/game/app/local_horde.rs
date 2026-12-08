@@ -211,6 +211,9 @@ impl FrameLoop<'_> {
         if scene.peer.request >= self.multiplayer.horde_pending_ammo {
             self.game.reconcile_horde_peer_ammo(scene.peer.ammo);
         }
+        self.multiplayer.horde_scene_visit = self
+            .shared_live_member()
+            .map(|member| (member.to_owned(), self.multiplayer.world.local_epoch));
         self.multiplayer.horde_scene = Some(scene);
         if self.multiplayer.world.guest_can_play() {
             self.shared_guest_ready();
@@ -220,6 +223,7 @@ impl FrameLoop<'_> {
 
     pub(super) fn clear_local_horde_replica(&mut self) {
         self.multiplayer.horde_pending_ammo = 0;
+        self.multiplayer.horde_scene_visit = None;
         if let Some(scene) = self.multiplayer.horde_scene.take() {
             scene.clear_visuals(self.renderer);
         }
@@ -270,12 +274,12 @@ impl FrameLoop<'_> {
         // unconfirmed spawn. The renderer can then admit this frame's robot.
         while let Some((member, epoch, intent)) = self.multiplayer.horde_actions.pop_front() {
             if self.multiplayer.world.guest_epoch() == Some(epoch) {
-                self.apply_local_horde_intent(&member, intent);
+                self.apply_local_horde_intent(&member, epoch, intent);
             }
         }
     }
 
-    fn apply_local_horde_intent(&mut self, member: &str, intent: Intent) {
+    fn apply_local_horde_intent(&mut self, member: &str, epoch: u32, intent: Intent) {
         if self.local_horde_role() != Some(Role::Host)
             || self.shared_live_member() != Some(member)
             || !self
@@ -305,8 +309,7 @@ impl FrameLoop<'_> {
             .multiplayer
             .session
             .as_ref()
-            .and_then(|session| session.peer_pose(member))
-            .filter(|pose| intent.aim.matches(pose))
+            .and_then(|session| session.peer_pose_for_action(member, epoch, intent.aim))
         else {
             return;
         };

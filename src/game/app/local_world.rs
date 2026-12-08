@@ -499,16 +499,16 @@ impl FrameLoop<'_> {
         true
     }
 
-    fn host_guest_interaction(&mut self, member: &str, target: &str, aim: Aim) {
+    fn host_guest_interaction(&mut self, member: &str, epoch: u32, target: &str, aim: Aim) {
         if self.shared_live_member() != Some(member) {
             return;
         }
-        if !self
+        if self
             .multiplayer
             .session
             .as_ref()
-            .and_then(|session| session.peer_pose(member))
-            .is_some_and(|peer| aim.matches(&peer))
+            .and_then(|session| session.peer_pose_for_action(member, epoch, aim))
+            .is_none()
         {
             return;
         }
@@ -632,7 +632,6 @@ impl FrameLoop<'_> {
             || self.shared_live_member() != Some(member)
             || self.multiplayer.world.local_epoch != epoch
             || !peer_here
-            || !scene.valid()
         {
             return;
         }
@@ -652,8 +651,10 @@ impl FrameLoop<'_> {
             if old.member == member && old.epoch == epoch {
                 (old.spawned, old.descriptors)
             } else {
+                let restore_local = self.shared_live_member() == Some(old.member.as_str())
+                    && self.multiplayer.world.local_epoch == old.epoch;
                 for id in std::mem::take(&mut old.spawned) {
-                    if !self.restore_local_runtime_actor(&id) {
+                    if !restore_local || !self.restore_local_runtime_actor(&id) {
                         let _removed = self.renderer.despawn_runtime_character(&id);
                     }
                 }
@@ -840,8 +841,13 @@ impl FrameLoop<'_> {
     pub(super) fn clear_remote_scene(&mut self) {
         self.multiplayer.last_scene = None;
         if let Some(mut remote) = self.multiplayer.remote_scene.take() {
+            // A replica-created actor belongs to the exact member and visit
+            // that spawned it. A stale scene must not hand it back to a newer
+            // world that happens to reuse the same runtime id.
+            let restore_local = self.shared_member() == Some(remote.member.as_str())
+                && self.multiplayer.world.local_epoch == remote.epoch;
             for id in std::mem::take(&mut remote.spawned) {
-                if !self.restore_local_runtime_actor(&id) {
+                if !restore_local || !self.restore_local_runtime_actor(&id) {
                     let _removed = self.renderer.despawn_runtime_character(&id);
                 }
             }
@@ -884,8 +890,10 @@ impl FrameLoop<'_> {
         true
     }
 
-    pub(super) fn apply_shared_intent(&mut self, member: &str, intent: Intent) {
-        if self.multiplayer.world.guest.as_deref() != Some(member) {
+    pub(super) fn apply_shared_intent(&mut self, member: &str, epoch: u32, intent: Intent) {
+        if self.multiplayer.world.guest.as_deref() != Some(member)
+            || self.multiplayer.world.guest_epoch() != Some(epoch)
+        {
             return;
         }
         match intent {
@@ -895,18 +903,18 @@ impl FrameLoop<'_> {
                 ticket,
                 aim,
             } => {
-                let item = self.grant_shared_pickup(member, slot, version, aim);
+                let item = self.grant_shared_pickup(member, epoch, slot, version, aim);
                 if let Err(error) = self.multiplayer.world.pickup_reply(ticket, item) {
                     self.local_gameplay_error(error);
                 }
             }
             Intent::Switch { slot, version, aim } => {
-                if self.guest_can_use_switch(member, slot, aim) {
+                if self.guest_can_use_switch(member, epoch, slot, aim) {
                     self.host_switch(member, slot, Some(version));
                 }
             }
             Intent::Interact { target, aim } => {
-                self.host_guest_interaction(member, &target, aim);
+                self.host_guest_interaction(member, epoch, &target, aim);
             }
             Intent::Motion {
                 slot,
@@ -933,11 +941,16 @@ impl FrameLoop<'_> {
     fn grant_shared_pickup(
         &mut self,
         member: &str,
+        epoch: u32,
         slot: u64,
         version: u32,
         aim: Aim,
     ) -> Option<SharedItem> {
-        let peer = self.multiplayer.session.as_ref()?.peer_pose(member)?;
+        let peer = self
+            .multiplayer
+            .session
+            .as_ref()?
+            .peer_pose_for_action(member, epoch, aim)?;
         let current = self
             .multiplayer
             .world
@@ -979,12 +992,12 @@ impl FrameLoop<'_> {
         Some(record)
     }
 
-    fn guest_can_use_switch(&self, member: &str, slot: u64, aim: Aim) -> bool {
+    fn guest_can_use_switch(&self, member: &str, epoch: u32, slot: u64, aim: Aim) -> bool {
         let Some(peer) = self
             .multiplayer
             .session
             .as_ref()
-            .and_then(|session| session.peer_pose(member))
+            .and_then(|session| session.peer_pose_for_action(member, epoch, aim))
         else {
             return false;
         };
