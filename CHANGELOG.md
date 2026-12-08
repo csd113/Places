@@ -41,6 +41,10 @@ and linked reports retain historical implementation and validation details.
 
 ### Gameplay and maps
 
+- Double normal jump height from roughly 0.53 m to 1.07 m without changing
+  gravity, horizontal movement, or ladder jump-offs.
+- Fit elevator call panels and interaction targets to the landing wall, and
+  correct entrance collision that could block players outside the doorway.
 - Let loose props pass through open guardrail gaps and hit the actual bars and
   posts. Guardrails still block players and NPCs.
 - Add warm terrazzo floors, ivory wall panels and acoustic T-grid ceilings to the Mall material picker.
@@ -119,8 +123,60 @@ Collection, all four chapters of It Only Exists in the Beam, and The Long Way
 Home. The encounter lab, Maintenance and Underground Mall are editable projects
 outside that inventory.
 
+### LAN multiplayer
+
+- Host from the pause menu and join through Explore → Local Games. Show host,
+  connection and player information, support lobby chat and a rebindable wave,
+  and offer to download missing maps with transfer progress. Players can choose
+  whether to keep downloaded maps after leaving.
+- Support two-player Zombie Horde with separate health, ammo and points. Players
+  earn their own points and spend them at authored reward switches.
+- Improve automatic discovery and Windows map transfers. Download and verify
+  linked levels together, preserve package aliases during travel, and support
+  travel and return without another download. Clean up interrupted downloads
+  and show a clear message when the host leaves.
+- Synchronize regular and elevator doors, remote flashlights and jump
+  animations, smooth carried props, and keep the world running while a player
+  uses their pause menu. Improve remote actor animation and tool replication.
+- Replicate downed Encounter Lab actors to connected and late-joining players.
+  Preserve their downed placement if optional joint data cannot be sent, and
+  avoid rebuilding unchanged settled poses on every frame.
+- Keep socket reads and writes bounded, preserve partial frames and reliable
+  events, prepare linked-map data off the socket thread, and let a deliberate
+  leave proceed even during deferred travel. LAN protocol v8 requires matching
+  builds. See [#70](https://github.com/csd113/Places/issues/70) for playtest
+  coverage and [#92](https://github.com/csd113/Places/issues/92) for remaining
+  network work.
+
+### Graphics and settings
+
+- Move Field of View from Controls to Graphics and consolidate Player settings
+  under Multiplayer.
+- Detect the active monitor’s supported display modes and preview changes
+  before saving them.
+- Add Off, FXAA and SMAA options. Both anti-aliasing modes smooth the scene
+  before CRT and VHS effects, leaving the effects themselves untouched.
+- Keep large CRT phosphor cells across graphics presets without lowering the
+  underlying scene resolution. Replace the VHS whole-frame ripple with a
+  subtler warp and a narrow distortion band near the bottom.
+- Add Ultra texture quality. Use original texture dimensions where device and
+  memory limits allow, preserve aspect ratio when reducing an upload, and keep
+  existing assets and Low, Medium and High caps unchanged. Raise the source
+  texture edge ceiling to 8,192 pixels.
+- Improve wrapping, spacing and scrolling for long labels and values in game
+  menus and selected editor panels.
+
 ### Lighting and performance
 
+- Use native Metal on supported Macs and NVIDIA Vulkan on supported Windows
+  systems by default for Full lighting bakes. Keep CPU baking available as a
+  fallback and as an explicit choice.
+- Reuse GPU bake setup and reduce redundant work in direct lighting. Check
+  receiver and probe-ray coverage, including completion between probe batches,
+  before accepting Full GPU output.
+- Raise the production Full GPU bake admission limit from 524,288 to 2,000,000
+  triangles. A separate developer opt-in can trial up to 4,000,000 within the
+  existing device and memory checks; the default is not raised to 4,000,000.
 - Skip prop-water scans on maps with no authored water volumes. The 72-crate
   dry Mac test cut targeted CPU time from 0.977 to 0.473 µs per frame.
   Existing wet/dry transitions and behavior with disabled water were retained.
@@ -208,6 +264,15 @@ outside that inventory.
   identical live snapshots. Other scenes were not tested.
 
 ### Editor, import and export
+
+- Configure Zombie Horde in Game Modes, including rounds, window entries,
+  points, and switches for ammo, healing or robot companions.
+- Raise supported limits to 512 movable props and 2,048 fixed prop collision
+  shapes per level, 24,000 triangles per ordinary GLB prop, 64 ordinary doors,
+  and 64 mixer voices. Allow up to 128 articulated joints in LAN poses when
+  they fit within the existing scene byte budget.
+- Report when editor and compiler diagnostics omit findings because the detail
+  limit was reached.
 
 - Keep light, trigger, and water references attached to the same objects after
   supported deletions. Refuse edits that would break a known reference.
