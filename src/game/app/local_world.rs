@@ -5,12 +5,13 @@ use crate::engine::entities::{SharedLight, SharedLighting};
 use crate::engine::level::LevelDef;
 use crate::engine::physics::SharedBody;
 use crate::game::multiplayer::{
-    Command, Role, Session,
-    scene::{LevelScene, RemoteScene},
+    Command, MemberPreparation, MemberSight, Role, Session,
+    scene::{LevelScene, RemoteActor, RemoteScene},
     shared_world::{Aim, Intent, MemberWorld, SharedItem, WorldFrame},
 };
 use glam::Vec3;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 impl FrameLoop<'_> {
@@ -160,20 +161,156 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn shared_departed_guest(&mut self) {
+        let Some(member) = self.multiplayer.world.guest.clone() else {
+            self.clear_remote_scene();
+            return;
+        };
+        let Some(epoch) = self.multiplayer.world.guest_epoch() else {
+            self.clear_remote_scene();
+            return;
+        };
+        self.shared_departed_guest_visit(&member, epoch);
+    }
+
+    pub(super) fn shared_departed_guest_visit(&mut self, member: &str, epoch: u32) {
+        if self.multiplayer.world.guest.as_deref() != Some(member)
+            || self.multiplayer.world.guest_epoch() != Some(epoch)
+        {
+            return;
+        }
         self.clear_remote_scene();
         self.multiplayer.horde_actions.clear();
-        let was_resident = self
-            .multiplayer
-            .world
-            .guest
-            .as_deref()
-            .is_some_and(|guest| self.shared_member() == Some(guest));
-        let restored = self.multiplayer.world.departed();
+        let was_resident = self.shared_member() == Some(member);
+        let restored = self.multiplayer.world.departed(member, epoch);
         if was_resident {
             for item in restored {
                 self.put_shared_body(item, Role::Host);
             }
         }
+    }
+
+    fn current_guest_visit(&self, member: &str, epoch: u32) -> bool {
+        self.shared_role() == Some(Role::Host)
+            && self
+                .multiplayer
+                .session
+                .as_ref()
+                .filter(|session| !session.stopping())
+                .and_then(Session::peer_visit)
+                .is_some_and(|visit| visit.matches(member, epoch))
+    }
+
+    pub(super) fn cancel_member_preparation(&mut self) {
+        self.multiplayer.pending_member = None;
+        if let Some(job) = &self.multiplayer.member_preparation {
+            job.cancelled
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    pub(super) fn shared_member_entered(&mut self, member: String, epoch: u32) {
+        if self.current_guest_visit(&member, epoch) {
+            self.multiplayer.pending_member = Some((member, epoch));
+        }
+    }
+
+    pub(super) fn poll_shared_member(&mut self) -> Result<(), String> {
+        if let Some(job) = self.multiplayer.member_preparation.take() {
+            let same_session = self
+                .multiplayer
+                .session
+                .as_ref()
+                .is_some_and(|session| Arc::ptr_eq(&session.identity(), &job.session));
+            let current = same_session && self.current_guest_visit(&job.member, job.epoch);
+            if !current {
+                job.cancelled
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+            let ready = match job.result.try_recv() {
+                Ok(result) => result,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.multiplayer.member_preparation = Some(job);
+                    return Ok(());
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Err("Shared map preparation stopped".into())
+                }
+            };
+            let same_request = self
+                .multiplayer
+                .pending_member
+                .as_ref()
+                .is_some_and(|(member, epoch)| member == &job.member && *epoch == job.epoch);
+            if same_request
+                && current
+                && self
+                    .multiplayer
+                    .presence
+                    .source()
+                    .is_some_and(|source| source.revision == job.revision)
+            {
+                self.multiplayer.pending_member = None;
+                let (sight, layout) = ready?;
+                if self.multiplayer.member_sights.len() >= 2 {
+                    drop(self.multiplayer.member_sights.pop_front());
+                }
+                self.multiplayer.member_sights.push_back((
+                    job.member.clone(),
+                    job.revision,
+                    Arc::clone(&sight),
+                ));
+                return self.install_shared_member(job.member, job.epoch, sight, Some(layout));
+            }
+        }
+
+        let Some((member, epoch)) = self.multiplayer.pending_member.clone() else {
+            return Ok(());
+        };
+        if !self.current_guest_visit(&member, epoch) {
+            self.multiplayer.pending_member = None;
+            return Ok(());
+        }
+        let source = self
+            .multiplayer
+            .presence
+            .source()
+            .cloned()
+            .ok_or("The shared package is unavailable")?;
+        let cached = self
+            .multiplayer
+            .member_sights
+            .iter()
+            .find(|(name, revision, _)| name == &member && revision == &source.revision)
+            .map(|(_, _, sight)| Arc::clone(sight));
+        if let Some(sight) = cached
+            && self.multiplayer.world.members.contains_key(&member)
+        {
+            self.multiplayer.pending_member = None;
+            return self.install_shared_member(member, epoch, sight, None);
+        }
+
+        let session = self
+            .multiplayer
+            .session
+            .as_ref()
+            .ok_or("The local session has ended")?
+            .identity();
+        self.multiplayer.member_preparation =
+            Some(MemberPreparation::start(source, member, epoch, session)?);
+        Ok(())
+    }
+
+    fn install_shared_member(
+        &mut self,
+        member: String,
+        epoch: u32,
+        sight: Arc<MemberSight>,
+        layout: Option<MemberWorld>,
+    ) -> Result<(), String> {
+        let new_layout = layout.filter(|_| !self.multiplayer.world.members.contains_key(&member));
+        self.multiplayer.world.arrival(member, epoch, new_layout)?;
+        self.multiplayer.world.guest_sight = Some(sight);
+        Ok(())
     }
 
     pub(super) fn clear_shared_guest_world(&mut self) {
@@ -477,13 +614,19 @@ impl FrameLoop<'_> {
 
     /// Applies a host scene only to the guest's matching level and visit. Any
     /// older member or epoch is ignored before it can mutate the current map.
-    pub(super) fn apply_local_level_scene(&mut self, member: &str, epoch: u32, scene: &LevelScene) {
+    pub(super) fn apply_local_level_scene(
+        &mut self,
+        member: &str,
+        epoch: u32,
+        host_epoch: u32,
+        scene: &LevelScene,
+    ) {
         let peer_here = self
             .multiplayer
             .session
             .as_ref()
             .and_then(Session::peer_visit)
-            .is_some_and(|visit| visit.is_here(member));
+            .is_some_and(|visit| visit.matches(member, host_epoch));
         if self.shared_role() != Some(Role::Guest)
             || self.game.entities().has_horde()
             || self.shared_live_member() != Some(member)
@@ -505,65 +648,240 @@ impl FrameLoop<'_> {
         }
 
         let previous = self.multiplayer.remote_scene.take();
-        let mut spawned = previous
-            .as_ref()
-            .filter(|old| old.member == member && old.epoch == epoch)
-            .map_or_else(BTreeSet::new, |old| old.spawned.clone());
+        let (mut spawned, mut descriptors) = if let Some(mut old) = previous {
+            if old.member == member && old.epoch == epoch {
+                (old.spawned, old.descriptors)
+            } else {
+                for id in std::mem::take(&mut old.spawned) {
+                    if !self.restore_local_runtime_actor(&id) {
+                        let _removed = self.renderer.despawn_runtime_character(&id);
+                    }
+                }
+                (BTreeSet::new(), BTreeMap::new())
+            }
+        } else {
+            (BTreeSet::new(), BTreeMap::new())
+        };
         let mut live = BTreeSet::new();
         for (id, model, texture, scale) in scene.dynamic_actors() {
             let _inserted = live.insert(id.to_owned());
-            if spawned.contains(id) && self.renderer.has_runtime_character(id) {
-                continue;
-            }
-            if self.renderer.has_runtime_character(id) {
-                // A script or the local level build may have already created
-                // this actor. It is still host-owned while a guest is resident,
-                // so adopt it into the remote cleanup set.
-                let _adopted = spawned.insert(id.to_owned());
-                continue;
-            }
-            let initial = scene.actor_pose(id).unwrap_or((Vec3::ZERO, 0.0));
-            if let Err(error) = self.renderer.spawn_runtime_character(
-                id,
-                model,
-                initial.0.to_array(),
-                initial.1.to_degrees(),
+            let descriptor = RemoteActor {
+                model: model.into(),
+                texture: texture.map(str::to_owned),
                 scale,
-            ) {
-                crate::engine::logging::warn_once(
-                    format!("multiplayer-scene-spawn:{id}"),
-                    format!("The LAN scene could not spawn a remote actor: {error}"),
-                );
-                continue;
-            }
-            let _spawned = spawned.insert(id.to_owned());
-            if let Err(error) = self.renderer.set_runtime_character_texture(id, texture) {
-                crate::engine::logging::warn_once(
-                    format!("multiplayer-scene-texture:{id}"),
-                    format!("The LAN scene could not texture a remote actor: {error}"),
-                );
-            }
+            };
+            self.reconcile_remote_actor(id, &descriptor, scene, &mut spawned, &mut descriptors);
         }
         for id in spawned.difference(&live) {
-            let _removed = self.renderer.despawn_runtime_character(id);
+            if !self.restore_local_runtime_actor(id) {
+                let _removed = self.renderer.despawn_runtime_character(id);
+            }
         }
         spawned.retain(|id| live.contains(id));
+        descriptors.retain(|id, _| spawned.contains(id));
+        let frames = self.authoritative_actor_frames(scene);
         self.multiplayer.remote_scene = Some(RemoteScene {
             member: member.into(),
             epoch,
-            frames: scene.frames(),
+            host_epoch,
+            frames,
             spawned,
+            descriptors,
         });
         self.shared_guest_ready();
+    }
+
+    fn authoritative_actor_frames(
+        &self,
+        scene: &LevelScene,
+    ) -> Vec<crate::engine::entity::EntityFrame> {
+        let mut frames = scene.frames();
+        let present: BTreeSet<_> = frames
+            .iter()
+            .map(|frame| frame.instance_id.as_str())
+            .collect();
+        let suppressed: Vec<_> = self
+            .game
+            .entity_frames()
+            .iter()
+            .filter(|frame| {
+                !present.contains(frame.instance_id.as_str())
+                    && self
+                        .game
+                        .entities()
+                        .render_identity(&frame.instance_id)
+                        .is_some_and(|(_, _, _, dynamic)| dynamic)
+            })
+            .map(|frame| crate::engine::entity::EntityFrame {
+                instance_id: frame.instance_id.clone(),
+                transform: None,
+                rigid_transform: None,
+                cue: None,
+                head_target: None,
+                opacity: 0.0,
+                shadow_only: false,
+                glow: None,
+                balloon: None,
+            })
+            .collect();
+        frames.extend(suppressed);
+        frames
+    }
+
+    fn reconcile_remote_actor(
+        &mut self,
+        id: &str,
+        descriptor: &RemoteActor,
+        scene: &LevelScene,
+        spawned: &mut BTreeSet<String>,
+        descriptors: &mut BTreeMap<String, RemoteActor>,
+    ) {
+        let network_owned = spawned.contains(id);
+        if network_owned {
+            if self.renderer.has_runtime_character(id) && descriptors.get(id) == Some(descriptor) {
+                return;
+            }
+            if !self
+                .renderer
+                .admits_runtime_character_asset(&descriptor.model)
+            {
+                crate::engine::logging::warn_once(
+                    format!("multiplayer-scene-asset:{id}"),
+                    format!(
+                        "The LAN scene named an unavailable remote actor asset: {}",
+                        descriptor.model
+                    ),
+                );
+                if !self.restore_local_runtime_actor(id) {
+                    let _removed = self.renderer.despawn_runtime_character(id);
+                }
+                let _spawned = spawned.remove(id);
+                let _described = descriptors.remove(id);
+                return;
+            }
+        } else if self.renderer.has_runtime_character(id) {
+            let local_matches = self.game.entities().render_identity(id).is_some_and(
+                |(local_model, local_texture, local_scale, dynamic)| {
+                    dynamic
+                        && local_model == descriptor.model
+                        && local_texture == descriptor.texture.as_deref()
+                        && local_scale.to_bits() == descriptor.scale.to_bits()
+                },
+            );
+            if local_matches {
+                return;
+            }
+            if !self
+                .renderer
+                .admits_runtime_character_asset(&descriptor.model)
+            {
+                crate::engine::logging::warn_once(
+                    format!("multiplayer-scene-asset:{id}"),
+                    format!(
+                        "The LAN scene named an unavailable remote actor asset: {}",
+                        descriptor.model
+                    ),
+                );
+                return;
+            }
+        } else if !self
+            .renderer
+            .admits_runtime_character_asset(&descriptor.model)
+        {
+            crate::engine::logging::warn_once(
+                format!("multiplayer-scene-asset:{id}"),
+                format!(
+                    "The LAN scene named an unavailable remote actor asset: {}",
+                    descriptor.model
+                ),
+            );
+            return;
+        }
+        let initial = scene.actor_pose(id).unwrap_or((Vec3::ZERO, 0.0));
+        if let Err(error) = self.renderer.spawn_runtime_character(
+            id,
+            &descriptor.model,
+            initial.0.to_array(),
+            initial.1.to_degrees(),
+            descriptor.scale,
+        ) {
+            crate::engine::logging::warn_once(
+                format!("multiplayer-scene-spawn:{id}"),
+                format!("The LAN scene could not spawn a remote actor: {error}"),
+            );
+            return;
+        }
+        let _spawned = spawned.insert(id.to_owned());
+        let _described = descriptors.insert(id.to_owned(), descriptor.clone());
+        if let Err(error) = self
+            .renderer
+            .set_runtime_character_texture(id, descriptor.texture.as_deref())
+        {
+            crate::engine::logging::warn_once(
+                format!("multiplayer-scene-texture:{id}"),
+                format!("The LAN scene could not texture a remote actor: {error}"),
+            );
+        }
+    }
+
+    pub(super) fn clear_remote_scene_visit(&mut self, member: &str, epoch: u32) -> bool {
+        if self
+            .multiplayer
+            .remote_scene
+            .as_ref()
+            .is_some_and(|remote| remote.member == member && remote.host_epoch == epoch)
+        {
+            self.clear_remote_scene();
+            return true;
+        }
+        false
     }
 
     pub(super) fn clear_remote_scene(&mut self) {
         self.multiplayer.last_scene = None;
         if let Some(mut remote) = self.multiplayer.remote_scene.take() {
             for id in std::mem::take(&mut remote.spawned) {
-                let _removed = self.renderer.despawn_runtime_character(&id);
+                if !self.restore_local_runtime_actor(&id) {
+                    let _removed = self.renderer.despawn_runtime_character(&id);
+                }
             }
         }
+    }
+
+    fn restore_local_runtime_actor(&mut self, id: &str) -> bool {
+        let Some((model, texture, scale)) = self.game.entities().render_identity(id).and_then(
+            |(model, texture, scale, dynamic)| {
+                dynamic.then(|| (model.to_owned(), texture.map(str::to_owned), scale))
+            },
+        ) else {
+            return false;
+        };
+        let Some((position, yaw)) = self
+            .game
+            .entity_frames()
+            .iter()
+            .find(|frame| frame.instance_id == id)
+            .and_then(|frame| frame.transform)
+        else {
+            return false;
+        };
+        if self
+            .renderer
+            .spawn_runtime_character(id, &model, position.to_array(), yaw.to_degrees(), scale)
+            .is_err()
+        {
+            return false;
+        }
+        if let Err(error) = self
+            .renderer
+            .set_runtime_character_texture(id, texture.as_deref())
+        {
+            crate::engine::logging::warn_once(
+                format!("multiplayer-scene-texture:{id}"),
+                format!("The LAN scene could not restore a local actor texture: {error}"),
+            );
+        }
+        true
     }
 
     pub(super) fn apply_shared_intent(&mut self, member: &str, intent: Intent) {
@@ -840,10 +1158,8 @@ impl FrameLoop<'_> {
                 self.apply_guest_lights(lights, light_version);
                 self.multiplayer.world.ready |= ready;
                 if ready
-                    && self
-                        .multiplayer
-                        .world
-                        .guest_can_play(self.game.entities().has_horde())
+                    && self.multiplayer.world.guest_can_play()
+                    && (!self.game.entities().has_horde() || self.multiplayer.horde_scene.is_some())
                 {
                     self.shared_guest_ready();
                 }

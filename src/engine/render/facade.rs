@@ -953,6 +953,12 @@ impl Renderer {
         self.renderer.has_runtime_character(instance_id)
     }
 
+    /// Whether a replicated actor may resolve this model from the catalog.
+    #[must_use]
+    pub fn admits_runtime_character_asset(&self, model: &str) -> bool {
+        self.renderer.admits_runtime_character_asset(model)
+    }
+
     /// Removes a runtime actor; true when one existed.
     ///
     /// The GPU side is rebuilt by the next [`Self::sync_characters`].

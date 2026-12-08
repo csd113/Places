@@ -211,9 +211,8 @@ impl FrameLoop<'_> {
         if scene.peer.request >= self.multiplayer.horde_pending_ammo {
             self.game.reconcile_horde_peer_ammo(scene.peer.ammo);
         }
-        self.multiplayer.world.accept_horde_state(scene.state);
         self.multiplayer.horde_scene = Some(scene);
-        if self.multiplayer.world.guest_can_play(true) {
+        if self.multiplayer.world.guest_can_play() {
             self.shared_guest_ready();
         }
         Ok(())
@@ -269,8 +268,10 @@ impl FrameLoop<'_> {
     pub(super) fn dispatch_remote_horde_actions(&mut self) {
         // Stage purchases after the simulation has rolled back any earlier
         // unconfirmed spawn. The renderer can then admit this frame's robot.
-        while let Some((member, intent)) = self.multiplayer.horde_actions.pop_front() {
-            self.apply_local_horde_intent(&member, intent);
+        while let Some((member, epoch, intent)) = self.multiplayer.horde_actions.pop_front() {
+            if self.multiplayer.world.guest_epoch() == Some(epoch) {
+                self.apply_local_horde_intent(&member, intent);
+            }
         }
     }
 

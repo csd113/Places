@@ -263,18 +263,30 @@ impl RegroupGrant {
 
 #[derive(Clone)]
 pub(in crate::game) enum PeerVisit {
-    Settled { member: String, title: String },
+    Settled {
+        member: String,
+        title: String,
+        epoch: u32,
+    },
     Travelling,
 }
 
 impl PeerVisit {
     pub(in crate::game) fn is_here(&self, id: &str) -> bool {
-        matches!(self, Self::Settled { member, title: _ } if member == id)
+        matches!(self, Self::Settled { member, title: _, epoch: _ } if member == id)
+    }
+
+    pub(in crate::game) fn matches(&self, id: &str, epoch: u32) -> bool {
+        matches!(self, Self::Settled { member, title: _, epoch: here } if member == id && *here == epoch)
     }
 
     pub(in crate::game) fn title(&self) -> &str {
         match self {
-            Self::Settled { member: _, title } => title,
+            Self::Settled {
+                member: _,
+                title,
+                epoch: _,
+            } => title,
             Self::Travelling => "Changing maps",
         }
     }
