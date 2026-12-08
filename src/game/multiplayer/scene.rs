@@ -5,7 +5,7 @@ use crate::engine::elevator::MotionSnapshot;
 use crate::engine::entities::EntityWorld;
 use crate::engine::entities::balloon::BalloonPose;
 use crate::engine::entity::{EntityFrame, GlowCue, JointPose, PoseCue};
-use crate::engine::render::Renderer;
+use crate::engine::render::{PhysicalCharacterPose, Renderer};
 use crate::game::Game;
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -54,7 +54,7 @@ const MAX_ID_BYTES: usize = 128;
 const MAX_MODEL_BYTES: usize = 160;
 const MAX_CLIP_BYTES: usize = 64;
 /// Joint overrides one actor may send. This matches the engine's local rig
-/// ceiling; a larger rig falls back to clip sampling instead of a truncated
+/// ceiling; a larger rig falls back to a simple pose instead of a truncated
 /// skeleton. The ordinary 96 KiB scene frame and 256 KiB level-scene cap still
 /// decide whether any articulated overrides fit at all.
 const MAX_JOINTS: usize = crate::engine::level::MAX_PROP_JOINTS;
@@ -378,11 +378,20 @@ struct SceneActor {
     shadow_only: bool,
     glow: Option<Glow>,
     balloon: Option<BalloonPose>,
+    #[serde(skip)]
+    downed_fallback: Option<DownedFallback>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct DownedFallback {
+    position: Vec3,
+    rotation: Quat,
+    clip: Option<String>,
 }
 
 impl SceneActor {
-    fn from_frame(world: &EntityWorld, renderer: &Renderer, frame: &EntityFrame) -> Self {
-        let identity = world.render_identity(&frame.instance_id);
+    fn new(world: &EntityWorld, id: &str) -> Self {
+        let identity = world.render_identity(id);
         let (model, texture, scale, dynamic) = identity.map_or_else(
             || (String::new(), None, 1.0, false),
             |(model, texture, scale, dynamic)| {
@@ -395,11 +404,25 @@ impl SceneActor {
             },
         );
         Self {
-            id: frame.instance_id.clone(),
+            id: id.to_owned(),
             dynamic,
             model,
             texture,
             scale,
+            transform: None,
+            rigid_transform: None,
+            cue: None,
+            head_target: None,
+            opacity: 0.0,
+            shadow_only: false,
+            glow: None,
+            balloon: None,
+            downed_fallback: None,
+        }
+    }
+
+    fn from_frame(world: &EntityWorld, renderer: &Renderer, frame: &EntityFrame) -> Self {
+        Self {
             transform: frame
                 .transform
                 .map(|(position, yaw)| (position.to_array(), yaw)),
@@ -428,7 +451,57 @@ impl SceneActor {
             shadow_only: frame.shadow_only,
             glow: frame.glow.as_ref().map(Glow::from_cue),
             balloon: frame.balloon,
+            ..Self::new(world, &frame.instance_id)
         }
+    }
+
+    fn set_physical_pose(&mut self, physical: PhysicalCharacterPose<'_>, has_frame: bool) {
+        if !has_frame {
+            self.opacity = physical.opacity;
+            self.shadow_only = physical.shadow_only;
+        }
+        if !physical.visible {
+            self.opacity = 0.0;
+            self.glow = None;
+        }
+        self.head_target = None;
+        self.balloon = None;
+        self.downed_fallback = Some(DownedFallback {
+            position: physical.downed.0,
+            rotation: physical.downed.1,
+            clip: physical.downed_clip.map(str::to_owned),
+        });
+        if let Some(joints) = physical.joints.filter(|joints| joints.len() <= MAX_JOINTS) {
+            let (_, rotation, position) = physical.placement.to_scale_rotation_translation();
+            self.set_rigid_pose(position, rotation.normalize());
+            self.cue = Some(Cue::from_pose(&PoseCue::Articulated {
+                name: "ragdoll".to_owned(),
+                progress: 0.0,
+                joints,
+            }));
+        } else {
+            let _replaced = self.use_downed_fallback();
+        }
+    }
+
+    fn set_rigid_pose(&mut self, position: Vec3, rotation: Quat) {
+        self.transform = Some((
+            position.to_array(),
+            rotation.to_euler(glam::EulerRot::YXZ).0,
+        ));
+        self.rigid_transform = Some((position.to_array(), rotation.to_array()));
+    }
+
+    fn use_downed_fallback(&mut self) -> bool {
+        let Some(fallback) = self.downed_fallback.take() else {
+            return false;
+        };
+        self.set_rigid_pose(fallback.position, fallback.rotation);
+        self.cue = Some(fallback.clip.map_or(Cue::Idle, |name| Cue::Sample {
+            name,
+            progress: 0.0,
+        }));
+        true
     }
 
     fn valid(&self) -> bool {
@@ -525,6 +598,23 @@ impl LevelScene {
             .collect();
         actors.sort_unstable_by(|a, b| a.id.cmp(&b.id));
         actors.dedup_by(|a, b| a.id == b.id);
+        for id in game.entities().ragdoll_ids() {
+            let Some(physical) = renderer.character_physical_pose(id) else {
+                continue;
+            };
+            match actors.binary_search_by(|actor| actor.id.as_str().cmp(id)) {
+                Ok(index) => {
+                    if let Some(actor) = actors.get_mut(index) {
+                        actor.set_physical_pose(physical, true);
+                    }
+                }
+                Err(index) => {
+                    let mut actor = SceneActor::new(game.entities(), id);
+                    actor.set_physical_pose(physical, false);
+                    actors.insert(index, actor);
+                }
+            }
+        }
         if actors.len() > MAX_SCENE_ACTORS {
             return Err("This map has too many live characters for LAN replication".into());
         }
@@ -572,6 +662,9 @@ impl LevelScene {
 
     pub(super) fn omit_joint_overrides(&mut self) {
         for actor in &mut self.actors {
+            if actor.use_downed_fallback() {
+                continue;
+            }
             if let Some(Cue::Articulated {
                 name,
                 progress,
