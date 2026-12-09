@@ -168,6 +168,9 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Fix baked baseboard lighting where a single trim run crosses rooms. Each
+  section now uses its local room lighting instead of the room at the midpoint.
+
 - Use native Metal on supported Macs and NVIDIA Vulkan on supported Windows
   systems by default for Full lighting bakes. Keep CPU baking available as a
   fallback and as an explicit choice.

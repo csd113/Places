@@ -630,7 +630,7 @@ fn emit_face_inner(
             vertex.normal = SMOOTH_NORMAL;
         }
     }
-    let room = if context.lightmapped() {
+    let room = if context.lightmapped() && !context.room_per_texel {
         let centre = [
             (face.points[0][0] + face.points[1][0] + face.points[2][0] + face.points[3][0]) * 0.25,
             (face.points[0][1] + face.points[1][1] + face.points[2][1] + face.points[3][1]) * 0.25,
@@ -3691,6 +3691,7 @@ fn emit_baseboard(
 ) {
     let context = &EmitContext {
         trim_owner: Some(index),
+        room_per_texel: true,
         ..*parent_context
     };
     if !board.length.is_finite()

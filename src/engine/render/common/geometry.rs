@@ -56,6 +56,11 @@ pub struct EmitContext<'a, 's> {
     /// every emitter must compute exactly the colours and vertices it always
     /// did.
     pub lightmap: Option<LightmapEmit<'s>>,
+    /// Leave each lightmapped face's room hint unset so the bake resolves the
+    /// room per texel. Long trim runs can cross several rooms, and one hint
+    /// from the face centre would light their visible segments from whichever
+    /// room the footprint fallback happened to choose.
+    pub room_per_texel: bool,
 }
 
 impl EmitContext<'_, '_> {
@@ -195,6 +200,7 @@ impl<'a> LevelMeshPreparation<'a> {
             materials: &self.lookup,
             coverages: &self.walls.coverages,
             lightmap,
+            room_per_texel: false,
         };
         // Emitters still write whole quads into one scratch buffer; the bucket
         // builder splits each run by spatial cell on the way into the mesh. That
