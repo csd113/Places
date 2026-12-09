@@ -24,7 +24,7 @@ impl Kind {
     pub(super) const fn label(self) -> &'static str {
         match self {
             Self::Save => "Save",
-            Self::FinalBuild => "Final build",
+            Self::FinalBuild => "Build Map",
             Self::Export => "Complete project export",
             Self::UpdatePackage => "Package update",
             Self::Check => "Project check",

@@ -23,7 +23,7 @@
 //! never corrupts lookup. Physical files can move between directories without
 //! rewriting a single level, because levels only ever reference the logical id.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::fs;
 use std::io::Read;
@@ -2094,6 +2094,27 @@ impl AssetCatalog {
         self.entries()
             .into_iter()
             .filter(|entry| entry.is_material())
+            .collect()
+    }
+
+    /// Installed materials suitable for premade wall trim, ordered by id.
+    #[must_use]
+    pub fn trim_materials(&self) -> Vec<&AssetEntry> {
+        let assigned: BTreeSet<&str> = self
+            .entries
+            .values()
+            .filter_map(|entry| entry.baseboard.as_deref())
+            .collect();
+        self.materials()
+            .into_iter()
+            .filter(|entry| {
+                assigned.contains(entry.id.as_str())
+                    || entry.id.to_ascii_lowercase().contains("baseboard")
+                    || entry
+                        .display_name
+                        .to_ascii_lowercase()
+                        .contains("baseboard")
+            })
             .collect()
     }
 

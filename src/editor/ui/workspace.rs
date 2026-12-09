@@ -21,7 +21,7 @@ pub(in crate::editor) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit
     project_tools(app, v, hits);
     text(
         v,
-        "Final build saves edits and bakes the selected level.",
+        "Build Map saves edits and bakes the selected map.",
         140.0,
         231.0,
         MUTED,

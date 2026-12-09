@@ -76,7 +76,7 @@ use crate::engine::lighting::transport::{LightingBakeBackend, RtxBakeReport};
 use crate::engine::materials::{MaterialTable, TextureCache};
 use crate::engine::package::archive::PendingEntry;
 use crate::engine::package::collision::{CompiledCollision, write_collision};
-use crate::engine::package::hash::{blob_name, sha256_hex};
+use crate::engine::package::hash::sha256_hex;
 use crate::engine::package::lighting::write_lighting;
 use crate::engine::package::lightmaps::write_lightmaps;
 use crate::engine::package::manifest::{
@@ -299,7 +299,7 @@ pub struct ReflectionPrefilterReport {
     pub gpu_written_texels: u32,
     /// GPU-filtered roughness texels after mip zero, or zero for CPU filtering.
     pub gpu_filtered_texels: u32,
-    /// Readbacks used by the retained result, batched on GPU or per base face on CPU.
+    /// Readbacks used by the retained result, batched per probe on GPU and CPU.
     pub readback_batches: u32,
     /// Why this preset retried with CPU filtering after a hardware failure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -585,19 +585,22 @@ fn build_inner(
     progress::stage("preparing navigation and collision inputs");
     // Navigation is variant-independent: bake and insert it once, then let
     // every variant reference the same content-addressed blob.
-    let (navigation_bytes, navigation_report, navigation_inputs) = navigation_cache::prepare(
-        request,
-        exported_cache.as_deref(),
-        &level,
-        &mut warnings,
-        &mut cache_decisions,
-    )?;
+    let (navigation_bytes, navigation_report, navigation_inputs, navigation_collision) =
+        navigation_cache::prepare(
+            request,
+            exported_cache.as_deref(),
+            &level,
+            &mut warnings,
+            &mut cache_decisions,
+        )?;
     // Optional cache diagnostics must not make an otherwise valid large map
     // exceed the compiler-metadata record limit. Such maps can still bake.
     if navigation_cache::fits_provenance_record(navigation_inputs.len()) {
-        drop(blobs.insert(
-            navigation_cache::ENTRY.into(),
-            (navigation_inputs, "compiler-inputs".into()),
+        drop(insert_plain_blob(
+            &mut blobs,
+            navigation_cache::ENTRY,
+            navigation_inputs,
+            "compiler-inputs",
         ));
     }
     let navigation_name = insert_blob(&mut blobs, navigation_bytes, ".navigation", "navigation");
@@ -655,8 +658,8 @@ fn build_inner(
                 "common prepared-stage identity and every declared record verified".to_string(),
             ],
         });
-        for (name, (bytes, role)) in reused_blobs {
-            let _interned_blob = blobs.entry(name).or_insert((bytes, role));
+        for (name, record) in reused_blobs {
+            let _interned_blob = blobs.entry(name).or_insert(record);
         }
         for mut variant in reused_variants {
             variant.entries.navigation.clone_from(&navigation_name);
@@ -785,6 +788,7 @@ fn build_inner(
                 &mut warnings,
                 &navigation_name,
                 &navigation_report,
+                &navigation_collision,
             )?;
             record_phase(
                 &mut phases,
@@ -867,18 +871,25 @@ fn build_inner(
     progress::stage("hashing records and validating manifest");
     let input_bytes = crate::engine::canonical_json::canonical_json_bytes(&build_inputs)
         .map_err(|error| format!("could not serialize compiler input provenance: {error}"))?;
-    drop(blobs.insert(
-        BUILD_INPUTS_ENTRY.to_string(),
-        (input_bytes, "compiler-inputs".to_string()),
+    drop(insert_plain_blob(
+        &mut blobs,
+        BUILD_INPUTS_ENTRY,
+        input_bytes,
+        "compiler-inputs",
     ));
     let mut entries: Vec<PendingEntry> = Vec::with_capacity(blobs.len().saturating_add(2));
     let mut package_entries: Vec<PackageEntry> = Vec::with_capacity(blobs.len().saturating_add(2));
-    for (name, (bytes, role)) in blobs {
+    for (name, record) in blobs {
+        let BlobRecord {
+            bytes,
+            role,
+            sha256,
+        } = record;
         package_entries.push(PackageEntry {
             name: name.clone(),
             role,
             bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-            sha256: sha256_hex(&bytes),
+            sha256,
         });
         entries.push(PendingEntry { name, bytes });
     }
@@ -1733,7 +1744,7 @@ fn encode_probe_capture(
         probes: payload.count,
         gpu_written_texels: 0,
         gpu_filtered_texels: 0,
-        readback_batches: payload.count.saturating_mul(6),
+        readback_batches: payload.count,
         fallback_reason,
     };
     Ok((payload, report))
@@ -1781,8 +1792,8 @@ fn profile_readback(stage: &str, probes: &[crate::engine::render::ProbeFaceReadb
 
 fn profile_blobs(stage: &str, blobs: &BlobMap) {
     if std::env::var_os("PLACES_COMPILER_MEMORY").is_some() {
-        let bytes = blobs.values().fold(0_usize, |total, (data, _)| {
-            total.saturating_add(data.capacity())
+        let bytes = blobs.values().fold(0_usize, |total, record| {
+            total.saturating_add(record.bytes.capacity())
         });
         crate::engine::logging::info(format_args!(
             "[compiler-memory] stage={stage} encoded_blob_capacity_bytes={bytes} records={}",
@@ -2040,8 +2051,15 @@ fn check_dependencies(manifest: &Manifest, warnings: &mut Vec<String>) {
     }
 }
 
-/// `(blob name, (bytes, role))` for one variant's prepared records.
-type BlobMap = BTreeMap<String, (Vec<u8>, String)>;
+/// One prepared record with its exact byte and manifest identities.
+struct BlobRecord {
+    bytes: Vec<u8>,
+    role: String,
+    sha256: String,
+}
+
+/// Prepared records keyed by their content-addressed blob name.
+type BlobMap = BTreeMap<String, BlobRecord>;
 
 struct CompilerLightmapBuild {
     prepared: PreparedLightmapBuild,
@@ -2184,9 +2202,9 @@ fn build_variant(
     warnings: &mut Vec<String>,
     navigation_name: &str,
     navigation_report: &crate::map_compiler::navigation::NavBakeReport,
+    compiled_collision: &CompiledCollision,
 ) -> Result<(Variant, VariantStats, crate::engine::render::LevelBuild), String> {
     let options = LightmapBuildOptions::for_lightmaps(quality);
-    let compiled_collision = CompiledCollision::from_level(level);
     // The bake derives prop occlusion boxes from the same request's model
     // bytes; an edited model can never reuse stale boxes.
     let _preparation_assets =
@@ -2206,7 +2224,7 @@ fn build_variant(
         cancelled,
     )?;
     let mut build = prepared.build;
-    let mut capture_colours = None;
+    let mut capture_colours: Option<Vec<(usize, Vec<[f32; 4]>)>> = None;
     let mut lightmap_failure = None;
     if let Some(outcome) = fill_outcome {
         let fill = prepared
@@ -2272,24 +2290,39 @@ fn build_variant(
                 // rewrite the blended decals' vertex light from the same probe
                 // field moving objects use. Cut-out decals are untouched.
                 if let Some(field) = build.probes.as_deref() {
-                    // Captures historically use the pre-relit decal colours
-                    // and no moving-object field. Retain just those colours,
-                    // rather than rebaking the whole world to recover them.
-                    capture_colours = Some(
-                        build
-                            .mesh
-                            .ranges
-                            .iter()
-                            .flat_map(|range| range.vertices.iter().map(|vertex| vertex.color))
-                            .collect::<Vec<_>>(),
-                    );
-                    crate::engine::render::relight_blend_decals(
-                        Arc::make_mut(&mut build.mesh),
+                    let blended = crate::engine::render::blend_decal_range_indices(
+                        &build.mesh,
                         level,
                         catalog.assets(),
-                        &build.lighting,
-                        field,
                     );
+                    if !blended.is_empty() {
+                        // Captures historically use the pre-relit decal colours
+                        // and no moving-object field. Retain only the blended
+                        // decal ranges the relight can actually change.
+                        capture_colours = Some(
+                            blended
+                                .iter()
+                                .filter_map(|&index| {
+                                    build.mesh.ranges.get(index).map(|range| {
+                                        (
+                                            index,
+                                            range
+                                                .vertices
+                                                .iter()
+                                                .map(|vertex| vertex.color)
+                                                .collect(),
+                                        )
+                                    })
+                                })
+                                .collect(),
+                        );
+                        crate::engine::render::relight_blend_decal_ranges(
+                            Arc::make_mut(&mut build.mesh),
+                            &blended,
+                            &build.lighting,
+                            field,
+                        );
+                    }
                 }
             }
             LightmapFillOutcome::Failed(failure) => {
@@ -2344,7 +2377,7 @@ fn build_variant(
     );
     let collision_name = insert_blob(
         blobs,
-        write_collision(&compiled_collision)?,
+        write_collision(compiled_collision)?,
         ".collision",
         "collision",
     );
@@ -2438,14 +2471,15 @@ fn build_variant(
     // Records above retain the labelled field and relit runtime mesh. Move the
     // same variant directly into capture with its historical capture state;
     // at most one prepared variant is retained, and the atlas is never copied.
-    if let Some(colours) = capture_colours {
-        for (vertex, colour) in Arc::make_mut(&mut build.mesh)
-            .ranges
-            .iter_mut()
-            .flat_map(|range| range.vertices.iter_mut())
-            .zip(colours)
-        {
-            vertex.color = colour;
+    if let Some(ranges) = capture_colours {
+        let mesh = Arc::make_mut(&mut build.mesh);
+        for (index, colours) in ranges {
+            let Some(range) = mesh.ranges.get_mut(index) else {
+                continue;
+            };
+            for (vertex, colour) in range.vertices.iter_mut().zip(colours) {
+                vertex.color = colour;
+            }
         }
     }
     build.probes = None;
@@ -2490,10 +2524,10 @@ fn report_record_storage(
     blobs: &BlobMap,
     props: PropsEncodingStats,
 ) {
-    let size = |name: &str| blobs.get(name).map_or(0, |(bytes, _)| bytes.len());
-    let unique_bytes = blobs
-        .values()
-        .fold(0_usize, |sum, (bytes, _)| sum.saturating_add(bytes.len()));
+    let size = |name: &str| blobs.get(name).map_or(0, |record| record.bytes.len());
+    let unique_bytes = blobs.values().fold(0_usize, |sum, record| {
+        sum.saturating_add(record.bytes.len())
+    });
     crate::engine::logging::info(format_args!(
         "[compile-storage] quality={} mesh_bytes={} props_bytes={} lighting_bytes={} collision_bytes={} navigation_bytes={} atlas_bytes={} irradiance_bytes={} prop_input_slots={} prop_stored_slots={} prop_duplicate_slots={} unique_record_bytes={}",
         quality.name(),
@@ -2544,11 +2578,49 @@ fn insert_blob(
     suffix: &str,
     role: impl Into<String>,
 ) -> String {
-    let name = blob_name(&bytes, suffix);
-    let _interned_blob = blobs
-        .entry(name.clone())
-        .or_insert_with(|| (bytes, role.into()));
+    let sha256 = sha256_hex(&bytes);
+    insert_record(
+        blobs,
+        format!("blobs/{sha256}{suffix}"),
+        bytes,
+        role,
+        sha256,
+    )
+}
+
+fn insert_plain_blob(
+    blobs: &mut BlobMap,
+    name: impl Into<String>,
+    bytes: Vec<u8>,
+    role: impl Into<String>,
+) -> String {
+    let sha256 = sha256_hex(&bytes);
+    insert_record(blobs, name.into(), bytes, role, sha256)
+}
+
+fn insert_record(
+    blobs: &mut BlobMap,
+    name: String,
+    bytes: Vec<u8>,
+    role: impl Into<String>,
+    sha256: String,
+) -> String {
+    let _interned_blob = blobs.entry(name.clone()).or_insert_with(|| BlobRecord {
+        bytes,
+        role: role.into(),
+        sha256,
+    });
     name
+}
+
+fn insert_verified_blob(blobs: &mut BlobMap, entry: &PackageEntry, bytes: Vec<u8>) -> String {
+    insert_record(
+        blobs,
+        entry.name.clone(),
+        bytes,
+        entry.role.clone(),
+        entry.sha256.clone(),
+    )
 }
 
 fn character_texture_ids(level: &LevelDef) -> impl Iterator<Item = &str> {
@@ -3471,7 +3543,7 @@ fn reuse_prepared_lighting(
         // data. Navigation is rebuilt; retaining its previous blobs would
         // accumulate orphan records after repeated navigation edits.
         if needed.contains(entry.name.as_str()) {
-            drop(blobs.insert(entry.name.clone(), (bytes, entry.role.clone())));
+            drop(insert_verified_blob(&mut blobs, entry, bytes));
         }
     }
     // Every variant must still name the mandatory records and every named
@@ -3504,11 +3576,11 @@ fn refresh_reused_atlas_keys(
         };
         let quality = LightmapQuality::parse(&variant.lightmap_quality)?;
         let lighting = crate::engine::package::lighting::read_lighting(
-            &blobs.get(&variant.entries.lighting)?.0,
+            &blobs.get(&variant.entries.lighting)?.bytes,
         )
         .ok()?;
         let mut meta: crate::engine::package::lightmaps::LightmapsMeta =
-            serde_json::from_slice(&blobs.get(&previous)?.0).ok()?;
+            serde_json::from_slice(&blobs.get(&previous)?.bytes).ok()?;
         meta.content_key = crate::engine::render::lightmap_content_key(
             level,
             &lighting,
