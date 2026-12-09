@@ -123,6 +123,7 @@ fn write_target_fixture(
         places_version: target.into(),
         name: name.to_owned(),
         author: String::new(),
+        presentation: crate::engine::level::PresentationLocks::default(),
         created_by: String::new(),
         compiler_fingerprint: String::new(),
         lighting_fingerprint: None,

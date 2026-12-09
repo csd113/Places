@@ -546,6 +546,7 @@ fn validate_runtime_rules(
         || compiled.transitions != level.transitions
         || compiled.name != level.name
         || compiled.author != level.author
+        || compiled.presentation != level.presentation
     {
         return Err(format!(
             "Editable/runtime identity, script or transition mismatch in '{}'",

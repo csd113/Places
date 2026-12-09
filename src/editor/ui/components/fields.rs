@@ -347,6 +347,20 @@ pub(super) fn map() -> Vec<F> {
     vec![
         F::new(T::Map, "name", "Level name (Pause)", K::Text, "\"\""),
         F::new(T::Map, "saving", "Gameplay saves", K::Bool, "false"),
+        F::new(
+            T::MapPresentation,
+            "visual_style",
+            "Visual style: map lock",
+            K::Choice(&["unlocked", "standard", "crt", "legacy", "vhs"]),
+            "\"unlocked\"",
+        ),
+        F::new(
+            T::MapPresentation,
+            "texture_filtering",
+            "Texture filtering: map lock",
+            K::Choice(&["unlocked", "low", "medium", "high"]),
+            "\"unlocked\"",
+        ),
         F::new(T::Spawn, "x", "Player spawn X", K::Number, "0.0"),
         F::new(T::Spawn, "z", "Player spawn Z", K::Number, "0.0"),
         F::new(
