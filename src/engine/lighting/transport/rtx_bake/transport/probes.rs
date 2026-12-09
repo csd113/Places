@@ -4,7 +4,7 @@ use super::super::super::{
     BVH_MAX_DEPTH, BakedProbe, LightmapTexel, PROBE_BAKE_RAYS, PROBE_CLEARANCE_M, ProbeLattice,
     ProbeLighting, ProbeSample, probe_direction,
 };
-use super::super::{ProbeActivationReport, ProbeCompressionReport};
+use super::super::{HardwareBackend, ProbeActivationReport, ProbeCompressionReport};
 use super::{
     AtomicBool, Compute, ComputePass, DiffuseReport, GpuLight, GpuReceiver, Instant, Ordering,
     Parameters, Pod, RtxBakeReport, SceneData, TransportScene, Usage, Zeroable, assign_counts,
@@ -15,10 +15,29 @@ pub(in super::super::super) mod phase;
 
 const ACTIVATION_WORKGROUP_SIZE: u32 = 64;
 const COMPRESSION_WORKGROUP_SIZE: u32 = 64;
-/// Probe activation and dispatch retain the previously validated batch size;
-/// larger probe batches correlated with coverage mismatches on Metal.
+/// Probe activation and dispatch retain the previously validated batch size on
+/// other backends; larger probe batches correlated with coverage mismatches on
+/// Metal.
 const PROBE_RECEIVERS_PER_DISPATCH: u32 = 1_024;
+/// Metal aborts long probe command buffers intermittently; submit at most a
+/// quarter of the cross-backend batch per command buffer.
+const METAL_PROBE_RECEIVERS_PER_DISPATCH: u32 = 256;
 const PROBE_LEAF: u32 = 0x4000_0000;
+
+fn receivers_per_dispatch(report: &RtxBakeReport) -> u32 {
+    if report.hardware == HardwareBackend::Metal {
+        METAL_PROBE_RECEIVERS_PER_DISPATCH
+    } else {
+        PROBE_RECEIVERS_PER_DISPATCH
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ProbeSchedule {
+    first: u32,
+    count: u32,
+    batch_size: u32,
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -80,6 +99,12 @@ pub(in super::super::super) fn solve(
     drop((receivers, lights, packed, geometry));
     let first_index = index(first)?;
     let count = index(lattice.count())?;
+    let batch_size = receivers_per_dispatch(report);
+    let schedule = ProbeSchedule {
+        first: first_index,
+        count,
+        batch_size,
+    };
     let activation = compute
         .probe_activation
         .as_ref()
@@ -88,15 +113,7 @@ pub(in super::super::super) fn solve(
         setup_ms: elapsed_ms(started),
         ..DiffuseReport::default()
     };
-    let coverage = prepare_activation(
-        &compute,
-        activation,
-        &params,
-        scene,
-        first_index,
-        count,
-        cancel,
-    )?;
+    let coverage = prepare_activation(&compute, activation, &params, scene, schedule, cancel)?;
     let applied = activation_report(
         &coverage,
         count,
@@ -105,12 +122,19 @@ pub(in super::super::super) fn solve(
     )?;
     let start_dispatch = Instant::now();
     let [group, _] = &compute.groups;
+    crate::engine::logging::info(format_args!(
+        "[bake-probe-dispatch] layer={} rows={count} active={} expected_rays={} batch_size={batch_size}",
+        if lighting.base { "base" } else { "switched" },
+        applied.active_probes,
+        u64::try_from(applied.active_probes)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(u64::try_from(PROBE_BAKE_RAYS).unwrap_or(u64::MAX)),
+    ));
     dispatch_probes(
         &compute,
         &mut params,
         group,
-        first_index,
-        count,
+        schedule,
         applied.active_probes,
         cancel,
     )?;
@@ -145,8 +169,7 @@ fn dispatch_probes(
     compute: &Compute,
     params: &mut Parameters,
     group: &wgpu::BindGroup,
-    first_index: u32,
-    count: u32,
+    schedule: ProbeSchedule,
     active_probes: usize,
     cancel: Option<&AtomicBool>,
 ) -> Result<(), String> {
@@ -154,38 +177,58 @@ fn dispatch_probes(
         .unwrap_or(u64::MAX)
         .saturating_mul(u64::try_from(PROBE_BAKE_RAYS).unwrap_or(u64::MAX));
     let mut completed_rays = 0_u64;
-    for start in (0..count).step_by(usize::try_from(PROBE_RECEIVERS_PER_DISPATCH).unwrap_or(1024)) {
+    let mut last_batch = None;
+    for (batch, start) in (0..schedule.count)
+        .step_by(usize::try_from(schedule.batch_size).unwrap_or(1024))
+        .enumerate()
+    {
         if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
             || std::env::var("PLACES_BAKE_RTX_TEST_FAILURE").as_deref() == Ok("dispatch")
         {
             return Err("RTX probe dispatch interrupted".into());
         }
+        let rows = schedule
+            .count
+            .saturating_sub(start)
+            .min(schedule.batch_size);
         params.dispatch = [
-            first_index.saturating_add(start),
-            count
-                .saturating_sub(start)
-                .min(PROBE_RECEIVERS_PER_DISPATCH),
+            schedule.first.saturating_add(start),
+            rows,
             index(PROBE_BAKE_RAYS)?,
-            first_index,
+            schedule.first,
         ];
+        let wait_started = Instant::now();
         let submission = compute.dispatch(params, group)?;
         device::wait(&compute.device, submission)?;
+        let wait_ms = elapsed_ms(wait_started);
+        let readback_started = Instant::now();
         let counters = compute.download::<u32>(&compute.counters)?;
-        let traced = u64::from(counters.first().copied().unwrap_or(0))
-            | (u64::from(counters.get(4).copied().unwrap_or(0)) << 32_u32);
+        let readback_ms = elapsed_ms(readback_started);
+        let traced = traced_rays(&counters);
+        crate::engine::logging::info(format_args!(
+            "[bake-probe-batch] batch={batch} first={start} rows={rows} traced={traced} delta={} expected={expected_rays} wait_ms={wait_ms:.3} readback_ms={readback_ms:.3}",
+            traced.saturating_sub(completed_rays),
+        ));
         if traced < completed_rays || traced > expected_rays {
             return Err(format!(
-                "RTX probe batch coverage mismatch: traced={traced} completed={completed_rays} expected={expected_rays}"
+                "RTX probe batch coverage mismatch: batch={batch} first={start} rows={rows} traced={traced} completed={completed_rays} expected={expected_rays}"
             ));
         }
         completed_rays = traced;
+        last_batch = Some((batch, start, rows));
     }
     if completed_rays != expected_rays {
+        let (batch, first, rows) = last_batch.unwrap_or((0, 0, 0));
         return Err(format!(
-            "RTX probe coverage incomplete after dispatch: traced={completed_rays} expected={expected_rays}"
+            "RTX probe coverage incomplete after dispatch: batch={batch} first={first} rows={rows} traced={completed_rays} expected={expected_rays}"
         ));
     }
     Ok(())
+}
+
+fn traced_rays(counters: &[u32]) -> u64 {
+    u64::from(counters.first().copied().unwrap_or(0))
+        | (u64::from(counters.get(4).copied().unwrap_or(0)) << 32_u32)
 }
 
 fn validate_coverage(
@@ -251,20 +294,22 @@ fn prepare_activation(
     activation: &wgpu::Buffer,
     params: &Parameters,
     scene: &TransportScene,
-    first: u32,
-    count: u32,
+    schedule: ProbeSchedule,
     cancel: Option<&AtomicBool>,
 ) -> Result<ActivationCoverage, String> {
     let started = Instant::now();
     let gpu = &compute.device;
     let queue = &compute.queue;
-    let batch_size = count.min(PROBE_RECEIVERS_PER_DISPATCH);
+    let batch_size = schedule.count.min(schedule.batch_size);
     let groups = batch_size.div_ceil(ACTIVATION_WORKGROUP_SIZE);
-    let end = first.checked_add(count).ok_or("GPU probe range overflow")?;
+    let end = schedule
+        .first
+        .checked_add(schedule.count)
+        .ok_or("GPU probe range overflow")?;
     let end_bytes = u64::from(end).saturating_mul(bytes::<GpuReceiver>(1));
-    if count == 0
+    if schedule.count == 0
         || end_bytes > compute.receivers.size()
-        || u64::from(count).saturating_mul(bytes::<[f32; 4]>(1)) > activation.size()
+        || u64::from(schedule.count).saturating_mul(bytes::<[f32; 4]>(1)) > activation.size()
         || groups > gpu.limits().max_compute_workgroups_per_dimension
     {
         return Err("GPU probe activation range is unavailable".into());
@@ -297,13 +342,13 @@ fn prepare_activation(
             buffer_binding(11, activation),
         ],
     });
-    for offset in (0..count).step_by(usize::try_from(PROBE_RECEIVERS_PER_DISPATCH).unwrap_or(1024))
+    for offset in (0..schedule.count).step_by(usize::try_from(schedule.batch_size).unwrap_or(1024))
     {
         if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
             break;
         }
-        let batch_count = count.saturating_sub(offset).min(batch_size);
-        batch.dispatch[0] = first.saturating_add(offset);
+        let batch_count = schedule.count.saturating_sub(offset).min(batch_size);
+        batch.dispatch[0] = schedule.first.saturating_add(offset);
         batch.dispatch[1] = batch_count;
         batch.recovery[3] = offset;
         queue.write_buffer(&compute.params, 0, bytemuck::bytes_of(&batch));
