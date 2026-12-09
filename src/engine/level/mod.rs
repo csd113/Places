@@ -10167,7 +10167,7 @@ impl<'a> LevelSurfaces<'a> {
         )
     }
 
-    fn wall_span_tops(&self, wall: &WallDef, start: f32, end: f32) -> Option<[f32; 2]> {
+    pub(crate) fn wall_span_tops(&self, wall: &WallDef, start: f32, end: f32) -> Option<[f32; 2]> {
         if let Some(height) = wall.height {
             return Some([wall.y + height; 2]);
         }
