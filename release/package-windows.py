@@ -153,13 +153,13 @@ def main() -> int:
                                         env=environment, text=True, capture_output=True, check=True, creationflags=flags)
                 if json.loads(report.stdout)['dependencies_intact'] is not True:
                     raise ValueError('Bundled menu dependencies are not intact')
-                subprocess.run([compiler, 'verify', ROOT/'projects/menu', '--level', 'places_menu',
+                subprocess.run([compiler, 'verify', ROOT/'maps/projects/menu', '--level', 'places_menu',
                                 '--package', menu_file, '--asset-root', assets, '--require-current', '--json'],
                                env=environment, text=True, capture_output=True, check=True, creationflags=flags)
             except subprocess.CalledProcessError as error:
                 raise ValueError(f'Bundled menu validation failed: {error.stderr.strip()}') from error
         print('Bundled menu validated against final payload and current source', flush=True)
-        menu = dict(source='projects/menu', package=str(args.menu_package.resolve()) if args.menu_package else 'assets/shared/menu/scene.bin',
+        menu = dict(source='maps/projects/menu', package=str(args.menu_package.resolve()) if args.menu_package else 'assets/shared/menu/scene.bin',
                     sha256=digest(assets/'shared/menu/scene.bin'), current=True)
         if args.maps:
             export_maps(args.maps.resolve(), stage, compiler)

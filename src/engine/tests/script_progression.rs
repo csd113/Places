@@ -84,25 +84,25 @@ fn beam_level(next: &str, previous: &str, receivers: &[&str]) -> Result<LevelDef
 fn beam_nonfinal_exits_remain_retryable_and_final_exit_requires_its_seal() -> Result<(), String> {
     for (source, next, previous, receivers) in [
         (
-            include_str!("../../../projects/beam/scripts/beam_1.luau"),
+            include_str!("../../../maps/projects/beam/scripts/beam_1.luau"),
             "beam_pool",
             "",
             ["return_red", "return_green", "return_stars"],
         ),
         (
-            include_str!("../../../projects/beam/scripts/beam_pool_1.luau"),
+            include_str!("../../../maps/projects/beam/scripts/beam_pool_1.luau"),
             "beam_office",
             "beam",
             ["return_duck", "return_towel", "return_cleaner"],
         ),
         (
-            include_str!("../../../projects/beam/scripts/beam_office_1.luau"),
+            include_str!("../../../maps/projects/beam/scripts/beam_office_1.luau"),
             "beam_arcade",
             "beam_pool",
             ["return_records", "return_mug", "return_supplies"],
         ),
         (
-            include_str!("../../../projects/beam/scripts/beam_arcade_1.luau"),
+            include_str!("../../../maps/projects/beam/scripts/beam_arcade_1.luau"),
             "",
             "beam_office",
             ["return_plush", "return_gift", "return_ball"],

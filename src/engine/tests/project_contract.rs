@@ -297,7 +297,7 @@ fn maintained_release_sources_resolve_builtin_assets_without_preparation() -> Re
         .projects
         .iter()
         .map(|record| record.source.as_str())
-        .chain(["projects/menu"])
+        .chain(["maps/projects/menu"])
     {
         let folder = ProjectFolder::open(&root.join(project))?;
         for member in &folder.manifest().levels {
@@ -505,7 +505,7 @@ fn shipped_content_lantern_roof_meshes_cover_ridges_without_clipping_rooms() -> 
     use std::path::Path;
 
     let level = LevelDef::from_json(include_str!(
-        "../../../projects/environments/levels/lantern_hollow.json"
+        "../../../maps/projects/environments/levels/lantern_hollow.json"
     ))
     .map_err(|error| error.to_string())?;
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");

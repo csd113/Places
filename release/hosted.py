@@ -151,7 +151,7 @@ def package() -> None:
     menu = OUTPUT / 'menu.placesmap'
     # Preparation identity includes target/compiler inputs. Never reuse an old
     # platform's baked menu or bypass the packager's current-source check.
-    run(compiler, 'export-project', ROOT / 'projects/menu', '--out', menu,
+    run(compiler, 'export-project', ROOT / 'maps/projects/menu', '--out', menu,
         '--variants', 'static,full', '--asset-root', ROOT / 'assets',
         '--workers', '3', '--progress', 'off')
     if os.name == 'nt':

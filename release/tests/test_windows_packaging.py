@@ -30,7 +30,7 @@ class WindowsMenuGateTests(unittest.TestCase):
             bins = root / 'native bins'
             runtime = root / 'runtime'
             for folder in ('docs', 'assets/shared/menu', 'assets/audio', 'assets/environments',
-                           'assets/entities', 'assets/diagnostic', 'assets/editor', 'projects/menu'):
+                           'assets/entities', 'assets/diagnostic', 'assets/editor', 'maps/projects/menu'):
                 (source / folder).mkdir(parents=True)
             for directory in ('environments', 'editor'):
                 (source / 'assets' / directory / 'master.xcf').write_bytes(b'editable source')
@@ -76,7 +76,7 @@ class WindowsMenuGateTests(unittest.TestCase):
                             data = json.dumps({'dependencies_intact': failure != 'dependencies'})
                             return subprocess.CompletedProcess(command, 0, data, '')
                         self.assertEqual(command[1], 'verify')
-                        self.assertEqual(Path(command[2]), source / 'projects/menu')
+                        self.assertEqual(Path(command[2]), source / 'maps/projects/menu')
                         self.assertIn('--require-current', command)
                         self.assertIn('places_menu', command)
                         self.assertEqual(Path(command[command.index('--package') + 1]),

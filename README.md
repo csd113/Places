@@ -31,7 +31,7 @@ The active standalone projects are **It Only Exists in the Beam** (all four
 chapters) and **The Long Way Home**. They remain independent of the collection.
 **The Backrooms**, **Closing Time**, **One Guest Too Many**, **The Shape of an Exit**, **After Hours -
 Rooms Beyond** and **Relay Annex** retain their complete editable sources in the
-[project archive](https://github.com/csd113/Places/blob/0.14.0-dev/archive/projects/README.md), outside the current release inventory.
+[project archive](https://github.com/csd113/Places/blob/0.14.0-dev/maps/archive/projects/README.md), outside the current release inventory.
 
 ## Controls
 
@@ -84,8 +84,13 @@ PLACES_ASSET_ROOT="$PWD/assets" PLACES_LEVEL=hub ./target/release/places
 ```
 
 Choose **Places / The Quiet Collection** in Explore to enter the collection.
-Authors can open `projects/environments/` in the native editor; an explicit
-[collection export](https://github.com/csd113/Places/blob/0.14.0-dev/levels/README.md) is only needed after changing its sources.
+Repository maps live under `maps/`: editable projects in `maps/projects/`,
+retired sources in `maps/archive/`, and loose local exports in `maps/compiled/`.
+The release lineup is in `maps/levels/`; installed game maps and test fixtures
+keep their existing locations.
+
+Authors can open `maps/projects/environments/` in the native editor; an explicit
+[collection export](https://github.com/csd113/Places/blob/0.14.0-dev/maps/levels/README.md) is only needed after changing its sources.
 
 [Documentation index (source repository)](https://github.com/csd113/Places/blob/0.14.0-dev/docs/README.md) ·
 [Changelog](https://github.com/csd113/Places/blob/0.14.0-dev/CHANGELOG.md)
