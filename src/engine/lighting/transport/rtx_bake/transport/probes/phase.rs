@@ -14,10 +14,10 @@ use crate::engine::progress;
 
 use super::super::{materials::MaterialGeometry, pipeline_and_acceleration, upload};
 use super::{
-    ACTIVATION_WORKGROUP_SIZE, ActivationCoverage, Instant, Ordering, PROBE_RECEIVERS_PER_DISPATCH,
-    Parameters, ProbeLattice, RtxBakeReport, SceneData, TransportScene, Usage, activation_report,
-    buffer_binding, bytes, device, elapsed_ms, index, map_copies, pack_probe_clearance,
-    probe_clearance_parameters, vector,
+    ACTIVATION_WORKGROUP_SIZE, ActivationCoverage, Instant, Ordering, Parameters, ProbeLattice,
+    RtxBakeReport, SceneData, TransportScene, Usage, activation_report, buffer_binding, bytes,
+    device, elapsed_ms, index, map_copies, pack_probe_clearance, probe_clearance_parameters,
+    receivers_per_dispatch, vector,
 };
 
 struct PhaseGpu {
@@ -31,6 +31,7 @@ struct PhaseGpu {
     counters: wgpu::Buffer,
     params: Parameters,
     count: u32,
+    batch_size: u32,
     failed: Arc<AtomicBool>,
 }
 
@@ -101,6 +102,7 @@ impl PhaseGpu {
         if count == 0 || count > MAX_PROBES {
             return Err("GPU probe phase exceeds the lattice budget".into());
         }
+        let batch_size = receivers_per_dispatch(report);
         let geometry = MaterialGeometry::new(scene, report)?;
         let mut packed = SceneData::default();
         let surfaces = packed.add_surface_triangles(scene)?;
@@ -185,6 +187,7 @@ impl PhaseGpu {
             counters,
             params,
             count: index(count)?,
+            batch_size,
             failed,
         })
     }
@@ -252,16 +255,11 @@ impl PhaseGpu {
             .write_buffer(&self.counters, 0, bytemuck::bytes_of(&[0_u32; 8]));
         let mut params = self.params;
         let cancel = progress::cancellation_flag();
-        for first in
-            (0..self.count).step_by(usize::try_from(PROBE_RECEIVERS_PER_DISPATCH).unwrap_or(1024))
-        {
+        for first in (0..self.count).step_by(usize::try_from(self.batch_size).unwrap_or(1024)) {
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
-            let batch = self
-                .count
-                .saturating_sub(first)
-                .min(PROBE_RECEIVERS_PER_DISPATCH);
+            let batch = self.count.saturating_sub(first).min(self.batch_size);
             params.dispatch[0] = first;
             params.dispatch[1] = batch;
             params.recovery[3] = first;

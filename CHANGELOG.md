@@ -185,6 +185,9 @@ outside that inventory.
 - Reuse GPU bake setup and reduce redundant work in direct lighting. Check
   receiver and probe-ray coverage, including completion between probe batches,
   before accepting Full GPU output.
+- Submit at most 256 lighting-probe rows at a time on Metal to reduce the
+  risk of macOS interrupting a long GPU command. Preserve probe coverage,
+  rays per probe, and Vulkan batch sizing.
 - Prepare Full prop batches once per receiver state and reuse the fixture models
   admitted for that attempt instead of packing every prop before architecture.
   On the existing Mac pool Full bake, prop geometry and chart preparation fell
