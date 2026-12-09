@@ -28,7 +28,7 @@ a simulated cloth/liquid system. Newly authored dynamic placements start dormant
 Copy the intended profile into a level placement explicitly; a catalogue profile
 only supplies editor/developer spawn defaults.
 
-`projects/janitor-supplies/` is the editable, opt-in closet preview. It includes
+`maps/projects/janitor-supplies/` is the editable, opt-in closet preview. It includes
 all 15 models, a shared-mesh towel colour choice, shelf loads, real item pickup,
 and an ordinary switch for the light, switch animation and item reset. Existing
 game modes and showcase placements are not changed by this environment.

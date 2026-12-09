@@ -289,7 +289,7 @@ fn shipped_content_beach_fish_poses_clear_seabed_and_waterline() -> Result<(), S
     use glam::Vec3;
 
     let beach = LevelDef::from_json(include_str!(
-        "../../../projects/environments/levels/beach.json"
+        "../../../maps/projects/environments/levels/beach.json"
     ))
     .map_err(|error| error.to_string())?;
     let surfaces = LevelSurfaces::new(&beach);

@@ -23,9 +23,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from release.curated_maps import lineup, project_manifest, source_levels
 
-MAP_ROOTS = ("levels", "tests/fixtures/levels")
+MAP_ROOTS = ("maps/levels", "tests/fixtures/levels")
 PROGRESSIVE_SOURCES = (
-    "projects/environments/places.project.json", "tests/fixtures/levels/office_asset_review.json",
+    "maps/projects/environments/places.project.json", "tests/fixtures/levels/office_asset_review.json",
     "tests/fixtures/levels/outdoor_kit_showcase.json", "tests/fixtures/levels/material_transport.json",
 )
 SPECIAL = {
@@ -54,7 +54,7 @@ def digest(path: Path) -> str:
 
 def inventory(root: Path = ROOT) -> list[dict]:
     rows = []
-    if (root / "levels/lineup.txt").is_file():
+    if (root / "maps/levels/lineup.txt").is_file():
         for identity, source in lineup(root):
             project = project_manifest(source)
             if project is None:
@@ -79,7 +79,7 @@ def inventory(root: Path = ROOT) -> list[dict]:
             relative = source.relative_to(root).as_posix()
             level = json.loads(source.read_text())
             classification, reason = SPECIAL.get(relative, ("playable", "Normal catalogue-authored source."))
-            sibling = root / "assets/levels" / (source.stem + ".placesmap") if directory == "levels" else source.with_suffix(".placesmap")
+            sibling = root / "assets/levels" / (source.stem + ".placesmap") if directory == MAP_ROOTS[0] else source.with_suffix(".placesmap")
             rows.append(dict(key=relative.removesuffix(".json").replace("/", "__"),
                              source=relative, source_sha256=digest(source), level=level["id"],
                              classification=classification, scope_reason=reason,
@@ -120,7 +120,7 @@ def planned_commands(row: dict, compiler: Path, out: Path, root: Path = ROOT,
         return [[str(compiler), "validate", str(root / row["package"]), "--json"]]
     source = root / row["source"]
     members = row.get("project_members")
-    installed = row["source"].startswith("levels/") or bool(members)
+    installed = row["source"].startswith(f"{MAP_ROOTS[0]}/") or bool(members)
     package_id = row.get("distribution_id", source.stem)
     package = root / "assets/levels" / (package_id + ".placesmap") if installed and install_source_packages else (
         prepared_root or out / "packages") / (row["key"] + ".placesmap")
