@@ -368,12 +368,19 @@ pub struct VerifyReport {
 /// encoded, or the archive cannot be published. A failed build never replaces
 /// an existing package.
 pub fn build(request: &BuildRequest) -> Result<BuildReport, String> {
+    build_with_catalog_cache(request, &mut asset_inputs::CatalogCache::default())
+}
+
+fn build_with_catalog_cache(
+    request: &BuildRequest,
+    catalog_cache: &mut asset_inputs::CatalogCache,
+) -> Result<BuildReport, String> {
     // Direct editor/API builds must use the same resource tree as fixture and
     // renderer consumers, just as compiler CLI builds do.
     crate::engine::paths::configure_assets(&request.asset_root)?;
     let scope = progress::BuildScope::start(&request.source, request.project_level.as_deref());
     let result = crate::engine::paths::assets()
-        .and_then(AssetInputs::read)
+        .and_then(|root| AssetInputs::read_cached(root, catalog_cache))
         .and_then(|assets| build_inner(request, &assets, None));
     scope.finish(&result);
     result
@@ -1269,7 +1276,7 @@ fn prepare_build_inputs(
 ) -> Result<BuildInputs, String> {
     Ok(BuildInputs {
         revision: 2,
-        catalog_inputs: Some(assets.catalog_inputs(level)?),
+        catalog_inputs: Some(assets.catalog_inputs(level)),
         compiler_code_sha256: Some(env!("PLACES_COMPILER_CODE_SHA256").into()),
         source_sha256: source_hash.into(),
         catalog_sha256: assets.catalog_hash().into(),
@@ -1315,6 +1322,7 @@ pub fn build_collection(
         .collect();
     sources.sort();
     let mut results = Vec::with_capacity(sources.len());
+    let mut catalog_cache = asset_inputs::CatalogCache::default();
     for source in sources {
         progress::check_cancelled()?;
         let request = BuildRequest {
@@ -1328,7 +1336,10 @@ pub fn build_collection(
             compact: false,
             capture_probes: true,
         };
-        results.push(build(&request).map_err(|error| (source.display().to_string(), error)));
+        results.push(
+            build_with_catalog_cache(&request, &mut catalog_cache)
+                .map_err(|error| (source.display().to_string(), error)),
+        );
     }
     Ok(results)
 }
@@ -3253,7 +3264,7 @@ fn lighting_stage_fingerprint(
         light.visual = None;
     }
     let mut lighting_inputs = inputs.clone();
-    lighting_inputs.catalog_inputs = Some(assets.catalog_inputs(&lighting_level)?);
+    lighting_inputs.catalog_inputs = Some(assets.catalog_inputs(&lighting_level));
     // The complete dependency pass already reports fallback warnings. Resolve
     // the same subset normally so a disc image reused by a wall remains a real
     // bake dependency rather than filtering its filename speculatively.
