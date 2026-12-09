@@ -362,6 +362,10 @@ outside that inventory.
 
 ### Builds and project maintenance
 
+- Consolidate editable and archived map sources under `maps/`, keeping
+  installed levels and test fixtures separate. Update release tooling to use
+  the new paths and remove redundant Python test helpers and unused fixtures.
+
 - Add a GitHub-hosted application build workflow for macOS arm64 and Windows
   x64. Successful package jobs upload downloadable app ZIPs, with an optional
   upload step for an existing draft of the matching release. The illustrated
@@ -369,8 +373,8 @@ outside that inventory.
 - Keep three executables, `places`, `places-editor` and `places-map-compiler`
   (formerly `places-compile`). Move supported diagnostics to their owning
   executable and keep HVAC duct joins in the editor as legacy tooling is retired.
-- Archive [The Backrooms](archive/projects/backrooms) and the
-  [Utility and HVAC kit showcase](archive/projects/hvac-utility-showcase) outside
+- Archive [The Backrooms](maps/archive/projects/backrooms) and the
+  [Utility and HVAC kit showcase](maps/archive/projects/hvac-utility-showcase) outside
   the default map downloads. Their editable sources are preserved, and Backrooms
   environment assets remain available to authors.
 - Raise the minimum Rust version to 1.100.0, narrow Clippy exceptions across the

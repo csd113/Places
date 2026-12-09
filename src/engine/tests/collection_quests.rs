@@ -25,17 +25,17 @@ const DESTINATIONS: [&str; 8] = [
 
 fn source(id: &str) -> &'static str {
     match id {
-        "home" => include_str!("../../../projects/environments/scripts/home.luau"),
-        "pool" => include_str!("../../../projects/environments/scripts/pool.luau"),
-        "office" => include_str!("../../../projects/environments/scripts/office.luau"),
-        "arcade" => include_str!("../../../projects/environments/scripts/arcade.luau"),
+        "home" => include_str!("../../../maps/projects/environments/scripts/home.luau"),
+        "pool" => include_str!("../../../maps/projects/environments/scripts/pool.luau"),
+        "office" => include_str!("../../../maps/projects/environments/scripts/office.luau"),
+        "arcade" => include_str!("../../../maps/projects/environments/scripts/arcade.luau"),
         "lantern_hollow" => {
-            include_str!("../../../projects/environments/scripts/lantern_hollow.luau")
+            include_str!("../../../maps/projects/environments/scripts/lantern_hollow.luau")
         }
-        "winter" => include_str!("../../../projects/environments/scripts/winter.luau"),
-        "beach" => include_str!("../../../projects/environments/scripts/beach.luau"),
-        "aero" => include_str!("../../../projects/environments/scripts/aero.luau"),
-        "hub" => include_str!("../../../projects/environments/scripts/hub.luau"),
+        "winter" => include_str!("../../../maps/projects/environments/scripts/winter.luau"),
+        "beach" => include_str!("../../../maps/projects/environments/scripts/beach.luau"),
+        "aero" => include_str!("../../../maps/projects/environments/scripts/aero.luau"),
+        "hub" => include_str!("../../../maps/projects/environments/scripts/hub.luau"),
         _ => "return {complete=function(api) api.complete() end}",
     }
 }

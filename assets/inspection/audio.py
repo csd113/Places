@@ -166,9 +166,9 @@ def audit(authoring, *, root=ROOT, audio_root=AUDIO):
         elif isinstance(value, list):
             for child in value:
                 inspect(child, source)
-    paths = list((root / "levels").glob("*.json"))
+    paths = list((root / "maps/levels").glob("*.json"))
     paths += list((root / "tests/fixtures/native").glob("*.json"))
-    paths += list((root / "projects").glob("*/levels/*.json"))
+    paths += list((root / "maps/projects").glob("*/levels/*.json"))
     for path in paths:
         inspect(json.loads(path.read_text()), path.relative_to(root))
     print(f"Audio audit: {len(cues)} cues, {len(records)} WAVs, {encoded_bytes:,} bytes; "

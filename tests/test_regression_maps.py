@@ -37,10 +37,10 @@ class MapRegressionInventoryTests(unittest.TestCase):
             self.assertEqual(len(rows), 2)
             self.assertEqual(len({row["key"] for row in rows}), 2)
             self.assertEqual({row["level"] for row in rows}, {"same_id"})
-            project = root / "projects/environments"
+            project = root / "maps/projects/environments"
             (project / "levels").mkdir(parents=True)
-            (root / "levels").mkdir()
-            (root / "levels/lineup.txt").write_text("environments\n")
+            (root / "maps/levels").mkdir()
+            (root / "maps/levels/lineup.txt").write_text("environments\n")
             manifest = dict(schema="places-project", id="environments", entry_level="hub",
                             levels=[dict(id=identity, source=f"levels/{identity}.json")
                                     for identity in ("hub", "pool")])
@@ -82,7 +82,7 @@ class MapRegressionInventoryTests(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text()), dict(first=True))
 
     def test_installation_is_explicit_and_fixtures_reuse_a_stable_prepared_root(self):
-        shipped = dict(key="shipped", source="levels/demo.json", classification="playable")
+        shipped = dict(key="shipped", source="maps/levels/demo.json", classification="playable")
         fixture = dict(key="fixture", source="tests/fixtures/levels/sample.json", classification="playable")
         compiler, out, prepared = Path("/compiler"), Path("/evidence"), Path("/stable")
         for row, expected in ((shipped, str(ROOT / "assets/levels/demo.placesmap")),
@@ -94,7 +94,7 @@ class MapRegressionInventoryTests(unittest.TestCase):
         self.assertEqual(Path(command[command.index("--out") + 1]), Path("/evidence/packages/shipped.placesmap"))
         # Two IDs protect complete-project export and per-member verification;
         # this only plans CLI arguments and never prepares a world.
-        project = dict(key="project", source="projects/environments/places.project.json",
+        project = dict(key="project", source="maps/projects/environments/places.project.json",
                        distribution_id="environments", project_members=["hub", "pool"],
                        classification="playable-project")
         commands = MAPS.planned_commands(project, compiler, out, install_source_packages=True)

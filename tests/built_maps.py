@@ -1,4 +1,4 @@
-"""Explicit compiled-distribution acceptance; first export as described in levels/README.md."""
+"""Explicit compiled-distribution acceptance; first export as described in maps/levels/README.md."""
 import hashlib
 import json
 import os

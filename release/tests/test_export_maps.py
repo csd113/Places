@@ -72,7 +72,7 @@ class ExternalMapExportTests(unittest.TestCase):
                         self.assertEqual(package.read_bytes(), original)
                         self.assertEqual(list(destination.iterdir()), [])
                         package.unlink()
-            beam = json.loads((ROOT / 'projects/beam/places.project.json').read_text(encoding='utf-8'))
+            beam = json.loads((ROOT / 'maps/projects/beam/places.project.json').read_text(encoding='utf-8'))
             package = source / 'beam.placesmap'
             with zipfile.ZipFile(package, 'w') as archive:
                 archive.writestr('project.json', json.dumps({'project': beam, 'levels': beam['levels']}))

@@ -21,17 +21,17 @@ contain 15 levels by these rules. Encounter Lab adds the sixteenth.
 
 | Project | Levels | Distinct check |
 | --- | ---: | --- |
-| [Celestial Placement](../../../projects/celestial-placement) | 3 | East/west sun and moon direction and shadow controls |
-| [Elevator Lab](../../../projects/elevator-lab) | 2 | Physical shaft, stacked landings and in-transit checkpoint rollback |
-| [Elevator Links](../../../projects/elevator-links) | 2 | Same-height logical destinations, annex returns, passenger and item custody, door safety and cancellation |
-| [Encounter Lab](../../../projects/encounter-lab) | 1 | Two zombie spawn zones, optional companion and death/reset |
-| [Janitor Supplies / Maintenance](../../../projects/janitor-supplies) | 2 | Static asset preview and switch, pickup and physics reset controls |
-| [Mannequin Appearances](../../../projects/mannequin-appearances) | 1 | Appearance presets across animation, spawning and ragdolls |
-| [Mannequin R2 Review](../../../projects/mannequin-r2-review) | 1 | Ordered clips, loop policies, socket offsets and authored handling/locomotion comparisons |
-| [Movement Gym](../../../projects/movement-gym) | 1 | Stairs, slopes, steps, acceleration and blocked unduck |
-| [Performance Lab](../../../projects/performance-lab) | 1 | Repeatable contact groups, actor/spawn/lifetime load and timing views |
-| [Ragdoll Lab](../../../projects/ragdoll-lab) | 1 | Wall/stair/prop contacts, eight-body load, socket release and reset |
-| [Shadow Gallery](../../../projects/shadow-only-review) | 1 | Placed and spawned hidden meshes casting shadows, range, mirrors, occlusion and interaction |
+| [Celestial Placement](../../../maps/projects/celestial-placement) | 3 | East/west sun and moon direction and shadow controls |
+| [Elevator Lab](../../../maps/projects/elevator-lab) | 2 | Physical shaft, stacked landings and in-transit checkpoint rollback |
+| [Elevator Links](../../../maps/projects/elevator-links) | 2 | Same-height logical destinations, annex returns, passenger and item custody, door safety and cancellation |
+| [Encounter Lab](../../../maps/projects/encounter-lab) | 1 | Two zombie spawn zones, optional companion and death/reset |
+| [Janitor Supplies / Maintenance](../../../maps/projects/janitor-supplies) | 2 | Static asset preview and switch, pickup and physics reset controls |
+| [Mannequin Appearances](../../../maps/projects/mannequin-appearances) | 1 | Appearance presets across animation, spawning and ragdolls |
+| [Mannequin R2 Review](../../../maps/projects/mannequin-r2-review) | 1 | Ordered clips, loop policies, socket offsets and authored handling/locomotion comparisons |
+| [Movement Gym](../../../maps/projects/movement-gym) | 1 | Stairs, slopes, steps, acceleration and blocked unduck |
+| [Performance Lab](../../../maps/projects/performance-lab) | 1 | Repeatable contact groups, actor/spawn/lifetime load and timing views |
+| [Ragdoll Lab](../../../maps/projects/ragdoll-lab) | 1 | Wall/stair/prop contacts, eight-body load, socket release and reset |
+| [Shadow Gallery](../../../maps/projects/shadow-only-review) | 1 | Placed and spawned hidden meshes casting shadows, range, mirrors, occlusion and interaction |
 
 ## Fixtures
 
@@ -64,8 +64,8 @@ fixtures, not a second time here.
 
 **Feltling (1).** [Feltling guide fixture](../feltling/levels/feltling_guide.json).
 
-The maintained Home and Pool levels are `projects/environments/levels/home.json`
-and `projects/environments/levels/pool.json`.
+The maintained Home and Pool levels are `maps/projects/environments/levels/home.json`
+and `maps/projects/environments/levels/pool.json`.
 Obsolete full Hero stage variants and the asset-polish review have been
 retired; their surviving contracts are covered by the focused scenes above.
 Capture output is ignored.

@@ -5,7 +5,7 @@ are retired. Recover their exact inputs from Git history or the local retirement
 archive before replaying into a scratch package directory. The commands below
 describe that historical setup; they must not recreate standalone packages in
 the normal distribution. Current collection acceptance uses
-`projects/environments/acceptance/environment_acceptance.py`; changed layouts require reviewed
+`maps/projects/environments/acceptance/environment_acceptance.py`; changed layouts require reviewed
 camera/route inputs rather than automatic retargeting of these manifests.
 
 These are the accepted production camera, player and animation controls for the
