@@ -21,8 +21,7 @@ pub(in crate::editor) fn draw(
     hits: &mut Vec<Hit>,
     page: usize,
 ) {
-    let section = page % 100;
-    let offset = page / 100;
+    let (section, offset) = (page % 100, page / 100);
     let title = section_title(section);
     text(vertices, title, 140.0, 73.0, ACCENT, 62);
     let Some(doc) = app.document.as_ref() else {
@@ -75,6 +74,7 @@ pub(in crate::editor) fn draw(
                     | Target::ZombieHorde
                     | Target::HordeReward
                     | Target::Map
+                    | Target::MapPresentation
                     | Target::Spawn
                     | Target::Defaults
                     | Target::Presentation
@@ -462,15 +462,27 @@ fn health_navigation(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>,
         );
     }
     if section == 10 {
-        button(
-            vertices,
-            hits,
-            [263.0, 83.0, 117.0, 10.0],
-            "Player health >",
-            Action::Components(14),
-            true,
-        );
+        map_settings_help(vertices, hits);
     }
+}
+
+fn map_settings_help(vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+    button(
+        vertices,
+        hits,
+        [263.0, 83.0, 117.0, 10.0],
+        "Player health >",
+        Action::Components(14),
+        true,
+    );
+    text(
+        vertices,
+        "Unlocked uses each player's saved setting; a lock only overrides it while this map is loaded.",
+        140.0,
+        174.0,
+        MUTED,
+        68,
+    );
 }
 
 const fn section_title(section: usize) -> &'static str {

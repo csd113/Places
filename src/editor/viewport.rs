@@ -164,6 +164,8 @@ impl Viewport {
         renderer.set_lightmap_quality(LightmapQuality::Off);
         renderer.set_reflection_quality(ReflectionQuality::Off);
         renderer.set_bloom_enabled(false);
+        renderer.set_visual_style(0.0, 0.0);
+        renderer.set_texture_filtering("high");
         let interval = renderer.set_swap_interval(!performance_test);
         if performance_test && interval != 0_i32 {
             return Err("Editor performance testing requires Immediate presentation, unsupported by this surface".into());

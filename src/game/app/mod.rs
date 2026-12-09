@@ -1269,7 +1269,7 @@ impl FrameLoop<'_> {
             self.game.reset_timing();
         }
         self.renderer.set_visual_style(
-            self.settings.visual_style.shader_value(),
+            self.effective_presentation().visual_style.shader_value(),
             self.ready_seconds,
         );
         let _clock_updated = self
@@ -2214,7 +2214,7 @@ impl FrameLoop<'_> {
         }
         if apply.audio {
             self.renderer.set_visual_style(
-                self.settings.visual_style.shader_value(),
+                self.effective_presentation().visual_style.shader_value(),
                 self.ready_seconds,
             );
             self.update_audio_mix();
@@ -2244,6 +2244,12 @@ impl FrameLoop<'_> {
     /// the saved gameplay preference. Never rewrite settings to load the menu.
     fn graphics_for_level(&self, id: &str) -> quality::GraphicsSpec {
         let mut spec = self.settings.graphics_spec();
+        let locks = self
+            .current_level
+            .as_ref()
+            .filter(|loaded| loaded.level.id == id)
+            .map_or_default(|loaded| loaded.level.presentation);
+        spec.filtering = game::presentation::resolve(self.settings, locks).texture_filtering;
         if id == "places_menu" {
             spec.lightmaps = quality::LightmapQuality::Full;
         }
@@ -2261,6 +2267,54 @@ impl FrameLoop<'_> {
                     .map(|loaded| loaded.level.id.as_str())
             });
         self.graphics_for_level(id.unwrap_or_default())
+    }
+
+    /// The loaded map's authored locks; empty outside a map.
+    fn presentation_locks(&self) -> level::PresentationLocks {
+        self.current_level
+            .as_ref()
+            .map_or_default(|loaded| loaded.level.presentation)
+    }
+
+    /// The presentation this player should see right now.
+    ///
+    /// Every renderer, diagnostic and settings-screen path resolves through
+    /// this one helper, so a map lock cannot affect one surface and not another.
+    fn effective_presentation(&self) -> game::presentation::EffectivePresentation {
+        game::presentation::resolve(self.settings, self.presentation_locks())
+    }
+
+    /// Applies exactly the loaded map's policy without changing saved settings.
+    ///
+    /// Called after a world commits and after leaving one. Filtering is a
+    /// zero-resource frame gate; recording it in `applied_filtering` keeps the
+    /// per-frame check from re-applying it, and the graphics request follows
+    /// the effective value so reconciliation does not reload the world.
+    fn apply_map_presentation(&mut self, locks: level::PresentationLocks) {
+        let effective = game::presentation::resolve(self.settings, locks);
+        logging::info(format!(
+            "[settings] map presentation: visual style {} ({}), texture filtering {} ({})",
+            effective.visual_style.label(),
+            if effective.visual_style_locked {
+                "map"
+            } else {
+                "player"
+            },
+            effective.texture_filtering,
+            if effective.texture_filtering_locked {
+                "map"
+            } else {
+                "player"
+            },
+        ));
+        self.ui_state.map_presentation = locks;
+        self.renderer
+            .set_visual_style(effective.visual_style.shader_value(), self.ready_seconds);
+        self.renderer
+            .set_texture_filtering(effective.texture_filtering);
+        effective
+            .texture_filtering
+            .clone_into(self.applied_filtering);
     }
 
     /// Reconciles the requested graphics configuration against the renderer.
@@ -2353,7 +2407,7 @@ impl FrameLoop<'_> {
             .set_bloom_enabled(self.settings.bloom_enabled());
         self.renderer.set_anti_aliasing(self.settings.anti_aliasing);
         self.renderer
-            .set_texture_filtering(self.settings.texture_filtering_preset());
+            .set_texture_filtering(self.requested_graphics().filtering);
     }
 
     fn schedule_requested_graphics(&mut self) {
@@ -2369,7 +2423,7 @@ impl FrameLoop<'_> {
                     "lightmaps": self.requested_graphics().lightmaps.name(),
                     "reflections": self.settings.reflection_quality().name(),
                     "bloom": self.settings.bloom_enabled(),
-                    "filtering": self.settings.texture_filtering_preset(),
+                    "filtering": self.requested_graphics().filtering,
                 })
                 .to_string(),
             );
@@ -2401,7 +2455,7 @@ impl FrameLoop<'_> {
                 "lightmaps": self.requested_graphics().lightmaps.name(),
                 "reflections": self.settings.reflection_quality().name(),
                 "bloom": self.settings.bloom_enabled(),
-                "filtering": self.settings.texture_filtering_preset(),
+                "filtering": self.requested_graphics().filtering,
             })
             .to_string(),
         );
@@ -4354,6 +4408,7 @@ impl FrameLoop<'_> {
         if let Err(error) = self.loader.release_retained() {
             logging::warn(error);
         }
+        self.apply_map_presentation(level::PresentationLocks::default());
         self.trace_world("world_unloaded");
     }
 
@@ -5200,7 +5255,7 @@ impl FrameLoop<'_> {
             "input": format!("{:?}", self.input_handler.state()),
             "doors": doors, "light_states": self.game.light_states(),
             "state": format!("{:?}", self.game.app_state()), "frame": self.game.frame_count(),
-            "filtering": self.settings.texture_filtering_preset(), "rss_bytes": perf::process_resident_bytes(),
+            "filtering": self.requested_graphics().filtering, "rss_bytes": perf::process_resident_bytes(),
             "gpu_timing": format!("{:?}", self.renderer.gpu_timing()),
         });
         if let Some(fields) = state.as_object_mut() {
@@ -5506,6 +5561,7 @@ impl FrameLoop<'_> {
         revision: PackageRevision,
         intent: LoadIntent,
     ) {
+        let presentation = loaded.level.presentation;
         // Graphics-only installs keep the provenance of the running game.
         if !matches!(intent, LoadIntent::Graphics) {
             if self.current_level.as_ref().is_some_and(|current| {
@@ -5517,6 +5573,7 @@ impl FrameLoop<'_> {
             self.checkpoints.live_revision = Some(revision);
         }
         *self.current_level = Some(loaded);
+        self.apply_map_presentation(presentation);
     }
 
     fn install_loaded_world(&mut self, pending: PendingCommit) {
@@ -6340,12 +6397,12 @@ impl FrameLoop<'_> {
             perf::startup_mark("first scene attempted");
         }
         // Apply a changed texture filtering setting to existing GL textures
-        // without re-uploading their pixel data.
-        if self.settings.texture_filtering != *self.applied_filtering {
-            self.renderer
-                .set_texture_filtering(&self.settings.texture_filtering);
-            self.applied_filtering
-                .clone_from(&self.settings.texture_filtering);
+        // without re-uploading their pixel data. A loaded map's lock is part of
+        // the effective value, never written back to the player's settings.
+        let effective_filtering = self.effective_presentation().texture_filtering;
+        if effective_filtering != self.applied_filtering.as_str() {
+            self.renderer.set_texture_filtering(effective_filtering);
+            effective_filtering.clone_into(self.applied_filtering);
         }
 
         // Menu/settings UI geometry is cached and only rebuilt when its inputs

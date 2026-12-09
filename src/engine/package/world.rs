@@ -374,6 +374,12 @@ pub(crate) fn validate_semantics_for_project(
     if manifest.id != level.id {
         return Err("Package manifest and semantic level IDs disagree".into());
     }
+    if manifest.presentation != level.presentation {
+        return Err(
+            "Package manifest and semantic map disagree on presentation locks; recompile this package"
+                .into(),
+        );
+    }
     for destination in &level.transitions {
         if !permits_project_level(destination)
             || !manifest

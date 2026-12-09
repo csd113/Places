@@ -465,13 +465,41 @@ fn local_games_layout(layout: &mut MenuLayout, ui: &UiState) {
     }
 }
 
+fn settings_scroll_offset(ui: &UiState, measured: &[(MenuRow, f32, f32)], total: usize) -> usize {
+    let mut offset = ui.settings_scroll.min(total.saturating_sub(1));
+    if ui.settings_idx >= total {
+        return offset;
+    }
+    offset = offset.min(ui.settings_idx);
+    let mut height: f32 = measured
+        .iter()
+        .take(ui.settings_idx.saturating_add(1))
+        .skip(offset)
+        .map(|(_, height, heading)| height + heading + 1.0)
+        .sum();
+    while height > 137.0 && offset < ui.settings_idx {
+        let Some((_, row_height, heading)) = measured.get(offset) else {
+            break;
+        };
+        height -= row_height + heading + 1.0;
+        offset = offset.saturating_add(1);
+    }
+    offset
+}
+
 fn settings_layout(
     layout: &mut MenuLayout,
     ui: &UiState,
     settings: &Settings,
     display: &DisplayStatus,
 ) {
-    let rows = settings_rows(ui.settings_page, settings, display, ui.advanced_expanded);
+    let rows = settings_rows(
+        ui.settings_page,
+        settings,
+        display,
+        ui.advanced_expanded,
+        ui.map_presentation,
+    );
     let total = rows.len().saturating_sub(1);
     let mut measured = Vec::with_capacity(total);
     for (index, setting) in rows.iter().take(total).enumerate() {
@@ -482,6 +510,12 @@ fn settings_layout(
         let row_adjustable = matches!(setting.kind, SettingsRowKind::Value(_));
         let enabled = match setting.kind {
             SettingsRowKind::Value(SettingsValue::Reflections) => settings.lightmaps_enabled(),
+            SettingsRowKind::Value(SettingsValue::VisualStyle) => {
+                ui.map_presentation.visual_style.is_none()
+            }
+            SettingsRowKind::Value(SettingsValue::Filtering) => {
+                ui.map_presentation.texture_filtering.is_none()
+            }
             SettingsRowKind::Value(SettingsValue::Resolution) => {
                 settings.window_mode() != WindowMode::Borderless
             }
@@ -532,23 +566,7 @@ fn settings_layout(
         entry.enabled = enabled;
         measured.push((entry, height, if player_heading { 12.0 } else { 0.0 }));
     }
-    let mut offset = ui.settings_scroll.min(total.saturating_sub(1));
-    if ui.settings_idx < total {
-        offset = offset.min(ui.settings_idx);
-        let mut height: f32 = measured
-            .iter()
-            .take(ui.settings_idx.saturating_add(1))
-            .skip(offset)
-            .map(|(_, height, heading)| height + heading + 1.0)
-            .sum();
-        while height > 137.0 && offset < ui.settings_idx {
-            let Some((_, row_height, heading)) = measured.get(offset) else {
-                break;
-            };
-            height -= row_height + heading + 1.0;
-            offset = offset.saturating_add(1);
-        }
-    }
+    let offset = settings_scroll_offset(ui, &measured, total);
     let mut top = 70.0;
     let mut visible = 0usize;
     for (mut entry, height, heading) in measured.into_iter().skip(offset) {
@@ -1044,7 +1062,13 @@ fn description(
         AppState::Paused => pause_description(ui),
         AppState::LevelSelect | AppState::LocalGames | AppState::Playing => "",
         AppState::Settings | AppState::PauseSettings => {
-            let rows = settings_rows(ui.settings_page, settings, display, ui.advanced_expanded);
+            let rows = settings_rows(
+                ui.settings_page,
+                settings,
+                display,
+                ui.advanced_expanded,
+                ui.map_presentation,
+            );
             match rows.get(ui.settings_idx).map(|row| &row.kind) {
                 Some(SettingsRowKind::Open(SettingsPage::Graphics)) => {
                     "Image quality, lighting and effects."
@@ -1073,6 +1097,9 @@ fn description(
                     "Character self shadows, texture filtering and reflections."
                 }
                 Some(SettingsRowKind::Value(value)) => match value {
+                    SettingsValue::VisualStyle if ui.map_presentation.visual_style.is_some() => {
+                        "Controlled by this map. Your saved visual style changes when you leave it."
+                    }
                     SettingsValue::VisualStyle => {
                         "Standard, CRT, Legacy or VHS. Applies immediately; quality stays independent."
                     }
@@ -1087,6 +1114,9 @@ fn description(
                     }
                     SettingsValue::Bloom => "A soft glow around bright surfaces.",
                     SettingsValue::Vsync => "Match frame presentation to your display.",
+                    SettingsValue::Filtering if ui.map_presentation.texture_filtering.is_some() => {
+                        "Controlled by this map. Your saved texture filtering is unchanged."
+                    }
                     SettingsValue::Filtering => {
                         "Clarity of textures viewed at a distance or angle."
                     }

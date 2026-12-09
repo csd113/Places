@@ -238,6 +238,10 @@ impl Viewport {
         self.testing.pose = None;
         self.testing.failure = None;
         self.worker.cancel();
+        // Quick Test borrows the shared editor renderer. Restore the editor's
+        // own Standard/High baseline; no player preference was written.
+        self.renderer.set_visual_style(0.0, 0.0);
+        self.renderer.set_texture_filtering("high");
         self.renderer.abort_graphics_request();
         self.uploading = false;
         self.pending_preview = None;

@@ -41,6 +41,11 @@ and linked reports retain historical implementation and validation details.
 
 ### Gameplay and maps
 
+- Add optional per-map Visual Style and Texture Filtering locks, including
+  explicit Standard. Locks travel through editor saves and compiled single-map
+  or project exports, apply in editor testing and LAN play, and never overwrite
+  the player's saved preferences; an unlocked field keeps using each player's
+  own setting.
 - Double normal jump height from roughly 0.53 m to 1.07 m without changing
   gravity, horizontal movement, or ladder jump-offs.
 - Fit elevator call panels and interaction targets to the landing wall, and

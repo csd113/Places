@@ -1129,6 +1129,7 @@ fn build_inner(
         places_version: crate::engine::package::release::PLACES_VERSION.into(),
         name: level.name.clone(),
         author: level.author.clone(),
+        presentation: level.presentation,
         created_by: COMPILER_NAME.to_string(),
         compiler_fingerprint: fingerprint.clone(),
         lighting_fingerprint: Some(lighting_fingerprint.clone()),

@@ -15,6 +15,7 @@ use super::{Document, ObjectId, objects};
 pub enum Target {
     Identity,
     Map,
+    MapPresentation,
     Health,
     Tools,
     GameMode,
@@ -112,6 +113,7 @@ impl Document {
         }
         let object = match field.target {
             Target::Map => Some(self.raw()),
+            Target::MapPresentation => self.raw().get("presentation"),
             Target::Health => self.raw().get("health"),
             Target::Tools => self.raw().get("tools"),
             Target::GameMode => self.raw().get("game_mode"),
@@ -175,6 +177,7 @@ impl Document {
         if !matches!(
             field.target,
             Target::Map
+                | Target::MapPresentation
                 | Target::Health
                 | Target::Tools
                 | Target::GameMode
@@ -187,55 +190,11 @@ impl Document {
             objects::pin_prop_ids(&mut raw, self.level())?;
             super::gameplay::pin_gameplay_ids(&mut raw, self.level())?;
         }
-        let record = match field.target {
-            Target::Map => raw.as_object_mut().ok_or("Invalid map")?,
-            Target::ZombieHorde => raw
-                .pointer_mut("/game_mode/zombie_horde")
-                .and_then(Value::as_object_mut)
-                .ok_or("Enable Zombie Horde before editing round rules")?,
-            Target::Health
-            | Target::Tools
-            | Target::GameMode
-            | Target::Spawn
-            | Target::Defaults => raw
-                .as_object_mut()
-                .ok_or("Invalid map")?
-                .entry(if field.target == Target::GameMode {
-                    "game_mode"
-                } else if field.target == Target::Tools {
-                    "tools"
-                } else if field.target == Target::Health {
-                    "health"
-                } else if field.target == Target::Spawn {
-                    "spawn"
-                } else {
-                    "defaults"
-                })
-                .or_insert_with(|| json!({}))
-                .as_object_mut()
-                .ok_or("Invalid map settings")?,
-            Target::Presentation => atmosphere_record(&mut raw, "presentation")?,
-            Target::Fog => atmosphere_record(&mut raw, "fog")?,
-            Target::Identity
-            | Target::Object
-            | Target::HordeReward
-            | Target::Physics
-            | Target::Filter
-            | Target::Component(_)
-            | Target::NewState
-            | Target::State(_)
-            | Target::Light(_)
-            | Target::Binding(_)
-            | Target::Condition(_, _) => {
-                let owner = if field.target == Target::Component("npc_pistol") {
-                    pistol_owner_mut(&mut raw, id)?
-                } else {
-                    object_mut(&mut raw, id)?
-                };
-                values::record_mut(owner, field.target)?
-            }
-        };
+        let record = field_record_mut(&mut raw, field, id)?;
         set_field_value(record, field, text, value);
+        if field.target == Target::MapPresentation {
+            remove_empty_presentation(&mut raw);
+        }
         if matches!(
             field.target,
             Target::Health | Target::Tools | Target::GameMode
@@ -411,6 +370,75 @@ fn atmosphere_record<'a>(
         .or_insert_with(|| json!({}))
         .as_object_mut()
         .ok_or_else(|| "Invalid atmosphere".into())
+}
+
+fn field_record_mut(
+    raw: &mut Value,
+    field: Field,
+    id: ObjectId,
+) -> Result<&mut serde_json::Map<String, Value>, String> {
+    match field.target {
+        Target::Map => raw.as_object_mut().ok_or_else(|| "Invalid map".into()),
+        Target::MapPresentation => raw
+            .as_object_mut()
+            .ok_or("Invalid map")?
+            .entry("presentation")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or_else(|| "Invalid presentation locks".into()),
+        Target::ZombieHorde => raw
+            .pointer_mut("/game_mode/zombie_horde")
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| "Enable Zombie Horde before editing round rules".into()),
+        Target::Health | Target::Tools | Target::GameMode | Target::Spawn | Target::Defaults => raw
+            .as_object_mut()
+            .ok_or("Invalid map")?
+            .entry(if field.target == Target::GameMode {
+                "game_mode"
+            } else if field.target == Target::Tools {
+                "tools"
+            } else if field.target == Target::Health {
+                "health"
+            } else if field.target == Target::Spawn {
+                "spawn"
+            } else {
+                "defaults"
+            })
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or_else(|| "Invalid map settings".into()),
+        Target::Presentation => atmosphere_record(raw, "presentation"),
+        Target::Fog => atmosphere_record(raw, "fog"),
+        Target::Identity
+        | Target::Object
+        | Target::HordeReward
+        | Target::Physics
+        | Target::Filter
+        | Target::Component(_)
+        | Target::NewState
+        | Target::State(_)
+        | Target::Light(_)
+        | Target::Binding(_)
+        | Target::Condition(_, _) => {
+            let owner = if field.target == Target::Component("npc_pistol") {
+                pistol_owner_mut(raw, id)?
+            } else {
+                object_mut(raw, id)?
+            };
+            values::record_mut(owner, field.target)
+        }
+    }
+}
+
+fn remove_empty_presentation(raw: &mut Value) {
+    if raw
+        .get("presentation")
+        .and_then(Value::as_object)
+        .is_some_and(serde_json::Map::is_empty)
+        && let Some(root) = raw.as_object_mut()
+    {
+        drop(root.remove("presentation"));
+    }
 }
 
 fn set_field_value(
