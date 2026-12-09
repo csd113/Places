@@ -179,14 +179,52 @@ pub fn bake(
     let mut walls = Vec::with_capacity(input.walls.len().saturating_add(input.obstacles.len()));
     walls.extend_from_slice(input.walls);
     walls.extend_from_slice(input.obstacles);
+    let max_class_height = input
+        .classes
+        .iter()
+        .map(|class| class.height)
+        .fold(0.0_f32, f32::max);
+    let max_class_radius = input
+        .classes
+        .iter()
+        .map(|class| class.radius)
+        .fold(0.0_f32, f32::max);
+    let portal_doors = input
+        .doors
+        .iter()
+        .filter(|door| !door.def.id.trim().is_empty())
+        .map(|door| {
+            let base_y = door.base_y();
+            let mut leaves = Vec::with_capacity(9);
+            for step in 0..=8_u8 {
+                let direction = door
+                    .def
+                    .direction_at(door.def.signed_swing() * f32::from(step) / 8.0);
+                leaves.push(DoorCollider::from_pose(
+                    [door.def.x, base_y, door.def.z],
+                    direction.into(),
+                    door.def.width,
+                    door.def.thickness,
+                    door.def.height,
+                ));
+            }
+            DoorPortal {
+                base_y,
+                top_y: base_y + door.def.height,
+                leaves,
+            }
+        })
+        .collect();
     let scene = BakeScene {
         level: input.level,
         walls: &walls,
         floor: input.floor,
         ceiling: input.ceiling,
-        doors: input.doors,
         classes: input.classes,
         walk_proxies: input.walk_proxies,
+        max_class_height,
+        max_class_radius,
+        portal_doors,
     };
     let workers = options
         .workers
@@ -201,20 +239,25 @@ pub fn bake(
         ranges.push((first, end));
         first = end;
     }
+    let index = CollisionIndex::build(&walls);
+    let mut worker_indices = Vec::with_capacity(ranges.len());
+    for _ in &ranges {
+        worker_indices.push(index.fork());
+    }
+    let row_grid = BakeGrid {
+        cell_m,
+        origin_x,
+        origin_z,
+        cells_x,
+        columns,
+    };
     let runs = std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(ranges.len());
-        for &(start, end) in &ranges {
+        for (&(start, end), worker_index) in ranges.iter().zip(worker_indices) {
             let scene_ref = &scene;
             let budget_ref = &node_budget;
             handles.push(scope.spawn(move || {
-                scene_ref.bake_rows(
-                    start..end,
-                    cell_m,
-                    [origin_x, origin_z],
-                    cells_x,
-                    columns,
-                    budget_ref,
-                )
+                scene_ref.bake_rows(start..end, row_grid, budget_ref, &worker_index)
             }));
         }
         let mut runs = Vec::with_capacity(handles.len());
@@ -274,7 +317,6 @@ pub fn bake(
             );
         }
     }
-    let index = CollisionIndex::build(&walls);
     for node in 0..nodes {
         if node.is_multiple_of(256) {
             crate::engine::progress::check_cancelled()?;
@@ -437,15 +479,34 @@ fn linked(grid: &NavGrid, class: usize, from: usize, to: usize) -> bool {
         .is_some_and(|links| links.contains(&u32::try_from(to).unwrap_or(NO_NAV_LINK)))
 }
 
+/// Fixed grid parameters shared by every row worker.
+#[derive(Clone, Copy)]
+struct BakeGrid {
+    cell_m: f32,
+    origin_x: f32,
+    origin_z: f32,
+    cells_x: u32,
+    columns: usize,
+}
+
+/// One authored door's exact swing poses, precomputed once per bake.
+struct DoorPortal {
+    base_y: f32,
+    top_y: f32,
+    leaves: Vec<DoorCollider>,
+}
+
 /// Immutable geometry shared by workers and continuous edge probes.
 struct BakeScene<'a> {
     level: &'a LevelDef,
     walls: &'a [WallAabb],
     floor: &'a WalkableFloor,
     ceiling: &'a WalkableCeiling,
-    doors: &'a Doors,
     classes: &'a [NavClass],
     walk_proxies: &'a [NavWalkProxy],
+    max_class_height: f32,
+    max_class_radius: f32,
+    portal_doors: Vec<DoorPortal>,
 }
 
 impl BakeScene<'_> {
@@ -479,31 +540,28 @@ impl BakeScene<'_> {
     fn bake_rows(
         &self,
         rows: std::ops::Range<u32>,
-        cell_m: f32,
-        [origin_x, origin_z]: [f32; 2],
-        cells_x: u32,
-        columns: usize,
+        grid: BakeGrid,
         node_budget: &AtomicUsize,
+        index: &CollisionIndex,
     ) -> Result<Vec<Vec<BakeCell>>, String> {
-        let index = CollisionIndex::build(self.walls);
         let mut output = Vec::new();
         for cz in rows {
             crate::engine::progress::check_cancelled()?;
-            for cx in 0..cells_x {
-                let x = (cx as f32).mul_add(cell_m, origin_x) + cell_m * 0.5;
-                let z = (cz as f32).mul_add(cell_m, origin_z) + cell_m * 0.5;
+            for cx in 0..grid.cells_x {
+                let x = (cx as f32).mul_add(grid.cell_m, grid.origin_x) + grid.cell_m * 0.5;
+                let z = (cz as f32).mul_add(grid.cell_m, grid.origin_z) + grid.cell_m * 0.5;
                 let heights = self.surfaces(x, z);
                 let total = node_budget
                     .fetch_add(heights.len(), Ordering::Relaxed)
                     .saturating_add(heights.len());
-                validate_record_budget(columns, total, self.classes.len())?;
+                validate_record_budget(grid.columns, total, self.classes.len())?;
                 let mut column = Vec::with_capacity(heights.len());
                 for y in heights {
                     column.push(BakeCell {
                         surface: Some(y),
-                        flags: CELL_SURFACE | self.slope_flag(x, z, cell_m, y),
-                        headroom_cm: self.headroom_cm(x, z, y, 0.0, 0.0, &index),
-                        portal: self.portal_at(x, z, y, cell_m),
+                        flags: CELL_SURFACE | self.slope_flag(x, z, grid.cell_m, y),
+                        headroom_cm: self.headroom_cm(x, z, y, 0.0, 0.0, index),
+                        portal: self.portal_at(x, z, y, grid.cell_m),
                     });
                 }
                 output.push(column);
@@ -556,38 +614,15 @@ impl BakeScene<'_> {
         reason = "Preserve the rounded overlap tolerance for baked door portals."
     )]
     fn portal_at(&self, x: f32, z: f32, y: f32, cell_m: f32) -> u16 {
-        let portals = self
-            .doors
-            .iter()
-            .filter(|door| !door.def.id.trim().is_empty());
-        for (index, door) in portals.enumerate() {
-            if door.base_y() + door.def.height <= y + crate::engine::collision::STEP_EPS
-                || door.base_y()
-                    > y + self
-                        .classes
-                        .iter()
-                        .map(|class| class.height)
-                        .fold(0.0_f32, f32::max)
+        for (index, door) in self.portal_doors.iter().enumerate() {
+            if door.top_y <= y + crate::engine::collision::STEP_EPS
+                || door.base_y > y + self.max_class_height
             {
                 continue;
             }
-            for step in 0..=8u8 {
-                let direction = door
-                    .def
-                    .direction_at(door.def.signed_swing() * f32::from(step) / 8.0);
-                let leaf = DoorCollider::from_pose(
-                    [door.def.x, door.base_y(), door.def.z],
-                    direction.into(),
-                    door.def.width,
-                    door.def.thickness,
-                    door.def.height,
-                );
-                let radius = self
-                    .classes
-                    .iter()
-                    .map(|class| class.radius)
-                    .fold(0.0_f32, f32::max);
-                if leaf.overlaps_disc(x, z, radius + cell_m * 0.75) {
+            let radius = self.max_class_radius + cell_m * 0.75;
+            for leaf in &door.leaves {
+                if leaf.overlaps_disc(x, z, radius) {
                     return u16::try_from(index).unwrap_or(NO_PORTAL);
                 }
             }

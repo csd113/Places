@@ -37,6 +37,10 @@ pub(super) enum Popup {
     Elevators,
     Authoring,
     AuthoringForm(Box<super::authoring::Draft>),
+    TrimFinish {
+        draft: Box<super::authoring::Draft>,
+        page: usize,
+    },
     SceneSearch(String),
     Transform(Box<super::transform::Draft>),
     Duct(Box<super::ducts::Draft>),
@@ -170,6 +174,10 @@ impl Popup {
             super::authoring::draw(app, v, hits);
             return;
         }
+        if let Self::TrimFinish { draft, page } = self {
+            super::authoring::draw_trim_finish(app, draft, *page, v, hits);
+            return;
+        }
         if let Self::Reuse(draft) = self {
             super::reuse::draw(app, draft, v, hits);
             return;
@@ -277,6 +285,7 @@ impl Popup {
             | Self::Elevators
             | Self::Authoring
             | Self::AuthoringForm(_)
+            | Self::TrimFinish { draft: _, page: _ }
             | Self::Transform(_)
             | Self::Duct(_)
             | Self::Reuse(_)
@@ -1142,7 +1151,30 @@ impl App {
         Ok(())
     }
 
+    fn page_trim_finish(&mut self, forward: bool) -> bool {
+        if !matches!(self.popup, Some(Popup::TrimFinish { draft: _, page: _ })) {
+            return false;
+        }
+        let count = self.trim_choices().len();
+        if let Some(Popup::TrimFinish { page, draft: _ }) = &mut self.popup {
+            *page = if forward {
+                page.saturating_add(1).min(
+                    count
+                        .saturating_sub(1)
+                        .checked_div(super::authoring::TRIM_FINISH_PAGE_SIZE)
+                        .unwrap_or(0),
+                )
+            } else {
+                page.saturating_sub(1)
+            };
+        }
+        true
+    }
+
     pub(super) fn page_library(&mut self, forward: bool) {
+        if self.page_trim_finish(forward) {
+            return;
+        }
         if self.popup.is_none() {
             let count = self.browser_page().map_or(0, |(ids, _)| ids.len());
             self.dock.page = if forward {
@@ -1241,7 +1273,7 @@ impl App {
             || self.runtime_active()
             || self.runtime_preparing()
         {
-            return Err("Stop the current test or build before starting a final build".into());
+            return Err("Stop the current test or build before starting Build Map".into());
         }
         let kind = if play {
             OperationKind::Export

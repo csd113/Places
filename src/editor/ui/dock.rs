@@ -92,67 +92,11 @@ fn toolbar(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     );
     anchor_right(app, v.get_mut(saved_start..).unwrap_or_default(), &mut []);
     let open = app.document.is_some();
-    let idle = app.compile.is_none() && app.play.is_none() && !app.dialog_open;
-    for (x, width, label, action, enabled) in [
-        (5.0, 24.0, "New", Action::New, idle),
-        (32.0, 26.0, "Open", Action::Open, idle),
-        (61.0, 42.0, "Project >", Action::Project, idle),
-        (
-            115.0,
-            28.0,
-            "Undo",
-            Action::Undo,
-            app.document
-                .as_ref()
-                .is_some_and(crate::editor::Document::can_undo),
-        ),
-        (
-            146.0,
-            28.0,
-            "Redo",
-            Action::Redo,
-            app.document
-                .as_ref()
-                .is_some_and(crate::editor::Document::can_redo),
-        ),
-        (
-            177.0,
-            28.0,
-            "Save",
-            Action::Save,
-            open && app.compile.is_none(),
-        ),
-        (
-            209.0,
-            63.0,
-            "Tools >",
-            Action::Workspace,
-            open && app.compile.is_none() && app.play.is_none(),
-        ),
-        (
-            275.0,
-            83.0,
-            "Test unsaved scene",
-            Action::Play,
-            idle && open,
-        ),
-        (362.0, 43.0, "Here >", Action::PlayOptions, idle && open),
-        (
-            410.0,
-            65.0,
-            if app.package_session.is_some() {
-                "Update package"
-            } else {
-                "Final build"
-            },
-            Action::Build,
-            idle && open,
-        ),
-    ] {
+    for (x, width, label, action, enabled) in toolbar_actions(app) {
         let first_vertex = v.len();
         let first_hit = hits.len();
         button(v, hits, [x, 16.0, width, 12.0], label, action, enabled);
-        if x >= 275.0 {
+        if x >= 237.0 {
             anchor_right(
                 app,
                 v.get_mut(first_vertex..).unwrap_or_default(),
@@ -171,12 +115,74 @@ fn toolbar(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     );
 }
 
+fn toolbar_actions(app: &App) -> [(f32, f32, &'static str, Action, bool); 11] {
+    let open = app.document.is_some();
+    let idle = app.compile.is_none() && app.play.is_none() && !app.dialog_open;
+    [
+        (5.0, 34.0, "New Map", Action::New, idle),
+        (41.0, 38.0, "Open Map", Action::Open, idle),
+        (
+            81.0,
+            38.0,
+            "Save Map",
+            Action::Save,
+            open && app.compile.is_none(),
+        ),
+        (121.0, 66.0, "Open Map Folder", Action::OpenMapFolder, open),
+        (
+            189.0,
+            22.0,
+            "Undo",
+            Action::Undo,
+            app.document
+                .as_ref()
+                .is_some_and(crate::editor::Document::can_undo),
+        ),
+        (
+            213.0,
+            22.0,
+            "Redo",
+            Action::Redo,
+            app.document
+                .as_ref()
+                .is_some_and(crate::editor::Document::can_redo),
+        ),
+        (
+            237.0,
+            34.0,
+            "Tools >",
+            Action::Workspace,
+            open && app.compile.is_none() && app.play.is_none(),
+        ),
+        (273.0, 38.0, "Test Map", Action::Play, idle && open),
+        (
+            313.0,
+            50.0,
+            "Play Here >",
+            Action::PlayOptions,
+            idle && open,
+        ),
+        (
+            365.0,
+            42.0,
+            if app.package_session.is_some() {
+                "Update"
+            } else {
+                "Build Map"
+            },
+            Action::Build,
+            idle && open,
+        ),
+        (409.0, 66.0, "Project/Export>", Action::Project, idle),
+    ]
+}
+
 fn draw_stop_button(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     if app.compile.is_some() || app.play.is_some() {
         button(
             v,
             hits,
-            [209.0, 16.0, 63.0, 12.0],
+            [237.0, 16.0, 80.0, 12.0],
             if app.play.is_some() {
                 "Stop test"
             } else {
@@ -341,7 +347,16 @@ fn footer(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     });
     text(
         v,
-        selected.map_or("Click an object to inspect", |object| object.label.as_str()),
+        selected.map_or_else(
+            || {
+                if app.document.is_some() {
+                    "Click an object to inspect"
+                } else {
+                    "Open a map for map actions"
+                }
+            },
+            |object| object.label.as_str(),
+        ),
         5.0,
         255.0,
         MUTED,
@@ -433,9 +448,10 @@ pub(in crate::editor) fn help(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         "Ctrl/Cmd S save / Z undo / Shift Z redo / D duplicate",
         "Arrows move / Page Up-Down height / R rotate / +/- scale",
         "Tab / Shift Tab focus / Enter activate / Esc cancel",
-        "Test runs the unsaved level with approximate lighting.",
-        "Final build saves edits and bakes the selected level.",
-        "Project > Export packages every level and editable sources.",
+        "Test Map runs the unsaved level with approximate lighting.",
+        "Build Map saves edits and bakes the selected map.",
+        "Open Map Folder opens the map or package folder.",
+        "Project/Export > packages every level and editable sources.",
     ]
     .into_iter()
     .enumerate()

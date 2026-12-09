@@ -1,6 +1,6 @@
 # Places Editor
 
-Project > Package version edits the distributable's numeric `major.minor.patch`
+Project/Export > Package version edits the distributable's numeric `major.minor.patch`
 release. It starts at `1.0.0`, is saved with project metadata and survives complete
 export/source recovery. Increase it when publishing changed content. Build/Export
 silently stamp the actual Places version; Explore details show the package release.
@@ -20,22 +20,23 @@ inside the editor. Keep `places-map-compiler` beside it for final builds and use
 All tools share installation/user-path resolution and preserve the launch
 directory. `--asset-root`, `PLACES_ASSET_ROOT`, `PLACES_COMPILER`, and
 `PLACES_GAME` support explicit installations. Compiler/game paths are independent.
-New chooses a parent folder and creates a unique child. Open lets you choose an
-existing project folder, a standalone JSON map, or a source-bearing package.
-To bake a loose map, choose **Open > JSON map or .placesmap** (or
+**New Map** chooses a parent folder and creates a unique child. **Open Map** lets
+you choose an existing project folder, a standalone JSON map, or a source-bearing
+package.
+To bake a loose map, choose **Open Map > JSON map or .placesmap** (or
 **Paste map file path**), choose the JSON, confirm a new project
-folder, then click **Final build**. It writes the `.placesmap` next to the
+folder, then click **Build Map**. It writes the `.placesmap` next to the
 project's level JSON, leaving the original JSON alone. Current
 `places-level` revision 1 files are copied unchanged. Legacy JSON with no
 `schema` and `format_version: 3` gets the current header in the imported copy.
 Other legacy versions are refused. If the map needs other maps or scripts, open
-its owning project instead. **Project > Import JSON map** adds a standalone
+its owning project instead. **Project/Export > Import JSON map** adds a standalone
 source to the current project instead of creating one.
 
-To update a `.placesmap`, choose it from the same **Open** menu. Complete
+To update a `.placesmap`, choose it from the same **Open Map** menu. Complete
 projects made with **Export complete project** open in a temporary editor
 workspace. Opening doesn't change the package. Make your edits, then click
-**Update package** or **Save** (Cmd/Ctrl S) to build and atomically replace it at
+**Update** or **Save Map** (Cmd/Ctrl S) to build and atomically replace it at
 the same path. No additional project folder or backup is kept after a normal
 close. A job stopped before publication preserves the original package. If the
 file has changed outside the editor, reopen it before updating.
@@ -44,7 +45,7 @@ The editor accepts complete project archives (project format 3, member format
 2) targeting this version or Places 0.13.1, when the embedded authoring sources
 pass current validation. Older prepared records are not made playable by
 opening them. An update rebuilds the package for this Places version.
-A single-map **Final build** package doesn't contain exact editable sources.
+A single-map **Build Map** package doesn't contain exact editable sources.
 Open its original JSON or project folder, or ask for a complete export with
 sources. The editor can't safely recreate authored placements, scripts, or
 assets from compiled records alone.
@@ -76,13 +77,13 @@ Prop Y is relative to the room base. All scale fields change uniform scale.
 Choose an asset tile, then use **Place**, **Apply** or **Replace**. Use Scene to
 search and page through objects. The shared renderer applies compiler trim/fixture preparation, hides ceiling faces when viewed from above and shows their textured underside
 when looking up from inside. The real ceiling mesh, collision, bake and exported
-world remain intact. Inspect uses neutral light; Authored view previews the environment. Test in editor runs gameplay with approximate unbaked lighting.
+world remain intact. Inspect uses neutral light; Authored view previews the environment. Test Map runs gameplay with approximate unbaked lighting.
 
 Save validates the raw authoritative scene and uses an owned sibling temporary
 plus atomic rename. Unknown fields remain intact; the manifest remains byte-for-byte during scene saves. Explicit Project metadata operations save edits first and atomically publish the changed manifest.
 Unsupported versions, duplicate keys, numbers that cannot be preserved exactly,
 external source/manifest changes and unsafe paths are refused. Per-level histories
-and dirty states survive switching. Close/New/Open with unsaved changes offers
+and dirty states survive switching. Close/New Map/Open Map with unsaved changes offers
 Save, Discard, Cancel; failed saves retain edits. Places editors share a project
 writer lock from conflict checks through publication. If the project is busy,
 retry. A stale source must be reconciled before saving. Other programs do not
@@ -93,7 +94,7 @@ the footer to read the complete save or build error. You can return to it after
 editing or dismiss it when resolved. Numeric and Project input errors appear
 next to the active value so you can correct it and retry.
 
-Final build saves all dirty levels and compiles the selected source to its sibling
+Build Map saves all dirty levels and compiles the selected source to its sibling
 `.placesmap`. One job runs at a time. Save is unavailable during compilation;
 further edits remain in memory. The footer shows a real **current-pass** progress
 bar, current source, lighting variant and stage. The exact completed/total count
@@ -113,7 +114,7 @@ the diagnostic and the destination path. Check the package before retrying.
 Source files saved before compilation stay saved.
 A selected-level output with project transitions is a prepared member, not a
 standalone runnable distribution. Validate/play it in the complete project through
-Project > Export; other member outputs need not be rebuilt for a stale-row bake.
+Project/Export > Export; other member outputs need not be rebuilt for a stale-row bake.
 Finish/cancel builds or stop play before switching levels/projects or closing.
 
 The workspace has three left-dock tabs: **Build**, **Assets** and **Lighting**.
@@ -156,8 +157,13 @@ preserve unfinished placement drafts and do not create document history.
 The **Basic / Advanced** button next to **Places / Editor** shows the active
 workspace mode. Use it to switch between guided defaults and precision forms.
 Workspace mode and the inspector's disclosure each keep their own state.
-Undo/redo, save status, Test unsaved scene, Here and Final build remain in the top
-bar. The narrow footer contains grid/snap/step, view mode and current feedback;
+Undo/redo, save status, Test Map, Play Here and Build Map remain in the top bar.
+**Open Map Folder** opens the selected project map source's actual parent folder.
+When a source-bearing `.placesmap` is open, it opens the folder containing the
+original package instead of the temporary editable workspace. It is unavailable
+without a map, and a missing or moved source, package or folder is reported
+instead of opening an unrelated directory.
+The narrow footer contains grid/snap/step, view mode and current feedback;
 **Help** holds the longer shortcut guide. Tab/Shift Tab focus visible controls,
 and Enter activates the focused control; hidden Advanced controls lose focus.
 The charcoal/slate panels use restrained teal selection cues and visible focus
@@ -184,7 +190,7 @@ native creature's movement, routes or behavior.
 
 ## Quick Test
 
-**Test unsaved scene** (Cmd/Ctrl P) prepares a private snapshot of the current level
+**Test Map** (Cmd/Ctrl P) prepares a private snapshot of the current level
 and current unsaved script buffers. It stays in the same native editor window,
 uses the shared player movement, collision, doors, item physics, triggers,
 navigation and script VM, and never runs the game executable, saves source,
@@ -201,9 +207,9 @@ stage; Cancel returns safely while obsolete responses are rejected. The scene,
 selection, editor camera and undo history remain authoring state.
 
 Quick lighting is explicitly approximate, including on Full-required levels:
-use Final build to check final indirect light, shadows, reflections and circuit
+use Build Map to check final indirect light, shadows, reflections and circuit
 illumination. Local lighting preview is a separate optional visual tool and does
-not run gameplay. Final build/export explicitly prepare Static and Full variants
+not run gameplay. Build Map and complete export explicitly prepare Static and Full variants
 and keep all production validation and output-currency requirements.
 
 Quick test supports ordinary doors, player item pickup/drop/throw, authored sound
@@ -262,7 +268,7 @@ and must not be summed. OS RSS and private commit remain separate measurements.
 Build exposes **Room**, **Wall**, **Door** and **Doorway opening** beside the
 viewport. Choose a fixture in Lighting and use **Place**. New Room reuses the adjacent-room draft: Preview and Apply
 accept its room-height defaults, then the gold edge handles stretch it in place.
-Final build stays in the top bar. Tools opens scripts and navigation; Exact transform opens precise property sheets.
+Build Map stays in the top bar. Tools opens scripts and navigation; Exact transform opens precise property sheets.
 
 **Add Wall**: click the start on a room floor, move the pointer to preview, then
 click the end. The segment follows X or Z and defaults to 0.20m thickness and the
@@ -581,9 +587,9 @@ and [the native stage 6 evidence](https://github.com/csd113/Places/blob/29e12d9a
 
 ## Complete projects and source recovery (stage 7)
 
-`Project >` groups name/author/description, adding a level by stable ID, switching
+`Project/Export >` groups name/author/description, adding a level by stable ID, switching
 the selected level, using it as the entry, attaching a selected-level thumbnail,
-and allowed transition destinations. The existing New/Open controls remain.
+and allowed transition destinations. The existing New Map/Open Map controls remain.
 Metadata changes save current edits first. Level membership/manifest metadata
 changes publish immediately; scene transitions use the ordinary level history.
 There is no delete/rename-level command that could break authored references.
@@ -597,14 +603,14 @@ Custom texture/model/sound importing remains unsupported and has no placeholder 
 
 **Export complete project** takes an explicit `.placesmap` path. It saves edits,
 then builds every project level and includes the editable sources. It uses the
-same compiler and progress controls as Final build, shares identical records by
+same compiler and progress controls as Build Map, shares identical records by
 hash, and publishes one archive. An existing destination must belong to this
 project and remain unchanged through compilation. After a refused export, reopen
-the export field to correct the same destination. Final build compiles only the
+the export field to correct the same destination. Build Map compiles only the
 selected level. A map with transitions needs complete Export for playback in the
 player.
 
-`Project >` is available in an empty editor, so recovery needs no dummy project.
+`Project/Export >` is available in an empty editor, so recovery needs no dummy project.
 Recover editable project takes a project package and a **new** destination folder.
 It validates the complete archive, every authored source, script and thumbnail,
 then publishes the folder atomically without replacing any existing path. A
@@ -740,12 +746,12 @@ bands. Green means eligible occupancy under the real receipt/filter policy;
 script conditions and completion remain separate. Ordinary gameplay warns after
 a blocked release or sustained held-motion refusal. The overlay is opt-in.
 
-Project > Selected map title stores bounded `display_name` metadata. Inactive
+Project/Export > Selected map title stores bounded `display_name` metadata. Inactive
 menu rows read that metadata without loading inactive world semantics. Empty
 titles retain stable-ID fallback. Guidance wraps authored paragraphs and splits
 long words; Page Up/Page Down browse six-line pages; Enter/Escape retain dismissal.
 
-Project > Explore menu switches between **All maps** and **Entry only**. The
+Project/Export > Explore menu switches between **All maps** and **Entry only**. The
 project-level setting saves scene edits first and publishes metadata atomically.
 Entry only opens the declared entry map from Explore while retaining every
 internal destination for transitions, direct diagnostic selection and import
@@ -962,7 +968,10 @@ position. Rectangles use a minimum X/Z corner; circles use their centre and one
 radius. Blank base Y follows the floor and blank height follows the ceiling.
 Use **Trim >** for the wall material, trim placement and trim settings. Click
 placement to cycle **none / bottom / top / both**. Defaults are 9 cm high and
-18 mm thick with the installed white baseboard material.
+18 mm thick with the installed white baseboard material. In Basic mode, click
+the trim material field to choose an installed baseboard by name and thumbnail.
+The saved value remains its catalog ID; white is the default for new trim, and an
+unavailable saved finish is shown as unavailable rather than replaced silently.
 
 After Apply, **Pillar >** reopens the selected shape's sheet. **Material** opens
 the existing visual catalog browser for its wall finish. Pose/drag, Copy,
@@ -971,8 +980,9 @@ expose one diameter; rectangular footprint rotations use quarter turns.
 Basic mode omits record-navigation/delete controls from the pillar sheet;
 Advanced retains the existing detailed authoring controls.
 
-Select a wall and choose **Auto trim >** (also available from Geometry). Bottom
-is the default. **Choose walls >** opens a paged checklist; the settings show
+Select a wall and choose **Automatic trim for wall selection** (also available
+from Geometry). Bottom is the default. **Choose walls >** opens a paged
+checklist; the settings show
 the chosen wall numbers and accept direct number entry too. Preview leaves
 source/history unchanged; Apply commits the whole wall set in one undo step.
 Repeated Apply and later geometry changes regenerate the saved attachments,
@@ -1139,7 +1149,7 @@ late/cancelled workers. Preview errors leave the authoring document intact. Larg
 sources can still exceed whole-scene geometry or local receiver/atlas budgets and report a refusal.
 No partial result is written to a package or LightmapCache, and its ephemeral key
 cannot be presented as a current final export. Repeat or cancel the preview, then
-use Test in editor for quick gameplay with approximate lighting, or Final build/export and the player for final quality and campaign behavior.
+use Test Map for quick gameplay with approximate lighting, or Build Map/export and the player for final quality and campaign behavior.
 
 
 ### Utility props and HVAC (0.13.1)
@@ -1295,7 +1305,7 @@ undo/save/reopen apply. Persistent checkpoint playback requires a final exported
 
 ## Spawn and test here
 
-The **Here** button beside Test in editor is available in both control modes.
+The **Play Here** button beside Test Map is available in both control modes.
 Choose **From camera** (Cmd/Ctrl Shift P) to retain the editor camera's actual
 eye, yaw and clamped pitch. The camera must have standing clearance and be
 within one walking step of standing height above a real floor. Choose
@@ -1303,7 +1313,7 @@ within one walking step of standing height above a real floor. Choose
 direction. Esc cancels the picker. Walls, doors, fixtures and props block floor
 picks; points in voids or without standing clearance report a reason.
 
-Here uses the same private embedded session as Test in editor, without saving,
+Play Here uses the same private embedded session as Test Map, without saving,
 exporting, launching another player or baking lightmaps. It never writes the
 temporary pose into the level's player spawn, selection or undo history.
 Stop/Escape, focus loss, close, cancellation and failure discard temporary state.
@@ -1423,7 +1433,7 @@ records using < / > or creates another with New. Pointer placement is retained.
 ### Player health rules
 
 Health is opt-in and disabled by default, including in existing maps. Open
-**Project > Game Modes > Health, recovery and display** and turn on **Enable health for this map**
+**Project/Export > Game Modes > Health, recovery and display** and turn on **Enable health for this map**
 to activate it. Disabled maps do not process damage, regeneration, hit protection,
 health-kit actions or health HUD, and zero dormant HP cannot block walking.
 
@@ -1448,7 +1458,7 @@ otherwise remain reusable. This action does not create or remove a pickup mesh.
 Health rules are currently selected per map. Reusable Game Modes, rule-set
 import/export and scripted modifiers are not implemented by these controls.
 
-Player maximum and starting HP are separate whole-number settings in **Project >
+Player maximum and starting HP are separate whole-number settings in **Project/Export >
 Game Modes > Health, recovery and display**. Select an NPC, open **Capabilities > Entity health**,
 and choose **Customize health** to edit that individual's maximum and starting HP.
 **Use default health** removes the override. Human NPCs default to 6 HP.
@@ -1475,7 +1485,7 @@ still require packaged validation.
 
 ### Player tool inventory
 
-Open **Project > Game Modes > Crowbar**, then enable **Give player crowbar**.
+Open **Project/Export > Game Modes > Crowbar**, then enable **Give player crowbar**.
 It is off by default for new and old maps. Set damage in whole HP, reach in
 metres and swing speed in swings per second (including recovery). Allowed ranges
 are damage 1–65535, reach 0.1–4 m, speed 0.25–5/s. Changes use ordinary undo/redo
@@ -1515,7 +1525,7 @@ health or changes an old map.
    Rename first to make another preset. Library saves are separate from map Save
    and map undo history.
 6. **Save** writes the map and its independent mode copy into the project folder.
-   Test in editor or build the map as usual. Presets are never looked up by Play.
+   Test Map or build the map as usual. Presets are never looked up by Play.
 
 Mode copies live in `game_modes/` alongside `levels/`, and complete project
 exports/source recovery retain them. They are immutable snapshots; earlier
@@ -1530,7 +1540,7 @@ available separately; they are not included in these presets.
 
 ### Starter pistol
 
-Open **Project > Map settings > Tools** and enable **Give player starter pistol**.
+Open **Project/Export > Map settings > Tools** and enable **Give player starter pistol**.
 The player starts with 10 loaded and 10 reserve rounds. Place **Starter Pistol
 Magazine** from the prop catalog to add 10 reserve rounds on contact. The ammo
 readout appears above the health display. In Play or Quick Test, click to fire,

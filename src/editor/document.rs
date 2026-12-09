@@ -227,6 +227,15 @@ impl Document {
         &self.selected.level().id
     }
 
+    /// Resolves the selected map's actual source file on every call.
+    ///
+    /// # Errors
+    /// Returns a missing/unsafe source or manifest entry error.
+    pub fn selected_source_path(&self) -> Result<PathBuf, String> {
+        let level = self.project.manifest().level(Some(self.level_id()))?;
+        self.project.resolve(&level.source)
+    }
+
     pub fn level_ids(&self) -> impl Iterator<Item = &str> {
         self.project
             .manifest()

@@ -12,8 +12,10 @@ use super::{
 };
 use crate::engine::render::Vertex;
 use serde_json::Value;
-pub(super) use sheets::draw;
+pub(super) use sheets::{draw, draw_trim_finish};
 use std::borrow::Cow;
+
+pub(super) const TRIM_FINISH_PAGE_SIZE: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Command {
@@ -1050,11 +1052,54 @@ impl App {
             Action::Author(Command::Apply) => self.checked_authoring_form(true)?,
             Action::Author(Command::RouteStep(kind)) => self.edit_authoring_route(kind)?,
             Action::Author(Command::Delete) => self.delete_authoring_record()?,
+            Action::TrimFinish(index) => self.choose_trim_finish(index)?,
             _ => return Ok(false),
         }
         Ok(true)
     }
+    fn choose_trim_finish(&mut self, index: usize) -> Result<(), String> {
+        let Some(Popup::TrimFinish { draft, page }) = self.popup.take() else {
+            return Ok(());
+        };
+        let Some(id) = self.trim_choices().get(index).cloned() else {
+            self.popup = Some(Popup::TrimFinish { draft, page });
+            return Err("Trim finish selection expired; reopen the list".into());
+        };
+        let mut form = *draft;
+        let Some((_, value)) = form
+            .fields
+            .iter_mut()
+            .find(|(field, _)| field.path.as_ref() == "/trim/material")
+        else {
+            self.popup = Some(Popup::TrimFinish {
+                draft: Box::new(form),
+                page,
+            });
+            return Err("This form has no trim finish field".into());
+        };
+        *value = id;
+        form.active = None;
+        form.preview = false;
+        self.popup = Some(Popup::AuthoringForm(Box::new(form)));
+        Ok(())
+    }
     fn select_authoring_field(&mut self, index: usize) -> Result<(), String> {
+        let trim_picker = self.view.simple
+            && !self.dock.advanced
+            && matches!(
+                &self.popup,
+                Some(Popup::AuthoringForm(draft))
+                    if draft
+                        .fields
+                        .get(index)
+                        .is_some_and(|(field, _)| field.path.as_ref() == "/trim/material")
+            );
+        if trim_picker {
+            if let Some(Popup::AuthoringForm(draft)) = self.popup.take() {
+                self.popup = Some(Popup::TrimFinish { draft, page: 0 });
+            }
+            return Ok(());
+        }
         if let Some(Popup::AuthoringForm(draft)) = &mut self.popup
             && let Some(doc) = &self.document
             && elevators::choose(doc, draft, index)?

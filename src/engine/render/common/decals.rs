@@ -247,6 +247,31 @@ pub fn decal_sheet_is_blend(
         .unwrap_or(false)
 }
 
+/// Mesh-range indices whose decal sheet uses the soft-edged blend pass.
+///
+/// Only these ranges are touched by [`relight_blend_decals`]. An empty result
+/// means the capture must preserve no decal colours and can skip the mesh copy.
+#[must_use]
+pub fn blend_decal_range_indices(
+    mesh: &super::mesh::LevelMesh,
+    level: &LevelDef,
+    catalog: &crate::engine::assets::AssetCatalog,
+) -> Vec<usize> {
+    let flags = decal_blend_sheets(level, catalog);
+    if !flags.iter().any(|blend| *blend) {
+        return Vec::new();
+    }
+    mesh.ranges
+        .iter()
+        .enumerate()
+        .filter_map(|(index, range)| {
+            (range.key.kind == super::mesh::SurfaceKind::Decal
+                && decal_sheet_is_blend(range.key.material, &flags))
+            .then_some(index)
+        })
+        .collect()
+}
+
 /// Replaces the vertex-lit approximation baked into blended decals with the
 /// prepared probe field's display light, in place.
 ///
@@ -255,28 +280,21 @@ pub fn decal_sheet_is_blend(
 /// variant. In a lightmapped build the prepared solve lights the surrounding
 /// surfaces, and its unlit floor is deliberately darker than the vertex model's
 /// ambient floor; a feather decal left on the vertex model therefore glows over
-/// its dark surface. This pass rewrites each *blended* decal's colour as
+/// its dark surface. This pass rewrites each selected *blended* decal range as
 /// `surface tint x prepared display light` sampled from the same probe lattice
 /// moving objects use, so a feather follows the baked scene. Cut-out decals are
 /// untouched: existing signage keeps its authored look, and a vertex-lit build
 /// (no probe field) is untouched too.
-pub fn relight_blend_decals(
+pub fn relight_blend_decal_ranges(
     mesh: &mut super::mesh::LevelMesh,
-    level: &LevelDef,
-    catalog: &crate::engine::assets::AssetCatalog,
+    ranges: &[usize],
     lighting: &crate::engine::lighting::LevelLighting,
     field: &crate::engine::lighting::probes::ProbeField,
 ) {
-    let flags = decal_blend_sheets(level, catalog);
-    if !flags.iter().any(|blend| *blend) {
-        return;
-    }
-    for range in &mut mesh.ranges {
-        if range.key.kind != super::mesh::SurfaceKind::Decal
-            || !decal_sheet_is_blend(range.key.material, &flags)
-        {
+    for &index in ranges {
+        let Some(range) = mesh.ranges.get_mut(index) else {
             continue;
-        }
+        };
         for vertex in &mut range.vertices {
             let normal = glam::Vec3::from(vertex.normal);
             if normal.length_squared() <= 1.0e-12 {

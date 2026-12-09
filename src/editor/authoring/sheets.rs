@@ -53,6 +53,130 @@ pub(in crate::editor) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit
     draw_form(app, draft, v, hits);
 }
 
+pub(in crate::editor) fn draw_trim_finish(
+    app: &App,
+    draft: &Draft,
+    page: usize,
+    v: &mut Vec<Vertex>,
+    hits: &mut Vec<Hit>,
+) {
+    ui::rect(v, [0.0, 0.0, 480.0, 272.0], [0.0, 0.0, 0.0, 0.65]);
+    ui::rect(v, [116.0, 40.0, 354.0, 197.0], [0.075, 0.11, 0.14, 1.0]);
+    ui::text(v, "PREMADE WALL TRIM FINISH", 126.0, 49.0, ui::INK, 80);
+    let current = trim_material(draft);
+    draw_trim_current(app, current, v);
+    let ids = app.trim_choices();
+    if ids.is_empty() {
+        ui::text(v, "No installed trim finishes", 126.0, 90.0, ui::INK, 60);
+    }
+    for (offset, (index, id)) in ids
+        .iter()
+        .enumerate()
+        .skip(page.saturating_mul(super::TRIM_FINISH_PAGE_SIZE))
+        .take(super::TRIM_FINISH_PAGE_SIZE)
+        .enumerate()
+    {
+        let [x, y, _, height] = crate::editor::browser::trim_tile_bounds(offset);
+        ui::popup_button(
+            v,
+            hits,
+            [x, y, 330.0, height],
+            "",
+            Action::TrimFinish(index),
+        );
+        if current == id {
+            for edge in [
+                [x - 0.8, y - 0.8, 331.6, 0.8],
+                [x - 0.8, y + height, 331.6, 0.8],
+                [x - 0.8, y, 0.8, height],
+                [x + 330.0, y, 0.8, height],
+            ] {
+                ui::rect(v, edge, ui::ACCENT);
+            }
+        }
+        let name = app
+            .catalog
+            .get(id)
+            .map_or(id.as_str(), |entry| entry.display_name.as_str());
+        ui::text(v, name, x + 46.0, y + 4.0, ui::INK, 70);
+        ui::text(v, id, x + 46.0, y + 14.0, ui::MUTED, 70);
+        if current == id {
+            ui::text(v, "CURRENT", x + 300.0, y + 4.0, ui::ACCENT, 9);
+        }
+    }
+    if page > 0 {
+        ui::popup_button(
+            v,
+            hits,
+            [126.0, 218.0, 50.0, 13.0],
+            "< Prev",
+            Action::Page(false),
+        );
+    }
+    let pages = ids
+        .len()
+        .saturating_sub(1)
+        .checked_div(super::TRIM_FINISH_PAGE_SIZE)
+        .unwrap_or(0)
+        .saturating_add(1);
+    ui::text(
+        v,
+        &format!("{} / {pages}", page.saturating_add(1)),
+        184.0,
+        220.0,
+        ui::MUTED,
+        14,
+    );
+    if page.saturating_add(1) < pages {
+        ui::popup_button(
+            v,
+            hits,
+            [238.0, 218.0, 50.0, 13.0],
+            "Next >",
+            Action::Page(true),
+        );
+    }
+    ui::popup_button(
+        v,
+        hits,
+        [350.0, 218.0, 105.0, 13.0],
+        "Close",
+        Action::ClosePopup,
+    );
+}
+
+fn trim_material(draft: &Draft) -> &str {
+    draft
+        .fields
+        .iter()
+        .find(|(field, _)| field.path.as_ref() == "/trim/material")
+        .map_or("", |(_, value)| value.as_str())
+}
+
+fn draw_trim_current(app: &App, current: &str, v: &mut Vec<Vertex>) {
+    if let Some(entry) = app.catalog.get(current) {
+        ui::text_px(
+            v,
+            &format!("Current: {} / {current}", entry.display_name),
+            126.0,
+            61.0,
+            ui::MUTED,
+            334.0,
+        );
+    } else {
+        ui::text_px(
+            v,
+            &format!(
+                "Saved finish is unavailable: {current}. Choosing one replaces it only when you Apply."
+            ),
+            126.0,
+            61.0,
+            ui::ERROR,
+            334.0,
+        );
+    }
+}
+
 fn draw_form(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     ui::text(
         v,
@@ -83,7 +207,7 @@ fn draw_form(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>)
     } else if draft.tool == Tool::WallTrim && draft.page > 0 {
         draw_wall_selection(app, draft, v, hits);
     } else {
-        draw_form_fields(draft, v, hits);
+        draw_form_fields(app, draft, v, hits);
     }
     if draft.tool == Tool::Route && !draft.preview {
         for (x, label, kind) in [
@@ -124,7 +248,7 @@ fn draw_form(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>)
     draw_form_navigation(app, draft, v, hits);
 }
 
-fn draw_form_fields(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_form_fields(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     for (index, (field, value)) in draft
         .fields
         .iter()
@@ -164,9 +288,14 @@ fn draw_form_fields(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
             && field.path == "/glass"
             && value == crate::engine::level::RIBBED_WINDOW_GLASS
         {
-            super::generators::RIBBED_GLAZING_NAME
+            std::borrow::Cow::Borrowed(super::generators::RIBBED_GLAZING_NAME)
+        } else if field.path == "/trim/material" && app.view.simple && !app.dock.advanced {
+            app.catalog.get(value).map_or_else(
+                || std::borrow::Cow::Owned(format!("Unavailable: {value}")),
+                |entry| std::borrow::Cow::Borrowed(entry.display_name.as_str()),
+            )
         } else {
-            value
+            std::borrow::Cow::Borrowed(value.as_str())
         };
         ui::text(v, &label, 126.0, y + 3.0, ui::INK, 43);
         ui::popup_button(
@@ -174,9 +303,14 @@ fn draw_form_fields(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
             hits,
             [290.0, y, 166.0, 14.0],
             &format!(
-                "{}{display_value}",
+                "{}{display_value}{}",
                 if draft.active == Some(index) {
                     "> "
+                } else {
+                    ""
+                },
+                if field.path == "/trim/material" && app.view.simple && !app.dock.advanced {
+                    " >"
                 } else {
                     ""
                 }
