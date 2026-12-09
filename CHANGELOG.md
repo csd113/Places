@@ -168,6 +168,9 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Fix baked lighting on cross-room windows and wall ends by sampling the room
+  that contains each surface point rather than using one room for the whole
+  lightmap chart. Rebake existing maps to pick up the correction.
 - Fix lighting on regular doors, elevator doors, and their frames by sampling
   the adjacent rooms and landings instead of points buried in walls or shafts.
 - Fix dark bands and corner wedges around baseboards by clipping hidden
