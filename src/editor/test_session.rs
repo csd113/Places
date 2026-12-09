@@ -16,6 +16,7 @@ use crate::engine::audio::{AudioSettings, AudioSystem, Listener};
 use crate::engine::render::{RenderCamera, Renderer};
 use crate::game::input::{Control, InputHandler, pressed_control};
 use crate::game::play_spawn::Pose;
+use crate::game::presentation::EffectivePresentation;
 use crate::game::settings::Settings;
 use crate::game::{AppState, Game};
 
@@ -33,6 +34,8 @@ pub(super) struct Session {
     physics: PreparedPhysics,
     input: InputHandler,
     settings: Settings,
+    presentation: EffectivePresentation,
+    presentation_time: f32,
     warning: String,
     status: String,
     speech: speech::Speech,
@@ -124,16 +127,24 @@ impl Session {
         // Read appearance and controls without repairing the player's profile.
         let profile = Settings::load_or_default_from_path(Settings::default_path()?);
         let spawn_pitch = game.player_pitch;
+        let settings = Settings {
+            player_colour: profile.player_colour,
+            bindings: profile.bindings,
+            quality: profile.quality,
+            visual_style: profile.visual_style,
+            texture_filtering: profile.texture_filtering,
+            ..Settings::default()
+        };
+        let presentation =
+            crate::game::presentation::resolve(&settings, prepared.level.presentation);
         let mut session = Self {
             game,
             player_model: crate::game::player_model::PlayerModel::default(),
             physics: prepared.physics,
             input: InputHandler::new(),
-            settings: Settings {
-                player_colour: profile.player_colour,
-                bindings: profile.bindings,
-                ..Settings::default()
-            },
+            settings,
+            presentation,
+            presentation_time: 0.0,
             warning: prepared.warning,
             status: "Testing the current unsaved scene.".into(),
             speech: speech::Speech::default(),
@@ -157,6 +168,8 @@ impl Session {
         session.physics.update_triggers(&mut session.game, true);
         session.apply_commands(renderer, audio)?;
         session.update_script_status()?;
+        renderer.set_visual_style(session.presentation.visual_style.shader_value(), 0.0);
+        renderer.set_texture_filtering(session.presentation.texture_filtering);
         Ok(session)
     }
 
@@ -238,16 +251,24 @@ impl Session {
         }
     }
 
+    fn advance_presentation_time(&mut self, seconds: f32, renderer: &mut Renderer) {
+        self.presentation_time += seconds;
+        renderer.set_visual_style(
+            self.presentation.visual_style.shader_value(),
+            self.presentation_time,
+        );
+    }
+
     pub fn update(
         &mut self,
         seconds: f32,
         renderer: &mut Renderer,
         audio: &mut AudioSystem,
     ) -> Result<(), String> {
+        self.advance_presentation_time(seconds, renderer);
         self.reconcile_horde_retry(renderer, audio)?;
-        self.speech
-            .subtitles
-            .synchronize_conversation(&mut self.game);
+        let subtitles = &mut self.speech.subtitles;
+        subtitles.synchronize_conversation(&mut self.game);
         self.game.entities_mut().begin_script_frame();
         self.reconcile_cinematic_input();
         if self.speech.subtitles.guidance_requested.is_some() {
@@ -257,7 +278,6 @@ impl Session {
         if self.pause_for_message(audio) {
             return Ok(());
         }
-
         self.game.update_timing();
         self.game.set_benchmark_simulation_delta(seconds);
         self.game.sync_horde_character_slot(renderer, 0);

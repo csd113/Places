@@ -200,6 +200,13 @@ pub struct Manifest {
     /// Author, `""` when unnamed.
     #[serde(default)]
     pub author: String,
+    /// Authored visual-style and texture-filtering locks, independent of the
+    /// player's saved settings. Omitted when the map locks neither.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::engine::level::PresentationLocks::is_unlocked"
+    )]
+    pub presentation: crate::engine::level::PresentationLocks,
     /// Compiler name and version that produced the package.
     #[serde(default)]
     pub created_by: String,

@@ -57,7 +57,13 @@ fn multiplayer_page_owns_the_single_player_colour_control() -> Result<(), String
     let display = DisplayStatus::default();
     let mut ui = UiState::new();
     ui.settings_page = SettingsPage::Multiplayer;
-    let rows = settings_rows(ui.settings_page, &settings, &display, false);
+    let rows = settings_rows(
+        ui.settings_page,
+        &settings,
+        &display,
+        false,
+        crate::engine::level::PresentationLocks::default(),
+    );
     assert_eq!(rows.len(), ui.settings_page.item_count(false));
     let colours: Vec<_> = rows
         .iter()
@@ -101,7 +107,13 @@ fn multiplayer_page_owns_the_single_player_colour_control() -> Result<(), String
         SettingsAction::Save
     );
     assert_eq!(settings.player_colour.label(), "Terracotta");
-    let root = settings_rows(SettingsPage::Root, &settings, &display, false);
+    let root = settings_rows(
+        SettingsPage::Root,
+        &settings,
+        &display,
+        false,
+        crate::engine::level::PresentationLocks::default(),
+    );
     assert!(
         root.iter()
             .any(|row| row.kind == SettingsRowKind::Open(SettingsPage::Multiplayer)),
@@ -370,7 +382,13 @@ fn advanced_self_shadows_have_a_complete_warning_and_live_toggle() -> Result<(),
     let mut ui = UiState::new();
     ui.settings_page = SettingsPage::Graphics;
     ui.advanced_expanded = true;
-    let rows = settings_rows(ui.settings_page, &settings, &display, true);
+    let rows = settings_rows(
+        ui.settings_page,
+        &settings,
+        &display,
+        true,
+        crate::engine::level::PresentationLocks::default(),
+    );
     assert_eq!(rows.len(), ui.settings_page.item_count(true));
     let (index, preference) = rows
         .iter()
@@ -418,7 +436,13 @@ fn audio_slider_tracks_and_keys_keep_their_own_setting() -> Result<(), String> {
     let display = DisplayStatus::default();
     let mut ui = UiState::new();
     ui.settings_page = SettingsPage::Audio;
-    let rows = settings_rows(ui.settings_page, &settings, &display, false);
+    let rows = settings_rows(
+        ui.settings_page,
+        &settings,
+        &display,
+        false,
+        crate::engine::level::PresentationLocks::default(),
+    );
     assert_eq!(rows.len(), ui.settings_page.item_count(false));
     let layout = menu_layout(AppState::Settings, &ui, &settings, &display);
     let controls = [

@@ -20,6 +20,7 @@ pub(crate) mod pistol;
 pub mod player_colour;
 pub mod player_model;
 pub mod player_shape;
+pub mod presentation;
 pub mod representation;
 mod representation_camera;
 pub mod settings;
