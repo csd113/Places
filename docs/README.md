@@ -7,7 +7,8 @@ Places started as a small experiment in making spaces worth walking through. The
 - **Playing Places?** See the [game controls](../README.md#controls) and [installation and map imports](INSTALLATION.md). Editable projects belong in the editor. The player loads compiled `.placesmap` files.
 - **Building a map?** Start with the illustrated beginner’s guide and editable example linked from [0.13.1](0.13.1/README.md). The [editor reference](EDITOR.md) covers project settings, saving, Quick Test and export.
 - **Checking an export?** The [map distribution guide](../maps/levels/README.md) shows how to export a complete project and verify it with `places-map-compiler`. The [installation guide](INSTALLATION.md#desktop-verification-from-source) covers source and installation checks.
-- **Reading the engine or compiler code?** Start at the [shared engine](../src/engine/mod.rs) or the [offline compiler pipeline](../src/map_compiler/mod.rs).
+- **Learning how Places is built?** Start with the [architecture overview](ARCHITECTURE.md), then read the [engine](ENGINE.md), [game](GAME.md), [editor](EDITOR.md) and [Map Compiler](MAP_COMPILER.md) guides.
+- **Reading the code?** The guides link to the owning modules and types; the shared engine starts at [`src/engine/mod.rs`](../src/engine/mod.rs) and the offline compiler pipeline at [`src/map_compiler/mod.rs`](../src/map_compiler/mod.rs).
 - **Following development?** The [changelog](../CHANGELOG.md) records the larger changes. The summaries below describe the version they came from, not what is necessarily current. Several early milestones were never published as downloadable releases.
 
 ## How Places changed
@@ -22,7 +23,7 @@ Places started as a small experiment in making spaces worth walking through. The
 
 | Version | What changed |
 | --- | --- |
-| [0.14.0](0.14.0/README.md) · in development | Opt-in health, a map-granted crowbar, the customizable mannequin and an encounter lab. |
+| [0.14.0](0.14.0/README.md) · in development | Opt-in health, a map-granted crowbar, the customizable mannequin, the encounter lab and per-map visual/filtering locks. |
 | [0.13.1](0.13.1/README.md) | The Long Way Home, Feltling and Tall Guest authoring, checkpoints and the illustrated editor guide. |
 | [0.13.0](0.13.0/README.md) | A live main menu, per-level builds, fixed-step movement and articulated ragdolls. |
 | [0.12.0](0.12.0/README.md) | The native editor, multi-map projects, Luau and the connected Quiet Collection. |
