@@ -207,7 +207,7 @@ pub fn solver_fingerprint() -> u64 {
 }
 
 /// Current pre-release solver revision; superseded layouts require recompilation.
-pub const SOLVER_REVISION: u64 = 14;
+pub const SOLVER_REVISION: u64 = 15;
 
 /// Largest worker count the solver will start.
 pub const MAX_TRANSPORT_WORKERS: usize = 12;
@@ -1547,12 +1547,15 @@ fn fill_texel(texel: &mut LightmapTexel, normal: [f32; 3], target: [f32; 3]) {
 /// The authored baseline target of every chart texel, in exactly the order
 /// [`TransportScene::receivers`] builds receivers.
 ///
-/// Each texel's room is the patch's own resolved `room` hint when set (the
-/// face's authoritative room), else the room containing its patch point. A
-/// certified open coplanar floor join caps only the extra target in its
-/// bounded strip. The target is the room area's baseline above [`AMBIENT_LEVEL`], not the full
-/// vertex-lit sample. The continuous soft floor preserves at least half the
-/// physical gradient and becomes the identity above four times the target. A texel in no room gets zero.
+/// A hinted wall texel uses the room whose air strictly contains its surface
+/// point, then its chart's strictly resolved room, then the face's parent hint.
+/// Roomless wall receivers and other families keep the patch's resolved `room`
+/// hint when set. A texel in no room resolves by the historical footprint
+/// lookup. A certified open coplanar floor join caps only the extra target in
+/// its bounded strip. The target is the room area's baseline above
+/// [`AMBIENT_LEVEL`], not the full vertex-lit sample. The continuous soft floor
+/// preserves at least half the physical gradient and becomes the identity above
+/// four times the target. A texel in no room gets zero.
 /// The lookup is the baked zone grid, so it stays cheap per texel.
 ///
 /// Targets are produced for *every* chart so the list stays index-aligned
@@ -1575,12 +1578,25 @@ pub fn receiver_targets(
             continue;
         }
         let floor_join = recovery.for_patch(patch);
+        let wall_owner = (patch.kind == PatchKind::Wall && patch.room.is_some())
+            .then(|| {
+                let centre = patch.point_at(0.5, 0.5);
+                lighting.room_index_strict_at_height(centre[0], centre[1], centre[2])
+            })
+            .flatten();
         for_each_texel(chart, |u, v| {
             let point = patch.point_at(u, v);
             let origin = receiver_ray_origin(patch, u, v, patch_normal(patch));
-            let room = patch
-                .room
-                .or_else(|| lighting.room_index_at_height(point[0], point[1], point[2]));
+            let resolved = if patch.kind == PatchKind::Wall && patch.room.is_some() {
+                lighting
+                    .room_index_strict_at_height(point[0], point[1], point[2])
+                    .or(wall_owner)
+                    .or(patch.room)
+            } else {
+                patch.room
+            };
+            let room =
+                resolved.or_else(|| lighting.room_index_at_height(point[0], point[1], point[2]));
             let original = room.map_or([0.0; 3], |room_index| {
                 target(room_index, origin[0], origin[2])
             });
