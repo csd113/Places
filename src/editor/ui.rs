@@ -37,7 +37,7 @@ pub(super) const AXIS_COLORS: [[f32; 4]; 3] = [
 pub(super) const INK: [f32; 4] = [0.94, 0.97, 1.0, 1.0];
 pub(super) const MUTED: [f32; 4] = [0.68, 0.77, 0.85, 1.0];
 pub(super) const ERROR: [f32; 4] = [0.99, 0.74, 0.61, 1.0];
-const ACCENT: [f32; 4] = [0.48, 0.89, 0.83, 1.0];
+pub(super) const ACCENT: [f32; 4] = [0.48, 0.89, 0.83, 1.0];
 pub(super) const PANEL: [f32; 4] = [0.14, 0.17, 0.21, 1.0];
 const SURFACE: [f32; 4] = [0.20, 0.24, 0.29, 1.0];
 const LINE: [f32; 4] = [0.235, 0.30, 0.37, 1.0];
@@ -68,6 +68,7 @@ pub(super) enum Action {
     Duct(super::ducts::Command),
     Reuse(super::reuse::Command),
     Author(super::authoring::Command),
+    TrimFinish(usize),
     Elevator(super::elevators::Command),
     Escalator(super::escalators::Command),
     Project,
@@ -173,6 +174,7 @@ pub(super) enum Action {
     Open,
     OpenProjectFolder,
     OpenMapFile,
+    OpenMapFolder,
     Save,
     Undo,
     Redo,

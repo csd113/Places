@@ -53,7 +53,7 @@ use super::lightmap::LightmapAtlas;
 use super::material::{WorldMaterialInputs, WorldMaterials, material_bind_group_layout};
 use super::postprocess::{EMISSIVE_FORMAT, PRESENTED_FORMAT, PostProcess, SCENE_FORMAT};
 use super::props::{PropUpload, WgpuProps};
-use super::readback::{read_back_cube_face, read_back_rgba};
+use super::readback::{read_back_cube_faces, read_back_rgba};
 use super::reflections::{
     CaptureFrame, ProbeCube, ReflectionTargets, planar_size_for, planar_view_projection,
     probe_bake_position, probe_face_size, probe_face_view_projection, probe_mip_edge,
@@ -8929,26 +8929,12 @@ impl WgpuRenderer {
         let mut probes = Vec::with_capacity(self.reflection_targets.probes().len());
         for probe in self.reflection_targets.probes() {
             let face_size = probe.face_size;
-            let mut faces = Vec::with_capacity(6);
-            for face in 0..6 {
-                faces.push(read_back_cube_face(
-                    &self.device,
-                    &self.queue,
-                    probe.texture(),
-                    face_size,
-                    0,
-                    face,
-                )?);
-            }
+            let faces =
+                read_back_cube_faces(&self.device, &self.queue, probe.texture(), face_size, 0)?;
             probes.push(super::reflections::ProbeFaceReadback {
                 position: probe.position,
                 face_size,
-                faces: faces.try_into().map_err(|decoded_faces: Vec<Vec<u8>>| {
-                    format!(
-                        "probe read-back produced {} faces instead of six",
-                        decoded_faces.len()
-                    )
-                })?,
+                faces,
             });
         }
         Ok(probes)

@@ -125,7 +125,7 @@ pub fn build_level_geometry_mesh_with_lightmaps(
 }
 
 /// Resolved fixture GLBs replace their procedural fallback only after a model
-/// batch exists. Asset-less tooling and failed model loads keep visible bodies.
+/// was admitted. Asset-less tooling and failed model loads keep visible bodies.
 pub(super) fn build_level_geometry_mesh_with_fixture_models(
     level: &LevelDef,
     catalog: &crate::engine::loader::PropCatalog,
@@ -133,14 +133,14 @@ pub(super) fn build_level_geometry_mesh_with_fixture_models(
     lighting: &LevelLighting,
     materials: &MaterialTable,
     lightmaps: Option<&mut LightmapPlan>,
-    model_batches: &[super::PropMeshBatch],
+    fixture_controls: &[u32],
 ) -> LevelMesh {
     LevelMeshPreparation::new(level, materials, lightmaps.is_some()).emit(
         catalog,
         fallback_props,
         lighting,
         lightmaps,
-        model_batches,
+        fixture_controls,
     )
 }
 
@@ -177,7 +177,7 @@ impl<'a> LevelMeshPreparation<'a> {
         fallback_props: &[&PropDef],
         lighting: &LevelLighting,
         lightmaps: Option<&mut LightmapPlan>,
-        model_batches: &[super::PropMeshBatch],
+        fixture_controls: &[u32],
     ) -> LevelMesh {
         let level = self.level;
         // The plan is lent to the emit context as a `RefCell` so the emitters can
@@ -225,7 +225,7 @@ impl<'a> LevelMeshPreparation<'a> {
         // lightmap atlas.
         super::architecture::emit_architecture(&context, &mut buckets, &mut scratch);
         emit_glass_panes(&context, &mut buckets, &mut scratch);
-        emit_fixtures(&context, &mut buckets, &mut scratch, model_batches);
+        emit_fixtures(&context, &mut buckets, &mut scratch, fixture_controls);
         emit_prop_fallbacks(
             &context,
             catalog,
@@ -2016,7 +2016,7 @@ fn emit_fixtures(
     context: &EmitContext<'_, '_>,
     buckets: &mut SpatialBuckets<SurfaceKey>,
     scratch: &mut Vec<Vertex>,
-    model_batches: &[super::PropMeshBatch],
+    fixture_controls: &[u32],
 ) {
     let mut housing: Vec<Vertex> = Vec::new();
     for (fixture_index, light) in context.level.ceiling_lights.iter().enumerate() {
@@ -2024,11 +2024,7 @@ fn emit_fixtures(
             continue;
         }
         if crate::engine::lighting::fixture_model_id(&light.fixture).is_some()
-            && u32::try_from(fixture_index).is_ok_and(|index| {
-                model_batches
-                    .iter()
-                    .any(|batch| batch.light_control == Some(index))
-            })
+            && u32::try_from(fixture_index).is_ok_and(|index| fixture_controls.contains(&index))
         {
             continue;
         }

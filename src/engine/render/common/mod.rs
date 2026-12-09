@@ -66,8 +66,9 @@ pub use character::{
 };
 pub use decals::{
     DECAL_ALPHA_CUTOFF, DECAL_EXTERNAL_BASE, DECAL_MATERIALS, DECAL_POLYGON_OFFSET,
-    DECAL_SURFACE_OFFSET_M, DECAL_TEST_MATERIAL, decal_external_sheet_ids, decal_material_slot,
-    decal_sheet_index, decal_uv_rect, decal_uv_rect_full, relight_blend_decals,
+    DECAL_SURFACE_OFFSET_M, DECAL_TEST_MATERIAL, blend_decal_range_indices,
+    decal_external_sheet_ids, decal_material_slot, decal_sheet_index, decal_uv_rect,
+    decal_uv_rect_full, relight_blend_decal_ranges,
 };
 pub use dynamic::{
     DEMO_DRUM_ID, DEMO_MACHINE_ID, DEMO_SPIN_DEGREES_PER_SECOND, DynamicId, DynamicMesh,

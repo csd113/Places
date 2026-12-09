@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::geometry::{LevelMeshPreparation, build_level_geometry_mesh_with_fixture_models};
 use super::props::{
-    PropDraws, PropLightingMode, PropMeshBatch, build_prop_batches, plan_prop_draws,
+    FixtureModelAdmissions, PropDraws, PropLightingMode, PropMeshBatch, build_prop_batches,
+    build_prop_batches_with_fixtures, plan_prop_draws,
 };
 use super::{
     LevelDef, LevelLighting, LevelMesh, LevelSurfaces, LightmapBuildOptions, MaterialTable,
@@ -313,8 +314,15 @@ pub fn build_level_geometry_timed(
     let props_millis = admission_millis + elapsed_millis(props_started);
 
     let surfaces_started = std::time::Instant::now();
+    let fixture_controls = fixture_model_controls(&batches, level.ceiling_lights.len());
     let mesh = build_level_geometry_mesh_with_fixture_models(
-        level, catalog, &fallbacks, &lighting, materials, None, &batches,
+        level,
+        catalog,
+        &fallbacks,
+        &lighting,
+        materials,
+        None,
+        &fixture_controls,
     );
     let surfaces_millis = surfaces_started.elapsed().as_secs_f64() * 1_000.0_f64;
 
@@ -443,10 +451,17 @@ fn authoring_preview_parts(
                 == fixture_model_identity(&build.batches, level.ceiling_lights.len())
     });
     let reused_mesh = reusable_mesh.is_some();
+    let fixture_controls = fixture_model_controls(&batches, level.ceiling_lights.len());
     let mut mesh = reusable_mesh.map_or_else(
         || {
             Arc::new(build_level_geometry_mesh_with_fixture_models(
-                level, catalog, &fallbacks, &lighting, materials, None, &batches,
+                level,
+                catalog,
+                &fallbacks,
+                &lighting,
+                materials,
+                None,
+                &fixture_controls,
             ))
         },
         |(build, _)| Arc::clone(&build.mesh),
@@ -500,6 +515,14 @@ fn fixture_model_identity(batches: &[PropMeshBatch], count: usize) -> Vec<(&str,
                 .is_some_and(|index| usize::try_from(index).is_ok_and(|ordinal| ordinal < count))
         })
         .map(|batch| (batch.model.as_str(), batch.light_control))
+        .collect()
+}
+
+fn fixture_model_controls(batches: &[PropMeshBatch], count: usize) -> Vec<u32> {
+    batches
+        .iter()
+        .filter_map(|batch| batch.light_control)
+        .filter(|index| usize::try_from(*index).is_ok_and(|ordinal| ordinal < count))
         .collect()
 }
 
@@ -783,15 +806,7 @@ fn prepare_level_geometry_scoped(
     options = with_prepared_page_budget(options, level, &lighting);
 
     let props_started = std::time::Instant::now();
-    let mut batches = build_prop_batches(
-        level,
-        catalog,
-        assets,
-        &lighting,
-        materials,
-        &draws,
-        (PropLightingMode::Deferred, None),
-    );
+    let fixtures = FixtureModelAdmissions::prepare(level, catalog, assets, &lighting, &draws);
     let fallbacks = draws.fallbacks(level);
     let mut props_millis = admission_millis + elapsed_millis(props_started);
 
@@ -808,13 +823,13 @@ fn prepare_level_geometry_scoped(
             &lighting,
             materials,
             Some(layout),
-            &batches,
+            fixtures.controls(),
         )
     };
     let mut mesh = make_mesh(&mut plan);
     let surfaces_millis = elapsed_millis(surfaces_started);
     let receivers_started = std::time::Instant::now();
-    let mut receivers = build_prop_batches(
+    let mut receivers = build_prop_batches_with_fixtures(
         level,
         catalog,
         assets,
@@ -822,6 +837,7 @@ fn prepare_level_geometry_scoped(
         materials,
         &draws,
         (PropLightingMode::Lightmap(&mut plan), None),
+        &fixtures,
     );
     if options.solve.taps_per_axis >= 3 && preview_scope.is_none() && !plan.failed() {
         let detailed_walls = wall_shadows(
@@ -838,29 +854,30 @@ fn prepare_level_geometry_scoped(
             let mut refined_plan =
                 LightmapPlan::new(options.config).with_detailed_walls(detailed_walls);
             let refined_mesh = make_mesh(&mut refined_plan);
-            let refined_receivers = build_prop_batches(
-                level,
-                catalog,
-                assets,
-                &lighting,
-                materials,
-                &draws,
-                (PropLightingMode::Lightmap(&mut refined_plan), None),
-            );
             if !refined_plan.failed() && refined_plan.page_count() <= plan.page_count() {
-                crate::engine::logging::info(format_args!(
-                    "[lightmaps] increased receiver density on {detailed_count} wall charts"
-                ));
-                crate::engine::lighting::transport::rtx_bake::note_wall_refinement();
-                mesh = refined_mesh;
-                plan = refined_plan;
-                receivers = refined_receivers;
+                let refined_receivers = build_prop_batches_with_fixtures(
+                    level,
+                    catalog,
+                    assets,
+                    &lighting,
+                    materials,
+                    &draws,
+                    (PropLightingMode::Lightmap(&mut refined_plan), None),
+                    &fixtures,
+                );
+                if !refined_plan.failed() && refined_plan.page_count() <= plan.page_count() {
+                    crate::engine::logging::info(format_args!(
+                        "[lightmaps] increased receiver density on {detailed_count} wall charts"
+                    ));
+                    crate::engine::lighting::transport::rtx_bake::note_wall_refinement();
+                    mesh = refined_mesh;
+                    plan = refined_plan;
+                    receivers = refined_receivers;
+                }
             }
         }
     }
-    if !plan.failed() {
-        batches = receivers;
-    }
+    let batches = if plan.failed() { Vec::new() } else { receivers };
     props_millis += elapsed_millis(receivers_started);
 
     let mut build = LevelBuild {
@@ -993,10 +1010,16 @@ fn build_mesh_for_options(
     lighting: &LevelLighting,
     materials: &MaterialTable,
     plan: Option<&mut LightmapPlan>,
-    batches: &[PropMeshBatch],
+    fixture_controls: &[u32],
 ) -> LevelMesh {
     build_level_geometry_mesh_with_fixture_models(
-        level, catalog, fallbacks, lighting, materials, plan, batches,
+        level,
+        catalog,
+        fallbacks,
+        lighting,
+        materials,
+        plan,
+        fixture_controls,
     )
 }
 
@@ -1217,7 +1240,8 @@ fn prepare_static_receivers(
     let fallbacks = draws.fallbacks(preparation.level);
     let props_millis = elapsed_millis(props_started);
     let surfaces_started = std::time::Instant::now();
-    let mesh = preparation.emit(catalog, &fallbacks, lighting, None, &batches);
+    let fixture_controls = fixture_model_controls(&batches, preparation.level.ceiling_lights.len());
+    let mesh = preparation.emit(catalog, &fallbacks, lighting, None, &fixture_controls);
     let timings = BuildTimings {
         props_millis,
         surfaces_millis: elapsed_millis(surfaces_started),

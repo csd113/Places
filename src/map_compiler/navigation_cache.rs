@@ -179,7 +179,7 @@ pub(super) fn prepare(
     level: &LevelDef,
     warnings: &mut Vec<String>,
     decisions: &mut Vec<super::CacheDecision>,
-) -> Result<(Vec<u8>, NavBakeReport, Vec<u8>), String> {
+) -> Result<(Vec<u8>, NavBakeReport, Vec<u8>, CompiledCollision), String> {
     let collision = CompiledCollision::from_level(level);
     let fingerprint = fingerprint_with_collision(level, &collision)?;
     if !request.force {
@@ -205,7 +205,7 @@ pub(super) fn prepare(
                         "Physical inputs, compiler identity and declared records verified".into(),
                     ],
                 });
-                return Ok((bytes, cached.report, provenance));
+                return Ok((bytes, cached.report, provenance, collision));
             }
         }
     }
@@ -229,5 +229,5 @@ pub(super) fn prepare(
     })
     .map_err(|e| e.to_string())?;
     warnings.extend(navigation_warnings);
-    Ok((bytes, report, provenance))
+    Ok((bytes, report, provenance, collision))
 }

@@ -75,14 +75,14 @@ pub use common::{
     MAX_CHARACTERS, MAX_DYNAMIC_MESHES, MAX_DYNAMIC_OBJECTS, MAX_FLICKER_HZ, MAX_PULSE_HZ,
     MAX_RUNTIME_DYNAMIC_OBJECTS, MaterialIndex, MaterialSlot, PROBE_EPSILON_M, PropMeshBatch,
     PropSubmeshBatch, SWIM_HZ, StaticLightState, SurfaceKey, SurfaceKind, SurfaceShine, Vertex,
-    WALK_CYCLES_PER_METRE, build_authoring_environment_preview, build_authoring_preview,
-    build_level_geometry, build_level_geometry_timed, build_level_geometry_with_assets,
-    build_level_geometry_with_assets_and_lighting,
+    WALK_CYCLES_PER_METRE, blend_decal_range_indices, build_authoring_environment_preview,
+    build_authoring_preview, build_level_geometry, build_level_geometry_timed,
+    build_level_geometry_with_assets, build_level_geometry_with_assets_and_lighting,
     build_level_geometry_with_assets_and_lighting_and_materials, build_level_geometry_with_catalog,
     build_level_geometry_with_catalog_and_materials, build_level_geometry_with_materials,
     character_vertex, decal_external_sheet_ids, decal_material_slot, decal_quad_points,
     decal_quad_points_rotated, decal_sheet_index, decal_uv_rect, decal_uv_rect_full,
-    dequantize_unit, logical_materials, relight_blend_decals, spatial_cell_grid, tiled_uv,
+    dequantize_unit, logical_materials, relight_blend_decal_ranges, spatial_cell_grid, tiled_uv,
 };
 pub use facade::{PreparedCaustics, PreparedGeometry, Renderer, RuntimeModelInfo};
 pub use wgpu::reflections::{PROBE_FACE_SIZE_FULL, PROBE_FACE_SIZE_MEDIUM, ProbeFaceReadback};

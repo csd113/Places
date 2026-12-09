@@ -185,6 +185,19 @@ outside that inventory.
 - Reuse GPU bake setup and reduce redundant work in direct lighting. Check
   receiver and probe-ray coverage, including completion between probe batches,
   before accepting Full GPU output.
+- Prepare Full prop batches once per receiver state and reuse the fixture models
+  admitted for that attempt instead of packing every prop before architecture.
+  On the existing Mac pool Full bake, prop geometry and chart preparation fell
+  from 902 to 810 ms (10%). Mesh, collision, navigation, lighting and shared-prop
+  hashes matched. This was a preparation-stage improvement, not a measured
+  end-to-end bake speedup.
+- Precompute door swing poses for navigation and share immutable collision data
+  across workers and compiler variants. Reuse verified record digests and retain
+  the first prop-staging candidate when disk headroom permits.
+- Reuse the selected blended decal ranges for both the capture snapshot and
+  relight instead of rescanning the catalog and ranges twice. Report CPU
+  reflection readback batches per probe after batching the six ordered face
+  copies into one submission and map.
 - Raise the production Full GPU bake admission limit from 524,288 to 2,000,000
   triangles. A separate developer opt-in can trial up to 4,000,000 within the
   existing device and memory checks; the default is not raised to 4,000,000.
@@ -276,6 +289,19 @@ outside that inventory.
 
 ### Editor, import and export
 
+- Rename the map workflow controls to New Map, Open Map, Save Map, Build Map,
+  Test Map, Play Here and Project/Export, and add Open Map Folder. For a project
+  map it opens the selected source's actual parent folder, and for an opened
+  source-bearing package it opens the original `.placesmap` folder rather than
+  the temporary workspace. Both cases include paths outside the default levels
+  directory and paths containing spaces, and report missing files or folders
+  instead of opening an unrelated directory.
+- Choose premade wall trim finishes in Basic by readable name and thumbnail. The
+  catalog ID remains the saved value, white stays the default for new trim, and
+  existing or unavailable finishes are not replaced silently. Placement,
+  multi-wall selection, Preview, Apply and Undo are retained. The picker lists
+  every installed finish without changing the shared asset browser's search or
+  theme.
 - Configure Zombie Horde in Game Modes, including rounds, window entries,
   points, and switches for ammo, healing or robot companions.
 - Raise supported limits to 512 movable props and 2,048 fixed prop collision

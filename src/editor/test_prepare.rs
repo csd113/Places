@@ -72,9 +72,9 @@ impl PreparedTest {
         let physics = super::test_session::PreparedPhysics::prepare(loaded, &world, assets)?;
         crate::engine::resources::checkpoint()?;
         let mut warning = if loaded.level.requires_full_lighting {
-            "Full-required level / quick lighting is approximate. Final build checks shadows and circuits."
+            "Full-required level / quick lighting is approximate. Build Map checks shadows and circuits."
         } else {
-            "Approximate lighting / Final build checks shadows, indirect light, reflections and circuits."
+            "Approximate lighting / Build Map checks shadows, indirect light, reflections and circuits."
         }.to_string();
         for message in warnings.iter().take(4) {
             warning.push(' ');
