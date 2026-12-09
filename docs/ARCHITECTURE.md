@@ -1,0 +1,175 @@
+# How Places fits together
+
+Places is a first-person walking game, but the repository is also the toolchain
+that makes its places. Four parts share one Rust crate:
+
+- the **engine**, which owns the shared scene, assets, simulation and renderer;
+- the **game**, which turns a compiled place into a playable visit;
+- the **editor**, which lets an author change the editable source; and
+- the **Map Compiler**, which turns that source into the package the game loads.
+
+A **package** is the compiled `.placesmap` file. It is a ZIP archive carrying
+the validated level, prepared geometry, collision, navigation and baked
+lighting. A **bake** is the offline calculation of light transport and the
+resulting lightmaps; the game never bakes a level while it is running. The
+**runtime** is the running game process. The **asset catalog** is
+`assets/catalog.json`, the data file that maps stable ids such as `core:desk` to
+model and texture files.
+
+## One walk through the whole system
+
+The smallest complete example starts from the maintained Movement Gym project:
+
+```sh
+./target/release/places-editor maps/projects/movement-gym \
+  --compiler ./target/release/places-map-compiler \
+  --game ./target/release/places
+```
+
+1. In the editor, select the map and change a room, a light or its Map settings.
+   **Save** writes the editable JSON under `maps/projects/movement-gym/levels/`
+   after validating it.
+2. **Build Map** saves the project and starts
+   `places-map-compiler build maps/projects/movement-gym --level movement_gym`.
+   The compiler writes `levels/movement_gym.placesmap` beside the source.
+3. The package contains a manifest, the prepared world and the validated
+   `semantics.json` level record. The original JSON is not needed to play.
+4. Import that package with the player and launch the level:
+
+   ```sh
+   PLACES_ASSET_ROOT="$PWD/assets" \
+     ./target/release/places --import \
+     maps/projects/movement-gym/levels/movement_gym.placesmap
+   PLACES_ASSET_ROOT="$PWD/assets" PLACES_LEVEL=movement_gym \
+     ./target/release/places
+   ```
+
+The editor's **Play** command is a quicker path to the same package. It imports
+the built package into an isolated player profile, launches the game, and leaves
+the normal user's installed maps and settings alone.
+
+## Dependency direction
+
+The crate root exposes the four modules as siblings
+([`src/lib.rs`](../src/lib.rs)):
+
+```text
+engine  <-  game
+        <-  editor
+        <-  map_compiler
+```
+
+The engine is the shared base. It has no dependency on the editor or the
+compiler's build orchestration. The game, editor and compiler all speak the
+engine's authored scene and package types. The editor also calls shared Map
+Compiler preparation functions for previews and Quick Test, and launches the
+compiler executable for final publication. The compiler can prepare records
+without the game or its menus.
+
+A few shared admission checks cross the usual line today: engine validation
+calls the trim check in
+[`src/map_compiler/trim.rs`](../src/map_compiler/trim.rs), and shared scripting
+and entity validation use the game's representation eligibility. Treat those as
+shared validation helpers, not permission for the engine to own application
+policy. New feature policy belongs in the subsystem that owns the feature; keep
+the editor, game and compiler integrations thin.
+
+## Data that crosses the boundaries
+
+The central authored type is [`LevelDef`](../src/engine/level/mod.rs). It is both
+the JSON schema used by the editor and the semantic record carried in a package.
+It includes rooms and construction, props, lights, doors, entities, scripts,
+transitions and presentation settings.
+
+An editable project is described by
+[`ProjectManifest`](../src/engine/project/mod.rs) in `places.project.json`. It
+names member levels and their relative sources, scripts and optional thumbnails.
+Each member must still have a matching `LevelDef.id`.
+
+A compiled ordinary map is described by
+[`Manifest`](../src/engine/package/manifest.rs). It records the package and
+project identity, release version, automatic Places target, compiler and
+lighting fingerprints, capabilities, content dependencies, archive entries and
+quality variants. The runtime decoder lives in
+[`src/engine/package/world.rs`](../src/engine/package/world.rs).
+
+A complete project export is described by
+[`ProjectPackage`](../src/engine/package/project.rs). It adds a `project.json`
+index, shared content-addressed records, a member map for each level, and exact
+editable sources. The game can select one member; the compiler can recover the
+sources.
+
+The current format constants are:
+
+| Contract | Current value | Defined in |
+| --- | --- | --- |
+| Authored level | `places-level`, format 1 | [`LevelDef`](../src/engine/level/mod.rs) |
+| Editable project | `places-project`, format 1 | [`ProjectManifest`](../src/engine/project/mod.rs) |
+| Map package | `places-map`, package format 2 | [`src/engine/package/mod.rs`](../src/engine/package/mod.rs) |
+| Project package | `places-project-package`, format 3 | [`src/engine/package/project.rs`](../src/engine/package/project.rs) |
+
+## Runtime flow
+
+The player starts in [`game::run`](../src/game/mod.rs). Startup resolves the
+asset root and user paths, loads `settings.json`, creates the window and
+renderer, then asks [`LevelManager`](../src/engine/loader/manager.rs) what maps
+are installed. The menu background is itself a compiled level. Explore loads a
+selected entry through the loader, which reads and validates the package into a
+[`LoadedLevel`](../src/engine/loader/mod.rs). The game installs that world,
+resets the player and entities, and enters the frame loop.
+
+The game owns input, menus, player movement, checkpoints, local LAN sessions and
+the application state machine. The engine owns scene validation, collision,
+navigation, entity components and rendering. The Map Compiler owns source
+preparation and publication; it is not part of the running player.
+
+## Map controls versus player settings
+
+A map can set independent presentation locks in its authored
+`presentation` object: visual style and texture filtering. An omitted field is
+unlocked and uses each player's saved setting. `Standard` and `High` are real
+locks when written explicitly. The value travels in the authored level and the
+package manifest.
+
+All players resolve the same pair through
+[`game::presentation`](../src/game/presentation.rs): a lock wins, otherwise the
+player's persisted value is used. The map policy is applied when a world
+commits, changes when linked travel commits a different member, and is cleared
+when the player leaves for the menu. Applying a lock never writes
+`settings.json`. The Settings screen marks controlled rows as `(map)` and leaves
+independent options such as quality, lighting, resolution and anti-aliasing
+alone. LAN guests receive the same validated member package as the host; each
+client still resolves its own local settings where the map is unlocked, so no
+extra network field is needed.
+
+## Where the pieces live
+
+| Path | Contents |
+| --- | --- |
+| `src/engine/` | Shared scene, assets, loader, packages, runtime systems and renderer |
+| `src/game/` | Player application, settings, menu, LAN and frame loop |
+| `src/editor/` | Native editor documents, panels, previews and tool processes |
+| `src/map_compiler/` | Offline preparation, baking, publication, verify and CLI |
+| `assets/` | Installed asset catalog, models, textures and audio |
+| `maps/projects/` | Canonical editable projects |
+| `maps/compiled/` | Loose local exports; not the source of truth |
+| `maps/levels/` | Release map inventory and distribution notes |
+| `maps/archive/` | Retired editable sources retained outside the release inventory |
+
+## Read the four guides
+
+- [Engine](ENGINE.md)
+- [Game](GAME.md)
+- [Editor](EDITOR.md)
+- [Map Compiler](MAP_COMPILER.md)
+
+Useful existing references:
+
+- [Editor controls and workflow](EDITOR.md)
+- [Installation, paths and source verification](INSTALLATION.md)
+- [Map distribution](../maps/levels/README.md)
+- [0.14.0 release notes](0.14.0/README.md)
+
+When a change alters subsystem ownership, a dependency, a public API or a data
+contract, update the matching guide and this index. Keep commands and links
+verified against the current source rather than copying old architecture notes.

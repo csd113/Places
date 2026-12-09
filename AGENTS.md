@@ -30,6 +30,17 @@ or reference documents unless requested.
   what was removed or blocked. For substantial cleanup, report measured free
   space before and after.
 
+## Technical Documentation
+
+Maintain the technical guides with the code they describe: `docs/ARCHITECTURE.md`
+(overview and subsystem links), `docs/ENGINE.md`, `docs/GAME.md`,
+`docs/EDITOR.md` and `docs/MAP_COMPILER.md`. When a change alters subsystem
+ownership, dependency direction, a public or relevant internal API, a CLI
+contract, an authored schema, package data or versioning, update the matching
+guide and the architecture index in the same change. Verify links, anchors,
+command names/arguments and platform notes against the current implementation.
+Keep guides explanatory and current rather than adding historical reports.
+
 ## Source Subsystem Ownership
 
 Keep feature policy, algorithms and state in the relevant source subsystem.
