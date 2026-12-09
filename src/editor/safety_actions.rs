@@ -369,6 +369,12 @@ impl App {
     }
 
     pub(super) fn close_popup(&mut self) {
+        if matches!(self.popup, Some(Popup::TrimFinish { draft: _, page: _ })) {
+            if let Some(Popup::TrimFinish { draft, page: _ }) = self.popup.take() {
+                self.popup = Some(Popup::AuthoringForm(draft));
+            }
+            return;
+        }
         if self.lighting.painting || (self.popup.is_none() && self.lighting.preview_off) {
             self.lighting.painting = false;
             self.lighting.preview_off = false;

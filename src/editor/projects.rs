@@ -497,6 +497,58 @@ impl App {
         });
     }
 
+    fn open_selected_map_folder(&mut self) -> Result<(), String> {
+        let (folder, kind) = if let Some(package) = &self.package_session {
+            let origin = package.origin().to_path_buf();
+            if !origin.is_file() {
+                return Err(format!(
+                    "The opened package is missing or was moved: {}",
+                    origin.display()
+                ));
+            }
+            let folder = origin
+                .parent()
+                .ok_or_else(|| format!("Package has no parent folder: {}", origin.display()))?
+                .to_path_buf();
+            (folder, "package")
+        } else {
+            let source = self
+                .document
+                .as_ref()
+                .ok_or("Select a saved map before opening its folder")?
+                .selected_source_path()
+                .map_err(|error| {
+                    format!(
+                        "Cannot locate the selected map file, so its folder was not opened. {error}"
+                    )
+                })?;
+            let folder = source
+                .parent()
+                .ok_or_else(|| format!("Map file has no parent folder: {}", source.display()))?
+                .to_path_buf();
+            (folder, "map")
+        };
+        if !folder.is_dir() {
+            return Err(format!(
+                "The {kind} folder is missing or was moved: {}",
+                folder.display()
+            ));
+        }
+        let program = if cfg!(target_os = "macos") {
+            "open"
+        } else if cfg!(target_os = "windows") {
+            "explorer.exe"
+        } else {
+            "xdg-open"
+        };
+        let _child = std::process::Command::new(program)
+            .arg(&folder)
+            .spawn()
+            .map_err(|error| format!("Cannot open {}: {error}", folder.display()))?;
+        self.status = format!("Opened {kind} folder {}", folder.display());
+        Ok(())
+    }
+
     fn toggle_gameplay_saving(&mut self) -> Result<(), String> {
         let doc = self.document.as_mut().ok_or("Open a project first")?;
         doc.set_saving(!doc.level().saving)?;
@@ -518,6 +570,7 @@ impl App {
         match action {
             Action::OpenProjectFolder => self.choose_project_folder(window, false),
             Action::OpenMapFile => self.choose_map_file(window)?,
+            Action::OpenMapFolder => self.open_selected_map_folder()?,
             Action::Thumbnail => {
                 self.refresh_thumbnail_preview();
                 self.popup = Some(Popup::Thumbnail);

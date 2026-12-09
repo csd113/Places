@@ -37,6 +37,10 @@ impl PackageSession {
         self.work.join("source")
     }
 
+    pub(super) fn origin(&self) -> &Path {
+        &self.origin
+    }
+
     fn record_fingerprint(&mut self, fingerprint: &str) -> Result<(), String> {
         if fingerprint.len() != 64 || !fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err("Compiler did not report the package identity. Use the matching Places map compiler, then reopen the package.".into());

@@ -237,10 +237,10 @@ fn optimize_member(
         drop(records.insert(entry.name.clone(), physical));
     }
     let mut shared_version = 0;
-    for (name, (bytes, _)) in &blobs {
+    for (name, record) in &blobs {
         if name.ends_with(".props.recipe") {
             shared_version = shared_version
-                .max(crate::engine::package::shared_props::read_recipe(bytes)?.version());
+                .max(crate::engine::package::shared_props::read_recipe(&record.bytes)?.version());
         }
     }
     manifest
@@ -256,14 +256,14 @@ fn optimize_member(
                 .push(format!("props-shared-streams-v{version}"));
         }
     }
-    for (name, (bytes, role)) in blobs {
+    for (name, record) in blobs {
         manifest.entries.push(PackageEntry {
             name: name.clone(),
-            role,
-            bytes: u64::try_from(bytes.len()).map_err(|e| e.to_string())?,
-            sha256: crate::engine::package::hash::sha256_hex(&bytes),
+            role: record.role,
+            bytes: u64::try_from(record.bytes.len()).map_err(|e| e.to_string())?,
+            sha256: record.sha256,
         });
-        drop(records.insert(name, spool.add_bytes(&bytes)?));
+        drop(records.insert(name, spool.add_bytes(&record.bytes)?));
     }
     manifest.entries.sort_by(|a, b| a.name.cmp(&b.name));
     drop(records.insert(
@@ -370,7 +370,7 @@ fn factor_prepared_props_with_compression(
         .filter(|name| {
             blobs
                 .get(name)
-                .is_some_and(|(bytes, _)| bytes.starts_with(b"PMP1"))
+                .is_some_and(|record| record.bytes.starts_with(b"PMP1"))
         })
         .collect();
     if source_names.is_empty() {
@@ -381,7 +381,7 @@ fn factor_prepared_props_with_compression(
         .map(|name| {
             blobs
                 .get(name)
-                .map(|(bytes, _)| bytes.as_slice())
+                .map(|record| record.bytes.as_slice())
                 .ok_or_else(|| "prepared prop record is missing".to_string())
         })
         .collect::<Result<_, _>>()?;
@@ -466,18 +466,59 @@ fn best_factoring(
     let check = &super::progress::check_cancelled;
     let established = stage_candidate(records, 2, destination, check)?;
     let established_size = prepared_props_archive_size(&established, compression)?;
-    established.cleanup()?;
+    let established_bytes = u64::try_from(established.segment_bytes()).unwrap_or(u64::MAX);
+    // Keep the first candidate only when the staging filesystem can hold both
+    // candidates plus a fixed safety margin. Otherwise preserve the original
+    // cleanup-and-restage behavior instead of risking a full disk.
+    let required = established_bytes
+        .saturating_mul(3)
+        .saturating_add(STAGING_HEADROOM_BYTES);
+    let keep_established = free_staging_bytes(destination).is_some_and(|free| free >= required);
+    let retained_established = if keep_established {
+        Some(established)
+    } else {
+        established.cleanup()?;
+        None
+    };
     let shuffled = stage_candidate(records, SHARED_PROPS_RECIPE_VERSION, destination, check)?;
     let shuffled_size = prepared_props_archive_size(&shuffled, compression)?;
     if shuffled_size < established_size {
+        if let Some(retained) = retained_established {
+            retained.cleanup()?;
+        }
         Ok((shuffled, shuffled_size))
     } else {
         shuffled.cleanup()?;
-        Ok((
-            stage_candidate(records, 2, destination, check)?,
-            established_size,
-        ))
+        match retained_established {
+            Some(retained) => Ok((retained, established_size)),
+            None => Ok((
+                stage_candidate(records, 2, destination, check)?,
+                established_size,
+            )),
+        }
     }
+}
+
+const STAGING_HEADROOM_BYTES: u64 = 512 * 1024 * 1024;
+
+#[cfg(unix)]
+fn free_staging_bytes(destination: &std::path::Path) -> Option<u64> {
+    let parent = destination
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let stat = rustix::fs::statvfs(parent).ok()?;
+    let block = if stat.f_frsize == 0 {
+        stat.f_bsize
+    } else {
+        stat.f_frsize
+    };
+    Some(stat.f_bavail.saturating_mul(block))
+}
+
+#[cfg(not(unix))]
+fn free_staging_bytes(_destination: &std::path::Path) -> Option<u64> {
+    None
 }
 
 fn stage_candidate(

@@ -537,7 +537,6 @@ fn preview_batch_identity(batch: &PlannedBatch) -> String {
 pub(super) enum PropLightingMode<'a> {
     Vertex,
     Preview,
-    Deferred,
     Lightmap(&'a mut crate::engine::lighting::lightmap::LightmapPlan),
 }
 
@@ -552,7 +551,6 @@ impl<'a> PropLightingMode<'a> {
         match self {
             Self::Vertex => (None, false, false),
             Self::Preview => (None, false, true),
-            Self::Deferred => (None, true, false),
             Self::Lightmap(plan) => (Some(plan), false, false),
         }
     }
@@ -753,6 +751,30 @@ pub(super) fn build_prop_batches(
         Option<&mut super::preview_cache::PropReuse<'_>>,
     ),
 ) -> Vec<PropMeshBatch> {
+    let fixtures = FixtureModelAdmissions::prepare(level, catalog, assets, lighting, draws);
+    build_prop_batches_with_fixtures(
+        level, catalog, assets, lighting, materials, draws, options, &fixtures,
+    )
+}
+
+/// Builds prop batches against fixture models already admitted for this attempt.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one receiver-state build over the existing prop, scene and fixture inputs"
+)]
+pub(super) fn build_prop_batches_with_fixtures(
+    level: &LevelDef,
+    catalog: &crate::engine::loader::PropCatalog,
+    assets: &mut crate::engine::props::PropAssets,
+    lighting: &LevelLighting,
+    materials: &crate::engine::materials::MaterialTable,
+    draws: &PropDraws,
+    options: (
+        PropLightingMode<'_>,
+        Option<&mut super::preview_cache::PropReuse<'_>>,
+    ),
+    fixtures: &FixtureModelAdmissions,
+) -> Vec<PropMeshBatch> {
     let (mode, reuse) = options;
     let (mut plan, defer_static_lighting, neutral) = mode.into_options();
     let grid = spatial_cell_grid(level);
@@ -845,14 +867,11 @@ pub(super) fn build_prop_batches(
             (defer_static_lighting, neutral),
         ));
     }
-    batches.extend(resolve_fixture_model_instances(
-        level,
-        catalog,
-        assets,
+    batches.extend(build_fixture_model_batches(
         lighting,
         plan,
         defer_static_lighting || neutral,
-        draws,
+        fixtures,
     ));
     batches
 }
@@ -1257,98 +1276,163 @@ pub fn prop_instance_matrix(prop: &PropDef, base_y: f32) -> glam::Mat4 {
     prop.placement_matrix(base_y)
 }
 
+/// Fixture models admitted once for every receiver state in one Full attempt.
+///
+/// The admission uses the same model budget, catalog resolution, vertex budget
+/// and bounds checks as the final batches. Architecture emission only needs the
+/// admitted fixture ordinals, so a Full build does not have to transform and
+/// pack every prop before it can draw walls and fixtures.
+pub(super) struct FixtureModelAdmissions {
+    instances: Vec<AdmittedFixtureModel>,
+    controls: Vec<u32>,
+}
+
+struct AdmittedFixtureModel {
+    control: Option<u32>,
+    model_path: String,
+    asset: Arc<crate::engine::props::LoadedPropAsset>,
+    transform: glam::Mat4,
+    bounds: crate::engine::spatial::Aabb,
+    fixture: crate::engine::level::LightFixtureDef,
+}
+
+impl FixtureModelAdmissions {
+    pub(super) fn prepare(
+        level: &LevelDef,
+        catalog: &crate::engine::loader::PropCatalog,
+        assets: &mut crate::engine::props::PropAssets,
+        lighting: &LevelLighting,
+        draws: &PropDraws,
+    ) -> Self {
+        let mut instances = Vec::new();
+        let mut controls = Vec::new();
+        let mut busy_vertices = draws.vertices;
+        let mut models_seen = draws.models.clone();
+        let lightmapped = draws.lightmapped;
+        for (index, fixture) in level.ceiling_lights.iter().enumerate() {
+            let Some(model_id) = crate::engine::lighting::fixture_model_id(&fixture.fixture) else {
+                continue;
+            };
+            let Some(model_path) = catalog.get(model_id).model else {
+                continue;
+            };
+            if !models_seen.contains(&model_path)
+                && models_seen.len() >= crate::engine::level::MAX_LEVEL_PROP_MODELS
+            {
+                report_fixture_budget(&model_path);
+                continue;
+            }
+            let asset = match assets.resolve(&model_path) {
+                Ok(asset) => asset,
+                Err(error) => {
+                    assets.report_failure(&model_path, &error);
+                    continue;
+                }
+            };
+            let Some(next_vertices) = busy_vertices
+                .checked_add(instance_vertex_count(&asset.model, lightmapped))
+                .filter(|count| *count <= crate::engine::level::MAX_LEVEL_PROP_VERTICES)
+            else {
+                report_fixture_budget(&model_path);
+                continue;
+            };
+            let builder =
+                BatchBuilder::new(&model_path, &asset.model, asset.model.textures.clone());
+            if !builder.has_room_for(&asset.model, lightmapped) {
+                continue;
+            }
+            // Ceiling families keep the established quarter-turn interpretation;
+            // wall fixtures use their exact authored yaw, with local +Z in front.
+            let rotation = if fixture.mount == crate::engine::level::LightMount::Wall {
+                fixture.rotation_degrees
+            } else if crate::engine::lighting::fixture_is_turned(fixture.rotation_degrees) {
+                -90.0
+            } else {
+                0.0
+            };
+            let transform = glam::Mat4::from_rotation_translation(
+                glam::Quat::from_rotation_y(rotation.to_radians()),
+                glam::Vec3::new(
+                    fixture.x,
+                    lighting.fixture_y_for(fixture)
+                        + crate::engine::lighting::fixture_profile(&fixture.fixture).model_offset_y,
+                    fixture.z,
+                ),
+            );
+            let Some((min, max)) = asset.model.bounds() else {
+                continue;
+            };
+            let bounds = transform_bounds(&crate::engine::spatial::Aabb { min, max }, &transform);
+            let control = u32::try_from(index).ok();
+            controls.extend(control);
+            let _retained_model = models_seen.insert(model_path.clone());
+            instances.push(AdmittedFixtureModel {
+                control,
+                model_path,
+                asset,
+                transform,
+                bounds,
+                fixture: fixture.clone(),
+            });
+            busy_vertices = next_vertices;
+        }
+        Self {
+            instances,
+            controls,
+        }
+    }
+
+    pub(super) fn controls(&self) -> &[u32] {
+        &self.controls
+    }
+}
+
 /// Keeps completed fixture geometry in the shared model/material renderer.
 /// Each instance retains its fixture ordinal so runtime emission follows the
 /// same switch and animation as its prepared illumination contribution.
-fn resolve_fixture_model_instances(
-    level: &LevelDef,
-    catalog: &crate::engine::loader::PropCatalog,
-    assets: &mut crate::engine::props::PropAssets,
+fn build_fixture_model_batches(
     lighting: &LevelLighting,
     mut plan: Option<&mut crate::engine::lighting::lightmap::LightmapPlan>,
     defer_lighting: bool,
-    draws: &PropDraws,
+    admissions: &FixtureModelAdmissions,
 ) -> Vec<PropMeshBatch> {
-    let mut batches = Vec::new();
-    let mut busy_vertices = draws.vertices;
-    let mut models_seen = draws.models.clone();
-    let lightmapped = draws.lightmapped;
-    for (index, fixture) in level.ceiling_lights.iter().enumerate() {
-        let Some(model_id) = crate::engine::lighting::fixture_model_id(&fixture.fixture) else {
-            continue;
-        };
-        let Some(model_path) = catalog.get(model_id).model else {
-            continue;
-        };
-        if !models_seen.contains(&model_path)
-            && models_seen.len() >= crate::engine::level::MAX_LEVEL_PROP_MODELS
-        {
-            report_fixture_budget(&model_path);
-            continue;
-        }
-        let asset = match assets.resolve(&model_path) {
-            Ok(asset) => asset,
-            Err(error) => {
-                assets.report_failure(&model_path, &error);
-                continue;
-            }
-        };
-        let Some(next_vertices) = busy_vertices
-            .checked_add(instance_vertex_count(&asset.model, lightmapped))
-            .filter(|count| *count <= crate::engine::level::MAX_LEVEL_PROP_VERTICES)
-        else {
-            report_fixture_budget(&model_path);
-            continue;
-        };
-        let mut builder =
-            BatchBuilder::new(&model_path, &asset.model, asset.model.textures.clone());
-        if !builder.has_room_for(&asset.model, lightmapped) {
-            continue;
-        }
-        // Ceiling families keep the established quarter-turn interpretation;
-        // wall fixtures use their exact authored yaw, with local +Z in front.
-        let rotation = if fixture.mount == crate::engine::level::LightMount::Wall {
-            fixture.rotation_degrees
-        } else if crate::engine::lighting::fixture_is_turned(fixture.rotation_degrees) {
-            -90.0
-        } else {
-            0.0
-        };
-        let transform = glam::Mat4::from_rotation_translation(
-            glam::Quat::from_rotation_y(rotation.to_radians()),
-            glam::Vec3::new(
-                fixture.x,
-                lighting.fixture_y_for(fixture)
-                    + crate::engine::lighting::fixture_profile(&fixture.fixture).model_offset_y,
-                fixture.z,
-            ),
+    let mut batches = Vec::with_capacity(admissions.instances.len());
+    for admitted in &admissions.instances {
+        let asset = &admitted.asset;
+        let mut builder = BatchBuilder::new(
+            &admitted.model_path,
+            &asset.model,
+            asset.model.textures.clone(),
         );
-        let Some((min, max)) = asset.model.bounds() else {
-            continue;
-        };
-        let bounds = transform_bounds(&crate::engine::spatial::Aabb { min, max }, &transform);
-        builder.bounds = bounds;
+        builder.bounds = admitted.bounds;
         if let Some(active_plan) = plan.as_deref_mut() {
-            builder.push_lightmapped_instance(&transform, &asset, active_plan, &bounds);
+            builder.push_lightmapped_instance(
+                &admitted.transform,
+                asset,
+                active_plan,
+                &admitted.bounds,
+            );
         } else {
-            builder.push_instance(&transform, &asset, lighting, defer_lighting);
+            builder.push_instance(&admitted.transform, asset, lighting, defer_lighting);
         }
-        let color = fixture.emitted_color();
+        let color = admitted.fixture.emitted_color();
         for (primitive, source) in builder.primitives.iter_mut().zip(&asset.model.submeshes) {
-            primitive.emission = if crate::engine::lighting::fixture_profile(&fixture.fixture)
-                .emissive_slots
-                .contains(&source.material)
-            {
-                MaterialEmission::new([color.r, color.g, color.b], fixture.emission_intensity())
-            } else {
-                MaterialEmission::NONE
-            };
+            primitive.emission =
+                if crate::engine::lighting::fixture_profile(&admitted.fixture.fixture)
+                    .emissive_slots
+                    .contains(&source.material)
+                {
+                    MaterialEmission::new(
+                        [color.r, color.g, color.b],
+                        admitted.fixture.emission_intensity(),
+                    )
+                } else {
+                    MaterialEmission::NONE
+                };
         }
         let mut batch = builder.finish();
-        batch.light_control = u32::try_from(index).ok();
+        batch.light_control = admitted.control;
         batches.push(batch);
-        busy_vertices = next_vertices;
-        let _retained_model = models_seen.insert(model_path);
     }
     batches
 }
