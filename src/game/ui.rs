@@ -2,6 +2,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use crate::engine::font::{get_char_uv, get_white_uv};
+use crate::engine::level::PresentationLocks;
 use crate::engine::render::{DrawableSize, Vertex};
 use crate::game::AppState;
 use crate::game::display::{
@@ -279,6 +280,9 @@ pub struct UiState {
     /// screen is opened, and never persisted. Texture Filtering and Reflections
     /// are hidden while collapsed.
     pub advanced_expanded: bool,
+    /// The loaded map's presentation locks. Empty outside a map and while the
+    /// player is on a menu background.
+    pub map_presentation: PresentationLocks,
     pub rebinding_action: Option<&'static str>,
     pub status_message: Option<String>,
     /// True when [`Self::status_message`] describes a failure, so screens can
@@ -445,6 +449,7 @@ fn ui_signature(
     app_state_tag(app_state).hash(&mut hasher);
     ui_state.main_menu_idx.hash(&mut hasher);
     settings.visual_style.hash(&mut hasher);
+    ui_state.map_presentation.hash(&mut hasher);
     settings.blood.hash(&mut hasher);
     ui_state.credits.hash(&mut hasher);
     ui_state.status_page.hash(&mut hasher);
@@ -938,6 +943,15 @@ fn selector_with_override(value: &str, overridden: bool) -> String {
     }
 }
 
+/// A selector value the loaded map controls. The saved preference is untouched.
+fn selector_with_map_lock(value: &str, locked: bool) -> String {
+    if locked {
+        format!("{} (map)", selector(value))
+    } else {
+        selector(value)
+    }
+}
+
 /// True when any Graphics option is pinned by a startup override, so the
 /// Graphics legend can explain the marker.
 #[must_use]
@@ -971,10 +985,11 @@ pub fn settings_rows(
     settings: &Settings,
     display: &DisplayStatus,
     advanced_expanded: bool,
+    presentation: PresentationLocks,
 ) -> Vec<SettingsRow> {
     match page {
         SettingsPage::Root => root_rows(),
-        SettingsPage::Graphics => graphics_rows(settings, advanced_expanded),
+        SettingsPage::Graphics => graphics_rows(settings, advanced_expanded, presentation),
         SettingsPage::Display => display_rows(settings, display),
         SettingsPage::Audio => audio_rows(settings),
         SettingsPage::Controls => controls_rows(settings),
@@ -1037,12 +1052,20 @@ fn root_rows() -> Vec<SettingsRow> {
 ///
 /// The advanced rows are the only place their values are offered; the
 /// strings are the player-facing labels, never an internal parameter.
-fn graphics_rows(settings: &Settings, advanced_expanded: bool) -> Vec<SettingsRow> {
+fn graphics_rows(
+    settings: &Settings,
+    advanced_expanded: bool,
+    presentation: PresentationLocks,
+) -> Vec<SettingsRow> {
+    let effective = crate::game::presentation::resolve(settings, presentation);
     let mut rows = Vec::with_capacity(SettingsPage::Graphics.item_count(advanced_expanded));
     push_row(
         &mut rows,
         "Visual Style",
-        selector(settings.visual_style.label()),
+        selector_with_map_lock(
+            effective.visual_style.label(),
+            effective.visual_style_locked,
+        ),
         SettingsRowKind::Value(SettingsValue::VisualStyle),
     );
     push_row(
@@ -1097,31 +1120,7 @@ fn graphics_rows(settings: &Settings, advanced_expanded: bool) -> Vec<SettingsRo
         SettingsRowKind::Advanced,
     );
     if advanced_expanded {
-        push_row(
-            &mut rows,
-            "Real character self shadows (WARNING major performance hit)",
-            selector(on_off(settings.real_character_self_shadows)),
-            SettingsRowKind::Value(SettingsValue::RealCharacterSelfShadows),
-        );
-        push_row(
-            &mut rows,
-            "Texture Filtering",
-            selector(filtering_label(settings.texture_filtering_preset())),
-            SettingsRowKind::Value(SettingsValue::Filtering),
-        );
-        push_row(
-            &mut rows,
-            "Reflections",
-            if settings.lightmaps_enabled() {
-                selector_with_override(
-                    settings.reflection_quality().label(),
-                    settings.reflection_quality_overridden(),
-                )
-            } else {
-                "Off (Static lighting)".to_string()
-            },
-            SettingsRowKind::Value(SettingsValue::Reflections),
-        );
+        advanced_graphics_rows(&mut rows, settings, effective);
     }
     push_row(
         &mut rows,
@@ -1134,6 +1133,42 @@ fn graphics_rows(settings: &Settings, advanced_expanded: bool) -> Vec<SettingsRo
     );
     push_row(&mut rows, "Back", String::new(), SettingsRowKind::Back);
     rows
+}
+
+/// Advanced graphics rows hidden while the group is collapsed.
+fn advanced_graphics_rows(
+    rows: &mut Vec<SettingsRow>,
+    settings: &Settings,
+    effective: crate::game::presentation::EffectivePresentation,
+) {
+    push_row(
+        rows,
+        "Real character self shadows (WARNING major performance hit)",
+        selector(on_off(settings.real_character_self_shadows)),
+        SettingsRowKind::Value(SettingsValue::RealCharacterSelfShadows),
+    );
+    push_row(
+        rows,
+        "Texture Filtering",
+        selector_with_map_lock(
+            filtering_label(effective.texture_filtering),
+            effective.texture_filtering_locked,
+        ),
+        SettingsRowKind::Value(SettingsValue::Filtering),
+    );
+    push_row(
+        rows,
+        "Reflections",
+        if settings.lightmaps_enabled() {
+            selector_with_override(
+                settings.reflection_quality().label(),
+                settings.reflection_quality_overridden(),
+            )
+        } else {
+            "Off (Static lighting)".to_string()
+        },
+        SettingsRowKind::Value(SettingsValue::Reflections),
+    );
 }
 
 fn display_rows(settings: &Settings, display: &DisplayStatus) -> Vec<SettingsRow> {
@@ -1261,7 +1296,13 @@ pub fn activate_settings_item(
     display: &DisplayStatus,
     direction: i32,
 ) -> SettingsAction {
-    let rows = settings_rows(page, settings, display, ui_state.advanced_expanded);
+    let rows = settings_rows(
+        page,
+        settings,
+        display,
+        ui_state.advanced_expanded,
+        ui_state.map_presentation,
+    );
     let Some(row) = rows.get(idx) else {
         return SettingsAction::None;
     };
@@ -1336,6 +1377,9 @@ fn adjust_value(
     display: &DisplayStatus,
     direction: i32,
 ) {
+    if map_controls_setting(ui_state, value) {
+        return;
+    }
     match value {
         SettingsValue::GraphicsQuality => {
             let next = Settings::quality_step(settings.quality_level(), direction);
@@ -1435,6 +1479,47 @@ fn adjust_value(
             ui_state.set_status("Field of view updated", false);
         }
     }
+}
+
+/// Consumes a settings action for an option the loaded map controls.
+fn map_controls_setting(ui_state: &mut UiState, value: SettingsValue) -> bool {
+    let (locked, message) = match value {
+        SettingsValue::VisualStyle => (
+            ui_state.map_presentation.visual_style.is_some(),
+            "Visual style is controlled by this map; your saved preference is unchanged",
+        ),
+        SettingsValue::Filtering => (
+            ui_state.map_presentation.texture_filtering.is_some(),
+            "Texture filtering is controlled by this map; your saved preference is unchanged",
+        ),
+        SettingsValue::PlayerColour
+        | SettingsValue::GraphicsQuality
+        | SettingsValue::AntiAliasing
+        | SettingsValue::Fov
+        | SettingsValue::Blood
+        | SettingsValue::Bloom
+        | SettingsValue::Vsync
+        | SettingsValue::Reflections
+        | SettingsValue::RealCharacterSelfShadows
+        | SettingsValue::Lightmaps
+        | SettingsValue::WindowMode
+        | SettingsValue::Resolution
+        | SettingsValue::Monitor
+        | SettingsValue::SpatialAudio
+        | SettingsValue::Volume(_)
+        | SettingsValue::Mute
+        | SettingsValue::LookSpeedH
+        | SettingsValue::LookSpeedV
+        | SettingsValue::InvertLook
+        | SettingsValue::DeveloperConsole
+        | SettingsValue::MouseSensitivity
+        | SettingsValue::WalkSpeed => return false,
+    };
+    if !locked {
+        return false;
+    }
+    ui_state.set_status(message, false);
+    true
 }
 
 fn adjust_player_colour(ui_state: &mut UiState, settings: &mut Settings, direction: i32) {

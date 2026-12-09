@@ -16,6 +16,7 @@ pub(super) fn read(source: Option<&Value>, field: Field) -> Value {
         | Target::ZombieHorde
         | Target::HordeReward
         | Target::Map
+        | Target::MapPresentation
         | Target::Spawn
         | Target::Defaults
         | Target::Presentation
@@ -55,6 +56,9 @@ pub(super) fn read(source: Option<&Value>, field: Field) -> Value {
             || "any".into(),
             |held| if held { "held".into() } else { "unheld".into() },
         );
+    }
+    if field.target == Target::MapPresentation && value.is_null() {
+        return "unlocked".into();
     }
     value
 }
@@ -100,6 +104,9 @@ pub(super) fn parse(field: Field, text: &str) -> Result<Value, String> {
             if !choices.contains(&text) {
                 return Err("Choose a listed option".into());
             }
+            if field.target == Target::MapPresentation && text == "unlocked" {
+                return Ok(Value::Null);
+            }
             if field.target == Target::Filter && field.key == "held" {
                 return Ok(match text {
                     "held" => Value::Bool(true),
@@ -137,6 +144,7 @@ pub(super) fn record_mut(
         | Target::GameMode
         | Target::ZombieHorde
         | Target::Map
+        | Target::MapPresentation
         | Target::Spawn
         | Target::Defaults
         | Target::Presentation
