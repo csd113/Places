@@ -3132,6 +3132,7 @@ fn emit_floor_skirts(
         lightmap,
         contacts: _,
         trim_owner: _,
+        room_per_texel: _,
         surfaces: _,
         coverages: _,
     } = *context;
