@@ -1,5 +1,119 @@
 # Places Editor
 
+The editor is the native authoring application. It opens an editable project,
+lets you change the map and its gameplay settings, validates and saves the raw
+JSON, and can build the compiled package used by the game. It is not a level
+viewer with a separate file format: the source you edit is the same level schema
+the compiler and game understand.
+
+A concrete example: open `maps/projects/movement-gym`, change a room or its
+**Map settings**, press **Save**, then **Build Map**. The editor writes the
+level JSON, invokes `places-map-compiler`, and leaves a `.placesmap` beside the
+source. **Play** imports that package into an isolated player profile and starts
+the real game, so the check uses the same package a player would receive.
+
+## What belongs to the editor
+
+The editor owns documents, undo history, selection, panels, numeric input,
+preview jobs and the lifetimes of the compiler and player processes. It reuses
+the engine scene, validation and renderer, and it reuses shared Map Compiler
+preparation for previews and Quick Test. Final package publication goes through
+the compiler executable, not a second writer.
+
+[`Document`](../src/editor/document.rs) keeps both the authoritative raw JSON and
+a typed [`LevelDef`](../src/engine/level/mod.rs). Edits are applied to the raw
+source and validated before they enter history, so unknown authoring fields are
+preserved while supported fields stay typed. A project can hold several member
+levels; switching levels keeps their histories and dirty states.
+
+The editor's own source is under [`src/editor/`](../src/editor/). The shared
+engine is under [`src/engine/`](../src/engine/); normal editing does not start
+the game's frame loop.
+
+## Saving and building
+
+**Save** validates the selected raw document, checks source and manifest
+conflicts, and replaces the file atomically. `places.project.json` remains the
+project map; level files remain ordinary level JSON. A save never silently
+rewrites the manifest.
+
+**Build Map** first saves dirty levels, then runs:
+
+```sh
+places-map-compiler build <project> --level <id> --out <sibling.placesmap> \
+  --asset-root <assets> --events --progress off --variants static,full
+```
+
+The editor owns a single build job slot and shows compiler progress and results.
+A failed publication leaves the previous package intact.
+
+**Play** uses the stable import boundary:
+
+```sh
+places --import <package>
+PLACES_LEVEL=<id> places
+```
+
+It runs in a cache profile isolated from the user's normal installed maps and
+settings. Quick Test is different: it prepares a private, unbaked snapshot in
+the editor window, uses engine preparation and the shared renderer, and never
+writes a package or the user's profile.
+
+## Map presentation locks
+
+**Project > Map settings** contains two independent map locks:
+
+- **Visual style: map lock** — `unlocked`, `Standard`, `CRT`, `Legacy` or `VHS`.
+- **Texture filtering: map lock** — `unlocked`, `Low`, `Medium` or `High`.
+
+`unlocked` is not a synonym for Standard or High. It leaves each player's saved
+setting in charge. Choosing Standard or High explicitly writes a lock with that
+value. The authored data is `LevelDef.presentation`; it is saved in the level
+JSON and copied into the compiled manifest. Old maps with no `presentation`
+field open and play as unlocked.
+
+The editor does not change the player's `settings.json` when these fields are
+edited or applied. Quick Test resolves the same map policy and player setting as
+the game, and returns the editor renderer to its own Standard/High baseline when
+the test stops.
+
+## Handoffs in plain language
+
+```text
+editable JSON -> Document validation -> engine LevelDef
+      |                                      |
+      | Save                                 | Build
+      v                                      v
+project sources                     Map Compiler preparation/bake
+                                             |
+                                             v
+                                      .placesmap package
+                                             |
+                                             v
+                                    game import and load
+```
+
+The editor is where a person changes the source. The compiler is where that
+source becomes prepared records. The game is where a package becomes a visit.
+Keeping those steps separate is what lets an author preview quickly without
+changing what a released package contains.
+
+## Reference
+
+- Editor entry point: [`src/editor/mod.rs`](../src/editor/mod.rs)
+- Document and save/build methods: [`Document`](../src/editor/document.rs)
+- Map settings fields: [`fields::map`](../src/editor/ui/components/fields.rs)
+- Preview and Quick Test: [`src/editor/viewport/`](../src/editor/viewport/) and
+  [`src/editor/test_session.rs`](../src/editor/test_session.rs)
+- Compiler/player process jobs: [`src/editor/process.rs`](../src/editor/process.rs)
+- Map presentation resolution: [`src/game/presentation.rs`](../src/game/presentation.rs)
+
+External links below to older revision reports are historical evidence, not the
+current contract. The current contracts are this guide, [ARCHITECTURE.md](ARCHITECTURE.md),
+[ENGINE.md](ENGINE.md), [GAME.md](GAME.md) and [MAP_COMPILER.md](MAP_COMPILER.md).
+
+## Day-to-day reference
+
 Project/Export > Package version edits the distributable's numeric `major.minor.patch`
 release. It starts at `1.0.0`, is saved with project metadata and survives complete
 export/source recovery. Increase it when publishing changed content. Build/Export
@@ -459,7 +573,7 @@ Every correction gateway, including the shared batch helper, skips ignored
 issues and protects their placements/support context. An unrelated correction
 that would affect protected context is refused for explicit review. Clearing a
 decision is a separate authoring action; source validity checks always remain
-active. Metadata details are in [PROJECT_FORMAT.md](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/PROJECT_FORMAT.md).
+active. Metadata details are in [the project and package contracts](ARCHITECTURE.md#data-that-crosses-the-boundaries).
 
 `Add props / signs >` in Basic mode, or the scene-object creation sheet in
 Advanced mode, includes **Add Wall Sign**. Click a rectangular wall's broad
@@ -630,7 +744,7 @@ this selected level. Trigger Actions / Change project level adds an ordinary
 existing reset-to-start action. First navigation request per frame wins. Reset
 cancels pending navigation. A transition loads only its destination, at its authored
 spawn, with fresh VMs, world actions and player state; campaign progress persistence
-is not implemented. See [project/package contracts](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/PROJECT_FORMAT.md).
+is not implemented. See [project and package contracts](ARCHITECTURE.md#data-that-crosses-the-boundaries).
 
 ## Navigation inspection
 
@@ -702,7 +816,7 @@ Play hides the colour/reflection/emission mesh. Inspect preview keeps the author
 the runtime policy. Spawn-point Configure applies the flag to its shared template.
 Undo/save/reopen retain it. Use a supported animated model; unsupported or
 character-budget-exceeded placements fail closed with a diagnostic. See the
-[map contract](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/MAP_AUTHORING_GUIDE.md#shadow-only-entities-0120).
+[map and package contract](ARCHITECTURE.md#data-that-crosses-the-boundaries).
 
 
 ## Relay Annex authoring tools

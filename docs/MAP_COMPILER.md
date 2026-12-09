@@ -1,0 +1,169 @@
+# Map Compiler
+
+The Map Compiler is the offline half of authoring. It reads editable project
+JSON, checks it, prepares the geometry and lighting, and writes the `.placesmap`
+package the game loads. It also exports complete projects, recovers their
+sources, validates packages and compares a package with its source. The player
+never runs this work.
+
+A concrete example: edit `maps/projects/movement-gym`, then build it:
+
+```sh
+./target/release/places-map-compiler build maps/projects/movement-gym \
+  --level movement_gym \
+  --out maps/projects/movement-gym/levels/movement_gym.placesmap \
+  --asset-root "$PWD/assets" \
+  --variants static,full
+```
+
+The output is a package beside the level source. Import it with the player and
+launch it with `PLACES_LEVEL=movement_gym`. The editor's **Build Map** command
+runs this same compiler with the same project and explicit output.
+
+## What a build does
+
+A build is a pipeline, not a single conversion function. The public entry point
+is [`map_compiler::build`](../src/map_compiler/mod.rs) with a
+[`BuildRequest`](../src/map_compiler/mod.rs).
+
+1. **Read and validate source.** The compiler opens a standalone level JSON or a
+   project member, checks the schema and semantic rules, and runs
+   [`prepare_level`](../src/map_compiler/source.rs). Preparation applies
+   deterministic authoring steps such as fixture alignment, ceiling-decal
+   snapping and automatic baseboards. The result becomes the package's `semantics.json`; the game
+   does not repeat it.
+2. **Resolve assets and dependencies.** Logical material, model and texture ids
+   are resolved through the asset catalog. Every external dependency is
+   recorded with a SHA-256 identity and byte size.
+3. **Prepare each requested variant.** A variant is a prepared world for one
+   lighting profile. The compiler builds navigation and collision, prepares
+   renderer-neutral geometry, bakes the lighting, fills lightmap atlases, routes
+   reflections and prepares props. The CPU and GPU bake backends are selected
+   by the compiler's platform support and `PLACES_BAKE_BACKEND`.
+4. **Capture reflection probes when needed.** Probe capture uses the installed
+   renderer headlessly. It reads the prepared package, renders the probe views
+   and rewrites the package with the captured cubemaps.
+5. **Assemble and publish.** The compiler writes record hashes, the manifest and
+   the archive, then publishes atomically. A failed build leaves the previous
+   package untouched.
+
+A **bake** here means the offline light-transport solve and lightmap generation.
+It is not a startup step in the game. The prepared lighting data is carried in
+the package.
+
+## What a package contains
+
+An ordinary package is a ZIP archive with:
+
+- `manifest.json`, the bounded index of identity, versions, capabilities,
+  dependencies, entries and quality variants;
+- `semantics.json`, the validated authored level;
+- content-addressed blobs for mesh, props, lighting, lightmaps, probes,
+  collision and navigation;
+- any embedded textures allowed by the package contract.
+
+[`Manifest`](../src/engine/package/manifest.rs) is the runtime contract. The
+current package format is `2`; see
+[`src/engine/package/mod.rs`](../src/engine/package/mod.rs). The compiler writes
+the same records the engine reader validates, so there is no second package
+writer to drift.
+
+A complete project export adds `project.json`, shared records and exact editable
+sources. [`ProjectPackage`](../src/engine/package/project.rs) describes that
+form. Member packages still carry ordinary `manifest.json` records, so the game
+can load one member without understanding editor-only state.
+
+## Project builds and exports
+
+Use a project when maps link to one another or share scripts and assets.
+
+```sh
+# Build one member beside its source.
+./target/release/places-map-compiler build maps/projects/elevator-links \
+  --level elevator_lobby --asset-root "$PWD/assets"
+
+# Export one complete package containing every member and its sources.
+./target/release/places-map-compiler export-project \
+  maps/projects/elevator-links \
+  --out /tmp/elevator-links.placesmap \
+  --asset-root "$PWD/assets"
+```
+
+The project's entry level, member order, transitions and release version are
+declared in `places.project.json`. The compiler validates the complete
+membership, records each member's prepared variant and preserves exact source
+bytes for recovery. Linked travel at runtime is a package-member change, not a
+second package format.
+
+Recovery and inspection:
+
+```sh
+./target/release/places-map-compiler import-project \
+  /tmp/elevator-links.placesmap --out /tmp/elevator-links-sources
+./target/release/places-map-compiler inspect /tmp/elevator-links.placesmap --json
+./target/release/places-map-compiler validate /tmp/elevator-links.placesmap
+```
+
+## Command-line contract
+
+Run `places-map-compiler --help` for the authoritative list. The commands used
+most often are:
+
+| Command | Purpose |
+| --- | --- |
+| `build <source>` | Build one standalone map or selected project member |
+| `build-project <project> --out <dir>` | Build one package per member into a directory |
+| `export-project <project> --out <file>` | Build a complete multi-member package with sources |
+| `import-project <package> --out <new-folder>` | Recover editable sources from a complete package |
+| `check-project <project>` | Validate a project without publishing |
+| `validate <package>` | Verify package structure and records |
+| `inspect <package>` | Print the manifest or project index |
+| `verify <source> --package <package>` | Compare one source with a package |
+| `verify-project <project> --package <package>` | Compare complete project sources with a package |
+
+Useful options:
+
+- `--level <id>` selects a declared project member; standalone JSON takes no
+  level id.
+- `--asset-root <dir>` points at the installation's `assets/` directory. It can
+  also come from `PLACES_ASSET_ROOT`.
+- `--variants static,full` chooses the prepared lighting variants. `static` is
+  the cheaper vertex-lit world; `full` includes the full lightmap path.
+- `--workers N` bounds CPU parallelism. The compiler caps it at
+  [`MAX_WORKERS`](../src/map_compiler/mod.rs).
+- `--force` rebuilds even when the package is current.
+- `--require-current` makes verification fail when the source changed after the
+  package was built.
+- `--events` emits versioned NDJSON progress/results and accepts a cancel
+  command on stdin.
+
+The compiler's developer fingerprint is a rebuild identity, not a promise that
+an old package is invalid. A stale package can still load if its records are
+valid, but `verify --require-current` reports the difference. The runtime
+refuses unsupported package formats, capabilities and hashes regardless of a
+matching fingerprint.
+
+## Limits and deliberate boundaries
+
+- The compiler is a native desktop tool; it is not part of the game executable.
+- It does not edit source files or invent geometry. The editor owns authoring.
+- It does not load a map for gameplay. `validate` and `verify` inspect records
+  without starting the game.
+- Reflection probe capture needs the installed renderer and a supported native
+  backend; CPU-only lightmap baking does not remove that requirement.
+- Full-map builds are developer operations, not Rust test fixtures. Ordinary
+  compilation and tests must not depend on baking a shipped map.
+
+## Reference
+
+- Compiler API and pipeline: [`src/map_compiler/mod.rs`](../src/map_compiler/mod.rs)
+- Command-line front end: [`src/map_compiler/application.rs`](../src/map_compiler/application.rs)
+- Source preparation: [`prepare_level`](../src/map_compiler/source.rs)
+- Project build planning: [`src/map_compiler/project.rs`](../src/map_compiler/project.rs)
+- Complete export and recovery: [`src/map_compiler/distribution.rs`](../src/map_compiler/distribution.rs)
+- Verification: [`src/map_compiler/verification.rs`](../src/map_compiler/verification.rs)
+- Package manifest: [`Manifest`](../src/engine/package/manifest.rs)
+- Package reader: [`src/engine/package/world.rs`](../src/engine/package/world.rs)
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the end-to-end flow and
+[EDITOR.md](EDITOR.md) for the authoring side of the same build.
