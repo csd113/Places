@@ -45,6 +45,9 @@ and linked reports retain historical implementation and validation details.
   gravity, horizontal movement, or ladder jump-offs.
 - Fit elevator call panels and interaction targets to the landing wall, and
   correct entrance collision that could block players outside the doorway.
+- Keep an already-open linked elevator cabin from snapping its doors shut on
+  arrival, prefer the arrival chime over same-frame shaft ambience, and resolve
+  implicit wall height in the editor's new shaft-face conflict guard.
 - Let loose props pass through open guardrail gaps and hit the actual bars and
   posts. Guardrails still block players and NPCs.
 - Add warm terrazzo floors, ivory wall panels and acoustic T-grid ceilings to the Mall material picker.
@@ -88,6 +91,12 @@ and linked reports retain historical implementation and validation details.
 
 ### Environments and props
 
+- Rebuild the shared 1970s elevator atlas at 4096 px from CC0 wood, terrazzo and
+  metal sources. Preserve the fitted 16-cell layout, signage, diffuser emission
+  and 256 px preview; Ultra retains the full atlas and lower levels downscale it.
+  Previously compiled maps containing elevators need to be rebuilt against the
+  new assets. Ship refreshed Quiet Collection and Long Way Home level packages
+  with the 0.14.0 game.
 - Add Blue Painted Wall as an optional Home material in the editor.
 - Add four decorative props to the editor catalog. Office gets Office
   Wastebasket and Office Photocopier. Home gets Kitchen Swing-Lid Bin and

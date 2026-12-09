@@ -972,7 +972,11 @@ impl Elevator {
             self.ambience_count = self.ambience_count.wrapping_add(1);
             self.ambience =
                 f32::from(u16::try_from(self.ambience_count % 5).unwrap_or(0)).mul_add(3.7, 14.0);
-            if self.def.local(feet).xz().length() < 10.0 && self.phase != Phase::Moving {
+            // An arrival on this frame outranks the ambient shaft cue.
+            if result.sound.is_none()
+                && self.def.local(feet).xz().length() < 10.0
+                && self.phase != Phase::Moving
+            {
                 result.sound = Some("elevator_shaft");
             }
         }
