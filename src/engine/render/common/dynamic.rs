@@ -451,6 +451,9 @@ pub struct DynamicObject {
     /// Ordinary objects continue to use their geometric centre/spatial bounds.
     lighting_probe: Option<Vec3>,
     lighting_bounds: Option<Aabb>,
+    lighting_anchor_bounds: Option<Aabb>,
+    lighting_supports:
+        Option<[[f32; 3]; crate::engine::lighting::entity_receivers::ENTITY_LIGHTING_ANCHORS]>,
     entity_lighting: Option<super::light_transport::EntityLighting>,
     center_light_key: Option<EntityCenterLightKey>,
     lighting_refresh_key: Option<EntityLightingRefreshKey>,
@@ -750,18 +753,20 @@ impl DynamicObject {
             None,
             super::light_transport::EntitySamplingOptions {
                 allow_unmapped: self.lighting_probe.is_some(),
-                supports: self
-                    .lighting_probe
-                    .is_none()
-                    .then(|| {
-                        super::light_transport::receiver_surface_supports(
-                            lighting,
-                            self.lighting_receiver_bounds(),
-                            model,
-                            self.mesh.vertices.iter().map(|vertex| vertex.pos),
-                        )
-                    })
-                    .flatten(),
+                supports: self.lighting_supports.or_else(|| {
+                    self.lighting_probe
+                        .is_none()
+                        .then(|| {
+                            super::light_transport::receiver_surface_supports(
+                                lighting,
+                                self.lighting_receiver_bounds(),
+                                model,
+                                self.mesh.vertices.iter().map(|vertex| vertex.pos),
+                            )
+                        })
+                        .flatten()
+                }),
+                anchor_bounds: self.lighting_anchor_bounds,
             },
         )
     }
@@ -883,18 +888,19 @@ impl DynamicObject {
             let transform = self.transform();
             let spatial_key = spatial.key(transform, Some(self.id));
             if self.spatial_key != spatial_key || self.lighting_refresh_key.is_some() {
-                let supports = self
-                    .lighting_probe
-                    .is_none()
-                    .then(|| {
-                        super::light_transport::receiver_surface_supports(
-                            lighting,
-                            self.lighting_receiver_bounds(),
-                            transform,
-                            self.mesh.vertices.iter().map(|vertex| vertex.pos),
-                        )
-                    })
-                    .flatten();
+                let supports = self.lighting_supports.or_else(|| {
+                    self.lighting_probe
+                        .is_none()
+                        .then(|| {
+                            super::light_transport::receiver_surface_supports(
+                                lighting,
+                                self.lighting_receiver_bounds(),
+                                transform,
+                                self.mesh.vertices.iter().map(|vertex| vertex.pos),
+                            )
+                        })
+                        .flatten()
+                });
                 self.spatial_lighting = spatial.sample(
                     self.lighting_receiver_bounds(),
                     transform,
@@ -904,6 +910,7 @@ impl DynamicObject {
                     super::light_transport::EntitySamplingOptions {
                         allow_unmapped: self.lighting_probe.is_some(),
                         supports,
+                        anchor_bounds: self.lighting_anchor_bounds,
                     },
                 );
                 self.spatial_key = spatial_key;
@@ -1375,6 +1382,8 @@ impl DynamicScene {
             light_scale: [crate::engine::lighting::AMBIENT_LEVEL; 3],
             lighting_probe: None,
             lighting_bounds: None,
+            lighting_anchor_bounds: None,
+            lighting_supports: None,
             entity_lighting: None,
             center_light_key: None,
             lighting_refresh_key: None,
@@ -1478,6 +1487,8 @@ impl DynamicScene {
             light_scale: [crate::engine::lighting::AMBIENT_LEVEL; 3],
             lighting_probe: None,
             lighting_bounds: None,
+            lighting_anchor_bounds: None,
+            lighting_supports: None,
             entity_lighting: None,
             center_light_key: None,
             lighting_refresh_key: None,
@@ -1760,11 +1771,73 @@ impl DynamicScene {
         let probe_changed = object.lighting_probe != probe;
         if probe_changed {
             object.lighting_probe = probe;
+            object.lighting_supports = None;
             object.center_light_key = None;
             object.probe_valid = false;
         }
         if probe_changed || object.lighting_bounds != bounds {
             object.lighting_bounds = bounds;
+            object.lighting_refresh_key = None;
+            object.spatial_lighting = None;
+            object.spatial_key = None;
+            object.static_rays.invalidate_receiver_shape();
+        }
+        true
+    }
+
+    /// Selects model-space anchor bounds for a receiver whose room air lies
+    /// beyond its visible stock. Samples use these supports; geometry and the
+    /// interpolation bounds stay unchanged.
+    pub fn set_lighting_anchor_bounds(&mut self, id: DynamicId, bounds: Option<Aabb>) -> bool {
+        if bounds.is_some_and(|value| {
+            value
+                .min
+                .into_iter()
+                .chain(value.max)
+                .any(|coordinate| !coordinate.is_finite() || coordinate.abs() > 100_000.0)
+                || value
+                    .min
+                    .into_iter()
+                    .zip(value.max)
+                    .any(|(low, high)| low > high)
+        }) {
+            return false;
+        }
+        let Some(object) = self.objects.iter_mut().find(|object| object.id == id) else {
+            return false;
+        };
+        if object.lighting_anchor_bounds != bounds {
+            object.lighting_anchor_bounds = bounds;
+            object.lighting_refresh_key = None;
+            object.spatial_lighting = None;
+            object.spatial_key = None;
+            object.static_rays.invalidate_receiver_shape();
+        }
+        true
+    }
+
+    /// Selects explicit world-space support positions for a boundary receiver.
+    /// This changes receiver samples only; the object's pose and bounds remain.
+    pub fn set_lighting_supports(
+        &mut self,
+        id: DynamicId,
+        supports: Option<
+            [[f32; 3]; crate::engine::lighting::entity_receivers::ENTITY_LIGHTING_ANCHORS],
+        >,
+    ) -> bool {
+        if supports.is_some_and(|points| {
+            points
+                .iter()
+                .flatten()
+                .any(|value| !value.is_finite() || value.abs() > 100_000.0)
+        }) {
+            return false;
+        }
+        let Some(object) = self.objects.iter_mut().find(|object| object.id == id) else {
+            return false;
+        };
+        if object.lighting_supports != supports {
+            object.lighting_supports = supports;
             object.lighting_refresh_key = None;
             object.spatial_lighting = None;
             object.spatial_key = None;

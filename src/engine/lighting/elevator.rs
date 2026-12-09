@@ -58,6 +58,20 @@ pub fn leaf_receiver_bounds(
     }
 }
 
+/// A fixed frame's receiver lies on the landing side of its wall. Its model
+/// bounds reach through the shaft and below the floor, where anchors have no
+/// room; sample the hall-air face instead. The visible frame and leaf stock
+/// keep their authored geometry.
+#[must_use]
+pub fn frame_receiver_bounds(bounds: crate::engine::spatial::Aabb) -> crate::engine::spatial::Aabb {
+    let hall = bounds.min[2];
+    let far = (hall + 0.01).min(bounds.max[2]);
+    crate::engine::spatial::Aabb {
+        min: [bounds.min[0], 0.03, hall],
+        max: [bounds.max[0], (bounds.max[1] - 0.01).max(0.03), far],
+    }
+}
+
 /// Every authored landing owns a fixed cabin practical as well as fixed geometry.
 #[must_use]
 pub fn cabin_light(

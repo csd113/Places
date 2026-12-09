@@ -105,7 +105,8 @@ pub struct Contacts {
 impl Contacts {
     pub(super) fn new(level: &LevelDef, surfaces: &LevelSurfaces<'_>) -> Self {
         let mut solids = Vec::new();
-        let fit_architecture = level.walls.iter().any(|p| p.trim.is_some())
+        let fit_architecture = !level.baseboards.is_empty()
+            || level.walls.iter().any(|p| p.trim.is_some())
             || level.columns.iter().any(|p| p.trim.is_some())
             || level.pillars.iter().any(|p| p.trim.is_some())
             || level.arc_walls.iter().any(|p| p.trim.is_some())
