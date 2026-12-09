@@ -92,6 +92,7 @@ keep their existing locations.
 Authors can open `maps/projects/environments/` in the native editor; an explicit
 [collection export](https://github.com/csd113/Places/blob/0.14.0-dev/maps/levels/README.md) is only needed after changing its sources.
 
+[Architecture overview](docs/ARCHITECTURE.md) ·
 [Documentation index (source repository)](https://github.com/csd113/Places/blob/0.14.0-dev/docs/README.md) ·
 [Changelog](https://github.com/csd113/Places/blob/0.14.0-dev/CHANGELOG.md)
 

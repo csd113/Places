@@ -1,0 +1,142 @@
+# Game
+
+The game is the playable application. It turns the engine's scene and package
+data into a visit: player movement, menus, input, sound, checkpoints, local
+multiplayer and the frame loop. The editor and Map Compiler can build a package
+without ever starting this application; the game's job begins when someone
+launches `places`.
+
+A concrete example: choose **Movement Gym** in Explore. The game asks the engine
+loader for its `.placesmap`, waits while the world is decoded and uploaded,
+places the player at the authored spawn, and starts the ordinary simulation.
+From that point the game owns the camera, input, pause menu and session state,
+while the engine owns the scene, collision, entities and drawing.
+
+## Starting up
+
+[`game::run`](../src/game/mod.rs) resolves installation and user paths, loads
+`settings.json`, creates the window and renderer, and starts the application
+loop in [`src/game/app/`](../src/game/app/). The menu background is itself a
+compiled level. Until a world is ready, startup is preparing that background;
+the normal Explore, Settings and Credits screens appear once it can be shown.
+
+The game does not compile level JSON. It discovers packages through the engine
+[`LevelManager`](../src/engine/loader/manager.rs), imports a package when asked,
+and loads an already prepared world. A missing map is an empty Explore screen,
+not a reason to bake one at startup.
+
+## Choosing and loading a place
+
+Explore lists installed menu entries. Selecting one starts a load request. The
+loader runs on a worker while the game keeps its event loop responsive; the
+game waits for CPU preparation and GPU installation, then commits the world.
+The main handoff is `install_loaded_world` in
+[`src/game/app/mod.rs`](../src/game/app/mod.rs).
+
+A committed world gives the game a
+[`LoadedLevel`](../src/engine/loader/mod.rs). The game resets or resumes the
+player, installs physical props and entity state, applies the current map
+policy, and switches to gameplay. Linked maps use the same commit path with a
+different package member, which is why leaving one author's level for another
+changes presentation and gameplay rules together.
+
+Loading is cancellable. A failed load keeps the previous world or returns to the
+menu with a bounded error; it does not leave a half-installed session running.
+
+## The play loop
+
+The frame loop reads input, advances the player and entities, updates audio and
+presentation, and draws the scene and UI. The engine supplies collision,
+navigation, entity commands, camera math and rendering; the game supplies the
+player controller, interaction rules, menus, checkpoints, console and session
+policy.
+
+Settings are the player's persisted preferences. The game's Settings screen
+writes them to `settings.json`, and the game applies changes to the running
+window, renderer and audio. Graphics changes use a non-blocking renderer
+transaction, so a lightmap or quality rebuild does not reset the player's
+position or pause state.
+
+## Map locks and player settings
+
+A map may lock **visual style** and **texture filtering** independently. The
+authored values live on the level as `presentation` and travel in the compiled
+manifest. Each field is either omitted (unlocked) or set to one explicit
+supported value.
+
+The game resolves every player through one function:
+[`game::presentation::resolve`](../src/game/presentation.rs). It returns the
+map's value when locked, otherwise that player's saved value. Applying a lock
+never writes `settings.json`. The Settings screen shows a controlled row as
+`VHS (map)` or `High (map)`, disables that one row, and leaves quality, lighting,
+anti-aliasing, resolution, bloom and other independent options adjustable.
+
+The policy follows the loaded member:
+
+- on a normal load, the new map's locks take over;
+- on linked travel, the destination member's locks take over;
+- when leaving for the menu, the player's own settings take over again;
+- a failed load or cancelled transition leaves the current map's policy alone;
+- when a field is unlocked, each player sees their own persisted value.
+
+The authored type is [`PresentationLocks`](../src/engine/level/mod.rs). The
+editor labels it **Map settings > Visual style: map lock** and **Texture
+filtering: map lock**. The value is presentation-only; it does not change
+resolution, screen mode, graphics quality, lighting, anti-aliasing or
+performance preferences.
+
+## LAN play
+
+A local session is a host and one guest on the same network. The host opens a
+map for discovery, and the guest either matches an installed package or receives
+an exact download. The host owns the shared world state; each client owns its
+local player, input, audio and renderer settings.
+
+The package carries the authored level, including map locks. A guest does not
+need a separate "map settings" message: it reads the same validated member from
+the transferred package and resolves it against the guest's own saved settings.
+That is why an unlocked field can differ between host and guest while a locked
+field agrees for both.
+
+Relevant implementation areas:
+
+- discovery and exact package matching:
+  [`src/game/multiplayer/package.rs`](../src/game/multiplayer/package.rs);
+- session handshake and transfer:
+  [`src/game/multiplayer/session.rs`](../src/game/multiplayer/session.rs);
+- host authority and shared world state:
+  [`src/game/multiplayer/shared_world.rs`](../src/game/multiplayer/shared_world.rs);
+- guest scene projection:
+  [`src/game/multiplayer/scene.rs`](../src/game/multiplayer/scene.rs);
+- local game menus and join flow:
+  [`src/game/app/multiplayer.rs`](../src/game/app/multiplayer.rs) and
+  [`src/game/app/local_join.rs`](../src/game/app/local_join.rs).
+
+Leaving a session stops the session, unloads the map, and clears the map policy
+before the menu background returns. A transferred package is not a second
+source of player preferences.
+
+## Paths and content
+
+The game reads its asset payload from `assets/` and writable map/settings data
+from the platform user directory. `places --paths` prints the resolved asset,
+data, config, cache, levels and settings locations. `places --list-levels`
+prints installed map identities without opening a window. `--import` installs a
+package through the same checked boundary used by the menu.
+
+Development maps should be edited in `maps/projects/`; `maps/compiled/` is a
+convenience for loose local exports, not the canonical source. The player loads
+compiled packages, not the editable JSON.
+
+## Reference
+
+- Application entry point: [`game::run`](../src/game/mod.rs)
+- Frame loop and world commit: [`src/game/app/mod.rs`](../src/game/app/mod.rs)
+- Player settings: [`src/game/settings.rs`](../src/game/settings.rs)
+- Effective map presentation: [`src/game/presentation.rs`](../src/game/presentation.rs)
+- Game/UI settings rows: [`src/game/ui.rs`](../src/game/ui.rs)
+- LAN discovery and transfer: [`src/game/multiplayer/`](../src/game/multiplayer/)
+- Discovery and loading: [`LevelManager`](../src/engine/loader/manager.rs)
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the complete editor-to-game flow and
+[EDITOR.md](EDITOR.md) for authoring controls.
