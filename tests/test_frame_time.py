@@ -11,7 +11,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
-    "frame_time", ROOT / "projects/performance-lab/acceptance/frame_time.py"
+    "frame_time", ROOT / "maps/projects/performance-lab/acceptance/frame_time.py"
 )
 FRAME = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(FRAME)

@@ -39,7 +39,7 @@ The current 0.14.0 gameplay inventory in `release/release-projects.json` contain
 three packages, 16 member maps and 32 Static/Full variants. It includes the
 nine-member Quiet Collection, all four Beam chapters and the three-member Long
 Way Home. Backrooms and five other retired projects retain their complete
-editable content in the [tracked archive](https://github.com/csd113/Places/blob/0.14.0-dev/archive/projects/README.md).
+editable content in the [tracked archive](https://github.com/csd113/Places/blob/0.14.0-dev/maps/archive/projects/README.md).
 The inventory excludes archived projects, development gyms, labs and fixtures.
 Existing user imports and published 0.13.0 downloads remain available.
 The application-owned menu is separate from this gameplay inventory.
@@ -57,7 +57,7 @@ python3 release/package-levels.py /path/to/ReleaseMaps \
 
 Each application package needs its own native game/editor/compiler and a menu
 export prepared by that same release compiler. Open the unchanged saved
-`projects/menu` in Places Editor and choose **Project > Export all levels +
+`maps/projects/menu` in Places Editor and choose **Project > Export all levels +
 sources**. Use the resulting Static/Full `.placesmap` as the packager's
 `--menu-package` input. Keep the checkout's bundled runtime menu unchanged.
 Run the local preparation and packaging commands from the root of the matching
@@ -79,7 +79,7 @@ python release/package-windows.py --with-editor --bin-dir C:\Validated `
 On macOS, after building the native release executables:
 
 ```sh
-target/release/places-editor projects/menu
+target/release/places-editor maps/projects/menu
 # In the editor, export to the absolute path for target/menu.placesmap.
 sh release/package.sh --with-editor --menu-package target/menu.placesmap /path/to/new-export-parent
 ```
@@ -121,7 +121,7 @@ cargo test --locked --workspace
 cargo clippy --locked --release --workspace --all-targets --all-features -- -D warnings
 cargo build --locked --release --workspace --all-features
 python3 release/verify_desktop.py source
-python3 -m unittest discover -s projects/environments/tests -v
+python3 -m unittest discover -s maps/projects/environments/tests -v
 python3 -m unittest discover -s release/tests -v
 python3 -m unittest -v tests.test_hosted_release tests.test_macos_bundle tests.test_release_levels tests.test_packaging
 git diff --check
@@ -301,7 +301,7 @@ destination has a physical return door. The former eight standalone environment
 packages are retired; [the retirement inventory](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/reports/release-0.12.0.md#environment-collection-0120-retirement)
 records their exact IDs. It Only Exists in the Beam and The Long Way Home remain
 separate active optional project packages. The Backrooms and the other retired
-projects are preserved in the [project archive](https://github.com/csd113/Places/blob/0.14.0-dev/archive/projects/README.md).
+projects are preserved in the [project archive](https://github.com/csd113/Places/blob/0.14.0-dev/maps/archive/projects/README.md).
 
 Import an existing collection package using the matching player and resources:
 

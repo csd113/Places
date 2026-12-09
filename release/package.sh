@@ -219,7 +219,7 @@ verify_staged_menu() (
     compiler="$REPO/target/release/places-map-compiler"
     report=$("$compiler" validate "$menu" --asset-root "$assets" --json)
     printf '%s\n' "$report" | python3 -c 'import json, sys; sys.exit(None if json.load(sys.stdin)["dependencies_intact"] is True else "Bundled menu dependencies are not intact")'
-    "$compiler" verify "$REPO/projects/menu" --level places_menu --package "$menu" \
+    "$compiler" verify "$REPO/maps/projects/menu" --level places_menu --package "$menu" \
         --asset-root "$assets" --require-current --json > /dev/null
     echo "Bundled menu validated against final payload and current source"
 )

@@ -17,7 +17,7 @@ The checks here are the tooling half of the asset architecture:
   like the material's own ``texture``);
 * ``spooner-man`` is a single canonical entity resource under
   ``entities/spooner-man/``, never a duplicate prop file;
-* maintained collection sources in ``projects/environments/levels/``, legacy
+* maintained collection sources in ``maps/projects/environments/levels/``, legacy
   standalone inputs in ``levels/`` and engine regression fixtures in
   ``tests/fixtures/levels/`` only
   reference ids the catalog declares, and their optional ``ceiling_lights[]``
@@ -63,8 +63,8 @@ from assets.inspection.physics import (
 ASSET_ROOT = os.path.join(PACKAGE_ROOT, "assets")
 CATALOG_PATH = os.path.join(ASSET_ROOT, "catalog.json")
 LEVEL_DIRS = (
-    os.path.join(PACKAGE_ROOT, "levels"),
-    os.path.join(PACKAGE_ROOT, "projects", "environments", "levels"),
+    os.path.join(PACKAGE_ROOT, "maps", "levels"),
+    os.path.join(PACKAGE_ROOT, "maps", "projects", "environments", "levels"),
     os.path.join(PACKAGE_ROOT, "tests", "fixtures", "levels"),
 )
 

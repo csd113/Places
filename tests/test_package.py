@@ -102,7 +102,7 @@ def fixture_files() -> list[Path]:
 
 def custom_level_files() -> list[Path]:
     maintained = set(level_files())
-    return sorted(path for path in (PACKAGE / "levels").glob("*.json") if path not in maintained)
+    return sorted(path for path in (PACKAGE / "maps/levels").glob("*.json") if path not in maintained)
 
 
 def load_level(path: Path) -> dict:
@@ -148,9 +148,9 @@ class RepositoryTests(unittest.TestCase):
 class ShippedLevelTests(unittest.TestCase):
     def test_the_collection_contains_the_hub_and_every_environment(self):
         self.assertEqual([identity for identity, _ in lineup()], ["environments"])
-        project = load_level(PACKAGE / "projects/environments/places.project.json")
+        project = load_level(PACKAGE / "maps/projects/environments/places.project.json")
         shipped = {
-            entry["id"]: load_level(PACKAGE / "projects/environments" / entry["source"])
+            entry["id"]: load_level(PACKAGE / "maps/projects/environments" / entry["source"])
             for entry in project["levels"]
         }
         self.assertEqual(
@@ -201,7 +201,7 @@ class ShippedLevelTests(unittest.TestCase):
             "model_zoo": "71ff7d364cd8620f6800c0ab0bb65a41a43226b1579ec6ff8e9fa29477aedfd7",
         }
         for identity, digest in expected.items():
-            path = PACKAGE / "archive/levels" / (identity + ".json")
+            path = PACKAGE / "maps/archive/levels" / (identity + ".json")
             source = path.read_bytes()
             self.assertEqual(json.loads(source)["schema"], "places-level")
             self.assertEqual(json.loads(source)["format_version"], 1)
@@ -209,8 +209,8 @@ class ShippedLevelTests(unittest.TestCase):
             historical = source.replace(b'\r\n', b'\n').replace(b'  "schema": "places-level",\n', b'', 1)
             historical = historical.replace(b'"format_version": 1,', b'"format_version": 3,', 1)
             self.assertEqual(hashlib.sha256(historical).hexdigest(), digest)
-            self.assertFalse((PACKAGE / "levels" / path.name).exists())
-            self.assertNotIn(identity, (PACKAGE / "levels/lineup.txt").read_text().splitlines())
+            self.assertFalse((PACKAGE / "maps/levels" / path.name).exists())
+            self.assertNotIn(identity, (PACKAGE / "maps/levels/lineup.txt").read_text().splitlines())
 
     def test_every_shipped_level_has_rooms_lighting_and_an_inside_spawn(self):
         for path in level_files():
