@@ -2784,6 +2784,7 @@ impl CharacterScene {
                                 super::light_transport::EntitySamplingOptions {
                                     allow_unmapped: false,
                                     supports,
+                                    anchor_bounds: None,
                                 },
                             )
                         })

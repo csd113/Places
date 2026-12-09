@@ -317,6 +317,12 @@ struct DoorPlacement {
     hinge: [f32; 3],
     /// Yaw of the closed leaf, in degrees.
     yaw_degrees: f32,
+    /// Model-space receiver box covering the slab between its two faces.
+    leaf_bounds: crate::engine::spatial::Aabb,
+    /// Model-space anchor box reaching into the air on each side of the wall.
+    leaf_anchor_bounds: crate::engine::spatial::Aabb,
+    /// Model-space anchor box for the fixed frame's two room-side planes.
+    frame_anchor_bounds: crate::engine::spatial::Aabb,
 }
 
 /// One switchable fixture's runtime bindings.
@@ -2915,10 +2921,35 @@ impl WgpuRenderer {
             if !hinge.iter().all(|value| value.is_finite()) {
                 continue;
             }
+            let Some((leaf_low, leaf_high)) = models.leaf.bounds() else {
+                continue;
+            };
+            let Some((frame_low, frame_high)) = models.frame.bounds() else {
+                continue;
+            };
+            let half = (def.thickness * 0.5).max(0.0);
+            let leaf_bounds = crate::engine::spatial::Aabb {
+                min: [leaf_low[0], leaf_low[1], (-half - 0.001).max(leaf_low[2])],
+                max: [leaf_high[0], leaf_high[1], (half + 0.001).min(leaf_high[2])],
+            };
+            let (near, far) = frame.span();
+            let air_low = near.min(far) - 0.03;
+            let air_high = near.max(far) + 0.03;
+            let leaf_anchor_bounds = crate::engine::spatial::Aabb {
+                min: [leaf_low[0], leaf_low[1], air_low],
+                max: [leaf_high[0], leaf_high[1], air_high],
+            };
+            let frame_anchor_bounds = crate::engine::spatial::Aabb {
+                min: [frame_low[0], frame_low[1], air_low],
+                max: [frame_high[0], frame_high[1], air_high],
+            };
             self.door_sources.push((
                 DoorPlacement {
                     hinge,
                     yaw_degrees: def.rotation_degrees,
+                    leaf_bounds,
+                    leaf_anchor_bounds,
+                    frame_anchor_bounds,
                 },
                 models,
             ));
@@ -2964,6 +2995,11 @@ impl WgpuRenderer {
                     self.dynamic
                         .spawn_registered(mesh, placement.hinge, orientation, 0.0, 1.0)
                 });
+            if let Some(frame_id) = frame {
+                let _anchors = self
+                    .dynamic
+                    .set_lighting_anchor_bounds(frame_id, Some(placement.frame_anchor_bounds));
+            }
             let leaf = self
                 .dynamic
                 .register_model(
@@ -2976,6 +3012,14 @@ impl WgpuRenderer {
                     self.dynamic
                         .spawn_registered(mesh, placement.hinge, orientation, 0.0, 1.0)
                 });
+            if let Some(leaf_id) = leaf {
+                let _bounds =
+                    self.dynamic
+                        .set_lighting_receiver(leaf_id, None, Some(placement.leaf_bounds));
+                let _anchors = self
+                    .dynamic
+                    .set_lighting_anchor_bounds(leaf_id, Some(placement.leaf_anchor_bounds));
+            }
             self.door_objects.push(DoorDraw { frame, leaf });
         }
     }

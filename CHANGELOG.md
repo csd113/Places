@@ -168,6 +168,11 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Fix lighting on regular doors, elevator doors, and their frames by sampling
+  the adjacent rooms and landings instead of points buried in walls or shafts.
+- Fix dark bands and corner wedges around baseboards by clipping hidden
+  contact surfaces before baking lightmaps.
+
 - Fix baked baseboard lighting where a single trim run crosses rooms. Each
   section now uses its local room lighting instead of the room at the midpoint.
 
