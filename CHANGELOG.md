@@ -194,6 +194,8 @@ outside that inventory.
   from 902 to 810 ms (10%). Mesh, collision, navigation, lighting and shared-prop
   hashes matched. This was a preparation-stage improvement, not a measured
   end-to-end bake speedup.
+- Reuse the parsed asset catalog and its lookup index across map builds when
+  the catalog bytes match exactly. Keep the live-input checks before publication.
 - Precompute door swing poses for navigation and share immutable collision data
   across workers and compiler variants. Reuse verified record digests and retain
   the first prop-staging candidate when disk headroom permits.

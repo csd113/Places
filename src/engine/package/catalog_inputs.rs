@@ -30,7 +30,16 @@ impl CatalogInputs {
         bytes: &[u8],
         catalog: &AssetCatalog,
     ) -> Result<Self, String> {
-        Self::collect(level, bytes, Some(catalog))
+        let index = CatalogIndex::parse(bytes)?;
+        Ok(Self::for_validated_catalog_indexed(level, &index, catalog))
+    }
+
+    pub(crate) fn for_validated_catalog_indexed(
+        level: &LevelDef,
+        index: &CatalogIndex,
+        catalog: &AssetCatalog,
+    ) -> Self {
+        index.collect(level, catalog)
     }
 
     pub(super) fn matches_installed(
@@ -58,15 +67,26 @@ impl CatalogInputs {
             .get("assets")
             .and_then(Value::as_array)
             .ok_or("Catalog has no assets array")?;
+        let trim = catalog.is_some();
         let index: BTreeMap<&str, &Value> = assets
             .iter()
             .filter_map(|entry| {
                 entry
                     .get("id")
                     .and_then(Value::as_str)
-                    .map(|id| (if catalog.is_some() { id.trim() } else { id }, entry))
+                    .map(|id| (if trim { id.trim() } else { id }, entry))
             })
             .collect();
+        Ok(Self::collect_pending(level, catalog, |id| {
+            index.get(id).copied()
+        }))
+    }
+
+    fn collect_pending<'a>(
+        level: &LevelDef,
+        catalog: Option<&AssetCatalog>,
+        lookup: impl Fn(&str) -> Option<&'a Value>,
+    ) -> Self {
         let mut pending: BTreeSet<String> =
             crate::engine::materials::referenced_material_ids(level)
                 .into_iter()
@@ -118,7 +138,7 @@ impl CatalogInputs {
             if entries.contains_key(&id) {
                 continue;
             }
-            let record = index.get(id.as_str()).copied();
+            let record = lookup(id.as_str());
             match catalog {
                 Some(parsed) => {
                     if let Some(definition) = parsed.get(&id) {
@@ -144,10 +164,10 @@ impl CatalogInputs {
             }
             drop(entries.insert(id, record.cloned()));
         }
-        Ok(Self {
+        Self {
             revision: 1,
             entries,
-        })
+        }
     }
 
     /// # Errors
@@ -159,6 +179,37 @@ impl CatalogInputs {
         Ok(super::hash::sha256_hex(
             &crate::engine::canonical_json::canonical_json_bytes(self)?,
         ))
+    }
+}
+
+pub(crate) struct CatalogIndex {
+    assets: Vec<Value>,
+    index: BTreeMap<String, usize>,
+}
+
+impl CatalogIndex {
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Self, String> {
+        let mut value: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        let stored = value
+            .get_mut("assets")
+            .and_then(Value::as_array_mut)
+            .ok_or("Catalog has no assets array")?;
+        let assets = std::mem::take(stored);
+        let mut index = BTreeMap::new();
+        for (position, entry) in assets.iter().enumerate() {
+            if let Some(id) = entry.get("id").and_then(Value::as_str) {
+                let _replaced = index.insert(id.trim().to_owned(), position);
+            }
+        }
+        Ok(Self { assets, index })
+    }
+
+    fn collect(&self, level: &LevelDef, catalog: &AssetCatalog) -> CatalogInputs {
+        CatalogInputs::collect_pending(level, Some(catalog), |id| {
+            self.index
+                .get(id)
+                .and_then(|position| self.assets.get(*position))
+        })
     }
 }
 
