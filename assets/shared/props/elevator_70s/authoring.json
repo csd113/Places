@@ -3,8 +3,34 @@
     "Blender": "5.2.3 LTS",
     "GIMP": "3.2.6"
   },
-  "license": "MIT - original offline artwork",
-  "atlas": "4x4 fitted cells, 1024 master / 256 native; opaque clamped UVs",
+  "license": "MIT - original offline artwork; CC0 texture sources noted below",
+  "atlas": "4x4 fitted cells, 4096 master / 256 preview, 4096 embedded runtime atlas; opaque clamped UVs",
+  "texture_sources": [
+    {
+      "id": "Wood069",
+      "url": "https://ambientcg.com/view?id=Wood069",
+      "license": "CC0 1.0 Universal",
+      "use": "rotated upright walnut, rail and lighter walnut veneer"
+    },
+    {
+      "id": "Terrazzo006",
+      "url": "https://ambientcg.com/view?id=Terrazzo006",
+      "license": "CC0 1.0 Universal",
+      "use": "fine olive and tan floor/threshold speckle"
+    },
+    {
+      "id": "Metal012",
+      "url": "https://ambientcg.com/view?id=Metal012",
+      "license": "CC0 1.0 Universal",
+      "use": "restrained brushed steel frame and satin door leaves"
+    },
+    {
+      "id": "Metal034",
+      "url": "https://ambientcg.com/view?id=Metal034",
+      "license": "CC0 1.0 Universal",
+      "use": "warm aged-brass hardware detail"
+    }
+  ],
   "parts": {
     "elevator_cabin_70s": {
       "objects": 1,

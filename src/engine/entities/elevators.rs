@@ -132,7 +132,8 @@ impl EntityWorld {
         {
             if let Some(index) = landing {
                 let _arrived = elevator.arrive_at(index);
-            } else {
+            } else if !matches!(elevator.phase, Phase::Open | Phase::Opening) {
+                // A linked cabin that is already open must not snap shut first.
                 elevator.arrive();
             }
             self.elevator_sounds.push((
