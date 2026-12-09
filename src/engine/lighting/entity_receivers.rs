@@ -175,6 +175,7 @@ impl EntitySpatialLighting {
 pub(in crate::engine) struct EntitySamplingOptions {
     pub allow_unmapped: bool,
     pub supports: Option<[[f32; 3]; ENTITY_LIGHTING_ANCHORS]>,
+    pub anchor_bounds: Option<crate::engine::spatial::Aabb>,
 }
 
 /// A box corner can lie inside a wall while a concave/deformed receiver fits an
@@ -831,6 +832,9 @@ impl EntitySpatialLightingContext<'_> {
         let mut positions = entity_anchor_positions(bounds, model)?;
         if let Some(supports) = options.supports {
             positions.world = supports;
+        }
+        if let Some(anchor_bounds) = options.anchor_bounds {
+            positions.world = entity_anchor_positions(anchor_bounds, model)?.world;
         }
         let sample =
             |point| sample_receiver_irradiance(prepared, lighting, visibility, &cache, point);

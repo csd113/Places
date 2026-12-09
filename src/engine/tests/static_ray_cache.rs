@@ -391,6 +391,7 @@ fn buried_virtual_corners_use_current_receiver_surface_without_moving_valid_site
             super::EntitySamplingOptions {
                 allow_unmapped: false,
                 supports: sites,
+                anchor_bounds: None,
             },
         )
     };
