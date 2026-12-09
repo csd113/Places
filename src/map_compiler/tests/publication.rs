@@ -35,7 +35,7 @@ fn electrical_panel_export_records_every_rig_dependency() -> Result<(), String> 
             "compiled inputs retain exact {path}"
         );
     }
-    let closure = assets.catalog_inputs(&scene)?;
+    let closure = assets.catalog_inputs(&scene);
     for (id, _) in panel::INTERNAL_MODELS {
         assert!(
             closure.entries.get(id).is_some_and(Option::is_some),
@@ -414,7 +414,7 @@ fn captured_catalog_drives_lighting_and_probe_reuse_independently() -> Result<()
             revision: 2,
             source_sha256: "source".into(),
             catalog_sha256: assets.catalog_hash().into(),
-            catalog_inputs: Some(assets.catalog_inputs(&level)?),
+            catalog_inputs: Some(assets.catalog_inputs(&level)),
             compiler_code_sha256: Some("tool".into()),
             tool_sha256: "tool".into(),
             capture_probes,
@@ -441,7 +441,7 @@ fn captured_catalog_drives_lighting_and_probe_reuse_independently() -> Result<()
     );
     assert_eq!(
         original
-            .catalog_inputs(&level)?
+            .catalog_inputs(&level)
             .entries
             .get("core:celestial_sun")
             .and_then(Option::as_ref)
@@ -537,7 +537,7 @@ fn implicit_renderer_catalog_roots_follow_the_captured_bindings() -> Result<(), 
     fs::write(&catalog_path, document.to_string()).map_err(|error| error.to_string())?;
     let before = AssetInputs::read(&root.0)?;
     let old_files = collect_dependencies(&level, &before, &mut Vec::new())?;
-    let used_inputs = before.catalog_inputs(&level)?;
+    let used_inputs = before.catalog_inputs(&level);
     for id in MODEL_IDS.into_iter().chain([CELESTIAL_BACKGROUND_TEXTURE]) {
         assert!(
             used_inputs.entries.get(id).is_some_and(Option::is_some),
@@ -566,7 +566,7 @@ fn implicit_renderer_catalog_roots_follow_the_captured_bindings() -> Result<(), 
             .any(|file| file.path == "replacement.glb")
     );
     assert!(!rebound_files.iter().any(|file| file.path == "lift-0.glb"));
-    assert_ne!(used_inputs, rebound.catalog_inputs(&level)?);
+    assert_ne!(used_inputs, rebound.catalog_inputs(&level));
     assert_eq!(
         probe_key(&before, &old_files)?,
         probe_key(&rebound, &rebound_files)?
@@ -586,15 +586,15 @@ fn implicit_renderer_catalog_roots_follow_the_captured_bindings() -> Result<(), 
         probe_key(&after, &new_files)?
     );
     let installed = CatalogInputs::for_level(&level, without_background.as_bytes())?;
-    assert_eq!(installed, after.catalog_inputs(&level)?);
+    assert_eq!(installed, after.catalog_inputs(&level));
     assert_eq!(
         installed.entries.get(CELESTIAL_BACKGROUND_TEXTURE),
         Some(&None)
     );
-    assert_ne!(rebound.catalog_inputs(&level)?, installed);
+    assert_ne!(rebound.catalog_inputs(&level), installed);
     assert_eq!(
-        before.catalog_inputs(&unused)?,
-        after.catalog_inputs(&unused)?
+        before.catalog_inputs(&unused),
+        after.catalog_inputs(&unused)
     );
     for dependency in old_files {
         dependencies::validate(before.root(), &dependency)?;
