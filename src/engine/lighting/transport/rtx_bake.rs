@@ -216,7 +216,6 @@ pub enum BakeBackend {
     Metal,
     Rtx,
     RtxUnchecked,
-    RtxFull,
     RtxFullRequired,
     MetalFullRequired,
 }
@@ -232,27 +231,29 @@ impl BakeBackend {
             Ok("metal-certified") => Ok(Self::Metal),
             Ok("rtx") => Ok(Self::Rtx),
             Ok("rtx-unchecked") => Ok(Self::RtxUnchecked),
-            Ok("rtx-full") => Ok(Self::RtxFull),
-            Ok("rtx-full-required") => Ok(Self::RtxFullRequired),
+            Ok("rtx-full" | "rtx-full-required") => Ok(Self::RtxFullRequired),
             Ok("metal-full-required") => Ok(Self::MetalFullRequired),
             Ok(value) => Err(format!("unknown PLACES_BAKE_BACKEND value: {value}")),
             Err(error) => Err(format!("could not read PLACES_BAKE_BACKEND: {error}")),
         }
     }
 
+    pub(crate) const fn requires_gpu(self) -> bool {
+        matches!(self, Self::MetalFullRequired | Self::RtxFullRequired)
+    }
+
     pub(crate) const fn cache_key(self) -> &'static str {
         match self {
-            Self::Auto if cfg!(target_os = "windows") => "auto-windows-vulkan",
-            Self::Auto if cfg!(target_os = "macos") => "auto-macos-metal-full",
-            Self::Auto => "auto-cpu-platform",
+            Self::Auto => "auto",
             Self::Cpu => "cpu",
             #[cfg(target_os = "macos")]
             Self::Metal => "metal-direct-certified",
             Self::Rtx => "rtx",
             Self::RtxUnchecked => "rtx-unchecked",
-            Self::RtxFull => "rtx-full",
-            Self::RtxFullRequired => "rtx-full-required",
-            Self::MetalFullRequired => "metal-full-required",
+            // Previous Auto builds could publish CPU lighting under a GPU
+            // request key. Only the strict build path can write these keys.
+            Self::RtxFullRequired => "vulkan-rtx-full-required-v1",
+            Self::MetalFullRequired => "metal-full-required-v1",
         }
     }
 }
@@ -337,6 +338,8 @@ pub struct RtxBakeReport {
     strict_phase_output_rows: usize,
     #[serde(skip)]
     strict_phase_output_layers: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_atlas_layers: Option<usize>,
     #[serde(skip)]
     pub(super) base_probe_clearance: Option<std::sync::Arc<[bool]>>,
     pub(super) probe_fallbacks: Vec<String>,
@@ -348,6 +351,10 @@ pub struct RtxBakeReport {
     reflection_prefilter_fallbacks: Vec<String>,
     fallback_reason: Option<String>,
     adapter: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    buffer_limits: Option<[u64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_device_error: Option<String>,
     device_and_pipeline_ms: f64,
     geometry_and_as_ms: f64,
     ray_upload_ms: f64,
@@ -387,6 +394,32 @@ pub struct RtxBakeReport {
 }
 
 impl RtxBakeReport {
+    pub(crate) fn required_failure(&self, quality: &str, reason: &str) -> String {
+        let adapter = self.adapter.as_deref().unwrap_or("not opened");
+        let limits = self
+            .buffer_limits
+            .map_or_else(String::new, |[buffer, binding]| {
+                format!(", max buffer {buffer} B, max storage binding {binding} B")
+            });
+        let fault = self
+            .first_device_error
+            .as_deref()
+            .map_or_else(String::new, |error| format!("\nFirst GPU fault: {error}"));
+        let coverage = self.output_atlas_layers.map_or_else(String::new, |layers| {
+            format!(
+                "\nOutput layers {layers}, receipts: direct {}, indirect {}, surface post {}, atlas {}",
+                self.full_direct.len(),
+                self.indirect.len(),
+                self.surface_post.len(),
+                self.atlases.len()
+            )
+        });
+        format!(
+            "required {:?} {quality} bake failed: {reason}\nGPU: {adapter}; triangles {}, limit {}{limits}{fault}{coverage}",
+            self.hardware, self.triangles, self.triangle_limit
+        )
+    }
+
     pub(crate) fn full_transport_failure(&self) -> Option<&str> {
         if !self.full_transport {
             return None;
@@ -408,6 +441,7 @@ impl RtxBakeReport {
         .into_iter()
         .find_map(|reasons| reasons.first().map(String::as_str))
         .or_else(|| self.preparation_failure())
+        .or(self.first_device_error.as_deref())
         .or(self.fallback_reason.as_deref())
         .or_else(|| {
             (!self.has_required_probe_phase())
@@ -426,11 +460,15 @@ impl RtxBakeReport {
                 .then_some("Full probes have incomplete GPU compression receipts")
         })
         .or_else(|| {
-            (self.full_direct.is_empty()
-                || self.full_direct.len() != self.indirect.len()
-                || self.full_direct.len() != self.surface_post.len()
-                || self.surface_post.len() != self.atlases.len())
-            .then_some("Full direct, indirect, surface post and atlas receipts do not cover the same layers")
+            let counts = [
+                self.full_direct.len(),
+                self.indirect.len(),
+                self.surface_post.len(),
+                self.atlases.len(),
+            ];
+            self.output_atlas_layers
+                .is_none_or(|layers| counts != [layers; 4])
+                .then_some("Full direct, indirect, surface post and atlas receipts do not cover every output layer")
         })
         .or_else(|| {
             let traced = self.full_direct.iter().any(|layer| layer.rays > 0)
@@ -459,6 +497,10 @@ impl RtxBakeReport {
             self.strict_phase_output_rows = rows;
             self.strict_phase_output_layers = switchable_layers.saturating_add(1);
         }
+    }
+
+    pub(crate) const fn require_atlas_layers_for_output(&mut self, switchable_layers: usize) {
+        self.output_atlas_layers = Some(switchable_layers.saturating_add(1));
     }
 
     fn has_required_probe_phase(&self) -> bool {
@@ -498,25 +540,6 @@ impl RtxBakeReport {
             } else {
                 LightingBakeBackend::CpuFallback
             };
-        }
-    }
-
-    pub(crate) fn record_cpu_rebuild(&mut self, reason: String) {
-        self.backend_used = LightingBakeBackend::CpuFallback;
-        self.fallback_reason = Some(reason);
-        self.base_probe_clearance = None;
-        if let Some(phase) = self.probe_phase.as_mut() {
-            phase.applied = false;
-        }
-        if let Some(material) = self.material_albedo.as_mut() {
-            material.applied = false;
-        }
-        if let Some(water) = self.chart_water.as_mut() {
-            water.applied = false;
-        }
-        if let Some(walls) = self.wall_shadows.as_mut() {
-            walls.applied = false;
-            walls.refinement_adopted = false;
         }
     }
 
@@ -693,7 +716,7 @@ pub(in crate::engine::lighting) fn prepare_material_albedo(
             crate::engine::logging::warn(format_args!(
                 "[bake-material-albedo] GPU failure: {error}"
             ));
-            report.material_albedo_failure = Some(error);
+            report.material_albedo_failure = Some(format!("material albedo preparation: {error}"));
             if report.require_full {
                 AlbedoResolution::RequiredFailure
             } else {
@@ -707,11 +730,21 @@ pub(in crate::engine::lighting) fn prepare_material_albedo(
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub(super) struct DirectReport {
+    #[serde(default)]
+    pub(super) receiver_rows: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) skipped: Option<DirectSkip>,
     pub(super) rays: usize,
     #[serde(default)]
     pub(super) fine_rect_rays: usize,
     pub(super) refined_receivers: usize,
     pub(super) milliseconds: f64,
+}
+
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum DirectSkip {
+    NoDirectSources,
 }
 
 #[cfg(target_os = "windows")]
@@ -740,28 +773,23 @@ impl Drop for Restore {
 /// Scope hardware state to one attempt at a compiler Full lightmap fill.
 pub fn with_full_request<T>(
     backend: BakeBackend,
-    full: bool,
+    lightmapped: bool,
     operation: impl FnOnce() -> T,
 ) -> (T, Option<RtxBakeReport>) {
-    if !full
-        || (backend == BakeBackend::Auto && !cfg!(any(target_os = "macos", target_os = "windows")))
-    {
+    if !lightmapped {
         return (operation(), None);
     }
-    let hardware = if backend == BakeBackend::MetalFullRequired
-        || (backend == BakeBackend::Auto && cfg!(target_os = "macos"))
-    {
+    let hardware = if backend == BakeBackend::MetalFullRequired {
         HardwareBackend::Metal
     } else {
         HardwareBackend::Vulkan
     };
     let (unchecked, full_transport, require_full) = match backend {
-        BakeBackend::Auto | BakeBackend::RtxFullRequired => (true, true, true),
+        BakeBackend::RtxFullRequired => (true, true, true),
         BakeBackend::MetalFullRequired => (false, true, true),
-        BakeBackend::RtxFull => (true, true, false),
         BakeBackend::RtxUnchecked => (true, false, false),
         BakeBackend::Rtx => (false, false, false),
-        BakeBackend::Cpu => return (operation(), None),
+        BakeBackend::Auto | BakeBackend::Cpu => return (operation(), None),
         #[cfg(target_os = "macos")]
         BakeBackend::Metal => return (operation(), None),
     };
@@ -803,7 +831,14 @@ pub fn with_full_request<T>(
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let _resident_transport = transport::ResidentScope::new();
     let result = operation();
-    let report = ACTIVE.with(RefCell::take);
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let first_device_error = device::first_device_error();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let first_device_error = None;
+    let report = ACTIVE.with(RefCell::take).map(|mut receipt| {
+        receipt.first_device_error = first_device_error;
+        receipt
+    });
     drop(restore);
     (result, report)
 }
@@ -826,12 +861,12 @@ pub(super) fn record(report: RtxBakeReport) {
     });
 }
 
-pub(super) fn strict_metal_active() -> bool {
+pub(super) fn strict_gpu_active() -> bool {
     ACTIVE.with(|state| {
         state
             .borrow()
             .as_ref()
-            .is_some_and(|report| report.hardware == HardwareBackend::Metal && report.require_full)
+            .is_some_and(|report| report.require_full)
     })
 }
 
@@ -858,21 +893,38 @@ pub(in crate::engine::lighting) fn full_transport_requested() -> bool {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) fn used_full_surface_transport() -> bool {
     ACTIVE.with(|state| {
-        state
-            .borrow()
-            .as_ref()
-            .is_some_and(|report| !report.full_direct.is_empty() || !report.diffuse.is_empty())
+        state.borrow().as_ref().is_some_and(|report| {
+            report.full_direct.iter().any(|pass| pass.skipped.is_none())
+                || !report.diffuse.is_empty()
+        })
     })
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-pub(super) fn record_gpu_direct(stats: DirectReport) {
+pub(super) fn record_full_direct(stats: DirectReport) {
     ACTIVE.with(|state| {
         if let Some(report) = state.borrow_mut().as_mut() {
             report.fallback_reason = None;
             report.full_direct.push(stats);
         }
     });
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(super) fn record_empty_direct(receiver_rows: usize) {
+    if full_transport_requested() {
+        crate::engine::logging::info(format_args!(
+            "[bake-rtx-direct] execution=no-direct-sources receivers={receiver_rows}"
+        ));
+        record_full_direct(DirectReport {
+            receiver_rows,
+            skipped: Some(DirectSkip::NoDirectSources),
+            rays: 0,
+            fine_rect_rays: 0,
+            refined_receivers: 0,
+            milliseconds: 0.0,
+        });
+    }
 }
 
 #[cfg(target_os = "windows")]

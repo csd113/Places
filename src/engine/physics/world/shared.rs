@@ -5,7 +5,9 @@ use super::{
     validated_item_pose,
 };
 use crate::engine::collision::{DoorCollider, WallAabb};
-use crate::engine::physics::world::{add, point, vector};
+use crate::engine::level::{LevelSurfaces, PropDef};
+use crate::engine::physics::world::{add, point, scaled, vector};
+use crate::engine::props::model_collision::StockBox;
 use glam::{Quat, Vec3};
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::parry::query::{NonlinearRigidMotion, cast_shapes_nonlinear};
@@ -212,11 +214,35 @@ impl SharedPickupSweep<'_> {
 
 /// Exact authored fixed physics collider for a detached member.
 pub struct SharedFixedShape {
-    shape: SharedShape,
-    pose: Pose,
+    pub(super) shape: SharedShape,
+    pub(super) pose: Pose,
 }
 
 impl SharedFixedShape {
+    pub(crate) fn from_stock(
+        prop: &PropDef,
+        boxes: &[StockBox],
+        surfaces: &LevelSurfaces<'_>,
+    ) -> Self {
+        let floor = surfaces.floor_y_at(prop.x, prop.z).unwrap_or(0.0);
+        let origin = prop.placement_matrix(floor).transform_point3(Vec3::ZERO);
+        let parts = boxes
+            .iter()
+            .map(|part| {
+                let offset = scaled(part.center, prop.scale);
+                let half = scaled(part.half, prop.scale);
+                (
+                    pose(offset, part.rotation()),
+                    SharedShape::cuboid(half.x, half.y, half.z),
+                )
+            })
+            .collect();
+        Self {
+            shape: SharedShape::compound(parts),
+            pose: pose(origin, prop.orientation()),
+        }
+    }
+
     pub(crate) fn new(
         profile: &crate::engine::physics::PhysicsDef,
         bounds: (Vec3, Vec3),

@@ -207,7 +207,7 @@ pub fn solver_fingerprint() -> u64 {
 }
 
 /// Current pre-release solver revision; superseded layouts require recompilation.
-pub const SOLVER_REVISION: u64 = 15;
+pub const SOLVER_REVISION: u64 = 16;
 
 /// Largest worker count the solver will start.
 pub const MAX_TRANSPORT_WORKERS: usize = 12;
@@ -1552,8 +1552,9 @@ fn fill_texel(texel: &mut LightmapTexel, normal: [f32; 3], target: [f32; 3]) {
 /// Roomless wall receivers and other families keep the patch's resolved `room`
 /// hint when set. A texel in no room resolves by the historical footprint
 /// lookup. A certified open coplanar floor join caps only the extra target in
-/// its bounded strip. The target is the room area's baseline above
-/// [`AMBIENT_LEVEL`], not the full vertex-lit sample. The continuous soft floor
+/// its bounded strip. The same cap applies on a certified continuous wall
+/// when the air path along its face is clear. The target is the room area's
+/// baseline above [`AMBIENT_LEVEL`], not the full vertex-lit sample. The continuous soft floor
 /// preserves at least half the physical gradient and becomes the identity above
 /// four times the target. A texel in no room gets zero.
 /// The lookup is the baked zone grid, so it stays cheap per texel.
@@ -1567,7 +1568,10 @@ pub fn receiver_targets(
     lighting: &LevelLighting,
     charts: &[(LightmapPatch, Chart)],
 ) -> Vec<[f32; 3]> {
-    let recovery = super::floor_recovery::FloorRecovery::new(lighting, charts);
+    use super::floor_recovery::{FloorRecovery, WallRecovery};
+
+    let floor_recovery = FloorRecovery::new(lighting, charts);
+    let wall_recovery = WallRecovery::new(lighting, charts);
     let target = |room, x, z| target_in_room(lighting, room, x, z);
     let mut out = Vec::new();
     for (patch, chart) in charts {
@@ -1577,7 +1581,8 @@ pub fn receiver_targets(
         if width == 0 || height == 0 {
             continue;
         }
-        let floor_join = recovery.for_patch(patch);
+        let floor_join = floor_recovery.for_patch(patch);
+        let wall_join = wall_recovery.for_patch(lighting, patch);
         let wall_owner = (patch.kind == PatchKind::Wall && patch.room.is_some())
             .then(|| {
                 let centre = patch.point_at(0.5, 0.5);
@@ -1600,7 +1605,8 @@ pub fn receiver_targets(
             let original = room.map_or([0.0; 3], |room_index| {
                 target(room_index, origin[0], origin[2])
             });
-            out.push(floor_join.cap(point, target, original));
+            let floor_target = floor_join.cap(point, target, original);
+            out.push(wall_join.cap(lighting, room, point, origin, target, floor_target));
         });
     }
     out
@@ -2294,7 +2300,7 @@ impl TransportScene {
                     crate::engine::logging::warn(format_args!(
                         "[bake-probe-phase] GPU failure: {error}"
                     ));
-                    report.probe_phase_failure = Some(error);
+                    report.probe_phase_failure = Some(format!("probe phase selection: {error}"));
                     rtx_bake::record(report);
                     if rtx_bake::full_transport_required() {
                         return None;
@@ -3375,9 +3381,11 @@ impl TransportScene {
                         return Err(LightmapFailure::FillSize);
                     }
                     crate::engine::logging::warn(format_args!(
-                        "[bake-rtx] diffuse transport is using CPU: {reason}"
+                        "[bake-rtx] diffuse GPU failure: {reason}"
                     ));
-                    report.diffuse_fallbacks.push(reason);
+                    report
+                        .diffuse_fallbacks
+                        .push(format!("diffuse transport: {reason}"));
                     rtx_bake::record(report);
                     if rtx_bake::full_transport_required() {
                         return Err(LightmapFailure::RtxRequired);
@@ -4646,9 +4654,11 @@ fn bake_rtx_probes(
                     return Err(LightmapFailure::FillSize);
                 }
                 crate::engine::logging::warn(format_args!(
-                    "[bake-rtx] probes are using CPU: {reason}"
+                    "[bake-rtx] probe GPU failure: {reason}"
                 ));
-                report.probe_fallbacks.push(reason);
+                report
+                    .probe_fallbacks
+                    .push(format!("probe lighting: {reason}"));
                 None
             }
         };

@@ -6915,10 +6915,10 @@ pub struct PropDef {
     /// A wall switch available for purchases while this map runs Zombie Horde.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub horde_reward: Option<zombie_horde::RewardSwitch>,
-    /// Optional explicit box extents [width, height, depth] in metres, overriding the catalog entry.
+    /// Optional box extents [width, height, depth] in metres, overriding the catalog entry.
     #[serde(default)]
     pub size: Option<[f32; 3]>,
-    /// When true the prop blocks the player (axis-aligned box from position/size). Defaults to false.
+    /// Enables the static player blocker when rigid-body motion does not own the pose.
     #[serde(default)]
     pub solid: bool,
     /// Hide the model from every colour/reflection/emission pass while retaining
@@ -9243,7 +9243,7 @@ impl LevelDef {
     /// Returns collision bounding boxes for all solid level geometry.
     ///
     /// Walls contribute one box per solid slice, so doorways and other openings
-    /// are genuinely passable; `solid` props contribute their axis-aligned box,
+    /// are genuinely passable; `solid` props contribute their axis-aligned boxes,
     /// placed on the local walkable floor so a prop in an elevated room or a
     /// recessed region lands on the surface it was authored against. Floor
     /// regions whose height differs from the surrounding floor by more than a
@@ -9263,12 +9263,12 @@ impl LevelDef {
 
     /// Use the supplied collision record as authoritative for Rapier scenery.
     /// Remove only exact copies of the typed open-rail safety curtain and the
-    /// legacy boxes of props for which the caller installs a fixed shape.
+    /// player boxes of props for which the item world installs a fixed shape.
     /// Compiled-only boxes and their order are otherwise preserved.
     pub(crate) fn item_collision_aabbs_from(&self, walls: &[WallAabb]) -> Vec<WallAabb> {
         if walls.is_empty()
             || (self.guardrails.is_empty()
-                && !self.props.iter().any(PropDef::has_fixed_physics_shape))
+                && !self.props.iter().any(PropDef::has_item_scenery_shape))
         {
             return walls.to_vec();
         }
@@ -9282,7 +9282,7 @@ impl LevelDef {
         for prop in self
             .props
             .iter()
-            .filter(|prop| prop.has_fixed_physics_shape())
+            .filter(|prop| prop.has_item_scenery_shape())
         {
             prop.push_solid_colliders(&surfaces, &mut replaced);
         }
@@ -9535,6 +9535,12 @@ impl PropDef {
     /// baseline as the visible section. This closes slat gaps without leaving
     /// a full-height rectangular blocker above the low end of a ramp.
     fn push_solid_colliders(&self, surfaces: &LevelSurfaces<'_>, out: &mut Vec<WallAabb>) {
+        if let Some(stock) = crate::engine::props::model_collision::stock(self) {
+            let floor = surfaces.floor_y_at(self.x, self.z).unwrap_or(0.0);
+            let transform = self.placement_matrix(floor);
+            out.extend(stock.iter().map(|part| part.player_box(&transform)));
+            return;
+        }
         let Some(span) = self.span else {
             if let Some(collider) = self.solid_collider(surfaces) {
                 out.push(collider);
@@ -9617,6 +9623,11 @@ impl PropDef {
             bounds.max[1] - bounds.min[1],
             bounds.max[2] - bounds.min[2],
         ))
+    }
+
+    fn has_item_scenery_shape(&self) -> bool {
+        self.has_fixed_physics_shape()
+            || crate::engine::props::model_collision::stock(self).is_some()
     }
 }
 

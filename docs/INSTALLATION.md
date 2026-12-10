@@ -13,7 +13,9 @@ executable, for example with `Start-Process -Wait`. Debug game builds and the
 editor/compiler retain console entry points. Normal player errors still use the
 bounded diagnostics journal and native error notices described below.
 
-## 0.13.1 distribution layout
+## Distribution layouts
+
+### 0.13.1 downloads
 
 The downloads are `Places-0.13.1-macOS-arm64.zip`,
 `Places-0.13.1-Windows.zip` (each with game, editor and compiler),
@@ -27,6 +29,18 @@ A fresh app opens the live menu, Settings, Credits and Explore's empty-library
 import guidance. The Windows x64 package was built and checked natively on the
 Razer running Windows 10 Home, build 19045; see the acceptance report for the
 exact scope. Linux remains future scope.
+
+### 0.14.0 hosted downloads
+
+For 0.14.0 hosted builds, `Places-0.14.0-macOS-arm64.zip` contains only
+`Places.app`. Choose `Places-0.14.0-macOS-arm64-Portable.zip` instead if you
+want the executable folder. Neither download needs the other. Both include the
+editor, compiler, runtime, and menu. Windows keeps the same portable layout.
+Use the hosted build manifest and its checksums for the archive you downloaded.
+Keep the assets and executables from the same download together. Older
+applications do not read the new packed asset storage.
+The local packager still stages both Mac layouts for development and supports
+`--bin-dir` for release binaries built into a separate Cargo target directory.
 
 Extract the levels ZIP separately. Import any `Maps/*.placesmap` through Explore,
 `places --import <package>`, or the writable `levels/` directory shown by
@@ -137,8 +151,11 @@ to the checkout's assets.
 Use the packager commands above to verify the menu against the **final staged
 assets**, with the matching editor export supplied via `--menu-package`. Verify
 command discovery independently from a clean working directory with
-`python3 release/verify_desktop.py install <export-parent>/Places`. On a Mac,
-also run `codesign --verify --deep --strict <export-parent>/Places.app`.
+`python3 release/verify_desktop.py install <export-parent>/Places`. On a Mac
+run the same check on `<export-parent>/Places.app` and verify its signature with
+`codesign --verify --deep --strict <export-parent>/Places.app`. Add
+`--game-only` when verifying an installation staged without the editor and
+compiler. The check confirms that the launcher found the installed asset root.
 
 The opt-in native installation acceptance is separate from that CLI smoke.
 With a staged flat payload and a small, existing editor project and matching
@@ -460,32 +477,36 @@ the same resolver. The default output still uses `project::output_path`.
 
 ### Offline GPU lighting bakes
 
-Fresh Full bakes try Vulkan RTX on supported Windows hardware and native Metal
-ray queries on supported Macs. Both run the same GPU transport stages with
-shared CPU scene preparation. If the adapter is unavailable or transport or
-atlas work fails, the compiler rebuilds lighting on the CPU. Full and Medium
-reflection prefiltering can fall back separately. Other platforms use the CPU
-solver.
+Fresh Full bakes require Vulkan RTX on Windows and native Metal ray queries on
+macOS. Both run the same GPU transport stages with shared CPU scene preparation.
+Reflection capture and GPU prefiltering use Metal on macOS and the native
+Direct3D 12 renderer on Windows. If a required stage or adapter fails, the
+compiler reports the cause and leaves the existing package intact. On other
+platforms, select CPU explicitly to build Full lighting. Static-only builds
+do not require a bake device.
 
 In the editor, **Project > Bake status / reuse > Use GPU for lighting bakes**
 starts checked. The editor saves this preference for Final Build, Build & Play,
 complete Export and updates to opened packages. Uncheck it to use the CPU
 solver and CPU reflection prefilter. Launching the editor with
 `PLACES_BAKE_BACKEND=cpu` also forces CPU baking for that session. The bake
-panel shows this override and the checkbox keeps its saved state.
+panel shows this override and the checkbox keeps its saved state. When the
+checkbox is on, the compiler also honors explicit GPU backend selections from
+the editor's launch environment.
 The existing renderer still rasterizes reflection faces during probe capture.
 
 For the compiler CLI, `PLACES_BAKE_BACKEND=auto` is the default.
 `PLACES_BAKE_BACKEND=cpu` forces the CPU solver and prefilter, including with
 the legacy `PLACES_BAKE_METAL=1` setting. Use
 `PLACES_BAKE_BACKEND=rtx-full-required` on Windows or
-`PLACES_BAKE_BACKEND=metal-full-required` on Mac with `--force`, a Full variant
-and reflection capture to require GPU transport and reflection prefiltering.
-The `rtx`, `rtx-unchecked`, `rtx-full` and Mac `metal-certified` diagnostic
-modes remain available. `PLACES_BAKE_FULL_TRIANGLES=2000000..4000000` is an
+`PLACES_BAKE_BACKEND=metal-full-required` on Mac to explicitly select the same
+GPU policy as Auto. The compatibility name `rtx-full` now uses that same
+required Vulkan policy. The explicit `rtx`, `rtx-unchecked` and Mac
+`metal-certified` diagnostic modes intentionally mix CPU and GPU work and
+are not Full GPU bake proofs. `PLACES_BAKE_FULL_TRIANGLES=2000000..4000000` is an
 explicit Full-bake trial opt-in; the production default remains 2,000,000. The
 trial still has to pass the adapter buffer/binding, acceleration-structure,
-staging, phase-storage and eight-second wait checks, and no default is promoted
+staging, phase-storage and bounded wait checks, and no default is promoted
 without strict Metal and Vulkan validation.
 
 For a fresh comparison, use the same editor-saved project and `--variants full
@@ -493,7 +514,9 @@ For a fresh comparison, use the same editor-saved project and `--variants full
 `variant_stats[].lighting_backend` identifies the actual Full bake result, and
 `variant_stats[].rtx_bake` records hardware attempts and fallback details,
 including `full_direct[].fine_rect_rays` from GPU shadow queries.
-A cache hit uses prepared lighting and runs no fresh bake.
+A cache hit uses prepared lighting and runs no fresh bake. The required GPU
+policy uses separate cache identities from older Auto/fallback and explicit CPU
+builds. Complete-project results carry per-member Full stage receipts.
 
 The [native editor guide](EDITOR.md), included with authoring installs, covers
 source editing and save/build/play.

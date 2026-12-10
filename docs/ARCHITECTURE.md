@@ -121,7 +121,11 @@ resets the player and entities, and enters the frame loop.
 The game owns input, menus, player movement, checkpoints, local LAN sessions and
 the application state machine. The engine owns scene validation, collision,
 navigation, entity components and rendering. The Map Compiler owns source
-preparation and publication; it is not part of the running player.
+preparation and publication; it is not part of the running player. The compiler
+selects and requires the native GPU backend by default for
+[Full lighting](MAP_COMPILER.md#what-a-build-does) and runs the engine's shared
+transport stages. The editor consumes the compiler's result events, including
+stage receipts, without adding diagnostic logs to map packages.
 
 ## Map controls versus player settings
 

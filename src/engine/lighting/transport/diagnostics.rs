@@ -29,22 +29,20 @@ const ATLAS_DUMP_ENV: &str = "PLACES_DUMP_LIGHTMAPS";
 #[path = "../../tests/strict_metal_audits.rs"]
 mod strict_metal_tests;
 
-#[cfg(target_os = "macos")]
 pub(crate) fn validate_bake_options(backend: BakeBackend) -> Result<(), String> {
     if let Some(option) = requested_cpu_diagnostic(backend, std::env::var_os) {
         return Err(format!(
-            "required Metal Full bake cannot run CPU lighting diagnostic {option}"
+            "required GPU bake cannot run CPU lighting diagnostic {option}; select PLACES_BAKE_BACKEND=cpu for that diagnostic"
         ));
     }
     Ok(())
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn requested_cpu_diagnostic(
     backend: BakeBackend,
     mut setting: impl FnMut(&'static str) -> Option<std::ffi::OsString>,
 ) -> Option<&'static str> {
-    if backend != BakeBackend::MetalFullRequired {
+    if !backend.requires_gpu() {
         return None;
     }
     [
@@ -102,12 +100,12 @@ pub(crate) fn scope_variant(
 // The compiler's diagnostic scope outlives the hardware attempt and follows
 // the variant into labeling and capture. The request also covers direct solves.
 pub(super) fn cpu_audits_allowed() -> bool {
-    !rtx_bake::strict_metal_active()
+    !rtx_bake::strict_gpu_active()
         && VARIANT_SCOPE.with(|scope| {
             scope
                 .borrow()
                 .as_ref()
-                .is_none_or(|variant| variant.backend != BakeBackend::MetalFullRequired)
+                .is_none_or(|variant| !variant.backend.requires_gpu())
         })
 }
 

@@ -38,12 +38,24 @@ is [`map_compiler::build`](../src/map_compiler/mod.rs) with a
    it.
 2. **Resolve assets and dependencies.** Logical material, model and texture ids
    are resolved through the asset catalog. Every external dependency is
-   recorded with a SHA-256 identity and byte size.
+   recorded with a SHA-256 identity and byte size. Desktop-packed image and
+   model ranges are checked as the original reconstructed bytes, so packing
+   alone does not make a dependency stale. Motion-only supplement exports
+   actually change the encoded files. Re-export a map that records an older
+   supplement identity from its editor project, or recover the project with
+   `import-project` when the archive contains its source. Do not edit recorded
+   hashes. If the archive has no editable source, obtain the original project
+   or keep using the matching older installation. Use `validate` to identify
+   missing or changed installed dependencies and `verify --require-current` to
+   check a newly prepared release package.
 3. **Prepare each requested variant.** A variant is a prepared world for one
    lighting profile. The compiler builds navigation and collision, prepares
    renderer-neutral geometry, bakes the lighting, fills lightmap atlases, routes
-   reflections and prepares props. The CPU and GPU bake backends are selected
-   by the compiler's platform support and `PLACES_BAKE_BACKEND`.
+   reflections and prepares props. Full lighting requires native Metal on
+   macOS or Vulkan RTX on Windows by default. Set `PLACES_BAKE_BACKEND=cpu`
+   to select CPU deliberately. Static-only preparation does not open a bake
+   device. [Backend selection and compatibility options](INSTALLATION.md#offline-gpu-lighting-bakes)
+   apply equally to editor builds and compiler invocations.
 4. **Capture reflection probes when needed.** Probe capture uses the installed
    renderer headlessly. It reads the prepared package, renders the probe views
    and rewrites the package with the captured cubemaps.
@@ -139,7 +151,10 @@ Useful options:
 - `--require-current` makes verification fail when the source changed after the
   package was built.
 - `--events` emits versioned NDJSON progress/results and accepts a cancel
-  command on stdin.
+  command on stdin. Failures carry the relevant stage and cause in the final
+  event. Success reports identify the actual Full bake backend and fresh GPU
+  stage receipts, per member for complete-project exports. Verified reuse is
+  marked separately. These receipts are not embedded in distributed maps.
 
 The compiler's developer fingerprint is a rebuild identity, not a promise that
 an old package is invalid. A stale package can still load if its records are

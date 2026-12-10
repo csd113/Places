@@ -240,6 +240,8 @@ pub(super) fn direct_pass(
         if cancel.is_some_and(|flag| flag.load(super::Ordering::Relaxed)) {
             return Err(LightmapFailure::FillSize);
         }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        super::rtx_bake::record_empty_direct(receivers.len());
         work.advance(receivers.len());
         work.finish();
         return Ok((vec![super::Accumulator::default(); receivers.len()], 0));

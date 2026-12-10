@@ -15,6 +15,14 @@ and linked reports retain historical implementation and validation details.
 
 [Version summary](docs/0.14.0/README.md).
 
+### Desktop downloads
+
+- Offer the macOS application and portable folder as separate, self-contained
+  downloads. Exclude verified loose authoring copies and store shared atlases
+  once without changing their pixels or the elevator's independently moving parts.
+- Ship motion-only humanoid supplements. Re-export maps that depend on a
+  supplement whose bytes changed.
+
 ### Christmas assets
 
 - Add the wind-up music box, open Advent calendar, motion-driven brass sleigh
@@ -41,6 +49,13 @@ and linked reports retain historical implementation and validation details.
 
 ### Gameplay and maps
 
+- Replace the institutional folding table with original speckled laminate and
+  folding steel hardware. The tabletop, legs and braces collide separately, so
+  loose and held props can pass through the open space underneath.
+- Keep real openings clear on upright and overturned tables, rectangular and
+  round party tables, coffee tables, plain janitor racks, clothing racks,
+  bookshelves, institutional stacking chairs, and mall benches. Loose and held
+  props still hit the shelves, backs, seats, and supports.
 - Add optional per-map Visual Style and Texture Filtering locks, including
   explicit Standard. Locks travel through editor saves and compiled single-map
   or project exports, apply in editor testing and LAN play, and never overwrite
@@ -185,6 +200,8 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Smooth Full lightmap recovery across open joins on continuous walls and
+  under low furniture. Keep real partitions and physically baked shadows.
 - Allow larger Full GPU lighting bakes with an 8 GiB application ceiling,
   still limited by what the device grants. The GPU traces rays and solves
   each bounce. The CPU sums completed bounce results, without falling back
@@ -200,9 +217,12 @@ outside that inventory.
 - Fix baked baseboard lighting where a single trim run crosses rooms. Each
   section now uses its local room lighting instead of the room at the midpoint.
 
-- Use native Metal on supported Macs and NVIDIA Vulkan on supported Windows
-  systems by default for Full lighting bakes. Keep CPU baking available as a
-  fallback and as an explicit choice.
+- Require native Metal on Macs and NVIDIA Vulkan on Windows for Full lighting
+  bakes by default. A failed GPU stage leaves the previous package intact and
+  reports the cause in the editor. CPU baking remains an explicit choice.
+- Accept complete GPU bakes for worlds with a direct-light layer that has no
+  sources. Record that layer as skipped without relaxing coverage of the
+  remaining GPU stages.
 - Reuse GPU bake setup and reduce redundant work in direct lighting. Check
   receiver and probe-ray coverage, including completion between probe batches,
   before accepting Full GPU output.

@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 use std::sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::Duration;
@@ -50,6 +50,7 @@ struct ResidentDevice {
     adapter: String,
     device: Option<wgpu::Device>,
     failed: Option<Arc<AtomicBool>>,
+    first_error: Arc<OnceLock<String>>,
     full_transport: bool,
     hardware: HardwareBackend,
     queue: Option<wgpu::Queue>,
@@ -301,6 +302,18 @@ fn resident_device(
     })
 }
 
+fn resident_error_slot() -> Arc<OnceLock<String>> {
+    RESIDENT_DEVICE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map_or_else(Arc::default, |session| Arc::clone(&session.first_error))
+    })
+}
+
+pub(super) fn first_device_error() -> Option<String> {
+    RESIDENT_DEVICE.with(|slot| slot.borrow().as_ref()?.first_error.get().cloned())
+}
+
 fn select_adapter(hardware: HardwareBackend) -> Result<wgpu::Adapter, String> {
     let backends = match hardware {
         HardwareBackend::Vulkan => wgpu::Backends::VULKAN,
@@ -378,6 +391,11 @@ pub(super) fn open_device(
     if let Some((adapter, device, queue, failed)) = resident_device(hardware, report.full_transport)
     {
         report.adapter = Some(adapter);
+        let limits = device.limits();
+        report.buffer_limits = Some([
+            limits.max_buffer_size,
+            limits.max_storage_buffer_binding_size,
+        ]);
         return Ok((device, queue, failed));
     }
     let adapter = select_adapter(hardware)?;
@@ -400,6 +418,10 @@ pub(super) fn open_device(
     limits.max_storage_buffer_binding_size = supported
         .max_storage_buffer_binding_size
         .min(limits.max_buffer_size);
+    report.buffer_limits = Some([
+        limits.max_buffer_size,
+        limits.max_storage_buffer_binding_size,
+    ]);
     crate::engine::logging::info(format_args!(
         "[bake-rtx-limits] adapter={} triangles={} excluded_triangles={} adapter_buffer_bytes={} adapter_binding_bytes={} app_full_buffer_ceiling_bytes={FULL_BUFFER_BUDGET} requested_buffer_bytes={} requested_binding_bytes={} phase_storage_budget_bytes={PHASE_STORAGE_BUDGET} full_phase_storage_budget_bytes={FULL_PHASE_STORAGE_BUDGET}",
         info.name,
@@ -429,12 +451,18 @@ pub(super) fn open_device(
     let failed = Arc::new(AtomicBool::new(false));
     let errors = failed.clone();
     let lost = failed.clone();
+    let first_error = resident_error_slot();
+    let device_lost = Arc::clone(&first_error);
     device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+        let _first = first_error.get_or_init(|| format!("device error: {error}"));
         errors.store(true, Ordering::Relaxed);
         crate::engine::logging::warn(format_args!("[bake-rtx] device error: {error}"));
     }));
-    device.set_device_lost_callback(move |_reason, _message| {
-        lost.store(true, Ordering::Relaxed);
+    device.set_device_lost_callback(move |reason, message| {
+        if reason != wgpu::DeviceLostReason::Destroyed {
+            let _first = device_lost.get_or_init(|| format!("device lost: {reason:?}: {message}"));
+            lost.store(true, Ordering::Relaxed);
+        }
     });
     store_resident_device(
         hardware,

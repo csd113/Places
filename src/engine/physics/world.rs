@@ -21,7 +21,7 @@ use serde::{Serialize, Serializer};
 
 use crate::engine::collision::{DoorCollider, PLAYER_RADIUS, WallAabb};
 use crate::engine::level::construction::RailGeometry;
-use crate::engine::level::{LevelDef, WalkableCeiling, WalkableFloor, WaterVolumes};
+use crate::engine::level::{LevelDef, LevelSurfaces, WalkableCeiling, WalkableFloor, WaterVolumes};
 use crate::engine::materials::MaterialTable;
 
 use super::activation::{WakeSweep, WakeTarget};
@@ -408,6 +408,7 @@ pub struct ItemWorld {
     surface_materials: SurfaceMaterials,
     ceiling: WalkableCeiling,
     water: WaterVolumes,
+    model_stock: Vec<FixedPropShape>,
     fixed_props: Vec<FixedPropShape>,
     pub(super) recovery_space: RecoverySpace,
     pub(super) runtime: Option<Box<Runtime>>,
@@ -433,6 +434,7 @@ impl Default for ItemWorld {
             surface_materials: SurfaceMaterials::default(),
             ceiling: WalkableCeiling::default(),
             water: WaterVolumes::default(),
+            model_stock: Vec::new(),
             fixed_props: Vec::new(),
             recovery_space: RecoverySpace::default(),
             runtime: None,
@@ -515,6 +517,22 @@ impl ItemWorld {
     /// Retains the existing collision descriptors; no static mesh is baked.
     #[must_use]
     pub fn from_level(level: &LevelDef, walls: &[WallAabb]) -> Self {
+        let mut level_surfaces = None;
+        let model_stock = level
+            .props
+            .iter()
+            .filter_map(|prop| {
+                let parts = crate::engine::props::model_collision::stock(prop)?;
+                let surfaces = level_surfaces.get_or_insert_with(|| LevelSurfaces::new(level));
+                let fixed = SharedFixedShape::from_stock(prop, parts, surfaces);
+                Some(FixedPropShape {
+                    shape: fixed.shape,
+                    position: fixed.pose,
+                    friction: 0.7,
+                    restitution: 0.02,
+                })
+            })
+            .collect();
         Self {
             walls: level.item_collision_aabbs_from(walls),
             rails: guardrail_geometry(level),
@@ -524,6 +542,7 @@ impl ItemWorld {
             surface_materials: SurfaceMaterials::from_level(level),
             ceiling: WalkableCeiling::from_level(level),
             water: WaterVolumes::from_level(level),
+            model_stock,
             fixed_props: Vec::new(),
             recovery_space: RecoverySpace::from_level(level, walls),
             runtime: None,
@@ -605,7 +624,7 @@ impl ItemWorld {
                 &self.surfaces,
             );
             install_guardrails(&mut world, &self.rails);
-            for fixed in &self.fixed_props {
+            for fixed in self.model_stock.iter().chain(&self.fixed_props) {
                 fixed.install(&mut world);
             }
             let static_count = world.colliders.len();

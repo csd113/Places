@@ -18,7 +18,7 @@ import struct
 import subprocess
 import tempfile
 
-from export_maps import export_maps
+from export_maps import export_maps, prepare_desktop_assets
 
 ROOT = Path(__file__).resolve().parent.parent
 DLLS = ('SDL3.dll', 'dxcompiler.dll', 'dxil.dll', 'msvcp140.dll',
@@ -139,6 +139,7 @@ def main() -> int:
         branding = assets/'shared/branding'
         if branding.is_dir():
             shutil.rmtree(branding)
+        prepare_desktop_assets(assets, ROOT / 'release/desktop-assets.json')
         if args.menu_package:
             shutil.copyfile(args.menu_package, assets/'shared/menu/scene.bin')
         compiler = (args.bin_dir/'places-map-compiler.exe').resolve()

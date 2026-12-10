@@ -45,12 +45,12 @@ class PublishingTests(unittest.TestCase):
         info = dict(version='1.2.3', source_commit='a' * 40, repository='owner/repo', run_id='123')
         with tempfile.TemporaryDirectory() as scratch:
             folder = Path(scratch)
-            for platform in hosted.PLATFORMS:
-                path = folder / f'Places-1.2.3-{platform}.zip'
+            for product, (platform, _, _, layout) in hosted.PRODUCTS.items():
+                path = folder / f'Places-1.2.3-{product}.zip'
                 path.write_bytes(b'fixture')
-                hosted.write_json(folder / f'{platform}.json', dict(
-                    **info, platform=platform, archive=path.name, bytes=7, sha256=hosted.digest(path)))
-            self.assertEqual(len(hosted.verify_artifacts(folder, info)), 2)
+                hosted.write_json(folder / f'{product}.json', dict(
+                    **info, platform=platform, layout=layout, archive=path.name, bytes=7, sha256=hosted.digest(path)))
+            self.assertEqual(len(hosted.verify_artifacts(folder, info)), 3)
             receipt = folder / 'Windows.json'
             original = json.loads(receipt.read_text())
             for key in ('source_commit', 'run_id', 'version', 'archive'):
