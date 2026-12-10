@@ -1286,11 +1286,15 @@ impl Renderer {
         self.renderer.render_stats()
     }
 
-    /// Latest completed hardware render-pass timing, or an accurate reason
-    /// why the selected adapter cannot provide it. Readback never waits.
+    /// Latest completed hardware render-pass timing or the reason it is not
+    /// available. Ordinary frame readback never waits.
     #[must_use]
     pub const fn gpu_timing(&self) -> GpuTiming {
         self.renderer.gpu_timing()
+    }
+
+    pub(crate) const fn set_gpu_timing_requested(&mut self, requested: bool) {
+        self.renderer.set_gpu_timing_requested(requested);
     }
 
     /// Actual configured presentation mode, for native performance receipts.

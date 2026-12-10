@@ -451,6 +451,9 @@ pub fn nearest_target(
         let Some(entry) = target_entry(origin, unit_direction, item, doors) else {
             continue;
         };
+        if !best.is_none_or(|(_, best_entry)| entry < best_entry) {
+            continue;
+        }
         if occluded_before(
             origin,
             unit_direction,
@@ -466,9 +469,7 @@ pub fn nearest_target(
         ) {
             continue;
         }
-        if best.is_none_or(|(_, best_entry)| entry < best_entry) {
-            best = Some((index, entry));
-        }
+        best = Some((index, entry));
     }
     best.map(|(index, _)| index)
 }
@@ -553,6 +554,19 @@ pub fn nearest_target_indexed(
     walls: &[WallAabb],
     doors: &[DoorCollider],
 ) -> Option<usize> {
+    nearest_target_hit_indexed(origin, direction, items, index, walls, doors).map(|(item, _)| item)
+}
+
+/// The selected target and its exact surface entry on the same live ray.
+#[must_use]
+pub(crate) fn nearest_target_hit_indexed(
+    origin: Vec3,
+    direction: Vec3,
+    items: &[Interactable],
+    index: &crate::engine::collision_index::CollisionIndex,
+    walls: &[WallAabb],
+    doors: &[DoorCollider],
+) -> Option<(usize, f32)> {
     if items.is_empty() || !origin.is_finite() {
         return None;
     }
@@ -565,6 +579,9 @@ pub fn nearest_target_indexed(
         let Some(entry) = target_entry(origin, unit_direction, item, doors) else {
             continue;
         };
+        if !best.is_none_or(|(_, best_entry)| entry < best_entry) {
+            continue;
+        }
         if occluded_before_indexed(
             origin,
             unit_direction,
@@ -581,11 +598,9 @@ pub fn nearest_target_indexed(
         ) {
             continue;
         }
-        if best.is_none_or(|(_, best_entry)| entry < best_entry) {
-            best = Some((item_index, entry));
-        }
+        best = Some((item_index, entry));
     }
-    best.map(|(nearest_index, _)| nearest_index)
+    best
 }
 
 /// Self-collision exclusions and the sight margin for a target or label query.

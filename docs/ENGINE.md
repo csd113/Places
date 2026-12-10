@@ -76,6 +76,23 @@ records into movement queries. The game owns the player controller and feeds it
 engine collision and floor information. AI and scripted actors use the same
 scene rules.
 
+Interaction targeting queries current geometry in authored table order. It
+skips occlusion for hits that cannot beat an already visible target and shares
+the winning exact distance with the caller. Pickup and activation use the same
+physical occlusion ray while retaining their own eligibility rules.
+
+Shared AI refreshes its ordered target snapshot before movement and reuses
+storage for unchanged identities. AI and creature perception each read the
+current stimulus queue at their existing tick phase. Character animation and
+attached lights share the first matching frame, with sockets sampled after
+that character's pose advances.
+
+[Item physics](../src/engine/physics/mod.rs) reuses exact shape bounds for
+unchanged poses and remembers the last safe recovery sample. It still validates
+motion and publishes current trigger paths, held state and sleeping state.
+Rapier continues stepping activated bodies so contacts and moving geometry
+can wake them. Authored dormancy remains a separate state.
+
 Fitted furniture stock uses model-local boxes instead of a full placement
 envelope. The player and navigation records retain one conservative world-axis
 box per part. Dynamic and carried items use the same parts as an oriented rigid
@@ -90,6 +107,15 @@ prepares renderer-neutral geometry, material state, camera data and atmosphere.
 `Renderer` type the rest of the engine names, and
 [`src/engine/render/wgpu/`](../src/engine/render/wgpu/) owns the GPU backend.
 Game code talks to the facade, never to wgpu directly.
+
+Native GPU pass timing records on demand for the performance overlay, explicit
+native traces, and benchmarks. Closing the last consumer stops issuing queries
+and resolving new samples. Already submitted work can retire asynchronously.
+
+Movable [contact shadows](../src/engine/lighting/contact_shadows.rs) reuse
+authored floor samples for exact caster positions within the installed level.
+Room surfaces borrow the level data. Reloading clears the samples, and the
+renderer still computes footprint visibility and ranking from the current view.
 
 Visual style and texture filtering are presentation inputs to the renderer.
 The authored side is [`PresentationLocks`](../src/engine/level/mod.rs); the

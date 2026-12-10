@@ -512,25 +512,20 @@ impl FrameLoop<'_> {
         {
             return;
         }
-        let Some((index, item)) = self
-            .game
-            .interactables()
-            .index_of(target)
-            .and_then(|index| {
-                self.game
-                    .interactables()
-                    .get(index)
-                    .map(|item| (index, item))
-            })
-        else {
-            return;
-        };
-        let Some(distance) = crate::engine::interact::target_distance(
+        let interactables = self.game.interactables();
+        let Some((index, distance)) = crate::engine::interact::nearest_target_hit_indexed(
             aim.eye(),
             aim.direction(),
-            item,
+            interactables.items(),
+            self.game.collision_index(),
+            self.game.walls(),
             self.game.door_colliders(),
-        ) else {
+        )
+        .filter(|(selected, _)| {
+            interactables
+                .get(*selected)
+                .is_some_and(|item| item.id == target)
+        }) else {
             return;
         };
         let carried = self
@@ -551,19 +546,6 @@ impl FrameLoop<'_> {
             .first_body_hit_excluding(aim.eye(), aim.direction(), distance, carried)
             .is_some_and(|(_, hit)| hit < distance)
         {
-            return;
-        }
-        let reachable = crate::engine::interact::nearest_target_indexed(
-            aim.eye(),
-            aim.direction(),
-            self.game.interactables().items(),
-            self.game.collision_index(),
-            self.game.walls(),
-            self.game.door_colliders(),
-        )
-        .and_then(|selected| self.game.interactables().get(selected))
-        .is_some_and(|selected| selected.id == item.id);
-        if !reachable {
             return;
         }
         let Some(report) = self
@@ -1020,7 +1002,7 @@ impl FrameLoop<'_> {
                     sight.switch_visible(aim, slot, layout.items.values().copied())
                 });
         }
-        crate::engine::interact::nearest_target_indexed(
+        crate::engine::interact::nearest_target_hit_indexed(
             aim.eye(),
             aim.direction(),
             self.game.interactables().items(),
@@ -1028,17 +1010,13 @@ impl FrameLoop<'_> {
             self.game.walls(),
             self.game.door_colliders(),
         )
-        .and_then(|index| self.game.interactables().get(index))
-        .filter(|item| item.id == target.id)
-        .and_then(|item| {
-            crate::engine::interact::target_distance(
-                aim.eye(),
-                aim.direction(),
-                item,
-                self.game.door_colliders(),
-            )
+        .filter(|(index, _)| {
+            self.game
+                .interactables()
+                .get(*index)
+                .is_some_and(|item| item.id == target.id)
         })
-        .is_some_and(|reach| {
+        .is_some_and(|(_, reach)| {
             self.items
                 .world
                 .first_body_hit(aim.eye(), aim.direction(), reach)

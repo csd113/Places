@@ -79,6 +79,36 @@ struct PendingReadback {
     frame: FrameQueries,
 }
 
+impl PendingReadback {
+    fn decode(
+        &self,
+        buffer: &wgpu::Buffer,
+        period_ns: f32,
+        raw_trace: Option<&mut RawTrace>,
+    ) -> Result<f32, TimestampDecodeError> {
+        let bytes = u64::from(self.frame.queries).saturating_mul(u64::from(wgpu::QUERY_SIZE));
+        let mapped = buffer
+            .slice(0..bytes)
+            .get_mapped_range()
+            .map_err(|error| TimestampDecodeError::MappedRange(error.to_string()))?;
+        let decoded = decode_milliseconds(
+            &mapped,
+            self.frame.queries,
+            period_ns,
+            self.frame.empty_pairs,
+        );
+        if let Some(trace) = raw_trace {
+            trace.record(
+                &mapped,
+                &self.frame,
+                period_ns,
+                decoded.as_ref().copied().ok(),
+            );
+        }
+        decoded
+    }
+}
+
 struct PendingWrites {
     receiver: Receiver<()>,
     frame: FrameQueries,
@@ -135,6 +165,8 @@ pub struct GpuTimer {
     period_ns: f32,
     frame: u64,
     samples: u64,
+    requested: bool,
+    first_requested_frame: u64,
     status: GpuTiming,
     rejected_sample_reports: u8,
     raw_trace: Option<RawTrace>,
@@ -163,6 +195,11 @@ impl GpuTimer {
         } else {
             None
         };
+        let idle = if benchmark {
+            GpuTiming::Pending
+        } else {
+            GpuTiming::Unavailable(GpuTimingUnavailable::NotRequested)
+        };
         Self {
             slots: if unavailable.is_none() {
                 (0..READBACK_SLOTS).map(|_| Slot::new(device)).collect()
@@ -177,7 +214,9 @@ impl GpuTimer {
             period_ns,
             frame: 0,
             samples: 0,
-            status: unavailable.map_or(GpuTiming::Pending, GpuTiming::Unavailable),
+            requested: benchmark && unavailable.is_none(),
+            first_requested_frame: 0,
+            status: unavailable.map_or(idle, GpuTiming::Unavailable),
             rejected_sample_reports: 0,
             raw_trace: raw_trace_enabled.then(RawTrace::new),
         }
@@ -191,6 +230,21 @@ impl GpuTimer {
     #[must_use]
     pub const fn period_ns(&self) -> f32 {
         self.period_ns
+    }
+
+    pub const fn set_requested(&mut self, requested: bool) {
+        if self.slots.is_empty() || self.requested == requested {
+            return;
+        }
+        self.requested = requested;
+        self.status = if requested {
+            GpuTiming::Pending
+        } else {
+            // Outstanding callbacks still retire their slots safely, but can
+            // neither start another resolve nor replace a newly opened meter.
+            self.first_requested_frame = self.frame.saturating_add(1);
+            GpuTiming::Unavailable(GpuTimingUnavailable::NotRequested)
+        };
     }
 
     /// Starts timing after consuming callbacks already delivered by polling.
@@ -208,15 +262,16 @@ impl GpuTimer {
         }
         self.frame = self.frame.saturating_add(1);
         self.used_queries.set(0);
+        if !self.requested {
+            return;
+        }
         self.empty_pairs.set(0);
         self.pass_labels.set([""; MAX_PASS_LABELS]);
         self.pass_draws.set([None; MAX_PASS_LABELS]);
         // A failed sample says nothing about adapter support. A loading pass
         // may execute no vertex/fragment stages, so keep sampling supported
         // hardware and let a later complete result recover the meter.
-        if !self.slots.is_empty() {
-            self.active = self.slots.iter().position(|slot| slot.pending.is_none());
-        }
+        self.active = self.slots.iter().position(|slot| slot.pending.is_none());
     }
 
     /// Query position before encoding a pass whose draw count is not yet known.
@@ -251,6 +306,9 @@ impl GpuTimer {
     #[must_use]
     pub fn pass_writes(&self, label: &'static str) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
         let slot = self.slots.get(self.active?)?;
+        if !self.requested {
+            return None;
+        }
         let beginning = self.used_queries.get();
         let end = beginning.checked_add(1)?;
         if end >= MAX_QUERIES {
@@ -299,20 +357,22 @@ impl GpuTimer {
             return;
         }
         let receiver = completion_receiver(queue);
-        slot.pending = Some(if (pair_mask(queries) & !empty_pairs) == 0 {
-            PendingSlot::Retired(receiver)
-        } else {
-            PendingSlot::Written(PendingWrites {
-                receiver,
-                frame: FrameQueries {
-                    queries,
-                    frame: self.frame,
-                    empty_pairs,
-                    labels: self.pass_labels.get(),
-                    draws: self.pass_draws.get(),
-                },
-            })
-        });
+        slot.pending = Some(
+            if !self.requested || (pair_mask(queries) & !empty_pairs) == 0 {
+                PendingSlot::Retired(receiver)
+            } else {
+                PendingSlot::Written(PendingWrites {
+                    receiver,
+                    frame: FrameQueries {
+                        queries,
+                        frame: self.frame,
+                        empty_pairs,
+                        labels: self.pass_labels.get(),
+                        draws: self.pass_draws.get(),
+                    },
+                })
+            },
+        );
     }
 
     /// Reads ready mappings, drops each mapped view, then releases its slot.
@@ -324,6 +384,10 @@ impl GpuTimer {
             let pending = match pending_state {
                 PendingSlot::Written(written) => {
                     match written.receiver.try_recv() {
+                        Err(TryRecvError::Empty) => {}
+                        _ if written.frame.frame < self.first_requested_frame => {
+                            slot.pending = None;
+                        }
                         Ok(()) => {
                             let frame = written.frame;
                             slot.pending = Some(PendingSlot::Readback(resolve_completed(
@@ -335,7 +399,6 @@ impl GpuTimer {
                             self.status =
                                 GpuTiming::Unavailable(GpuTimingUnavailable::ReadbackFailed);
                         }
-                        Err(TryRecvError::Empty) => {}
                     }
                     continue;
                 }
@@ -348,31 +411,14 @@ impl GpuTimer {
                 }
             };
             match pending.receiver.try_recv() {
+                Err(TryRecvError::Empty) => {}
+                _ if pending.frame.frame < self.first_requested_frame => {
+                    slot.readback.unmap();
+                    slot.pending = None;
+                }
                 Ok(Ok(())) => {
-                    let bytes = u64::from(pending.frame.queries)
-                        .saturating_mul(u64::from(wgpu::QUERY_SIZE));
-                    let mapped_milliseconds = slot
-                        .readback
-                        .slice(0..bytes)
-                        .get_mapped_range()
-                        .map_err(|error| TimestampDecodeError::MappedRange(error.to_string()))
-                        .and_then(|mapped| {
-                            let decoded = decode_milliseconds(
-                                &mapped,
-                                pending.frame.queries,
-                                self.period_ns,
-                                pending.frame.empty_pairs,
-                            );
-                            if let Some(trace) = self.raw_trace.as_mut() {
-                                trace.record(
-                                    &mapped,
-                                    &pending.frame,
-                                    self.period_ns,
-                                    decoded.as_ref().copied().ok(),
-                                );
-                            }
-                            decoded
-                        });
+                    let mapped_milliseconds =
+                        pending.decode(&slot.readback, self.period_ns, self.raw_trace.as_mut());
                     let frame = pending.frame.frame;
                     let queries = pending.frame.queries;
                     slot.readback.unmap();
@@ -414,7 +460,6 @@ impl GpuTimer {
                     slot.pending = None;
                     self.status = GpuTiming::Unavailable(GpuTimingUnavailable::ReadbackFailed);
                 }
-                Err(TryRecvError::Empty) => {}
             }
         }
     }

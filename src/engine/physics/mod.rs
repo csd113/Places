@@ -19,7 +19,7 @@ pub use config::{
     BodyMotion, CompoundPart, PhysicsDef, PrimitiveShapeDef, ShapeDef, WaterPhysicsDef,
 };
 pub use contacts::{ContactHistory, ContactImpulse};
-pub(crate) use hold::{HeldPlayerContact, HeldPlayerSlide};
+pub(crate) use hold::{AimedItemAction, HeldPlayerContact, HeldPlayerSlide};
 pub(crate) use impacts::ImpactAudio;
 pub use impacts::{ImpactEvent, ImpactRelease, ReleaseIdentity, SurfaceMaterial};
 pub use recovery::{EscapeReason, RecoveryEvent, RecoveryOutcome};

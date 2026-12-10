@@ -129,7 +129,7 @@ impl Game {
     /// volume occupancy. Player and Quick Test use the same two paths.
     pub(crate) fn publish_item_observations<'a>(
         &mut self,
-        physics: &ItemWorld,
+        physics: &mut ItemWorld,
         swept: &mut Vec<crate::engine::physics::ItemTriggerBody>,
         identity: impl Fn(u64) -> Option<(&'a str, &'a str)>,
         seed: bool,
