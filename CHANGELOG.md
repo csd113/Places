@@ -308,6 +308,9 @@ outside that inventory.
 
 ### Editor, import and export
 
+- Snap wall faces to room edges and close right-angle joints without changing
+  wall thickness. Allow a wall to span adjoining rooms on the same floor and
+  stitch compatible wall sections during map compilation (#103).
 - Rename the map workflow controls to New Map, Open Map, Save Map, Build Map,
   Test Map, Play Here and Project/Export, and add Open Map Folder. For a project
   map it opens the selected source's actual parent folder, and for an opened
