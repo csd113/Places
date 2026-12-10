@@ -70,7 +70,7 @@ and linked reports retain historical implementation and validation details.
 - Add a player mannequin with eight saved colours and refine its movement and
   tool animations. On health-enabled maps the death camera and audio follow the
   ragdoll’s head. Respawn and level changes clean up the previous body.
-- Add the opt-in [Backrooms encounter lab](projects/encounter-lab) with
+- Add the opt-in [Backrooms encounter lab](maps/projects/encounter-lab) with
   independently timed zombie spawn zones and up to five crowbar-wielding robot
   companions that follow the player and fight zombies. Fallen combatants stay as
   ragdolls that the crowbar can still strike. The bound Interact key respawns the
@@ -108,11 +108,11 @@ and linked reports retain historical implementation and validation details.
   Ceiling Fan with Opal Light. Add movable PocketCHIP and PocketCHIP (upright)
   variants to the shared catalog.
 - Expand the existing Janitor / Supplies theme and project as
-  [Maintenance](projects/janitor-supplies), with a concrete service hall, stairs
+  [Maintenance](maps/projects/janitor-supplies), with a concrete service hall, stairs
   and unfinished basement linked back to the original closet. Add modular
   concrete surfaces, including spalled concrete, and retain existing Janitor
   asset IDs so authored maps still load.
-- Add the editable [Underground Mall](projects/underground-mall) project and Mall
+- Add the editable [Underground Mall](maps/projects/underground-mall) project and Mall
   catalog, with a fluorescent concourse, polished tile, glass storefronts and a
   small food court. The original Mall escalator still carries players, NPCs and
   loose props uphill to a landing 3 m higher and can be stopped or started.
@@ -381,6 +381,9 @@ outside that inventory.
 - Consolidate editable and archived map sources under `maps/`, keeping
   installed levels and test fixtures separate. Update release tooling to use
   the new paths and remove redundant Python test helpers and unused fixtures.
+- Consolidate Python packaging, publishing, and archive checks under
+  `release/tests/`. Preserve editable artwork while keeping arcade and outdoor
+  authoring images out of the packaged game and editor.
 
 - Add a GitHub-hosted application build workflow for macOS arm64 and Windows
   x64. Successful package jobs upload downloadable app ZIPs, with an optional
