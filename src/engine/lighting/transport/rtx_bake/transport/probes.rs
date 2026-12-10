@@ -6,9 +6,9 @@ use super::super::super::{
 };
 use super::super::{HardwareBackend, ProbeActivationReport, ProbeCompressionReport};
 use super::{
-    AtomicBool, Compute, ComputePass, DiffuseReport, GpuLight, GpuReceiver, Instant, Ordering,
-    Parameters, Pod, RtxBakeReport, SceneData, TransportScene, Usage, Zeroable, assign_counts,
-    buffer_binding, bytes, device, elapsed_ms, index, map_copies, transport_pipeline, vector, xyz,
+    AtomicBool, Compute, DiffuseReport, GpuLight, GpuReceiver, Instant, Ordering, Parameters, Pod,
+    RtxBakeReport, SceneData, TransportScene, Usage, Zeroable, assign_counts, buffer_binding,
+    bytes, device, elapsed_ms, index, map_copies, transport_pipeline, vector, xyz,
 };
 
 pub(in super::super::super) mod phase;
@@ -91,7 +91,7 @@ pub(in super::super::super) fn solve(
     let compute = Compute::new(
         &receivers,
         &lights,
-        ComputePass::Probe(lattice.count()),
+        lattice.count(),
         &packed,
         &geometry,
         report,
@@ -197,6 +197,7 @@ fn dispatch_probes(
             index(PROBE_BAKE_RAYS)?,
             schedule.first,
         ];
+        params.window = [schedule.first, 0, 0, 0];
         let wait_started = Instant::now();
         let submission = compute.dispatch(params, group)?;
         device::wait(&compute.device, submission)?;
@@ -438,15 +439,13 @@ fn activation_report(
 
 fn compress_fields(
     compute: &Compute,
-    first: usize,
+    _first: usize,
     count: u32,
 ) -> Result<(Vec<CompressedProbePair>, ProbeCompressionReport), String> {
     let started = Instant::now();
     let count_usize = usize::try_from(count).map_err(|error| error.to_string())?;
-    let end = first
-        .checked_add(count_usize)
-        .ok_or("GPU probe range overflow")?;
-    let input_bytes = bytes::<GpuLight>(end);
+    let first = 0_usize;
+    let input_bytes = bytes::<GpuLight>(count_usize);
     let groups = count.div_ceil(COMPRESSION_WORKGROUP_SIZE);
     if count == 0
         || input_bytes > compute.total.size()

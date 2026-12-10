@@ -10,7 +10,8 @@ use wgpu::{BufferUsages as Usage, util::DeviceExt as _};
 
 use super::super::{
     Accumulator, AtomicBool, LightFalloff, RadianceCache, SolveOptions, TransportReceiver,
-    TransportScene, WaterShape, hemisphere_sequence, patch_normal, surface_gather_rotation,
+    TransportScene, WaterShape, add_scaled, hemisphere_sequence, patch_normal,
+    surface_gather_rotation,
 };
 use super::{DiffuseReport, RtxBakeReport, device};
 
@@ -26,6 +27,8 @@ pub(super) mod wall_shadows;
 const RECEIVERS_PER_DISPATCH: u32 = 4_096;
 const MAX_QUEUED_RECEIVERS: usize = 16_384;
 const DIRECTIONS_PER_ORDER: usize = super::super::MAX_BOUNCE_RAYS;
+const LIGHT_UPLOAD_CHUNK: usize = 262_144;
+const READBACK_TILE: usize = 262_144;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -113,6 +116,7 @@ struct Parameters {
     selected: [u32; 4],
     recovery: [u32; 4],
     materials: [u32; 4],
+    window: [u32; 4],
 }
 
 #[derive(Default)]
@@ -431,12 +435,6 @@ struct Compute {
     failed: Arc<AtomicBool>,
 }
 
-#[derive(Clone, Copy)]
-enum ComputePass {
-    Bounce,
-    Probe(usize),
-}
-
 fn bytes<T: Pod>(count: usize) -> u64 {
     u64::try_from(count.saturating_mul(std::mem::size_of::<T>())).unwrap_or(u64::MAX)
 }
@@ -466,24 +464,16 @@ fn order_groups(
     layout: &wgpu::BindGroupLayout,
     shared: &[wgpu::BindGroupEntry<'_>],
     activation: Option<&wgpu::Buffer>,
-    initial_light: &[GpuLight],
-    light_bytes: u64,
-) -> ([wgpu::BindGroup; 2], wgpu::Buffer) {
-    let first = upload(
-        gpu,
-        "Previous transport light",
-        initial_light,
-        Usage::STORAGE,
-    );
-    let auxiliary = device::storage(
-        gpu,
-        light_bytes,
-        "Next transport light",
-        Usage::STORAGE | Usage::COPY_SRC,
-    );
-    let groups = [[&first, &auxiliary], [&auxiliary, &first]].map(|[read, write]| {
+    first: &wgpu::Buffer,
+    auxiliary: &wgpu::Buffer,
+    total: Option<&wgpu::Buffer>,
+) -> [wgpu::BindGroup; 2] {
+    [[first, auxiliary], [auxiliary, first]].map(|[read, write]| {
         let mut entries = shared.to_vec();
         entries.extend([buffer_binding(3, read), buffer_binding(4, write)]);
+        if let Some(buffer) = total {
+            entries.push(buffer_binding(7, buffer));
+        }
         if let Some(buffer) = activation {
             entries.push(buffer_binding(11, buffer));
         }
@@ -492,8 +482,7 @@ fn order_groups(
             layout,
             entries: &entries,
         })
-    });
-    (groups, auxiliary)
+    })
 }
 
 fn pipeline_and_acceleration(
@@ -534,10 +523,14 @@ fn transport_pipeline(
 }
 
 impl Compute {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one probe setup with explicit Full memory admission"
+    )]
     fn new(
         prepared: &[GpuReceiver],
         initial_light: &[GpuLight],
-        pass: ComputePass,
+        probes: usize,
         packed: &SceneData,
         geometry: &materials::MaterialGeometry<'_>,
         report: &mut RtxBakeReport,
@@ -545,22 +538,21 @@ impl Compute {
         let (device, queue, failed) = device::open_device(report)?;
         let count = prepared.len();
         let light_bytes = bytes::<GpuLight>(count);
-        let (entry, activation_bytes) = match pass {
-            ComputePass::Bounce => ("bounce", 0),
-            ComputePass::Probe(probes) => ("probe", bytes::<[f32; 4]>(probes)),
-        };
-        device::check_storage(
+        let probe_bytes = bytes::<GpuLight>(probes);
+        let entry = "probe";
+        let activation_bytes = bytes::<[f32; 4]>(probes);
+        device::check_storage_full(
             &device,
             entry,
             &[
                 ("receivers", bytes::<GpuReceiver>(count)),
                 ("scene", bytes::<[f32; 4]>(packed.0.len())),
                 ("previous order", light_bytes),
-                ("next order", light_bytes),
-                ("accumulated light", light_bytes),
+                ("next order", probe_bytes),
+                ("accumulated light", probe_bytes),
                 ("probe activation", activation_bytes),
             ],
-            light_bytes,
+            0,
         )?;
         let (pipeline, acceleration) = pipeline_and_acceleration(&device, &queue, geometry, entry)?;
         let memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -580,10 +572,25 @@ impl Compute {
             &packed.0,
             Usage::STORAGE | Usage::COPY_DST,
         );
+        let first = upload(
+            &device,
+            "Previous transport light",
+            initial_light,
+            Usage::STORAGE,
+        );
+        let auxiliary = device::storage(
+            &device,
+            probe_bytes,
+            "Next transport light",
+            Usage::STORAGE | Usage::COPY_SRC,
+        );
+        let probe_initial = initial_light
+            .get(initial_light.len().saturating_sub(probes)..)
+            .unwrap_or_default();
         let total = upload(
             &device,
             "Transport accumulated light",
-            initial_light,
+            probe_initial,
             Usage::STORAGE | Usage::COPY_SRC,
         );
         let params = device::storage(
@@ -598,7 +605,7 @@ impl Compute {
             "Transport hardware counts",
             Usage::STORAGE | Usage::COPY_SRC,
         );
-        let (groups, auxiliary) = order_groups(
+        let groups = order_groups(
             &device,
             &pipeline.get_bind_group_layout(0),
             &[
@@ -610,11 +617,11 @@ impl Compute {
                 buffer_binding(2, &scene),
                 buffer_binding(5, &params),
                 buffer_binding(6, &counters),
-                buffer_binding(7, &total),
             ],
             probe_activation.as_ref(),
-            initial_light,
-            light_bytes,
+            &first,
+            &auxiliary,
+            Some(&total),
         );
         let validation_error = pollster::block_on(bindings_scope.pop());
         let memory_error = pollster::block_on(memory_scope.pop());
@@ -664,6 +671,249 @@ impl Compute {
 
     fn download<T: Pod>(&self, source: &wgpu::Buffer) -> Result<Vec<T>, String> {
         download(&self.device, &self.queue, source, source.size())
+    }
+}
+
+/// Windowed diffuse bounce transport.
+///
+/// The receiver rows are uploaded in bounded windows, but the previous/next
+/// light fields stay global. Every window of one bounce order is finished
+/// before the next order starts, so a receiver's cache lookup always sees the
+/// complete scene-wide previous field. Only the current pass is read back and
+/// summed into the CPU accumulator, which removes the fourth full light field
+/// from peak device storage.
+struct Bounce {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    pipeline: wgpu::ComputePipeline,
+    groups: [wgpu::BindGroup; 2],
+    params: wgpu::Buffer,
+    scene: wgpu::Buffer,
+    first: wgpu::Buffer,
+    auxiliary: wgpu::Buffer,
+    counters: wgpu::Buffer,
+    failed: Arc<AtomicBool>,
+}
+
+impl Bounce {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one Full transport setup with explicit memory admission"
+    )]
+    fn new(
+        input: &DiffuseInput<'_>,
+        packed: &SceneData,
+        geometry: &materials::MaterialGeometry<'_>,
+        report: &mut RtxBakeReport,
+    ) -> Result<Self, String> {
+        let (device, queue, failed) = device::open_device(report)?;
+        let count = input.receivers.len();
+        let light_bytes = bytes::<GpuLight>(count);
+        let scene_bytes = bytes::<[f32; 4]>(packed.0.len());
+        let receiver_bytes = bytes::<GpuReceiver>(count);
+        let tile_bytes = bytes::<GpuLight>(READBACK_TILE.min(count.max(1)));
+        device::check_storage_full(
+            &device,
+            "bounce",
+            &[
+                ("receivers", receiver_bytes),
+                ("scene", scene_bytes),
+                ("previous order", light_bytes),
+                ("next order", light_bytes),
+            ],
+            tile_bytes,
+        )?;
+        crate::engine::logging::info(format_args!(
+            "[bake-rtx-capacity] receivers={count} receiver_bytes={receiver_bytes} previous_bytes={light_bytes} next_bytes={light_bytes} readback_tile_bytes={tile_bytes} original_layout_bytes={} capacity_layout_bytes={}",
+            bytes::<GpuReceiver>(count).saturating_add(light_bytes.saturating_mul(4)),
+            receiver_bytes
+                .saturating_add(light_bytes.saturating_mul(2))
+                .saturating_add(scene_bytes)
+                .saturating_add(tile_bytes),
+        ));
+        let (pipeline, acceleration) =
+            pipeline_and_acceleration(&device, &queue, geometry, "bounce")?;
+        let memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let bindings_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let first = device::storage(
+            &device,
+            light_bytes,
+            "Previous transport light",
+            Usage::STORAGE | Usage::COPY_SRC | Usage::COPY_DST,
+        );
+        write_light_chunks(&queue, &first, input.direct);
+        let auxiliary = device::storage(
+            &device,
+            light_bytes,
+            "Next transport light",
+            Usage::STORAGE | Usage::COPY_SRC,
+        );
+        let receivers = device::storage(
+            &device,
+            receiver_bytes,
+            "Transport receivers",
+            Usage::STORAGE | Usage::COPY_DST,
+        );
+        write_receiver_chunks(&queue, &receivers, input.receivers);
+        let scene = upload(
+            &device,
+            "Transport scene data",
+            &packed.0,
+            Usage::STORAGE | Usage::COPY_DST,
+        );
+        let params = device::storage(
+            &device,
+            bytes::<Parameters>(1),
+            "Transport parameters",
+            Usage::UNIFORM | Usage::COPY_DST,
+        );
+        let counters = device::storage(
+            &device,
+            bytes::<u32>(9),
+            "Transport hardware counts",
+            Usage::STORAGE | Usage::COPY_SRC,
+        );
+        let groups = order_groups(
+            &device,
+            &pipeline.get_bind_group_layout(0),
+            &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: acceleration.as_binding(),
+                },
+                buffer_binding(1, &receivers),
+                buffer_binding(2, &scene),
+                buffer_binding(5, &params),
+                buffer_binding(6, &counters),
+            ],
+            None,
+            &first,
+            &auxiliary,
+            None,
+        );
+        let validation_error = pollster::block_on(bindings_scope.pop());
+        let memory_error = pollster::block_on(memory_scope.pop());
+        if let Some(error) = validation_error.or(memory_error) {
+            return Err(error.to_string());
+        }
+        Ok(Self {
+            device,
+            queue,
+            pipeline,
+            groups,
+            params,
+            scene,
+            first,
+            auxiliary,
+            counters,
+            failed,
+        })
+    }
+
+    fn dispatch(
+        &self,
+        params: &Parameters,
+        group: &wgpu::BindGroup,
+    ) -> Result<wgpu::SubmissionIndex, String> {
+        self.queue
+            .write_buffer(&self.params, 0, bytemuck::bytes_of(params));
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, group, &[]);
+            let [_, count, _, _] = params.dispatch;
+            pass.dispatch_workgroups(count, 1, 1);
+        }
+        let submission = self.queue.submit(Some(encoder.finish()));
+        if self.failed.load(Ordering::Relaxed) {
+            return Err("GPU device failed during diffuse transport".into());
+        }
+        Ok(submission)
+    }
+
+    fn readback_accumulate(
+        &self,
+        source: &wgpu::Buffer,
+        result: &mut [Accumulator],
+    ) -> Result<f64, String> {
+        let started = Instant::now();
+        let count = result.len();
+        let tile = READBACK_TILE.min(count.max(1));
+        let tile_bytes = bytes::<GpuLight>(tile);
+        let readback = device::storage(
+            &self.device,
+            tile_bytes,
+            "Transport bounce readback",
+            Usage::MAP_READ | Usage::COPY_DST,
+        );
+        let mut done = 0_usize;
+        while done < count {
+            let rows = count.saturating_sub(done).min(tile);
+            let copy_bytes = bytes::<GpuLight>(rows);
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            encoder.copy_buffer_to_buffer(
+                source,
+                bytes::<GpuLight>(done),
+                &readback,
+                0,
+                copy_bytes,
+            );
+            let submission = self.queue.submit(Some(encoder.finish()));
+            let slice = readback.slice(..copy_bytes);
+            let (sent, received) = mpsc::sync_channel(1);
+            slice.map_async(wgpu::MapMode::Read, move |mapped| {
+                let _sent = sent.send(mapped);
+            });
+            device::wait(&self.device, submission)?;
+            received
+                .try_recv()
+                .map_err(|error| error.to_string())?
+                .map_err(|error| error.to_string())?;
+            let mapped = slice
+                .get_mapped_range()
+                .map_err(|error| error.to_string())?;
+            let values = bytemuck::try_cast_slice::<u8, GpuLight>(&mapped)
+                .map_err(|error| error.to_string())?;
+            for (slot, packed) in result
+                .get_mut(done..done.saturating_add(rows))
+                .ok_or("bounce readback destination is short")?
+                .iter_mut()
+                .zip(values)
+            {
+                add_scaled(slot, &Accumulator::from(*packed), 1.0);
+            }
+            drop(mapped);
+            readback.unmap();
+            done = done.saturating_add(rows);
+        }
+        Ok(elapsed_ms(started))
+    }
+}
+
+fn write_light_chunks(queue: &wgpu::Queue, target: &wgpu::Buffer, values: &[Accumulator]) {
+    let mut packed = Vec::with_capacity(LIGHT_UPLOAD_CHUNK.min(values.len()));
+    let mut offset = 0_u64;
+    for chunk in values.chunks(LIGHT_UPLOAD_CHUNK) {
+        packed.clear();
+        packed.extend(chunk.iter().map(GpuLight::from));
+        queue.write_buffer(target, offset, bytemuck::cast_slice(&packed));
+        offset = offset.saturating_add(bytes::<GpuLight>(packed.len()));
+    }
+}
+
+fn write_receiver_chunks(queue: &wgpu::Queue, target: &wgpu::Buffer, values: &[TransportReceiver]) {
+    let mut packed = Vec::with_capacity(LIGHT_UPLOAD_CHUNK.min(values.len()));
+    let mut offset = 0_u64;
+    for chunk in values.chunks(LIGHT_UPLOAD_CHUNK) {
+        packed.clear();
+        packed.extend(chunk.iter().map(GpuReceiver::from));
+        queue.write_buffer(target, offset, bytemuck::cast_slice(&packed));
+        offset = offset.saturating_add(bytes::<GpuReceiver>(packed.len()));
     }
 }
 
@@ -776,28 +1026,15 @@ pub(in super::super) fn diffuse(
     let receiver_count = input.receivers.len();
     let count = index(receiver_count)?;
     let samples = input.options.gather_samples.clamp(1, DIRECTIONS_PER_ORDER);
-    let receivers = input
-        .receivers
-        .iter()
-        .map(GpuReceiver::from)
-        .collect::<Vec<_>>();
-    let direct = input.direct.iter().map(GpuLight::from).collect::<Vec<_>>();
-    let compute = Compute::new(
-        &receivers,
-        &direct,
-        ComputePass::Bounce,
-        &packed,
-        &geometry,
-        report,
-    )?;
-    drop((receivers, direct, packed, geometry));
+    let bounce = Bounce::new(input, &packed, &geometry, report)?;
+    drop((packed, geometry));
     let mut stats = DiffuseReport {
         setup_ms: elapsed_ms(setup),
         ..DiffuseReport::default()
     };
-    let mut queued_receivers = 0_usize;
+    let mut result = input.direct.to_vec();
     let mut last_submission = None;
-    let [even, odd] = &compute.groups;
+    let mut readback_ms = 0.0_f64;
     for order in 0..input.options.bounces {
         crate::engine::progress::stage(format!("RTX diffuse bounce {}", order.saturating_add(1)));
         let started = Instant::now();
@@ -806,10 +1043,14 @@ pub(in super::super) fn diffuse(
             .map(|v| vector(v, 0.0))
             .collect::<Vec<_>>();
         let offset = u64::from(direction_start).saturating_mul(bytes::<[f32; 4]>(1));
-        compute
+        bounce
             .queue
-            .write_buffer(&compute.scene, offset, bytemuck::cast_slice(&directions));
-        let group = if order % 2 == 0 { even } else { odd };
+            .write_buffer(&bounce.scene, offset, bytemuck::cast_slice(&directions));
+        let group = bounce
+            .groups
+            .get(usize::from(order % 2))
+            .ok_or("missing bounce bind group")?;
+        let mut queued_receivers = 0_usize;
         for start in (0..count).step_by(usize::try_from(RECEIVERS_PER_DISPATCH).unwrap_or(1024)) {
             if input
                 .cancel
@@ -822,36 +1063,39 @@ pub(in super::super) fn diffuse(
             }
             let rows = count.saturating_sub(start).min(RECEIVERS_PER_DISPATCH);
             params.dispatch = [start, rows, index(samples)?, u32::from(order)];
-            last_submission = Some(compute.dispatch(&params, group)?);
+            last_submission = Some(bounce.dispatch(&params, group)?);
             queued_receivers =
                 queued_receivers.saturating_add(usize::try_from(rows).unwrap_or(usize::MAX));
             if queued_receivers >= MAX_QUEUED_RECEIVERS
                 && let Some(submission) = last_submission.take()
             {
-                device::wait(&compute.device, submission)?;
+                device::wait(&bounce.device, submission)?;
                 queued_receivers = 0;
-                if compute.failed.load(Ordering::Relaxed) {
+                if bounce.failed.load(Ordering::Relaxed) {
                     return Err("GPU device failed during diffuse transport".into());
                 }
             }
         }
+        if let Some(submission) = last_submission.take() {
+            device::wait(&bounce.device, submission)?;
+            if bounce.failed.load(Ordering::Relaxed) {
+                return Err("GPU device failed during diffuse transport".into());
+            }
+        }
+        let output = if order % 2 == 0 {
+            &bounce.auxiliary
+        } else {
+            &bounce.first
+        };
+        readback_ms += bounce.readback_accumulate(output, &mut result)?;
         stats.dispatch_ms += elapsed_ms(started);
     }
-    let wait_started = Instant::now();
-    if let Some(submission) = last_submission.take() {
-        device::wait(&compute.device, submission)?;
-    }
-    stats.dispatch_ms += elapsed_ms(wait_started);
-    if compute.failed.load(Ordering::Relaxed) {
-        return Err("GPU device failed during diffuse transport".into());
-    }
-    let readback = Instant::now();
-    let result = compute
-        .download::<GpuLight>(&compute.total)?
-        .into_iter()
-        .map(Accumulator::from)
-        .collect::<Vec<_>>();
-    let counters = compute.download::<u32>(&compute.counters)?;
+    let counters = download(
+        &bounce.device,
+        &bounce.queue,
+        &bounce.counters,
+        bounce.counters.size(),
+    )?;
     assign_counts(&counters, &mut stats)?;
     let expected_rows = u64::from(count).saturating_mul(u64::from(input.options.bounces));
     if counters.get(8).copied().map(u64::from) != Some(expected_rows) {
@@ -863,7 +1107,7 @@ pub(in super::super) fn diffuse(
     stats.receiver_rays = receiver_count
         .saturating_mul(samples)
         .saturating_mul(usize::from(input.options.bounces));
-    stats.readback_ms = elapsed_ms(readback);
+    stats.readback_ms = readback_ms;
     if stats.gpu_rays == 0
         || stats.gpu_rays != stats.hits.saturating_add(stats.misses)
         || result.len() != receiver_count
