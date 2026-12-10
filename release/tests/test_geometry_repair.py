@@ -22,7 +22,7 @@ import unittest
 from release.curated_maps import environment_source
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.abspath(os.path.join(TEST_DIR, ".."))
+ROOT = os.path.abspath(os.path.join(TEST_DIR, "..", ".."))
 REPAIR_TOOL = os.path.join(ROOT, "src", "map_compiler", "geometry_check", "repair_alignment.py")
 FIXTURES = os.path.join(ROOT, "tests", "fixtures", "levels", "repair")
 DEMO = str(environment_source('home', Path(ROOT)))
