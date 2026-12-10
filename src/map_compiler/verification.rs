@@ -170,6 +170,7 @@ impl Verification<'_> {
         let mut warnings = Vec::new();
         let catalog = self.assets.catalog();
         super::prepare_level(&mut level, catalog.assets(), None);
+        let _stitched_sections = super::source::stitch_wall_sections(&mut level);
         crate::engine::project::validate_level_assets(&level, catalog.assets())?;
         let dependencies = collect_dependencies(&level, self.assets, &mut warnings)?;
         validate_appearance_textures(&level, catalog, self.assets.root())?;

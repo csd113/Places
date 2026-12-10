@@ -839,6 +839,27 @@ impl App {
         } else {
             pose.position[0] += snap(at[0] - drag.anchor[0]);
             pose.position[2] += snap(at[2] - drag.anchor[2]);
+            if self.view.snap
+                && let Some(doc) = &self.document
+            {
+                pose = super::document::wall_edit::snap_wall_pose_to_floor_edge(
+                    doc.level(),
+                    pose,
+                    self.step,
+                );
+            }
+        }
+        if let (Some(end), Some(doc), ObjectId::Wall(index)) =
+            (drag.endpoint, &self.document, drag.id)
+            && self.view.snap
+        {
+            pose = super::document::wall_edit::snap_wall_endpoint_to_neighbour(
+                doc.level(),
+                index,
+                pose,
+                end,
+                self.step.max(0.2) * 0.75,
+            );
         }
         let ObjectId::Wall(index) = drag.id else {
             return;

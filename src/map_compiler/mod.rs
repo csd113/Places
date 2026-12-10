@@ -1192,6 +1192,7 @@ fn admit_build_level(
         return Err("This map requires Full lighting; include full in --variants".into());
     }
     prepare_level(level, catalog.assets(), None);
+    let _stitched_sections = source::stitch_wall_sections(level);
     crate::engine::project::validate_level_assets(level, catalog.assets())?;
     if let Some(issue) = crate::engine::structure::clearances(level).first() {
         return Err(format!(

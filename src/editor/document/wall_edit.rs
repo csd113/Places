@@ -90,6 +90,328 @@ pub fn endpoints(wall: &WallDef) -> [[f32; 3]; 2] {
 fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.015
 }
+
+/// Basic-mode wall thickness, in metres.
+const WALL_DEFAULT_THICKNESS_M: f32 = 0.2;
+/// Floor edge tolerance when deciding that a drawn wall lies on a room edge.
+const WALL_EDGE_EPS_M: f32 = 1.0e-3;
+/// Endpoint tolerance for an intended right-angle wall joint.
+const WALL_JOINT_EPS_M: f32 = 1.0e-3;
+
+fn wall_length_span(wall: &WallDef) -> (f32, f32) {
+    match wall.axis() {
+        WallAxis::X => (
+            wall.x.min(wall.x + wall.width),
+            wall.x.max(wall.x + wall.width),
+        ),
+        WallAxis::Z => (
+            wall.z.min(wall.z + wall.depth),
+            wall.z.max(wall.z + wall.depth),
+        ),
+    }
+}
+
+fn wall_thickness_span(wall: &WallDef) -> (f32, f32) {
+    match wall.axis() {
+        WallAxis::X => (
+            wall.z.min(wall.z + wall.depth),
+            wall.z.max(wall.z + wall.depth),
+        ),
+        WallAxis::Z => (
+            wall.x.min(wall.x + wall.width),
+            wall.x.max(wall.x + wall.width),
+        ),
+    }
+}
+
+fn set_wall_length_span(wall: &mut WallDef, low: f32, high: f32) {
+    match wall.axis() {
+        WallAxis::X => {
+            wall.x = low;
+            wall.width = high - low;
+        }
+        WallAxis::Z => {
+            wall.z = low;
+            wall.depth = high - low;
+        }
+    }
+}
+
+/// Extends a wall end across a perpendicular wall it meets. A Basic-mode L
+/// corner otherwise keeps the two centreline rectangles and leaves the outer
+/// square open. Only an end that already reaches the other wall's solid is
+/// extended, so authored gaps remain gaps.
+fn extend_wall_to_perpendicular_joints(level: &LevelDef, wall: &mut WallDef, skip: Option<usize>) {
+    let axis = wall.axis();
+    let (mut low, mut high) = wall_length_span(wall);
+    let (own_low, own_high) = wall_thickness_span(wall);
+    let mut changed = false;
+    for (index, other) in level.walls.iter().enumerate() {
+        if Some(index) == skip || other.axis() == axis || !near(other.y, wall.y) {
+            continue;
+        }
+        let (other_low, other_high) = wall_length_span(other);
+        let (other_thickness_low, other_thickness_high) = wall_thickness_span(other);
+        let reaches_other = |at: f32| {
+            at >= other_thickness_low - WALL_JOINT_EPS_M
+                && at <= other_thickness_high + WALL_JOINT_EPS_M
+        };
+        let other_meets_own_thickness = (other_low >= own_low - WALL_JOINT_EPS_M
+            && other_low <= own_high + WALL_JOINT_EPS_M)
+            || (other_high >= own_low - WALL_JOINT_EPS_M
+                && other_high <= own_high + WALL_JOINT_EPS_M);
+        if !other_meets_own_thickness {
+            continue;
+        }
+        if reaches_other(low) && other_thickness_low < low {
+            low = other_thickness_low;
+            changed = true;
+        }
+        if reaches_other(high) && other_thickness_high > high {
+            high = other_thickness_high;
+            changed = true;
+        }
+    }
+    if changed {
+        set_wall_length_span(wall, low, high);
+    }
+}
+
+/// The rooms whose floors form one continuous run under an axis-aligned wall
+/// line. Endpoints may lie in different adjoining rooms.
+fn wall_floor_run(
+    level: &LevelDef,
+    start: [f32; 3],
+    end: [f32; 3],
+    along_x: bool,
+) -> Result<Vec<usize>, String> {
+    let floor = start[1];
+    let (span_low, span_high) = if along_x {
+        (start[0].min(end[0]), start[0].max(end[0]))
+    } else {
+        (start[2].min(end[2]), start[2].max(end[2]))
+    };
+    let cross = if along_x { start[2] } else { start[0] };
+    let mut runs: Vec<(f32, f32, usize)> = Vec::new();
+    for (index, room) in level.rooms.iter().enumerate() {
+        let (x0, x1, z0, z1) = room.bounds();
+        let (room_low, room_high, across) = if along_x {
+            (x0, x1, (z0, z1))
+        } else {
+            (z0, z1, (x0, x1))
+        };
+        if !near(room.floor_y, floor)
+            || cross < across.0 - WALL_EDGE_EPS_M
+            || cross > across.1 + WALL_EDGE_EPS_M
+        {
+            continue;
+        }
+        let low = span_low.max(room_low);
+        let high = span_high.min(room_high);
+        if high - low > WALL_EDGE_EPS_M {
+            runs.push((low, high, index));
+        }
+    }
+    runs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut covered = span_low;
+    let mut floor_rooms = Vec::new();
+    for (low, high, index) in runs {
+        if low > covered + WALL_EDGE_EPS_M {
+            break;
+        }
+        covered = covered.max(high);
+        floor_rooms.push(index);
+        if covered >= span_high - WALL_EDGE_EPS_M {
+            return Ok(floor_rooms);
+        }
+    }
+    Err("Keep the wall on continuous room floor; create or extend the rooms first".into())
+}
+
+/// Snaps the nearest wall face to a nearby room floor edge while the author
+/// drags the body. The body keeps its current side of the wall centreline, so
+/// an outward perimeter wall stays outward and a centred legacy wall settles
+/// inward instead of gaining a half-thickness overhang.
+pub(in crate::editor) fn snap_wall_pose_to_floor_edge(
+    level: &LevelDef,
+    mut pose: Transform,
+    step: f32,
+) -> Transform {
+    let axis = WallAxis::of(pose.size[0].abs(), pose.size[2].abs());
+    let (length_low, length_high, across_low, across_high) = match axis {
+        WallAxis::X => (
+            pose.position[0],
+            pose.position[0] + pose.size[0],
+            pose.position[2],
+            pose.position[2] + pose.size[2],
+        ),
+        WallAxis::Z => (
+            pose.position[2],
+            pose.position[2] + pose.size[2],
+            pose.position[0],
+            pose.position[0] + pose.size[0],
+        ),
+    };
+    let center = f32::midpoint(across_low, across_high);
+    let threshold = (step * 0.5).max(WALL_DEFAULT_THICKNESS_M.mul_add(0.5, 0.01));
+    let mut best: Option<(f32, f32)> = None;
+    for room in &level.rooms {
+        if !near(room.floor_y, pose.position[1]) {
+            continue;
+        }
+        let (x0, x1, z0, z1) = room.bounds();
+        let (room_low, room_high, edge_low, edge_high) = match axis {
+            WallAxis::X => (x0, x1, z0, z1),
+            WallAxis::Z => (z0, z1, x0, x1),
+        };
+        if length_high <= room_low + WALL_EDGE_EPS_M || length_low >= room_high - WALL_EDGE_EPS_M {
+            continue;
+        }
+        for (edge, low_edge) in [(edge_low, true), (edge_high, false)] {
+            let (face, delta) = if (center - edge).abs() <= WALL_EDGE_EPS_M {
+                if low_edge {
+                    (across_low, edge - across_low)
+                } else {
+                    (across_high, edge - across_high)
+                }
+            } else if center > edge {
+                (across_low, edge - across_low)
+            } else {
+                (across_high, edge - across_high)
+            };
+            let distance = (face - edge).abs();
+            if distance <= threshold
+                && best.is_none_or(|(best_distance, _)| distance < best_distance)
+            {
+                best = Some((distance, delta));
+            }
+        }
+    }
+    if let Some((_, delta)) = best {
+        match axis {
+            WallAxis::X => pose.position[2] += delta,
+            WallAxis::Z => pose.position[0] += delta,
+        }
+    }
+    pose
+}
+
+/// Snaps a dragged wall endpoint to a nearby perpendicular wall endpoint. The
+/// wall keeps its other endpoint fixed; the joint extension then reaches the
+/// other wall's far face.
+pub(in crate::editor) fn snap_wall_endpoint_to_neighbour(
+    level: &LevelDef,
+    index: usize,
+    mut pose: Transform,
+    end: bool,
+    threshold: f32,
+) -> Transform {
+    let axis = WallAxis::of(pose.size[0].abs(), pose.size[2].abs());
+    let (moved, across) = match axis {
+        WallAxis::X => (
+            if end {
+                pose.position[0] + pose.size[0]
+            } else {
+                pose.position[0]
+            },
+            pose.size[2].mul_add(0.5, pose.position[2]),
+        ),
+        WallAxis::Z => (
+            if end {
+                pose.position[2] + pose.size[2]
+            } else {
+                pose.position[2]
+            },
+            pose.size[0].mul_add(0.5, pose.position[0]),
+        ),
+    };
+    let mut best: Option<(f32, f32)> = None;
+    for (other_index, wall) in level.walls.iter().enumerate() {
+        if other_index == index || !near(wall.y, pose.position[1]) {
+            continue;
+        }
+        for endpoint in endpoints(wall) {
+            let [x, _, z] = endpoint;
+            let (other_length, other_across) = match axis {
+                WallAxis::X => (x, z),
+                WallAxis::Z => (z, x),
+            };
+            let distance = (other_length - moved).hypot(other_across - across);
+            if distance <= threshold
+                && best.is_none_or(|(best_distance, _)| distance < best_distance)
+            {
+                best = Some((distance, other_length));
+            }
+        }
+    }
+    let Some((_, target)) = best else {
+        return pose;
+    };
+    match axis {
+        WallAxis::X => {
+            let fixed = if end {
+                pose.position[0]
+            } else {
+                pose.position[0] + pose.size[0]
+            };
+            let low = fixed.min(target);
+            let high = fixed.max(target);
+            if high - low > 0.5 {
+                pose.position[0] = low;
+                pose.size[0] = high - low;
+            }
+        }
+        WallAxis::Z => {
+            let fixed = if end {
+                pose.position[2]
+            } else {
+                pose.position[2] + pose.size[2]
+            };
+            let low = fixed.min(target);
+            let high = fixed.max(target);
+            if high - low > 0.5 {
+                pose.position[2] = low;
+                pose.size[2] = high - low;
+            }
+        }
+    }
+    pose
+}
+
+/// Which side of a snapped floor edge the wall body should occupy. `true`
+/// means the edge is the wall's minimum thickness face (the body extends in
+/// +X/+Z); `false` means it is the maximum face. Conflicting shared-boundary
+/// rooms fall back to a centred wall instead of guessing.
+fn wall_edge_body_side(
+    level: &LevelDef,
+    rooms: &[usize],
+    cross: f32,
+    along_x: bool,
+) -> Option<bool> {
+    let mut side = None;
+    for index in rooms {
+        let Some(room) = level.rooms.get(*index) else {
+            continue;
+        };
+        let (x0, x1, z0, z1) = room.bounds();
+        let (low, high) = if along_x { (z0, z1) } else { (x0, x1) };
+        let edge_side = if (cross - low).abs() <= WALL_EDGE_EPS_M {
+            Some(true)
+        } else if (cross - high).abs() <= WALL_EDGE_EPS_M {
+            Some(false)
+        } else {
+            None
+        };
+        let Some(resolved_side) = edge_side else {
+            continue;
+        };
+        if side.is_some_and(|previous| previous != resolved_side) {
+            return None;
+        }
+        side = Some(resolved_side);
+    }
+    side
+}
 fn attached(wall: &WallDef, x: f32, z: f32) -> bool {
     x >= wall.x - 0.2
         && x <= wall.x + wall.width + 0.2
@@ -270,46 +592,64 @@ impl Document {
             return Err("Wall segments are limited to 100m".into());
         }
         let along_x = dx >= dz;
-        let x = if along_x {
-            start[0].min(end[0])
-        } else {
-            start[0] - 0.1
-        };
-        let z = if along_x {
-            start[2] - 0.1
-        } else {
-            start[2].min(end[2])
-        };
         let floor = start[1];
-        let mid = [
-            f32::midpoint(start[0], end[0]),
-            f32::midpoint(start[2], end[2]),
-        ];
-        let _room = self
-            .level()
-            .rooms
-            .iter()
-            .find(|r| {
-                let (left, right, front, back) = r.bounds();
-                mid[0] >= left
-                    && mid[0] <= right
-                    && mid[1] >= front
-                    && mid[1] <= back
-                    && near(r.floor_y, floor)
-                    && start[0] >= left - 0.01
-                    && start[0] <= right + 0.01
-                    && end[0] >= left - 0.01
-                    && end[0] <= right + 0.01
-                    && start[2] >= front - 0.01
-                    && start[2] <= back + 0.01
-                    && end[2] >= front - 0.01
-                    && end[2] <= back + 0.01
-            })
-            .ok_or("Keep the wall on the same room floor; create or extend the room first")?;
+        let floor_rooms = wall_floor_run(self.level(), start, end, along_x)?;
+        let (length_low, length_high) = if along_x {
+            (start[0].min(end[0]), start[0].max(end[0]))
+        } else {
+            (start[2].min(end[2]), start[2].max(end[2]))
+        };
+        let cross = if along_x { start[2] } else { start[0] };
+        let thickness = WALL_DEFAULT_THICKNESS_M;
+        let (across_low, across_high) =
+            match wall_edge_body_side(self.level(), &floor_rooms, cross, along_x) {
+                Some(true) => (cross, cross + thickness),
+                Some(false) => (cross - thickness, cross),
+                None => (
+                    f32::mul_add(-thickness, 0.5, cross),
+                    f32::mul_add(thickness, 0.5, cross),
+                ),
+            };
+        let (x, z, width, depth) = if along_x {
+            (
+                length_low,
+                across_low,
+                length_high - length_low,
+                across_high - across_low,
+            )
+        } else {
+            (
+                across_low,
+                length_low,
+                across_high - across_low,
+                length_high - length_low,
+            )
+        };
+        let mut wall = WallDef {
+            trim: None,
+            x,
+            y: floor,
+            z,
+            width,
+            depth,
+            height: None,
+            faces: std::collections::HashMap::new(),
+            material: None,
+            shine: None,
+            face_shine: std::collections::HashMap::new(),
+            openings: Vec::new(),
+        };
+        extend_wall_to_perpendicular_joints(self.level(), &mut wall, None);
         let mut raw = self.raw().clone();
         let records = objects::array_mut(&mut raw, "walls")?;
         let id = ObjectId::Wall(records.len());
-        records.push(json!({"x":x,"z":z,"y":floor,"width":if along_x {dx}else{0.2},"depth":if along_x {0.2}else{dz}}));
+        records.push(json!({
+            "x": wall.x,
+            "z": wall.z,
+            "y": floor,
+            "width": wall.width,
+            "depth": wall.depth
+        }));
         let (level, _) = persistence::validate_raw(&raw, self.level_id())?;
         conflict(
             self.level(),
@@ -642,6 +982,32 @@ pub fn edit_candidate(
     Ok(raw)
 }
 
+fn extend_edited_wall(
+    level: &LevelDef,
+    raw: &mut Value,
+    index: usize,
+    wall: &mut WallDef,
+) -> Result<(), String> {
+    let (length_low, length_high) = wall_length_span(wall);
+    extend_wall_to_perpendicular_joints(level, wall, Some(index));
+    let (extended_low, extended_high) = wall_length_span(wall);
+    if (extended_low - length_low).abs() <= WALL_JOINT_EPS_M
+        && (extended_high - length_high).abs() <= WALL_JOINT_EPS_M
+    {
+        return Ok(());
+    }
+    let record = objects::object_mut(raw, ObjectId::Wall(index))?;
+    for (key, value) in [
+        ("x", wall.x),
+        ("z", wall.z),
+        ("width", wall.width),
+        ("depth", wall.depth),
+    ] {
+        drop(record.insert(key.into(), json!(value)));
+    }
+    Ok(())
+}
+
 /// Shared attachment-preserving wall candidate used by direct edits and Safety.
 pub(super) fn edit_raw(
     source: &Value,
@@ -652,13 +1018,14 @@ pub(super) fn edit_raw(
     let old = level.walls.get(index).ok_or("Wall no longer exists")?;
     let mut raw = source.clone();
     objects::set_transform(&mut raw, level, ObjectId::Wall(index), pose)?;
-    let new: WallDef = serde_json::from_value(
+    let mut new: WallDef = serde_json::from_value(
         raw.get("walls")
             .and_then(|a| a.get(index))
             .ok_or("Missing wall")?
             .clone(),
     )
     .map_err(|e| e.to_string())?;
+    extend_edited_wall(level, &mut raw, index, &mut new)?;
     let delta = [new.x - old.x, new.y - old.y, new.z - old.z];
     let resized = (old.width - new.width).abs() > 0.0001 || (old.depth - new.depth).abs() > 0.0001;
     if old.axis() != new.axis() {
