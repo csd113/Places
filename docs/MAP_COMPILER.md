@@ -30,8 +30,12 @@ is [`map_compiler::build`](../src/map_compiler/mod.rs) with a
    project member, checks the schema and semantic rules, and runs
    [`prepare_level`](../src/map_compiler/source.rs). Preparation applies
    deterministic authoring steps such as fixture alignment, ceiling-decal
-   snapping and automatic baseboards. The result becomes the package's `semantics.json`; the game
-   does not repeat it.
+   snapping and automatic baseboards. It then stitches compatible, contiguous,
+   coplanar wall sections into continuous records before navigation, collision
+   and lighting are prepared. Openings, gaps, material or per-face changes and
+   height or thickness changes stop a stitch, and room records are untouched.
+   The result becomes the package's `semantics.json`; the game does not repeat
+   it.
 2. **Resolve assets and dependencies.** Logical material, model and texture ids
    are resolved through the asset catalog. Every external dependency is
    recorded with a SHA-256 identity and byte size.

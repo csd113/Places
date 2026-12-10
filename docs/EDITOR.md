@@ -387,11 +387,18 @@ Build Map stays in the top bar. Tools opens scripts and navigation; Exact transf
 **Add Wall**: click the start on a room floor, move the pointer to preview, then
 click the end. The segment follows X or Z and defaults to 0.20m thickness and the
 room's ceiling profile. Snap uses the toolbar step and nearby wall endpoints.
-Enable **Chain** to keep clicking connected segments; Escape ends the unfinished
-segment. Completed segments each have their own undo step. Click a wall to select
-it, then drag its body across the floor, or drag its mint Start/End handles to
-lengthen or shorten it. The opposite endpoint remains fixed. Axis handles and
-Move / exact size remain available for precise edits.
+When the segment follows a room floor edge, the intended wall face is placed
+flush with that edge and the authored thickness stays inside the room; a line
+inside the floor stays centred. One wall may span adjoining rooms on the same
+floor, so a room boundary does not force a split. A right-angle joint extends
+the new end through the perpendicular wall's thickness, closing the outer
+corner without changing either thickness. Enable **Chain** to keep clicking
+connected segments; Escape ends the unfinished segment. Completed segments each
+have their own undo step. Click a wall to select it, then drag its body across
+the floor, or drag its mint Start/End handles to lengthen or shorten it. Dragging
+a body near a floor edge snaps its nearest face to that edge. The opposite
+endpoint remains fixed. Axis handles and Move / exact size remain available for
+precise edits. Existing off-grid placements are not migrated automatically.
 
 **Make Doorway** on a selected wall cuts an opening only. **Add Door** fits an
 interactive leaf into an existing doorway, or creates the opening and leaf as one
