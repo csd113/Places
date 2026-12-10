@@ -164,6 +164,9 @@ outside that inventory.
 
 ### Graphics and settings
 
+- Clip buried portions of flat wall faces and caps, and omit boxes fully
+  buried inside walls. Keep authored collision and the visible remainder.
+  Leave partial cuts on sloped and curved faces unchanged.
 - Move Field of View from Controls to Graphics and consolidate Player settings
   under Multiplayer.
 - Detect the active monitor’s supported display modes and preview changes
