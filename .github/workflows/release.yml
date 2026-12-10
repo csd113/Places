@@ -18,10 +18,9 @@ on:
       - 'docs/EDITOR.md'
       - 'docs/INSTALLATION.md'
       - 'tests/release_luau.py'
-      - 'tests/test_hosted_release.py'
-      - 'tests/test_macos_bundle.py'
-      - 'tests/test_packaging.py'
-      - 'tests/test_release_levels.py'
+      - 'tests/built_maps.py'
+      - 'tests/fixtures/levels/**'
+      - 'src/map_compiler/geometry_check/repair_alignment.py'
   pull_request:
     paths:
       - '.github/workflows/release.yml'
@@ -31,10 +30,9 @@ on:
       - 'docs/EDITOR.md'
       - 'docs/INSTALLATION.md'
       - 'tests/release_luau.py'
-      - 'tests/test_hosted_release.py'
-      - 'tests/test_macos_bundle.py'
-      - 'tests/test_packaging.py'
-      - 'tests/test_release_levels.py'
+      - 'tests/built_maps.py'
+      - 'tests/fixtures/levels/**'
+      - 'src/map_compiler/geometry_check/repair_alignment.py'
 
 permissions:
   contents: read
@@ -60,7 +58,6 @@ jobs:
           persist-credentials: false
       - name: Release safety regression tests
         run: |
-          python3 -m unittest discover -s tests -p test_hosted_release.py -v
           python3 -m unittest discover -s release/tests -v
       - name: Check version and release tag
         id: identity
@@ -92,7 +89,6 @@ jobs:
         shell: bash
         run: |
           python release/hosted.py preflight
-          python -m unittest discover -s tests -p test_hosted_release.py -v
           python -m unittest discover -s release/tests -v
       - name: Install Mac dependencies
         if: runner.os == 'macOS'

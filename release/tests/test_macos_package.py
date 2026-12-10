@@ -1,22 +1,25 @@
-"""Filesystem-safety regression for release/package.sh (audit AUD-001).
+"""macOS distribution gates: runtime linkage, destination safety and rollback.
 
-The output root is an export parent shared with unrelated files. These tests
-prove the destination guard refuses the repository, the home directory and
-their ancestors, that pre-existing unrelated siblings survive a real packaging
-run, and that a symlinked product directory is refused rather than replaced.
+The runtime preflight rejects unexpected dependencies without a native launch.
+The package.sh fixture protects the shared export parent, refuses protected or
+redirected destinations, and preserves both previous products when publication
+fails. The real export remains opt-in after a native release build.
 """
-
 from __future__ import annotations
 
+import importlib.util
 import os
+from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
-from pathlib import Path
+from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
+SPEC = importlib.util.spec_from_file_location('bundle_macos', ROOT / 'release/bundle-macos.py')
+BUNDLE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(BUNDLE)
 PACKAGE_SH = ROOT / "release" / "package.sh"
 RELEASE_BINARY = ROOT / "target" / "release" / "places"
 
@@ -33,6 +36,42 @@ def check_destination(destination: Path) -> subprocess.CompletedProcess:
     )
 
 
+class MacRuntimePreflightTests(unittest.TestCase):
+    def test_minimum_os_is_read_from_linked_payload_not_assumed_from_rust(self):
+        # Prevent advertising Rust's older deployment target when the bundled
+        # SDL requires a newer OS. Canned load commands cost no native launch.
+        with patch.object(BUNDLE, 'run', return_value='    minos 11.0\n    minos 27.0\n'):
+            self.assertEqual(BUNDLE.minimum_macos(Path('SDL3')), '27.0')
+        with patch.object(BUNDLE, 'run', return_value='no build version'):
+            with self.assertRaisesRegex(ValueError, 'cannot determine minimum'):
+                BUNDLE.minimum_macos(Path('SDL3'))
+
+    def test_spaces_preserved_and_extra_dependencies_refused(self):
+        with tempfile.TemporaryDirectory(prefix='places runtime ') as temporary:
+            root = Path(temporary)
+            sdl = root / 'libSDL3.0.dylib'
+            sdl.write_bytes(b'fixture')
+            player = root / 'places'
+            apple = '/usr/lib/libSystem.B.dylib'
+
+            def otool(*args):
+                path = args[-1]
+                names = [str(sdl), apple]
+                return f'{path}:\n' + ''.join(f'\t{name} (compatibility version 1.0.0, current version 1.0.0)\n' for name in names)
+
+            with patch.object(BUNDLE, 'run', side_effect=otool):
+                source, links = BUNDLE.inspect([player])
+                self.assertEqual(source, sdl.resolve())
+                self.assertEqual(links[player], str(sdl))
+            with patch.object(BUNDLE, 'dependencies', return_value=[str(sdl), '/opt/other/libbad.dylib']):
+                with self.assertRaisesRegex(ValueError, 'expected only SDL3'):
+                    BUNDLE.inspect([player])
+            with patch.object(BUNDLE, 'dependencies', side_effect=[[str(sdl)], [str(sdl), '/opt/other/libbad.dylib']]):
+                with self.assertRaisesRegex(ValueError, 'SDL3 has unsupported'):
+                    BUNDLE.inspect([player])
+
+
+@unittest.skipIf(os.name == "nt", "POSIX package.sh fixture; Windows uses package-windows.py")
 class PackageDestinationGuardTests(unittest.TestCase):
     def directory_symlink(self, target, link):
         try:
@@ -42,7 +81,6 @@ class PackageDestinationGuardTests(unittest.TestCase):
                 self.skipTest('Windows directory-symlink privilege is unavailable; no host policy is changed')
             raise
 
-    @unittest.skipIf(os.name == "nt", "Unix exporter fixture requires POSIX shebang execution; Windows uses package-windows.py")
     def test_map_free_export_validates_menu_without_baking_gameplay_maps(self):
         # A tiny fake release player protects script dependency boundaries on
         # every CI run, without Rust compilation, SDL or a production-map bake.
@@ -263,7 +301,8 @@ class PackageDestinationGuardTests(unittest.TestCase):
 
     def test_unrelated_siblings_survive_a_real_packaging_run(self):
         if os.environ.get("PLACES_TEST_EXPORT") != "1":
-            self.skipTest("explicit native export acceptance: set PLACES_TEST_EXPORT=1 after building")
+            self.skipTest("explicit native export acceptance: set PLACES_TEST_EXPORT=1 after building; "
+                          "set PLACES_TEST_MENU when the checkout menu predates the host compiler")
         if not RELEASE_BINARY.is_file():
             self.skipTest(
                 "no release binary at target/release/places; "
@@ -278,8 +317,13 @@ class PackageDestinationGuardTests(unittest.TestCase):
             unrelated_dir.mkdir()
             (unrelated_dir / "holiday.txt").write_text("also unrelated")
 
+            command = ["sh", str(PACKAGE_SH)]
+            menu_package = os.environ.get("PLACES_TEST_MENU")
+            if menu_package:
+                command.extend(["--menu-package", menu_package])
+            command.append(str(root))
             result = subprocess.run(
-                ["sh", str(PACKAGE_SH), str(root)],
+                command,
                 cwd=ROOT,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,

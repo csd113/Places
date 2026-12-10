@@ -1,4 +1,4 @@
-"""Tiny release-safety fixtures: no compilation, map bake, network or native app.
+"""Release publication gates: metadata, artifacts, uploads and archives.
 
 Protect the publication boundary: reject mismatched/corrupt build artifacts,
 reject moved tags/published releases, and refuse clobbering existing assets.
@@ -16,13 +16,14 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-SPEC = importlib.util.spec_from_file_location('hosted', Path(__file__).resolve().parents[1] / 'release/hosted.py')
+ROOT = Path(__file__).resolve().parents[2]
+SPEC = importlib.util.spec_from_file_location('hosted', ROOT / 'release/hosted.py')
 hosted = importlib.util.module_from_spec(SPEC)
 with patch.object(sys, 'path', [str(Path(SPEC.origin).parent), *sys.path]):
     SPEC.loader.exec_module(hosted)
 
 
-class HostedReleaseTests(unittest.TestCase):
+class PublishingTests(unittest.TestCase):
     def test_version_metadata_uses_utf8_on_legacy_windows_locales(self):
         # Reproduce the hosted Windows cp1252 changelog failure without a build
         # or Windows dependency: missing encodings use that legacy default.
