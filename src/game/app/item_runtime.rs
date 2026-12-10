@@ -8,7 +8,7 @@ use glam::Vec3;
 use super::FrameLoop;
 use crate::engine::{
     level::LevelDef,
-    physics::{ContactHistory, PlayerContext},
+    physics::{AimedItemAction, ContactHistory, PlayerContext},
 };
 use crate::game::{AppState, CarriedItemTarget};
 
@@ -289,21 +289,7 @@ impl FrameLoop<'_> {
         }
         let eye = self.game.player_position;
         let view = self.game.view_direction();
-        let world_target = self.game.interaction_target().and_then(|index| {
-            self.game
-                .interactables()
-                .items()
-                .get(index)
-                .and_then(|item| {
-                    crate::engine::interact::target_distance(
-                        eye,
-                        view,
-                        item,
-                        self.game.door_colliders(),
-                    )
-                })
-                .map(|distance| (index, distance))
-        });
+        let world_target = self.game.interaction_target_hit();
         if noclip && world_target.is_none() {
             return;
         }
@@ -320,11 +306,14 @@ impl FrameLoop<'_> {
             if noclip {
                 return;
             }
-            if self.items.world.nearest_pickup(eye, view) == Some(key) {
-                self.items.target = Some(InteractionTarget::Item { key, distance });
-            } else if self.items.world.nearest_activation(eye, view) == Some(key) {
-                self.items.target = Some(InteractionTarget::Activate { key, distance });
-            }
+            self.items.target = self
+                .items
+                .world
+                .aimed_item_action(eye, view, key)
+                .map(|action| match action {
+                    AimedItemAction::Pickup => InteractionTarget::Item { key, distance },
+                    AimedItemAction::Activate => InteractionTarget::Activate { key, distance },
+                });
             return;
         }
         self.items.target =
@@ -781,7 +770,7 @@ impl FrameLoop<'_> {
         let authored = &self.items.authored;
         let session = &self.console_runtime;
         self.game.publish_item_observations(
-            &self.items.world,
+            &mut self.items.world,
             &mut self.items.trigger_bodies,
             |key| item_identity(key, authored, session),
             seed,
@@ -985,7 +974,7 @@ fn item_identity<'a>(
 
 impl Items {
     pub(super) fn append_authoring_debug(
-        &self,
+        &mut self,
         vertices: &mut Vec<crate::engine::render::Vertex>,
         game: &crate::game::Game,
         camera: &crate::engine::render::RenderCamera,

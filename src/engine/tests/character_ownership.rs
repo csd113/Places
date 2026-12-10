@@ -515,7 +515,7 @@ fn verify_faded_receiver_restore(
         before_fade,
         "fully faded receiver keeps its unsampled dependencies stale"
     );
-    scene.update_dynamic_lights(&[]);
+    let _update = scene.update(0.0, &[]);
     assert_eq!(
         scene.dynamic_lights.len(),
         1,

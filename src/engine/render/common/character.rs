@@ -2640,8 +2640,11 @@ impl CharacterScene {
     pub fn update(&mut self, delta_seconds: f32, frames: &[EntityFrame]) -> CharacterUpdate {
         let mut moved = 0usize;
         let mut finished: Vec<String> = Vec::new();
-        for character in &mut self.characters {
-            if Self::advance_character(character, delta_seconds, frames) {
+        for character in self.characters.iter_mut().chain(&mut self.runtime) {
+            let frame = character
+                .instance_id()
+                .and_then(|id| frames.iter().find(|frame| frame.instance_id == id));
+            if Self::advance_character(character, delta_seconds, frame) {
                 moved = moved.saturating_add(1);
             }
             if character.animator.take_cue_finished()
@@ -2649,20 +2652,9 @@ impl CharacterScene {
             {
                 finished.push(instance_id);
             }
+            // The socket resolves against the pose this frame will draw.
+            Self::update_dynamic_light(&mut self.dynamic_lights, character, frame);
         }
-        for character in &mut self.runtime {
-            if Self::advance_character(character, delta_seconds, frames) {
-                moved = moved.saturating_add(1);
-            }
-            if character.animator.take_cue_finished()
-                && let Some(instance_id) = character.instance_id.clone()
-            {
-                finished.push(instance_id);
-            }
-        }
-        // Run after the poses advanced: an attached light's socket resolves
-        // against the pose the frame will draw, not the previous one.
-        self.update_dynamic_lights(frames);
         CharacterUpdate { moved, finished }
     }
 
@@ -2838,7 +2830,7 @@ impl CharacterScene {
         }
     }
 
-    /// Rebuilds the attached-light set from this frame's handoff.
+    /// Applies a character's attached light from the same handoff as its pose.
     ///
     /// One light per character whose frame carries a glow and whose effective
     /// intensity (`glow.intensity`, scaled by the clamped instance opacity when
@@ -2848,48 +2840,47 @@ impl CharacterScene {
     /// authored or the node does not resolve, the placement applied to the
     /// entity-local offset. Runtime visuals may retain a cue without a frame.
     /// An absent cue or zero effective intensity removes the key.
-    fn update_dynamic_lights(&mut self, frames: &[EntityFrame]) {
-        for character in self.characters.iter().chain(self.runtime.iter()) {
-            let Some(instance_id) = character.instance_id() else {
-                continue;
-            };
-            let glow = frames
+    fn update_dynamic_light(
+        lights: &mut DynamicLightSet,
+        character: &Character,
+        frame: Option<&EntityFrame>,
+    ) {
+        let Some(instance_id) = character.instance_id() else {
+            return;
+        };
+        let glow = frame
+            .and_then(|handoff| handoff.glow.as_ref())
+            .or(character.runtime_glow.as_ref());
+        // Ordinary balloons carry no glow. Do not allocate a light key
+        // for a character that has never had an attached light.
+        if glow.is_none()
+            && !lights
+                .lights()
                 .iter()
-                .find(|frame| frame.instance_id == instance_id)
-                .and_then(|frame| frame.glow.as_ref())
-                .or(character.runtime_glow.as_ref());
-            // Ordinary balloons carry no glow. Do not allocate a light key
-            // for a character that has never had an attached light.
-            if glow.is_none()
-                && !self
-                    .dynamic_lights
-                    .lights()
-                    .iter()
-                    .any(|light| light.key.strip_prefix(GLOW_KEY_PREFIX) == Some(instance_id))
-            {
-                continue;
-            }
-            let mut key =
-                String::with_capacity(GLOW_KEY_PREFIX.len().saturating_add(instance_id.len()));
-            key.push_str(GLOW_KEY_PREFIX);
-            key.push_str(instance_id);
-            let Some(glow_cue) = glow else {
-                let _removed_value = self.dynamic_lights.remove(&key);
-                continue;
-            };
-            let Some(light) = attached_character_light(character, key.clone(), glow_cue) else {
-                let _removed_value_2 = self.dynamic_lights.remove(&key);
-                continue;
-            };
-            if light.intensity <= 0.0 {
-                let _removed_light = self.dynamic_lights.remove(&key);
-                continue;
-            }
-            if !self.dynamic_lights.insert(light) {
-                // The bounded set refused the value (a malformed cue or a full
-                // budget): never keep a stale light for the refused key.
-                let _removed_value_3 = self.dynamic_lights.remove(&key);
-            }
+                .any(|light| light.key.strip_prefix(GLOW_KEY_PREFIX) == Some(instance_id))
+        {
+            return;
+        }
+        let mut key =
+            String::with_capacity(GLOW_KEY_PREFIX.len().saturating_add(instance_id.len()));
+        key.push_str(GLOW_KEY_PREFIX);
+        key.push_str(instance_id);
+        let Some(glow_cue) = glow else {
+            let _removed_value = lights.remove(&key);
+            return;
+        };
+        let Some(light) = attached_character_light(character, key.clone(), glow_cue) else {
+            let _removed_value_2 = lights.remove(&key);
+            return;
+        };
+        if light.intensity <= 0.0 {
+            let _removed_light = lights.remove(&key);
+            return;
+        }
+        if !lights.insert(light) {
+            // The bounded set refused the value (a malformed cue or a full
+            // budget): never keep a stale light for the refused key.
+            let _removed_value_3 = lights.remove(&key);
         }
     }
 
@@ -3037,7 +3028,7 @@ impl CharacterScene {
     fn advance_character(
         character: &mut Character,
         delta_seconds: f32,
-        frames: &[EntityFrame],
+        frame: Option<&EntityFrame>,
     ) -> bool {
         let previous_ragdoll = character.animator.replica_ragdoll.take();
         if matches!(character.ragdoll, RagdollState::Animated) && delta_seconds > 0.0 {
@@ -3051,10 +3042,6 @@ impl CharacterScene {
             .runtime_frame_delta
             .take()
             .unwrap_or(delta_seconds);
-        let frame = character
-            .instance_id
-            .as_deref()
-            .and_then(|target_id| frames.iter().find(|frame| frame.instance_id == target_id));
         let replica_pose = frame.and_then(ReplicaRagdollPose::from_frame);
         let handed_back = replica_pose.is_none()
             && !character.ragdoll.is_physical()

@@ -16,7 +16,9 @@ use super::collision::{
     add, door_pose, point, pose, publish_query_collider, quaternion, query_filter, scaled,
     subtract, vector,
 };
-use super::world::{ItemWorld, NPC_BODY_GROUP, PLAYER_LOCOMOTION_GROUPS, PlayerContext, Runtime};
+use super::world::{
+    BodyEntry, ItemWorld, NPC_BODY_GROUP, PLAYER_LOCOMOTION_GROUPS, PlayerContext, Runtime,
+};
 use super::{BodyMotion, FIXED_STEP, HOLD_DISTANCE, PICKUP_REACH};
 use crate::engine::collision::DoorCollider;
 
@@ -30,6 +32,19 @@ const CAMERA_RADIUS: f32 = 0.10;
 const CARRY_SHOULDER_MARGIN: f32 = 0.12;
 const OBSTRUCTED_SECONDS: f32 = 0.35;
 const AUTO_DROP_MARGIN: f32 = 0.5;
+
+pub enum AimedItemAction {
+    Pickup,
+    Activate,
+}
+
+fn pickup_fits(entry: &BodyEntry) -> bool {
+    // Long mounted items use the surface hit and the swept hold solver.
+    // Their bounding sphere includes the board tips.
+    let fits_reach =
+        entry.is_mount() || HOLD_DISTANCE.max(entry.radius + 0.45) + entry.radius <= PICKUP_REACH;
+    entry.allows_player_pickup() && fits_reach
+}
 
 #[derive(Clone, Copy)]
 pub enum HeldPlayerSlide {
@@ -708,6 +723,11 @@ impl ItemWorld {
     }
 
     pub(crate) fn pickup_at_ray(&self, eye: Vec3, direction: Vec3) -> Option<u64> {
+        let (key, entry) = self.first_reachable_item(eye, direction)?;
+        pickup_fits(entry).then_some(key)
+    }
+
+    fn first_reachable_item(&self, eye: Vec3, direction: Vec3) -> Option<(u64, &BodyEntry)> {
         if !eye.is_finite() || !direction.is_finite() {
             return None;
         }
@@ -718,11 +738,28 @@ impl ItemWorld {
         let (hit, _distance) = runtime.world.cast_ray(&ray, PICKUP_REACH, true, filter)?;
         let key = runtime.key_for_collider(hit)?;
         let entry = runtime.entries.get(&key)?;
-        // Long mounted items use the actual first surface hit and the normal
-        // swept hold solver. Their bounding sphere includes the board tips.
-        let fits_reach = entry.is_mount()
-            || HOLD_DISTANCE.max(entry.radius + 0.45) + entry.radius <= PICKUP_REACH;
-        (entry.allows_player_pickup() && fits_reach).then_some(key)
+        Some((key, entry))
+    }
+
+    /// Classifies an already aimed-at body with one live occlusion ray.
+    /// Pickup still wins when the same body supports both actions.
+    pub(crate) fn aimed_item_action(
+        &self,
+        eye: Vec3,
+        direction: Vec3,
+        aimed_key: u64,
+    ) -> Option<AimedItemAction> {
+        let (key, entry) = self.first_reachable_item(eye, direction)?;
+        if key != aimed_key {
+            return None;
+        }
+        if self.held().is_none() && pickup_fits(entry) {
+            Some(AimedItemAction::Pickup)
+        } else if entry.dormant && entry.can_activate() {
+            Some(AimedItemAction::Activate)
+        } else {
+            None
+        }
     }
 
     /// An unobstructed dormant movable body that can be activated by Interact.
@@ -730,20 +767,7 @@ impl ItemWorld {
     /// same bounded activation action without pretending to be pickup items.
     #[must_use]
     pub fn nearest_activation(&self, eye: Vec3, direction: Vec3) -> Option<u64> {
-        if !eye.is_finite() || !direction.is_finite() {
-            return None;
-        }
-        let runtime = self.runtime.as_ref()?;
-        let unit = direction.try_normalize()?;
-        let ray = Ray::new(vector(eye), vector(unit));
-        let (hit, _distance) = runtime.world.cast_ray(
-            &ray,
-            PICKUP_REACH,
-            true,
-            query_filter().exclude_collider(runtime.player_collider),
-        )?;
-        let key = runtime.key_for_collider(hit)?;
-        let entry = runtime.entries.get(&key)?;
+        let (key, entry) = self.first_reachable_item(eye, direction)?;
         (entry.dormant && entry.can_activate()).then_some(key)
     }
 

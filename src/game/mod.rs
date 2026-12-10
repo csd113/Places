@@ -43,7 +43,7 @@ use crate::engine::collision::{
 use crate::engine::collision_index::CollisionIndex;
 use crate::engine::entities::{EntityWorld, WorldContext, WorldTick};
 use crate::engine::entity::{EntityFrame, EntityRoutes, PoseCue, RouteState, RouteWorld};
-use crate::engine::interact::{Interactables, nearest_target_indexed};
+use crate::engine::interact::{Interactables, nearest_target_hit_indexed};
 use crate::engine::level::GroundSurfaces;
 use crate::engine::level::{
     ActionDef, Ladder, Ladders, LevelDef, LevelSurfaces, WalkableCeiling, WalkableFloor,
@@ -2096,14 +2096,18 @@ impl Game {
     /// nearer obstruction. Noclip only permits a reachable light control.
     #[must_use]
     pub fn interaction_target(&self) -> Option<usize> {
+        self.interaction_target_hit().map(|(index, _)| index)
+    }
+
+    pub(crate) fn interaction_target_hit(&self) -> Option<(usize, f32)> {
         self.interaction_target_from(self.player_position, self.view_direction())
-            .filter(|index| {
+            .filter(|(index, _)| {
                 !self.noclip_enabled() || self.world.is_light_switch_interaction(*index)
             })
     }
 
-    fn interaction_target_from(&self, eye: Vec3, view: Vec3) -> Option<usize> {
-        nearest_target_indexed(
+    fn interaction_target_from(&self, eye: Vec3, view: Vec3) -> Option<(usize, f32)> {
+        nearest_target_hit_indexed(
             eye,
             view,
             self.world.interactables().items(),
@@ -2117,7 +2121,7 @@ impl Game {
     /// Other physical bodies and the ordinary wall/leaf checks still obstruct
     /// interaction; looking away deliberately selects safe set-down.
     pub(crate) fn carried_door_target(&self, body_distance: Option<f32>) -> Option<(usize, f32)> {
-        let index = self.interaction_target()?;
+        let (index, distance) = self.interaction_target_hit()?;
         let item = self.interactables().get(index)?;
         if let Some(status) = self.world.door_status(&item.id) {
             if status.locked {
@@ -2131,12 +2135,6 @@ impl Game {
         {
             return None;
         }
-        let distance = crate::engine::interact::target_distance(
-            self.player_position,
-            self.view_direction(),
-            item,
-            self.door_colliders(),
-        )?;
         body_distance
             .is_none_or(|body| body >= distance)
             .then_some((index, distance))

@@ -127,6 +127,14 @@ selects and requires the native GPU backend by default for
 transport stages. The editor consumes the compiler's result events, including
 stage receipts, without adding diagnostic logs to map packages.
 
+The [engine renderer](ENGINE.md#runtime-systems) retains level-owned contact
+shadow floor samples across frames while evaluating visibility from the live
+camera.
+
+The [item physics world](ENGINE.md#runtime-systems) owns the cached shape
+bounds and pose recovery state. Game and editor consumers still receive live
+physical observations and trigger occupancy through the normal frame flow.
+
 ## Map controls versus player settings
 
 A map can set independent presentation locks in its authored

@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 use glam::{Vec2, Vec3};
 use rapier3d::parry::query::contact;
-use rapier3d::prelude::{Ray, RigidBody, RigidBodyType, Vector};
+use rapier3d::prelude::{Pose, Ray, RigidBody, RigidBodyType, Vector};
 use serde::Serialize;
 
 use crate::engine::collision::WallAabb;
@@ -72,6 +72,8 @@ pub struct RecoveryEvent {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct RecoveryTracker {
     last_safe_pose: Option<ItemPose>,
+    /// Last safe rigid pose within this world's fixed recovery areas.
+    safe_solver_pose: Option<Pose>,
     area: Option<usize>,
     outside_seconds: f32,
     pub suspended: bool,
@@ -81,6 +83,7 @@ impl RecoveryTracker {
     pub(super) const fn new(_initial: ItemPose) -> Self {
         Self {
             last_safe_pose: None,
+            safe_solver_pose: None,
             area: None,
             outside_seconds: 0.0,
             suspended: false,
@@ -367,6 +370,7 @@ impl Runtime {
                 && finite_motion_vector(body.user_force())
                 && finite_motion_vector(body.user_torque());
             if !motion_finite {
+                entry.recovery.safe_solver_pose = None;
                 requests.push(RecoveryRequest {
                     key,
                     reason: EscapeReason::NonFiniteMotion,
@@ -387,6 +391,13 @@ impl Runtime {
                 entry.recovery.outside_seconds = 0.0;
                 continue;
             }
+            if entry.recovery.safe_solver_pose.as_ref() == Some(body.position()) {
+                continue;
+            }
+            // Only the immediately preceding successful sample can be
+            // reused. A moved or outside body still updates area preference,
+            // outside time and the fallback pose on the normal path.
+            entry.recovery.safe_solver_pose = None;
             let center = point(body.translation());
             let member = space.membership(center, entry.radius, entry.recovery.area);
             if let Some(index) = member {
@@ -401,6 +412,7 @@ impl Runtime {
                     .is_some_and(|area| bottom >= area.bottom - 0.002)
                 {
                     entry.recovery.last_safe_pose = Some(actual);
+                    entry.recovery.safe_solver_pose = Some(*body.position());
                 }
             } else {
                 entry.recovery.area = None;
