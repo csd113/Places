@@ -9,10 +9,7 @@ Unreleased development version.
 
 ## Research
 
-These are research findings, not shipped features.
-
-- [Animation layering and masks](animation-layering.md) (#45)
-- [Safe editor asset refresh](asset-refresh.md) (#46)
-- [ECS scheduling](ecs-scheduling.md) (#47)
+Unshipped research findings from #45–#47 are consolidated in the
+[0.14.0 staging notes](CHANGELOG_NOTES.md). They are not shipped features.
 
 [Changelog](../../CHANGELOG.md)

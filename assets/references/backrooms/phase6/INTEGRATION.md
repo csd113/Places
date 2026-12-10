@@ -5,9 +5,10 @@ The 25 GLBs and native 256-square GIMP atlas are the original cloud Blender
 and the [1024-square master texture](textures/) retain the original sibling
 layout. No models were remade on the Razer.
 
-The original [manifest](manifest.json), [source archive manifest](SOURCE_ARCHIVE_MANIFEST.json) and [transfer receipt](transfer_receipt.json) preserve the exact source hashes, original
-transfer paths and public Git blob records. These are historical receipts,
-not required authoring steps.
+The original [manifest](manifest.json) remains the authoring manifest with the
+exact source hashes. The historical source-archive manifest and transfer receipt
+were retired after their durable hashes were folded into the 0.14.0 release
+staging notes; they were historical receipts, not required authoring steps.
 
 The [runtime GLBs and native atlas](../../../environments/backrooms/props/)
 use the Backrooms catalog theme and carry the utility-kit tag. The current
