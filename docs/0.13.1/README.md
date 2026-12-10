@@ -6,6 +6,6 @@ Published November 9, 2026.
 - Add The Long Way Home's three-part journey, native Feltling and Tall Guest authoring, reusable live cinematics, and opt-in gameplay checkpoints. Expand Simple-mode construction, add original panic-bar exit doors, and publish an illustrated beginner's guide with a playable example.
 - Native acceptance covered macOS/Metal and Windows on development machines. The Mac app requires macOS 27.2 and is ad-hoc signed. Linux and clean-machine installation acceptance remain open.
 
-[GitHub prerelease](https://github.com/csd113/Places/releases/tag/v0.13.1) · [Illustrated beginner's PDF](https://github.com/csd113/Places/releases/download/v0.13.1/Beginners_Guide_to_Your_First_Places_Space.pdf) · [Editable example](../../archive/projects/editor-guide-example/)
+[GitHub prerelease](https://github.com/csd113/Places/releases/tag/v0.13.1) · [Illustrated beginner's PDF](https://github.com/csd113/Places/releases/download/v0.13.1/Beginners_Guide_to_Your_First_Places_Space.pdf) · [Editable example](../../maps/archive/projects/editor-guide-example/)
 
 [Changelog](../../CHANGELOG.md)
