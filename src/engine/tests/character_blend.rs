@@ -104,9 +104,9 @@ fn blend_copy_waits_for_a_consuming_view_and_catches_up_on_return() {
     );
 }
 
-// Exact Windows native failure: a CRLF checkout left the opaque-only ambient
-// declaration in BLEND, exceeding DX12's varying budget. Both inputs stay tiny
-// in-memory source transforms; native acceptance owns actual pipeline validation.
+// The dedicated BLEND inputs and front-facing builtin use the portable
+// fragment input budget. Strip the opaque-only varying with either checkout
+// line ending so all desktop backends can compile the pipeline.
 #[test]
 fn blend_shader_omits_opaque_varying_with_either_checkout_line_ending() -> Result<(), String> {
     let lf = crate::engine::render::wgpu::world::WORLD_SHADER_SRC.replace("\r\n", "\n");

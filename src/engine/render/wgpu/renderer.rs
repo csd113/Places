@@ -1179,40 +1179,31 @@ impl WgpuRenderer {
         pump: &mut impl FnMut() -> Result<(), String>,
     ) -> Result<Self, String> {
         pump()?;
-        if !surface::native_backend_is_compiled() {
-            return Err(format!(
-                "the wgpu renderer was requested, but this build has no {} backend compiled \
-                 (enabled backends: {:?})",
-                surface::native_backend_label(),
-                wgpu::Instance::enabled_backend_features()
-            ));
-        }
-
         let mut bootstrap = crate::engine::perf::loading::StageTimer::new("renderer-bootstrap");
-        let descriptor = wgpu::InstanceDescriptor {
-            backends: surface::native_backends(),
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        };
-        #[cfg(target_os = "windows")]
-        let instance = {
-            let mut windows_descriptor = descriptor;
-            surface::configure_dx12_compiler(&mut windows_descriptor)?;
-            wgpu::Instance::new(windows_descriptor)
-        };
-        #[cfg(not(target_os = "windows"))]
-        let instance = wgpu::Instance::new(descriptor);
+        let backend = surface::NATIVE_BACKEND;
+        let instance = surface::create_instance()?;
 
         bootstrap.step("instance");
         pump()?;
         let retained_window = window.clone();
         // SAFETY: the clone owns the same SDL handles. It is retained by the
         // renderer after its surface field, including during surface recovery.
-        let wgpu_surface = unsafe { surface::create(&instance, &retained_window) }?;
+        let wgpu_surface =
+            unsafe { surface::create(&instance, &retained_window) }.map_err(|error| {
+                format!(
+                    "{} renderer: {error}.{}",
+                    surface::native_backend_label(),
+                    surface::DRIVER_HELP
+                )
+            })?;
         bootstrap.step("surface");
-        let adapter = Self::request_adapter(&instance, &wgpu_surface, pump)?;
+        let adapter = startup::owner_wait(
+            surface::request_adapter(&instance, backend, Some(&wgpu_surface)),
+            pump,
+        )??;
         bootstrap.step("adapter-driver");
         let adapter_info = adapter.get_info();
-        Self::check_native_backend(&adapter_info)?;
+        Self::check_native_backend(&adapter_info, backend)?;
 
         let capabilities = wgpu_surface.get_capabilities(&adapter);
         let format = surface::select_surface_format(&capabilities).ok_or_else(|| {
@@ -1242,9 +1233,10 @@ impl WgpuRenderer {
         )?
         .map_err(|error| {
             format!(
-                "wgpu could not create a device on '{}' ({}): {error}",
+                "wgpu could not create a device on '{}' ({}): {error}.{}",
                 adapter_info.name,
-                surface::native_backend_label()
+                surface::native_backend_label(),
+                surface::DRIVER_HELP
             )
         })?;
         bootstrap.step("device-driver");
@@ -1313,41 +1305,12 @@ impl WgpuRenderer {
     /// Returns an error when no native adapter or device is available.
     pub fn new_headless(drawable_size: DrawableSize) -> Result<Self, String> {
         let mut timer = crate::engine::perf::loading::StageTimer::new("renderer-offline-bootstrap");
-        if !surface::native_backend_is_compiled() {
-            return Err(format!(
-                "the wgpu renderer was requested, but this build has no {} backend compiled \
-                 (enabled backends: {:?})",
-                surface::native_backend_label(),
-                wgpu::Instance::enabled_backend_features()
-            ));
-        }
-        let descriptor = wgpu::InstanceDescriptor {
-            backends: surface::native_backends(),
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        };
-        #[cfg(target_os = "windows")]
-        let instance = {
-            let mut windows_descriptor = descriptor;
-            surface::configure_dx12_compiler(&mut windows_descriptor)?;
-            wgpu::Instance::new(windows_descriptor)
-        };
-        #[cfg(not(target_os = "windows"))]
-        let instance = wgpu::Instance::new(descriptor);
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: surface::native_power_preference(),
-            force_fallback_adapter: false,
-            compatible_surface: None,
-            apply_limit_buckets: false,
-        }))
-        .map_err(|error| {
-            format!(
-                "no {adapter_label} adapter for the offline probe capture: {error}",
-                adapter_label = surface::native_backend_label()
-            )
-        })?;
+        let backend = surface::NATIVE_BACKEND;
+        let instance = surface::create_instance()?;
+        let adapter = pollster::block_on(surface::request_adapter(&instance, backend, None))?;
         timer.step("instance-adapter-driver");
         let adapter_info = adapter.get_info();
-        Self::check_native_backend(&adapter_info)?;
+        Self::check_native_backend(&adapter_info, backend)?;
         logging::info(format_args!(
             "[compiler-capture-device] adapter={:?} backend={:?} vendor={:#06x} device={:#06x}",
             adapter_info.name, adapter_info.backend, adapter_info.vendor, adapter_info.device
@@ -1361,9 +1324,10 @@ impl WgpuRenderer {
         }))
         .map_err(|error| {
             format!(
-                "wgpu could not create a device on '{}' ({}): {error}",
+                "wgpu could not create a device on '{}' ({}): {error}.{}",
                 adapter_info.name,
-                surface::native_backend_label()
+                surface::native_backend_label(),
+                surface::DRIVER_HELP
             )
         })?;
         timer.step("device-driver");
@@ -1436,7 +1400,10 @@ impl WgpuRenderer {
             present_mode,
             alpha_mode,
             view_formats: Vec::new(),
-            desired_maximum_frame_latency: surface::desired_frame_latency(present_mode),
+            desired_maximum_frame_latency: surface::desired_frame_latency(
+                adapter_info.backend,
+                present_mode,
+            ),
         };
 
         logging::info(format!(
@@ -1602,60 +1569,16 @@ impl WgpuRenderer {
         renderer
     }
 
-    /// Requests the adapter, preferring real hardware and never a fallback.
-    fn request_adapter(
-        instance: &wgpu::Instance,
-        surface: &wgpu::Surface<'_>,
-        pump: &mut impl FnMut() -> Result<(), String>,
-    ) -> Result<wgpu::Adapter, String> {
-        let options = wgpu::RequestAdapterOptions {
-            power_preference: surface::native_power_preference(),
-            force_fallback_adapter: false,
-            compatible_surface: Some(surface),
-            apply_limit_buckets: false,
-        };
-        let requested =
-            startup::owner_wait(async { instance.request_adapter(&options).await }, pump)?;
-        match requested {
-            Ok(adapter) => Ok(adapter),
-            Err(error) => {
-                let discovered: Vec<String> = startup::owner_wait(
-                    async {
-                        instance
-                            .enumerate_adapters(surface::native_backends())
-                            .await
-                    },
-                    pump,
-                )?
-                .into_iter()
-                .map(|adapter| {
-                    let info = adapter.get_info();
-                    format!(
-                        "'{}' ({:?}, {:?})",
-                        info.name, info.backend, info.device_type
-                    )
-                })
-                .collect();
-                Err(format!(
-                    "no compatible {} adapter for the Places window: {error}; adapters discovered: {discovered:?}",
-                    surface::native_backend_label()
-                ))
-            }
-        }
-    }
-
-    /// Refuses an adapter from any backend but the intended native one.
-    ///
-    /// The build only compiles one backend, so this cannot normally trigger; it
-    /// exists so a driver or wgpu change can never silently downgrade the new
-    /// desktop path to GL.
-    fn check_native_backend(info: &wgpu::AdapterInfo) -> Result<(), String> {
-        let expected = surface::NATIVE_BACKEND;
+    /// Refuses an adapter from any backend but the one that was selected.
+    fn check_native_backend(
+        info: &wgpu::AdapterInfo,
+        expected: wgpu::Backend,
+    ) -> Result<(), String> {
         if info.backend == expected {
             return Ok(());
         }
         Err(format!(
-            "wgpu selected the {:?} backend ('{}') but this build targets {expected:?}; \
+            "wgpu selected the {:?} backend ('{}') but {expected:?} was selected; \
              the wgpu path does not fall back to another backend",
             info.backend, info.name
         ))
@@ -1680,9 +1603,11 @@ impl WgpuRenderer {
     /// adapter line is what proves which native backend actually initialized.
     fn log_startup(&self) {
         logging::event(format!(
-            "[renderer] wgpu | adapter: {} | backend: {:?} | device type: {:?} | surface format: {:?} | present mode: {:?} | alpha mode: {:?} | depth format: {:?} | drawable: {}x{}",
+            "[renderer] wgpu | adapter: {} | backend: {:?} | PCI: {:04x}:{:04x} | device type: {:?} | surface format: {:?} | present mode: {:?} | alpha mode: {:?} | depth format: {:?} | drawable: {}x{}",
             self.adapter_info.name,
             self.adapter_info.backend,
+            self.adapter_info.vendor,
+            self.adapter_info.device,
             self.adapter_info.device_type,
             self.config.format,
             self.config.present_mode,
@@ -8995,7 +8920,10 @@ impl WgpuRenderer {
             self.config.width = self.drawable_size.width;
             self.config.height = self.drawable_size.height;
             if let Some(surface) = self.surface.as_ref() {
-                let latency = surface::desired_frame_latency(self.config.present_mode);
+                let latency = surface::desired_frame_latency(
+                    self.adapter_info.backend,
+                    self.config.present_mode,
+                );
                 if latency != self.config.desired_maximum_frame_latency {
                     self.config.desired_maximum_frame_latency = latency;
                     logging::info(format!("[wgpu] desired maximum frame latency {latency}"));
