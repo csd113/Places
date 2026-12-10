@@ -22,6 +22,7 @@ pub(super) struct PhysicalObservation {
 
 impl EntityWorld {
     pub(super) fn clear_ai_observations(&mut self) {
+        self.ai_targets.clear();
         self.ai_objects.clear();
         self.ai_physical.clear();
         self.ai_use_acks.clear();

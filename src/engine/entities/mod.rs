@@ -620,6 +620,8 @@ pub struct EntityWorld {
     animated_emissions: Vec<AnimatedEmissionDef>,
     /// The shared AI runtime of this world.
     ai: AiWorld,
+    /// Pre-move observation scratch, with the player after all agents.
+    ai_targets: Vec<AiTarget>,
     /// Bounded gameplay stimuli the AI can hear.
     stimuli: std::collections::VecDeque<AiStimulus>,
     player_step_serial: u64,
@@ -785,6 +787,7 @@ impl EntityWorld {
             ceiling: WalkableCeiling::default(),
             animated_emissions: Vec::new(),
             ai: AiWorld::new(),
+            ai_targets: Vec::new(),
             stimuli: std::collections::VecDeque::new(),
             player_step_serial: 0,
             sim_time: 0.0,
@@ -4985,6 +4988,24 @@ impl EntityWorld {
         self.ai.set_navigation_goal(id, goal)
     }
 
+    fn refresh_ai_targets(&mut self, ctx: &WorldContext<'_>) {
+        let mut player = if self
+            .ai_targets
+            .last()
+            .is_some_and(|target| target.handle == crate::engine::ai::PLAYER_TARGET_HANDLE)
+        {
+            self.ai_targets.pop()
+        } else {
+            None
+        }
+        .unwrap_or_else(|| ai_player_target(ctx));
+        self.ai.write_target_snapshot(&mut self.ai_targets);
+        player.position = ctx.feet;
+        player.radius = ctx.body_half;
+        player.height = ctx.body_height;
+        self.ai_targets.push(player);
+    }
+
     /// Advances the shared AI runtime: perception, decisions, locomotion,
     /// catch detection and the stimuli and commands the tick produced.
     fn tick_ai(&mut self, ctx: &WorldContext<'_>, tick: &mut WorldTick) {
@@ -4995,8 +5016,7 @@ impl EntityWorld {
         self.ai_use_acks
             .retain(|ack| self.ai.operation_exists(ack.token));
         self.refresh_ai_objects();
-        let mut targets = self.ai.target_snapshot();
-        targets.push(ai_player_target(ctx));
+        self.refresh_ai_targets(ctx);
         let scripted: Vec<EntityHandle> = self
             .sequence_runs
             .iter()
@@ -5009,7 +5029,6 @@ impl EntityWorld {
             )
             .chain(self.horde_scripted_handles())
             .collect();
-        let stimuli: Vec<AiStimulus> = self.stimuli.iter().cloned().collect();
         let player_sight = |handle| self.script_sight.visible(handle, None);
         let ai_ctx = AiTickContext {
             delta: ctx.delta_seconds,
@@ -5022,8 +5041,8 @@ impl EntityWorld {
             floor: &self.floor,
             ceiling: &self.ceiling,
             leaves: &self.door_colliders,
-            targets: &targets,
-            stimuli: &stimuli,
+            targets: &self.ai_targets,
+            stimuli: self.stimuli.make_contiguous(),
             scripted: &scripted,
             obstacles: &self.item_obstacles.locomotion,
             sight_obstacles: &self.item_obstacles.all,
@@ -5246,11 +5265,11 @@ impl EntityWorld {
         // leaves below instead follow any accepted capture motion.
         let prey_targets = self.acoustic_prey(&prey_handles, prey_bodies);
         let mut prey_events = Vec::new();
-        let stimuli: Vec<_> = self.stimuli.iter().cloned().collect();
         let door_count = leaves.len();
         leaves.extend(prey_bodies.iter().flatten().copied());
         let mut prey_end = leaves.len();
         let ambient = self.guest_ambient();
+        let stimuli = self.stimuli.make_contiguous();
         let mut catches = Vec::new();
         for guest_index in 0..self.guests.len() {
             let (earlier, tail) = self.guests.split_at_mut(guest_index);
@@ -5279,7 +5298,7 @@ impl EntityWorld {
                     leaves,
                     solids: &self.item_obstacles.all,
                 };
-                guest.tick(ctx, leaves, &self.item_obstacles, &stimuli, &scene);
+                guest.tick(ctx, leaves, &self.item_obstacles, stimuli, &scene);
                 if let Some(key) = guest.prey_key()
                     && let Some((target, _)) = prey_identity(key)
                     && let Some(prey) = self.feltlings.get_mut(target)
@@ -6128,14 +6147,8 @@ impl EntityWorld {
                     .and_then(|handle| self.frame_balloon(handle)),
             });
         }
-        let ai_owned: Vec<&str> = self
-            .ai
-            .agents()
-            .iter()
-            .map(|agent| agent.instance_id.as_str())
-            .collect();
         for (index, route) in self.routes.routes().iter().enumerate() {
-            if ai_owned.contains(&route.instance_id.as_str())
+            if self.ai.agent(&route.instance_id).is_some()
                 || self.physics_actors.contains_key(&route.instance_id)
             {
                 continue;
@@ -6160,17 +6173,14 @@ impl EntityWorld {
                 balloon: None,
             });
         }
-        let routed: Vec<String> = self
-            .routes
-            .routes()
-            .iter()
-            .map(|route| route.instance_id.clone())
-            .collect();
         for (instance_id, cue) in &self.animation_overrides {
-            if routed.iter().any(|id| id == instance_id) {
-                continue;
-            }
-            if ai_owned.contains(&instance_id.as_str()) {
+            if self
+                .routes
+                .routes()
+                .iter()
+                .any(|route| route.instance_id == *instance_id)
+                || self.ai.agent(instance_id).is_some()
+            {
                 continue;
             }
             let (opacity, glow) = self.frame_visuals(instance_id);

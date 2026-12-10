@@ -1,6 +1,8 @@
 //! Fixed-capacity trigger paths retain reversals between solver intervals.
 
 use glam::{Quat, Vec3};
+use rapier3d::parry::bounding_volume::Aabb;
+use rapier3d::prelude::SharedShape;
 
 use super::collision::{add, point, pose, subtract};
 use super::world::ItemPose;
@@ -75,37 +77,49 @@ pub(super) struct TriggerPath {
     times: [f64; MAX_TRIGGER_PATH_POINTS],
     len: u8,
     rotation: Quat,
-    last: ItemPose,
+    sample: Option<ShapeSample>,
     rotated: bool,
 }
 
+/// Geometry only. The current frame's path, rotation envelope, occupancy and
+/// body flags still have to be published even when this sample can be reused.
+#[derive(Clone, Copy)]
+struct ShapeSample {
+    model_pose: ItemPose,
+    origin: Vec3,
+    centre: Vec3,
+    bounds: Aabb,
+}
+
+impl ShapeSample {
+    fn new(model_pose: ItemPose, center: Vec3, shape: &SharedShape) -> Self {
+        let origin = add(model_pose.position, model_pose.rotation.mul_vec3(center));
+        let bounds = shape.compute_aabb(&pose(origin, model_pose.rotation));
+        Self {
+            model_pose,
+            origin,
+            centre: point(bounds.center()),
+            bounds,
+        }
+    }
+}
+
 impl TriggerPath {
-    pub fn new(
-        initial: ItemPose,
-        center: Vec3,
-        shape: &rapier3d::prelude::SharedShape,
-        capture: bool,
-    ) -> Self {
+    pub fn new(initial: ItemPose, center: Vec3, shape: &SharedShape, capture: bool) -> Self {
         let mut path = Self {
             origins: [Vec3::ZERO; MAX_TRIGGER_PATH_POINTS],
             centres: [Vec3::ZERO; MAX_TRIGGER_PATH_POINTS],
             times: [0.0_f64; MAX_TRIGGER_PATH_POINTS],
             len: 0,
             rotation: initial.rotation,
-            last: initial,
+            sample: None,
             rotated: false,
         };
         path.reset(initial, center, shape, capture);
         path
     }
 
-    pub fn reset(
-        &mut self,
-        initial: ItemPose,
-        center: Vec3,
-        shape: &rapier3d::prelude::SharedShape,
-        capture: bool,
-    ) {
+    pub fn reset(&mut self, initial: ItemPose, center: Vec3, shape: &SharedShape, capture: bool) {
         self.rotation = initial.rotation;
         self.rotated = false;
         self.len = 0;
@@ -114,60 +128,53 @@ impl TriggerPath {
         }
     }
 
+    fn sample(&mut self, current: ItemPose, center: Vec3, shape: &SharedShape) -> ShapeSample {
+        if let Some(previous) = self.sample
+            && previous.model_pose == current
+        {
+            return previous;
+        }
+        let sample = ShapeSample::new(current, center, shape);
+        self.sample = Some(sample);
+        sample
+    }
+
     pub fn record_rotation(&mut self, rotation: Quat) {
         self.rotated |= rotation != self.rotation;
     }
 
-    pub fn record(
-        &mut self,
-        current: ItemPose,
-        center: Vec3,
-        shape: &rapier3d::prelude::SharedShape,
-        time: f32,
-    ) {
+    pub fn record(&mut self, current: ItemPose, center: Vec3, shape: &SharedShape, time: f32) {
         let index = usize::from(self.len);
-        let previous = index.saturating_sub(1);
-        let (origin, centre) = if self.len != 0 && current == self.last {
-            let Some((&origin, &centre)) =
-                self.origins.get(previous).zip(self.centres.get(previous))
-            else {
-                return;
-            };
-            (origin, centre)
-        } else {
-            let origin = add(current.position, current.rotation.mul_vec3(center));
-            (
-                origin,
-                point(shape.compute_aabb(&pose(origin, current.rotation)).center()),
-            )
-        };
+        let sample = self.sample(current, center, shape);
         if let Some(((origin_slot, centre_slot), time_slot)) = self
             .origins
             .get_mut(index)
             .zip(self.centres.get_mut(index))
             .zip(self.times.get_mut(index))
         {
-            *origin_slot = origin;
-            *centre_slot = centre;
+            *origin_slot = sample.origin;
+            *centre_slot = sample.centre;
             *time_slot = f64::from(time);
             self.record_rotation(current.rotation);
             self.len = self.len.saturating_add(1);
-            self.last = current;
         }
     }
 
     pub fn current_bounds(
-        &self,
+        &mut self,
         current: ItemPose,
         center: Vec3,
-        shape: &rapier3d::prelude::SharedShape,
+        shape: &SharedShape,
         radius: f32,
     ) -> TriggerBounds {
-        let origin = add(current.position, current.rotation.mul_vec3(center));
-        // The final core shape AABB serves both the physical observation and the
-        // unrotated swept envelope. Do not use Rapier's contact-skin bounds.
-        let bounds = shape.compute_aabb(&pose(origin, current.rotation));
-        let centre = point(bounds.center());
+        // Without sweep capture, only observers sample the final pose. The
+        // same core bounds also supply the unrotated swept envelope.
+        let ShapeSample {
+            model_pose: _,
+            origin,
+            centre,
+            bounds,
+        } = self.sample(current, center, shape);
         let rotated = self.rotated || current.rotation != self.rotation;
         TriggerBounds {
             origin,

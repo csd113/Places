@@ -3,6 +3,7 @@ use super::Session;
 use crate::engine::audio::{AudioSystem, PlayRequest, SourceId, TimeDomain};
 use crate::engine::entities::WorldCommand;
 use crate::engine::entities::horde::SpawnRejection;
+use crate::engine::physics::AimedItemAction;
 use crate::engine::render::{DrawableSize, RenderCamera, Renderer, Vertex};
 use crate::game::CarriedItemTarget;
 use crate::game::zombie_horde::RepairTarget;
@@ -35,31 +36,18 @@ impl Session {
                 CarriedItemTarget::Drop { key: _ } => Target::Drop,
             });
         }
-        let world = self.game.interaction_target().and_then(|index| {
-            self.game
-                .interactables()
-                .items()
-                .get(index)
-                .and_then(|item| {
-                    crate::engine::interact::target_distance(
-                        eye,
-                        direction,
-                        item,
-                        self.game.door_colliders(),
-                    )
-                })
-                .map(|distance| (index, distance))
-        });
+        let world = self.game.interaction_target_hit();
         if let Some((key, distance)) = self.physics.world.first_body_hit(eye, direction, reach)
             && world.is_none_or(|(_, obstacle)| distance < obstacle)
         {
-            if self.physics.world.nearest_pickup(eye, direction) == Some(key) {
-                return Some(Target::Pickup(key));
-            }
-            if self.physics.world.nearest_activation(eye, direction) == Some(key) {
-                return Some(Target::Activate(key));
-            }
-            return None;
+            return self
+                .physics
+                .world
+                .aimed_item_action(eye, direction, key)
+                .map(|action| match action {
+                    AimedItemAction::Pickup => Target::Pickup(key),
+                    AimedItemAction::Activate => Target::Activate(key),
+                });
         }
         world.map(|(index, _)| Target::World(index))
     }

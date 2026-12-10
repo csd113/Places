@@ -123,17 +123,19 @@ impl PerfOverlay {
     }
 
     pub fn toggle(&mut self) {
-        self.visible = !self.visible;
-        if self.visible && self.cached_vertices.is_empty() {
-            // Immediate update on becoming visible so user doesn't see a blank frame
-            self.refresh_metrics();
-        }
+        self.set_visible(!self.visible);
     }
 
     pub fn set_visible(&mut self, visible: bool) {
+        if self.visible == visible {
+            return;
+        }
         self.visible = visible;
-        if self.visible && self.cached_vertices.is_empty() {
+        if visible {
             self.refresh_metrics();
+        } else {
+            self.cached_text.clear();
+            self.cached_vertices.clear();
         }
     }
 

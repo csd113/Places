@@ -237,7 +237,7 @@ impl PreparedPhysics {
             self.sync_trigger_demand(game);
         }
         game.publish_item_observations(
-            &self.world,
+            &mut self.world,
             &mut self.trigger_bodies,
             |key| placement_identity(&self.authored, key),
             seed,

@@ -341,8 +341,8 @@ fn thrown_offset_body(capture: bool) -> Result<ItemWorld, String> {
 fn compact_observation_preserves_rotating_shape_and_release() -> Result<(), String> {
     use crate::engine::physics::ImpactRelease;
 
-    let swept = thrown_offset_body(true)?;
-    let compact = thrown_offset_body(false)?;
+    let mut swept = thrown_offset_body(true)?;
+    let mut compact = thrown_offset_body(false)?;
     let mut resolved = None;
     swept.for_each_trigger_body(|body| resolved = Some(body));
     let full = resolved.ok_or("missing swept item")?;

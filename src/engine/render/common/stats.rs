@@ -6,6 +6,7 @@
 /// Why the hardware GPU render-pass meter cannot supply a measurement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GpuTimingUnavailable {
+    NotRequested,
     BenchmarkDisabled,
     AdapterUnsupported,
     FeatureNotEnabled,
@@ -19,6 +20,7 @@ impl GpuTimingUnavailable {
     #[must_use]
     pub const fn reason(self) -> &'static str {
         match self {
+            Self::NotRequested => "not requested",
             Self::BenchmarkDisabled => "disabled by benchmark control",
             Self::AdapterUnsupported => "adapter lacks timestamps",
             Self::FeatureNotEnabled => "timestamps not enabled",

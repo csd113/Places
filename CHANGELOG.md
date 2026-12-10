@@ -200,6 +200,12 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Reuse floor checks for contact shadows on props that haven't moved, without
+  changing which shadows are visible.
+- Reduce repeated work for resting props, NPCs, character animation, and aiming
+  at interactable objects. Moving doors and actors still update targets live.
+- Collect GPU timing only when the performance overlay, a diagnostic trace, or
+  a benchmark needs it.
 - Smooth Full lightmap recovery across open joins on continuous walls and
   under low furniture. Keep real partitions and physically baked shadows.
 - Allow larger Full GPU lighting bakes with an 8 GiB application ceiling,

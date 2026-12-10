@@ -1121,8 +1121,6 @@ impl FrameLoop<'_> {
         // not be charged to the next sample as one long interval.
         self.bench.begin_frame(frame_begin);
         self.game.update_timing();
-        self.perf_overlay.set_gpu_timing(self.renderer.gpu_timing());
-        self.perf_overlay.update(self.game.delta_seconds());
 
         self.game.entities_mut().begin_script_frame();
         self.trace.record("event_pump", self.load_generation, "");
@@ -1130,6 +1128,8 @@ impl FrameLoop<'_> {
         if !self.game.is_running() {
             return;
         }
+        self.sync_gpu_timing(self.perf_overlay.is_visible());
+        self.perf_overlay.update(self.game.delta_seconds());
         // After queued button-up events had the chance to sample the release,
         // also recover a lost release even if the pointer has not moved.
         if self.ui_state.volume_drag_active()
@@ -3762,7 +3762,9 @@ impl FrameLoop<'_> {
             raw: _,
         } = event
         {
-            self.perf_overlay.toggle();
+            let visible = !self.perf_overlay.is_visible();
+            self.sync_gpu_timing(visible);
+            self.perf_overlay.set_visible(visible);
             return true;
         }
 
@@ -6358,6 +6360,13 @@ impl FrameLoop<'_> {
                 self.settings.fov_degrees
             },
         )
+    }
+
+    const fn sync_gpu_timing(&mut self, overlay_visible: bool) {
+        self.renderer.set_gpu_timing_requested(
+            overlay_visible || self.bench.enabled() || self.trace.is_recording(),
+        );
+        self.perf_overlay.set_gpu_timing(self.renderer.gpu_timing());
     }
 
     fn render_and_present(&mut self, frame_begin: Instant, frame_update_done: Instant) {

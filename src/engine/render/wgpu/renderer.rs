@@ -1097,6 +1097,7 @@ pub struct WgpuRenderer {
     static_visibility: super::lighting_visibility::StaticVisibility,
     contact_shadows: [crate::engine::render::common::dynamic_lights::ContactShadowUniform; 8],
     contact_shadow_count: usize,
+    contact_floors: crate::engine::lighting::contact_shadows::ContactFloorCache,
     blacklights: crate::engine::lighting::ultraviolet::BlacklightSet,
     dynamic_visibility: crate::engine::render::common::dynamic_visibility::DynamicVisibility,
     dynamic_visibility_error: Option<String>,
@@ -1587,6 +1588,7 @@ impl WgpuRenderer {
             contact_shadows:
                 [crate::engine::render::common::dynamic_lights::ContactShadowUniform::ZERO; 8],
             contact_shadow_count: 0,
+            contact_floors: crate::engine::lighting::contact_shadows::ContactFloorCache::default(),
             blacklights: crate::engine::lighting::ultraviolet::BlacklightSet::default(),
             dynamic_visibility:
                 crate::engine::render::common::dynamic_visibility::DynamicVisibility::new(),
@@ -2785,6 +2787,8 @@ impl WgpuRenderer {
         self.clear_blood();
         self.visibility_materials = None;
         self.contact_shadow_count = 0;
+        self.contact_floors =
+            crate::engine::lighting::contact_shadows::ContactFloorCache::default();
         self.static_visibility =
             super::lighting_visibility::StaticVisibility::new(&self.device, None);
         self.entity_lighting_revision = self.entity_lighting_revision.wrapping_add(1);
@@ -5361,6 +5365,7 @@ impl WgpuRenderer {
         // including when its id matches the previous version.
         if level_changed {
             self.clear_blood();
+            self.contact_floors.clear();
             self.pistol_static_targets =
                 crate::engine::render::common::blood::StaticPistolTarget::from_level(
                     &loaded.level,
@@ -5833,7 +5838,7 @@ impl WgpuRenderer {
     }
 
     fn contact_shadow_subjects(
-        &self,
+        &mut self,
         frame: &super::world::WorldFrame,
     ) -> (
         [crate::engine::render::common::dynamic_lights::ContactShadowUniform; 8],
@@ -5847,7 +5852,9 @@ impl WgpuRenderer {
         let Some(level) = self.installed_level.as_ref() else {
             return ([ContactShadowUniform::ZERO; 8], 0);
         };
+        let trace = cpu_trace_start(self.animation_seconds);
         let surfaces = crate::engine::level::LevelSurfaces::new(level);
+        let surfaces_time = trace.map(|started| started.elapsed());
         let dynamic = self
             .dynamic
             .objects()
@@ -5904,10 +5911,19 @@ impl WgpuRenderer {
         let (ranked, count) = rank_contact_shadows(
             dynamic.chain(characters),
             &surfaces,
+            &mut self.contact_floors,
             frame.eye,
             &frame.frustum,
             self.dynamic_transport.as_deref(),
+            trace.is_some(),
         );
+        if let (Some(started), Some(setup)) = (trace, surfaces_time) {
+            logging::info(format!(
+                "[contact-cpu] setup_ms={:.6} total_including_trace_ms={:.6}",
+                setup.as_secs_f64() * 1_000.0_f64,
+                started.elapsed().as_secs_f64() * 1_000.0_f64,
+            ));
+        }
         (
             ranked.map(|shadow| {
                 shadow.map_or(ContactShadowUniform::ZERO, ContactShadowUniform::from)
@@ -6361,6 +6377,10 @@ impl WgpuRenderer {
     #[must_use]
     pub const fn gpu_timing(&self) -> GpuTiming {
         self.gpu_timer.status()
+    }
+
+    pub(crate) const fn set_gpu_timing_requested(&mut self, requested: bool) {
+        self.gpu_timer.set_requested(requested);
     }
 
     /// World draw ranges in the loaded level.

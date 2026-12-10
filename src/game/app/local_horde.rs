@@ -376,18 +376,10 @@ impl FrameLoop<'_> {
     fn apply_local_horde_purchase(&mut self, pose: &PeerPose, aim: Aim) {
         let eye = aim.eye();
         let view = aim.direction();
-        let Some(index) = self.game.interaction_target_from(eye, view) else {
+        let Some((index, distance)) = self.game.interaction_target_from(eye, view) else {
             return;
         };
         let Some(switch) = self.game.entities().horde_reward_at(index) else {
-            return;
-        };
-        let Some(target) = self.game.interactables().get(index) else {
-            return;
-        };
-        let Some(distance) =
-            crate::engine::interact::target_distance(eye, view, target, self.game.door_colliders())
-        else {
             return;
         };
         if self

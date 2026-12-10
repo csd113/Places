@@ -9910,7 +9910,7 @@ pub const RIM_BACKING: f32 = 0.01;
 /// centre plane sits outside that room or inside an adjoining open volume.
 #[derive(Debug, Clone)]
 pub struct LevelSurfaces<'a> {
-    rooms: Vec<&'a RoomDef>,
+    rooms: &'a [RoomDef],
     regions: &'a [FloorRegionDef],
     patches: &'a [FloorPatchDef],
     ramps: &'a [RampDef],
@@ -9939,12 +9939,11 @@ fn wall_room_contact(wall: &WallDef, room: &RoomDef) -> Option<(f32, f32)> {
 }
 
 impl<'a> LevelSurfaces<'a> {
-    /// Builds the surface atlas for a level. Cheap: it borrows the rooms and
-    /// does not copy any geometry.
+    /// Borrows the authored surface arrays without copying or allocating.
     #[must_use]
     pub fn new(level: &'a LevelDef) -> Self {
         Self {
-            rooms: level.room_iter().collect(),
+            rooms: &level.rooms,
             regions: &level.floor_regions,
             patches: &level.floor_patches,
             ramps: &level.ramps,
@@ -9954,8 +9953,8 @@ impl<'a> LevelSurfaces<'a> {
 
     /// Every room of the level, in resolution order.
     #[must_use]
-    pub fn rooms(&self) -> &[&'a RoomDef] {
-        &self.rooms
+    pub const fn rooms(&self) -> &'a [RoomDef] {
+        self.rooms
     }
 
     /// Index of the room containing `(x, z)`, first match in level order.
@@ -9968,7 +9967,7 @@ impl<'a> LevelSurfaces<'a> {
     #[must_use]
     pub fn room_at(&self, x: f32, z: f32) -> Option<&'a RoomDef> {
         self.room_index_at(x, z)
-            .and_then(|index| self.rooms.get(index).copied())
+            .and_then(|index| self.rooms.get(index))
     }
 
     /// The last (highest-precedence) floor region covering `(x, z)`.
@@ -10000,7 +9999,19 @@ impl<'a> LevelSurfaces<'a> {
     /// The last (highest-precedence) ramp covering `(x, z)`.
     #[must_use]
     pub fn ramp_at(&self, x: f32, z: f32) -> Option<&'a RampDef> {
-        self.ramps.iter().rev().find(|ramp| ramp.contains(x, z))
+        self.indexed_ramp_at(x, z).map(|(_, ramp)| ramp)
+    }
+
+    fn indexed_ramp_at(&self, x: f32, z: f32) -> Option<(usize, &'a RampDef)> {
+        self.ramps
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, ramp)| ramp.contains(x, z))
+    }
+
+    pub(crate) fn ramp_at_index(&self, index: usize) -> Option<&'a RampDef> {
+        self.ramps.get(index)
     }
 
     /// Render owner of a ramp. Prefer its centre; a loader-valid partial
@@ -10016,7 +10027,7 @@ impl<'a> LevelSurfaces<'a> {
                 rx0 < x1 && rx1 > x0 && rz0 < z1 && rz1 > z0
             })
         })?;
-        self.rooms.get(owner).copied().map(|room| (owner, room))
+        self.rooms.get(owner).map(|room| (owner, room))
     }
 
     /// The last (highest-precedence) staircase covering `(x, z)`.
@@ -10035,13 +10046,18 @@ impl<'a> LevelSurfaces<'a> {
     /// is the walking surface (offset zero).
     #[must_use]
     pub fn walkable_offset_at(&self, x: f32, z: f32) -> f32 {
-        if let Some(ramp) = self.ramp_at(x, z) {
-            return ramp.offset_at(x, z);
+        self.walkable_offset_and_ramp_at(x, z).0
+    }
+
+    /// Resolves the walking height and the winning ramp for a sloped receiver.
+    pub(crate) fn walkable_offset_and_ramp_at(&self, x: f32, z: f32) -> (f32, Option<usize>) {
+        if let Some((index, ramp)) = self.indexed_ramp_at(x, z) {
+            return (ramp.offset_at(x, z), Some(index));
         }
-        if let Some(stair) = self.stair_at(x, z) {
-            return stair.offset_at(x, z);
-        }
-        self.floor_offset_at(x, z)
+        let offset = self
+            .stair_at(x, z)
+            .map_or_else(|| self.floor_offset_at(x, z), |stair| stair.offset_at(x, z));
+        (offset, None)
     }
 
     /// World Y of the room's own floor plane at `(x, z)`, ignoring floor
@@ -10083,7 +10099,7 @@ impl<'a> LevelSurfaces<'a> {
         }
         self.rooms
             .first()
-            .map_or(DEFAULT_CEILING_HEIGHT_M, |room| room.eave_y())
+            .map_or(DEFAULT_CEILING_HEIGHT_M, RoomDef::eave_y)
     }
 
     /// Clear floor-to-ceiling height at `(x, z)` for point-based authoring
@@ -10113,7 +10129,6 @@ impl<'a> LevelSurfaces<'a> {
         if let Some(closed) = self
             .rooms
             .iter()
-            .copied()
             .find(|room| !room.ceiling.is_open() && room.contains(x, z))
         {
             return Some(closed);
@@ -10124,7 +10139,7 @@ impl<'a> LevelSurfaces<'a> {
         let mut last_contact = f32::NEG_INFINITY;
         let mut first_room = None;
         let mut last_room = None;
-        for room in &self.rooms {
+        for room in self.rooms {
             if room.ceiling.is_open() {
                 continue;
             }
@@ -10133,16 +10148,16 @@ impl<'a> LevelSurfaces<'a> {
             };
             if start < first_contact {
                 first_contact = start;
-                first_room = Some(*room);
+                first_room = Some(room);
             }
             if end > last_contact {
                 last_contact = end;
-                last_room = Some(*room);
+                last_room = Some(room);
             }
             let contact = end - start;
             if offset >= start && offset <= end && contact > best_contact {
                 best_contact = contact;
-                best = Some(*room);
+                best = Some(room);
             }
         }
         if best.is_some() {
@@ -10336,7 +10351,7 @@ impl<'a> LevelSurfaces<'a> {
         let mut candidates = vec![0.0, length];
         let mut first_contact = f32::INFINITY;
         let mut last_contact = f32::NEG_INFINITY;
-        for room in &self.rooms {
+        for room in self.rooms {
             let Some((start, end)) = wall_room_contact(wall, room) else {
                 continue;
             };

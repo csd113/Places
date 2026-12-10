@@ -35,39 +35,183 @@ pub(in crate::engine) fn eligible_caster(
     visible && alpha_modes.any(|alpha| alpha != AlphaMode::Blend)
 }
 
+struct ContactFloor {
+    y: f32,
+    ramp: Option<usize>,
+    normal: Option<Vec3>,
+}
+
+impl ContactFloor {
+    fn normal(&mut self, surfaces: &LevelSurfaces<'_>) -> Vec3 {
+        let ramp = self.ramp;
+        *self.normal.get_or_insert_with(|| {
+            ramp.and_then(|index| surfaces.ramp_at_index(index))
+                .map_or(Vec3::Y, |receiver| {
+                    let gradient = receiver.rise() / receiver.length().max(0.001);
+                    match receiver.axis() {
+                        crate::engine::level::WallAxis::X => Vec3::new(-gradient, 1.0, 0.0),
+                        crate::engine::level::WallAxis::Z => Vec3::new(0.0, 1.0, -gradient),
+                    }
+                    .normalize_or(Vec3::Y)
+                })
+        })
+    }
+}
+
+struct FloorSample {
+    key: [u32; 3],
+    floor: Option<ContactFloor>,
+}
+
+/// Floor samples for the installed level, retained only for the previous frame's
+/// query slots. Every reuse checks the exact centre X/Z and caster top, so moved,
+/// removed, reordered and newly visible subjects need no separate identity map.
+#[derive(Default)]
+pub(in crate::engine) struct ContactFloorCache {
+    samples: Vec<FloorSample>,
+}
+
+impl ContactFloorCache {
+    /// A newly installed level can replace geometry even when its ID is unchanged.
+    pub(in crate::engine) fn clear(&mut self) {
+        self.samples.clear();
+    }
+
+    fn sample(
+        &mut self,
+        slot: usize,
+        surfaces: &LevelSurfaces<'_>,
+        query: [f32; 3],
+    ) -> (Option<&mut ContactFloor>, bool) {
+        let key = query.map(f32::to_bits);
+        let hit = self
+            .samples
+            .get(slot)
+            .is_some_and(|sample| sample.key == key);
+        if !hit {
+            let floor = contact_floor(surfaces, query);
+            let sample = FloorSample { key, floor };
+            if let Some(slot_entry) = self.samples.get_mut(slot) {
+                *slot_entry = sample;
+            } else {
+                self.samples.push(sample);
+            }
+        }
+        (
+            self.samples
+                .get_mut(slot)
+                .and_then(|sample| sample.floor.as_mut()),
+            hit,
+        )
+    }
+}
+
 /// Evaluates contacts in caller order within the caller's fixed slot budget.
 #[must_use]
 pub(in crate::engine) fn rank_contact_shadows<const SLOTS: usize>(
     subjects: impl Iterator<Item = (Aabb, Option<LightmapTexel>, ContactProjection)>,
     surfaces: &LevelSurfaces<'_>,
+    floors: &mut ContactFloorCache,
     eye: Vec3,
     frustum: &Frustum,
     scene: Option<&TransportScene>,
+    trace: bool,
 ) -> ([Option<ContactShadow>; SLOTS], usize) {
-    let candidates = subjects
-        .filter_map(|(bounds, sample, projection)| {
-            contact_shadow(
-                bounds,
-                surfaces,
-                sample.map_or([0.0, 1.0, 0.0], |texel| texel.direction),
-                projection,
-            )
-        })
-        .filter_map(|shadow| {
-            contact_relevance(shadow, eye, frustum, scene).map(|distance| (shadow, distance))
-        });
-    select_contact_shadows(candidates)
+    use std::time::{Duration, Instant};
+
+    let mut inputs = 0_usize;
+    let mut grounded = 0_usize;
+    let mut relevant = 0_usize;
+    let mut floor_time = Duration::ZERO;
+    let mut relevance_time = Duration::ZERO;
+    let mut floor_queries = 0_usize;
+    let mut floor_hits = 0_usize;
+    let candidates = subjects.filter_map(|(bounds, sample, projection)| {
+        let floor_started = trace.then(Instant::now);
+        let cache = &mut *floors;
+        let queries = &mut floor_queries;
+        let hits = &mut floor_hits;
+        let projected = project_contact(
+            bounds,
+            sample.map_or([0.0, 1.0, 0.0], |texel| texel.direction),
+            projection,
+            surfaces,
+            move |query| {
+                let (floor, hit) = cache.sample(*queries, surfaces, query);
+                *queries = queries.saturating_add(1);
+                if trace && hit {
+                    *hits = hits.saturating_add(1);
+                }
+                floor
+            },
+        );
+        if let Some(started) = floor_started {
+            floor_time = floor_time.saturating_add(started.elapsed());
+            inputs = inputs.saturating_add(1);
+        }
+        let shadow = projected?;
+        let relevance_started = trace.then(Instant::now);
+        let distance = contact_relevance(shadow, eye, frustum, scene);
+        if let Some(started) = relevance_started {
+            relevance_time = relevance_time.saturating_add(started.elapsed());
+            grounded = grounded.saturating_add(1);
+            relevant = relevant.saturating_add(usize::from(distance.is_some()));
+        }
+        distance.map(|value| (shadow, value))
+    });
+    let ranked = select_contact_shadows(candidates);
+    floors.samples.truncate(floor_queries);
+    if trace {
+        crate::engine::logging::info(format!(
+            "[contact-cpu] inputs={inputs} grounded={grounded} relevant={relevant} slots={} floor_queries={floor_queries} floor_hits={floor_hits} floor_projection_ms={:.6} relevance_ms={:.6}",
+            ranked.1,
+            floor_time.as_secs_f64() * 1_000.0_f64,
+            relevance_time.as_secs_f64() * 1_000.0_f64,
+        ));
+    }
+    ranked
 }
 
-/// Resolve transformed bounds against the highest authored walkable floor
-/// below their top. A wholly buried subject cannot shade a floor above it;
-/// stacked storeys retain their own support. Suspended contacts still fade.
 #[must_use]
+#[cfg(test)]
 fn contact_shadow(
-    bounds: crate::engine::spatial::Aabb,
-    surfaces: &crate::engine::level::LevelSurfaces<'_>,
+    bounds: Aabb,
+    surfaces: &LevelSurfaces<'_>,
     incoming: [f32; 3],
     projection: ContactProjection,
+) -> Option<ContactShadow> {
+    let mut cached_floor = None;
+    let floor = &mut cached_floor;
+    project_contact(bounds, incoming, projection, surfaces, move |query| {
+        *floor = contact_floor(surfaces, query);
+        floor.as_mut()
+    })
+}
+
+/// A wholly buried subject cannot shade a floor above it, and stacked
+/// storeys retain their own support.
+fn contact_floor(surfaces: &LevelSurfaces<'_>, [x, z, top]: [f32; 3]) -> Option<ContactFloor> {
+    let (offset, ramp) = surfaces.walkable_offset_and_ramp_at(x, z);
+    let y = surfaces
+        .rooms()
+        .iter()
+        .filter(|room| room.contains(x, z))
+        .map(|room| room.floor_y + offset)
+        .filter(|floor| floor.is_finite() && *floor < top)
+        .max_by(f32::total_cmp)?;
+    Some(ContactFloor {
+        y,
+        ramp,
+        normal: None,
+    })
+}
+
+fn project_contact<'a>(
+    bounds: Aabb,
+    incoming: [f32; 3],
+    projection: ContactProjection,
+    surfaces: &LevelSurfaces<'_>,
+    receiver: impl FnOnce([f32; 3]) -> Option<&'a mut ContactFloor>,
 ) -> Option<ContactShadow> {
     let minimum = Vec3::from_array(bounds.min);
     let maximum = Vec3::from_array(bounds.max);
@@ -75,14 +219,8 @@ fn contact_shadow(
         return None;
     }
     let centre = minimum.lerp(maximum, 0.5);
-    let offset = surfaces.walkable_offset_at(centre.x, centre.z);
-    let floor_y = surfaces
-        .rooms()
-        .iter()
-        .filter(|room| room.contains(centre.x, centre.z))
-        .map(|room| room.floor_y + offset)
-        .filter(|floor| floor.is_finite() && *floor < maximum.y)
-        .max_by(f32::total_cmp)?;
+    let floor = receiver([centre.x, centre.z, maximum.y])?;
+    let floor_y = floor.y;
     let half = Vec3::new(
         (maximum.x - minimum.x) * 0.5,
         (maximum.y - minimum.y) * 0.5,
@@ -106,16 +244,7 @@ fn contact_shadow(
     if grounded <= 0.0 {
         return None;
     }
-    let normal = surfaces
-        .ramp_at(centre.x, centre.z)
-        .map_or(Vec3::Y, |ramp| {
-            let gradient = ramp.rise() / ramp.length().max(0.001);
-            match ramp.axis() {
-                crate::engine::level::WallAxis::X => Vec3::new(-gradient, 1.0, 0.0),
-                crate::engine::level::WallAxis::Z => Vec3::new(0.0, 1.0, -gradient),
-            }
-            .normalize_or(Vec3::Y)
-        });
+    let normal = floor.normal(surfaces);
     let support = Vec3::new(centre.x, floor_y, centre.z);
     // The prepared light moment can point sideways, even near planted feet.
     // Projecting the torso height moves the entire soft contact off the feet.

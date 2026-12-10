@@ -308,7 +308,6 @@ fn floor_mount(
     let carrier = surfaces
         .rooms()
         .iter()
-        .copied()
         .filter(|room| room.contains(x, z))
         .min_by(|first, second| {
             (first.floor_y + surfaces.walkable_offset_at(x, z) - reference_y)
