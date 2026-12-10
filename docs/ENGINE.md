@@ -31,6 +31,15 @@ logical id such as `core:desk`; the catalog resolves that id to a model,
 material or texture below the asset root. This keeps authored files independent
 of directory layout.
 
+Desktop packs can store selected PNGs or GLBs as byte-exact references to
+`assets/shared/packed/`. The [installed asset reader](../src/engine/assets/installed_storage.rs)
+reconstructs the original logical file from bounded ranges under the asset
+root and checks its length and SHA-256. Model caches still key each elevator
+part by its own catalog path. One installed elevator GLB contains the four
+named parts and the common embedded atlas. The parts' references recover the
+same individual model inputs used in source, so existing motion, placement,
+selection, collision and dependency identities are unchanged by storage.
+
 ## Loading a place
 
 [`LevelManager`](../src/engine/loader/manager.rs) discovers compiled packages in
@@ -66,6 +75,14 @@ The **collision** and **navigation** modules turn authored shapes and compiled
 records into movement queries. The game owns the player controller and feeds it
 engine collision and floor information. AI and scripted actors use the same
 scene rules.
+
+Fitted furniture stock uses model-local boxes instead of a full placement
+envelope. The player and navigation records retain one conservative world-axis
+box per part. Dynamic and carried items use the same parts as an oriented rigid
+compound, including splayed legs and braces, with the rendered placement's
+rotation and scale. Stock never replaces non-solid placements, an explicit
+collider, or a nonstandard collision size. A bare fixed marker on a stock
+coffee table or bookshelf is equivalent to an ordinary solid placement.
 
 The **renderer** is split deliberately. [`src/engine/render/common/`](../src/engine/render/common/)
 prepares renderer-neutral geometry, material state, camera data and atmosphere.

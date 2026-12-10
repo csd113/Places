@@ -89,6 +89,9 @@ class PackageDestinationGuardTests(unittest.TestCase):
             source = root / 'source'
             (source / 'release').mkdir(parents=True)
             shutil.copyfile(PACKAGE_SH, source / 'release/package.sh')
+            shutil.copyfile(ROOT / 'release/export_maps.py', source / 'release/export_maps.py')
+            (source / 'release/desktop-assets.json').write_text(
+                '{"format":1,"exclude":{},"elevator":[],"external_atlases":{},"identical_sheets":[]}')
             # Script-only payload fixture: native dependency relocation is
             # checked separately with mocked otool and by explicit macOS QA.
             (source / 'release/bundle-macos.py').write_text('import sys\nassert len(sys.argv) == 3\n')

@@ -1,5 +1,5 @@
 #!/bin/sh
-# package.sh [--check-destination] [--with-compiler | --with-editor] [--menu-package file] [--maps directory] [output-root]
+# package.sh [--check-destination] [--with-compiler | --with-editor] [--bin-dir directory] [--menu-package file] [--maps directory] [output-root]
 #
 # Stages a clean Places resource payload from a host release binary.
 #
@@ -45,11 +45,20 @@ MAPS=""
 MENU_PACKAGE=""
 WITH_COMPILER=0
 WITH_EDITOR=0
+BIN_DIR=""
 while [ $# -gt 0 ]; do
     case "$1" in
     --check-destination) CHECK_ONLY=1 ;;
     --with-compiler) WITH_COMPILER=1 ;;
     --with-editor) WITH_EDITOR=1; WITH_COMPILER=1 ;;
+    --bin-dir)
+        shift
+        if [ $# -eq 0 ] || [ -z "$1" ] || [ -n "$BIN_DIR" ]; then
+            echo 'package.sh: --bin-dir needs one directory and may be used once' >&2
+            exit 2
+        fi
+        BIN_DIR=$1
+        ;;
     --menu-package)
         shift
         if [ $# -eq 0 ] || [ -z "$1" ] || [ -n "$MENU_PACKAGE" ]; then
@@ -84,7 +93,8 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-BIN="$REPO/target/release/places"
+BIN_DIR="${BIN_DIR:-$REPO/target/release}"
+BIN="$BIN_DIR/places"
 NAME=places
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO/Cargo.toml" | head -1)
 
@@ -161,22 +171,23 @@ if [ "$CHECK_ONLY" = 1 ]; then
     exit 0
 fi
 
+[ -d "$BIN_DIR" ] || fail "release binary directory not found: $BIN_DIR"
+BIN_DIR=$(cd -P "$BIN_DIR" && pwd -P)
+BIN="$BIN_DIR/places"
+
 if [ ! -x "$BIN" ]; then
     echo "package.sh: $BIN not found; run 'cargo build --release' first" >&2
     exit 1
 fi
 # Every export validates its application-owned menu, even with zero gameplay maps.
-[ -x "$REPO/target/release/places-map-compiler" ] || fail "menu validation needs the matching release places-map-compiler binary"
-if [ "$WITH_COMPILER" = 1 ]; then
-    [ -x "$REPO/target/release/places-map-compiler" ] || fail "release places-map-compiler not found; build the workspace first"
-fi
+[ -x "$BIN_DIR/places-map-compiler" ] || fail "menu validation needs the matching release places-map-compiler binary"
 if [ "$WITH_EDITOR" = 1 ]; then
-    [ -x "$REPO/target/release/places-editor" ] || fail "release places-editor not found; build the workspace first"
+    [ -x "$BIN_DIR/places-editor" ] || fail "release places-editor not found; build the workspace first"
 fi
 
 if [ -n "$MAPS" ]; then
     [ -d "$MAPS" ] || fail "map directory does not exist: $MAPS"
-    [ -x "$REPO/target/release/places-map-compiler" ] || fail "--maps validation needs the release places-map-compiler binary"
+    [ -x "$BIN_DIR/places-map-compiler" ] || fail "--maps validation needs the release places-map-compiler binary"
     MAPS=$(cd -P "$MAPS" && pwd -P)
 fi
 if [ -n "$MENU_PACKAGE" ]; then
@@ -216,7 +227,7 @@ verify_staged_menu() (
     state=$(mktemp -d "$STAGE/.menu-state.XXXXXX")
     for key in $(env | sed -n 's/^\(PLACES_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$key"; done
     export PLACES_STATE_ROOT="$state" PLACES_CONFIG_ROOT="$state" PLACES_CACHE_ROOT="$state/cache"
-    compiler="$REPO/target/release/places-map-compiler"
+    compiler="$BIN_DIR/places-map-compiler"
     report=$("$compiler" validate "$menu" --asset-root "$assets" --json)
     printf '%s\n' "$report" | python3 -c 'import json, sys; sys.exit(None if json.load(sys.stdin)["dependencies_intact"] is True else "Bundled menu dependencies are not intact")'
     "$compiler" verify "$REPO/maps/projects/menu" --level places_menu --package "$menu" \
@@ -231,10 +242,10 @@ mkdir -p "$STAGE/Places" "$STAGE/Places.app/Contents/MacOS" "$STAGE/Places.app/C
 # The flat distribution: executable beside its asset root.
 cp "$BIN" "$STAGE/Places/$NAME"
 if [ "$WITH_COMPILER" = 1 ]; then
-    cp "$REPO/target/release/places-map-compiler" "$STAGE/Places/places-map-compiler"
+    cp "$BIN_DIR/places-map-compiler" "$STAGE/Places/places-map-compiler"
 fi
 if [ "$WITH_EDITOR" = 1 ]; then
-    cp "$REPO/target/release/places-editor" "$STAGE/Places/places-editor"
+    cp "$BIN_DIR/places-editor" "$STAGE/Places/places-editor"
 fi
 cp "$REPO/README.md" "$STAGE/Places/README.md"
 cp "$REPO/LICENSE" "$REPO/THIRD_PARTY_LICENSES.txt" "$STAGE/Places/"
@@ -255,22 +266,23 @@ for directory in shared environments entities diagnostic; do
 done
 rm -rf "$STAGE/Places/assets/shared/branding"
 find "$STAGE/Places/assets" -type f \( -name '.DS_Store' -o -name '*_master.png' -o -name '*.blend' -o -name '*.blend1' -o -name '*.xcf' -o -name 'CABINET_ARTWORK_PROMPTS.md' \) -delete
+python3 -B "$REPO/release/export_maps.py" --prepare-assets "$STAGE/Places/assets"
 if [ -n "$MENU_PACKAGE" ]; then
     cp -- "$MENU_PACKAGE" "$STAGE/Places/assets/shared/menu/scene.bin"
 fi
 verify_staged_menu "$STAGE/Places/assets"
 if [ -n "$MAPS" ]; then
     python3 "$REPO/release/export_maps.py" "$MAPS" "$STAGE/Places" \
-        "$REPO/target/release/places-map-compiler"
+        "$BIN_DIR/places-map-compiler"
 fi
 
 # The macOS bundle: the same payload under Contents/Resources.
 cp "$BIN" "$STAGE/Places.app/Contents/MacOS/$NAME"
 if [ "$WITH_COMPILER" = 1 ]; then
-    cp "$REPO/target/release/places-map-compiler" "$STAGE/Places.app/Contents/MacOS/places-map-compiler"
+    cp "$BIN_DIR/places-map-compiler" "$STAGE/Places.app/Contents/MacOS/places-map-compiler"
 fi
 if [ "$WITH_EDITOR" = 1 ]; then
-    cp "$REPO/target/release/places-editor" "$STAGE/Places.app/Contents/MacOS/places-editor"
+    cp "$BIN_DIR/places-editor" "$STAGE/Places.app/Contents/MacOS/places-editor"
 fi
 cat >"$STAGE/Places.app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

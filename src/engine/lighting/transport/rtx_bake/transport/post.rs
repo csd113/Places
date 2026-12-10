@@ -129,8 +129,10 @@ pub(in super::super::super) fn process(
             Some((values, resident, denoise, fill))
         }
         Err(reason) => {
-            crate::engine::logging::warn(format_args!("[bake-rtx-post] using CPU: {reason}"));
-            report.surface_post_fallbacks.push(reason);
+            crate::engine::logging::warn(format_args!("[bake-rtx-post] GPU failure: {reason}"));
+            report
+                .surface_post_fallbacks
+                .push(format!("surface filter and fill: {reason}"));
             None
         }
     };
