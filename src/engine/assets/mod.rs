@@ -37,6 +37,7 @@ use crate::engine::materials::{
 
 pub use crate::engine::paths::{ASSET_ROOT_ENV, STATE_ROOT_ENV};
 
+pub(crate) mod installed_storage;
 pub(crate) mod reads;
 
 pub(crate) const CELESTIAL_BACKGROUND_TEXTURE: &str = "core:tex_white_fallback_01";
@@ -67,6 +68,23 @@ pub(crate) fn read_asset_bytes(path: &Path, max_bytes: usize) -> std::io::Result
 
 /// Reads live bytes without consulting an active compiler snapshot.
 pub(crate) fn read_live_asset_bytes(path: &Path, max_bytes: usize) -> std::io::Result<Vec<u8>> {
+    read_live_asset_bytes_at(path, max_bytes, None)
+}
+
+pub(crate) fn read_live_asset_bytes_at(
+    path: &Path,
+    max_bytes: usize,
+    root: Option<&Path>,
+) -> std::io::Result<Vec<u8>> {
+    let bytes = read_regular_asset_bytes(path, max_bytes)?;
+    if bytes.starts_with(installed_storage::MAGIC) {
+        return installed_storage::expand(path, root, &bytes, max_bytes)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error));
+    }
+    Ok(bytes)
+}
+
+fn read_regular_asset_bytes(path: &Path, max_bytes: usize) -> std::io::Result<Vec<u8>> {
     // Opening a named pipe may block before handle metadata is available.
     // Reject ordinary special-file paths first, then recheck the opened file.
     if !fs::metadata(path)?.is_file() {

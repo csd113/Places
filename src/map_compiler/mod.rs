@@ -167,13 +167,23 @@ pub struct ProjectMemberLighting {
     pub level: String,
     /// Backend used, or reuse when the existing lighting was verified.
     pub backend: LightingBakeBackend,
+    /// Hardware stages run for this member, absent when no fresh GPU bake ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<RtxBakeReport>,
+    /// Reflection prefilter stages run for this member.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reflection_prefilter: Vec<ReflectionPrefilterReport>,
 }
 
 impl BuildReport {
-    pub(crate) fn full_bake_backend(&self) -> Option<LightingBakeBackend> {
+    pub(crate) fn full_bake_stats(&self) -> Option<&VariantStats> {
         self.variant_stats
             .iter()
             .find(|variant| variant.lightmap_quality == LightmapQuality::Full.name())
+    }
+
+    pub(crate) fn full_bake_backend(&self) -> Option<LightingBakeBackend> {
+        self.full_bake_stats()
             .and_then(|variant| variant.lighting_backend)
             .or_else(|| {
                 (!self.rebuilt
@@ -780,7 +790,11 @@ fn build_inner(
                     materials: &materials,
                 },
                 *quality,
-                bake_backend,
+                if quality.is_off() {
+                    BakeBackend::Cpu
+                } else {
+                    bake_backend
+                },
             );
             let (mut variant, mut stats, build) = build_variant(
                 &level,
@@ -796,7 +810,8 @@ fn build_inner(
                 &navigation_name,
                 &navigation_report,
                 &navigation_collision,
-            )?;
+            )
+            .map_err(|error| format!("{} / {}: {error}", level.id, quality.name()))?;
             record_phase(
                 &mut phases,
                 format!("prepare_encode_{}", quality.name()),
@@ -814,7 +829,22 @@ fn build_inner(
                     ));
                     let prefilter = CapturePrefilter::select(&stats, *quality, bake_backend)?;
                     let (probe_payloads, prefilter_reports) = capture_context
-                        .capture_variant(&assets, *quality, build, &mut blobs, prefilter)?;
+                        .capture_variant(&assets, *quality, build, &mut blobs, prefilter)
+                        .map_err(|error| {
+                            let detail = if let Some(report) = stats
+                                .rtx_bake
+                                .as_ref()
+                                .filter(|_| bake_backend.requires_gpu())
+                            {
+                                report.required_failure(
+                                    quality.name(),
+                                    &format!("reflection capture: {error}"),
+                                )
+                            } else {
+                                error
+                            };
+                            format!("{} / {}: {detail}", level.id, quality.name())
+                        })?;
                     variant.entries.probes = probe_payloads;
                     if let Some(report) = stats.rtx_bake.as_mut()
                         && stats.lightmap_pages > 0
@@ -1207,37 +1237,34 @@ fn admit_build_level(
 }
 
 fn select_bake_backend(request: &BuildRequest) -> Result<BakeBackend, String> {
-    let backend = BakeBackend::selected()?;
-    if backend == BakeBackend::MetalFullRequired {
-        #[cfg(not(target_os = "macos"))]
-        return Err("required Metal Full bake needs a native macOS Metal device".into());
-        #[cfg(target_os = "macos")]
-        {
-            if !request.force
-                || full_bake_backend_key(request, backend).is_none()
-                || !request.capture_probes
-            {
-                return Err(
-                    "metal-full-required needs --force, the Full variant and reflection capture"
-                        .into(),
-                );
-            }
-            progress::check_cancelled()?;
-            crate::engine::lighting::transport::diagnostics::validate_bake_options(backend)?;
-        }
+    if request.variants.iter().all(|quality| quality.is_off()) {
+        return Ok(BakeBackend::Cpu);
     }
-    if backend == BakeBackend::RtxFullRequired {
-        if !cfg!(target_os = "windows") {
-            return Err("required RTX Full bake needs the Windows Vulkan hardware backend".into());
+    let backend = match BakeBackend::selected()? {
+        BakeBackend::Auto if cfg!(target_os = "macos") => BakeBackend::MetalFullRequired,
+        BakeBackend::Auto if cfg!(target_os = "windows") => BakeBackend::RtxFullRequired,
+        BakeBackend::Auto => {
+            return Err("required Full GPU bake has no native backend on this platform; select PLACES_BAKE_BACKEND=cpu to bake deliberately on CPU".into());
         }
-        if !request.force
-            || full_bake_backend_key(request, backend).is_none()
-            || !request.capture_probes
+        BakeBackend::MetalFullRequired if !cfg!(target_os = "macos") => {
+            return Err("required Metal Full bake needs a native macOS Metal device".into());
+        }
+        BakeBackend::RtxFullRequired | BakeBackend::Rtx | BakeBackend::RtxUnchecked
+            if !cfg!(target_os = "windows") =>
         {
-            return Err(
-                "rtx-full-required needs --force, the Full variant and reflection capture".into(),
-            );
+            return Err("selected RTX bake needs the Windows Vulkan hardware backend".into());
         }
+        explicit @ (BakeBackend::Cpu
+        | BakeBackend::MetalFullRequired
+        | BakeBackend::RtxFullRequired
+        | BakeBackend::Rtx
+        | BakeBackend::RtxUnchecked) => explicit,
+        #[cfg(target_os = "macos")]
+        BakeBackend::Metal => BakeBackend::Metal,
+    };
+    if backend.requires_gpu() {
+        progress::check_cancelled()?;
+        crate::engine::lighting::transport::diagnostics::validate_bake_options(backend)?;
     }
     Ok(backend)
 }
@@ -1245,7 +1272,8 @@ fn select_bake_backend(request: &BuildRequest) -> Result<BakeBackend, String> {
 fn full_bake_backend_key(request: &BuildRequest, backend: BakeBackend) -> Option<&'static str> {
     request
         .variants
-        .contains(&LightmapQuality::Full)
+        .iter()
+        .any(|quality| !quality.is_off())
         .then(|| backend.cache_key())
 }
 
@@ -1490,9 +1518,11 @@ impl CapturePrefilter {
         if requested == BakeBackend::Cpu {
             return Ok(Self::Cpu);
         }
-        let required = match (quality, requested) {
-            (LightmapQuality::Full, BakeBackend::MetalFullRequired) => Some(wgpu::Backend::Metal),
-            (LightmapQuality::Full, BakeBackend::RtxFullRequired) => Some(wgpu::Backend::Dx12),
+        let required = match (quality.is_off(), requested) {
+            (false, BakeBackend::MetalFullRequired) => Some(wgpu::Backend::Metal),
+            // Transport uses Vulkan ray queries. Capture and prefilter share
+            // the native Windows renderer's D3D12 device.
+            (false, BakeBackend::RtxFullRequired) => Some(wgpu::Backend::Dx12),
             _ => None,
         };
         let actual = match stats.lighting_backend {
@@ -2082,7 +2112,7 @@ struct CompilerLightmapBuild {
 }
 
 fn prepare_compiler_lightmaps(
-    mut prepare: impl FnMut() -> Result<PreparedLightmapBuild, String>,
+    prepare: impl FnOnce() -> Result<PreparedLightmapBuild, String>,
     quality: LightmapQuality,
     backend: BakeBackend,
     cancelled: &std::sync::atomic::AtomicBool,
@@ -2110,7 +2140,7 @@ fn prepare_compiler_lightmaps(
         });
     }
 
-    let mut attempt = || {
+    let attempt = || {
         let prepared = prepare()?;
         report_preparation(quality, &prepared.build);
         let outcome = prepared
@@ -2120,51 +2150,18 @@ fn prepare_compiler_lightmaps(
         Ok::<_, String>((prepared, outcome))
     };
     // Probe phase geometry is prepared before the atlas fill reads the scene.
-    let (mut result, mut receipt) =
-        rtx_bake::with_full_request(backend, quality == LightmapQuality::Full, &mut attempt);
+    let (result, mut receipt) = rtx_bake::with_full_request(backend, !quality.is_off(), attempt);
     if let Some(report) = receipt.as_mut() {
         let failed_stage = match &result {
-            Err(_) => report.preparation_failure(),
+            Err(error) => report.preparation_failure().or(Some(error.as_str())),
             Ok((_, Some(outcome))) => hardware_fill_failure(report, outcome),
-            Ok(_) => None,
-        }
-        .map(str::to_owned);
-        if let Some(reason) = failed_stage {
+            Ok(_) => Some("no lightmap fill was prepared"),
+        };
+        if backend.requires_gpu()
+            && let Some(reason) = failed_stage.map(str::to_owned)
+        {
             progress::check_cancelled()?;
-            if matches!(
-                backend,
-                BakeBackend::RtxFullRequired | BakeBackend::MetalFullRequired
-            ) {
-                let label = if backend == BakeBackend::MetalFullRequired {
-                    "Metal"
-                } else {
-                    "RTX"
-                };
-                return Err(format!("required {label} Full bake failed: {reason}"));
-            }
-            if backend == BakeBackend::Auto {
-                let retry = match &result {
-                    Err(_)
-                    | Ok((_, Some(LightmapFillOutcome::Failed(LightmapFailure::RtxRequired)))) => {
-                        true
-                    }
-                    Ok((_, Some(LightmapFillOutcome::Filled(product)))) => {
-                        !product.lightmaps.pages.is_empty()
-                    }
-                    Ok(_) => false,
-                };
-                crate::engine::logging::warn(format_args!(
-                    "[bake-backend] Full CPU fallback: {reason}"
-                ));
-                report.record_cpu_rebuild(reason);
-                if retry {
-                    progress::stage(
-                        "preparing and baking lightmaps on CPU after hardware fallback",
-                    );
-                    drop(result);
-                    result = attempt();
-                }
-            }
+            return Err(report.required_failure(quality.name(), &reason));
         }
     }
     let (prepared, outcome) = result?;
@@ -2186,9 +2183,14 @@ fn hardware_fill_failure<'a>(
     }
     if let LightmapFillOutcome::Filled(product) = outcome
         && !product.lightmaps.pages.is_empty()
-        && let Some(field) = product.probes.as_ref()
     {
-        report.require_probe_phase_for_output(field.probes.len(), field.switchable_indirect.len());
+        report.require_atlas_layers_for_output(product.lightmaps.switchable.len());
+        if let Some(field) = product.probes.as_ref() {
+            report.require_probe_phase_for_output(
+                field.probes.len(),
+                field.switchable_indirect.len(),
+            );
+        }
     }
     report.finish_full_transport();
     report.full_transport_failure().or_else(|| {
@@ -2351,22 +2353,8 @@ fn build_variant(
         }
     }
 
-    if quality == LightmapQuality::Full && build.lightmaps.is_none() {
-        match bake_backend {
-            BakeBackend::RtxFullRequired => {
-                return Err("required RTX Full bake produced no lightmap pages".into());
-            }
-            BakeBackend::MetalFullRequired => {
-                return Err("required Metal Full bake produced no lightmap pages".into());
-            }
-            BakeBackend::Auto
-            | BakeBackend::Cpu
-            | BakeBackend::Rtx
-            | BakeBackend::RtxUnchecked
-            | BakeBackend::RtxFull => {}
-            #[cfg(target_os = "macos")]
-            BakeBackend::Metal => {}
-        }
+    if !quality.is_off() && build.lightmaps.is_none() && bake_backend.requires_gpu() {
+        return Err("required GPU bake produced no lightmap pages".into());
     }
     let material_state = crate::engine::render::MaterialRenderState::from_table(materials);
     progress::check_cancelled()?;
@@ -3494,7 +3482,7 @@ fn reuse_prepared_lighting(
         requested
             .iter()
             .any(|quality| quality.name() == variant.lightmap_quality)
-            && (variant.lightmap_quality != LightmapQuality::Full.name()
+            && (variant.lightmap_quality == LightmapQuality::Off.name()
                 || previous_inputs.full_bake_backend == expected_inputs.full_bake_backend)
             && probe_inputs_match(&previous_inputs, expected_inputs, &variant.entries.probes)
             && crate::engine::package::world::validate_cached_lighting(&mut reader, variant).is_ok()

@@ -19,6 +19,7 @@ pub(crate) mod extractor_hood;
 pub(crate) mod feltling_carry;
 pub(crate) mod feltling_costume;
 mod humanoid_motion;
+pub(crate) mod model_collision;
 pub(crate) use humanoid_motion::TWO_ARM_WAVE;
 pub(crate) use humanoid_motion::aliases as motion_aliases;
 pub(crate) use humanoid_motion::paths as motion_dependencies;

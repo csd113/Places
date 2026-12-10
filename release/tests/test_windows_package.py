@@ -94,6 +94,7 @@ class WindowsMenuGateTests(unittest.TestCase):
                             '--runtime-dir', str(runtime), '--sdl-license', str(license_file),
                             '--menu-package', str(prepared)]
                     with patch.object(PACKAGER, 'ROOT', source), patch.object(sys, 'argv', argv), \
+                            patch.object(PACKAGER, 'prepare_desktop_assets'), \
                             patch.object(PACKAGER.subprocess, 'run', side_effect=native), \
                             patch.object(PACKAGER.subprocess, 'check_output', return_value='source-sha\n'), \
                             patch.dict(os.environ, PLACES_ASSET_ROOT=str(root / 'wrong assets')):

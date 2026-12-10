@@ -177,9 +177,13 @@ fn stage_members(
             decision
         }));
         if let Some(backend) = built.full_bake_backend() {
+            let stats = built.full_bake_stats();
             project_full_lighting.push(ProjectMemberLighting {
                 level: level.id.clone(),
                 backend,
+                transport: stats.and_then(|variant| variant.rtx_bake.clone()),
+                reflection_prefilter: stats
+                    .map_or_default(|variant| variant.reflection_prefilter.clone()),
             });
         }
         last_report = Some(built);
@@ -200,6 +204,8 @@ fn reused_lighting(id: &str) -> ProjectMemberLighting {
     ProjectMemberLighting {
         level: id.to_owned(),
         backend: LightingBakeBackend::Reused,
+        transport: None,
+        reflection_prefilter: Vec::new(),
     }
 }
 
