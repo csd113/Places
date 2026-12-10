@@ -6,7 +6,7 @@
 //! depth-format policies. The renderer in `super::renderer` owns the live
 //! objects and the frame lifecycle.
 //!
-//! See `docs/RENDERER.md` section 1 for the policy rationale.
+//! See `docs/ENGINE.md` for the renderer policy.
 
 use sdl3::video::Window;
 
@@ -26,58 +26,51 @@ pub fn color_target_constants(format: wgpu::TextureFormat) -> [(&'static str, f6
     )]
 }
 
-/// The one native desktop backend this build targets.
-///
-/// On a platform Places does not ship a desktop build for, this is
-/// [`wgpu::Backend::Noop`] and [`native_backend_is_compiled`] is false, so the
-/// renderer reports an actionable error instead of panicking. The desktop
-/// instance requests only this backend. Windows also compiles Vulkan for
-/// the offline lightmapper's separate device.
+/// A single native renderer backend per desktop platform.
 #[cfg(target_os = "macos")]
-pub const NATIVE_BACKEND: wgpu::Backend = wgpu::Backend::Metal;
-#[cfg(target_os = "linux")]
-pub const NATIVE_BACKEND: wgpu::Backend = wgpu::Backend::Vulkan;
-#[cfg(target_os = "windows")]
-pub const NATIVE_BACKEND: wgpu::Backend = wgpu::Backend::Dx12;
+pub(super) const NATIVE_BACKEND: wgpu::Backend = wgpu::Backend::Metal;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub(super) const NATIVE_BACKEND: wgpu::Backend = wgpu::Backend::Vulkan;
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-pub const NATIVE_BACKEND: wgpu::Backend = wgpu::Backend::Noop;
+pub(super) const NATIVE_BACKEND: wgpu::Backend = wgpu::Backend::Noop;
 
-/// The instance backend mask: exactly [`NATIVE_BACKEND`], never a set.
+/// Create an instance for the platform's backend, with no fallback.
+pub(super) fn create_instance() -> Result<wgpu::Instance, String> {
+    let backends = wgpu::Backends::from(NATIVE_BACKEND);
+    let enabled = wgpu::Instance::enabled_backend_features();
+    if NATIVE_BACKEND == wgpu::Backend::Noop || !enabled.contains(backends) {
+        return Err(format!(
+            "this Places build has no {} renderer backend compiled (enabled: {enabled:?})",
+            native_backend_label()
+        ));
+    }
+
+    Ok(wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    }))
+}
+
+/// A short label for the native renderer in diagnostics.
 #[must_use]
-pub const fn native_backends() -> wgpu::Backends {
-    match NATIVE_BACKEND {
-        wgpu::Backend::Metal => wgpu::Backends::METAL,
-        wgpu::Backend::Vulkan => wgpu::Backends::VULKAN,
-        wgpu::Backend::Dx12 => wgpu::Backends::DX12,
-        wgpu::Backend::Noop | wgpu::Backend::Gl | wgpu::Backend::BrowserWebGpu => {
-            wgpu::Backends::empty()
-        }
+pub(super) const fn native_backend_label() -> &'static str {
+    if matches!(NATIVE_BACKEND, wgpu::Backend::Metal) {
+        "Metal"
+    } else if matches!(NATIVE_BACKEND, wgpu::Backend::Vulkan) {
+        "Vulkan"
+    } else {
+        "unsupported"
     }
 }
 
-/// True when this build has a compiled backend for the target platform.
-///
-/// Checked before `Instance::new`, which panics without one.
-#[must_use]
-pub const fn native_backend_is_compiled() -> bool {
-    let backends = native_backends();
-    !backends.is_empty() && wgpu::Instance::enabled_backend_features().contains(backends)
-}
-
-/// A short platform name for diagnostics: `Metal`, `Vulkan` or `Direct3D 12`.
-#[must_use]
-pub const fn native_backend_label() -> &'static str {
-    match NATIVE_BACKEND {
-        wgpu::Backend::Metal => "Metal",
-        wgpu::Backend::Vulkan => "Vulkan",
-        wgpu::Backend::Dx12 => "Direct3D 12",
-        wgpu::Backend::Noop | wgpu::Backend::Gl | wgpu::Backend::BrowserWebGpu => "unsupported",
-    }
-}
+#[cfg(target_os = "windows")]
+pub(super) const DRIVER_HELP: &str = " Places requires a Vulkan-capable GPU and driver on Windows. Install or update the graphics driver from your GPU vendor.";
+#[cfg(not(target_os = "windows"))]
+pub(super) const DRIVER_HELP: &str = "";
 
 /// Prefer the discrete adapter on hybrid Windows laptops; other hosts retain
 /// wgpu's default adapter policy. This does not change any OS GPU setting.
-pub const fn native_power_preference() -> wgpu::PowerPreference {
+const fn native_power_preference() -> wgpu::PowerPreference {
     if cfg!(target_os = "windows") {
         wgpu::PowerPreference::HighPerformance
     } else {
@@ -85,9 +78,105 @@ pub const fn native_power_preference() -> wgpu::PowerPreference {
     }
 }
 
+/// Requests a real adapter on the selected backend. An explicit Windows
+/// validation adapter must be a unique PCI match, not an OS GPU preference.
+pub(super) async fn request_adapter(
+    instance: &wgpu::Instance,
+    backend: wgpu::Backend,
+    surface: Option<&wgpu::Surface<'_>>,
+) -> Result<wgpu::Adapter, String> {
+    let scope = if surface.is_some() {
+        "the Places window"
+    } else {
+        "offline probe capture"
+    };
+    #[cfg(target_os = "windows")]
+    if let Some((vendor, device)) = explicit_adapter()? {
+        let mut matches = instance
+            .enumerate_adapters(backend.into())
+            .await
+            .into_iter()
+            .filter(|adapter| {
+                let info = adapter.get_info();
+                info.backend == backend
+                    && info.device_type != wgpu::DeviceType::Cpu
+                    && info.vendor == u32::from(vendor)
+                    && info.device == u32::from(device)
+                    && surface.is_none_or(|target| adapter.is_surface_supported(target))
+            });
+        let label = native_backend_label();
+        let adapter = matches.next().ok_or_else(|| {
+            format!(
+                "no compatible {label} adapter {vendor:04x}:{device:04x} for {scope}. Check or unset PLACES_RENDER_ADAPTER.{DRIVER_HELP}"
+            )
+        })?;
+        if matches.next().is_some() {
+            return Err(format!(
+                "ambiguous {label} adapter {vendor:04x}:{device:04x} for {scope}"
+            ));
+        }
+        return Ok(adapter);
+    }
+
+    match instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: native_power_preference(),
+            force_fallback_adapter: false,
+            compatible_surface: surface,
+            apply_limit_buckets: false,
+        })
+        .await
+    {
+        Ok(adapter) => {
+            #[cfg(target_os = "windows")]
+            if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+                return Err(format!(
+                    "only a software Vulkan adapter is available for {scope}.{DRIVER_HELP}"
+                ));
+            }
+            Ok(adapter)
+        }
+        Err(error) => {
+            let discovered: Vec<_> = instance
+                .enumerate_adapters(backend.into())
+                .await
+                .into_iter()
+                .map(|adapter| {
+                    let info = adapter.get_info();
+                    format!(
+                        "'{}' ({:04x}:{:04x}, {:?})",
+                        info.name, info.vendor, info.device, info.device_type
+                    )
+                })
+                .collect();
+            Err(format!(
+                "no compatible {} adapter for {scope}: {error}; adapters discovered: {discovered:?}.{DRIVER_HELP}",
+                native_backend_label()
+            ))
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn explicit_adapter() -> Result<Option<(u16, u16)>, String> {
+    const INVALID: &str = "PLACES_RENDER_ADAPTER must be a hexadecimal PCI vendor:device pair";
+    match std::env::var("PLACES_RENDER_ADAPTER") {
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(INVALID.into()),
+        Ok(value) => {
+            let (vendor_id, device_id) = value.split_once(':').ok_or(INVALID)?;
+            let vendor = u16::from_str_radix(vendor_id, 16)
+                .map_err(|error| format!("{INVALID} (vendor ID: {error})"))?;
+            let device = u16::from_str_radix(device_id, 16)
+                .map_err(|error| format!("{INVALID} (device ID: {error})"))?;
+            Ok(Some((vendor, device)))
+        }
+    }
+}
+
 /// Queue depth follows the selected mode. Metal Immediate uses a two-drawable
 /// pool to reduce acquisition stalls measured with the native Danger route.
-pub(super) fn desired_frame_latency(mode: wgpu::PresentMode) -> u32 {
+pub(super) fn desired_frame_latency(backend: wgpu::Backend, mode: wgpu::PresentMode) -> u32 {
     if std::env::var("PLACES_BENCH").as_deref() == Ok("1")
         && let Some(depth) = std::env::var("PLACES_BENCH_FRAME_LATENCY")
             .ok()
@@ -97,53 +186,13 @@ pub(super) fn desired_frame_latency(mode: wgpu::PresentMode) -> u32 {
         return depth;
     }
     if matches!(
-        (NATIVE_BACKEND, mode),
+        (backend, mode),
         (wgpu::Backend::Metal, wgpu::PresentMode::Immediate)
     ) {
         1
     } else {
         2
     }
-}
-
-/// FXC cannot compile the world's bounded uniform-array loops. Require the
-/// matching local DXC runtime instead of silently falling back and panicking.
-#[cfg(target_os = "windows")]
-pub fn configure_dx12_compiler(descriptor: &mut wgpu::InstanceDescriptor) -> Result<(), String> {
-    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    let compiler = executable.with_file_name("dxcompiler.dll");
-    let validator = executable.with_file_name("dxil.dll");
-    if !compiler.is_file() || !validator.is_file() {
-        return Err("Windows rendering requires matching dxcompiler.dll (DXC 1.8.2502 or newer) and dxil.dll beside the executable; restore the complete Places runtime payload".into());
-    }
-    descriptor.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::DynamicDxc {
-        dxc_path: compiler
-            .to_str()
-            .ok_or("DXC runtime path is not valid UTF-8")?
-            .to_string(),
-    };
-    if std::env::var("PLACES_BENCH").as_deref() == Ok("1") {
-        match std::env::var("PLACES_BENCH_DX12_FRAME_WAIT").as_deref() {
-            Ok("dontwait") => {
-                descriptor.backend_options.dx12.latency_waitable_object =
-                    wgpu::Dx12UseFrameLatencyWaitableObject::DontWait;
-            }
-            Ok("none") => {
-                descriptor.backend_options.dx12.latency_waitable_object =
-                    wgpu::Dx12UseFrameLatencyWaitableObject::None;
-            }
-            _ => {}
-        }
-    }
-    crate::engine::logging::info(format!(
-        "[wgpu] DX12 frame wait {:?}",
-        descriptor.backend_options.dx12.latency_waitable_object
-    ));
-    crate::engine::logging::info(format!(
-        "[wgpu] Windows shader compiler: DXC ({})",
-        compiler.display()
-    ));
-    Ok(())
 }
 
 /// Creates the surface for a created SDL3 window.
@@ -307,7 +356,7 @@ pub const fn present_mode_label(mode: wgpu::PresentMode) -> &'static str {
 
 /// The single main depth format the backend establishes.
 ///
-/// `Depth32Float` is renderable on Metal, Vulkan and Direct3D 12 and needs no
+/// `Depth32Float` is renderable on Metal and Vulkan and needs no
 /// optional feature. The same constant serves the world's depth testing and
 /// the probe/planar capture depths and handheld spotlight visibility. There
 /// is no separate depth format anywhere.

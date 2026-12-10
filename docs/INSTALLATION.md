@@ -77,12 +77,12 @@ sources**. Use the resulting Static/Full `.placesmap` as the packager's
 Run the local preparation and packaging commands from the root of the matching
 source checkout.
 
-Keep the matching SDL3 and DXC runtime DLLs beside the compiler while it
-prepares the menu. The runtime directory supplied to the packager must contain
-those DLLs and the required Windows runtime files and notices.
+Make the matching SDL3 and Visual C++ runtime available while the Windows
+compiler prepares the menu. The runtime directory supplied to the packager
+must contain those DLLs and the Visual C++ notices.
 
 ```powershell
-C:\Validated\places-editor.exe projects\menu --asset-root "$PWD\assets"
+C:\Validated\places-editor.exe maps\projects\menu --asset-root "$PWD\assets"
 # In the editor, export to C:\Exports\menu.placesmap.
 python release/package-windows.py --with-editor --bin-dir C:\Validated `
   --runtime-dir C:\Exports\Runtime --sdl-license C:\Dev\SDL3\LICENSE.txt `
@@ -236,8 +236,12 @@ For your first install, extract the ZIP's entire `Places` folder to a stable
 location you choose, such as `C:\Games\Places`. Open `places.exe` in that folder.
 Use `places-editor.exe` for the editor.
 `Places/places-map-compiler.exe` is the offline compiler and offers its native GUI
-with the `gui` argument. The x64 player requires Windows and a Direct3D 12 GPU.
-Rust, Python and the repository are not runtime dependencies.
+with the `gui` argument. The x64 player, editor viewport and compiler reflection
+capture require a Vulkan-capable GPU and a working Windows Vulkan driver. If
+Places cannot open a compatible device, install or update the graphics driver
+from your GPU vendor. The ordinary renderer does not require NVIDIA hardware
+or ray-query support. Rust, Python and the repository are not runtime
+dependencies.
 
 When upgrading, extract the new ZIP separately and close the player, editor and
 map compiler. Replace the whole installed `Places` folder with the new ZIP's
@@ -270,9 +274,10 @@ python release/package-windows.py --with-editor --bin-dir C:\Validated `
   C:\Exports\Candidate
 ```
 
-The runtime directory supplies `SDL3.dll`, `dxcompiler.dll`, `dxil.dll`,
-`msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll` and a `licenses/` folder
-with the required Windows SDK/Visual C++ notices (or pass `--runtime-notices <directory>`).
+The runtime directory supplies `SDL3.dll`, `msvcp140.dll`, `vcruntime140.dll`,
+`vcruntime140_1.dll` and a `licenses/` folder with the required Visual C++
+notices (or pass `--runtime-notices <directory>`). The Vulkan driver and
+loader come from the system or the GPU driver installation, not the payload.
 The exporter preserves those notices and the exact SDL license alongside the
 payload. It validates PE
 architecture and every selected package against the staged assets, then checks
@@ -479,11 +484,11 @@ the same resolver. The default output still uses `project::output_path`.
 
 Fresh Full bakes require Vulkan RTX on Windows and native Metal ray queries on
 macOS. Both run the same GPU transport stages with shared CPU scene preparation.
-Reflection capture and GPU prefiltering use Metal on macOS and the native
-Direct3D 12 renderer on Windows. If a required stage or adapter fails, the
-compiler reports the cause and leaves the existing package intact. On other
-platforms, select CPU explicitly to build Full lighting. Static-only builds
-do not require a bake device.
+Reflection capture and GPU prefiltering use Metal on macOS and Vulkan on
+Windows, on a renderer device separate from the lighting transport. If a
+required stage or adapter fails, the compiler reports the cause and leaves
+the existing package intact. On other platforms, select CPU explicitly to
+build Full lighting. Static-only builds do not require a bake device.
 
 In the editor, **Project > Bake status / reuse > Use GPU for lighting bakes**
 starts checked. The editor saves this preference for Final Build, Build & Play,

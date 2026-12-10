@@ -17,6 +17,9 @@ and linked reports retain historical implementation and validation details.
 
 ### Desktop downloads
 
+- Use Vulkan for the Windows game, editor viewport and compiler reflection
+  capture. Remove Direct3D 12 and its bundled shader compiler from the Windows
+  distribution. Ordinary rendering needs no ray-query support.
 - Offer the macOS application and portable folder as separate, self-contained
   downloads. Exclude verified loose authoring copies and store shared atlases
   once without changing their pixels or the elevator's independently moving parts.

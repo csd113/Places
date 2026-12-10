@@ -57,8 +57,10 @@ is [`map_compiler::build`](../src/map_compiler/mod.rs) with a
    device. [Backend selection and compatibility options](INSTALLATION.md#offline-gpu-lighting-bakes)
    apply equally to editor builds and compiler invocations.
 4. **Capture reflection probes when needed.** Probe capture uses the installed
-   renderer headlessly. It reads the prepared package, renders the probe views
-   and rewrites the package with the captured cubemaps.
+   [shared native renderer](ENGINE.md#runtime-systems) headlessly, independently
+   of the lighting transport in step 3. On Windows, Vulkan renders the probe
+   views and performs GPU prefiltering when the GPU bake policy calls for it.
+   Ordinary reflection rendering does not itself require Vulkan ray queries.
 5. **Assemble and publish.** The compiler writes record hashes, the manifest and
    the archive, then publishes atomically. A failed build leaves the previous
    package untouched.
