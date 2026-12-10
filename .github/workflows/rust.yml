@@ -66,20 +66,13 @@ jobs:
       - name: Build production executables
         working-directory: ${{ runner.temp }}/places-engine
         run: cargo build --locked --release --workspace --all-features
-      - name: Install source-check dependencies
-        run: |
-          python3 -m venv "$RUNNER_TEMP/places-python"
-          "$RUNNER_TEMP/places-python/bin/python3" -m pip install Pillow numpy
-          echo "$RUNNER_TEMP/places-python/bin" >> "$GITHUB_PATH"
       - name: Validate authored release sources and production Luau without baking
         run: python3 release/verify_desktop.py source --compiler "$RUNNER_TEMP/places-engine/target/release/places-map-compiler"
       - name: Verify the shipped audio bank without importing or rendering
         run: python3 assets/inspection/audio.py --check
-      - name: Test source Python contracts
+      - name: Test release and retained Python contracts
         env:
-          PLACES_SKIP_SMOKE: '1'
-        run: |
-          python3 -m unittest discover -s tests -p 'test_*.py'
-          python3 -m unittest discover -s maps/projects/environments/tests -p 'test_*.py'
+          PLACES_BIN: ${{ runner.temp }}/places-engine/target/release/places
+        run: python3 -m unittest discover -s release/tests -v
       - name: Check patch whitespace
         run: git diff --check
