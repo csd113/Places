@@ -117,7 +117,7 @@ impl AssetReads {
         if !resolved.starts_with(&self.root) {
             return Err(self.reject(path, "path escapes the captured asset root"));
         }
-        super::read_live_asset_bytes(&resolved, max_bytes)
+        super::read_live_asset_bytes_at(&resolved, max_bytes, Some(&self.root))
     }
 
     fn reject(&self, path: &Path, reason: &str) -> io::Error {

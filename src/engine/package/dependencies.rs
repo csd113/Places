@@ -1,11 +1,12 @@
 //! Installed dependency identities without unbounded reads or root escapes.
 
-use std::io::Read as _;
+use std::io::{Read as _, Seek as _};
 use std::path::Path;
 
 use sha2::{Digest as _, Sha256};
 
 use super::{DependencyKind, PackageDependency, archive, hash};
+use crate::engine::assets::{installed_storage, read_live_asset_bytes_at};
 
 fn limit(kind: DependencyKind) -> Result<u64, String> {
     match kind {
@@ -41,6 +42,21 @@ pub fn identity(root: &Path, path: &str, kind: DependencyKind) -> Result<(u64, S
             "dependency '{path}' exceeds its {limit}-byte encoded resource limit"
         ));
     }
+    let mut signature = [0; installed_storage::MAGIC.len()];
+    let packed = file.read_exact(&mut signature).is_ok() && &signature == installed_storage::MAGIC;
+    if packed {
+        let bytes = read_live_asset_bytes_at(
+            &resolved,
+            usize::try_from(limit).map_err(|error| error.to_string())?,
+            Some(&canonical_root),
+        )
+        .map_err(|error| error.to_string())?;
+        return Ok((
+            u64::try_from(bytes.len()).map_err(|error| error.to_string())?,
+            hash::sha256_hex(&bytes),
+        ));
+    }
+    file.rewind().map_err(|error| error.to_string())?;
     let mut hasher = Sha256::new();
     let mut total = 0_u64;
     let mut buffer = [0; 8192];

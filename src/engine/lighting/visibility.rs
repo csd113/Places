@@ -1301,8 +1301,10 @@ impl Occluders {
         hit
     }
 
-    /// Broad phase for a floor recovery join: reject an entire influence
-    /// interval when its air prism can touch a compiled solid.
+    /// Broad phase for a floor recovery join. Architectural solids or a prop
+    /// spanning the probe height can separate the air on either side. A low
+    /// or suspended object still casts physical shadows, but must not turn its
+    /// entire footprint into a boundary between room recovery colors.
     pub(super) fn for_each_recovery_blocker(&self, bounds: Aabb, mut visit: impl FnMut(Aabb)) {
         let [x0, y0, z0] = bounds.min;
         let [x1, y1, z1] = bounds.max;
@@ -1328,7 +1330,12 @@ impl Occluders {
             });
         self.prop_grid
             .for_each_in_rect(&self.props, x0, x1, z0, z1, |prop| {
-                section(prop.world_bounds());
+                let solid = prop.world_bounds();
+                let [_, bottom, _] = solid.min;
+                let [_, top, _] = solid.max;
+                if bottom <= y0 + PLANE_CONTACT_EPS_M && top >= y1 {
+                    section(solid);
+                }
             });
     }
 

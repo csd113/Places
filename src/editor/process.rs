@@ -106,6 +106,7 @@ pub struct CompileJob {
     progress: Option<Progress>,
     diagnostics: String,
     finished: bool,
+    retain_receipt: bool,
     scope: String,
     started: std::time::Instant,
 }
@@ -174,6 +175,7 @@ impl CompileJob {
             progress: None,
             diagnostics: String::new(),
             finished: false,
+            retain_receipt: operation == "export-project",
             scope: match operation {
                 "export-project" if expected_index.is_some() => {
                     "Update opened .placesmap / each level in turn"
@@ -242,6 +244,7 @@ impl CompileJob {
             progress: None,
             diagnostics: String::new(),
             finished: false,
+            retain_receipt: true,
             scope: format!("Current level: {level} / other level outputs kept"),
             started: std::time::Instant::now(),
         })
@@ -299,7 +302,46 @@ impl CompileJob {
             Err(error) => BuildOutcome::Unconfirmed { error, cancelling },
         };
         self.finished = true;
+        if self.retain_receipt
+            && let Err(error) = self.write_receipt(&result)
+        {
+            crate::engine::logging::warn(format_args!("[editor-build-receipt] {error}"));
+        }
         Some(result)
+    }
+
+    fn write_receipt(&self, result: &BuildOutcome) -> Result<(), String> {
+        use super::document::persistence::{atomic_create, atomic_replace};
+        let (file, status, report, message) = match result {
+            BuildOutcome::Succeeded(report) => ("success", "success", Some(report), None),
+            BuildOutcome::Failed(error) => ("failure", "failed", None, Some(error)),
+            BuildOutcome::Unconfirmed {
+                error,
+                cancelling: _,
+            } => ("failure", "unconfirmed", None, Some(error)),
+            BuildOutcome::Cancelled => return Ok(()),
+        };
+        let path = paths::user()?
+            .diagnostics()
+            .join(format!("editor-build-{file}.json"));
+        let bytes = serde_json::to_vec_pretty(&serde_json::json!({
+            "version": 1_u32,
+            "status": status,
+            "output": self.output,
+            "scope": self.scope,
+            "last_progress": self.progress,
+            "report": report,
+            "message": message,
+        }))
+        .map_err(|error| error.to_string())?;
+        match std::fs::symlink_metadata(&path) {
+            Ok(entry) if entry.is_file() => atomic_replace(&path, &bytes),
+            Ok(_) => Err(format!("Not a regular receipt file: {}", path.display())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                atomic_create(&path, &bytes)
+            }
+            Err(error) => Err(format!("{}: {error}", path.display())),
+        }
     }
 }
 

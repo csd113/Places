@@ -59,11 +59,12 @@ impl MemberSight {
     }
 
     fn prepare_physical(&mut self, level: &LevelDef) -> Result<(), String> {
-        if !level
-            .props
-            .iter()
-            .any(|prop| shareable(prop) || prop.has_fixed_physics_shape())
-        {
+        let relevant = |prop: &crate::engine::level::PropDef| {
+            shareable(prop)
+                || prop.has_fixed_physics_shape()
+                || crate::engine::props::model_collision::stock(prop).is_some()
+        };
+        if !level.props.iter().any(relevant) {
             return Ok(());
         }
         let catalog = crate::engine::assets::AssetCatalog::load_default();
@@ -73,9 +74,17 @@ impl MemberSight {
             .props
             .iter()
             .zip(level.prop_instance_ids())
-            .filter(|(prop, _)| shareable(prop) || prop.has_fixed_physics_shape())
+            .filter(|(prop, _)| relevant(prop))
         {
             crate::engine::resources::checkpoint()?;
+            let slot = crate::engine::package::hash::authored_slot(&id);
+            if let Some(parts) = crate::engine::props::model_collision::stock(prop) {
+                let fixed = SharedFixedShape::from_stock(prop, parts, &surfaces);
+                if self.fixed.insert(slot, fixed).is_some() {
+                    return Err("Duplicate shared fixed collider identity".into());
+                }
+                continue;
+            }
             let profile = prop
                 .physics
                 .as_ref()
@@ -90,7 +99,6 @@ impl MemberSight {
                     prop.z,
                 );
                 let body = SharedBody::placed(position, prop.orientation());
-                let slot = crate::engine::package::hash::authored_slot(&id);
                 let fixed = SharedFixedShape::new(profile, bounds, prop.scale, body)?;
                 if self.fixed.insert(slot, fixed).is_some() {
                     return Err("Duplicate shared fixed collider identity".into());
@@ -98,7 +106,6 @@ impl MemberSight {
             } else {
                 let fitted = catalog.fitted_pickup_physics(&prop.model, profile);
                 let shape = SharedPickupShape::new(&fitted, bounds, prop.scale)?;
-                let slot = crate::engine::package::hash::authored_slot(&id);
                 if self.items.insert(slot, shape).is_some() {
                     return Err("Duplicate shared pickup collider identity".into());
                 }

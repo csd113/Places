@@ -1,4 +1,4 @@
-//! Conservative recovery cap for verified open joins between real floor charts.
+//! Conservative recovery caps for verified open joins between real charts.
 //!
 //! Only the added recovery target uses this field. Physical transport, moment,
 //! authored room identity, and probe recovery retain their original inputs.
@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use super::bake::{LevelLighting, RoomLighting};
 use super::lightmap::{Chart, LightmapPatch, PatchKind};
+use super::tuning::ROOM_EDGE_EPS_M;
 use crate::engine::spatial::Aabb;
 
 /// Physical width within which chart ownership cannot establish an isolated
@@ -214,19 +215,222 @@ impl PatchRecovery<'_> {
             if weight > 0.0 {
                 let [x, _, z] = join.line.axis.point(edge - inset, point[1], along);
                 let other = query_target(join.other, x, z);
-                for ((output, original), opposite) in result.iter_mut().zip(own).zip(other) {
-                    let reduction = (original - opposite).max(0.0);
-                    *output = output.min((-reduction).mul_add(weight, original));
-                }
+                cap_target(&mut result, own, other, weight);
             }
         }
         result
     }
 }
 
+fn cap_target(result: &mut [f32; 3], own: [f32; 3], other: [f32; 3], weight: f32) {
+    for ((output, original), opposite) in result.iter_mut().zip(own).zip(other) {
+        let reduction = (original - opposite).max(0.0);
+        *output = output.min((-reduction).mul_add(weight, original));
+    }
+}
+
 fn smooth_unit(value: f32) -> f32 {
     let t = value.clamp(0.0, 1.0);
     t * t * 2.0_f32.mul_add(-t, 3.0)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct WallLine {
+    along: Axis,
+    across: u32,
+    plane: u32,
+    facing_positive: bool,
+}
+
+/// A single continuous wall face can be cut into charts by room ownership.
+/// Match only opposing edges of coplanar, same-facing rectangular charts on
+/// the actual shared room boundary. The supporting wall is behind the ray.
+pub(super) struct WallRecovery(BTreeMap<WallLine, [Vec<Edge>; 2]>);
+
+impl WallRecovery {
+    pub(super) fn new(lighting: &LevelLighting, charts: &[(LightmapPatch, Chart)]) -> Self {
+        let mut edges = BTreeMap::<WallLine, [Vec<Edge>; 2]>::new();
+        for (patch, _) in charts {
+            for (line, side, edge) in wall_edges(lighting, patch).into_iter().flatten() {
+                if let Some(list) = edges.entry(line).or_default().get_mut(side) {
+                    list.push(edge);
+                }
+            }
+        }
+        edges.retain(|_, [lower, upper]| {
+            if lower.is_empty() || upper.is_empty() {
+                return false;
+            }
+            let Some(low) = coalesce(std::mem::take(lower)) else {
+                return false;
+            };
+            let Some(high) = coalesce(std::mem::take(upper)) else {
+                return false;
+            };
+            *lower = low;
+            *upper = high;
+            true
+        });
+        Self(edges)
+    }
+
+    pub(super) fn for_patch(
+        &self,
+        lighting: &LevelLighting,
+        patch: &LightmapPatch,
+    ) -> WallPatchRecovery<'_> {
+        WallPatchRecovery(wall_edges(lighting, patch).map(|entry| {
+            let (line, side, own) = entry?;
+            let [positive, negative] = self.0.get(&line)?;
+            let opposite = if side == 0 { negative } else { positive };
+            let first = opposite.partition_point(|edge| edge.span[1] <= own.span[0]);
+            let after = opposite.partition_point(|edge| edge.span[0] < own.span[1]);
+            let overlapping = opposite.get(first..after)?;
+            (!overlapping.is_empty()).then_some(WallJoin {
+                line,
+                owner: own.room,
+                on_positive_side: side == 0,
+                overlapping,
+            })
+        }))
+    }
+}
+
+struct WallJoin<'a> {
+    line: WallLine,
+    owner: usize,
+    on_positive_side: bool,
+    overlapping: &'a [Edge],
+}
+
+pub(super) struct WallPatchRecovery<'a>([Option<WallJoin<'a>>; 2]);
+
+impl WallPatchRecovery<'_> {
+    pub(super) fn cap(
+        &self,
+        lighting: &LevelLighting,
+        room: Option<usize>,
+        point: [f32; 3],
+        air: [f32; 3],
+        query_target: impl Fn(usize, f32, f32) -> [f32; 3],
+        own: [f32; 3],
+    ) -> [f32; 3] {
+        let mut result = own;
+        for &WallJoin {
+            line,
+            owner,
+            on_positive_side,
+            overlapping,
+        } in self.0.iter().flatten()
+        {
+            if room != Some(owner) {
+                continue;
+            }
+            let at = f32::from_bits(line.across);
+            let (across, _) = line.along.separate(point);
+            let distance = (across - at).abs();
+            let weight = smooth_unit(1.0 - distance / REACH_M);
+            if weight <= 0.0 {
+                continue;
+            }
+            let y = air[1];
+            let Some(other) = overlapping
+                .get(overlapping.partition_point(|edge| edge.span[1] <= y))
+                .filter(|edge| edge.span[0] < y && edge.room != owner)
+            else {
+                continue;
+            };
+            let (_, air_plane) = line.along.separate(air);
+            let reach = distance.max(2.0 * ROOM_EDGE_EPS_M);
+            let low = line.along.point(at - reach, y, air_plane);
+            let high = line.along.point(at + reach, y, air_plane);
+            let (here, there) = if on_positive_side {
+                (high, low)
+            } else {
+                (low, high)
+            };
+            let opposite = query_target(other.room, there[0], there[2]);
+            if !own.iter().zip(opposite).any(|(a, b)| *a > b)
+                || lighting.room_index_strict_at_height(here[0], y, here[2]) != Some(owner)
+                || lighting.room_index_strict_at_height(there[0], y, there[2]) != Some(other.room)
+                || lighting.recovery_occluders().blocks(low, high)
+            {
+                continue;
+            }
+            cap_target(&mut result, own, opposite, weight);
+        }
+        result
+    }
+}
+
+fn wall_edges(
+    lighting: &LevelLighting,
+    patch: &LightmapPatch,
+) -> [Option<(WallLine, usize, Edge)>; 2] {
+    let none = [None; 2];
+    if patch.kind != PatchKind::Wall
+        || patch.is_triangular()
+        || !patch.diagonal_correction.into_iter().all(|d| d == 0.0)
+    {
+        return none;
+    }
+    let Some(room) = patch.room else {
+        return none;
+    };
+    let Some(volume) = lighting.rooms().get(room) else {
+        return none;
+    };
+    let [horizontal, vertical] = if patch.u_axis[1] == 0.0 {
+        [patch.u_axis, patch.v_axis]
+    } else {
+        [patch.v_axis, patch.u_axis]
+    };
+    let along = match horizontal {
+        [x, 0.0, 0.0] if x != 0.0 => Axis::X,
+        [0.0, 0.0, z] if z != 0.0 => Axis::Z,
+        _ => return none,
+    };
+    let [0.0, dy, 0.0] = vertical else {
+        return none;
+    };
+    let (delta, _) = along.separate(horizontal);
+    // Do not end the fade at an unrelated chart subdivision.
+    if delta.abs() < REACH_M {
+        return none;
+    }
+    let (first, plane) = along.separate(patch.origin);
+    let other = first + delta;
+    let bottom = patch.origin[1];
+    let top = bottom + dy;
+    let across = [first.min(other), first.max(other)];
+    let span = [bottom.min(top), bottom.max(top)];
+    let (_, normal) = along.separate(super::transport::patch_normal(patch));
+    let [low, high] = span;
+    if !first.is_finite()
+        || !other.is_finite()
+        || !plane.is_finite()
+        || !low.is_finite()
+        || !high.is_finite()
+        || low >= high
+    {
+        return none;
+    }
+    let make = |side, actual: f32, boundary: f32| {
+        let boundary_bits = (boundary + 0.0).to_bits();
+        ((actual + 0.0).to_bits() == boundary_bits).then_some((
+            WallLine {
+                along,
+                across: boundary_bits,
+                plane: (plane + 0.0).to_bits(),
+                facing_positive: normal > 0.0,
+            },
+            side,
+            Edge { room, span },
+        ))
+    };
+    let [left, right] = across;
+    let [start, end] = along.room_span(volume);
+    [make(0, left, start), make(1, right, end)]
 }
 
 fn floor_bounds(patch: &LightmapPatch) -> Option<Aabb> {
@@ -295,9 +499,9 @@ fn coalesce(mut edges: Vec<Edge>) -> Option<Vec<Edge>> {
     Some(merged)
 }
 
-/// Cut the projected join at every opaque wall/prop overlapping its whole
-/// influence strip. Even a partially closed opening retains ordinary recovery
-/// there. No texel-local visibility switch or transitive room merge is used.
+/// Cut the projected join where architecture or an air-height prop can
+/// separate its influence strip. Even a partially closed wall retains
+/// ordinary recovery there. No transitive room merge is used.
 fn uncovered(
     lighting: &LevelLighting,
     line: Line,

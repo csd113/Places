@@ -9,7 +9,7 @@ use crate::engine::lighting::transport::probe_audit;
 use crate::engine::quality::LightmapQuality;
 
 #[test]
-fn only_strict_metal_rejects_cpu_diagnostic_options() {
+fn strict_gpu_backends_reject_cpu_diagnostic_options() {
     for flag in [
         DUMP_ENV,
         probe_audit::DUMP_ENV,
@@ -23,11 +23,11 @@ fn only_strict_metal_rejects_cpu_diagnostic_options() {
             Some(flag),
             "active CPU diagnostic {flag} must be refused",
         );
-        for ordinary in [
-            BakeBackend::Cpu,
-            BakeBackend::Auto,
-            BakeBackend::RtxFullRequired,
-        ] {
+        assert_eq!(
+            requested_cpu_diagnostic(BakeBackend::RtxFullRequired, enabled),
+            Some(flag),
+        );
+        for ordinary in [BakeBackend::Cpu, BakeBackend::Auto] {
             assert_eq!(requested_cpu_diagnostic(ordinary, enabled), None);
         }
     }
@@ -61,10 +61,10 @@ fn strict_cpu_audits_stay_disabled_in_each_scope_and_restore_afterwards() {
         assert!(!cpu_audits_allowed());
         assert_eq!(scoped_directory(root, DUMP_ENV), None);
     });
-    let ((), _control_receipt) =
+    let ((), _vulkan_receipt) =
         rtx_bake::with_full_request(BakeBackend::RtxFullRequired, true, || {
-            assert!(cpu_audits_allowed());
-            assert_eq!(scoped_directory(root, DUMP_ENV), Some(root.join("full")));
+            assert!(!cpu_audits_allowed());
+            assert_eq!(scoped_directory(root, DUMP_ENV), None);
         });
     assert!(cpu_audits_allowed());
     assert_eq!(

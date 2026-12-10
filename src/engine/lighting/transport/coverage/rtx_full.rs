@@ -24,16 +24,17 @@ pub(super) fn solve(
     match run(pass, workers, cancel, &mut report) {
         Ok((results, stats)) => {
             rtx_bake::record(report);
-            rtx_bake::record_gpu_direct(stats);
+            rtx_bake::record_full_direct(stats);
             Ok(Some(results))
         }
         Err(reason) => {
-            report.full_direct_fallbacks.push(reason.clone());
+            let failure = format!("direct transport: {reason}");
+            report.full_direct_fallbacks.push(failure.clone());
             rtx_bake::record(report);
             if cancelled(cancel) {
                 return Err(LightmapFailure::FillSize);
             }
-            crate::engine::logging::warn(format_args!("[bake-rtx] full direct fallback: {reason}"));
+            crate::engine::logging::warn(format_args!("[bake-rtx] GPU failure: {failure}"));
             if rtx_bake::full_transport_required() {
                 return Err(LightmapFailure::RtxRequired);
             }
@@ -129,6 +130,8 @@ fn run(
     Ok((
         output,
         DirectReport {
+            receiver_rows: pass.receivers.len(),
+            skipped: None,
             rays,
             fine_rect_rays,
             refined_receivers,

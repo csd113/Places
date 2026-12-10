@@ -37,7 +37,7 @@ pub(super) fn begin_variant(
     quality: LightmapQuality,
     backend: BakeBackend,
 ) -> Option<VariantDump> {
-    if backend == BakeBackend::MetalFullRequired {
+    if backend.requires_gpu() {
         return Some(VariantDump {
             _scope: dump::scope_variant(quality, false, false, backend),
             directories: Vec::new(),

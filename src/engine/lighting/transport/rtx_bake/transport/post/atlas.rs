@@ -60,8 +60,10 @@ pub(in crate::engine::lighting) fn assemble_resident_atlas(
             Some(pages)
         }
         Err(reason) => {
-            crate::engine::logging::warn(format_args!("[bake-rtx-atlas] using CPU: {reason}"));
-            report.atlas_fallbacks.push(reason);
+            crate::engine::logging::warn(format_args!("[bake-rtx-atlas] GPU failure: {reason}"));
+            report
+                .atlas_fallbacks
+                .push(format!("lightmap atlas assembly: {reason}"));
             None
         }
     };

@@ -36,6 +36,8 @@ pub(super) struct Preferences {
     use_gpu_for_lighting_bakes: bool,
     #[serde(skip)]
     inherited_cpu: bool,
+    #[serde(skip)]
+    inherited_backend: bool,
 }
 
 impl Default for Preferences {
@@ -43,6 +45,7 @@ impl Default for Preferences {
         Self {
             use_gpu_for_lighting_bakes: true,
             inherited_cpu: false,
+            inherited_backend: false,
         }
     }
 }
@@ -63,18 +66,17 @@ impl Preferences {
     }
 
     pub fn configure(self, command: &mut Command) {
-        let _configured = command.env(
-            BACKEND_ENV,
-            if self.use_gpu_for_lighting_bakes && !self.inherited_cpu {
-                "auto"
-            } else {
-                "cpu"
-            },
-        );
+        if !self.use_gpu_for_lighting_bakes || self.inherited_cpu {
+            let _configured = command.env(BACKEND_ENV, "cpu");
+        } else if !self.inherited_backend {
+            let _configured = command.env(BACKEND_ENV, "auto");
+        }
+        // With GPU enabled, inherit an explicitly selected backend verbatim.
     }
 
     fn with_inherited(mut self, backend: Option<&OsStr>) -> Self {
         self.inherited_cpu = backend == Some(OsStr::new("cpu"));
+        self.inherited_backend = backend.is_some();
         self
     }
 

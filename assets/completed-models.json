@@ -7831,8 +7831,8 @@
     ]
   },
   "environments/backrooms/props/folding_table_institutional.glb": {
-    "sha256": "3355be3cc58df85943035b500d0ab0fb908ca5b0bbfffb6e95d02dfb7a05aa20",
-    "triangles": 508,
+    "sha256": "e63cb58dd4318ff9044f82e36ad58efb5c60cdeb88e3b848eb556eb9817eb472",
+    "triangles": 4148,
     "texture_edge": 256,
     "identities": [
       "backrooms:folding_table_institutional"

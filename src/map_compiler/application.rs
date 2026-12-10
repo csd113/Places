@@ -66,9 +66,11 @@ OPTIONS:
   --compact           build/export-project/optimize-storage: smaller lossless delivery archive.
   --force             Rebuild even when the existing package is current.
   --json              Machine-readable result on stdout.
-  PLACES_BAKE_BACKEND (environment): auto (default), cpu, rtx-full-required,
-                       metal-full-required, or diagnostics metal-certified (Mac),
-                       rtx, rtx-unchecked and rtx-full.
+  PLACES_BAKE_BACKEND (environment): auto (default) requires the native Full GPU
+                       bake (Metal on Mac, Vulkan RTX on Windows). Use cpu to
+                       opt into CPU lighting, or metal-full-required or
+                       rtx-full-required (alias rtx-full) to name the GPU backend.
+                       Hybrid diagnostics: metal-certified, rtx, rtx-unchecked.
   PLACES_BAKE_FULL_TRIANGLES (environment): explicit Full-bake trial limit from
                        2000000 to 4000000; default 2000000.
   --events            build/export/import/check/optimize: versioned NDJSON progress/result on stdout.

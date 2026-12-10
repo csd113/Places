@@ -33,7 +33,9 @@ pub(in super::super::super) fn solve(
                 return Err(LightmapFailure::FillSize);
             }
             crate::engine::logging::warn(format_args!("[bake-gpu-indirect] {reason}"));
-            report.indirect_fallbacks.push(reason);
+            report
+                .indirect_fallbacks
+                .push(format!("indirect separation: {reason}"));
             rtx_bake::record(report);
             if rtx_bake::full_transport_required() {
                 return Err(LightmapFailure::RtxRequired);

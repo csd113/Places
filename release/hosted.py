@@ -24,6 +24,11 @@ from verify_desktop import smoke_payload
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / 'target/hosted-release'
 PLATFORMS = ('macOS-arm64', 'Windows')
+PRODUCTS = {
+    'macOS-arm64': ('macOS-arm64', 'Places.app', 'Contents/MacOS/places', 'app'),
+    'macOS-arm64-Portable': ('macOS-arm64', 'Places', 'places', 'portable'),
+    'Windows': ('Windows', 'Places', 'places.exe', 'portable'),
+}
 
 
 def run(*args: str | Path, **kwargs) -> str:
@@ -109,10 +114,18 @@ def preflight() -> None:
     print(json.dumps(info, indent=2))
 
 
-def archive_payload(stage: Path, archive: Path, *, platform: str) -> None:
+def archive_payload(stage: Path, archive: Path, *, platform: str, product: str | None = None) -> None:
     """Preserve executable modes and reject invalid payload paths."""
     files = {}
-    for path in sorted(stage.rglob('*')):
+    scope = stage
+    if product is not None:
+        target, directory, launcher, _ = PRODUCTS[product]
+        if target != platform:
+            raise ValueError(f'{product} is not a {platform} product')
+        scope = stage / directory
+        if scope.is_symlink() or not scope.is_dir() or not (scope / launcher).is_file():
+            raise ValueError(f'{product} archive must contain {directory}/{launcher}')
+    for path in sorted(scope.rglob('*')):
         if path.is_symlink():
             raise ValueError(f'Unexpected payload symlink: {path}')
         if path.is_file():
@@ -161,35 +174,39 @@ def package() -> None:
     else:
         run('sh', ROOT / 'release/package.sh', '--with-editor', '--menu-package', menu, stage)
         run('codesign', '--verify', '--deep', '--strict', stage / 'Places.app')
-    smoke_payload(stage / 'Places')
-    archive = uploads / f"Places-{info['version']}-{platform}.zip"
-    archive_payload(stage, archive, platform=platform)
-    info.update(platform=platform, archive=archive.name, bytes=archive.stat().st_size,
-                sha256=digest(archive), rust=run('rustc', '-Vv'),
-                menu_sha256=digest(menu), gameplay_maps_included=False,
-                signing='ad-hoc; not notarized' if os.name != 'nt' else 'unsigned',
-                native_gui_tested=False,
-                runner_image=os.environ.get('ImageVersion'),
-                rustflags=os.environ.get('RUSTFLAGS', ''))
-    write_json(uploads / f'{platform}.json', info)
-    print(json.dumps(info, indent=2))
+    rust = run('rustc', '-Vv')
+    menu_sha256 = digest(menu)
+    for product, (target, directory, _, layout) in PRODUCTS.items():
+        if target != platform:
+            continue
+        smoke_payload(stage / directory)
+        archive = uploads / f"Places-{info['version']}-{product}.zip"
+        archive_payload(stage, archive, platform=platform, product=product)
+        record = dict(**info, platform=platform, layout=layout, archive=archive.name,
+                      bytes=archive.stat().st_size, sha256=digest(archive), rust=rust,
+                      menu_sha256=menu_sha256, gameplay_maps_included=False,
+                      signing='ad-hoc; not notarized' if os.name != 'nt' else 'unsigned',
+                      native_gui_tested=False, runner_image=os.environ.get('ImageVersion'),
+                      rustflags=os.environ.get('RUSTFLAGS', ''))
+        write_json(uploads / f'{product}.json', record)
+        print(json.dumps(record, indent=2))
 
 
 def verify_artifacts(folder: Path, info: dict) -> list[dict]:
     records = []
     expected = set()
-    for platform in PLATFORMS:
-        record = json.loads((folder / f'{platform}.json').read_text(encoding='utf8'))
-        name = f"Places-{info['version']}-{platform}.zip"
+    for product, (platform, _, _, layout) in PRODUCTS.items():
+        record = json.loads((folder / f'{product}.json').read_text(encoding='utf8'))
+        name = f"Places-{info['version']}-{product}.zip"
         for key in ('version', 'source_commit', 'repository', 'run_id'):
             if record[key] != info[key]:
                 raise ValueError(f'{platform}: artifact {key} differs from this run')
-        if record['platform'] != platform or record['archive'] != name:
-            raise ValueError('Unexpected artifact name/platform')
+        if record['platform'] != platform or record['layout'] != layout or record['archive'] != name:
+            raise ValueError('Unexpected artifact name/platform/layout')
         path = folder / name
         if path.is_symlink() or digest(path) != record['sha256'] or path.stat().st_size != record['bytes']:
             raise ValueError(f'Artifact integrity failure: {name}')
-        expected.update((name, f'{platform}.json'))
+        expected.update((name, f'{product}.json'))
         records.append(record)
     if {p.name for p in folder.iterdir()} != expected:
         raise ValueError('Unexpected/missing files in downloaded artifact set')

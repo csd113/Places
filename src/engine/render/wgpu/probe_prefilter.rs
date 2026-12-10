@@ -74,10 +74,12 @@ pub(super) fn prefilter(
     if expected.filtered == 0 {
         return Err("reflection mip chain has no roughness levels to filter".into());
     }
-    if size > device.limits().max_storage_buffer_binding_size
-        || readback_size > device.limits().max_buffer_size
-    {
-        return Err("reflection mip chain exceeds the GPU prefilter buffer limit".into());
+    let limits = device.limits();
+    if size > limits.max_storage_buffer_binding_size || readback_size > limits.max_buffer_size {
+        return Err(format!(
+            "reflection prefilter needs {size} B of storage and {readback_size} B of readback; device limits are {} B binding and {} B buffer",
+            limits.max_storage_buffer_binding_size, limits.max_buffer_size
+        ));
     }
     let mut timer = crate::engine::perf::loading::StageTimer::new("compiler-probe-prefilter");
     let pipeline = pipeline(device)?;

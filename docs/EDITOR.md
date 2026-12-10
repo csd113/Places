@@ -226,6 +226,14 @@ until the compiler is reaped. A job stopped before publication preserves any
 existing package. If the compiler cannot confirm completion, the editor keeps
 the diagnostic and the destination path. Check the package before retrying.
 Source files saved before compilation stay saved.
+Full lighting requires the native GPU by default for Build Map and Export. A
+failed GPU stage appears in **Error details**, and the compiler does not retry
+the lighting on CPU. To select CPU deliberately, uncheck **Use GPU for lighting
+bakes** under **Project > Bake status / reuse**. The last successful build and
+last failed build are recorded separately under the Places user-data
+`diagnostics/` folder in `editor-build-success.json` and
+`editor-build-failure.json`. The receipts are local and do not go into the map.
+
 A selected-level output with project transitions is a prepared member, not a
 standalone runnable distribution. Validate/play it in the complete project through
 Project/Export > Export; other member outputs need not be rebuilt for a stale-row bake.
