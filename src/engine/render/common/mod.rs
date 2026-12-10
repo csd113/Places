@@ -1377,6 +1377,90 @@ pub(in crate::engine::render) fn cross_section_covered(
     at: f32,
     owners: &[usize],
 ) -> Vec<(f32, f32, f32, f32)> {
+    covered_on_plane(coverages, axis, at, owners, false)
+}
+
+/// The rectangles of a wall length-face plane that lie strictly inside another
+/// wall's solid volume.
+///
+/// A length face is buried only when the other solid actually spans across its
+/// plane. A face that merely touches another wall's boundary stays: the
+/// touching wall's own surface owns that plane, and subtracting both would
+/// open a seam between them.
+pub(in crate::engine::render) fn wall_face_covered(
+    coverages: &[WallCoverage],
+    axis: WallAxis,
+    at: f32,
+    owners: &[usize],
+) -> Vec<(f32, f32, f32, f32)> {
+    covered_on_plane(coverages, axis, at, owners, true)
+}
+
+/// World `(x0, x1, z0, z1)` footprints of other walls' solids that strictly
+/// contain the horizontal plane `y`.
+///
+/// A cap on that plane is an interior surface when another wall's volume spans
+/// through it; the other wall's own faces close the union there. A cap that is
+/// merely coplanar with another wall's top or bottom is not covered here: the
+/// existing cap-ownership rule decides which single surface keeps that plane.
+pub(in crate::engine::render) fn horizontal_solid_covered(
+    coverages: &[WallCoverage],
+    y: f32,
+    owners: &[usize],
+) -> Vec<(f32, f32, f32, f32)> {
+    let mut covered = Vec::new();
+    for coverage in coverages {
+        if owners.contains(&coverage.index) {
+            continue;
+        }
+        for &(start, end, bottom, top) in &coverage.solids {
+            if y <= bottom + WALL_COINCIDENCE_EPS || y >= top - WALL_COINCIDENCE_EPS {
+                continue;
+            }
+            covered.push(match coverage.axis {
+                WallAxis::X => (start, end, coverage.thickness.0, coverage.thickness.1),
+                WallAxis::Z => (coverage.thickness.0, coverage.thickness.1, start, end),
+            });
+        }
+    }
+    covered
+}
+
+/// True when one wall solid strictly contains the whole axis-aligned box.
+///
+/// Used by the box emitters (columns, half walls and construction pieces). A
+/// box wholly inside a wall solid has no visible surface; the enclosing wall
+/// owns the boundary, so its mesh can be omitted while collision and the
+/// wall's own occluder geometry remain. A box that touches or crosses any
+/// boundary is kept.
+pub(in crate::engine::render) fn wall_volume_contains(
+    coverages: &[WallCoverage],
+    min: [f32; 3],
+    max: [f32; 3],
+) -> bool {
+    coverages.iter().any(|coverage| {
+        coverage.solids.iter().any(|&(start, end, bottom, top)| {
+            let (x0, x1, z0, z1) = match coverage.axis {
+                WallAxis::X => (start, end, coverage.thickness.0, coverage.thickness.1),
+                WallAxis::Z => (coverage.thickness.0, coverage.thickness.1, start, end),
+            };
+            min[0] > x0 + WALL_COINCIDENCE_EPS
+                && max[0] < x1 - WALL_COINCIDENCE_EPS
+                && min[2] > z0 + WALL_COINCIDENCE_EPS
+                && max[2] < z1 - WALL_COINCIDENCE_EPS
+                && min[1] >= bottom - WALL_COINCIDENCE_EPS
+                && max[1] <= top + WALL_COINCIDENCE_EPS
+        })
+    })
+}
+
+fn covered_on_plane(
+    coverages: &[WallCoverage],
+    axis: WallAxis,
+    at: f32,
+    owners: &[usize],
+    interior_only: bool,
+) -> Vec<(f32, f32, f32, f32)> {
     let mut covered = Vec::new();
     for coverage in coverages {
         if owners.contains(&coverage.index) {
@@ -1384,19 +1468,27 @@ pub(in crate::engine::render) fn cross_section_covered(
         }
         // A parallel wall covers the plane when its length span reaches it; a
         // perpendicular wall covers it when its thickness span does.
-        let on_plane = if coverage.axis == axis {
-            at >= coverage.length.0 - WALL_COINCIDENCE_EPS
-                && at <= coverage.length.1 + WALL_COINCIDENCE_EPS
+        let (plane_low, plane_high) = if coverage.axis == axis {
+            coverage.length
         } else {
-            at >= coverage.thickness.0 - WALL_COINCIDENCE_EPS
-                && at <= coverage.thickness.1 + WALL_COINCIDENCE_EPS
+            coverage.thickness
+        };
+        let on_plane = if interior_only {
+            at > plane_low + WALL_COINCIDENCE_EPS && at < plane_high - WALL_COINCIDENCE_EPS
+        } else {
+            at >= plane_low - WALL_COINCIDENCE_EPS && at <= plane_high + WALL_COINCIDENCE_EPS
         };
         if !on_plane {
             continue;
         }
         for &(start, end, bottom, top) in &coverage.solids {
             let across = if coverage.axis == axis {
-                if at < start - WALL_COINCIDENCE_EPS || at > end + WALL_COINCIDENCE_EPS {
+                let inside = if interior_only {
+                    at > start + WALL_COINCIDENCE_EPS && at < end - WALL_COINCIDENCE_EPS
+                } else {
+                    at >= start - WALL_COINCIDENCE_EPS && at <= end + WALL_COINCIDENCE_EPS
+                };
+                if !inside {
                     continue;
                 }
                 coverage.thickness

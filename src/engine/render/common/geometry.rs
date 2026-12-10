@@ -17,9 +17,10 @@ use super::{
     add_prop_box, add_quad, add_round_fixture, add_wall_cross_quad, add_wall_fixture,
     add_wall_length_face, cross_section_covered, decal_sheet_index, decal_uv_rect,
     decal_uv_rect_full, emit_floor_skirts, emit_lit_surface_grid, finish_indexed_mesh,
-    floor_surfaces, flush_wall_run, interval_symmetric_difference, lit_corners, lit_surface_grid,
-    quad_normal, room_is_tessellatable, shade, spatial_cell_grid, split_rect, stamp_lightmap_quad,
-    subtract_rectangles, tiled_uv, wall_layout, wall_vertical_extent,
+    floor_surfaces, flush_wall_run, horizontal_solid_covered, interval_symmetric_difference,
+    lit_corners, lit_surface_grid, quad_normal, room_is_tessellatable, shade, spatial_cell_grid,
+    split_rect, stamp_lightmap_quad, subtract_rectangles, tiled_uv, wall_face_covered, wall_layout,
+    wall_vertical_extent,
 };
 use crate::engine::level::{MaterialRef, RoomDef, WallDef, WallSlice};
 use crate::engine::lighting::lightmap::{LightmapPlan, PatchKind};
@@ -974,11 +975,20 @@ fn emit_wall_length_face(
     strip: WallLengthFace,
     (top_at, uv_v_ref): (impl Fn(f32) -> f32, f32),
 ) {
-    // A perpendicular partition can cover an entire length-face strip. Such
-    // a strip has no visible room-facing surface and must not acquire its own
-    // chart or room hint. Keep partial-height overlaps unchanged here so their
-    // authored face gradient and sloped ceiling profile are preserved.
-    let intervals = if state.wall.height.is_some() {
+    let bottom_y = strip.bottom[0].min(strip.bottom[1]);
+    let top = top_at(strip.l0);
+    // Flat faces can be clipped exactly in both axes. Sloped or curved faces
+    // keep the historical full-height-only subtraction: a partial-height cut
+    // across a profile is not yet robust enough to remove.
+    let flat = (top - top_at(strip.l1)).abs() <= WALL_COINCIDENCE_EPS
+        && (strip.bottom[0] - strip.bottom[1]).abs() <= WALL_COINCIDENCE_EPS
+        && [0.1_f32, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+            .into_iter()
+            .all(|fraction| {
+                let at = (strip.l1 - strip.l0).mul_add(fraction, strip.l0);
+                (top_at(at) - top).abs() <= WALL_COINCIDENCE_EPS
+            });
+    if flat {
         let axis = match state.axis {
             WallAxis::X => WallAxis::Z,
             WallAxis::Z => WallAxis::X,
@@ -986,15 +996,68 @@ fn emit_wall_length_face(
         // Sample on the outward side. A solid behind the face does not hide
         // it; only one that reaches into the half-space seen by the viewer can.
         let probe = strip.normal.mul_add(WALL_COINCIDENCE_EPS * 2.0, strip.face);
-        let top = top_at(strip.l0).max(top_at(strip.l1));
-        let bottom_y = strip.bottom[0].min(strip.bottom[1]);
+        let mut covered = cross_section_covered(context.coverages, axis, probe, &state.members);
+        covered.extend(wall_face_covered(
+            context.coverages,
+            axis,
+            probe,
+            &state.members,
+        ));
+        let mut clipped = Vec::with_capacity(covered.len());
+        for (low, high, covered_bottom, covered_top) in covered {
+            let clipped_low = low.max(strip.l0);
+            let clipped_high = high.min(strip.l1);
+            let clipped_bottom = covered_bottom.max(bottom_y);
+            let clipped_top = covered_top.min(top);
+            if clipped_high - clipped_low > WALL_COINCIDENCE_EPS
+                && clipped_top - clipped_bottom > WALL_COINCIDENCE_EPS
+            {
+                clipped.push((clipped_low, clipped_high, clipped_bottom, clipped_top));
+            }
+        }
+        for (left, right, rect_bottom, rect_top) in
+            subtract_rectangles((strip.l0, strip.l1, bottom_y, top), &clipped)
+        {
+            if right - left <= WALL_COINCIDENCE_EPS
+                || rect_top - rect_bottom <= WALL_COINCIDENCE_EPS
+            {
+                continue;
+            }
+            emit_wall_face_segment(
+                context,
+                scratch,
+                state,
+                strip,
+                left,
+                right,
+                [rect_bottom, rect_bottom],
+                |_| rect_top,
+                uv_v_ref,
+            );
+        }
+        flush_wall_run(buckets, scratch, cursor, strip.key);
+        return;
+    }
+
+    // A perpendicular partition can cover an entire length-face strip. Such
+    // a strip has no visible room-facing surface and must not acquire its own
+    // chart or room hint. Partial-height overlaps remain unchanged here so
+    // their authored face gradient and sloped ceiling profile are preserved.
+    let intervals = if state.wall.height.is_some() {
+        let axis = match state.axis {
+            WallAxis::X => WallAxis::Z,
+            WallAxis::Z => WallAxis::X,
+        };
+        let probe = strip.normal.mul_add(WALL_COINCIDENCE_EPS * 2.0, strip.face);
+        let full_top = top_at(strip.l0).max(top_at(strip.l1));
         let covered: Vec<_> = cross_section_covered(context.coverages, axis, probe, &state.members)
             .into_iter()
             .filter(|(_, _, bottom, ceiling)| {
-                *bottom <= bottom_y + WALL_COINCIDENCE_EPS && *ceiling >= top - WALL_COINCIDENCE_EPS
+                *bottom <= bottom_y + WALL_COINCIDENCE_EPS
+                    && *ceiling >= full_top - WALL_COINCIDENCE_EPS
             })
             .collect();
-        subtract_rectangles((strip.l0, strip.l1, bottom_y, top), &covered)
+        subtract_rectangles((strip.l0, strip.l1, bottom_y, full_top), &covered)
             .into_iter()
             .map(|(lo, hi, _, _)| (lo, hi))
             .collect()
@@ -1006,40 +1069,69 @@ fn emit_wall_length_face(
         else {
             continue;
         };
-        let mid = f32::midpoint(start, end);
-        let y = f32::midpoint(strip.bottom_at(mid), top_at(mid));
-        let side = strip.normal.mul_add(LIGHT_FACE_PROBE_M, strip.face);
-        let (x, z) = match state.axis {
-            WallAxis::X => (mid, side),
-            WallAxis::Z => (side, mid),
-        };
-        // A lintel above a low corridor belongs to its tall parent room, not
-        // to the corridor selected by a two-dimensional doorway probe.
-        let room = context
-            .lighting
-            .room_index_strict_at_height(x, y, z)
-            .or(state.room);
-        add_wall_length_face(
+        emit_wall_face_segment(
+            context,
             scratch,
-            state.axis,
+            state,
+            strip,
             start,
             end,
-            strip.face,
-            strip.normal,
             [strip.bottom_at(start), strip.bottom_at(end)],
             &top_at,
             uv_v_ref,
-            |at, sample_y| wall_material_shade(context, state, strip, at, sample_y),
-            strip.reversed,
-            strip.flip_u,
-            context.lighting,
-            context.contacts,
-            room,
-            context.materials.tile_metres(strip.key),
-            context.lightmap,
         );
     }
     flush_wall_run(buckets, scratch, cursor, strip.key);
+}
+
+/// Emits one already-clipped wall-face rectangle with its own room hint.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the caller has already resolved the face, span and vertical bounds"
+)]
+fn emit_wall_face_segment(
+    context: &EmitContext<'_, '_>,
+    scratch: &mut Vec<Vertex>,
+    state: &WallState<'_>,
+    strip: WallLengthFace,
+    left: f32,
+    right: f32,
+    bottom: [f32; 2],
+    top_at: impl Fn(f32) -> f32,
+    uv_v_ref: f32,
+) {
+    let mid = f32::midpoint(left, right);
+    let y = f32::midpoint(bottom[0].min(bottom[1]), top_at(mid));
+    let side = strip.normal.mul_add(LIGHT_FACE_PROBE_M, strip.face);
+    let (x, z) = match state.axis {
+        WallAxis::X => (mid, side),
+        WallAxis::Z => (side, mid),
+    };
+    // A lintel above a low corridor belongs to its tall parent room, not to
+    // the corridor selected by a two-dimensional doorway probe.
+    let room = context
+        .lighting
+        .room_index_strict_at_height(x, y, z)
+        .or(state.room);
+    add_wall_length_face(
+        scratch,
+        state.axis,
+        left,
+        right,
+        strip.face,
+        strip.normal,
+        bottom,
+        top_at,
+        uv_v_ref,
+        |at, sample_y| wall_material_shade(context, state, strip, at, sample_y),
+        strip.reversed,
+        strip.flip_u,
+        context.lighting,
+        context.contacts,
+        room,
+        context.materials.tile_metres(strip.key),
+        context.lightmap,
+    );
 }
 
 /// Keep the part of a linear span with positive height, inserting the exact
@@ -1138,6 +1230,22 @@ fn wall_material_shade(
     scaled_wall_color(context.materials, strip.key, strip.shade, gradient)
 }
 
+/// Footprints of other walls that span through a cap's horizontal plane, in
+/// the cap's local `(along, across)` space.
+fn buried_wall_covered(
+    context: &EmitContext<'_, '_>,
+    state: &WallState<'_>,
+    plane: f32,
+) -> Vec<(f32, f32, f32, f32)> {
+    horizontal_solid_covered(context.coverages, plane, &state.members)
+        .into_iter()
+        .map(|(x0, x1, z0, z1)| match state.axis {
+            WallAxis::X => (x0 - state.origin_x, x1 - state.origin_x, z0, z1),
+            WallAxis::Z => (z0 - state.origin_z, z1 - state.origin_z, x0, x1),
+        })
+        .collect()
+}
+
 /// Emits the horizontal caps one solid slice exposes: the top of a half-height
 /// wall or window sill, and the underside of a raised wall or door header.
 ///
@@ -1164,6 +1272,10 @@ fn wall_material_shade(
 /// These are subtracted as rectangles, so a cap covered over only part of
 /// its span keeps exactly the exposed remainder instead of disappearing whole
 /// or surviving underneath the covering surface.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one cap emitter applies the floor, roof, prior-wall and buried-wall coverage rules"
+)]
 fn emit_wall_caps(
     context: &EmitContext<'_, '_>,
     buckets: &mut SpatialBuckets<SurfaceKey>,
@@ -1269,6 +1381,9 @@ fn emit_wall_caps(
         }
         covered
     };
+    // A cap that another wall's volume spans through is interior. Its exposed
+    // remainder keeps the visible sill or soffit; the covering wall owns the
+    // union boundary where the cap disappears.
 
     // A ceiling-following slice has a conservative flat top, so its terminal
     // slice must not grow a false horizontal cap above a gable slope. A rigid
@@ -1279,6 +1394,7 @@ fn emit_wall_caps(
         let mut covered = self_covered(slice.top, true);
         covered.extend(floor_covered(slice.top));
         covered.extend(earlier_wall_covered(slice.top, true));
+        covered.extend(buried_wall_covered(context, state, slice.top));
         if rigid_top {
             covered.extend(coplanar_roof_coverage(context, state, slice.top));
         }
@@ -1294,6 +1410,7 @@ fn emit_wall_caps(
         let mut covered = self_covered(slice.bottom, false);
         covered.extend(floor_covered(slice.bottom));
         covered.extend(earlier_wall_covered(slice.bottom, false));
+        covered.extend(buried_wall_covered(context, state, slice.bottom));
         for rect in subtract_rectangles(cap, &covered) {
             let section = (false, rect);
             emit_wall_slice_cap(context, buckets, scratch, state, slice, cursor, section);

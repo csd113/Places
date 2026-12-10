@@ -31,6 +31,7 @@ use super::{
     GridLightmap, LitSurface, MaterialSlot, SMOOTH_NORMAL, SurfaceKey, Vertex,
     WALL_COINCIDENCE_EPS, WALL_FACE_EAST_MULT, WALL_FACE_NORTH_MULT, WALL_FACE_SOUTH_MULT,
     WALL_FACE_WEST_MULT, add_quad, emit_lit_surface_grid, lit_surface_grid, shade, tiled_uv,
+    wall_volume_contains,
 };
 use crate::engine::level::construction::{RailBand, RailGeometry, rail_neighbors, rail_runs};
 use crate::engine::level::{
@@ -1696,6 +1697,12 @@ fn emit_box(
     let (x0, y0, z0) = <(f32, f32, f32)>::from(min);
     let (x1, y1, z1) = <(f32, f32, f32)>::from(max);
     if !(x1 > x0 && y1 > y0 && z1 > z0) {
+        return;
+    }
+    // A box wholly inside one wall solid has no visible surface. Collision is
+    // built from the authored box separately, and the enclosing wall still
+    // owns the boundary and its occluder geometry.
+    if wall_volume_contains(context.coverages, min, max) {
         return;
     }
     let tile = context.materials.tile_metres(keys.faces);
