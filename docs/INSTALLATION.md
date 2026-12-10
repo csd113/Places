@@ -110,8 +110,7 @@ the standard development checks.
 Run the source gate before preparing a release. It checks the maintained
 editor projects, the shipped asset catalog and file references, the real
 geometry and weather admission code, and the production Luau boundary.
-It does not bake levels. Use Python with Pillow for the authored content
-fixtures.
+It does not bake levels. Use Python for the source and release checks.
 
 ```sh
 cargo fmt --all --check
@@ -121,17 +120,19 @@ cargo test --locked --workspace
 cargo clippy --locked --release --workspace --all-targets --all-features -- -D warnings
 cargo build --locked --release --workspace --all-features
 python3 release/verify_desktop.py source
-python3 -m unittest discover -s maps/projects/environments/tests -v
 python3 -m unittest discover -s release/tests -v
-python3 -m unittest -v tests.test_hosted_release tests.test_macos_bundle tests.test_release_levels tests.test_packaging
 git diff --check
 ```
 
-On Windows, use `python` and a native compiler. The Windows staging fixture
-runs there. The POSIX packaging and rollback fixture runs on a POSIX host
-with `sh`. The native geometry regressions are in the Cargo run. For an
-explicit read-only check of a selected source, run `places --check-geometry
---level <level.json>` with `PLACES_ASSET_ROOT` pointing to the checkout's assets.
+The release suite covers hosted publishing gates, native Windows packaging,
+macOS bundle/export safety, map archive integrity and comparison, and the
+retained geometry-repair verifier. Native repair-planner cases use
+`target/release/places` or `PLACES_BIN`. On Windows, use `python` and a native
+compiler; the Windows staging fixture runs there. The POSIX packaging and
+rollback fixture runs on a POSIX host with `sh`. The native geometry regressions
+are in the Cargo run. For an explicit read-only check of a selected source, run
+`places --check-geometry --level <level.json>` with `PLACES_ASSET_ROOT` pointing
+to the checkout's assets.
 
 Use the packager commands above to verify the menu against the **final staged
 assets**, with the matching editor export supplied via `--menu-package`. Verify

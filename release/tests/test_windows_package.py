@@ -1,4 +1,9 @@
-"""Windows packaging must reject stale or mismatched final assets before publication."""
+"""Windows packaging must reject stale assets and unsafe destinations.
+
+The menu gate fixture runs natively on Windows. Destination guards are pure
+path checks and run on every host; native executable discovery and launch
+require Windows.
+"""
 import importlib.util
 import json
 import os
@@ -122,3 +127,38 @@ class WindowsMenuGateTests(unittest.TestCase):
                             self.assertNotIn('PLACES_ASSET_ROOT', call.kwargs['env'])
                     else:
                         self.assertFalse(payload.exists(), 'failed validation must not publish')
+
+
+class WindowsDestinationTests(unittest.TestCase):
+    def test_protected_existing_and_redirected_destinations_are_refused(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve(strict=True)
+            fresh = root / 'fresh export'
+            self.assertEqual(PACKAGER.destination(fresh), fresh.resolve())
+            self.assertFalse(fresh.exists(), 'the guard must not create the destination')
+
+            (fresh / 'Places').mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, 'Places already exists'):
+                PACKAGER.destination(fresh)
+
+            for protected in (PACKAGER.ROOT, PACKAGER.ROOT.parent, Path.home()):
+                with self.subTest(protected=protected):
+                    with self.assertRaisesRegex(ValueError, 'Refusing source, home or ancestor'):
+                        PACKAGER.destination(protected)
+
+            outside = root / 'outside'
+            outside.mkdir()
+            link = root / 'redirected'
+            try:
+                os.symlink(outside, link, target_is_directory=True)
+            except OSError as error:
+                if getattr(error, 'winerror', None) == 1314:
+                    self.skipTest('Windows directory-symlink privilege is unavailable; no host policy is changed')
+                raise
+            with self.assertRaisesRegex(ValueError, 'redirected destination'):
+                PACKAGER.destination(link / 'payload')
+            self.assertFalse((outside / 'payload').exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

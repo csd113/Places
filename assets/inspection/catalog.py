@@ -32,8 +32,8 @@ Run it from the repository root::
     python3 assets/inspection/catalog.py
 
 It exits non-zero on the first class of problem and prints every failure, so it
-can gate packaging and continuous checks. ``tests/test_package.py`` imports
-``validate_catalog`` and re-runs the same checks as Python source contracts.
+can gate authoring checks. Runtime admission remains in the production loader
+and compiler.
 """
 
 from __future__ import annotations
