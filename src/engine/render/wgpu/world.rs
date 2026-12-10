@@ -323,7 +323,7 @@ pub const fn world_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
 ///
 /// Places builds its view-projection with `glam::camera::rh::proj::opengl::perspective`, so a
 /// view-space point maps to OpenGL clip space with `z_ndc` in `[-1, 1]`
-/// (near `-1`, far `+1`). wgpu (like Vulkan, Metal and Direct3D 12) rasterises
+/// (near `-1`, far `+1`). The desktop backends rasterise
 /// `z` in `[0, 1]` (near `0`, far `1`), so this matrix maps
 /// `z' = 0.5 z + 0.5`, `w' = w`, leaving `x` and `y` untouched:
 ///

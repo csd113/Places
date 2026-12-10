@@ -144,7 +144,6 @@ def main() -> None:
         help="diagnostic surface queue-depth hint (default: 1 on Metal Immediate, 2 otherwise). "
              "For matched-depth comparisons, pass the same value on both revisions (e.g. --frame-latency 2).",
     )
-    parser.add_argument("--dx12-frame-wait", choices=("wait", "dontwait", "none"), help="benchmark-only DX12 acquisition wait control; normal default is wait")
     parser.add_argument("--texture-quality", choices=("low", "medium", "high"), default="high", help="independent texture residency for matched timing")
     parser.add_argument("--texture-filtering", choices=("low", "medium", "high"), default="high", help="independent sampler setting for matched timing")
     parser.add_argument("--bloom", choices=("on", "off"), default="on", help="initial persisted bloom setting; default preserves existing runs")
@@ -259,7 +258,6 @@ def main() -> None:
         "PLACES_BENCH_OCCLUSION": "off" if args.no_occlusion else "",
         "PLACES_BENCH_GPU_TRACE": "1" if args.gpu_trace else "",
         "PLACES_BENCH_FRAME_LATENCY": str(args.frame_latency) if args.frame_latency is not None else "",
-        "PLACES_BENCH_DX12_FRAME_WAIT": args.dx12_frame_wait or "",
         "PLACES_BENCH_GPU_TRACE_MIN_MS": str(args.gpu_trace_min_ms) if args.gpu_trace_min_ms is not None else "",
         "PLACES_BENCH_GPU_TIMING": "off" if args.no_gpu_timing else "",
         "PLACES_BENCH_NOSWAP": "1" if args.no_present else "",
@@ -404,7 +402,7 @@ def main() -> None:
         for key in ("loop_ms", "frame_ms", "update_ms", "render_ms", "swap_ms")
     }
     receipt = dict(
-        kind="capture" if capture else "diagnostic" if (args.cpu_trace or args.render_trace or args.surface_trace or args.hide_models or args.no_present or args.no_render or args.no_occlusion or args.no_water_optics or args.finish or args.gpu_trace or args.frame_latency is not None or args.dx12_frame_wait is not None or args.graphics_cycle or args.window_cycle or args.quality_cycle or args.lighting_sequence or args.physics_trace or args.actions) else "timing",
+        kind="capture" if capture else "diagnostic" if (args.cpu_trace or args.render_trace or args.surface_trace or args.hide_models or args.no_present or args.no_render or args.no_occlusion or args.no_water_optics or args.finish or args.gpu_trace or args.frame_latency is not None or args.graphics_cycle or args.window_cycle or args.quality_cycle or args.lighting_sequence or args.physics_trace or args.actions) else "timing",
         requested_ready_seconds=args.seconds, warmup_frames=args.warmup,
         started_utc=started_utc, elapsed_seconds=time.monotonic() - started,
         binary=str(binary), binary_sha256=binary_sha256, package=str(package), package_sha256=package_sha256,
@@ -416,7 +414,7 @@ def main() -> None:
         environment={key: value for key, value in env.items() if key.startswith("PLACES_")},
         load_before=load_before, load_after=system_load_average(), presented_ready=presented, missed_ready=missed,
         native_identity=[line for line in log.splitlines()
-                         if line.startswith(("[renderer]", "[window]", "[settings]", "[wgpu] GPU timing", "[wgpu] present mode", "[wgpu] desired maximum frame latency", "[wgpu] DX12 frame wait"))],
+                         if line.startswith(("[renderer]", "[window]", "[settings]", "[wgpu] GPU timing", "[wgpu] present mode", "[wgpu] desired maximum frame latency"))],
         metrics=metrics, gpu_elapsed_ms=None if capture else statistics_for(list(gpu.values())),
         average_fps=None if capture or args.no_present else 1000 / statistics.fmean(float(row["loop_ms"]) for row in rows),
         render_iterations_per_second=(1000 / statistics.fmean(float(row["loop_ms"]) for row in rows)

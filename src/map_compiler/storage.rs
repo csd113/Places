@@ -517,7 +517,7 @@ fn free_staging_bytes(destination: &std::path::Path) -> Option<u64> {
 }
 
 #[cfg(not(unix))]
-fn free_staging_bytes(_destination: &std::path::Path) -> Option<u64> {
+const fn free_staging_bytes(_destination: &std::path::Path) -> Option<u64> {
     None
 }
 

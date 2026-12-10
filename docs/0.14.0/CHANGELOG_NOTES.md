@@ -82,7 +82,7 @@ validation, or performance measurement was run.
   rejected for this scope.
 - Profile gate: Home, Pool, Performance Lab, and Long Way Home; verified active
   counts within the existing character and spawn caps; release binaries on the
-  M2 Pro Mac/Metal and a Windows x64/DX12 comparison if available; actual
+  M2 Pro Mac/Metal and Windows x64/Vulkan if available; actual
   presentation mode and drawable size recorded with V-sync and every limiter
   disabled. A refresh-capped plateau is inconclusive for presented FPS.
   Performance is unmeasured.

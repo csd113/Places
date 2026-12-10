@@ -48,10 +48,9 @@ serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 # Pure Rust, no C toolchain and no runtime services; used by both the offline
 # compiler and the player's package reader.
 sha2 = "0.11.2"
-# The desktop renderer targets Metal on macOS, Vulkan on Linux and Direct3D 12
-# on Windows. The Windows compiler can also open a separate Vulkan ray-query
-# device for offline lightmapping. GLES, WebGPU and WebGL stay off, and the
-# world, decal, post and UI pipelines use WGSL.
+# The desktop renderer uses Metal on macOS and Vulkan on Linux and Windows.
+# Windows offline lightmapping can open a separate Vulkan ray-query device.
+# GLES, WebGPU and WebGL stay off. The world, decal, post and UI use WGSL.
 wgpu = { version = "30.0.2", default-features = false, features = ["std", "wgsl"] }
 zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs", "zstd"] }
 # Shared ZIP transport uses our window-bounded decoder, not ZIP's default adapter.
@@ -90,7 +89,7 @@ wgpu = { version = "30.0.2", default-features = false, features = ["vulkan", "wg
 wgpu = { version = "30.0.2", default-features = false, features = ["metal", "wgsl"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-wgpu = { version = "30.0.2", default-features = false, features = ["dx12", "vulkan", "wgsl"] }
+wgpu = { version = "30.0.2", default-features = false, features = ["vulkan", "wgsl"] }
 
 [lints.rust]
 warnings = "deny"
