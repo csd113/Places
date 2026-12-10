@@ -4,9 +4,7 @@ use super::shared_world::{Aim, SharedItem, shareable};
 use crate::engine::collision::{DoorCollider, WallAabb};
 use crate::engine::collision_index::CollisionIndex;
 use crate::engine::entities::SharedLighting;
-use crate::engine::interact::{
-    Interactable, clear_pickup_ray_indexed, nearest_target_indexed, target_distance,
-};
+use crate::engine::interact::{Interactable, clear_pickup_ray_indexed, nearest_target_hit_indexed};
 use crate::engine::level::{LevelDef, LevelSurfaces};
 use crate::engine::physics::{PICKUP_REACH, SharedBody, SharedFixedShape, SharedPickupShape};
 use glam::{Vec2, Vec3};
@@ -173,7 +171,7 @@ impl MemberSight {
             return false;
         };
         let reach = self.index.lock().ok().and_then(|index| {
-            nearest_target_indexed(
+            nearest_target_hit_indexed(
                 aim.eye(),
                 aim.direction(),
                 &self.targets,
@@ -181,9 +179,8 @@ impl MemberSight {
                 &self.walls,
                 &self.doors,
             )
-            .and_then(|which| self.targets.get(which))
-            .filter(|item| item.id == *id)
-            .and_then(|item| target_distance(aim.eye(), aim.direction(), item, &self.doors))
+            .filter(|(which, _)| self.targets.get(*which).is_some_and(|item| item.id == *id))
+            .map(|(_, distance)| distance)
         });
         reach.is_some_and(|distance| {
             self.first_body(aim, distance, items).is_none()

@@ -1844,35 +1844,20 @@ impl ItemWorld {
     /// Visits live movable collision bounds in stable key order.
     /// Paths retain every fixed substep and the latest carried position, so
     /// trigger checks see turns and reversals between rendered frames.
-    pub fn for_each_trigger_body(&self, mut visit: impl FnMut(ItemTriggerBody)) {
-        let Some(runtime) = self.runtime.as_ref() else {
+    pub fn for_each_trigger_body(&mut self, mut visit: impl FnMut(ItemTriggerBody)) {
+        let Some(runtime) = self.runtime.as_mut() else {
             return;
         };
-        for (key, entry) in runtime.observable_items() {
-            let bounds = entry.trigger_path.current_bounds(
-                entry.current,
-                entry.center,
-                &entry.shape,
-                entry.radius,
-            );
-            let physical = runtime.physical_item(key, entry, bounds);
-            visit(entry.trigger_path.snapshot(physical, bounds));
+        for (path, physical, bounds) in runtime.observed_items() {
+            visit(path.snapshot(physical, bounds));
         }
     }
 
     /// Publishes current state without materializing or copying any path arrays.
-    pub(crate) fn physical_bodies(&self) -> impl Iterator<Item = ItemPhysicalBody> + '_ {
-        self.runtime.iter().flat_map(|runtime| {
-            runtime.observable_items().map(|(key, entry)| {
-                let bounds = entry.trigger_path.current_bounds(
-                    entry.current,
-                    entry.center,
-                    &entry.shape,
-                    entry.radius,
-                );
-                runtime.physical_item(key, entry, bounds)
-            })
-        })
+    pub(crate) fn physical_bodies(&mut self) -> impl Iterator<Item = ItemPhysicalBody> + '_ {
+        self.runtime
+            .iter_mut()
+            .flat_map(|runtime| runtime.observed_items().map(|(_, physical, _)| physical))
     }
 
     /// Exact authored floor identity at a supported position. Room/storey,
@@ -2075,34 +2060,36 @@ impl Runtime {
         self.populate_counts(stats);
     }
 
-    fn observable_items(&self) -> impl Iterator<Item = (u64, &BodyEntry)> {
-        self.entries.iter().filter_map(|(&key, entry)| {
-            (entry.motion.is_movable() && !entry.recovery.suspended).then_some((key, entry))
+    fn observed_items(
+        &mut self,
+    ) -> impl Iterator<Item = (&TriggerPath, ItemPhysicalBody, TriggerBounds)> {
+        let held = self.held.as_ref().map(|item| item.key);
+        let bodies = &self.world.bodies;
+        self.entries.iter_mut().filter_map(move |(&key, entry)| {
+            if !entry.motion.is_movable() || entry.recovery.suspended {
+                return None;
+            }
+            let bounds = entry.trigger_path.current_bounds(
+                entry.current,
+                entry.center,
+                &entry.shape,
+                entry.radius,
+            );
+            let mut physical = bounds.physical(key, entry.current);
+            physical.release = Some(super::ReleaseIdentity {
+                key,
+                generation: entry.release_serial,
+                kind: entry.originating_release,
+            });
+            physical.held = held == Some(key);
+            physical.sleeping = entry.npc_placed_pose().is_some()
+                || (entry.motion == BodyMotion::Dynamic
+                    && !entry.dormant
+                    && bodies
+                        .get(entry.body)
+                        .is_some_and(rapier3d::prelude::RigidBody::is_sleeping));
+            Some((&entry.trigger_path, physical, bounds))
         })
-    }
-
-    fn physical_item(
-        &self,
-        key: u64,
-        entry: &BodyEntry,
-        bounds: TriggerBounds,
-    ) -> ItemPhysicalBody {
-        let mut physical = bounds.physical(key, entry.current);
-        physical.release = Some(super::ReleaseIdentity {
-            key,
-            generation: entry.release_serial,
-            kind: entry.originating_release,
-        });
-        physical.held = self.held.as_ref().is_some_and(|held| held.key == key);
-        physical.sleeping = entry.npc_placed_pose().is_some()
-            || (entry.motion == BodyMotion::Dynamic
-                && !entry.dormant
-                && self
-                    .world
-                    .bodies
-                    .get(entry.body)
-                    .is_some_and(rapier3d::prelude::RigidBody::is_sleeping));
-        physical
     }
 
     fn reset_trigger_paths(&mut self) {

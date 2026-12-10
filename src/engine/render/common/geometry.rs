@@ -269,7 +269,7 @@ fn emit_floors(
     context: &EmitContext<'_, '_>,
     buckets: &mut SpatialBuckets<SurfaceKey>,
     scratch: &mut Vec<Vertex>,
-    rooms: &[&RoomDef],
+    rooms: &[RoomDef],
 ) {
     let lanes = crate::engine::escalator::support_lanes(context.level, context.surfaces);
     for (room_index, room) in rooms.iter().enumerate() {
@@ -542,7 +542,7 @@ fn emit_ceilings(
     context: &EmitContext<'_, '_>,
     buckets: &mut SpatialBuckets<SurfaceKey>,
     scratch: &mut Vec<Vertex>,
-    rooms: &[&RoomDef],
+    rooms: &[RoomDef],
 ) {
     for (room_index, room) in rooms.iter().enumerate() {
         if !room_is_tessellatable(room) {

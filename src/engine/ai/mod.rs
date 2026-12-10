@@ -727,6 +727,21 @@ pub struct AiTarget {
     pub caught: bool,
 }
 
+impl From<&AiAgent> for AiTarget {
+    fn from(agent: &AiAgent) -> Self {
+        Self {
+            handle: agent.handle,
+            instance_id: agent.instance_id.clone(),
+            role: agent.role.clone(),
+            behavior: agent.def.behavior,
+            position: agent.position,
+            radius: agent.profile.radius,
+            height: agent.profile.height,
+            caught: agent.caught || matches!(agent.state, AiState::Hidden),
+        }
+    }
+}
+
 /// Everything one AI tick reads.
 pub struct AiTickContext<'a> {
     /// Simulation delta in seconds.
@@ -952,19 +967,30 @@ impl AiWorld {
 
     #[must_use]
     pub fn target_snapshot(&self) -> Vec<AiTarget> {
-        self.agents
-            .iter()
-            .map(|agent| AiTarget {
-                handle: agent.handle,
-                instance_id: agent.instance_id.clone(),
-                role: agent.role.clone(),
-                behavior: agent.def.behavior,
-                position: agent.position,
-                radius: agent.profile.radius,
-                height: agent.profile.height,
-                caught: agent.caught || matches!(agent.state, AiState::Hidden),
-            })
-            .collect()
+        self.agents.iter().map(AiTarget::from).collect()
+    }
+
+    /// Refreshes a pre-tick snapshot in registration order without reallocating
+    /// its unchanged identities. Slots are scratch, not agent identities.
+    pub(crate) fn write_target_snapshot(&self, targets: &mut Vec<AiTarget>) {
+        targets.truncate(self.agents.len());
+        for (target, agent) in targets.iter_mut().zip(&self.agents) {
+            target.handle = agent.handle;
+            if target.instance_id != agent.instance_id {
+                target.instance_id.clone_from(&agent.instance_id);
+            }
+            if target.role != agent.role {
+                target.role.clone_from(&agent.role);
+            }
+            target.behavior = agent.def.behavior;
+            target.position = agent.position;
+            target.radius = agent.profile.radius;
+            target.height = agent.profile.height;
+            target.caught = agent.caught || matches!(agent.state, AiState::Hidden);
+        }
+        if let Some(added) = self.agents.get(targets.len()..) {
+            targets.extend(added.iter().map(AiTarget::from));
+        }
     }
     #[must_use]
     pub fn resource_snapshot(&self) -> serde_json::Value {
