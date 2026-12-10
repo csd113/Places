@@ -182,6 +182,10 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Allow larger Full GPU lighting bakes with an 8 GiB application ceiling,
+  still limited by what the device grants. The GPU traces rays and solves
+  each bounce. The CPU sums completed bounce results, without falling back
+  to a CPU bake.
 - Fix baked lighting on cross-room windows and wall ends by sampling the room
   that contains each surface point rather than using one room for the whole
   lightmap chart. Rebake existing maps to pick up the correction.

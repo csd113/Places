@@ -30,13 +30,18 @@ use super::{FULL_TRIANGLE_LIMIT, HardwareBackend, RtxBakeReport};
 #[cfg(target_os = "windows")]
 const TRIANGLE_LIMIT: usize = 131_072;
 const LEGACY_BUFFER_BUDGET: u64 = 512 << 20;
-const FULL_BUFFER_BUDGET: u64 = 1 << 30;
+/// App-side ceiling for one Full-bake allocation. The adapter's reported
+/// limits still win; this is a ceiling, never a forced allocation.
+const FULL_BUFFER_BUDGET: u64 = 8 << 30;
 const PHASE_STORAGE_BUDGET: u64 = 4 << 30;
+/// Full transport windows may use the larger negotiated budget; unrelated
+/// phases keep [`PHASE_STORAGE_BUDGET`].
+const FULL_PHASE_STORAGE_BUDGET: u64 = 8 << 30;
 #[cfg(target_os = "windows")]
 const TILE_RAYS: u32 = 65_536;
 #[cfg(target_os = "windows")]
 const MISS: u32 = u32::MAX;
-const WAIT: Duration = Duration::from_secs(8);
+const WAIT: Duration = Duration::from_secs(60);
 const IDENTITY: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 
 /// One device kept alive for the stages of a single compiler Full attempt.
@@ -396,7 +401,7 @@ pub(super) fn open_device(
         .max_storage_buffer_binding_size
         .min(limits.max_buffer_size);
     crate::engine::logging::info(format_args!(
-        "[bake-rtx-limits] adapter={} triangles={} excluded_triangles={} adapter_buffer_bytes={} adapter_binding_bytes={} requested_buffer_bytes={} requested_binding_bytes={} phase_storage_budget_bytes={PHASE_STORAGE_BUDGET}",
+        "[bake-rtx-limits] adapter={} triangles={} excluded_triangles={} adapter_buffer_bytes={} adapter_binding_bytes={} app_full_buffer_ceiling_bytes={FULL_BUFFER_BUDGET} requested_buffer_bytes={} requested_binding_bytes={} phase_storage_budget_bytes={PHASE_STORAGE_BUDGET} full_phase_storage_budget_bytes={FULL_PHASE_STORAGE_BUDGET}",
         info.name,
         report.triangles,
         report.excluded_triangles,
@@ -416,6 +421,11 @@ pub(super) fn open_device(
         ..Default::default()
     }))
     .map_err(|error| error.to_string())?;
+    crate::engine::logging::info(format_args!(
+        "[bake-rtx-granted] granted_buffer_bytes={} granted_binding_bytes={} app_full_buffer_ceiling_bytes={FULL_BUFFER_BUDGET}",
+        device.limits().max_buffer_size,
+        device.limits().max_storage_buffer_binding_size,
+    ));
     let failed = Arc::new(AtomicBool::new(false));
     let errors = failed.clone();
     let lost = failed.clone();
@@ -467,6 +477,32 @@ pub(super) fn check_storage(
     buffers: &[(&str, u64)],
     extra_bytes: u64,
 ) -> Result<(), String> {
+    check_storage_with_budget(device, phase, buffers, extra_bytes, PHASE_STORAGE_BUDGET)
+}
+
+/// The Full transport's windowed path may use the larger negotiated budget.
+pub(super) fn check_storage_full(
+    device: &wgpu::Device,
+    phase: &str,
+    buffers: &[(&str, u64)],
+    extra_bytes: u64,
+) -> Result<(), String> {
+    check_storage_with_budget(
+        device,
+        phase,
+        buffers,
+        extra_bytes,
+        FULL_PHASE_STORAGE_BUDGET,
+    )
+}
+
+fn check_storage_with_budget(
+    device: &wgpu::Device,
+    phase: &str,
+    buffers: &[(&str, u64)],
+    extra_bytes: u64,
+    budget: u64,
+) -> Result<(), String> {
     let limit = device.limits().max_storage_buffer_binding_size;
     for &(name, size) in buffers {
         if size > limit {
@@ -479,13 +515,13 @@ pub(super) fn check_storage(
         .iter()
         .map(|(_, size)| *size)
         .fold(extra_bytes, u64::saturating_add);
-    if total > PHASE_STORAGE_BUDGET {
+    if total > budget {
         return Err(format!(
-            "{phase}: requested {total} bytes, application storage budget is {PHASE_STORAGE_BUDGET}"
+            "{phase}: requested {total} bytes, application storage budget is {budget}"
         ));
     }
     crate::engine::logging::info(format_args!(
-        "[bake-rtx-memory] phase={phase} planned_bytes={total} largest_binding_bytes={} binding_limit_bytes={limit}",
+        "[bake-rtx-memory] phase={phase} planned_bytes={total} largest_binding_bytes={} binding_limit_bytes={limit} application_storage_budget_bytes={budget}",
         buffers.iter().map(|(_, bytes)| *bytes).max().unwrap_or(0),
     ));
     Ok(())

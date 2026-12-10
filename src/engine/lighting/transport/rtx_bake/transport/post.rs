@@ -306,7 +306,7 @@ impl PostBuffers {
     fn new(gpu: &wgpu::Device, scene: &SceneData, count: usize) -> Result<Self, String> {
         let tile = count.min(TEXELS_PER_TILE);
         let texel_bytes = bytes::<GpuTexel>(count);
-        device::check_storage(
+        device::check_storage_full(
             gpu,
             "surface-post",
             &[

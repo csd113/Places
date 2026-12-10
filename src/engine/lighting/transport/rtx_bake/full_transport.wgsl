@@ -34,6 +34,7 @@ struct Parameters {
     selected: vec4<u32>,
     recovery: vec4<u32>, // always-on sources, count, scene without emitters
     materials: vec4<u32>, // opaque mapping, alpha records, alpha triangles, has blend
+    window: vec4<u32>, // first global receiver for a probe-local result buffer
 }
 
 struct Hit {
@@ -751,7 +752,8 @@ fn direct_stencil(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoca
 
 @compute @workgroup_size(32)
 fn bounce(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
-    let r = receivers[params.dispatch.x + group.x];
+    let index = params.dispatch.x + group.x;
+    let r = receivers[index];
     let n = r.normal.xyz;
     let sign_z = select(-1.0, 1.0, n.z >= 0.0);
     let a = -1.0 / (sign_z + n.z);
@@ -771,9 +773,7 @@ fn bounce(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_ind
     }
     reduce(value, lane);
     if lane == 0u {
-        let index = params.dispatch.x + group.x;
         output[index] = gathered[0];
-        total[index] = add_light(total[index], gathered[0]);
         publish_counts(gathered_counts[0]);
         atomicAdd(&counters[8], 1u);
     }
@@ -1218,8 +1218,8 @@ fn probe(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_inde
             let goal = r.rotation_01.xyz * r.attenuation.xyz * support;
             combined.irradiance += vec4(recover_color(combined.irradiance.xyz, goal), 0.0);
         }
-        total[index] = combined;
-        output[index] = selected;
+        total[index - params.window.x] = combined;
+        output[index - params.window.x] = selected;
         publish_counts(counts);
     }
 }
