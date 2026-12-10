@@ -21,8 +21,7 @@ import tempfile
 from export_maps import export_maps, prepare_desktop_assets
 
 ROOT = Path(__file__).resolve().parent.parent
-DLLS = ('SDL3.dll', 'dxcompiler.dll', 'dxil.dll', 'msvcp140.dll',
-        'vcruntime140.dll', 'vcruntime140_1.dll')
+DLLS = ('SDL3.dll', 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')
 
 
 def digest(path: Path) -> str:
@@ -67,11 +66,11 @@ def main() -> int:
     parser.add_argument('output', type=Path)
     parser.add_argument('--bin-dir', type=Path, default=ROOT/'target/release')
     parser.add_argument('--runtime-dir', type=Path,
-                        help='Directory containing the six required Windows runtime DLLs')
+                        help='Directory containing SDL3 and the required Visual C++ runtime DLLs')
     parser.add_argument('--sdl-license', type=Path,
                         help='License from the exact SDL distribution supplying SDL3.dll')
     parser.add_argument('--runtime-notices', type=Path,
-                        help='Windows SDK/VC runtime notices; defaults to <runtime-dir>/licenses')
+                        help='Visual C++ runtime notices; defaults to <runtime-dir>/licenses')
     parser.add_argument('--with-compiler', action='store_true')
     parser.add_argument('--with-editor', action='store_true')
     parser.add_argument('--maps', type=Path)

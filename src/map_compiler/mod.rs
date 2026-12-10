@@ -1520,9 +1520,9 @@ impl CapturePrefilter {
         }
         let required = match (quality.is_off(), requested) {
             (false, BakeBackend::MetalFullRequired) => Some(wgpu::Backend::Metal),
-            // Transport uses Vulkan ray queries. Capture and prefilter share
-            // the native Windows renderer's D3D12 device.
-            (false, BakeBackend::RtxFullRequired) => Some(wgpu::Backend::Dx12),
+            // Capture and prefilter share a Vulkan renderer device, not the
+            // separate Vulkan ray-query transport device.
+            (false, BakeBackend::RtxFullRequired) => Some(wgpu::Backend::Vulkan),
             _ => None,
         };
         let actual = match stats.lighting_backend {
@@ -1532,7 +1532,7 @@ impl CapturePrefilter {
                 | LightingBakeBackend::MetalCertified,
             ) => Some(wgpu::Backend::Metal),
             Some(LightingBakeBackend::RtxFull | LightingBakeBackend::RtxFullWithCpu) => {
-                Some(wgpu::Backend::Dx12)
+                Some(wgpu::Backend::Vulkan)
             }
             _ => None,
         };

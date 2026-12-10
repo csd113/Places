@@ -156,10 +156,7 @@ def package() -> None:
     compiler = ROOT / f'target/release/places-map-compiler{suffix}'
     if os.name == 'nt':
         runtime = Path(os.environ['PLACES_WINDOWS_RUNTIME'])
-        # Headless reflection capture requires DXC beside the compiler, not only
-        # on PATH. Install the same runtime used by the package before any CLI.
-        for path in runtime.glob('*.dll'):
-            shutil.copy2(path, compiler.parent / path.name)
+        # windows-deps.ps1 adds the staged SDL runtime to PATH.
     run(sys.executable, ROOT / 'tests/release_luau.py', '--compiler', compiler)
     menu = OUTPUT / 'menu.placesmap'
     # Preparation identity includes target/compiler inputs. Never reuse an old

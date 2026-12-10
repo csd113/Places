@@ -108,6 +108,13 @@ prepares renderer-neutral geometry, material state, camera data and atmosphere.
 [`src/engine/render/wgpu/`](../src/engine/render/wgpu/) owns the GPU backend.
 Game code talks to the facade, never to wgpu directly.
 
+The game, editor viewport and headless compiler reflection capture use Vulkan
+on Windows and Linux and Metal on macOS. On Windows, set
+`PLACES_RENDER_ADAPTER` to a hexadecimal PCI vendor:device pair to pin a unique
+compatible Vulkan adapter during diagnostics. `PLACES_VERBOSE=1` reports the
+actual backend and PCI IDs. Ordinary rendering does not require ray queries.
+The compiler's optional GPU lighting transport uses a separate device.
+
 Native GPU pass timing records on demand for the performance overlay, explicit
 native traces, and benchmarks. Closing the last consumer stops issuing queries
 and resolving new samples. Already submitted work can retire asynchronously.

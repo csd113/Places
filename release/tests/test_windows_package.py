@@ -57,7 +57,7 @@ class WindowsMenuGateTests(unittest.TestCase):
             pe = b'MZ' + bytes(58) + struct.pack('<I', 64) + b'PE\0\0\x64\x86'
             for name in names:
                 (bins / name).write_bytes(pe)
-            for name in PACKAGER.DLLS:
+            for name in (*PACKAGER.DLLS, 'dxcompiler.dll', 'dxil.dll'):
                 (runtime / name).write_bytes(pe)
             for failure in ('dependencies', 'stale', None):
                 with self.subTest(failure=failure):
@@ -112,14 +112,21 @@ class WindowsMenuGateTests(unittest.TestCase):
                     payload = destination / 'Places'
                     if failure is None:
                         self.assertEqual({exe.name for exe in payload.glob('*.exe')}, names)
+                        self.assertEqual({dll.name for dll in payload.glob('*.dll')},
+                                         {'SDL3.dll', 'msvcp140.dll', 'vcruntime140.dll',
+                                          'vcruntime140_1.dll'})
                         self.assertFalse(list((payload / 'assets/levels').iterdir()))
                         self.assertEqual((payload / 'assets/shared/menu/scene.bin').read_bytes(),
                                          prepared.read_bytes())
                         # Preserve installed discovery from outside the payload,
                         # not just when the source working directory is present.
-                        cli = [('places.exe', '--list-levels'), ('places-editor.exe', '--help'),
-                               ('places-map-compiler.exe', '--help')]
-                        with patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0, '', '')) as native:
+                        cli = [('places.exe', '--paths'), ('places.exe', '--list-levels'),
+                               ('places-editor.exe', '--help'), ('places-map-compiler.exe', '--help')]
+                        reported_assets = '\\\\?\\' + str(payload / 'assets')
+                        paths = subprocess.CompletedProcess(
+                            [], 0, json.dumps({'assets': reported_assets}), '')
+                        empty = subprocess.CompletedProcess([], 0, '', '')
+                        with patch('subprocess.run', side_effect=[paths, empty, empty, empty]) as native:
                             smoke_payload(payload)
                         self.assertEqual(len(native.call_args_list), len(cli))
                         for call, (name, flag) in zip(native.call_args_list, cli, strict=True):

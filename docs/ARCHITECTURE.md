@@ -3,7 +3,8 @@
 Places is a first-person walking game, but the repository is also the toolchain
 that makes its places. Four parts share one Rust crate:
 
-- the **engine**, which owns the shared scene, assets, simulation and renderer;
+- the **engine**, which owns the shared scene, assets, simulation and
+  [renderer](ENGINE.md#runtime-systems);
 - the **game**, which turns a compiled place into a playable visit;
 - the **editor**, which lets an author change the editable source; and
 - the **Map Compiler**, which turns that source into the package the game loads.

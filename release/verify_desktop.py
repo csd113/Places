@@ -63,7 +63,8 @@ def smoke_payload(payload: Path, *, with_tools: bool = True) -> None:
         env = isolated(scratch)
         game = binaries / ('places' + SUFFIX)
         paths = run([game, '--paths'], cwd=scratch, env=env)
-        if Path(json.loads(paths)['assets']).resolve(strict=True) != resources.resolve(strict=True):
+        # Windows can report the same directory with a verbatim-path prefix.
+        if not Path(json.loads(paths)['assets']).samefile(resources):
             raise ValueError(f'Player did not discover installed assets at {resources}')
         commands = [('places', '--list-levels')]
         if with_tools:
