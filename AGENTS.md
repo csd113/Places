@@ -50,6 +50,22 @@ they orchestrate, pass data, or satisfy platform and GPU contracts. Do not
 duplicate policy or move unrelated code just because it calls the feature.
 Follow the documented dependency direction.
 
+## Engine Work and Private Prototype Maps
+
+Places is a game engine. Existing prototype and demo levels used for feature
+validation, including The Long Way Home: Below and Performance Lab, are private
+test maps for Connor. They are not the game, the release lineup, or material to
+publish or bundle. Keep them private unless Connor explicitly selects a map or
+capture for public use.
+
+For engine bugs, features, and performance issues, fix the shared subsystem so
+arbitrary compatible maps benefit. Do not special-case map names or room IDs,
+edit a prototype to hide an engine defect, or lower its visual quality to pass
+a performance check. Use prototypes as repro and validation workloads; keep
+inputs matched and check another representative workload where practical.
+Only make map-specific edits when explicitly asked for map-authoring work.
+Carry this distinction into task briefs, issue scopes, and release planning.
+
 ## Map and Environment Authoring
 
 All future level builds made by Codex must use the game's actual in-game editor.
