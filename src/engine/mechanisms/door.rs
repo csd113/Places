@@ -636,11 +636,23 @@ impl Doors {
     pub fn advance(
         &mut self,
         delta: f32,
+        blocked: impl FnMut(usize, &DoorCollider) -> bool,
+    ) -> usize {
+        self.advance_selected(delta, |_| true, blocked)
+    }
+
+    pub(crate) fn advance_selected(
+        &mut self,
+        delta: f32,
+        include: impl Fn(usize) -> bool,
         mut blocked: impl FnMut(usize, &DoorCollider) -> bool,
     ) -> usize {
         let mut moved = 0usize;
         let mut ended = false;
         for (index, door) in self.runtimes.iter_mut().enumerate() {
+            if !include(index) {
+                continue;
+            }
             let before = door.phase();
             let step = door.advance(delta, |candidate| blocked(index, candidate));
             if step.moved {

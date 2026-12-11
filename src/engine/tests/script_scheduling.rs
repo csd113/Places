@@ -341,37 +341,39 @@ fn suspended_terminal_keeps_the_child_slot_against_a_later_interaction() -> Resu
         "only the terminal has left the FIFO"
     );
     let target = world.interactables.index_of("late");
+    for _ in 0..16_u8 {
+        let report = world
+            .dispatch_interaction_from(target, Some(Vec3::ZERO))
+            .ok_or("missing interaction")?;
+        assert!(!report.interaction_refused, "the press waits for space");
+    }
     assert!(
         world
-            .dispatch_interaction_from(target, Some(Vec3::ZERO))
-            .is_some(),
-        "later interaction reached the native event producer"
+            .dispatch_interaction(target)
+            .is_some_and(|report| report.interaction_refused),
+        "saturation must give the player a busy response"
     );
-    assert_eq!(
-        world.events().dropped(),
-        1,
-        "the later interaction cannot take the child's slot"
-    );
+    assert_eq!(world.events().remaining_capacity(), 0, "child slot held");
+    assert_eq!(world.events().dropped(), 0, "the press waits for space");
 
     world.begin_script_frame();
     let _second = world.dispatch_queued_events();
     assert_eq!(
         titles(&mut world),
         ["timer middle", "timer script", "timer suffix", "tail"],
-        "existing events remain ahead of the child and the late event never runs"
+        "existing events remain ahead of the child and the later press"
     );
     for _ in 0..16_u8 {
         let _drain = world.dispatch_queued_events();
     }
-    assert_eq!(
-        titles(&mut world),
-        ["child"],
-        "the formerly fitting child is delivered once"
-    );
+    let delivered = titles(&mut world);
+    assert_eq!(delivered.first().map(String::as_str), Some("child"));
+    assert_eq!(delivered.len(), 17, "each accepted press fires once");
+    assert!(delivered.iter().skip(1).all(|title| title == "late"));
     assert_eq!(
         world.events().dropped(),
-        1,
-        "the resumed child was admitted"
+        0,
+        "neither the child nor the later interaction was dropped"
     );
     Ok(())
 }
@@ -706,5 +708,25 @@ fn frame_input_uses_fresh_budget_and_shares_it_with_simulation() -> Result<(), S
     );
     let _following_frame = tick(&mut world, &level, 0.125);
     assert!(titles(&mut world).is_empty(), "the press is not replayed");
+    let late = world.handle_of("late").ok_or("Missing late target")?;
+    let binding = world
+        .bindings
+        .iter_mut()
+        .find(|binding| binding.owner == late)
+        .ok_or("Missing interaction binding")?;
+    binding.actions.push(ActionDef::RunScript {
+        script: control()?,
+        handler: "hint".into(),
+    });
+    world.begin_script_frame();
+    spend_calls(&mut world, 4)?;
+    let target = world.interactables.index_of("late");
+    let _press = world.dispatch_interaction(target);
+    assert_eq!(titles(&mut world), ["late"], "only the prefix can run");
+    assert!(!world.checkpoint_events_settled(), "the script is pending");
+    world.begin_script_frame();
+    let _resume = tick(&mut world, &level, 0.125);
+    assert_eq!(titles(&mut world), ["fresh hint"], "resume without replay");
+    assert!(world.checkpoint_events_settled(), "the press is complete");
     Ok(())
 }

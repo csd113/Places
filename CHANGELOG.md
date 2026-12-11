@@ -54,6 +54,9 @@ and linked reports retain historical implementation and validation details.
 
 ### Gameplay and maps
 
+- Keep local Interact presses in order through event bursts and resume scripted
+  actions when the next frame has enough allowance. Resting doors can start
+  moving on the interaction frame at their authored speed.
 - Replace the institutional folding table with original speckled laminate and
   folding steel hardware. The tabletop, legs and braces collide separately, so
   loose and held props can pass through the open space underneath.

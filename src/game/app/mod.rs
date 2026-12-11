@@ -1068,7 +1068,7 @@ impl FrameLoop<'_> {
         }
         self.diagnostic_state = Some(state);
         self.diagnostic_tick = Instant::now();
-        if state_changed || self.trace.is_recording() {
+        if self.trace.is_recording() {
             self.trace_world("runtime_context");
         } else {
             self.record_periodic_journal_context(state);
@@ -1214,6 +1214,7 @@ impl FrameLoop<'_> {
         self.dispatch_player_interactions();
         self.advance_pistol();
         self.dispatch_dev_interactions();
+        self.game.start_interaction_doors();
         self.reconcile_cinematic_input();
         self.reconcile_gameplay_reset();
         // Door leaves follow the gameplay state: the drawn slab and the
@@ -1745,6 +1746,11 @@ impl FrameLoop<'_> {
         let Some(report) = self.game.dispatch_interaction_at(Some(index)) else {
             return;
         };
+        if report.interaction_refused {
+            self.subtitles
+                .push("Interact".into(), &["Busy. Try again in a moment.".into()]);
+            return;
+        }
         if let Some(lift) = guest_lift
             && report.actions_run > 0
         {
@@ -3067,12 +3073,7 @@ impl FrameLoop<'_> {
 
     /// Pumps the SDL event queue for this frame.
     fn pump_events(&mut self) {
-        // The iterator borrows the pump for as long as it lives, so it is
-        // re-created per event; that keeps the borrow short enough for
-        // `handle_event` to borrow `self` in between.
-        loop {
-            let next = self.event_pump.poll_iter().next();
-            let Some(event) = next else { break };
+        while let Some(event) = self.event_pump.poll_event() {
             if !self.handle_event(&event) {
                 break;
             }
@@ -3163,7 +3164,26 @@ impl FrameLoop<'_> {
         layout.hit_test(point)
     }
 
+    const fn is_mouse_motion(event: &Event) -> bool {
+        matches!(
+            event,
+            Event::MouseMotion {
+                timestamp: _,
+                window_id: _,
+                which: _,
+                mousestate: _,
+                x: _,
+                y: _,
+                xrel: _,
+                yrel: _
+            }
+        )
+    }
+
     fn handle_menu_pointer(&mut self, event: &Event) -> bool {
+        if self.game.app_state() == AppState::Playing && Self::is_mouse_motion(event) {
+            return false;
+        }
         self.sync_menu_pointer();
         if let Event::MouseButtonDown {
             mouse_btn: MouseButton::Left,
@@ -3825,6 +3845,9 @@ impl FrameLoop<'_> {
                     .handle_gameplay_event(event, &self.settings.bindings);
             } else {
                 self.input_handler.clear_gameplay_inputs();
+            }
+            if Self::is_mouse_motion(event) {
+                return true;
             }
         } else if let Some(nav) = InputHandler::poll_menu_nav_event(event) {
             self.ui_state.pointer.keyboard();
