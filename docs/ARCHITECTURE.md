@@ -125,7 +125,8 @@ navigation, entity components and rendering. The Map Compiler owns source
 preparation and publication; it is not part of the running player. The compiler
 selects and requires the native GPU backend by default for
 [Full lighting](MAP_COMPILER.md#what-a-build-does) and runs the engine's shared
-transport stages. A failed GPU submission stops a GPU-required build. The
+transport stages. Each attempt shares immutable transport geometry on one device.
+A failed GPU submission stops a GPU-required build. The
 editor consumes the compiler's result events, including
 stage receipts, without adding diagnostic logs to map packages.
 

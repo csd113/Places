@@ -538,10 +538,14 @@ fn check_storage_with_budget(
             ));
         }
     }
+    // The immutable binding lives across phase boundaries, even when the
+    // current kernel (e.g. atlas assembly) does not bind it directly.
+    let resident_and_extra =
+        extra_bytes.saturating_add(super::transport::resident_geometry_bytes(device));
     let total = buffers
         .iter()
         .map(|(_, size)| *size)
-        .fold(extra_bytes, u64::saturating_add);
+        .fold(resident_and_extra, u64::saturating_add);
     if total > budget {
         return Err(format!(
             "{phase}: requested {total} bytes, application storage budget is {budget}"
