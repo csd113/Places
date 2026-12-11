@@ -922,9 +922,8 @@ fn movable_audio_source_admission_preserves_other_component_and_binding_restrict
     Ok(())
 }
 
-// Native feedback consumes the event dispatch report, not only final light state.
-// Two presses on two metadata-only entities uniquely protect lost successful
-// feedback and false cooldown feedback, without a device, assets or map bake.
+// Successful presses click once, even if another press or a simulation tick
+// finishes the work. A suppressed press must not inherit an earlier result.
 #[test]
 fn event_light_toggle_reports_feedback_only_when_binding_runs() -> Result<(), String> {
     let level = LevelDef::from_json(r#"{"schema": "places-level", "format_version":1,"id":"light_feedback_fixture","name":"Light feedback fixture",
@@ -962,6 +961,40 @@ fn event_light_toggle_reports_feedback_only_when_binding_runs() -> Result<(), St
         second.lights_toggled, 0,
         "suppressed press must not request feedback"
     );
+    let centre = Vec3::from_array(
+        world
+            .interactables()
+            .get(target)
+            .ok_or("switch")?
+            .bounds
+            .centre(),
+    );
+    assert_eq!(world.take_switch_clicks(), [centre]);
+    let switch = world.handle_of("switch").ok_or("missing switch")?;
+    for simulate in [false, true] {
+        tick(&mut world, 1.25);
+        for _ in 0..crate::engine::entities::MAX_EVENTS_PER_TICK {
+            assert!(world.emit(EventKind::Timer, switch, "", None));
+        }
+        let delayed = world
+            .dispatch_interaction(Some(target))
+            .ok_or("pending press")?;
+        assert_eq!(delayed.lights_toggled, 0);
+        assert_eq!(world.take_switch_clicks(), Vec::<Vec3>::new());
+        if simulate {
+            tick(&mut world, 0.01);
+        } else {
+            let suppressed = world
+                .dispatch_interaction(Some(target))
+                .ok_or("cooldown press")?;
+            assert_eq!(
+                suppressed.lights_toggled, 0,
+                "earlier work is not the caller's"
+            );
+        }
+        assert_eq!(world.take_switch_clicks(), [centre]);
+        assert_eq!(world.take_switch_clicks(), Vec::<Vec3>::new());
+    }
     Ok(())
 }
 

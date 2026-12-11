@@ -73,11 +73,18 @@ starts or ends.
 
 Local Interact bindings share the entity event queue and its 256-event pump
 limit. If the 4,096 slots are full, up to 16 presses can wait for admission.
-The oldest press takes the next free slot after any reserved child event.
+The current handler can enqueue its synchronous children before the oldest
+waiting press takes a free slot. A suspended binding keeps its child reservation.
 Further presses receive a busy response while that wait list is full. When a
 binding needs more script allowance, it resumes at the first unexecuted
 callback with the original target, origin and matched conditions. Reset clears
 both queued and suspended work.
+
+Each press and its synchronous children share the selected target's position.
+The interaction report counts only work from that press during the call.
+A reset from any source still ends the frame. The first light change queues
+one click per press, even if another input or a simulation tick runs the action.
+The player and editor drain these positions with `take_switch_clicks`.
 
 The **collision** and **navigation** modules turn authored shapes and compiled
 records into movement queries. The game owns the player controller and feeds it

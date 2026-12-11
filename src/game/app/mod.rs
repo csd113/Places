@@ -1699,7 +1699,6 @@ impl FrameLoop<'_> {
                 continue;
             };
             if let Some(report) = self.game.world_mut().dispatch_interaction(Some(index)) {
-                self.interaction_audio_feedback(index, &report);
                 crate::engine::logging::info(format_args!(
                     "PLACES_INTERACT: `{id}` ran {} action(s), spawned {}, unsupported {}",
                     report.actions_run, report.spawned, report.unsupported
@@ -1756,7 +1755,6 @@ impl FrameLoop<'_> {
         {
             self.game.begin_guest_lift_travel(lift);
         }
-        self.interaction_audio_feedback(index, &report);
         if report.player_reset {
             crate::engine::logging::info(
                 "[interact] reset_to_start: returned to the authored spawn",
