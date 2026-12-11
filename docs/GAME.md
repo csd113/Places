@@ -51,6 +51,13 @@ navigation, entity commands, camera math and rendering; the game supplies the
 player controller, interaction rules, menus, checkpoints, console and session
 policy.
 
+During play, SDL relative mouse motion updates the camera once per frame.
+Movement and jump presses carry over to the next 15 ms movement command.
+Moving door leaves advance before player movement. A local interaction can
+start a resting leaf after movement, using the player's updated position for
+the same obstruction checks. Each leaf gets at most one step per frame and
+the renderer and collider share the resulting pose.
+
 Settings are the player's persisted preferences. The game's Settings screen
 writes them to `settings.json`, and the game applies changes to the running
 window, renderer and audio. Graphics changes use a non-blocking renderer

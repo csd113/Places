@@ -71,6 +71,14 @@ timers, sequences, triggers, spawns and interactions are authored data; the
 engine executes them. The game supplies the player and decides when a session
 starts or ends.
 
+Local Interact bindings share the entity event queue and its 256-event pump
+limit. If the 4,096 slots are full, up to 16 presses can wait for admission.
+The oldest press takes the next free slot after any reserved child event.
+Further presses receive a busy response while that wait list is full. When a
+binding needs more script allowance, it resumes at the first unexecuted
+callback with the original target, origin and matched conditions. Reset clears
+both queued and suspended work.
+
 The **collision** and **navigation** modules turn authored shapes and compiled
 records into movement queries. The game owns the player controller and feeds it
 engine collision and floor information. AI and scripted actors use the same

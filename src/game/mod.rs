@@ -2285,6 +2285,16 @@ impl Game {
 
     /// Advances every moving door by one frame and republishes its collider.
     fn update_doors(&mut self, unscaled_delta: f32) {
+        self.step_mechanisms(unscaled_delta, false);
+    }
+
+    fn start_interaction_doors(&mut self) {
+        if !self.replica_mechanisms && self.world.interaction_started_door() {
+            self.step_mechanisms(self.sim_delta_seconds(), true);
+        }
+    }
+
+    fn step_mechanisms(&mut self, unscaled_delta: f32, after_input: bool) {
         let delta = self.scale_world_delta(unscaled_delta);
         let feet = Vec3::new(
             self.player_position.x,
@@ -2305,6 +2315,10 @@ impl Game {
             index: &self.collision_index,
             floor: &self.floor,
         };
+        if after_input {
+            self.world.start_interaction_doors(&ctx);
+            return;
+        }
         if !self.replica_mechanisms {
             let _ = self.world.update_doors(&ctx);
         }
