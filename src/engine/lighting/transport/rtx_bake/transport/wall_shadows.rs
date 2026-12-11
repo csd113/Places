@@ -9,8 +9,8 @@ use crate::engine::lighting::transport::TransportEmitter;
 use wall_detail::{Prefix, Selection, VisibilityWindow, WINDOW_CANDIDATES, WINDOW_ORIGINS};
 
 use super::{
-    AtomicBool, Parameters, RtxBakeReport, SceneData, TransportScene, Usage, buffer_binding, bytes,
-    device, download, index, materials::MaterialGeometry, upload, vector,
+    AtomicBool, Parameters, RtxBakeReport, TransportScene, Usage, buffer_binding, bytes, device,
+    download, index, materials::Geometry, upload, vector,
 };
 
 const SHADER: &str = concat!(
@@ -85,10 +85,9 @@ struct WallGpu {
 
 impl WallGpu {
     fn new(scene: &TransportScene, report: &mut RtxBakeReport) -> Result<Self, String> {
-        let geometry = MaterialGeometry::new(scene, report)?;
-        let mut packed = SceneData::default();
-        let materials = geometry.pack(&mut packed)?;
-        let (gpu, queue, failed) = device::open_device(report)?;
+        let geometry = Geometry::get(scene, report)?;
+        let materials = geometry.materials;
+        let (gpu, queue, failed) = geometry.context();
         let candidate_bytes = bytes::<GpuCandidate>(WINDOW_CANDIDATES);
         let origin_bytes = bytes::<[f32; 4]>(WINDOW_ORIGINS);
         let receipt_bytes = bytes::<[u32; 8]>(1);
@@ -96,24 +95,14 @@ impl WallGpu {
             &gpu,
             "wall detail",
             &[
-                ("wall geometry", bytes::<[f32; 4]>(packed.0.len())),
                 ("wall candidate window", candidate_bytes),
                 ("wall receiver positions", origin_bytes),
             ],
             receipt_bytes.saturating_mul(2),
         )?;
-        let acceleration = super::resident_scene_acceleration(&gpu, geometry.resident_key, || {
-            device::build_as_geometry(&gpu, &queue, &geometry.vertices, geometry.opaque_vertices)
-        })?;
         let memory = gpu.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = gpu.push_error_scope(wgpu::ErrorFilter::Validation);
         let pipeline = wall_pipeline(&gpu);
-        let scene_data = upload(
-            &gpu,
-            "Wall-shadow material scene",
-            &packed.0,
-            Usage::STORAGE,
-        );
         let params = upload(
             &gpu,
             "Wall-shadow material ranges",
@@ -153,9 +142,9 @@ impl WallGpu {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: acceleration.as_binding(),
+                    resource: geometry.acceleration.as_binding(),
                 },
-                buffer_binding(2, &scene_data),
+                buffer_binding(18, &geometry.data),
                 buffer_binding(5, &params),
                 buffer_binding(14, &candidates),
                 buffer_binding(15, &origins),

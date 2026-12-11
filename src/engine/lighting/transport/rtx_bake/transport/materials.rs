@@ -6,21 +6,117 @@ use std::sync::Arc;
 use crate::engine::materials::{AlphaMode, RawImage};
 
 use super::super::super::TransportTextureAddress;
-use super::{RtxBakeReport, SceneData, TransportScene, index};
+use super::{
+    AtomicBool, RESIDENT, RtxBakeReport, SceneData, TransportScene, Usage, bytes, device, index,
+    upload,
+};
 
-pub(super) struct MaterialGeometry<'a> {
-    pub(super) vertices: Vec<[f32; 3]>,
-    pub(super) opaque_vertices: usize,
-    pub(super) resident_key: &'a Arc<()>,
+/// Only immutable data belongs here. Receiver charts, light lists, overrides and
+/// writable fields are private to a phase. Alpha replacement renews the scene key.
+pub(super) struct Geometry {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub failed: Arc<AtomicBool>,
+    pub acceleration: wgpu::Tlas,
+    pub data: wgpu::Buffer,
+    pub materials: [u32; 4],
+    pub tags: Vec<u32>,
+    key: Arc<()>,
+}
+
+impl Geometry {
+    pub(super) fn get(
+        scene: &TransportScene,
+        report: &mut RtxBakeReport,
+    ) -> Result<Arc<Self>, String> {
+        let (device, queue, failed) = device::open_device(report)?;
+        if failed.load(super::Ordering::Relaxed) {
+            return Err("GPU failed before transport geometry setup".into());
+        }
+        let key = &scene.acceleration_identity;
+        let cached = RESIDENT.with(|slot| {
+            let mut state = slot.borrow_mut();
+            let resident = state.as_mut()?;
+            if let Some(geometry) = &resident.geometry
+                && geometry.device == device
+                && Arc::ptr_eq(key, &geometry.key)
+            {
+                return Some(Arc::clone(geometry));
+            }
+            resident.geometry = None;
+            None
+        });
+        if let Some(geometry) = cached {
+            return Ok(geometry);
+        }
+
+        let mesh = MaterialGeometry::new(scene, report)?;
+        let acceleration =
+            device::build_as_geometry(&device, &queue, &mesh.vertices, mesh.opaque_vertices)?;
+        let mut packed = SceneData::default();
+        let _triangles = packed.add_surface_triangles(scene)?;
+        let materials = mesh.pack(&mut packed)?;
+        let tags = mesh.probe_material_tags(materials[1], scene.triangles.len())?;
+        drop(mesh);
+        device::check_storage_full(
+            &device,
+            "resident geometry",
+            &[("geometry", bytes::<[f32; 4]>(packed.0.len()))],
+            0,
+        )?;
+        let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let data = upload(
+            &device,
+            "Immutable transport geometry",
+            &packed.0,
+            Usage::STORAGE,
+        );
+        let validation_error = pollster::block_on(validation.pop());
+        let memory_error = pollster::block_on(memory.pop());
+        if let Some(error) = validation_error.or(memory_error) {
+            return Err(error.to_string());
+        }
+        let geometry = Arc::new(Self {
+            device,
+            queue,
+            failed,
+            acceleration,
+            data,
+            materials,
+            tags,
+            key: Arc::clone(key),
+        });
+        RESIDENT.with(|slot| {
+            if let Some(resident) = slot.borrow_mut().as_mut() {
+                if resident.device.as_ref() != Some(&geometry.device) {
+                    resident.device = Some(geometry.device.clone());
+                    resident.pipelines.clear();
+                }
+                resident.geometry = Some(Arc::clone(&geometry));
+            }
+        });
+        Ok(geometry)
+    }
+
+    pub(super) fn context(&self) -> (wgpu::Device, wgpu::Queue, Arc<AtomicBool>) {
+        (
+            self.device.clone(),
+            self.queue.clone(),
+            Arc::clone(&self.failed),
+        )
+    }
+}
+
+struct MaterialGeometry<'a> {
+    vertices: Vec<[f32; 3]>,
+    opaque_vertices: usize,
     opaque_surfaces: Vec<u32>,
     alpha_surfaces: Vec<(u32, &'a super::super::super::TransportAlphaSurface)>,
 }
 
 impl<'a> MaterialGeometry<'a> {
-    pub(super) fn new(
-        scene: &'a TransportScene,
-        report: &mut RtxBakeReport,
-    ) -> Result<Self, String> {
+    fn new(scene: &'a TransportScene, report: &mut RtxBakeReport) -> Result<Self, String> {
         let total = scene.ray_triangles.len();
         let limit = if report.triangle_limit == 0 {
             super::super::FULL_TRIANGLE_LIMIT
@@ -72,13 +168,12 @@ impl<'a> MaterialGeometry<'a> {
         Ok(Self {
             vertices,
             opaque_vertices,
-            resident_key: &scene.acceleration_identity,
             opaque_surfaces,
             alpha_surfaces,
         })
     }
 
-    pub(super) fn pack(&self, packed: &mut SceneData) -> Result<[u32; 4], String> {
+    fn pack(&self, packed: &mut SceneData) -> Result<[u32; 4], String> {
         let opaque = packed.append_indices(self.opaque_surfaces.iter().copied())?;
         let mut images = BTreeMap::new();
         let mut metadata = Vec::with_capacity(self.alpha_surfaces.len().saturating_mul(4));
@@ -110,7 +205,7 @@ impl<'a> MaterialGeometry<'a> {
         ])
     }
 
-    pub(super) fn probe_material_tags(
+    fn probe_material_tags(
         &self,
         alpha_base: u32,
         surface_count: usize,

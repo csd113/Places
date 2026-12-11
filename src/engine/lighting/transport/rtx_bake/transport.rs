@@ -144,12 +144,7 @@ impl SceneData {
         }))
     }
 
-    fn add_surfaces(
-        &mut self,
-        scene: &TransportScene,
-        cache: &RadianceCache,
-    ) -> Result<[u32; 4], String> {
-        let triangles = self.add_surface_triangles(scene)?;
+    fn add_surfaces(&mut self, cache: &RadianceCache) -> Result<[u32; 4], String> {
         let surface = cache
             .surface
             .as_ref()
@@ -186,7 +181,7 @@ impl SceneData {
             ]);
         }
         Ok([
-            triangles,
+            0, // Triangles start at zero in the immutable geometry binding.
             charts,
             self.append(ranges)?,
             self.append_indices(chart_indices)?,
@@ -323,7 +318,7 @@ pub(in super::super) struct DiffuseInput<'a> {
 
 #[derive(Default)]
 struct Resident {
-    acceleration: Option<(Arc<()>, wgpu::Tlas)>,
+    geometry: Option<Arc<materials::Geometry>>,
     device: Option<wgpu::Device>,
     pipelines: BTreeMap<&'static str, wgpu::ComputePipeline>,
 }
@@ -369,7 +364,7 @@ fn resident_pipeline(
         if let Some(resident) = slot.borrow_mut().as_mut() {
             if resident.device.as_ref() != Some(gpu) {
                 resident.device = Some(gpu.clone());
-                resident.acceleration = None;
+                resident.geometry = None;
                 resident.pipelines.clear();
             }
             let _previous = resident.pipelines.insert(entry, pipeline.clone());
@@ -378,45 +373,14 @@ fn resident_pipeline(
     Ok(pipeline)
 }
 
-fn resident_scene_acceleration(
-    gpu: &wgpu::Device,
-    scene_key: &Arc<()>,
-    build: impl FnOnce() -> Result<wgpu::Tlas, String>,
-) -> Result<wgpu::Tlas, String> {
-    let cached = RESIDENT.with(|slot| {
-        slot.borrow().as_ref().and_then(|resident| {
-            (resident.device.as_ref() == Some(gpu))
-                .then(|| {
-                    resident
-                        .acceleration
-                        .as_ref()
-                        .and_then(|(key, acceleration)| {
-                            Arc::ptr_eq(key, scene_key).then(|| acceleration.clone())
-                        })
-                })
-                .flatten()
-        })
-    });
-    if let Some(acceleration) = cached {
-        return Ok(acceleration);
-    }
+pub(super) fn resident_geometry_bytes(device: &wgpu::Device) -> u64 {
     RESIDENT.with(|slot| {
-        if let Some(resident) = slot.borrow_mut().as_mut() {
-            resident.acceleration = None;
-        }
-    });
-    let acceleration = build()?;
-    RESIDENT.with(|slot| {
-        if let Some(resident) = slot.borrow_mut().as_mut() {
-            if resident.device.as_ref() != Some(gpu) {
-                resident.device = Some(gpu.clone());
-                resident.acceleration = None;
-                resident.pipelines.clear();
-            }
-            resident.acceleration = Some((Arc::clone(scene_key), acceleration.clone()));
-        }
-    });
-    Ok(acceleration)
+        slot.borrow()
+            .as_ref()
+            .and_then(|resident| resident.geometry.as_ref())
+            .filter(|geometry| geometry.device == *device)
+            .map_or(0, |geometry| geometry.data.size())
+    })
 }
 
 struct Compute {
@@ -427,7 +391,7 @@ struct Compute {
     params: wgpu::Buffer,
     receivers: wgpu::Buffer,
     scene: wgpu::Buffer,
-    acceleration: wgpu::Tlas,
+    geometry: Arc<materials::Geometry>,
     probe_activation: Option<wgpu::Buffer>,
     counter_readback: wgpu::Buffer,
     total: wgpu::Buffer,
@@ -486,19 +450,6 @@ fn order_groups(
     })
 }
 
-fn pipeline_and_acceleration(
-    gpu: &wgpu::Device,
-    queue: &wgpu::Queue,
-    geometry: &materials::MaterialGeometry<'_>,
-    entry: &'static str,
-) -> Result<(wgpu::ComputePipeline, wgpu::Tlas), String> {
-    let pipeline = transport_pipeline(gpu, entry)?;
-    let acceleration = resident_scene_acceleration(gpu, geometry.resident_key, || {
-        device::build_as_geometry(gpu, queue, &geometry.vertices, geometry.opaque_vertices)
-    })?;
-    Ok((pipeline, acceleration))
-}
-
 fn transport_pipeline(
     gpu: &wgpu::Device,
     entry: &'static str,
@@ -533,10 +484,9 @@ impl Compute {
         initial_light: &[GpuLight],
         probes: usize,
         packed: &SceneData,
-        geometry: &materials::MaterialGeometry<'_>,
-        report: &mut RtxBakeReport,
+        geometry: Arc<materials::Geometry>,
     ) -> Result<Self, String> {
-        let (device, queue, failed) = device::open_device(report)?;
+        let (device, queue, failed) = geometry.context();
         let count = prepared.len();
         let light_bytes = bytes::<GpuLight>(count);
         let probe_bytes = bytes::<GpuLight>(probes);
@@ -555,7 +505,7 @@ impl Compute {
             ],
             bytes::<u32>(9),
         )?;
-        let (pipeline, acceleration) = pipeline_and_acceleration(&device, &queue, geometry, entry)?;
+        let pipeline = transport_pipeline(&device, entry)?;
         let memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let bindings_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let receivers = upload(&device, "Transport receivers", prepared, Usage::STORAGE);
@@ -613,10 +563,11 @@ impl Compute {
             &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: acceleration.as_binding(),
+                    resource: geometry.acceleration.as_binding(),
                 },
                 buffer_binding(1, &receivers),
                 buffer_binding(2, &scene),
+                buffer_binding(18, &geometry.data),
                 buffer_binding(5, &params),
                 buffer_binding(6, &counters),
             ],
@@ -638,7 +589,7 @@ impl Compute {
             params,
             receivers,
             scene,
-            acceleration,
+            geometry,
             probe_activation,
             counter_readback,
             total,
@@ -712,10 +663,9 @@ impl Bounce {
     fn new(
         input: &DiffuseInput<'_>,
         packed: &SceneData,
-        geometry: &materials::MaterialGeometry<'_>,
-        report: &mut RtxBakeReport,
+        geometry: &materials::Geometry,
     ) -> Result<Self, String> {
-        let (device, queue, failed) = device::open_device(report)?;
+        let (device, queue, failed) = geometry.context();
         let count = input.receivers.len();
         let light_bytes = bytes::<GpuLight>(count);
         let scene_bytes = bytes::<[f32; 4]>(packed.0.len());
@@ -740,8 +690,7 @@ impl Bounce {
                 .saturating_add(scene_bytes)
                 .saturating_add(tile_bytes),
         ));
-        let (pipeline, acceleration) =
-            pipeline_and_acceleration(&device, &queue, geometry, "bounce")?;
+        let pipeline = transport_pipeline(&device, "bounce")?;
         let memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let bindings_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let first = device::storage(
@@ -789,10 +738,11 @@ impl Bounce {
             &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: acceleration.as_binding(),
+                    resource: geometry.acceleration.as_binding(),
                 },
                 buffer_binding(1, &receivers),
                 buffer_binding(2, &scene),
+                buffer_binding(18, &geometry.data),
                 buffer_binding(5, &params),
                 buffer_binding(6, &counters),
             ],
@@ -1015,9 +965,9 @@ pub(in super::super) fn diffuse(
     report: &mut RtxBakeReport,
 ) -> Result<(Vec<Accumulator>, DiffuseReport), String> {
     let setup = Instant::now();
-    let geometry = materials::MaterialGeometry::new(input.scene, report)?;
+    let geometry = materials::Geometry::get(input.scene, report)?;
     let mut packed = SceneData::default();
-    let surfaces = packed.add_surfaces(input.scene, input.cache)?;
+    let surfaces = packed.add_surfaces(input.cache)?;
     let (cells, representatives) = packed.add_cells(input.cache)?;
     let sources = packed.add_sources(
         input.scene,
@@ -1026,7 +976,7 @@ pub(in super::super) fn diffuse(
         input.options.taps_per_axis,
     )?;
     let volume = packed.add_water(input.scene, input.global)?;
-    let materials = geometry.pack(&mut packed)?;
+    let materials = geometry.materials;
     let direction_start = packed.append([[0.0; 4]; DIRECTIONS_PER_ORDER])?;
     let [x, y, z] = input.cache.dims;
     let mut params = Parameters {
@@ -1043,7 +993,7 @@ pub(in super::super) fn diffuse(
     let receiver_count = input.receivers.len();
     let count = index(receiver_count)?;
     let samples = input.options.gather_samples.clamp(1, DIRECTIONS_PER_ORDER);
-    let bounce = Bounce::new(input, &packed, &geometry, report)?;
+    let bounce = Bounce::new(input, &packed, &geometry)?;
     drop((packed, geometry));
     let mut stats = DiffuseReport {
         setup_ms: elapsed_ms(setup),

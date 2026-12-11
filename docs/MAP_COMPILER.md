@@ -59,6 +59,11 @@ is [`map_compiler::build`](../src/map_compiler/mod.rs) with a
    Full GPU preparation fails explicitly if a submission is rejected or a
    phase exceeds device limits. wgpu's per-buffer and per-storage-binding
    limits are separate from the application's aggregate phase memory budget.
+   Full transport keeps one scene's acceleration structure, triangle attributes
+   and numeric alpha on the bake device. The packed binding counts against each
+   phase budget until replacement. Dispatch and readback share one submission
+   for direct tiles and probe batches. Their staging buffers remain bounded
+   and are reused only after mapping completes.
 4. **Capture reflection probes when needed.** Probe capture uses the installed
    [shared native renderer](ENGINE.md#runtime-systems) headlessly, independently
    of the lighting transport in step 3. Capture GPU failures are reported by
