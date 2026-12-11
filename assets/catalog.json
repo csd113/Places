@@ -4269,28 +4269,6 @@
       }
     },
     {
-      "id": "core:hot_tub",
-      "display_name": "Circular Hot Tub",
-      "asset_class": "environment",
-      "theme": "pool",
-      "asset_type": "prop",
-      "source": "file",
-      "model": "environments/pool/props/hot_tub.glb",
-      "size": [
-        2.6,
-        1.56,
-        2.6
-      ],
-      "color": "#7f8a90",
-      "category": "Structure",
-      "solid": false,
-      "description": "Genuinely circular hot-tub shell: a tiled basin with a dark cap rail, an outer radius of 1.30 m (a 1.335 m base apron ring, so the bounds measure 2.67 m) and an inner wall of 1.173 m. The bottom sits on the basin floor at y = 0; the rim top is 1.56 m (a 1.50 m deck line). Author a 1.50 m floor-region recess under it and a circular water volume of radius 1.25 m with its surface 1.35 m above the basin floor.",
-      "authoring": {
-        "tool": "completed",
-        "source": "completed-models.json"
-      }
-    },
-    {
       "id": "outdoor:showcase_road_straight",
       "display_name": "Showcase Road Straight",
       "asset_class": "environment",

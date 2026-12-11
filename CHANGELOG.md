@@ -116,6 +116,8 @@ and linked reports retain historical implementation and validation details.
 
 ### Environments and props
 
+- Remove the Circular Hot Tub from the asset catalog and editor picker.
+  Maps that still reference it need an update before they can be rebuilt.
 - Rebuild the shared 1970s elevator atlas at 4096 px from CC0 wood, terrazzo and
   metal sources. Preserve the fitted 16-cell layout, signage, diffuser emission
   and 256 px preview; Ultra retains the full atlas and lower levels downscale it.
