@@ -120,6 +120,9 @@ The compiler's optional GPU lighting transport uses a separate device.
 Native GPU pass timing records on demand for the performance overlay, explicit
 native traces, and benchmarks. Closing the last consumer stops issuing queries
 and resolving new samples. Already submitted work can retire asynchronously.
+With post-processing, the scene pass renders offscreen. The final pass
+composites the HUD into the presented image and copies it to the surface.
+The renderer creates a surface view only when a pass draws to it.
 
 Movable [contact shadows](../src/engine/lighting/contact_shadows.rs) reuse
 authored floor samples for exact caster positions within the installed level.
@@ -133,6 +136,9 @@ array layers, bounded by 40 pages × 5 groups × 2 planes. Upload admission
 uses the deduplicated physical plane count and page edge. Texture preparation
 uses the shared CPU pool within each memory-bounded batch. Transparent draws
 share bindings only across consecutive compatible entries in sorted order.
+GPU skinning indexes active pose candidates by mesh and palette checksum
+each frame. Sharing still requires an exact palette and albedo match. A
+character that loses its match refreshes its own output before drawing.
 
 Visual style and texture filtering are presentation inputs to the renderer.
 The authored side is [`PresentationLocks`](../src/engine/level/mod.rs); the

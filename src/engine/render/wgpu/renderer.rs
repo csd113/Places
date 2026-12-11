@@ -7540,9 +7540,6 @@ impl WgpuRenderer {
         let trace_acquired = trace_started.map(|_| std::time::Instant::now());
         match acquired {
             Acquired::Frame(texture) => {
-                let view = texture
-                    .texture
-                    .create_view(&wgpu::TextureViewDescriptor::default());
                 let mut encoder =
                     self.device
                         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -7553,7 +7550,11 @@ impl WgpuRenderer {
                 }
                 let totals = self.encode_frame_into(
                     &mut encoder,
-                    &view,
+                    || {
+                        texture
+                            .texture
+                            .create_view(&wgpu::TextureViewDescriptor::default())
+                    },
                     &frame,
                     Some(&self.gpu_timer),
                     workspace,
@@ -8133,13 +8134,13 @@ impl WgpuRenderer {
     fn encode_frame_into(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
+        direct_target: impl FnOnce() -> wgpu::TextureView,
         frame: &super::world::WorldFrame,
         timer: Option<&GpuTimer>,
         workspace: Option<[f32; 4]>,
     ) -> WorldDrawTotals {
         let Some(post) = self.post.as_ref().filter(|post| post.is_ready()) else {
-            return self.encode_direct(encoder, target, frame, timer);
+            return self.encode_direct(encoder, &direct_target(), frame, timer);
         };
         let settings = self.presentation_settings();
         let mut totals = WorldDrawTotals::default();
@@ -10088,7 +10089,8 @@ impl WgpuRenderer {
             self.gpu_timer.begin_frame(&self.queue);
         }
         let timer = timing.then_some(&self.gpu_timer);
-        let capture_totals = self.encode_frame_into(&mut encoder, view, frame, timer, None);
+        let capture_totals =
+            self.encode_frame_into(&mut encoder, || view.clone(), frame, timer, None);
         let _submission = self.queue.submit([encoder.finish()]);
         if timing {
             self.gpu_timer.finish_frame_submitted(&self.queue);
