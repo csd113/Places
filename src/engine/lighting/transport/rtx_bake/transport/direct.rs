@@ -83,8 +83,7 @@ impl DirectTransport {
         taps: u8,
         report: &mut RtxBakeReport,
     ) -> Result<Self, String> {
-        let geometry = super::materials::Geometry::get(scene, report)?;
-        let (device, queue, failed) = geometry.context();
+        let plan = super::materials::Plan::new(scene, report)?;
         let mut packed = SceneData::default();
         let sources = packed.add_sources(scene, emitters, global, taps)?;
         let fine_sources = if taps == COARSE_RECT_AXIS {
@@ -92,21 +91,21 @@ impl DirectTransport {
         } else {
             0
         };
-        let materials = geometry.materials;
+        let receiver_bytes = bytes::<GpuReceiver>(BATCH.saturating_mul(64));
+        let materials = plan.layout().materials;
         let volume = packed.add_water(scene, false)?;
         let readback_bytes = bytes::<GpuLight>(BATCH).saturating_add(bytes::<[u32; 4]>(BATCH));
-        device::check_storage(
-            &device,
+        let admitted = plan.admit(
+            device::check_storage,
             "direct",
             &[
                 ("scene", bytes::<[f32; 4]>(packed.0.len())),
-                (
-                    "receiver tile",
-                    bytes::<GpuReceiver>(BATCH.saturating_mul(64)),
-                ),
+                ("receiver tile", receiver_bytes),
             ],
             readback_bytes.saturating_mul(2),
         )?;
+        let geometry = admitted.build()?;
+        let (device, queue, failed) = geometry.context();
         crate::engine::logging::info(format_args!(
             "[bake-rtx-direct] emitters={} prepared_source_vectors={}",
             emitters.len(),
@@ -127,7 +126,7 @@ impl DirectTransport {
         let packed_scene = upload(&device, "Direct source data", &packed.0, Usage::STORAGE);
         let receivers = device::storage(
             &device,
-            bytes::<GpuReceiver>(BATCH.saturating_mul(64)),
+            receiver_bytes,
             "Direct stencil receivers",
             Usage::STORAGE | Usage::COPY_DST,
         );

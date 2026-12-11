@@ -73,9 +73,22 @@ pub(in super::super::super) fn solve(
     report: &mut RtxBakeReport,
 ) -> Result<(Vec<BakedProbe>, DiffuseReport), String> {
     let started = Instant::now();
-    let geometry = super::materials::Geometry::get(scene, report)?;
-    let (packed, mut params) = pack(scene, lighting, &geometry)?;
+    let plan = super::materials::Plan::new(scene, report)?;
+    let (packed, mut params) = pack(scene, lighting, plan.layout())?;
     let first = lighting.receivers.len();
+    let first_index = index(first)?;
+    let count = index(lattice.count())?;
+    let size = bytes::<CompressedProbePair>(lattice.count());
+    let counter_size = bytes::<u32>(1);
+    plan.check(
+        device::check_storage,
+        "probe compression",
+        &[
+            ("compressed probe pairs", size),
+            ("pair count", counter_size),
+        ],
+        size.saturating_add(counter_size),
+    )?;
     let mut receivers = lighting
         .receivers
         .iter()
@@ -88,10 +101,8 @@ pub(in super::super::super) fn solve(
         }
     }
     let candidates = append_probe_receivers(scene, lighting.base, lattice, cancel, &mut receivers)?;
-    let compute = Compute::new(&receivers, &lights, lattice.count(), &packed, geometry)?;
+    let compute = Compute::new(&receivers, &lights, lattice.count(), &packed, plan)?;
     drop((receivers, lights, packed));
-    let first_index = index(first)?;
-    let count = index(lattice.count())?;
     let batch_size = receivers_per_dispatch(report);
     let schedule = ProbeSchedule {
         first: first_index,
@@ -464,15 +475,6 @@ fn compress_fields(
     let counter_size = bytes::<u32>(1);
     let gpu = &compute.device;
     let queue = &compute.queue;
-    device::check_storage(
-        gpu,
-        "probe compression",
-        &[
-            ("compressed probe pairs", size),
-            ("pair count", counter_size),
-        ],
-        size.saturating_add(counter_size),
-    )?;
     let params = Parameters {
         dispatch: [index(first)?, count, 0, 0],
         ..Parameters::default()
@@ -614,14 +616,14 @@ fn probe_clearance_parameters(
 fn pack_probe_clearance(
     packed: &mut SceneData,
     scene: &TransportScene,
-    geometry: &super::materials::Geometry,
+    layout: &super::materials::Layout,
     params: &mut Parameters,
 ) -> Result<(), String> {
-    params.materials = geometry.materials;
+    params.materials = layout.materials;
     let [bounds, order] = pack_probe_bvh(packed, scene)?;
     params.dispatch[2] = bounds;
     params.dispatch[3] = order;
-    params.grid[2] = pack_probe_leaf_entries(packed, scene, &geometry.tags)?;
+    params.grid[2] = pack_probe_leaf_entries(packed, scene, &layout.tags)?;
     Ok(())
 }
 
@@ -710,7 +712,7 @@ fn pack_probe_leaf_entries(
 fn pack(
     scene: &TransportScene,
     lighting: &ProbeLighting<'_>,
-    geometry: &super::materials::Geometry,
+    layout: &super::materials::Layout,
 ) -> Result<(SceneData, Parameters), String> {
     let cache = lighting.cache;
     let mut packed = SceneData::default();
@@ -761,9 +763,9 @@ fn pack(
         ..Parameters::default()
     };
     if scene.probe_phase_rooms().is_some() {
-        params.materials = geometry.materials;
+        params.materials = layout.materials;
     } else {
-        pack_probe_clearance(&mut packed, scene, geometry, &mut params)?;
+        pack_probe_clearance(&mut packed, scene, layout, &mut params)?;
     }
     Ok((packed, params))
 }

@@ -19,16 +19,39 @@ pub(super) struct Geometry {
     pub failed: Arc<AtomicBool>,
     pub acceleration: wgpu::Tlas,
     pub data: wgpu::Buffer,
-    pub materials: [u32; 4],
-    pub tags: Vec<u32>,
+    layout: Layout,
     key: Arc<()>,
 }
 
-impl Geometry {
-    pub(super) fn get(
-        scene: &TransportScene,
-        report: &mut RtxBakeReport,
-    ) -> Result<Arc<Self>, String> {
+pub(super) struct Layout {
+    pub materials: [u32; 4],
+    pub tags: Vec<u32>,
+}
+
+enum Source {
+    Resident(Arc<Geometry>),
+    Packed(Pending),
+}
+
+struct Pending {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    failed: Arc<AtomicBool>,
+    key: Arc<()>,
+    vertices: Vec<[f32; 3]>,
+    opaque_vertices: usize,
+    packed: SceneData,
+    layout: Layout,
+}
+
+/// Keep the CPU layout available to phase planners before any acceleration work.
+pub(super) struct Plan(Source);
+pub(super) struct Admitted(Source);
+
+type StorageCheck = fn(&wgpu::Device, &str, &[(&str, u64)], u64) -> Result<(), String>;
+
+impl Plan {
+    pub(super) fn new(scene: &TransportScene, report: &mut RtxBakeReport) -> Result<Self, String> {
         let (device, queue, failed) = device::open_device(report)?;
         if failed.load(super::Ordering::Relaxed) {
             return Err("GPU failed before transport geometry setup".into());
@@ -39,6 +62,8 @@ impl Geometry {
             let resident = state.as_mut()?;
             if let Some(geometry) = &resident.geometry
                 && geometry.device == device
+                && geometry.queue == queue
+                && Arc::ptr_eq(&geometry.failed, &failed)
                 && Arc::ptr_eq(key, &geometry.key)
             {
                 return Some(Arc::clone(geometry));
@@ -47,23 +72,87 @@ impl Geometry {
             None
         });
         if let Some(geometry) = cached {
-            return Ok(geometry);
+            return Ok(Self(Source::Resident(geometry)));
         }
 
         let mesh = MaterialGeometry::new(scene, report)?;
-        let acceleration =
-            device::build_as_geometry(&device, &queue, &mesh.vertices, mesh.opaque_vertices)?;
         let mut packed = SceneData::default();
         let _triangles = packed.add_surface_triangles(scene)?;
         let materials = mesh.pack(&mut packed)?;
         let tags = mesh.probe_material_tags(materials[1], scene.triangles.len())?;
-        drop(mesh);
         device::check_storage_full(
             &device,
             "resident geometry",
             &[("geometry", bytes::<[f32; 4]>(packed.0.len()))],
             0,
         )?;
+        Ok(Self(Source::Packed(Pending {
+            device,
+            queue,
+            failed,
+            key: Arc::clone(key),
+            vertices: mesh.vertices,
+            opaque_vertices: mesh.opaque_vertices,
+            packed,
+            layout: Layout { materials, tags },
+        })))
+    }
+
+    pub(super) fn layout(&self) -> &Layout {
+        match &self.0 {
+            Source::Resident(geometry) => &geometry.layout,
+            Source::Packed(plan) => &plan.layout,
+        }
+    }
+
+    pub(super) fn check(
+        &self,
+        check: StorageCheck,
+        phase: &str,
+        buffers: &[(&str, u64)],
+        extra_bytes: u64,
+    ) -> Result<(), String> {
+        // The device budget already counts a resident binding. A cache miss
+        // must charge the same bytes before the binding exists.
+        let (device, pending) = match &self.0 {
+            Source::Resident(geometry) => (&geometry.device, 0),
+            Source::Packed(plan) => (&plan.device, bytes::<[f32; 4]>(plan.packed.0.len())),
+        };
+        check(device, phase, buffers, extra_bytes.saturating_add(pending))
+    }
+
+    pub(super) fn admit(
+        self,
+        check: StorageCheck,
+        phase: &str,
+        buffers: &[(&str, u64)],
+        extra_bytes: u64,
+    ) -> Result<Admitted, String> {
+        self.check(check, phase, buffers, extra_bytes)?;
+        Ok(Admitted(self.0))
+    }
+}
+
+impl Admitted {
+    pub(super) fn build(self) -> Result<Arc<Geometry>, String> {
+        let Pending {
+            device,
+            queue,
+            failed,
+            key,
+            vertices,
+            opaque_vertices,
+            packed,
+            layout,
+        } = match self.0 {
+            Source::Resident(geometry) => return Ok(geometry),
+            Source::Packed(plan) => plan,
+        };
+        if failed.load(super::Ordering::Relaxed) {
+            return Err("GPU failed before transport acceleration setup".into());
+        }
+        let acceleration = device::build_as_geometry(&device, &queue, &vertices, opaque_vertices)?;
+        drop(vertices);
         let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let data = upload(
@@ -77,15 +166,14 @@ impl Geometry {
         if let Some(error) = validation_error.or(memory_error) {
             return Err(error.to_string());
         }
-        let geometry = Arc::new(Self {
+        let geometry = Arc::new(Geometry {
             device,
             queue,
             failed,
             acceleration,
             data,
-            materials,
-            tags,
-            key: Arc::clone(key),
+            layout,
+            key,
         });
         RESIDENT.with(|slot| {
             if let Some(resident) = slot.borrow_mut().as_mut() {
@@ -98,7 +186,9 @@ impl Geometry {
         });
         Ok(geometry)
     }
+}
 
+impl Geometry {
     pub(super) fn context(&self) -> (wgpu::Device, wgpu::Queue, Arc<AtomicBool>) {
         (
             self.device.clone(),
