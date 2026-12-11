@@ -545,7 +545,7 @@
   },
   "backrooms:carpet_tan_01": {
     "path": "editor/previews/8a2f3cfa4929c24aac423f12.png",
-    "sha256": "7f3ac5bbfade067f1127999136fbf07026806c3de59d79511dfd96bc3843a34b",
+    "sha256": "646c47bf097efa9569efeca61fc1fe57e407bdcb9362cc91cb9cc59a9d887b1f",
     "source": "environments/office/textures/floors/carpet_beige_01.png"
   },
   "backrooms:chevron_01": {
@@ -560,7 +560,7 @@
   },
   "backrooms:fine_wall_01": {
     "path": "editor/previews/f513e9e62f5299dae2fb5c28.png",
-    "sha256": "33e56521491224e0d9f39614dd4d616218eea79fd46f23c7ad2bcb5072ffa28b",
+    "sha256": "9234fce695b04fccdbb29dc666a9f8d170c71a1eafc22175315fe3c259161326",
     "source": "environments/office/textures/walls/wallpaper_yellow_01.png"
   },
   "backrooms:ochre_01": {
@@ -1020,7 +1020,7 @@
   },
   "core:baseboard_office_01": {
     "path": "editor/previews/7362aaf64eaa41d3db0e8654.png",
-    "sha256": "33e56521491224e0d9f39614dd4d616218eea79fd46f23c7ad2bcb5072ffa28b",
+    "sha256": "9234fce695b04fccdbb29dc666a9f8d170c71a1eafc22175315fe3c259161326",
     "source": "environments/office/textures/walls/wallpaper_yellow_01.png"
   },
   "core:bed": {
@@ -1050,7 +1050,7 @@
   },
   "core:carpet_beige_01": {
     "path": "editor/previews/728cd1dd2753ea8154373b0f.png",
-    "sha256": "7f3ac5bbfade067f1127999136fbf07026806c3de59d79511dfd96bc3843a34b",
+    "sha256": "646c47bf097efa9569efeca61fc1fe57e407bdcb9362cc91cb9cc59a9d887b1f",
     "source": "environments/office/textures/floors/carpet_beige_01.png"
   },
   "core:carpet_damp_01": {
@@ -1297,7 +1297,7 @@
   },
   "core:painting_dull_01": {
     "path": "editor/previews/ffd0ed4078dd43a316e66235.png",
-    "sha256": "33e56521491224e0d9f39614dd4d616218eea79fd46f23c7ad2bcb5072ffa28b",
+    "sha256": "9234fce695b04fccdbb29dc666a9f8d170c71a1eafc22175315fe3c259161326",
     "source": "environments/office/textures/walls/wallpaper_yellow_01.png"
   },
   "core:painting_frame_landscape_01": {
@@ -1342,7 +1342,7 @@
   },
   "core:pool_deck_wet_01": {
     "path": "editor/previews/f21321819fdfe11b8a9b2a30.png",
-    "sha256": "7f1f4873b014a07963e9b223f109f0d95608eb05f964ffdffbfe38124bb96063",
+    "sha256": "6f9d81df48ca4541b1ac33c426c0971c99f17a9ee0de5436ef3ae1901611968f",
     "source": "environments/pool/textures/floors/pool_tile_deck_01.png"
   },
   "core:pool_guardrail_corner": {
@@ -1401,7 +1401,7 @@
   },
   "core:pool_tile_deck_01": {
     "path": "editor/previews/7933a3da9ee464c46438fba1.png",
-    "sha256": "7f1f4873b014a07963e9b223f109f0d95608eb05f964ffdffbfe38124bb96063",
+    "sha256": "6f9d81df48ca4541b1ac33c426c0971c99f17a9ee0de5436ef3ae1901611968f",
     "source": "environments/pool/textures/floors/pool_tile_deck_01.png"
   },
   "core:pool_tile_wall_01": {
@@ -1481,7 +1481,7 @@
   },
   "core:wallpaper_yellow_01": {
     "path": "editor/previews/f4bf38720bfd5d0ee8f7a7ac.png",
-    "sha256": "33e56521491224e0d9f39614dd4d616218eea79fd46f23c7ad2bcb5072ffa28b",
+    "sha256": "9234fce695b04fccdbb29dc666a9f8d170c71a1eafc22175315fe3c259161326",
     "source": "environments/office/textures/walls/wallpaper_yellow_01.png"
   },
   "core:washer_drum": {
@@ -1727,7 +1727,7 @@
   },
   "home:baseboard_white_01": {
     "path": "editor/previews/29ffbc63f856dba2bd4ed6fd.png",
-    "sha256": "55bac184ea7520f9b281a6ada4c364108dd80f13b7bb01f46e2c217faaa851ec",
+    "sha256": "1f4c099befa14437646253edc1f3a7cb9232b8ed791576f6565f100fb0a8f643",
     "source": "environments/home/textures/walls/baseboard_white_01.png"
   },
   "home:baseboard_wood_01": {
@@ -1784,7 +1784,7 @@
   },
   "home:ceiling_plaster_01": {
     "path": "editor/previews/de1de5bcfcfc768f1ab00a60.png",
-    "sha256": "2281fe50643d6ec0d3471cdaba24a5b094e109e60114f98587d30f291890cdbc",
+    "sha256": "1a007d4943057603e046594e9af54caf9262a8f0e0b30857d67b7851226178f4",
     "source": "environments/home/textures/ceilings/ceiling_plaster_01.png"
   },
   "home:ceiling_plaster_warm_01": {
@@ -1869,7 +1869,7 @@
   },
   "home:hardwood_oak_warm_01": {
     "path": "editor/previews/895227d6adfacb4f92e38bb9.png",
-    "sha256": "e467f10a7c5efb1eab38b86ac259d886ffff3253f9d228a11341276dcfe7599d",
+    "sha256": "034d36de621ce44c236a93e468add7d19464f1e6a2da3129c2eaa81bb2130e86",
     "source": "environments/home/textures/floors/hardwood_oak_warm_01.png"
   },
   "home:hardwood_walnut_02": {
@@ -2716,7 +2716,7 @@
   },
   "pool:metal_01": {
     "path": "editor/previews/2ef9373912799d6cdeefcbe0.png",
-    "sha256": "3d91688bd13b9f58995b65842e3dda5ad7494779160d184363069f651e9e2ac5",
+    "sha256": "4e11077d6572723b0e5191e3ee3d973aef68c27762ec92c22e10734c3e121f30",
     "source": "environments/pool/textures/walls/pool_metal_01.png"
   },
   "pool:pool_basin_tile_module": {
