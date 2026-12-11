@@ -360,7 +360,9 @@ fn prepare_activation(
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(batch_count.div_ceil(ACTIVATION_WORKGROUP_SIZE), 1, 1);
         }
-        let submission = queue.submit([encoder.finish()]);
+        let submission = queue
+            .submit([encoder.finish()])
+            .ok_or("GPU probe validation submission failed")?;
         device::wait(gpu, submission)?;
     }
     let validation_error = pollster::block_on(validation.pop());
@@ -507,12 +509,13 @@ fn compress_fields(
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(groups, 1, 1);
     }
-    let _submitted = queue.submit([encoder.finish()]);
+    let submission = queue.submit([encoder.finish()]);
     let validation_error = pollster::block_on(validation.pop());
     let memory_error = pollster::block_on(memory.pop());
     if let Some(error) = validation_error.or(memory_error) {
         return Err(error.to_string());
     }
+    let _submission = submission.ok_or("GPU probe compression submission failed")?;
     let (output, gpu_pairs) = map_copies(
         gpu,
         queue,

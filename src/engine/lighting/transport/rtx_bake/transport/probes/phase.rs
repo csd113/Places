@@ -255,6 +255,7 @@ impl PhaseGpu {
             .write_buffer(&self.counters, 0, bytemuck::bytes_of(&[0_u32; 8]));
         let mut params = self.params;
         let cancel = progress::cancellation_flag();
+        let mut submission_failed = false;
         for first in (0..self.count).step_by(usize::try_from(self.batch_size).unwrap_or(1024)) {
             if cancel.load(Ordering::Relaxed) {
                 break;
@@ -274,12 +275,18 @@ impl PhaseGpu {
                 pass.set_bind_group(0, &self.group, &[]);
                 pass.dispatch_workgroups(batch.div_ceil(ACTIVATION_WORKGROUP_SIZE), 1, 1);
             }
-            let _submission = self.queue.submit([encoder.finish()]);
+            if self.queue.submit([encoder.finish()]).is_none() {
+                submission_failed = true;
+                break;
+            }
         }
         let validation_error = pollster::block_on(validation.pop());
         progress::check_cancelled()?;
         if let Some(error) = validation_error {
             return Err(error.to_string());
+        }
+        if submission_failed {
+            return Err("GPU probe activation submission failed".into());
         }
         Ok(())
     }

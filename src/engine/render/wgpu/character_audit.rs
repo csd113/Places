@@ -17,7 +17,9 @@ fn read_vertices(
         label: Some("places-skin-audit-copy"),
     });
     encoder.copy_buffer_to_buffer(source, 0, &buffer, 0, source.size());
-    let _submission = queue.submit([encoder.finish()]);
+    let _submission = queue
+        .submit([encoder.finish()])
+        .ok_or("GPU character audit readback submission failed")?;
     let (sender, receiver) = std::sync::mpsc::channel();
     buffer
         .slice(..)

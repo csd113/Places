@@ -229,10 +229,11 @@ impl DirectTransport {
             pass.set_bind_group(0, &self.group, &[]);
             pass.dispatch_workgroups(count, 1, 1);
         }
-        let _submission = self.queue.submit(Some(encoder.finish()));
+        let submission = self.queue.submit([encoder.finish()]);
         if let Some(error) = pollster::block_on(validation.pop()) {
             return Err(error.to_string());
         }
+        let _submission = submission.ok_or("GPU direct light transport submission failed")?;
         let light_bytes = bytes::<GpuLight>(rows.len());
         let metric_bytes = bytes::<[u32; 4]>(rows.len());
         let field = map_copies(

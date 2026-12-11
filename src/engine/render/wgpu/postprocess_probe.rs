@@ -29,7 +29,7 @@ pub(super) fn run(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<(), Stri
         }
         let (before, after) =
             measured.map_err(|error| format!("presentation probe {format:?}: {error}"))?;
-        let before_expected = if format.is_srgb() {
+        let before_expected = if format.has_srgb_suffix() {
             DISPLAY_RGBA
         } else {
             DECODED_RGBA
