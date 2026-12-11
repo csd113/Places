@@ -207,7 +207,7 @@ pub fn solver_fingerprint() -> u64 {
 }
 
 /// Current pre-release solver revision; superseded layouts require recompilation.
-pub const SOLVER_REVISION: u64 = 16;
+pub const SOLVER_REVISION: u64 = 19;
 
 /// Largest worker count the solver will start.
 pub const MAX_TRANSPORT_WORKERS: usize = 12;
@@ -2719,6 +2719,17 @@ impl TransportScene {
         solid_only: bool,
         normal: Option<[f32; 3]>,
     ) -> Option<([f32; 3], usize)> {
+        self.near_surface_with_distance(point, radius, solid_only, normal, point_triangle_distance)
+    }
+
+    fn near_surface_with_distance<D: Into<f64>>(
+        &self,
+        point: [f32; 3],
+        radius: f32,
+        solid_only: bool,
+        normal: Option<[f32; 3]>,
+        triangle_distance: impl Fn([f32; 3], &TransportTriangle) -> D,
+    ) -> Option<([f32; 3], usize)> {
         if self.nodes.is_empty() || !point.iter().all(|value| value.is_finite()) {
             return None;
         }
@@ -2727,7 +2738,7 @@ impl TransportScene {
         } else {
             0.0
         };
-        let mut best: Option<(f32, usize, [f32; 3])> = None;
+        let mut best: Option<(f64, usize, [f32; 3])> = None;
         let mut stack: [u32; 64] = [0; 64];
         let mut depth = 0_usize;
         let mut node_index = 0_u32;
@@ -2774,9 +2785,9 @@ impl TransportScene {
                             continue;
                         }
                         let triangle_index = usize::try_from(*index).unwrap_or(usize::MAX);
-                        let distance = point_triangle_distance(point, triangle);
+                        let distance = triangle_distance(point, triangle).into();
                         if distance.is_finite()
-                            && distance <= radius
+                            && distance <= f64::from(radius)
                             && best.is_none_or(|(current, _, _)| distance < current)
                         {
                             best = Some((distance, triangle_index, triangle.albedo));
@@ -6092,70 +6103,88 @@ impl PreparedRay {
     }
 }
 
-/// Squared distance from a point to a triangle (Ericson, Real-Time Collision
-/// Detection §5.1.5).
+// Closest-point regions (Ericson, Real-Time Collision Detection §5.1.5).
+// Share the region math without changing the existing f32 evaluation order.
+macro_rules! closest_triangle_distance {
+    ($point:ident, $p0:ident, $p1:ident, $p2:ident, $sub:ident, $add:ident, $scale:ident, $dot:ident) => {{
+        let length = |v| $dot(v, v).sqrt();
+        let ab = $sub($p1, $p0);
+        let ac = $sub($p2, $p0);
+        let ap = $sub($point, $p0);
+        let d1 = $dot(ab, ap);
+        let d2 = $dot(ac, ap);
+        if d1 <= 0.0 && d2 <= 0.0 {
+            return length(ap);
+        }
+        let bp = $sub($point, $p1);
+        let d3 = $dot(ab, bp);
+        let d4 = $dot(ac, bp);
+        if d3 >= 0.0 && d4 <= d3 {
+            return length(bp);
+        }
+        let vc = d1.mul_add(d4, -(d3 * d2));
+        if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+            let denominator = d1 - d3;
+            let v = if denominator.abs() > 1.0e-12 {
+                d1 / denominator
+            } else {
+                0.0
+            };
+            return length($sub($point, $add($p0, $scale(ab, v))));
+        }
+        let cp = $sub($point, $p2);
+        let d5 = $dot(ab, cp);
+        let d6 = $dot(ac, cp);
+        if d6 >= 0.0 && d5 <= d6 {
+            return length(cp);
+        }
+        let vb = d5.mul_add(d2, -(d1 * d6));
+        if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+            let denominator = d2 - d6;
+            let w = if denominator.abs() > 1.0e-12 {
+                d2 / denominator
+            } else {
+                0.0
+            };
+            return length($sub($point, $add($p0, $scale(ac, w))));
+        }
+        let va = d3.mul_add(d6, -(d5 * d4));
+        if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+            let denominator = (d4 - d3) + (d5 - d6);
+            let w = if denominator.abs() > 1.0e-12 {
+                (d4 - d3) / denominator
+            } else {
+                0.0
+            };
+            return length($sub($point, $add($p1, $scale($sub($p2, $p1), w))));
+        }
+        let denominator = va + vb + vc;
+        if denominator.abs() <= 1.0e-12 {
+            return length(ap);
+        }
+        let v = vb / denominator;
+        let w = vc / denominator;
+        let closest = $add($p0, $add($scale(ab, v), $scale(ac, w)));
+        length($sub($point, closest))
+    }};
+}
+
 fn point_triangle_distance(point: [f32; 3], triangle: &TransportTriangle) -> f32 {
-    let ab = sub(triangle.p1, triangle.p0);
-    let ac = sub(triangle.p2, triangle.p0);
-    let ap = sub(point, triangle.p0);
-    let d1 = dot(ab, ap);
-    let d2 = dot(ac, ap);
-    if d1 <= 0.0 && d2 <= 0.0 {
-        return length(ap);
-    }
-    let bp = sub(point, triangle.p1);
-    let d3 = dot(ab, bp);
-    let d4 = dot(ac, bp);
-    if d3 >= 0.0 && d4 <= d3 {
-        return length(bp);
-    }
-    let vc = d1.mul_add(d4, -(d3 * d2));
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        let denominator = d1 - d3;
-        let v = if denominator.abs() > 1.0e-12 {
-            d1 / denominator
-        } else {
-            0.0
-        };
-        return length(sub(point, add(triangle.p0, scale(ab, v))));
-    }
-    let cp = sub(point, triangle.p2);
-    let d5 = dot(ab, cp);
-    let d6 = dot(ac, cp);
-    if d6 >= 0.0 && d5 <= d6 {
-        return length(cp);
-    }
-    let vb = d5.mul_add(d2, -(d1 * d6));
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        let denominator = d2 - d6;
-        let w = if denominator.abs() > 1.0e-12 {
-            d2 / denominator
-        } else {
-            0.0
-        };
-        return length(sub(point, add(triangle.p0, scale(ac, w))));
-    }
-    let va = d3.mul_add(d6, -(d5 * d4));
-    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
-        let denominator = (d4 - d3) + (d5 - d6);
-        let w = if denominator.abs() > 1.0e-12 {
-            (d4 - d3) / denominator
-        } else {
-            0.0
-        };
-        return length(sub(
-            point,
-            add(triangle.p1, scale(sub(triangle.p2, triangle.p1), w)),
-        ));
-    }
-    let denominator = va + vb + vc;
-    if denominator.abs() <= 1.0e-12 {
-        return length(ap);
-    }
-    let v = vb / denominator;
-    let w = vc / denominator;
-    let closest = add(triangle.p0, add(scale(ab, v), scale(ac, w)));
-    length(sub(point, closest))
+    let [p0, p1, p2] = [triangle.p0, triangle.p1, triangle.p2];
+    closest_triangle_distance!(point, p0, p1, p2, sub, add, scale, dot)
+}
+
+// Denoising taps must be within a few ULPs of the surface. On long, thin
+// triangles the closest-point dot products can cancel in f32 and miss it.
+fn point_triangle_distance_precise(point: [f32; 3], triangle: &TransportTriangle) -> f64 {
+    let point64 = point.map(f64::from);
+    let [p0, p1, p2] = [triangle.p0, triangle.p1, triangle.p2].map(|vertex| vertex.map(f64::from));
+    let subtract = |[ax, ay, az]: [f64; 3], [bx, by, bz]: [f64; 3]| [ax - bx, ay - by, az - bz];
+    let sum = |[ax, ay, az]: [f64; 3], [bx, by, bz]: [f64; 3]| [ax + bx, ay + by, az + bz];
+    let multiply = |[x, y, z]: [f64; 3], factor: f64| [x * factor, y * factor, z * factor];
+    let product =
+        |[ax, ay, az]: [f64; 3], [bx, by, bz]: [f64; 3]| az.mul_add(bz, ay.mul_add(by, ax * bx));
+    closest_triangle_distance!(point64, p0, p1, p2, subtract, sum, multiply, product)
 }
 
 /// The patch's outward normal, the same winding rule the historical face bake

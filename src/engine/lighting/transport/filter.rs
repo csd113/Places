@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use super::{
     Accumulator, Chart, LightmapFailure, LightmapPatch, LightmapTexel, SURFACE_OFFSET_M,
     TransportReceiver, TransportScene, add, add_scaled, channel_luminance, coverage, dot, length,
-    patch_normal, receiver_position, scale, sub, surface_energy_matches, texel_axis,
+    patch_normal, point_triangle_distance_precise, receiver_position, scale, sub,
+    surface_energy_matches, texel_axis,
 };
 
 #[derive(Clone, Copy)]
@@ -96,11 +97,12 @@ impl<'a> SurfaceFilter<'a> {
         let magnitude = point
             .iter()
             .fold(1.0_f32, |scale, coordinate| scale.max(coordinate.abs()));
-        let (_, surface) = self.scene.near_surface(
+        let (_, surface) = self.scene.near_surface_with_distance(
             point,
             8.0 * SURFACE_OFFSET_M * magnitude,
             false,
             Some(normal),
+            point_triangle_distance_precise,
         )?;
         let surface_id = u32::try_from(surface).ok()?;
         for candidate in self.surfaces.get(&surface_id)? {
@@ -190,36 +192,11 @@ impl<'a> SurfaceFilter<'a> {
         row: usize,
         di: i32,
         dj: i32,
-        intervals: &mut Vec<(f32, f32)>,
     ) -> Option<SurfaceTap> {
-        let (patch, chart) = self.charts.get(chart_index)?;
+        let (_, chart) = self.charts.get(chart_index)?;
         let width = usize::try_from(chart.width).ok()?;
         let height = usize::try_from(chart.height).ok()?;
         let first = *self.starts.get(chart_index)?;
-        if let Some(pitch) = self.scene.chart_sample_pitch(chart_index) {
-            let index = first
-                .saturating_add(row.saturating_mul(width))
-                .saturating_add(column);
-            let centre = self.receivers.get(index)?;
-            let point = patch.point_at(texel_axis(column, width), texel_axis(row, height));
-            let normal = patch_normal(patch);
-            let (tangent, bitangent) = coverage::surface_axes(normal);
-            let target = add(
-                point,
-                add(
-                    scale(tangent, f32::from(i16::try_from(di).ok()?) * pitch),
-                    scale(bitangent, f32::from(i16::try_from(dj).ok()?) * pitch),
-                ),
-            );
-            let supported = coverage::supported_point(self.scene, centre, point, target, intervals);
-            let magnitude = target
-                .iter()
-                .fold(1.0_f32, |current, coordinate| current.max(coordinate.abs()));
-            if length(sub(supported, target)) > 8.0 * SURFACE_OFFSET_M * magnitude {
-                return None;
-            }
-            return self.at_point(chart_index, target, normal, centre);
-        }
         if let (Some(x), Some(y)) = (
             column.checked_add_signed(isize::try_from(di).ok()?),
             row.checked_add_signed(isize::try_from(dj).ok()?),
@@ -244,6 +221,70 @@ impl<'a> SurfaceFilter<'a> {
         let v = (f32::from(u16::try_from(row).ok()?) + f32::from(i16::try_from(dj).ok()?))
             / f32::from(u16::try_from(height.saturating_sub(1).max(1)).ok()?);
         self.across_edge(chart_index, u, v, self.receivers.get(index)?)
+    }
+
+    fn pair(
+        &self,
+        chart_index: usize,
+        column: usize,
+        row: usize,
+        along_tangent: bool,
+        intervals: &mut Vec<(f32, f32)>,
+    ) -> Option<[SurfaceTap; 2]> {
+        let Some(pitch) = self.scene.chart_sample_pitch(chart_index) else {
+            let [(di, dj), (opposite_i, opposite_j)] = if along_tangent {
+                [(1_i32, 0_i32), (-1_i32, 0_i32)]
+            } else {
+                [(0_i32, 1_i32), (0_i32, -1_i32)]
+            };
+            return Some([
+                self.neighbour(chart_index, column, row, di, dj)?,
+                self.neighbour(chart_index, column, row, opposite_i, opposite_j)?,
+            ]);
+        };
+        let (surface, chart) = self.charts.get(chart_index)?;
+        let width = usize::try_from(chart.width).ok()?;
+        let height = usize::try_from(chart.height).ok()?;
+        let index = self
+            .starts
+            .get(chart_index)?
+            .saturating_add(row.saturating_mul(width).saturating_add(column));
+        let centre = self.receivers.get(index)?;
+        let point = surface.point_at(texel_axis(column, width), texel_axis(row, height));
+        let normal = patch_normal(surface);
+        let (tangent, bitangent) = coverage::surface_axes(normal);
+        let axis = if along_tangent { tangent } else { bitangent };
+        let endpoints = |radius| {
+            [
+                add(point, scale(axis, radius)),
+                sub(point, scale(axis, radius)),
+            ]
+        };
+        let mut targets = endpoints(pitch);
+        let support = targets
+            .map(|target| coverage::supported_point(self.scene, centre, point, target, intervals));
+        if targets.into_iter().zip(support).any(|(target, supported)| {
+            let magnitude = target
+                .iter()
+                .fold(1.0_f32, |current, coordinate| current.max(coordinate.abs()));
+            length(sub(supported, target)) > 8.0 * SURFACE_OFFSET_M * magnitude
+        }) {
+            // Retain the largest balanced pair on this sheet. Shortening both
+            // offsets preserves the centre of an affine field beside a fold.
+            // Less than half a pitch would chiefly re-read the centre sample
+            // and must not turn a physical edge into an active stencil.
+            let [positive, negative] = support.map(|end| length(sub(end, point)));
+            let radius = pitch.min(positive).min(negative);
+            if radius < 0.5 * pitch {
+                return None;
+            }
+            targets = endpoints(radius);
+        }
+        let [positive, negative] = targets;
+        Some([
+            self.at_point(chart_index, positive, normal, centre)?,
+            self.at_point(chart_index, negative, normal, centre)?,
+        ])
     }
 
     fn location(&self, index: usize) -> Result<(usize, usize, usize), LightmapFailure> {
@@ -276,7 +317,6 @@ impl SurfaceFilter<'_> {
         workers: usize,
         cancel: Option<&super::AtomicBool>,
     ) -> Result<Vec<[Option<SurfaceTap>; 4]>, LightmapFailure> {
-        const AXES: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
         super::parallel_map_init(
             count,
             workers,
@@ -284,7 +324,13 @@ impl SurfaceFilter<'_> {
             || Vec::with_capacity(8),
             |intervals, offset| {
                 let (chart, col, row) = self.location(first.saturating_add(offset))?;
-                Ok(AXES.map(|(dx, dy)| self.neighbour(chart, col, row, dx, dy, intervals)))
+                let [a, b] = self
+                    .pair(chart, col, row, true, intervals)
+                    .map_or([None; 2], |pair| pair.map(Some));
+                let [c, d] = self
+                    .pair(chart, col, row, false, intervals)
+                    .map_or([None; 2], |pair| pair.map(Some));
+                Ok([a, b, c, d])
             },
         )?
         .into_iter()
@@ -321,16 +367,9 @@ pub(super) fn filter_accumulators(
             let receiver = receivers.get(index).ok_or(LightmapFailure::FillSize)?;
             let mut weight_sum = 1.0;
             let mut total = *centre;
-            for (di, dj, opposite_i, opposite_j) in
-                [(1_i32, 0_i32, -1_i32, 0_i32), (0_i32, 1_i32, 0_i32, -1_i32)]
-            {
-                let Some(positive_tap) =
-                    field.neighbour(chart_index, column, row, di, dj, intervals)
-                else {
-                    continue;
-                };
-                let Some(negative_tap) =
-                    field.neighbour(chart_index, column, row, opposite_i, opposite_j, intervals)
+            for along_tangent in [true, false] {
+                let Some([positive_tap, negative_tap]) =
+                    field.pair(chart_index, column, row, along_tangent, intervals)
                 else {
                     continue;
                 };
