@@ -453,9 +453,11 @@ impl App {
             browser_images
         };
         self.viewport.set_ui_images(images);
-        let presented = self
-            .viewport
-            .draw(window, &mut vertices, &mut self.preview_audio);
+        let workspace = (!self.runtime_active() && !self.runtime_preparing())
+            .then(|| self.viewport.layout().viewport());
+        let presented =
+            self.viewport
+                .draw(window, &mut vertices, &mut self.preview_audio, workspace);
         if let Some(capture) = &mut self.audio_capture {
             capture.drain(&mut self.preview_audio);
         }

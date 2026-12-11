@@ -101,6 +101,23 @@ impl DrawableSize {
         ]
     }
 
+    /// Map visible UI bounds to a conservative physical scissor. Keep two
+    /// extra pixels for outward rounding, raster derivatives and bilinear resolve.
+    pub(crate) fn ui_scissor(self, [x0, y0, x1, y1]: [f32; 4]) -> Option<[u32; 4]> {
+        let [left, top, right, bottom] = self.ui_bounds();
+        let span = |a: f32, b: f32, origin: f32, end: f32, limit: u32| {
+            let scale = dimension_f32(limit) / (end - origin);
+            let pixel =
+                |value: f32| u32::try_from(round_to_i32((value - origin) * scale)).unwrap_or(0);
+            let start = pixel(a).saturating_sub(2);
+            let finish = pixel(b).saturating_add(2).min(limit);
+            (start, finish.saturating_sub(start))
+        };
+        let (x, width) = span(x0, x1, left, right, self.width);
+        let (y, height) = span(y0, y1, top, bottom, self.height);
+        (width > 0 && height > 0).then_some([x, y, width, height])
+    }
+
     /// Exact drawable centre in UI coordinates, including an odd letterbox
     /// remainder. A reference-space centre alone can be half a pixel off.
     #[must_use]
