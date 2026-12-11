@@ -144,27 +144,21 @@ impl PreviewWorker {
         })
     }
 
-    pub fn request(&mut self, level: &LevelDef, environment: bool) {
-        self.request_scoped(level, environment, None);
+    pub fn request(&mut self, level: LevelDef, environment: bool) {
+        self.enqueue(level, environment, None, false);
     }
 
     pub fn request_scoped(&mut self, level: &LevelDef, environment: bool, scope: Option<[f32; 4]>) {
-        self.enqueue(level, environment, scope, false);
+        self.enqueue(level.clone(), environment, scope, false);
     }
 
     /// Prepares the full private authored snapshot on the existing worker.
     /// Quick tests never inherit editor isolation or local-lighting scope.
     pub fn request_test(&mut self, level: &LevelDef) {
-        self.enqueue(level, true, None, true);
+        self.enqueue(level.clone(), true, None, true);
     }
 
-    fn enqueue(
-        &mut self,
-        level: &LevelDef,
-        environment: bool,
-        scope: Option<[f32; 4]>,
-        test: bool,
-    ) {
+    fn enqueue(&mut self, level: LevelDef, environment: bool, scope: Option<[f32; 4]>, test: bool) {
         if let Some(budget) = self.budget.take() {
             budget
                 .cancelled
@@ -178,7 +172,7 @@ impl PreviewWorker {
             self.budget.as_ref().map(|b| Arc::clone(&b.cancelled)),
         ));
         self.pending = Some(Pending {
-            level: level.clone(),
+            level,
             environment,
             scope,
             test,

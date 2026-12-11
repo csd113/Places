@@ -1274,7 +1274,13 @@ impl Renderer {
 
     /// Renders one frame's scene from `camera`.
     pub fn render_scene(&mut self, camera: RenderCamera) {
-        self.renderer.render_scene(camera);
+        self.renderer.render_scene(camera, None);
+    }
+
+    /// A workspace clip restricts scene rasterization beneath opaque docks.
+    /// Projection, picking and the UI still use the complete drawable.
+    pub(crate) fn render_workspace(&mut self, camera: RenderCamera, workspace: Option<[f32; 4]>) {
+        self.renderer.render_scene(camera, workspace);
     }
 
     /// Updates the small visible PNG list; the backend reuses unchanged uploads.

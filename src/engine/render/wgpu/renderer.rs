@@ -7293,7 +7293,7 @@ impl WgpuRenderer {
         clippy::too_many_lines,
         reason = "one cohesive frame submission: prepare, encode and present"
     )] // one cohesive frame submission: prepare, encode and present
-    pub fn render_scene(&mut self, camera: RenderCamera) {
+    pub fn render_scene(&mut self, camera: RenderCamera, workspace: Option<[f32; 4]>) {
         if self.frozen_transition.is_some() {
             self.render_transition_frame();
             return;
@@ -7551,8 +7551,13 @@ impl WgpuRenderer {
                 if let Some(characters) = self.world_characters.as_mut() {
                     characters.encode_blend_poses(&mut encoder);
                 }
-                let totals =
-                    self.encode_frame_into(&mut encoder, &view, &frame, Some(&self.gpu_timer));
+                let totals = self.encode_frame_into(
+                    &mut encoder,
+                    &view,
+                    &frame,
+                    Some(&self.gpu_timer),
+                    workspace,
+                );
                 let commands = encoder.finish();
                 let trace_encoded = trace_started.map(|_| std::time::Instant::now());
                 let _submission = self.queue.submit([commands]);
@@ -8131,6 +8136,7 @@ impl WgpuRenderer {
         target: &wgpu::TextureView,
         frame: &super::world::WorldFrame,
         timer: Option<&GpuTimer>,
+        workspace: Option<[f32; 4]>,
     ) -> WorldDrawTotals {
         let Some(post) = self.post.as_ref().filter(|post| post.is_ready()) else {
             return self.encode_direct(encoder, target, frame, timer);
@@ -8177,6 +8183,19 @@ impl WgpuRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            // Nonlocal filters and refraction need pixels beyond the docks.
+            // Explicit captures and play sessions never supply a workspace.
+            if let Some(bounds) = workspace
+                && self.editor_ui
+                && !self.bloom_requested
+                && self.visual_style <= 0.0
+                && self.refraction_region.is_none()
+                && !post.aa_active()
+                && post.scene_size() == Some(self.drawable_size)
+                && let Some([x, y, width, height]) = self.drawable_size.ui_scissor(bounds)
+            {
+                pass.set_scissor_rect(x, y, width, height);
+            }
             let (scene_totals, pass_draws) = self.encode_scene_body(
                 &mut pass,
                 frame,
@@ -10069,7 +10088,7 @@ impl WgpuRenderer {
             self.gpu_timer.begin_frame(&self.queue);
         }
         let timer = timing.then_some(&self.gpu_timer);
-        let capture_totals = self.encode_frame_into(&mut encoder, view, frame, timer);
+        let capture_totals = self.encode_frame_into(&mut encoder, view, frame, timer, None);
         let _submission = self.queue.submit([encoder.finish()]);
         if timing {
             self.gpu_timer.finish_frame_submitted(&self.queue);
