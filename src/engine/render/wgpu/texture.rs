@@ -19,8 +19,7 @@
 //! are owned by their own modules.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::engine::materials::{RawImage, ResolvedTexture, TextureOrigin, decode_png};
 use crate::engine::quality::{QualityLevel, TextureClass};
@@ -30,13 +29,6 @@ const RGBA_BYTES: u32 = 4;
 
 /// The same four bytes as [`RGBA_BYTES`], for texel-chunk slice arithmetic.
 const RGBA_CHANNELS: usize = 4;
-
-/// Worker threads one texture batch may start.
-///
-/// One upload runs on a handful of sheets, so more workers than this cannot
-/// help; the bound also keeps a batch from ever taking over a many-core
-/// machine, exactly like the fixed bounds elsewhere in the engine.
-const MAX_TEXTURE_WORKERS: usize = 8;
 
 /// The shared untextured fallback, as committed artwork.
 ///
@@ -888,73 +880,32 @@ pub struct TextureUploadRequest<'a> {
 
 /// Prepares every request's CPU data in parallel, one slot per request.
 ///
-/// The workers borrow only the decoded [`RawImage`]s and the key's fit
-/// parameters; `Arc` handles, cache maps and GPU state never cross a thread.
-/// Unprepared slots remain `None` after a spawn failure or worker panic; the
-/// caller falls back to the identical serial preparation for those requests.
+/// Use the shared CPU executor and disjoint slots. The caller retains the
+/// batch memory cap and uploads in original order, including inline retries.
 fn prepare_textures(
     requests: &[&TextureUploadRequest<'_>],
     device_max_edge: u32,
 ) -> Vec<Option<PreparedTexture>> {
-    let jobs = requests.len();
-    let slots: Vec<Option<PreparedTexture>> = (0..jobs).map(|_| None).collect();
-    if jobs == 0 {
-        return slots;
-    }
-    let workers = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .clamp(1, MAX_TEXTURE_WORKERS)
-        .min(jobs);
-    let next = AtomicUsize::new(0);
-    let shared_slots = Mutex::new(slots);
-    std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(workers);
-        for _ in 0..workers {
-            let spawned = std::thread::Builder::new().spawn_scoped(scope, || {
-                loop {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    if index >= jobs {
-                        break;
-                    }
-                    let Some(request) = requests.get(index) else {
-                        break;
-                    };
-                    let prepared = PreparedTexture::prepare(
-                        request.image,
-                        request.key.level,
-                        request.key.class,
-                        request.key.semantic,
-                        device_max_edge,
-                    );
-                    if let Ok(mut locked_slots) = shared_slots.lock()
-                        && let Some(slot) = locked_slots.get_mut(index)
-                    {
-                        *slot = Some(prepared);
-                    }
-                }
-            });
-            match spawned {
-                Ok(handle) => handles.push(handle),
-                Err(error) => {
-                    crate::engine::logging::warn(format!(
-                        "[textures] could not start preparation worker: {error}; using serial fallback"
-                    ));
-                    break;
-                }
-            }
-        }
-        for handle in handles {
-            if let Err(payload) = handle.join() {
-                crate::engine::logging::warn(format!(
-                    "[textures] preparation worker panicked: {}; using serial fallback",
-                    crate::engine::logging::panic_message(payload.as_ref())
-                ));
-            }
+    let mut slots: Vec<_> = requests.iter().map(|request| (*request, None)).collect();
+    crate::engine::runtime_work::for_each_mut(&mut slots, 2, |(request, slot)| {
+        let prepared = std::panic::catch_unwind(|| {
+            PreparedTexture::prepare(
+                request.image,
+                request.key.level,
+                request.key.class,
+                request.key.semantic,
+                device_max_edge,
+            )
+        });
+        match prepared {
+            Ok(texture) => *slot = Some(texture),
+            Err(payload) => crate::engine::logging::warn(format!(
+                "[textures] preparation worker panicked: {}; using serial fallback",
+                crate::engine::logging::panic_message(payload.as_ref())
+            )),
         }
     });
-    shared_slots
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    slots.into_iter().map(|(_, slot)| slot).collect()
 }
 
 pub(super) type PlannedImages = HashMap<(TextureKey, bool), u64>;
@@ -1560,9 +1511,7 @@ impl TextureCache {
         for group in misses.chunks(batch_size) {
             let prepared = prepare_textures(group, device_max_edge);
             for (request, slot) in group.iter().zip(prepared) {
-                // A worker that never filled its slot (only possible if it
-                // panicked, which `thread::scope` would have propagated) falls back
-                // to the identical serial preparation rather than failing.
+                // Retry unfinished slots inline using the same preparation.
                 let prepared_texture = slot.unwrap_or_else(|| {
                     PreparedTexture::prepare(
                         request.image,
