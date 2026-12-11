@@ -511,6 +511,10 @@ pub enum DepthRange {
 }
 
 impl Frustum {
+    pub(in crate::engine) fn plane_bits(&self) -> [[u32; 4]; 6] {
+        self.planes.map(|plane| plane.map(f32::to_bits))
+    }
+
     /// Extracts the six planes from a combined view-projection matrix.
     ///
     /// `mvp` is the same matrix uploaded to `u_mvp`, so the frustum always
