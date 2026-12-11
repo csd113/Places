@@ -453,9 +453,7 @@ impl FrameLoop<'_> {
             .iter()
             .position(|item| item.id == id && item.enabled);
         if let Some(actor_index) = index {
-            if let Some(report) = self.game.dispatch_interaction_at(Some(actor_index)) {
-                self.interaction_audio_feedback(actor_index, &report);
-            }
+            let _report = self.game.dispatch_interaction_at(Some(actor_index));
         } else {
             self.fatal_error = Some(format!("Native actor activation refused for `{id}`"));
             self.game.stop();

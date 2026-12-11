@@ -16,6 +16,8 @@
 //! representations.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::engine::entities::components::StateValue;
 use crate::engine::entities::id::EntityHandle;
@@ -133,6 +135,34 @@ pub struct EventRecord {
     pub(super) trigger_visit: Option<super::volumes::TriggerVisit>,
 }
 
+#[derive(Debug)]
+pub(super) struct Interaction {
+    position: glam::Vec3,
+    clicked: AtomicBool,
+}
+
+impl Interaction {
+    pub(super) const fn new(position: glam::Vec3) -> Self {
+        Self {
+            position,
+            clicked: AtomicBool::new(false),
+        }
+    }
+
+    pub(super) fn click(&self, clicks: &mut Vec<glam::Vec3>) {
+        if !self.clicked.swap(true, Ordering::Relaxed) {
+            clicks.push(self.position);
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct QueuedEvent {
+    pub event: EventRecord,
+    pub terminal: bool,
+    pub interaction: Option<Arc<Interaction>>,
+}
+
 /// The bounded FIFO between event producers and the dispatcher.
 ///
 /// Producers push in the order they detect an occurrence and the dispatcher
@@ -142,8 +172,9 @@ pub struct EventRecord {
 #[derive(Clone, Debug, Default)]
 pub struct EventQueue {
     /// Queued occurrences, oldest first.
-    records: VecDeque<(EventRecord, bool)>,
-    waiting_interactions: VecDeque<EventRecord>,
+    records: VecDeque<QueuedEvent>,
+    waiting_interactions: VecDeque<QueuedEvent>,
+    pub(super) active_interaction: Option<Arc<Interaction>>,
     /// Pushes refused since the last [`Self::clear`].
     dropped: usize,
     reserved_terminal_slots: usize,
@@ -172,6 +203,7 @@ impl EventQueue {
         Self {
             records: VecDeque::new(),
             waiting_interactions: VecDeque::new(),
+            active_interaction: None,
             dropped: 0,
             reserved_terminal_slots: 0,
         }
@@ -182,12 +214,20 @@ impl EventQueue {
     /// A refused push leaves the queue untouched and increments the drop
     /// counter; the caller reports and counts it.
     pub fn push(&mut self, record: EventRecord) -> bool {
-        self.push_dispatch(record, false)
+        self.push_dispatch(QueuedEvent {
+            event: record,
+            terminal: false,
+            interaction: self.active_interaction.clone(),
+        })
     }
 
     /// Queues a binding that must resume at its first unexecuted script.
     pub(super) fn push_terminal(&mut self, record: EventRecord) -> bool {
-        self.push_dispatch(record, true)
+        self.push_dispatch(QueuedEvent {
+            event: record,
+            terminal: true,
+            interaction: None,
+        })
     }
 
     pub(super) fn interaction_backlog_full(&self) -> bool {
@@ -196,11 +236,21 @@ impl EventQueue {
             >= Self::MAX_QUEUED_EVENTS.div_ceil(super::MAX_EVENTS_PER_TICK)
     }
 
-    pub(super) fn push_interaction(&mut self, record: EventRecord) {
-        if self.remaining_capacity() > 0 {
-            self.records.push_back((record, true));
+    pub(super) fn push_interaction(
+        &mut self,
+        event: EventRecord,
+        source: Arc<Interaction>,
+        local: bool,
+    ) {
+        let queued = QueuedEvent {
+            event,
+            terminal: local,
+            interaction: Some(source),
+        };
+        if local && self.remaining_capacity() == 0 {
+            self.waiting_interactions.push_back(queued);
         } else {
-            self.waiting_interactions.push_back(record);
+            let _queued = self.push_dispatch(queued);
         }
     }
 
@@ -208,32 +258,28 @@ impl EventQueue {
         while self.remaining_capacity() > 0
             && let Some(record) = self.waiting_interactions.pop_front()
         {
-            self.records.push_back((record, true));
+            self.records.push_back(record);
         }
     }
 
-    fn push_dispatch(&mut self, record: EventRecord, terminal: bool) -> bool {
+    fn push_dispatch(&mut self, record: QueuedEvent) -> bool {
         if self.remaining_capacity() == 0 {
             self.dropped = self.dropped.saturating_add(1);
             return false;
         }
-        self.records.push_back((record, terminal));
+        self.records.push_back(record);
         true
     }
 
     /// Removes and returns the oldest record.
     pub fn pop(&mut self) -> Option<EventRecord> {
-        let (record, _) = self.records.pop_front()?;
+        let record = self.records.pop_front()?;
         self.admit_interactions();
-        Some(record)
+        Some(record.event)
     }
 
-    pub(super) fn pop_dispatch(&mut self) -> Option<(EventRecord, bool)> {
-        let next = self.records.pop_front()?;
-        if !next.1 {
-            self.admit_interactions();
-        }
-        Some(next)
+    pub(super) fn pop_dispatch(&mut self) -> Option<QueuedEvent> {
+        self.records.pop_front()
     }
 
     /// Space available to producers, excluding a reserved terminal slot.
@@ -258,7 +304,7 @@ impl EventQueue {
     /// The oldest record without removing it.
     #[must_use]
     pub fn peek(&self) -> Option<&EventRecord> {
-        self.records.front().map(|(record, _terminal)| record)
+        self.records.front().map(|record| &record.event)
     }
 
     /// Number of queued records.
@@ -279,6 +325,7 @@ impl EventQueue {
     pub fn clear(&mut self) {
         self.records.clear();
         self.waiting_interactions.clear();
+        self.active_interaction = None;
         self.dropped = 0;
         self.reserved_terminal_slots = 0;
     }
@@ -298,9 +345,9 @@ impl EventQueue {
     pub fn drain_stale(&mut self, generation: u64) -> usize {
         let before = self.len();
         self.records
-            .retain(|(record, _terminal)| record.generation == generation);
+            .retain(|record| record.event.generation == generation);
         self.waiting_interactions
-            .retain(|record| record.generation == generation);
+            .retain(|record| record.event.generation == generation);
         self.admit_interactions();
         before.saturating_sub(self.len())
     }

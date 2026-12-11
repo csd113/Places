@@ -312,6 +312,18 @@ fn admitted_timer_resumes_binding_and_keeps_its_synchronous_child_slot() -> Resu
 fn suspended_terminal_keeps_the_child_slot_against_a_later_interaction() -> Result<(), String> {
     let level = fixture()?;
     let mut world = EntityWorld::from_level(&level);
+    let item = world.handle_of("item").ok_or("Missing fixture entity")?;
+    world
+        .bindings
+        .iter_mut()
+        .find(|binding| binding.owner == item && binding.key.as_deref() == Some("tail"))
+        .ok_or("Missing tail binding")?
+        .actions
+        .push(ActionDef::SetState {
+            target: None,
+            name: "count".into(),
+            value: super::components::StateValue::Int(2),
+        });
     let _start = world.dispatch_on(
         "once",
         &[ActionDef::StartTimer {
@@ -323,7 +335,6 @@ fn suspended_terminal_keeps_the_child_slot_against_a_later_interaction() -> Resu
     world.begin_script_frame();
     spend_calls(&mut world, 4)?;
     world.tick_timers(0.125, &mut WorldTick::default());
-    let item = world.handle_of("item").ok_or("Missing fixture entity")?;
     assert!(
         world.emit(EventKind::Interact, item, "tail", None),
         "existing tail fits"
@@ -367,9 +378,12 @@ fn suspended_terminal_keeps_the_child_slot_against_a_later_interaction() -> Resu
         let _drain = world.dispatch_queued_events();
     }
     let delivered = titles(&mut world);
-    assert_eq!(delivered.first().map(String::as_str), Some("child"));
-    assert_eq!(delivered.len(), 17, "each accepted press fires once");
-    assert!(delivered.iter().skip(1).all(|title| title == "late"));
+    assert_eq!(delivered.len(), 18, "each accepted press fires once");
+    assert!(
+        delivered.starts_with(&["child".to_owned(), "child".to_owned()]),
+        "the timer and the ordinary tail both keep their synchronous child slots"
+    );
+    assert!(delivered.iter().skip(2).all(|title| title == "late"));
     assert_eq!(
         world.events().dropped(),
         0,

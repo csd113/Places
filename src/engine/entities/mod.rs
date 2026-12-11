@@ -2713,7 +2713,9 @@ impl EntityWorld {
         local: bool,
     ) -> Option<DispatchReport> {
         let index = target?;
-        let id = self.interactables.get(index)?.id.clone();
+        let item = self.interactables.get(index)?;
+        let id = item.id.clone();
+        let centre = Vec3::from_array(item.bounds.centre());
         if let Some(report) = self.dispatch_elevator(&id, origin) {
             return Some(report);
         }
@@ -2755,12 +2757,12 @@ impl EntityWorld {
             depth: 0,
             trigger_visit: None,
         };
-        if local {
-            self.events.push_interaction(event);
-        } else {
-            let _queued = self.events.push(event);
+        let source = std::sync::Arc::new(events::Interaction::new(centre));
+        if powered {
+            source.click(&mut self.terminal_dispatch.switch_clicks);
         }
-        let mut report = self.dispatch_queued_events();
+        self.events.push_interaction(event, source.clone(), local);
+        let mut report = self.dispatch_interaction_events(source);
         if powered {
             report.actions_run = report.actions_run.saturating_add(1);
             report.lights_toggled = report.lights_toggled.saturating_add(1);

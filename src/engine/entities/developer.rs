@@ -190,7 +190,13 @@ impl EntityWorld {
             self.sync_routed_interactables();
             self.rebuild_entity_frames();
         }
-        DispatchReport {
+        tick.into()
+    }
+}
+
+impl From<WorldTick> for DispatchReport {
+    fn from(tick: WorldTick) -> Self {
+        Self {
             actions_run: tick.actions_run,
             doors_acted: tick.doors_acted,
             lights_toggled: tick.lights_toggled,
@@ -201,7 +207,7 @@ impl EntityWorld {
             unsupported: tick.unsupported,
             labels_shown: tick.labels_shown,
             labels_hidden: tick.labels_hidden,
-            ..DispatchReport::default()
+            ..Self::default()
         }
     }
 }
