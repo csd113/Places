@@ -32,7 +32,7 @@ impl TerminalDispatch {
 impl EntityWorld {
     pub(crate) fn dispatch_replica_travel(&mut self) {
         for _ in 0..MAX_EVENTS_PER_TICK {
-            let Some((event, _)) = self.events.pop_dispatch() else {
+            let Some(event) = self.events.pop() else {
                 break;
             };
             if !self.event_is_live(&event)
@@ -92,6 +92,7 @@ impl EntityWorld {
         };
         if !self.event_is_live(&dispatch.event) {
             self.events.hold_terminal_slot(false);
+            self.events.admit_interactions();
             return;
         }
         if tick.events_processed >= MAX_EVENTS_PER_TICK || !self.scripts.has_callback_budget() {
@@ -115,9 +116,11 @@ impl EntityWorld {
             };
             tick.events_processed = tick.events_processed.saturating_add(1);
             if !self.event_is_live(&event) {
+                self.events.admit_interactions();
                 continue;
             }
             if u32::from(event.depth) >= MAX_CHAIN_DEPTH {
+                self.events.admit_interactions();
                 tick.events_dropped = tick.events_dropped.saturating_add(1);
                 warn_once(
                     "event-chain-depth",
@@ -190,11 +193,15 @@ impl EntityWorld {
         if terminal {
             self.events.hold_terminal_slot(false);
         }
+        self.fixed_mechanisms.local_interaction =
+            terminal && dispatch.event.kind == super::EventKind::Interact;
         let complete = self.advance_event_bindings(dispatch, tick, terminal);
+        self.fixed_mechanisms.local_interaction = false;
         if terminal {
             dispatch.child_slot &= self.events.len() == queued_before;
             self.events
                 .hold_terminal_slot(!complete && dispatch.child_slot);
+            self.events.admit_interactions();
         }
         self.script_event = None;
         complete

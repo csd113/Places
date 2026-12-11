@@ -5,7 +5,8 @@ that makes its places. Four parts share one Rust crate:
 
 - the **engine**, which owns the shared scene, assets, simulation and
   [renderer](ENGINE.md#runtime-systems);
-- the **game**, which turns a compiled place into a playable visit;
+- the **game**, whose [play loop](GAME.md#the-play-loop) handles input and
+  coordinates movement, interaction and presentation;
 - the **editor**, which lets an author change the editable source; and
 - the **Map Compiler**, which turns that source into the package the game loads.
 

@@ -74,8 +74,21 @@ fn released_direction_taps_are_consumed_once_by_gameplay() -> Result<(), String>
     }
     let start = game.player_position;
     let pitch = game.player_pitch;
-    game.set_benchmark_simulation_delta(VERTICAL_SUBSTEP);
+    let yaw = game.player_yaw;
+    input.state_mut().accumulate_mouse_motion(5.0, 0.0);
+    game.set_benchmark_simulation_delta(VERTICAL_SUBSTEP * 0.5);
     game.update_player_movement(input.state_mut(), &settings);
+    assert_eq!(
+        game.player_position, start,
+        "motion waits for a whole command"
+    );
+    assert_ne!(
+        game.player_yaw, yaw,
+        "raw look applies before the first command"
+    );
+    let turned = game.player_yaw;
+    game.update_player_movement(input.state_mut(), &settings);
+    assert_eq!(game.player_yaw, turned, "raw motion is consumed once");
     assert!(game.player_position.z < start.z, "released W must move");
     assert_ne!(game.player_pitch, pitch, "released Up must look");
     let moved_pitch = game.player_pitch;

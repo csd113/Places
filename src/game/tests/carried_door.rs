@@ -43,6 +43,34 @@ fn carried_door_target_preserves_reach_occlusion_and_set_down() -> Result<(), St
         game.carried_door_target(Some(2.0)).is_some(),
         "body behind door cannot steal interaction"
     );
+    let delta = 0.01_f32;
+    game.set_benchmark_simulation_delta(delta);
+    game.update_doors(delta);
+    let _open = game
+        .dispatch_interaction_at(Some(target.0))
+        .ok_or("door refused")?;
+    game.start_interaction_doors();
+    let door = game.doors().get(0).ok_or("missing leaf")?;
+    let step = door.def.open_speed_degrees * delta;
+    assert!(
+        (door.angle().abs() - step).abs() < 1.0e-5,
+        "first frame uses authored speed"
+    );
+    assert_eq!(
+        game.door_colliders().first(),
+        Some(&door.collider()),
+        "first pose collides"
+    );
+    game.update_doors(delta);
+    let _close = game
+        .dispatch_interaction_at(Some(target.0))
+        .ok_or("reverse refused")?;
+    game.start_interaction_doors();
+    let angle = game.doors().get(0).ok_or("missing reversed leaf")?.angle();
+    assert!(
+        2.0f32.mul_add(-step, angle.abs()).abs() < 1.0e-5,
+        "reversing cannot spend the frame twice"
+    );
     game.player_yaw = std::f32::consts::PI;
     assert!(
         game.carried_door_target(None).is_none(),
