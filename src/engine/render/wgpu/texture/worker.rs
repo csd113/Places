@@ -30,9 +30,14 @@ pub struct PreparedImage {
     origin: TextureOrigin,
     pixels: PreparedTexture,
     diagnostic: bool,
+    upload: Option<(Arc<GpuTexture>, usize, u32)>,
     model_source: Option<std::sync::Weak<RawImage>>,
 }
 impl PreparedImage {
+    pub(in crate::engine::render::wgpu) const fn origin(&self) -> TextureOrigin {
+        self.origin
+    }
+
     pub const fn key(&self) -> &TextureKey {
         &self.key
     }
@@ -41,7 +46,7 @@ impl PreparedImage {
             .as_ref()
             .map(|source| source.as_ptr().addr())
     }
-    pub(super) const fn resident_bytes(&self) -> u64 {
+    pub(in crate::engine::render::wgpu) const fn resident_bytes(&self) -> u64 {
         self.pixels.resident_bytes
     }
     pub const fn is_diagnostic(&self) -> bool {
@@ -89,6 +94,7 @@ impl TextureJob {
                     origin: source.origin,
                     pixels,
                     diagnostic: false,
+                    upload: None,
                     model_source,
                 });
             }
@@ -148,6 +154,7 @@ impl TextureJob {
                 origin: TextureOrigin::Catalog,
                 pixels,
                 diagnostic,
+                upload: None,
                 model_source: None,
             }]
         })
@@ -180,6 +187,7 @@ impl TextureJob {
                 origin: TextureOrigin::Catalog,
                 pixels,
                 diagnostic: false,
+                upload: None,
                 model_source: None,
             }]
         })
@@ -237,8 +245,9 @@ impl TextureCache {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        image: PreparedImage,
-    ) -> CacheOutcome {
+        image: &mut PreparedImage,
+    ) -> Result<Option<CacheOutcome>, String> {
+        self.check_prepared_key(&image.key, image.origin, image.resident_bytes())?;
         if let Some(source) = image
             .model_source
             .as_ref()
@@ -249,22 +258,46 @@ impl TextureCache {
         }
         self.retire_prior_revision(&image.key, image.origin);
         if self.get(&image.key, image.origin).is_some() {
-            return CacheOutcome::Reused;
+            return Ok(Some(CacheOutcome::Reused));
         }
-        let texture = Arc::new(GpuTexture::upload_prepared(
+        let (texture, mip, y) = image.upload.get_or_insert_with(|| {
+            (
+                Arc::new(GpuTexture::allocate_prepared(
+                    device,
+                    &self.layout,
+                    &self.samplers,
+                    &TextureUpload {
+                        key: &image.key,
+                        prepared: &image.pixels,
+                        origin: image.origin,
+                        fallback: false,
+                    },
+                )),
+                0,
+                0,
+            )
+        });
+        let finished = super::upload_prepared_strip_group(
             device,
             queue,
-            &self.layout,
-            &self.samplers,
-            &TextureUpload {
-                key: &image.key,
-                prepared: &image.pixels,
-                origin: image.origin,
-                fallback: false,
-            },
-        ));
-        drop(self.map_mut(image.origin).insert(image.key, texture));
-        CacheOutcome::Uploaded
+            &texture.texture,
+            &image.pixels.levels,
+            mip,
+            y,
+        )?;
+        self.strip_submitted = true;
+        if !finished {
+            return Ok(None);
+        }
+        let (finished_texture, _, _) = image
+            .upload
+            .take()
+            .ok_or("Completed texture missing its upload")?;
+        drop(
+            self.map_mut(image.origin)
+                .insert(image.key.clone(), finished_texture),
+        );
+        Ok(Some(CacheOutcome::Uploaded))
     }
 }
 

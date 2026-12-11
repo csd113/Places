@@ -280,6 +280,32 @@ fn target_sizes(
     (scene, bloom_target_size(scene), drawable)
 }
 
+pub(super) fn target_bytes(size: DrawableSize, format: wgpu::TextureFormat) -> u64 {
+    u64::from(size.width)
+        .saturating_mul(u64::from(size.height))
+        .saturating_mul(u64::from(format.block_copy_size(None).unwrap_or(4)))
+}
+
+fn attachment_payload(
+    scene: DrawableSize,
+    bloom: DrawableSize,
+    presented: DrawableSize,
+    aa: bool,
+    smaa: bool,
+) -> u64 {
+    target_bytes(scene, SCENE_FORMAT)
+        .saturating_add(target_bytes(scene, DEPTH_FORMAT))
+        .saturating_add(target_bytes(scene, EMISSIVE_FORMAT))
+        .saturating_add(target_bytes(bloom, BLOOM_FORMAT).saturating_mul(2))
+        .saturating_add(target_bytes(presented, PRESENTED_FORMAT))
+        .saturating_add(if aa {
+            target_bytes(scene, SCENE_FORMAT)
+        } else {
+            0
+        })
+        .saturating_add(if smaa { smaa::target_bytes(scene) } else { 0 })
+}
+
 /// The three bind group layouts the post pipelines and targets use.
 #[derive(Clone)]
 pub(super) struct PostLayouts {
@@ -504,7 +530,7 @@ struct PostTargets {
     /// The emissive image at the scene target's own size: the pass tests
     /// against the scene depth in window coordinates, so a smaller target
     /// would reject the wrong emitters.
-    _emissive_texture: wgpu::Texture,
+    emissive_texture: wgpu::Texture,
     emissive_view: wgpu::TextureView,
     /// Prefilter and final vertical-blur destination, at quarter scene edges.
     _blur_a_texture: wgpu::Texture,
@@ -547,6 +573,7 @@ struct PostTargets {
 pub struct FrozenFrame {
     _texture: wgpu::Texture,
     binding: wgpu::BindGroup,
+    pub(super) bytes: u64,
 }
 
 /// The post-processing targets, pipelines and fullscreen quad.
@@ -987,6 +1014,7 @@ impl PostProcess {
         Some(FrozenFrame {
             _texture: texture,
             binding: self.present_bind(device, &view),
+            bytes: target_bytes(size, PRESENTED_FORMAT),
         })
     }
     pub fn restore_frozen(&self, encoder: &mut wgpu::CommandEncoder, frozen: &FrozenFrame) {
@@ -1072,22 +1100,80 @@ impl PostProcess {
         self.targets.as_ref().map(|targets| targets.scene_size)
     }
 
-    /// Uncompressed attachment texels, excluding driver alignment/metadata.
-    /// This remains useful on Metal, whose HAL byte counters are unavailable.
-    #[cfg(feature = "visual-diagnostics")]
-    pub fn diagnostic_attachment_bytes(&self) -> u64 {
-        self.targets.as_ref().map_or(0, |targets| {
-            let bytes = |size: DrawableSize, bytes_per_pixel: u64| {
-                u64::from(size.width)
-                    .saturating_mul(u64::from(size.height))
-                    .saturating_mul(bytes_per_pixel)
-            };
-            // Scene/emission RGBA16F + Depth32F; two RGBA16F blur images;
-            // one raw RGBA8 presented image. All have one mip and one layer.
-            bytes(targets.scene_size, 20)
-                .saturating_add(bytes(bloom_target_size(targets.scene_size), 16))
-                .saturating_add(bytes(targets.presented_size, 4))
+    /// Exact application-owned post texel payload, not driver allocation size.
+    pub fn attachment_bytes(&self) -> u64 {
+        let attachments = self.targets.as_ref().map_or(0, |targets| {
+            attachment_payload(
+                targets.scene_size,
+                bloom_target_size(targets.scene_size),
+                targets.presented_size,
+                targets.aa_texture.is_some(),
+                targets.smaa.is_some(),
+            )
+        });
+        attachments.saturating_add(if self.smaa.is_some() {
+            smaa::lookup_bytes()
+        } else {
+            0
         })
+    }
+
+    /// The next post generation, including lookup textures that stay resident.
+    pub fn planned_attachment_bytes(
+        &self,
+        level: QualityLevel,
+        drawable: DrawableSize,
+        aa: AntiAliasing,
+    ) -> u64 {
+        let (scene, bloom, presented) = target_sizes(level, drawable);
+        attachment_payload(
+            scene,
+            bloom,
+            presented,
+            aa.enabled(),
+            aa == AntiAliasing::Smaa,
+        )
+        .saturating_add(if self.smaa.is_some() || aa == AntiAliasing::Smaa {
+            smaa::lookup_bytes()
+        } else {
+            0
+        })
+    }
+
+    pub(super) fn aa_active(&self) -> bool {
+        self.targets
+            .as_ref()
+            .is_some_and(|targets| targets.aa_texture.is_some())
+    }
+
+    pub fn needs_retirement(
+        &self,
+        level: QualityLevel,
+        drawable: DrawableSize,
+        aa: AntiAliasing,
+    ) -> bool {
+        let (scene, _, presented) = target_sizes(level, drawable);
+        self.targets.as_ref().is_some_and(|targets| {
+            self.anti_aliasing != aa
+                || targets.scene_size != scene
+                || targets.presented_size != presented
+        })
+    }
+
+    pub fn retire_targets(&mut self) {
+        self.targets = None;
+    }
+
+    /// The opaque copy and emission pass have disjoint GPU lifetimes.
+    /// Both need RGBA16F at scene size. Keep just one attachment for them.
+    pub(super) fn refraction_snapshot(&self) -> Option<super::refraction::Snapshot> {
+        let targets = self.targets.as_ref()?;
+        Some(super::refraction::Snapshot::shared(
+            &targets.emissive_texture,
+            &targets.emissive_view,
+            &targets.depth_view,
+            targets.scene_size,
+        ))
     }
 
     /// True when the scene target exists at the size the last [`Self::ensure`]
@@ -1258,7 +1344,7 @@ impl PostProcess {
             "places-wgpu-emissive",
             scene_size,
             EMISSIVE_FORMAT,
-            attachment,
+            attachment | wgpu::TextureUsages::COPY_DST,
         );
         let (aa_texture, aa_view) =
             Self::optional_aa_target(device, scene_size, anti_aliasing.enabled(), attachment);
@@ -1330,7 +1416,7 @@ impl PostProcess {
             scene_view,
             _depth_texture: depth_texture,
             depth_view,
-            _emissive_texture: emissive_texture,
+            emissive_texture,
             emissive_view,
             aa_texture,
             aa_view,

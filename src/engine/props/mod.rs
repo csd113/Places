@@ -590,6 +590,20 @@ impl PropAssets {
         );
     }
 
+    /// Decoded source models already retained by this request, including
+    /// movable props and characters that are not in the static draw batches.
+    pub(crate) fn resident_models(&self) -> impl Iterator<Item = &PropModel> {
+        self.models
+            .values()
+            .filter_map(|entry| entry.as_ref().ok().map(|asset| &asset.model))
+    }
+
+    pub(crate) fn resident_character_images(
+        &self,
+    ) -> impl Iterator<Item = &Arc<crate::engine::materials::RawImage>> {
+        self.character_textures.values()
+    }
+
     /// Cache statistics, used by the performance overlay and tests.
     #[must_use]
     #[expect(

@@ -27,6 +27,7 @@ pub(super) struct BatchCursor {
     uploaded: bool,
     waiting: bool,
     job: Option<super::super::texture::TextureJob>,
+    prepared: Option<super::super::texture::PreparedImage>,
     pub chunk: Option<usize>,
     pub instances: std::ops::Range<u32>,
     color_offset: u32,
@@ -94,7 +95,8 @@ impl PropUpload {
             if self.advance_unit(ctx, batch, &mut cursor)? {
                 return Ok(true);
             }
-            if cursor.waiting || std::time::Instant::now() >= deadline {
+            if cursor.waiting || (ctx.staged && self.wrote) || std::time::Instant::now() >= deadline
+            {
                 self.cursor = Some(cursor);
                 return Ok(false);
             }
@@ -205,28 +207,7 @@ impl PropUpload {
         let Some(image) = batch.textures.get(cursor.texture) else {
             return Ok(());
         };
-        let uv_only = super::super::material::ultraviolet_only_texture(
-            cursor.texture,
-            batch
-                .submeshes
-                .iter()
-                .map(|p| (p.texture, p.emission.mask, p.response.fluorescence.mask)),
-        );
-        if !cursor.mask && uv_only {
-            cursor.texture_slots.push(0);
-            cursor.mask = true;
-            return Ok(());
-        }
-        let reactive = batch.submeshes.iter().any(|p| {
-            p.response
-                .fluorescence
-                .mask
-                .and_then(|i| usize::try_from(i).ok())
-                == Some(cursor.texture)
-        });
-        if cursor.mask && !reactive {
-            cursor.texture = cursor.texture.saturating_add(1);
-            cursor.mask = false;
+        if Self::skip_unneeded_texture(batch, cursor) {
             return Ok(());
         }
         let identity = self
@@ -257,19 +238,28 @@ impl PropUpload {
             level: self.level,
             wrap: TextureWrap::Clamp,
         };
-        if let Some(job) = &cursor.job {
-            if let Some(images) = job.poll()? {
-                let mut uploaded = false;
-                for prepared in images {
-                    uploaded |= matches!(
-                        ctx.cache
-                            .install_prepared_image(ctx.device, ctx.queue, prepared),
-                        CacheOutcome::Uploaded
-                    );
+        if let Some(mut prepared) = cursor.prepared.take() {
+            match ctx
+                .cache
+                .install_prepared_image(ctx.device, ctx.queue, &mut prepared)?
+            {
+                Some(CacheOutcome::Reused) => {}
+                Some(CacheOutcome::Uploaded) => {
+                    self.wrote = true;
+                    cursor.uploaded = !cursor.mask;
                 }
-                self.wrote |= uploaded;
+                None => {
+                    self.wrote = true;
+                    cursor.prepared = Some(prepared);
+                }
+            }
+            cursor.waiting = true;
+            return Ok(());
+        }
+        if let Some(job) = &cursor.job {
+            if let Some(mut images) = job.poll()? {
+                cursor.prepared = images.pop();
                 cursor.job = None;
-                cursor.uploaded = !cursor.mask && uploaded;
             }
             cursor.waiting = true;
             return Ok(());
@@ -301,6 +291,34 @@ impl PropUpload {
             cursor.mask = true;
         }
         Ok(())
+    }
+
+    fn skip_unneeded_texture(batch: &PropMeshBatch, cursor: &mut BatchCursor) -> bool {
+        let uv_only = super::super::material::ultraviolet_only_texture(
+            cursor.texture,
+            batch
+                .submeshes
+                .iter()
+                .map(|p| (p.texture, p.emission.mask, p.response.fluorescence.mask)),
+        );
+        if !cursor.mask && uv_only {
+            cursor.texture_slots.push(0);
+            cursor.mask = true;
+            return true;
+        }
+        let reactive = batch.submeshes.iter().any(|p| {
+            p.response
+                .fluorescence
+                .mask
+                .and_then(|i| usize::try_from(i).ok())
+                == Some(cursor.texture)
+        });
+        if cursor.mask && !reactive {
+            cursor.texture = cursor.texture.saturating_add(1);
+            cursor.mask = false;
+            return true;
+        }
+        false
     }
 
     fn record_texture(
@@ -528,6 +546,12 @@ impl PropUpload {
         );
         cursor.source_vertex = (end < shared.asset.model.vertices.len()).then_some(end);
         self.wrote = true;
+    }
+
+    pub(in crate::engine::render::wgpu) fn has_prepared_strip(&self) -> bool {
+        self.cursor
+            .as_ref()
+            .is_some_and(|cursor| cursor.prepared.is_some())
     }
 
     pub(crate) fn take_upload_work(&mut self) -> bool {

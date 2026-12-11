@@ -43,7 +43,7 @@ use sdl3::video::Window;
 
 use super::character::{CharacterUploadContext, WgpuCharacters};
 use super::decals::{DecalPipeline, WgpuDecals};
-use super::dynamic::{DynamicUploadContext, WgpuDynamic};
+use super::dynamic::{DynamicUploadContext, GeometryUpload, WgpuDynamic};
 use super::effects::{EffectsPipeline, WgpuEffects};
 use super::environment::{
     EnvironmentBindings, fallback_planar, fallback_probe, static_environment,
@@ -419,6 +419,141 @@ fn validate_drawable(size: DrawableSize, maximum: u32) -> Result<(), String> {
     ))
 }
 
+// Retain the existing per-world allowance for reflection/raster resources,
+// dynamic geometry, fallback resources and native allocation overhead. Sky
+// and decal sheets are accounted separately when their data is available.
+const MAP_GPU_WORLD_RESERVE: u64 = 128 * 1024 * 1024;
+// A named partition of the existing dynamic allowance, not another reserve.
+// Charge exact destination payload above it, including outstanding retirements.
+const DYNAMIC_RESERVE: u64 = 8 * 1024 * 1024;
+// One ordinary planar colour + depth target lives in the world reserve.
+// Bigger targets get charged above the reserve, including while retiring.
+const PLANAR_RESERVE: u64 = 16 * 1024 * 1024;
+
+#[derive(Default)]
+struct MapGpuPlan {
+    geometry: u64,
+    atlas: u64,
+    surfaces: u64,
+    fixtures: u64,
+    models: u64,
+    early_transfer_peak: u64,
+    transfer: u64,
+    images: super::texture::PlannedImages,
+    model_keys: ModelImageKeys,
+}
+
+type ModelImageKeys = Vec<(std::sync::Weak<crate::engine::materials::RawImage>, String)>;
+
+impl MapGpuPlan {
+    fn resident(&self) -> u64 {
+        [
+            self.geometry,
+            self.atlas,
+            self.surfaces,
+            self.fixtures,
+            self.models,
+        ]
+        .into_iter()
+        .fold(MAP_GPU_WORLD_RESERVE, u64::saturating_add)
+    }
+
+    fn peak(&self, drawable: u64) -> u64 {
+        self.resident()
+            .saturating_add(self.transfer)
+            .max(self.early_transfer_peak)
+            .saturating_add(drawable)
+    }
+}
+
+fn charge_model_images(
+    images: &[Arc<crate::engine::materials::RawImage>],
+    parts: &[(Option<u16>, Option<u32>, Option<u32>)],
+    add: &mut impl FnMut(
+        &Arc<crate::engine::materials::RawImage>,
+        super::texture::TextureSemantic,
+        TextureClass,
+    ),
+) {
+    use super::texture::TextureSemantic;
+    for (index, image) in images.iter().enumerate() {
+        if !super::material::ultraviolet_only_texture(index, parts.iter().copied()) {
+            add(image, TextureSemantic::BaseColorDisplay, TextureClass::Prop);
+        }
+        if u32::try_from(index).is_ok_and(|slot| parts.iter().any(|part| part.2 == Some(slot))) {
+            add(
+                image,
+                TextureSemantic::DataLinear,
+                TextureClass::EmissionMask,
+            );
+        }
+    }
+}
+
+fn surface_texture_uses(
+    table: &crate::engine::materials::MaterialTable,
+    build: &LevelBuild,
+) -> Vec<(bool, bool)> {
+    use crate::engine::render::common::mesh::SurfaceKind;
+    let mut uses = vec![(false, false); table.textures().len()];
+    let meshes = std::iter::once(build.mesh.as_ref())
+        .chain(build.static_light_off.iter().map(|state| &state.mesh));
+    // Door and other CPU-only material references are also in the table.
+    // Only authored/alternate world draws resolve repeating GPU images.
+    for range in meshes.flat_map(|mesh| &mesh.ranges) {
+        if range.indices.is_empty()
+            || !matches!(
+                range.key.kind,
+                SurfaceKind::Floor | SurfaceKind::Ceiling | SurfaceKind::Wall
+            )
+        {
+            continue;
+        }
+        let Some(material) = table
+            .entries()
+            .get(usize::try_from(range.key.material).unwrap_or(usize::MAX))
+        else {
+            continue;
+        };
+        if let Some(flags) =
+            uses.get_mut(usize::try_from(material.texture_index).unwrap_or(usize::MAX))
+        {
+            flags.0 = true;
+        }
+        for slot in [
+            material.response.normal,
+            material.emission.mask,
+            material.response.fluorescence.mask,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(flags) = uses.get_mut(usize::try_from(slot).unwrap_or(usize::MAX)) {
+                flags.1 = true;
+            }
+        }
+    }
+    uses
+}
+
+type DoorSources = Vec<(
+    DoorPlacement,
+    crate::engine::render::common::doors::DoorModels,
+)>;
+
+struct LevelDynamic {
+    scene: DynamicScene,
+    door_sources: DoorSources,
+    door_objects: Vec<DoorDraw>,
+    elevators: crate::engine::render::common::elevators::Draws,
+    panels: crate::engine::render::common::electrical_panels::Draws,
+}
+
+struct PreparedDynamic {
+    level: Option<LevelDynamic>,
+    geometry: GeometryUpload,
+}
+
 /// Resources for a new world stay separate until every upload is ready.
 struct PreparedInstall {
     loaded: LoadedLevel,
@@ -432,19 +567,24 @@ struct PreparedInstall {
     blacklights: crate::engine::lighting::ultraviolet::BlacklightSet,
     uv_transport: Option<Arc<crate::engine::lighting::transport::TransportScene>>,
     transport_prepared: bool,
-    upload_complete: std::collections::VecDeque<Arc<std::sync::atomic::AtomicBool>>,
     atlas: Option<LightmapAtlas>,
     atlas_cursor: Option<usize>,
     fixture_sheets: Vec<Arc<super::texture::GpuTexture>>,
     world: Option<WgpuWorldGeometry>,
     world_upload: Option<super::world::WorldUpload>,
     texture_cursor: usize,
+    surface_texture_uses: Vec<(bool, bool)>,
     auxiliary_texture_budget: super::texture::AuxiliaryTextureBudget,
+    incoming_peak: u64,
+    dynamic: Option<PreparedDynamic>,
+    incoming_resident: Option<u64>,
     texture_job: Option<super::texture::TextureJob>,
     texture_ready: std::collections::VecDeque<super::texture::PreparedImage>,
     texture_batch_end: usize,
     upload_error: Option<String>,
     auxiliary_sources: Option<std::collections::VecDeque<super::texture::TextureSource>>,
+    commit_images: Vec<super::texture::TextureSource>,
+    auxiliary_images: std::collections::HashSet<super::texture::TextureKey>,
     sky_plan: Option<super::sky::SkyPlan>,
     sky_cursor: usize,
     uploaded_sky: Option<WgpuSky>,
@@ -478,46 +618,6 @@ impl PreparedInstall {
             return Err("The prepared lightmap atlas did not become resident".into());
         }
         Ok(())
-    }
-
-    fn fence_upload(&mut self, queue: &wgpu::Queue) {
-        // At most two bounded units can be in flight. The callback owns only
-        // a flag, so cancellation never retains a map.
-        let complete = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let completed = Arc::clone(&complete);
-        let _submission = queue.submit([]);
-        queue.on_submitted_work_done(move || {
-            completed.store(true, std::sync::atomic::Ordering::Release);
-        });
-        self.upload_complete.push_back(complete);
-    }
-
-    fn upload_window_available(
-        &mut self,
-        device: &wgpu::Device,
-        offline: bool,
-    ) -> Result<bool, String> {
-        if self.upload_complete.is_empty() {
-            return Ok(true);
-        }
-        if offline {
-            poll_offline_capture(device, wgpu::wgt::PollType::Poll)
-                .map_err(|error| format!("Cannot complete prepared uploads: {error}"))?;
-        } else {
-            let _status = device
-                .poll(wgpu::PollType::Poll)
-                .map_err(|error| format!("Cannot complete prepared uploads: {error}"))?;
-        }
-        while self
-            .upload_complete
-            .front()
-            .is_some_and(|complete| complete.load(std::sync::atomic::Ordering::Acquire))
-        {
-            let _completed = self.upload_complete.pop_front();
-        }
-        // One bounded unit may overlap completion. Commit waits for every unit.
-        Ok(self.upload_complete.len() < 2
-            && (!matches!(self.phase, UploadPhase::Commit) || self.upload_complete.is_empty()))
     }
 
     fn prepare_transport(&mut self) {
@@ -558,6 +658,7 @@ enum UploadPhase {
     StaticDecals,
     Caustics,
     Decals,
+    Dynamic,
     Commit,
 }
 
@@ -827,6 +928,7 @@ pub struct WgpuRenderer {
     queue: wgpu::Queue,
     instance: wgpu::Instance,
     depth: Option<DepthTarget>,
+    tool_depth: Option<(DrawableSize, DepthTarget)>,
     depth_size: DrawableSize,
     drawable_size: DrawableSize,
     /// The world pipelines and camera binding.
@@ -892,6 +994,12 @@ pub struct WgpuRenderer {
     /// Keeps the active CPU build available to the loader through its weak identity.
     retained_build: Option<Arc<LevelBuild>>,
     prepared_install: Option<PreparedInstall>,
+    upload_complete: Option<Arc<std::sync::atomic::AtomicBool>>,
+    post_retiring: bool,
+    retiring_frozen_bytes: u64,
+    retiring_planar_bytes: u64,
+    striped_submissions: u8,
+    publishing_world: bool,
     map_gpu_charge: u64,
     /// The Lightmaps setting of the resident world.
     installed_lightmaps: LightmapQuality,
@@ -1022,6 +1130,12 @@ pub struct WgpuRenderer {
     /// `set_dynamic_demo` and the level's doors through `spawn_doors`; the GPU
     /// side lives in `world_dynamic`.
     dynamic: DynamicScene,
+    runtime_dynamic: Option<GeometryUpload>,
+    runtime_dynamic_dirty: bool,
+    retiring_runtime_dynamic_copy: bool,
+    release_runtime_item_sheets: bool,
+    retiring_dynamic_bytes: u64,
+    tool_geometry_transfer_bytes: u64,
     tool_view: Option<tool_view::ToolView>,
     /// The engine's runtime spawn keys and the live dynamic object each one
     /// holds, so a key can replace, move, re-material and despawn its object
@@ -1032,10 +1146,7 @@ pub struct WgpuRenderer {
     /// The installed level's doors: their placement and code-built models.
     /// Built at level install, consumed by [`Self::spawn_doors`] whenever the
     /// neutral scene is cleared (a level change or a demo respawn).
-    door_sources: Vec<(
-        DoorPlacement,
-        crate::engine::render::common::doors::DoorModels,
-    )>,
+    door_sources: DoorSources,
     /// The live dynamic objects one door draws: its static frame and its leaf.
     door_objects: Vec<DoorDraw>,
     elevator_draws: crate::engine::render::common::elevators::Draws,
@@ -1129,6 +1240,12 @@ struct RuntimeObject {
 
 /// Stages neutral membership edits for one synchronous runtime update.
 /// Intermediate debris can be retired before any frame sees it.
+#[derive(Clone, Copy)]
+enum RuntimeSpawnRotation {
+    Yaw(f32),
+    Pose([f32; 4]),
+}
+
 pub(in crate::engine::render) struct RuntimeModelBatch<'a> {
     renderer: &'a mut WgpuRenderer,
     membership_changed: bool,
@@ -1143,13 +1260,16 @@ impl RuntimeModelBatch<'_> {
         orientation: [f32; 4],
         scale: f32,
     ) -> bool {
-        // A failed replacement may still have removed the previous model.
-        self.membership_changed = true;
-        self.renderer
-            .spawn_runtime_model_inner(key, path, position, 0.0, scale, false)
-            && self
-                .renderer
-                .set_runtime_model_pose(key, position, orientation)
+        let accepted = self.renderer.spawn_runtime_model_inner(
+            key,
+            path,
+            position,
+            RuntimeSpawnRotation::Pose(orientation),
+            scale,
+            false,
+        );
+        self.membership_changed |= accepted;
+        accepted
     }
 
     pub(in crate::engine::render) fn despawn(&mut self, keys: &[u64]) -> usize {
@@ -1431,6 +1551,7 @@ impl WgpuRenderer {
             queue,
             instance,
             depth: None,
+            tool_depth: None,
             depth_size: DrawableSize::new(0, 0),
             drawable_size,
             world_pipeline: None,
@@ -1464,6 +1585,12 @@ impl WgpuRenderer {
             installed_quality: QualityLevel::default(),
             retained_build: None,
             prepared_install: None,
+            upload_complete: None,
+            post_retiring: false,
+            retiring_frozen_bytes: 0,
+            retiring_planar_bytes: 0,
+            striped_submissions: 0,
+            publishing_world: false,
             map_gpu_charge: 0,
             installed_lightmaps: LightmapQuality::default(),
             lightmaps_resident: false,
@@ -1527,6 +1654,12 @@ impl WgpuRenderer {
             fatal: None,
             device_lost,
             dynamic: DynamicScene::new(),
+            runtime_dynamic: None,
+            runtime_dynamic_dirty: false,
+            retiring_runtime_dynamic_copy: false,
+            release_runtime_item_sheets: false,
+            retiring_dynamic_bytes: 0,
+            tool_geometry_transfer_bytes: 0,
             tool_view: None,
             runtime_objects: HashMap::new(),
             effects: EffectScene::new(),
@@ -1711,6 +1844,65 @@ impl WgpuRenderer {
     /// A zero width or height (a minimized or hidden window) is not an error:
     /// the surface is left configured but no frame is acquired until the
     /// drawable is valid again. Returns `true` when the size changed.
+    pub fn check_drawable_admission(&self, size: DrawableSize) -> Result<(), String> {
+        self.check_attachment_admission(size, self.anti_aliasing_requested)
+    }
+
+    fn check_attachment_admission(
+        &self,
+        size: DrawableSize,
+        aa: AntiAliasing,
+    ) -> Result<(), String> {
+        validate_drawable(size, self.device.limits().max_texture_dimension_2d)?;
+        if size.is_empty() {
+            return Ok(());
+        }
+        let Some(post) = self.post.as_ref() else {
+            return Ok(());
+        };
+        let charge_for = |level| {
+            let planned = post.planned_attachment_bytes(level, size, aa);
+            let depth = if self.tool_visible() {
+                super::postprocess::target_bytes(
+                    crate::engine::render::common::framebuffer::scene_target_size(level, size),
+                    super::surface::DEPTH_FORMAT,
+                )
+            } else {
+                0
+            };
+            planned.saturating_add(depth)
+        };
+        let pending_quality = self
+            .prepared_install
+            .as_ref()
+            .map_or(self.quality, |pending| pending.graphics.quality);
+        let post_charge = charge_for(self.quality).max(charge_for(pending_quality));
+        let current_mirror = self
+            .live_planar_bytes()
+            .saturating_add(self.retiring_planar_bytes);
+        let mirror_delta = if self.reflections.planar_wanted() {
+            super::reflections::planar_bytes(planar_size_for(size))
+                .saturating_sub(PLANAR_RESERVE)
+                .saturating_sub(current_mirror.saturating_sub(PLANAR_RESERVE))
+        } else {
+            0
+        };
+        let total = self
+            .resident_world_charge()
+            .saturating_add(self.pending_world_charge())
+            .saturating_add(post_charge)
+            .saturating_add(self.retained_frozen_bytes())
+            .saturating_add(mirror_delta);
+        let limit = crate::engine::resources::gpu_budget();
+        if total > limit {
+            return Err(format!(
+                "Display drawable {}x{} refused by the map GPU budget ({total} > {limit} charged bytes)",
+                size.width, size.height
+            ));
+        }
+        Ok(())
+    }
+
     pub fn set_drawable_size(&mut self, size: DrawableSize) -> bool {
         if self.drawable_size == size {
             return false;
@@ -1832,6 +2024,7 @@ impl WgpuRenderer {
             class: crate::engine::quality::TextureClass::DecalSheet,
             image: Arc::new(image),
         };
+        self.refresh_runtime_image_admission();
         let (_, loaded) = self.textures.get_or_upload(
             &self.device,
             &self.queue,
@@ -1876,6 +2069,7 @@ impl WgpuRenderer {
         if self.check_device_lost() {
             return DynamicUpdate::default();
         }
+        self.advance_runtime_dynamic();
         if delta_seconds.is_finite() && delta_seconds > 0.0 {
             self.animation_seconds += delta_seconds;
         }
@@ -2338,7 +2532,14 @@ impl WgpuRenderer {
         yaw_degrees: f32,
         scale: f32,
     ) -> bool {
-        self.spawn_runtime_model_inner(key, model, position, yaw_degrees, scale, true)
+        self.spawn_runtime_model_inner(
+            key,
+            model,
+            position,
+            RuntimeSpawnRotation::Yaw(yaw_degrees),
+            scale,
+            true,
+        )
     }
 
     fn spawn_runtime_model_inner(
@@ -2346,20 +2547,13 @@ impl WgpuRenderer {
         key: u64,
         model: &str,
         position: [f32; 3],
-        yaw_degrees: f32,
+        rotation: RuntimeSpawnRotation,
         scale: f32,
         upload: bool,
     ) -> bool {
-        if self.check_device_lost() {
+        if self.check_device_lost() || self.prepared_install.is_some() {
             return false;
         }
-        // A live key is replaced, not stacked: its previous object is dropped
-        // before the new one resolves, so a failed resolution cannot leave two
-        // objects claiming the same key.
-        let replaced = self
-            .runtime_objects
-            .remove(&key)
-            .is_some_and(|previous| self.dynamic.despawn(previous.id));
         // The catalogue maps a registry id to its model path; a string the
         // catalogue does not know is tried as a model path directly, so the
         // call serves both the engine's registry ids and raw paths.
@@ -2373,23 +2567,70 @@ impl WgpuRenderer {
             Ok(asset) => asset,
             Err(error) => {
                 self.prop_assets.report_failure(resolved_path, &error);
-                if replaced && upload {
-                    self.upload_dynamic();
-                }
                 return false;
             }
         };
-        let slot = self.dynamic.len();
-        let Some(id) = self
+        let replacing = self.runtime_objects.get(&key).map(|current| current.id);
+        let (yaw, pose) = match rotation {
+            RuntimeSpawnRotation::Yaw(yaw) => (yaw, None),
+            RuntimeSpawnRotation::Pose(pose) => (0.0, Some(pose)),
+        };
+        let Some(candidate) = self
             .dynamic
-            .spawn(&asset, position, yaw_degrees, scale, 0.0)
+            .prepare_model_spawn(&asset, replacing, position, yaw, pose, scale)
         else {
-            if replaced && upload {
-                self.upload_dynamic();
-            }
             return false;
         };
+        let meshes = self
+            .dynamic
+            .objects()
+            .iter()
+            .filter(|object| Some(object.id()) != replacing)
+            .map(DynamicObject::mesh)
+            .chain(std::iter::once(candidate.mesh()));
+        let plan = match GeometryUpload::plan_meshes(
+            meshes,
+            self.world_dynamic.as_ref(),
+            self.device.limits().max_buffer_size,
+        ) {
+            Ok(plan) => plan,
+            Err(error) => {
+                logging::warn(error);
+                return false;
+            }
+        };
+        let total = self.runtime_geometry_total(&plan);
+        let limit = crate::engine::resources::gpu_budget();
+        if total > limit && plan.destination_bytes() != 0 {
+            let retained_draw = replacing.is_some_and(|id| {
+                self.world_dynamic
+                    .as_ref()
+                    .is_some_and(|gpu| gpu.has_visible_draw(id))
+            });
+            logging::warn(format!(
+                "[map-budget-dynamic] runtime spawn refused: key={key} replacing={} retained_draw={retained_draw} destination={} total={total} limit={limit}; live membership unchanged",
+                replacing.is_some(),
+                plan.destination_bytes(),
+            ));
+            return false;
+        }
+        let base = total.saturating_sub(self.textures.runtime_extra_bytes());
+        let sources = Self::model_texture_sources(&asset.model, self.quality, &mut self.textures);
+        if let Err(error) = self.prepare_runtime_sources_with_base(&sources, base) {
+            self.refresh_runtime_image_admission();
+            logging::warn(error);
+            return false;
+        }
+        // No fallible membership operation remains. Keep this reservation
+        // through batched calls and the upload fence so another request can't
+        // spend the admitted destination bytes before the GPU sees them.
+        self.reserve_runtime_geometry(plan);
+        let id = self.dynamic.commit_model_spawn(candidate, replacing);
+        let slot = self.dynamic.len().saturating_sub(1);
         let _previous_value = self.runtime_objects.insert(key, RuntimeObject { id, slot });
+        if let Some(orientation) = pose {
+            self.effects.set_globe_pose(key, position, orientation);
+        }
         if let Some(tint) = self.prop_catalog.tint(model) {
             let _tint_applied = self.dynamic.set_albedo_tint(id, tint);
         }
@@ -2428,16 +2669,14 @@ impl WgpuRenderer {
         prop: &crate::engine::level::PropDef,
         position: [f32; 3],
     ) -> bool {
-        if !self.spawn_runtime_model(
+        self.spawn_runtime_model_inner(
             key,
             &prop.model,
             position,
-            prop.rotation_degrees,
+            RuntimeSpawnRotation::Pose(prop.orientation().to_array()),
             prop.scale,
-        ) {
-            return false;
-        }
-        self.set_runtime_model_pose(key, position, prop.orientation().to_array())
+            true,
+        )
     }
 
     /// Installs an authored group before publishing its dynamic GPU snapshot.
@@ -2455,24 +2694,24 @@ impl WgpuRenderer {
                     *key,
                     &prop.model,
                     *position,
-                    prop.rotation_degrees,
+                    RuntimeSpawnRotation::Pose(prop.orientation().to_array()),
                     prop.scale,
                     false,
-                ) && self.set_runtime_model_pose(*key, *position, prop.orientation().to_array())
-                {
+                ) {
                     Ok(())
                 } else {
                     Err(index)
                 }
             });
         timer.step("neutral-spawns");
-        if !props.is_empty() {
+        self.release_runtime_item_sheets = true;
+        if outcome
+            .as_ref()
+            .map_or_else(|index| *index > 0, |()| !props.is_empty())
+        {
             self.upload_dynamic();
         }
-        self.runtime_item_sheets.clear();
-        if !keep_idle_texture_cache() {
-            self.textures.release_unreferenced();
-        }
+        self.release_item_sheets_after_dynamic_upload();
         timer.step("gpu-upload");
         outcome
     }
@@ -2697,7 +2936,11 @@ impl WgpuRenderer {
     pub fn unload_level(&mut self) {
         self.runtime_item_sheets.clear();
         self.invalidate_frame();
-        self.prepared_install = None;
+        self.cancel_prepared_install();
+        self.cancel_runtime_dynamic();
+        self.drop_dynamic_geometry();
+        self.runtime_dynamic_dirty = false;
+        self.release_runtime_item_sheets = false;
         self.map_gpu_charge = 0;
         self.world = None;
         self.world_props = None;
@@ -2749,6 +2992,32 @@ impl WgpuRenderer {
         self.flashlight_characters.clear();
         self.blacklights = crate::engine::lighting::ultraviolet::BlacklightSet::default();
         self.textures.release_profile_textures();
+        self.textures.finish_install_plan();
+        self.release_unloaded_frame_bindings();
+        self.lightmaps = LightmapAtlas::empty(&self.device, &self.queue);
+        self.lightmaps_resident = false;
+        self.retire_planar();
+        self.reflection_targets = ReflectionTargets::default();
+        self.reflections.routing =
+            crate::engine::render::common::reflections::ReflectionRouting::default();
+        self.active_plane = None;
+        self.active_probe = 0;
+        self.probe_max_mip = 0;
+        self.reflection_passes = 0;
+        self.animation_seconds = 0.0;
+        self.entity_lighting_revision = self.entity_lighting_revision.wrapping_add(1);
+        self.level_stats = LevelBuildStats::default();
+        self.render_stats = RenderStats::default();
+        self.fog = LevelFog::global_only();
+        self.fence_upload();
+        #[cfg(feature = "visual-diagnostics")]
+        {
+            self.probe_visualization = None;
+            self.trace_gpu_resources("unload");
+        }
+    }
+
+    fn release_unloaded_frame_bindings(&mut self) {
         self.caustics = super::caustics::Caustics::empty(&self.device, &self.textures);
         // Keep format-specific pipelines, but release every old-map caustics binding.
         // A same-format reload reuses these pipelines and their sheet layouts.
@@ -2776,25 +3045,6 @@ impl WgpuRenderer {
         if let Some(shadow) = self.flashlight_shadow.as_mut() {
             shadow.pipeline.release_frame_scratch();
         }
-        self.lightmaps = LightmapAtlas::empty(&self.device, &self.queue);
-        self.lightmaps_resident = false;
-        self.reflection_targets = ReflectionTargets::default();
-        self.reflections.routing =
-            crate::engine::render::common::reflections::ReflectionRouting::default();
-        self.active_plane = None;
-        self.active_probe = 0;
-        self.probe_max_mip = 0;
-        self.reflection_passes = 0;
-        self.animation_seconds = 0.0;
-        self.entity_lighting_revision = self.entity_lighting_revision.wrapping_add(1);
-        self.level_stats = LevelBuildStats::default();
-        self.render_stats = RenderStats::default();
-        self.fog = LevelFog::global_only();
-        #[cfg(feature = "visual-diagnostics")]
-        {
-            self.probe_visualization = None;
-            self.trace_gpu_resources("unload");
-        }
     }
 
     /// Creates one spinning washer drum in front of
@@ -2810,7 +3060,6 @@ impl WgpuRenderer {
         // keys must not resolve to a new object later.
         self.runtime_objects.clear();
         self.door_objects.clear();
-        self.world_dynamic = None;
         // The wipe removed every door object too; respawn them from the
         // models the install already built, so a demonstration level keeps its
         // doors.
@@ -2829,21 +3078,10 @@ impl WgpuRenderer {
     /// hinge's base height is the walkable floor under it, the same surface the
     /// physical collider uses.
     fn prepare_door_sources(
-        &mut self,
         level: &crate::engine::level::LevelDef,
         materials: &crate::engine::materials::MaterialTable,
-    ) {
-        self.elevator_draws.prepare(
-            &self.prop_catalog,
-            &mut self.prop_assets,
-            level,
-            self.dynamic_transport.as_deref(),
-        );
-        self.door_sources.clear();
-        self.door_objects.clear();
-        if level.doors.is_empty() {
-            return;
-        }
+    ) -> DoorSources {
+        let mut sources = DoorSources::new();
         for def in &level.doors {
             let frame = level.door_frame(def);
             let Some(models) =
@@ -2881,7 +3119,7 @@ impl WgpuRenderer {
                 min: [frame_low[0], frame_low[1], air_low],
                 max: [frame_high[0], frame_high[1], air_high],
             };
-            self.door_sources.push((
+            sources.push((
                 DoorPlacement {
                     hinge,
                     yaw_degrees: def.rotation_degrees,
@@ -2892,6 +3130,7 @@ impl WgpuRenderer {
                 models,
             ));
         }
+        sources
     }
 
     /// Spawns one frame object and one leaf object per installed door.
@@ -2899,30 +3138,41 @@ impl WgpuRenderer {
     /// Idempotent: any previous door objects are despawned first, so this can
     /// run after a scene wipe without duplicating anything.
     fn spawn_doors(&mut self) {
-        if self.door_sources.is_empty() {
+        Self::spawn_level_doors(
+            &mut self.dynamic,
+            &self.door_sources,
+            &mut self.door_objects,
+        );
+    }
+
+    fn spawn_level_doors(
+        scene: &mut DynamicScene,
+        door_sources: &DoorSources,
+        door_objects: &mut Vec<DoorDraw>,
+    ) {
+        if door_sources.is_empty() {
             return;
         }
-        if self.door_objects.len() == self.door_sources.len() {
+        if door_objects.len() == door_sources.len() {
             // Already spawned against the current scene.
             return;
         }
-        for draw in self.door_objects.drain(..) {
+        for draw in door_objects.drain(..) {
             if let Some(id) = draw.frame {
-                let _despawn_status = self.dynamic.despawn(id);
+                let _despawn_status = scene.despawn(id);
             }
             if let Some(id) = draw.leaf {
-                let _despawn_status_2 = self.dynamic.despawn(id);
+                let _despawn_status_2 = scene.despawn(id);
             }
         }
-        for (index, (placement, models)) in self.door_sources.iter().enumerate() {
+        for (index, (placement, models)) in door_sources.iter().enumerate() {
             let orientation = SpawnOrientation {
                 base_rotation: glam::Quat::from_rotation_y(placement.yaw_degrees.to_radians()),
                 spin_axis: [0.0, 1.0, 0.0],
             };
             let frame_key = format!("door:frame:{index}");
             let leaf_key = format!("door:leaf:{index}");
-            let frame = self
-                .dynamic
+            let frame = scene
                 .register_model(
                     &frame_key,
                     &models.frame,
@@ -2930,16 +3180,13 @@ impl WgpuRenderer {
                     &models.frame_alphas,
                 )
                 .and_then(|mesh| {
-                    self.dynamic
-                        .spawn_registered(mesh, placement.hinge, orientation, 0.0, 1.0)
+                    scene.spawn_registered(mesh, placement.hinge, orientation, 0.0, 1.0)
                 });
             if let Some(frame_id) = frame {
-                let _anchors = self
-                    .dynamic
-                    .set_lighting_anchor_bounds(frame_id, Some(placement.frame_anchor_bounds));
+                let _anchors =
+                    scene.set_lighting_anchor_bounds(frame_id, Some(placement.frame_anchor_bounds));
             }
-            let leaf = self
-                .dynamic
+            let leaf = scene
                 .register_model(
                     &leaf_key,
                     &models.leaf,
@@ -2947,18 +3194,15 @@ impl WgpuRenderer {
                     &models.leaf_alphas,
                 )
                 .and_then(|mesh| {
-                    self.dynamic
-                        .spawn_registered(mesh, placement.hinge, orientation, 0.0, 1.0)
+                    scene.spawn_registered(mesh, placement.hinge, orientation, 0.0, 1.0)
                 });
             if let Some(leaf_id) = leaf {
                 let _bounds =
-                    self.dynamic
-                        .set_lighting_receiver(leaf_id, None, Some(placement.leaf_bounds));
-                let _anchors = self
-                    .dynamic
-                    .set_lighting_anchor_bounds(leaf_id, Some(placement.leaf_anchor_bounds));
+                    scene.set_lighting_receiver(leaf_id, None, Some(placement.leaf_bounds));
+                let _anchors =
+                    scene.set_lighting_anchor_bounds(leaf_id, Some(placement.leaf_anchor_bounds));
             }
-            self.door_objects.push(DoorDraw { frame, leaf });
+            door_objects.push(DoorDraw { frame, leaf });
         }
     }
 
@@ -3312,6 +3556,7 @@ impl WgpuRenderer {
     /// neutral scene is level content and survives a quality rebuild; the GPU
     /// side is always rebuilt against the resources just installed.
     fn upload_effects(&mut self) {
+        self.refresh_runtime_image_admission();
         if self.check_device_lost() {
             self.world_effects = None;
             return;
@@ -3345,13 +3590,212 @@ impl WgpuRenderer {
     ///
     /// Reconciles the final neutral membership with retained GPU resources.
     fn upload_dynamic(&mut self) {
-        if self.check_device_lost() {
-            self.world_dynamic = None;
+        self.runtime_dynamic_dirty = true;
+        self.advance_runtime_dynamic();
+    }
+
+    const fn charge_dynamic_bytes(&self, bytes: u64) -> u64 {
+        bytes.saturating_sub(if self.map_gpu_charge == 0 {
+            0
+        } else {
+            DYNAMIC_RESERVE
+        })
+    }
+
+    fn dynamic_resident_bytes(&self) -> u64 {
+        self.world_dynamic
+            .as_ref()
+            .map_or(0, WgpuDynamic::geometry_bytes)
+            .saturating_add(self.tool_geometry_bytes())
+            .saturating_add(self.retiring_dynamic_bytes)
+    }
+
+    fn dynamic_growth_charge(&self, destination: u64) -> u64 {
+        let live = self.dynamic_resident_bytes();
+        self.charge_dynamic_bytes(live.saturating_add(destination))
+            .saturating_sub(self.charge_dynamic_bytes(live))
+    }
+
+    fn cancel_runtime_dynamic(&mut self) {
+        if let Some(upload) = self.runtime_dynamic.take() {
+            self.retire_runtime_geometry(upload.allocated_bytes());
+        }
+    }
+
+    fn retire_runtime_geometry(&mut self, bytes: u64) {
+        if bytes != 0 && self.upload_complete.is_some() {
+            self.retiring_runtime_dynamic_copy = true;
+        }
+        self.retire_dynamic_bytes(bytes);
+    }
+
+    fn reserve_runtime_geometry(&mut self, mut plan: GeometryUpload) {
+        if let Some(previous) = self.runtime_dynamic.take() {
+            let abandoned = previous.abandoned_bytes(&plan);
+            plan.reuse_staged(previous);
+            self.retire_runtime_geometry(abandoned);
+        }
+        self.runtime_dynamic = Some(plan);
+    }
+
+    fn runtime_geometry_total(&self, plan: &GeometryUpload) -> u64 {
+        let destination = plan.destination_bytes();
+        let abandoned = self
+            .runtime_dynamic
+            .as_ref()
+            .map_or(0, |old| old.abandoned_bytes(plan));
+        let retiring_copy = self.retiring_runtime_dynamic_copy
+            || (abandoned != 0 && self.upload_complete.is_some());
+        self.world_charge_with_dynamic(destination, abandoned, retiring_copy)
+            .saturating_add(self.transition_attachment_bytes(self.quality))
+            .saturating_add(self.pending_world_charge())
+    }
+
+    fn retire_dynamic_bytes(&mut self, bytes: u64) {
+        if bytes != 0 {
+            self.retiring_dynamic_bytes = self.retiring_dynamic_bytes.saturating_add(bytes);
+            self.fence_upload();
+        }
+    }
+
+    fn drop_dynamic_geometry(&mut self) {
+        if let Some(old) = self.world_dynamic.take() {
+            self.retire_dynamic_bytes(old.geometry_bytes());
+        }
+    }
+
+    fn advance_runtime_dynamic(&mut self) {
+        if !self.runtime_dynamic_dirty
+            || self.prepared_install.is_some()
+            || self.check_device_lost()
+        {
             return;
         }
-        if self.dynamic.is_empty() {
-            self.world_dynamic = None;
+        match self.upload_window_available() {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                self.mark_fatal(error);
+                return;
+            }
+        }
+        if self
+            .runtime_dynamic
+            .as_ref()
+            .is_none_or(|upload| !upload.matches(&self.dynamic))
+        {
+            let plan = GeometryUpload::plan(
+                &self.dynamic, self.world_dynamic.as_ref(), self.device.limits().max_buffer_size,
+            ).and_then(|plan| {
+                let total = self.runtime_geometry_total(&plan);
+                let limit = crate::engine::resources::gpu_budget();
+                if plan.destination_bytes() != 0 && total > limit {
+                    Err(format!(
+                        "[map-budget-dynamic] runtime geometry refused: destination={} total={total} limit={limit}; retaining admitted geometry",
+                        plan.destination_bytes(),
+                    ))
+                } else {
+                    Ok(plan)
+                }
+            });
+            match plan {
+                Ok(candidate) => self.reserve_runtime_geometry(candidate),
+                Err(error) => {
+                    logging::warn_once("runtime-dynamic-reconcile", error);
+                    if let Some(admitted) = self.runtime_dynamic.as_ref() {
+                        // A non-runtime edit (e.g. a floating object) can add
+                        // membership independently. Finish already admitted
+                        // runtime models, but don't upload an unadmitted mesh.
+                        let meshes = self
+                            .dynamic
+                            .objects()
+                            .iter()
+                            .map(DynamicObject::mesh)
+                            .filter(|mesh| admitted.allows(mesh));
+                        if let Ok(subset) = GeometryUpload::plan_meshes(
+                            meshes,
+                            self.world_dynamic.as_ref(),
+                            self.device.limits().max_buffer_size,
+                        ) {
+                            self.reserve_runtime_geometry(subset);
+                        }
+                    }
+                }
+            }
+        }
+        let Some(mut upload) = self.runtime_dynamic.take() else {
+            self.runtime_dynamic_dirty = false;
+            self.release_item_sheets_after_dynamic_upload();
             return;
+        };
+        if upload.ready() {
+            self.runtime_dynamic_dirty = false;
+            if upload.has_ready_buffers(self.world_dynamic.as_ref()) {
+                self.publish_dynamic(upload, true);
+            } else {
+                self.retire_runtime_geometry(upload.allocated_bytes());
+                logging::warn(
+                    "Dynamic geometry destinations are incomplete; retaining active geometry",
+                );
+            }
+            self.release_item_sheets_after_dynamic_upload();
+            return;
+        }
+        let oom = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let copied = upload.advance(&self.device, &self.queue);
+        if matches!(copied, Ok(true)) {
+            self.fence_upload();
+        }
+        let invalid = pollster::block_on(validation.pop());
+        let exhausted = pollster::block_on(oom.pop());
+        if let Some(error) = invalid
+            .or(exhausted)
+            .map(|error| error.to_string())
+            .or_else(|| copied.err().map(|error| error.to_string()))
+        {
+            self.runtime_dynamic_dirty = false;
+            self.release_item_sheets_after_dynamic_upload();
+            self.retire_runtime_geometry(upload.allocated_bytes());
+            logging::warn(format!(
+                "Cannot upload dynamic geometry: {error}; retaining active geometry"
+            ));
+            return;
+        }
+        self.runtime_dynamic = Some(upload);
+    }
+
+    fn release_item_sheets_after_dynamic_upload(&mut self) {
+        if self.release_runtime_item_sheets && !self.runtime_dynamic_dirty {
+            self.release_runtime_item_sheets = false;
+            self.runtime_item_sheets.clear();
+            if !keep_idle_texture_cache() {
+                self.textures.release_unreferenced();
+            }
+        }
+    }
+
+    fn publish_dynamic(&mut self, geometry: GeometryUpload, reuse_draws: bool) {
+        let retiring = self
+            .world_dynamic
+            .as_ref()
+            .map_or(0, |old| geometry.retiring_bytes(old));
+        if self.dynamic.is_empty() {
+            self.drop_dynamic_geometry();
+            return;
+        }
+        // Include newly admitted destinations while resolving runtime images.
+        if !self.publishing_world {
+            let added = self.dynamic_growth_charge(geometry.destination_bytes());
+            let base = self
+                .resident_world_charge()
+                .saturating_sub(self.textures.runtime_extra_bytes())
+                .saturating_add(self.transition_attachment_bytes(self.quality))
+                .saturating_add(added);
+            self.textures.set_runtime_extra_limit(
+                crate::engine::resources::gpu_budget().saturating_sub(base),
+                false,
+            );
         }
         let probe_views: Vec<&wgpu::TextureView> = self
             .reflection_targets
@@ -3385,11 +3829,20 @@ impl WgpuRenderer {
             level: self.quality,
             lighting_level: self.lighting_quality,
         };
+        let partial = reuse_draws && !geometry.matches(&self.dynamic);
+        let (admitted, buffers) = geometry.finish();
         self.world_dynamic = Some(WgpuDynamic::upload(
             &mut ctx,
             &self.dynamic,
-            self.world_dynamic.take(),
+            if reuse_draws {
+                self.world_dynamic.take()
+            } else {
+                None
+            },
+            buffers,
+            partial.then_some(&admitted),
         ));
+        self.retire_dynamic_bytes(retiring);
         if let Some(dynamic) = &self.world_dynamic {
             let stats = dynamic.stats();
             logging::info(format!(
@@ -3498,6 +3951,14 @@ impl WgpuRenderer {
         if self.check_device_lost() {
             return Err("the GPU device is lost; no runtime character was spawned".to_string());
         }
+        let path = self
+            .prop_catalog
+            .get(model)
+            .model
+            .filter(|path| !path.is_empty());
+        let asset = self.prop_assets.resolve(path.as_deref().unwrap_or(model))?;
+        let sources = Self::model_texture_sources(&asset.model, self.quality, &mut self.textures);
+        self.prepare_runtime_sources(&sources)?;
         let Some(level) = self.installed_level.as_ref() else {
             return Err("no level is installed; a runtime character has no placement".to_string());
         };
@@ -3542,6 +4003,16 @@ impl WgpuRenderer {
                     .character_texture(self.prop_catalog.assets(), texture_id)
             })
             .transpose()?;
+        if let Some(source) = image.as_ref() {
+            let fitted = Self::fitted_texture_source(
+                source,
+                super::texture::TextureSemantic::BaseColorDisplay,
+                TextureClass::Prop,
+                self.quality,
+                &mut self.textures,
+            );
+            self.prepare_runtime_sources(&[fitted])?;
+        }
         if !self.characters.set_runtime_character_texture(id, image) {
             return Err(format!("Unknown runtime character `{id}`"));
         }
@@ -3838,6 +4309,7 @@ impl WgpuRenderer {
     }
 
     fn upload_characters_gpu(&mut self) {
+        self.refresh_runtime_image_admission();
         if self.check_device_lost() {
             self.world_characters = None;
             return;
@@ -3981,6 +4453,7 @@ impl WgpuRenderer {
             self.active_probe = 0;
         }
         if !self.reflection_targets_match(quality) {
+            self.retire_planar();
             self.reflection_targets = ReflectionTargets::for_quality(
                 &self.device,
                 quality,
@@ -3988,7 +4461,7 @@ impl WgpuRenderer {
             );
         }
         if !quality.draws_planar() {
-            self.reflection_targets.drop_planar();
+            self.retire_planar();
         }
     }
 
@@ -4052,38 +4525,50 @@ impl WgpuRenderer {
         LightmapAtlas::validate_device_limits(&self.device, build.lightmaps.as_deref())
     }
 
-    /// Conservative map GPU charge, including retained old/new overlap and
-    /// 128 MiB per world for dynamic, reflection, decal and staging resources.
-    /// Shared allocations may be charged twice during overlap, deliberately
-    /// preferring safe refusal to dropping live resources.
+    /// Admission covers both live worlds while uploads are staged. Drawable
+    /// attachments and the serialized transfer window are shared, not per-world.
     pub fn admit_prepared(
         &mut self,
         loaded: &LoadedLevel,
         build: &Arc<LevelBuild>,
         assets: &crate::engine::props::PropAssets,
         world_bytes: usize,
+        decal_bytes: u64,
     ) -> Result<(), crate::engine::resources::MapAdmissionError> {
-        let charge_quality = self.graphics_requested.quality;
-        let next = Self::map_gpu_charge(
+        let mut plan = Self::map_gpu_plan(
             loaded,
             build,
             assets,
             world_bytes,
-            charge_quality,
+            self.graphics_requested.quality,
             self.device.limits().max_texture_dimension_2d,
         );
-        let old = self.map_gpu_charge;
+        plan.geometry = plan.geometry.saturating_add(decal_bytes);
+        let attachments = self.transition_attachment_bytes(self.graphics_requested.quality);
+        let next = plan.peak(attachments);
+        let old = self.resident_world_charge();
         let limit = crate::engine::resources::gpu_budget();
         let total = old.saturating_add(next);
         let cached = self.textures.retained_texel_bytes();
         if total.saturating_add(cached) > limit {
-            // Retire optional cache ownership before admission. Live draw/bind
-            // handles remain valid and are covered by the displayed-map charge.
+            // Release cache ownership only. Draws still hold their textures,
+            // and submitted work retains its native dependencies.
             self.textures.release_profile_textures();
         }
+        logging::info(format!(
+            "[map-budget-plan] geometry={} atlas={} surfaces={} fixtures={} models={} world_reserve={} drawable={} staged_copy={} early_transfer_peak={} source_model_rgba={} total={total}",
+            plan.geometry,
+            plan.atlas,
+            plan.surfaces,
+            plan.fixtures,
+            plan.models,
+            MAP_GPU_WORLD_RESERVE,
+            attachments,
+            plan.transfer,
+            plan.early_transfer_peak,
+            assets.stats().texture_bytes,
+        ));
         if total > limit {
-            // Release cache references only. Current draws retain their handles.
-            self.textures.release_profile_textures();
             return Err(crate::engine::resources::MapAdmissionError {
                 displayed: old,
                 incoming: next,
@@ -4099,14 +4584,7 @@ impl WgpuRenderer {
         Ok(())
     }
 
-    fn map_gpu_charge(
-        loaded: &LoadedLevel,
-        build: &LevelBuild,
-        assets: &crate::engine::props::PropAssets,
-        world_bytes: usize,
-        quality: QualityLevel,
-        device_max_edge: u32,
-    ) -> u64 {
+    fn map_gpu_geometry(build: &LevelBuild, world_bytes: usize) -> (usize, u64) {
         let mesh_bytes = |mesh: &crate::engine::render::LevelMesh| {
             // Reactive architecture can expand its visibility grid; reserve
             // four source vertex payloads while props use exact prepared counts.
@@ -4132,65 +4610,190 @@ impl WgpuRenderer {
                 .saturating_add(mesh_bytes(&state.mesh))
                 .saturating_add(prop_bytes(&state.batches));
         }
+        // An alternate light-state bank can still stage geometry after the
+        // primary textures. Reserve one packed world chunk for that phase.
+        let alternate_copy = build.static_light_off.as_ref().map_or(0, |state| {
+            u64::try_from(mesh_bytes(&state.mesh))
+                .unwrap_or(u64::MAX)
+                .min(65_536 * super::world::WORLD_VERTEX_STRIDE)
+        });
+        (geometry, alternate_copy)
+    }
+
+    fn map_gpu_plan(
+        loaded: &LoadedLevel,
+        build: &LevelBuild,
+        assets: &crate::engine::props::PropAssets,
+        world_bytes: usize,
+        quality: QualityLevel,
+        device_max_edge: u32,
+    ) -> MapGpuPlan {
+        use super::texture::{TextureKey, TextureSemantic, TextureWrap};
+        use crate::engine::materials::{RawImage, TextureOrigin};
+        let (geometry, alternate_copy) = Self::map_gpu_geometry(build, world_bytes);
         let atlas_stats = super::lightmap::upload_stats(build.lightmaps.as_deref());
-        let atlas = atlas_stats.resident_bytes.saturating_add(
+        let atlas_payload = atlas_stats.resident_bytes.saturating_add(
             usize::try_from(super::lightmap::PAIR_LOOKUP_BYTES).unwrap_or(usize::MAX),
         );
-        let charge = |image: &crate::engine::materials::RawImage, class| {
+        let charge = |image: &RawImage, class| {
             let edge = super::texture::texture_edge(image, quality, class, device_max_edge);
             super::texture::ultra_chain_bytes(image, edge)
         };
         let table = &loaded.materials;
-        let mut semantic_counts = vec![(false, false); table.textures().len()];
-        for material in table.entries() {
-            if let Some(uses) = semantic_counts
-                .get_mut(usize::try_from(material.texture_index).unwrap_or(usize::MAX))
-            {
-                uses.0 = true;
+        let semantic_counts = surface_texture_uses(table, build);
+        // Cache identity includes both the full GPU key and the pack lifetime.
+        let mut images = super::texture::PlannedImages::new();
+        let mut add = |key: TextureKey, origin, image: &RawImage| {
+            let class = key.class;
+            match images.entry((key, origin == TextureOrigin::Pack)) {
+                std::collections::hash_map::Entry::Occupied(_) => 0,
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    let bytes = charge(image, class);
+                    let _new = slot.insert(bytes);
+                    bytes
+                }
             }
-            for index in [
-                material.response.normal,
-                material.emission.mask,
-                material.response.fluorescence.mask,
-            ]
-            .into_iter()
-            .flatten()
-            {
-                if let Some(uses) =
-                    semantic_counts.get_mut(usize::try_from(index).unwrap_or(usize::MAX))
-                {
-                    uses.1 = true;
+        };
+        let mut surfaces = 0_u64;
+        for (texture, (color, data)) in table.textures().iter().zip(semantic_counts) {
+            for (used, semantic) in [
+                (color, TextureSemantic::BaseColorDisplay),
+                (data, TextureSemantic::DataLinear),
+            ] {
+                if used {
+                    surfaces = surfaces.saturating_add(add(
+                        TextureKey::new(texture, semantic, quality),
+                        texture.origin,
+                        &texture.image,
+                    ));
                 }
             }
         }
-        let mut staging = 0u64;
-        let resident = table
-            .textures()
-            .iter()
-            .zip(semantic_counts)
-            .map(|(texture, (color, data))| {
-                let bytes = charge(&texture.image, texture.class);
-                if color || data {
-                    staging = staging.max(bytes);
+        let mut fixtures = 0_u64;
+        for sheet in &loaded.light_sheets {
+            fixtures = fixtures.saturating_add(add(
+                TextureKey {
+                    logical: sheet.key.clone(),
+                    semantic: TextureSemantic::BaseColorDisplay,
+                    class: TextureClass::FixtureFace,
+                    level: quality,
+                    wrap: TextureWrap::Clamp,
+                },
+                sheet.origin,
+                &sheet.image,
+            ));
+        }
+
+        let (models, model_keys) =
+            Self::charge_plan_models(loaded, build, assets, quality, &mut add);
+        let pair_copy = u64::from(atlas_stats.page_edge).pow(2).saturating_mul(16);
+        let atlas = u64::try_from(atlas_payload).unwrap_or(u64::MAX);
+        let early_world = u64::try_from(world_bytes).unwrap_or(u64::MAX);
+        // Atlas and primary geometry are staged before the first incoming
+        // texture. Only one write unit owns staging at a time.
+        let early_transfer_peak = MAP_GPU_WORLD_RESERVE
+            .saturating_add(atlas)
+            .saturating_add(pair_copy.max(early_world.saturating_mul(2)));
+        MapGpuPlan {
+            geometry: u64::try_from(geometry).unwrap_or(u64::MAX),
+            atlas,
+            surfaces,
+            fixtures,
+            models,
+            early_transfer_peak,
+            transfer: super::texture::PREPARED_COPY_BYTES
+                .saturating_mul(2)
+                .max(alternate_copy),
+            images,
+            model_keys,
+        }
+    }
+
+    fn charge_plan_models(
+        loaded: &LoadedLevel,
+        build: &LevelBuild,
+        assets: &crate::engine::props::PropAssets,
+        quality: QualityLevel,
+        add: &mut impl FnMut(
+            super::texture::TextureKey,
+            crate::engine::materials::TextureOrigin,
+            &crate::engine::materials::RawImage,
+        ) -> u64,
+    ) -> (u64, ModelImageKeys) {
+        use super::texture::{TextureKey, TextureSemantic, TextureWrap};
+        use crate::engine::materials::{RawImage, TextureOrigin};
+        let mut models = 0_u64;
+        let mut source_keys = std::collections::HashMap::new();
+        let mut add_model = |image: &Arc<RawImage>, semantic, class| {
+            let logical = source_keys.entry(Arc::as_ptr(image)).or_insert_with(|| {
+                (
+                    Arc::downgrade(image),
+                    super::texture::model_image_key(image),
+                )
+            });
+            models = models.saturating_add(add(
+                TextureKey {
+                    logical: logical.1.clone(),
+                    semantic,
+                    class,
+                    level: quality,
+                    wrap: TextureWrap::Clamp,
+                },
+                TextureOrigin::Catalog,
+                image,
+            ));
+        };
+        let mut add_parts = |sheets: &[Arc<RawImage>], parts: &[_]| {
+            charge_model_images(sheets, parts, &mut add_model);
+        };
+        for model in assets.resident_models() {
+            let parts: Vec<_> = model
+                .submeshes
+                .iter()
+                .map(|part| {
+                    (
+                        part.texture,
+                        part.emission.mask,
+                        part.response.fluorescence.mask,
+                    )
+                })
+                .collect();
+            add_parts(&model.textures, &parts);
+        }
+        for batch in build.batches.iter().chain(
+            build
+                .static_light_off
+                .iter()
+                .flat_map(|state| state.batches.iter()),
+        ) {
+            let parts: Vec<_> = batch
+                .submeshes
+                .iter()
+                .map(|part| {
+                    (
+                        part.texture,
+                        part.emission.mask,
+                        part.response.fluorescence.mask,
+                    )
+                })
+                .collect();
+            add_parts(&batch.textures, &parts);
+        }
+        for image in assets.resident_character_images() {
+            add_model(image, TextureSemantic::BaseColorDisplay, TextureClass::Prop);
+        }
+        for definition in &loaded.level.doors {
+            if let Some(door) = crate::engine::render::common::doors::build_door_models(
+                definition,
+                &loaded.materials,
+                loaded.level.door_frame(definition),
+            ) {
+                for image in &door.textures {
+                    add_model(image, TextureSemantic::BaseColorDisplay, TextureClass::Prop);
                 }
-                bytes.saturating_mul(u64::from(color).saturating_add(u64::from(data)))
-            })
-            .chain(
-                loaded
-                    .light_sheets
-                    .iter()
-                    .map(|sheet| charge(&sheet.image, TextureClass::FixtureFace)),
-            )
-            .fold(0_u64, u64::saturating_add);
-        let image_charge = resident.saturating_add(staging).saturating_add(
-            u64::try_from(assets.stats().texture_bytes)
-                .unwrap_or(u64::MAX)
-                .saturating_mul(3),
-        );
-        u64::try_from(geometry.saturating_add(atlas))
-            .unwrap_or(u64::MAX)
-            .saturating_add(image_charge)
-            .saturating_add(128 * 1024 * 1024)
+            }
+        }
+        (models, source_keys.into_values().collect())
     }
 
     pub fn install_prepared(
@@ -4204,7 +4807,10 @@ impl WgpuRenderer {
         if self.check_device_lost() {
             return;
         }
+        self.cancel_prepared_install();
+        self.cancel_runtime_dynamic();
         let mut textures = self.textures.clone();
+        textures.finish_install_plan();
         if self.graphics_requested.quality == self.installed_quality {
             textures.begin_level();
         } else {
@@ -4216,6 +4822,7 @@ impl WgpuRenderer {
         );
         self.prepared_install = Some(PreparedInstall {
             loaded: loaded.clone(),
+            surface_texture_uses: surface_texture_uses(&loaded.materials, &build),
             build,
             assets,
             characters,
@@ -4226,7 +4833,6 @@ impl WgpuRenderer {
             blacklights,
             uv_transport: None,
             transport_prepared: false,
-            upload_complete: std::collections::VecDeque::new(),
             atlas: None,
             atlas_cursor: None,
             fixture_sheets: Vec::new(),
@@ -4234,13 +4840,19 @@ impl WgpuRenderer {
             world_upload: None,
             texture_cursor: 0,
             auxiliary_texture_budget: super::texture::AuxiliaryTextureBudget::new(
-                self.map_gpu_charge,
+                self.resident_world_charge()
+                    .saturating_add(super::texture::PREPARED_COPY_BYTES),
             ),
+            incoming_peak: 0,
+            dynamic: None,
+            incoming_resident: None,
             texture_job: None,
             texture_ready: std::collections::VecDeque::new(),
             texture_batch_end: 0,
             upload_error: None,
             auxiliary_sources: None,
+            commit_images: Vec::new(),
+            auxiliary_images: std::collections::HashSet::new(),
             sky_plan: super::sky::SkyPlan::new(
                 loaded.catalog.assets(),
                 crate::engine::assets::resolve_asset_root().as_deref(),
@@ -4279,16 +4891,33 @@ impl WgpuRenderer {
         decals: super::decals::DecalUpload,
         alternate_decals: Option<super::decals::DecalUpload>,
     ) {
+        let quality = self.graphics_requested.quality;
+        let attachments = self.transition_attachment_bytes(quality);
+        let resident = self.resident_world_charge();
         if let Some(pending) = &mut self.prepared_install {
-            pending.auxiliary_texture_budget.base =
-                self.map_gpu_charge.saturating_add(Self::map_gpu_charge(
-                    &pending.loaded,
-                    &pending.build,
-                    &pending.assets,
-                    geometry.geometry_bytes(),
-                    pending.graphics.quality,
-                    self.device.limits().max_texture_dimension_2d,
-                ));
+            let mut plan = Self::map_gpu_plan(
+                &pending.loaded,
+                &pending.build,
+                &pending.assets,
+                geometry.geometry_bytes(),
+                pending.graphics.quality,
+                self.device.limits().max_texture_dimension_2d,
+            );
+            plan.geometry = plan
+                .geometry
+                .saturating_add(decals.geometry_bytes())
+                .saturating_add(
+                    alternate_decals
+                        .as_ref()
+                        .map_or(0, super::decals::DecalUpload::geometry_bytes),
+                );
+            pending.incoming_peak = plan.peak(0);
+            pending.incoming_resident = Some(plan.resident());
+            pending.textures.begin_install_plan(plan.images);
+            pending.textures.remember_plan_keys(plan.model_keys);
+            pending.auxiliary_texture_budget.base = resident
+                .saturating_add(pending.incoming_peak)
+                .saturating_add(attachments);
             pending.decal_upload = Some(decals);
             pending.static_decal_upload = alternate_decals;
             pending.world_upload = Some(geometry);
@@ -4319,9 +4948,17 @@ impl WgpuRenderer {
     }
 
     pub fn cancel_prepared_install(&mut self) {
-        self.prepared_install = None;
-        #[cfg(feature = "visual-diagnostics")]
-        self.trace_gpu_resources("install-cancelled");
+        if let Some(pending) = self.prepared_install.take() {
+            self.retire_prepared_dynamic(&pending);
+            #[cfg(feature = "visual-diagnostics")]
+            self.trace_gpu_resources("install-cancelled");
+        }
+    }
+
+    fn retire_prepared_dynamic(&mut self, pending: &PreparedInstall) {
+        if let Some(dynamic) = &pending.dynamic {
+            self.retire_dynamic_bytes(dynamic.geometry.allocated_bytes());
+        }
     }
 
     /// Installs a world whose reflection probes were captured by the compiler.
@@ -4346,7 +4983,7 @@ impl WgpuRenderer {
     }
 
     /// Spend a short CPU slice on ready upload work before presenting again.
-    /// Every unit still uses the two-submission GPU window; pending mip workers
+    /// Every unit uses the serialized GPU transfer window; pending mip workers
     /// and fences yield immediately, and commit waits for all queued writes.
     pub fn advance_prepared_install(&mut self) -> Result<bool, String> {
         let started = std::time::Instant::now();
@@ -4367,13 +5004,58 @@ impl WgpuRenderer {
         Ok(false)
     }
 
+    // Keep the queue fence on the renderer, not on a cancelable request.
+    // A new request (including unload-and-retry) must wait for old uploads
+    // and draws to release their submitted resources before reusing the window.
+    fn fence_upload(&mut self) {
+        self.track_upload(false);
+    }
+
+    fn track_upload(&mut self, stripe: bool) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let complete = Arc::new(AtomicBool::new(false));
+        let completed = Arc::clone(&complete);
+        if !stripe && self.queue.submit([]).is_none() {
+            self.mark_fatal("Cannot submit the GPU retirement fence".into());
+            return;
+        }
+        self.queue
+            .on_submitted_work_done(move || completed.store(true, Ordering::Release));
+        self.upload_complete = Some(complete);
+        self.striped_submissions = if stripe {
+            self.striped_submissions.saturating_add(1)
+        } else {
+            0
+        };
+    }
+
+    fn upload_window_available(&mut self) -> Result<bool, String> {
+        let Some(complete) = self.upload_complete.as_ref() else {
+            return Ok(true);
+        };
+        poll_offline_capture(&self.device, wgpu::wgt::PollType::Poll)
+            .map_err(|error| format!("Cannot complete prepared uploads: {error}"))?;
+        if complete.load(std::sync::atomic::Ordering::Acquire) {
+            self.upload_complete = None;
+            self.retiring_frozen_bytes = 0;
+            self.retiring_planar_bytes = 0;
+            self.retiring_dynamic_bytes = 0;
+            self.retiring_runtime_dynamic_copy = false;
+            self.tool_geometry_transfer_bytes = 0;
+            self.striped_submissions = 0;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
     fn advance_prepared_unit(&mut self) -> Result<UploadStep, String> {
         self.check_upload_device()?;
         let Some(mut pending) = self.prepared_install.take() else {
             return Ok(UploadStep::Waiting);
         };
         let offline = self.surface.is_none();
-        let available = match pending.upload_window_available(&self.device, offline) {
+        let available = match self.upload_window_available() {
             Ok(ready) => ready,
             Err(error) => {
                 if offline {
@@ -4385,11 +5067,45 @@ impl WgpuRenderer {
         };
         // Polling outstanding submissions can deliver the device-loss callback.
         self.check_upload_device()?;
-        if !available {
+        let next_is_strip = match pending.phase {
+            UploadPhase::Textures | UploadPhase::Auxiliary => !pending.texture_ready.is_empty(),
+            UploadPhase::Props => pending
+                .props
+                .as_ref()
+                .is_some_and(PropUpload::has_prepared_strip),
+            UploadPhase::StaticProps => pending
+                .static_upload
+                .as_ref()
+                .and_then(|bank| bank.props.as_ref())
+                .is_some_and(PropUpload::has_prepared_strip),
+            UploadPhase::Decals => pending
+                .decal_upload
+                .as_ref()
+                .is_some_and(super::decals::DecalUpload::has_prepared_strip),
+            UploadPhase::StaticDecals => pending
+                .static_decal_upload
+                .as_ref()
+                .is_some_and(super::decals::DecalUpload::has_prepared_strip),
+            UploadPhase::Transport
+            | UploadPhase::Atlas
+            | UploadPhase::World
+            | UploadPhase::Materials
+            | UploadPhase::StaticWorld
+            | UploadPhase::StaticTextures
+            | UploadPhase::StaticMaterials
+            | UploadPhase::Caustics
+            | UploadPhase::Dynamic
+            | UploadPhase::Commit => false,
+        };
+        if !(available || self.striped_submissions == 1 && next_is_strip) {
             self.prepared_install = Some(pending);
             return Ok(UploadStep::Waiting);
         }
         if matches!(pending.phase, UploadPhase::Commit) {
+            if let Err(error) = self.verify_prepared_install(&pending) {
+                self.retire_prepared_dynamic(&pending);
+                return Err(error);
+            }
             if offline {
                 let device = self.device.clone();
                 let device_lost = Arc::clone(&self.device_lost);
@@ -4400,9 +5116,14 @@ impl WgpuRenderer {
             } else {
                 self.commit_prepared_install(pending)?;
             }
+            self.fence_upload();
             return Ok(UploadStep::Committed);
         }
-        self.upload_ready_unit(&mut pending)?;
+        if let Err(error) = self.upload_ready_unit(&mut pending) {
+            self.retire_prepared_dynamic(&pending);
+            return Err(error);
+        }
+        self.check_upload_device()?;
         self.prepared_install = Some(pending);
         #[cfg(feature = "visual-diagnostics")]
         self.trace_gpu_resources("install-upload");
@@ -4434,6 +5155,7 @@ impl WgpuRenderer {
             | UploadPhase::StaticDecals
             | UploadPhase::Caustics
             | UploadPhase::Decals
+            | UploadPhase::Dynamic
             | UploadPhase::Commit => true,
         };
         let upload_started =
@@ -4442,7 +5164,7 @@ impl WgpuRenderer {
         // The pinned native wgpu implementation pops thread-local scopes
         // immediately. Finish them before presenting or entering another
         // upload unit, including the queue submit for the atlas writes.
-        let atlas_errors = (phase == UploadPhase::Atlas).then(|| {
+        let upload_errors = uploaded.then(|| {
             (
                 self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory),
                 self.device.push_error_scope(wgpu::ErrorFilter::Validation),
@@ -4481,27 +5203,32 @@ impl WgpuRenderer {
         }
         // A final transaction fence covers builder completion and every queued
         // write, including the last slice whose builder has just been consumed.
-        uploaded |=
-            matches!(pending.phase, UploadPhase::Commit) || phase.completes_bank(pending.phase);
+        uploaded |= matches!(pending.phase, UploadPhase::Dynamic | UploadPhase::Commit)
+            || phase.completes_bank(pending.phase);
         if let Some(started) = upload_started {
             logging::info(format!(
                 "[loading-upload] phase={phase:?} ms={:.3}",
                 started.elapsed().as_secs_f64() * 1_000.0_f64
             ));
         }
-        if uploaded && pending.upload_error.is_none() {
-            pending.fence_upload(&self.queue);
+        let stripe = pending.textures.take_strip_submission();
+        if stripe || uploaded || pending.upload_error.is_some() {
+            self.track_upload(stripe);
         }
-        if let Some((out_of_memory, validation)) = atlas_errors {
+        if let Some((out_of_memory, validation)) = upload_errors {
             let invalid = pollster::block_on(validation.pop());
             let exhausted = pollster::block_on(out_of_memory.pop());
             if let Some(error) = invalid.or(exhausted) {
                 return Err(format!(
-                    "Cannot upload the prepared lightmap atlas: {error}"
+                    "Cannot upload the prepared map ({phase:?}): {error}"
                 ));
             }
         }
-        if let Some(error) = pending.upload_error.take() {
+        if let Some(error) = pending
+            .upload_error
+            .take()
+            .or_else(|| pending.textures.take_install_error())
+        {
             return Err(error);
         }
         Ok(())
@@ -4511,6 +5238,10 @@ impl WgpuRenderer {
         match pending.phase {
             UploadPhase::Transport => {
                 pending.prepare_transport();
+                match self.plan_prepared_dynamic(pending) {
+                    Ok(geometry) => pending.dynamic = Some(geometry),
+                    Err(error) => pending.upload_error = Some(error),
+                }
                 pending.phase = UploadPhase::Atlas;
             }
             UploadPhase::Atlas => {
@@ -4579,6 +5310,15 @@ impl WgpuRenderer {
                 pending.phase = UploadPhase::Decals;
             }
             UploadPhase::Decals => self.upload_decal_step(pending),
+            UploadPhase::Dynamic => {
+                if let Some(dynamic) = pending.dynamic.as_mut() {
+                    match dynamic.geometry.advance(&self.device, &self.queue) {
+                        Err(error) => pending.upload_error = Some(error.to_string()),
+                        Ok(_) if dynamic.geometry.ready() => pending.phase = UploadPhase::Commit,
+                        Ok(_) => {}
+                    }
+                }
+            }
             UploadPhase::Commit => {}
         }
     }
@@ -4616,12 +5356,22 @@ impl WgpuRenderer {
     }
 
     fn advance_texture_job(&self, pending: &mut PreparedInstall) -> bool {
-        if let Some(image) = pending.texture_ready.pop_front() {
-            if image.key().class == TextureClass::Sky
-                && let Err(error) = pending.auxiliary_texture_budget.check(&image, false)
+        if let Some(mut image) = pending.texture_ready.pop_front() {
+            if (image.key().class == TextureClass::Sky
+                || pending.auxiliary_images.contains(image.key()))
+                && let Err(error) = pending.auxiliary_texture_budget.check(&image)
             {
                 pending.upload_error = Some(error);
                 return true;
+            }
+            if image.key().class == TextureClass::Sky
+                || pending.auxiliary_images.contains(image.key())
+            {
+                pending.textures.allow_auxiliary(
+                    image.key(),
+                    image.origin(),
+                    image.resident_bytes(),
+                );
             }
             let hold_key = (matches!(pending.phase, UploadPhase::Auxiliary)
                 && pending.item_sheets.is_some()
@@ -4629,10 +5379,21 @@ impl WgpuRenderer {
                     .model_source_address()
                     .is_some_and(|address| pending.item_image_ids.contains(&address)))
             .then(|| image.key().clone());
-            pending.texture_outcome =
-                pending
-                    .textures
-                    .install_prepared_image(&self.device, &self.queue, image);
+            match pending
+                .textures
+                .install_prepared_image(&self.device, &self.queue, &mut image)
+            {
+                Ok(Some(outcome)) => pending.texture_outcome = outcome,
+                Ok(None) => {
+                    pending.texture_outcome = super::texture::CacheOutcome::Uploaded;
+                    pending.texture_ready.push_front(image);
+                    return true;
+                }
+                Err(error) => {
+                    pending.upload_error = Some(error);
+                    return true;
+                }
+            }
             if let Some(holds) = pending.item_sheets.as_mut()
                 && let Some(texture) = hold_key
                     .as_ref()
@@ -4680,25 +5441,16 @@ impl WgpuRenderer {
         {
             let mut requests = Vec::with_capacity(batch.saturating_mul(2));
             for (offset, texture) in sources.iter().enumerate() {
-                let slot = u32::try_from(pending.texture_cursor.saturating_add(offset))
-                    .unwrap_or(u32::MAX);
-                for semantic in [
-                    super::texture::TextureSemantic::BaseColorDisplay,
-                    super::texture::TextureSemantic::DataLinear,
+                let slot = pending.texture_cursor.saturating_add(offset);
+                let (color, data) = pending
+                    .surface_texture_uses
+                    .get(slot)
+                    .copied()
+                    .unwrap_or_default();
+                for (used, semantic) in [
+                    (color, super::texture::TextureSemantic::BaseColorDisplay),
+                    (data, super::texture::TextureSemantic::DataLinear),
                 ] {
-                    let used = match semantic {
-                        super::texture::TextureSemantic::BaseColorDisplay => table
-                            .entries()
-                            .iter()
-                            .any(|material| material.texture_index == slot),
-                        super::texture::TextureSemantic::DataLinear => {
-                            table.entries().iter().any(|material| {
-                                material.response.normal == Some(slot)
-                                    || material.emission.mask == Some(slot)
-                                    || material.response.fluorescence.mask == Some(slot)
-                            })
-                        }
-                    };
                     if used {
                         requests.push(super::texture::TextureSource {
                             key: super::texture::TextureKey::new(
@@ -4895,25 +5647,127 @@ impl WgpuRenderer {
         self.trace_gpu_resources("install-committed");
     }
 
-    fn charge_prepared_world(
-        &mut self,
-        loaded: &LoadedLevel,
-        build: &LevelBuild,
-        assets: &crate::engine::props::PropAssets,
-        world: &WgpuWorldGeometry,
-    ) {
-        let geometry_stats = world.stats();
-        let charge_quality = self.graphics_requested.quality;
-        self.map_gpu_charge = Self::map_gpu_charge(
-            loaded,
-            build,
-            assets,
-            geometry_stats
-                .vertex_bytes
-                .saturating_add(geometry_stats.index_bytes),
-            charge_quality,
-            self.device.limits().max_texture_dimension_2d,
+    fn prepare_level_dynamic(&self, pending: &mut PreparedInstall) -> LevelDynamic {
+        let level = &pending.loaded.level;
+        let mut scene = self.dynamic.replacement();
+        scene.enable_water_interactions(!level.water.is_empty());
+        let door_sources = Self::prepare_door_sources(level, &pending.loaded.materials);
+        let mut door_objects = Vec::new();
+        Self::spawn_level_doors(&mut scene, &door_sources, &mut door_objects);
+        let mut elevators = crate::engine::render::common::elevators::Draws::default();
+        if !level.elevators.is_empty() {
+            let fallback = if pending.uv_transport.is_none() {
+                crate::engine::render::common::light_transport::build_surface_scene(
+                    level,
+                    &pending.build.mesh,
+                    &pending.build.batches,
+                    &pending.loaded.materials,
+                )
+            } else {
+                None
+            };
+            elevators.prepare(
+                &pending.loaded.catalog,
+                &mut pending.assets,
+                level,
+                pending.uv_transport.as_deref().or(fallback.as_deref()),
+            );
+            let state: Vec<_> = level
+                .elevators
+                .iter()
+                .map(crate::engine::elevator::Elevator::new)
+                .collect();
+            let _spawned = elevators.sync(&mut scene, &state);
+        }
+        let mut panels = crate::engine::render::common::electrical_panels::Draws::default();
+        let _spawned = panels.sync(
+            &mut scene,
+            &mut pending.assets,
+            &crate::engine::electrical_panel::Panel::resolve(level),
         );
+        LevelDynamic {
+            scene,
+            door_sources,
+            door_objects,
+            elevators,
+            panels,
+        }
+    }
+
+    fn plan_prepared_dynamic(
+        &self,
+        pending: &mut PreparedInstall,
+    ) -> Result<PreparedDynamic, String> {
+        let preserve = pending.preserve_playback
+            && self.level_id.as_deref() == Some(pending.loaded.level.id.as_str());
+        let new_level = (!preserve).then(|| self.prepare_level_dynamic(pending));
+        let scene = new_level
+            .as_ref()
+            .map_or(&self.dynamic, |incoming| &incoming.scene);
+        let reuse = if preserve {
+            self.world_dynamic.as_ref()
+        } else {
+            None
+        };
+        let mut geometry =
+            GeometryUpload::plan(scene, reuse, self.device.limits().max_buffer_size)?;
+        if let Some(gpu) = reuse {
+            // Rebind against new world resources without copying the same mesh.
+            geometry.inherit_buffers(gpu);
+        }
+        if pending.incoming_resident.is_none() {
+            // The headless compiler can enter without supplying prepared geometry.
+            let world = pending.world_upload.get_or_insert_with(|| {
+                super::world::WorldUpload::new(
+                    &pending.build.mesh,
+                    &pending.materials,
+                    self.editor_ui,
+                )
+            });
+            let plan = Self::map_gpu_plan(
+                &pending.loaded,
+                &pending.build,
+                &pending.assets,
+                world.geometry_bytes(),
+                pending.graphics.quality,
+                self.device.limits().max_texture_dimension_2d,
+            );
+            pending.incoming_peak = plan.peak(0);
+            pending.incoming_resident = Some(plan.resident());
+            pending.auxiliary_texture_budget.base = self
+                .resident_world_charge()
+                .saturating_add(pending.incoming_peak)
+                .saturating_add(self.transition_attachment_bytes(pending.graphics.quality));
+        }
+        let destination = geometry.destination_bytes();
+        let excess = destination.saturating_sub(DYNAMIC_RESERVE);
+        // The staged geometry phase shares the existing transfer window. No
+        // texture/prop copy can overlap it, and its own batches are <= 2 MiB.
+        pending.incoming_peak = pending.incoming_peak.saturating_add(excess);
+        pending.auxiliary_texture_budget.base =
+            pending.auxiliary_texture_budget.base.saturating_add(excess);
+        let total = self
+            .resident_world_charge()
+            .saturating_add(pending.incoming_peak)
+            .saturating_add(self.transition_attachment_bytes(pending.graphics.quality));
+        let limit = crate::engine::resources::gpu_budget();
+        logging::info(format!(
+            "[map-budget-dynamic] live={} retiring={} destination={destination} allowance={DYNAMIC_RESERVE} additional={excess} transfer_window={} total={total} limit={limit}",
+            self.world_dynamic
+                .as_ref()
+                .map_or(0, WgpuDynamic::geometry_bytes),
+            self.retiring_dynamic_bytes,
+            super::texture::PREPARED_COPY_BYTES,
+        ));
+        if total > limit {
+            return Err(format!(
+                "Prepared dynamic geometry exceeds the map GPU budget ({total} > {limit} charged bytes); active world preserved"
+            ));
+        }
+        Ok(PreparedDynamic {
+            level: new_level,
+            geometry,
+        })
     }
 
     fn inherit_playback(
@@ -4929,105 +5783,117 @@ impl WgpuRenderer {
         inherit
     }
 
-    fn commit_prepared_install(&mut self, pending: PreparedInstall) -> Result<(), String> {
+    fn verify_prepared_install(&self, pending: &PreparedInstall) -> Result<(), String> {
         pending.verify_atlas()?;
-        let PreparedInstall {
-            loaded,
-            build,
-            assets,
-            mut characters,
-            preserve_playback,
-            textures,
-            graphics,
-            atlas,
-            fixture_sheets,
-            world,
-            world_textures,
-            world_materials,
-            props,
-            probes,
-            precompiled_probes,
-            prepared_caustics,
-            uploaded_caustics,
-            uploaded_decals,
-            decal_upload: _,
-            static_decal_upload: _,
-            uploaded_static_bank,
-            blacklights,
-            uv_transport,
-            materials: _,
-            transport_prepared: _,
-            upload_complete: _,
-            atlas_cursor: _,
-            world_upload: _,
-            texture_cursor: _,
-            auxiliary_texture_budget,
-            texture_job: _,
-            texture_ready: _,
-            texture_batch_end: _,
-            upload_error: _,
-            auxiliary_sources: _,
-            sky_plan: _,
-            sky_cursor: _,
-            uploaded_sky,
-            item_sheets,
-            item_image_ids: _,
-            texture_outcome: _,
-            prop_cursor: _,
-            phase: _,
-            static_upload: _,
-            static_geometry: _,
-        } = pending;
+        let Some(dynamic) = &pending.dynamic else {
+            return Err("Missing prepared dynamic geometry; active world preserved".into());
+        };
+        let scene = dynamic
+            .level
+            .as_ref()
+            .map_or(&self.dynamic, |level| &level.scene);
+        let preserve = pending.preserve_playback
+            && self.level_id.as_deref() == Some(pending.loaded.level.id.as_str());
+        if preserve == dynamic.level.is_some()
+            || !dynamic.geometry.matches(scene)
+            || !dynamic.geometry.has_ready_buffers(None)
+        {
+            return Err(
+                "Dynamic membership changed during preparation; active world preserved".into(),
+            );
+        }
+        if pending.world.is_none()
+            || pending.world_textures.is_none()
+            || pending.world_materials.is_none()
+            || pending.props.is_none()
+            || pending.atlas.is_none()
+            || pending.incoming_resident.is_none()
+        {
+            return Err("Incomplete GPU level preparation; active world preserved".into());
+        }
+        for source in &pending.commit_images {
+            if !pending
+                .textures
+                .upload_is_cached(&source.key, source.origin)
+            {
+                return Err(format!(
+                    "Commit image {} is not resident; active world preserved",
+                    source.key.logical
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn commit_prepared_install(&mut self, mut pending: PreparedInstall) -> Result<(), String> {
         let (
+            Some(prepared_dynamic),
             Some(prepared_atlas),
             Some(prepared_world),
             Some(prepared_textures),
             Some(prepared_materials),
             Some(prepared_props),
-        ) = (atlas, world, world_textures, world_materials, props)
+            Some(resident_bytes),
+        ) = (
+            pending.dynamic.take(),
+            pending.atlas.take(),
+            pending.world.take(),
+            pending.world_textures.take(),
+            pending.world_materials.take(),
+            pending.props.take(),
+            pending.incoming_resident,
+        )
         else {
-            return Err("Incomplete GPU level preparation".into());
+            return Err("Incomplete GPU level preparation; active world preserved".into());
         };
-        let inherit_playback = self.inherit_playback(&loaded, preserve_playback, &mut characters);
+        let inherit_playback = self.inherit_playback(
+            &pending.loaded,
+            pending.preserve_playback,
+            &mut pending.characters,
+        );
         let animation_seconds = self.animation_seconds;
-        self.charge_prepared_world(&loaded, &build, &assets, &prepared_world);
-        self.map_gpu_charge = self
-            .map_gpu_charge
-            .saturating_add(auxiliary_texture_budget.resident);
-        self.prop_catalog = loaded.catalog.as_ref().clone();
-        self.prop_assets = assets;
-        self.textures = textures;
+        self.map_gpu_charge =
+            resident_bytes.saturating_add(pending.auxiliary_texture_budget.resident);
+        self.prop_catalog = pending.loaded.catalog.as_ref().clone();
+        self.prop_assets = pending.assets;
+        self.textures = pending.textures;
+        self.textures.begin_runtime();
+        let graphics = pending.graphics;
         self.installed_quality = graphics.quality;
         self.quality = graphics.quality;
         self.lighting_quality = graphics.lighting_quality;
         let uploaded = UploadedLevel {
-            sky: uploaded_sky,
-            fixture_sheets,
+            sky: pending.uploaded_sky,
+            fixture_sheets: pending.fixture_sheets,
             world: prepared_world,
             world_textures: prepared_textures,
             world_materials: prepared_materials,
             props: prepared_props.finish(),
-            caustics: uploaded_caustics,
-            decals: uploaded_decals,
-            static_bank: uploaded_static_bank,
+            caustics: pending.uploaded_caustics,
+            decals: pending.uploaded_decals,
+            static_bank: pending.uploaded_static_bank,
         };
-        self.blacklights = blacklights;
-        self.dynamic_transport = uv_transport;
+        self.blacklights = pending.blacklights;
+        self.dynamic_transport = pending.uv_transport;
+        self.publishing_world = true;
         let installed_build = self.install_level_prepared(
-            &loaded,
-            build,
+            &pending.loaded,
+            pending.build,
             graphics.reflections,
             inherit_playback,
             prepared_atlas,
             std::time::Instant::now(),
-            Some((characters, uploaded)),
-            precompiled_probes.then_some(probes),
-            prepared_caustics,
+            Some((pending.characters, uploaded)),
+            pending.precompiled_probes.then_some(pending.probes),
+            pending.prepared_caustics,
+            prepared_dynamic,
         );
         if inherit_playback {
             self.animation_seconds = animation_seconds;
         }
-        self.runtime_item_sheets = item_sheets.unwrap_or_default();
+        self.publishing_world = false;
+        self.release_runtime_item_sheets = false;
+        self.runtime_item_sheets = pending.item_sheets.unwrap_or_default();
         self.publish_prepared_graphics(installed_build, graphics);
         Ok(())
     }
@@ -5051,6 +5917,7 @@ impl WgpuRenderer {
         prepared: Option<(CharacterScene, UploadedLevel)>,
         precompiled_probes: Option<crate::engine::package::world::ProbeCaptures>,
         prepared_caustics: Option<super::caustics::PreparedCaustics>,
+        mut prepared_dynamic: PreparedDynamic,
     ) -> Arc<LevelBuild> {
         let trace_install = std::env::var_os("PLACES_LOAD_TRACE").is_some();
         let mut install_step = std::time::Instant::now();
@@ -5310,7 +6177,7 @@ impl WgpuRenderer {
         // neutral scene is level content too: a graphics rebuild keeps its
         // objects, while a reload starts from the newly installed definition,
         // including when its id matches the previous version.
-        if level_changed {
+        if let Some(level) = prepared_dynamic.level.take() {
             self.clear_blood();
             self.contact_floors.clear();
             self.pistol_static_targets =
@@ -5319,7 +6186,11 @@ impl WgpuRenderer {
                     &self.prop_catalog,
                     &mut self.prop_assets,
                 );
-            self.dynamic.clear_all();
+            self.dynamic = level.scene;
+            self.door_sources = level.door_sources;
+            self.door_objects = level.door_objects;
+            self.elevator_draws = level.elevators;
+            self.electrical_panel_draws = level.panels;
             self.dynamic_visibility =
                 crate::engine::render::common::dynamic_visibility::DynamicVisibility::new();
             self.dynamic_visibility_error = None;
@@ -5335,32 +6206,17 @@ impl WgpuRenderer {
             // placed prop's.
             self.reset_refraction();
             self.water_interactions.install(&loaded.level);
-            self.dynamic
-                .enable_water_interactions(!loaded.level.water.is_empty());
             self.installed_level = Some(loaded.level.clone());
-            // The door models need the resolved material table, which is only
-            // in scope here; they are kept for `spawn_doors`, which re-runs
-            // whenever the neutral scene is wiped (a demo respawn).
-            self.prepare_door_sources(&loaded.level, &loaded.materials);
             // The effect emitters resolve through the same table: their images,
             // tiling and opacity are level-scoped, so they are built here and
             // dropped at the next level change.
             self.effects = EffectScene::build(&loaded.level, &loaded.materials);
         }
         mark("dynamic-sources");
-        self.spawn_doors();
-        if level_changed {
-            let elevators: Vec<_> = loaded
-                .level
-                .elevators
-                .iter()
-                .map(crate::engine::elevator::Elevator::new)
-                .collect();
-            self.sync_elevators(&elevators);
-            self.electrical_panel_draws.clear();
-            self.sync_electrical_panels(&crate::engine::electrical_panel::Panel::resolve(
-                &loaded.level,
-            ));
+        if let Some(old) = self.world_dynamic.take() {
+            let bytes = prepared_dynamic.geometry.retiring_bytes(&old);
+            drop(old);
+            self.retire_dynamic_bytes(bytes);
         }
         let _update_stats = self.refresh_dynamic_lighting(0.0);
         if let Some(lighting) = self.dynamic_lighting.as_ref() {
@@ -5375,7 +6231,6 @@ impl WgpuRenderer {
             );
         }
         mark("dynamic-lighting");
-        self.world_dynamic = None;
         // The previous level's (or previous quality's) character GPU state is
         // dropped before the probe bake so the bake cannot draw stale
         // characters; `upload_characters_gpu` rebuilds it after the probes.
@@ -5494,8 +6349,8 @@ impl WgpuRenderer {
         // against the new level resources so no draw references a stale
         // resource.
         mark("characters");
-        self.world_dynamic = None;
-        self.upload_dynamic();
+        self.runtime_dynamic_dirty = false;
+        self.publish_dynamic(prepared_dynamic.geometry, false);
         // The effect scene rides the same lifecycle: its GPU buffers and
         // sheets are rebuilt against the resources just installed, while the
         // neutral emitters survive a quality rebuild of the same level.
@@ -6271,9 +7126,31 @@ impl WgpuRenderer {
     ///
     /// The gate applies at the next frame's post settings; the AA target is
     /// allocated on demand and no world resource is rebuilt.
-    pub const fn set_anti_aliasing(&mut self, enabled: AntiAliasing) {
-        self.anti_aliasing_requested = enabled;
-        self.graphics_requested.anti_aliasing = enabled;
+    pub const fn anti_aliasing(&self) -> AntiAliasing {
+        self.anti_aliasing_requested
+    }
+
+    pub fn try_set_anti_aliasing(
+        &mut self,
+        mode: AntiAliasing,
+        drawable: DrawableSize,
+    ) -> Result<(), String> {
+        if mode != self.anti_aliasing_requested {
+            // A minimized drawable cannot prove a prospective mode will fit.
+            let size = if drawable.is_empty() {
+                self.drawable_size
+            } else {
+                drawable
+            };
+            if size.is_empty() {
+                return Err("Restore the window before changing anti-aliasing".into());
+            }
+            self.check_attachment_admission(size, mode)
+                .map_err(|error| format!("Could not change anti-aliasing to {mode:?}: {error}"))?;
+            self.anti_aliasing_requested = mode;
+            self.graphics_requested.anti_aliasing = mode;
+        }
+        Ok(())
     }
 
     /// Records the requested Lightmaps quality.
@@ -6368,15 +7245,39 @@ impl WgpuRenderer {
     /// one clip-space correction.
     /// Retains exactly the last presented game view, independently of world uploads.
     pub fn freeze_transition(&mut self) {
-        if self.frozen_transition.is_none() {
-            self.frozen_transition = self
-                .post
-                .as_ref()
-                .and_then(|post| post.freeze(&self.device, &self.queue));
+        if self.frozen_transition.is_none()
+            && self.retiring_frozen_bytes == 0
+            && let Some(post) = self.post.as_ref()
+            && let Some(size) = post.presented_size()
+        {
+            let extra = super::postprocess::target_bytes(size, PRESENTED_FORMAT);
+            let incoming = self.prepared_install.as_ref().map_or(0, |pending| {
+                pending
+                    .incoming_peak
+                    .saturating_add(pending.auxiliary_texture_budget.resident)
+            });
+            if self
+                .resident_world_charge()
+                .saturating_add(incoming)
+                .saturating_add(post.attachment_bytes())
+                .saturating_add(self.retained_tool_depth_bytes())
+                .saturating_add(extra)
+                <= crate::engine::resources::gpu_budget()
+            {
+                self.frozen_transition = post.freeze(&self.device, &self.queue);
+            } else {
+                logging::info(
+                    "[map-budget] retaining the normal transition without an extra frozen-frame allocation",
+                );
+            }
         }
     }
     pub fn end_transition(&mut self) {
-        self.frozen_transition = None;
+        if let Some(frame) = self.frozen_transition.take() {
+            self.retiring_frozen_bytes = frame.bytes;
+            drop(frame);
+            self.fence_upload();
+        }
     }
     #[must_use]
     pub const fn transition_frozen(&self) -> bool {
@@ -6450,18 +7351,8 @@ impl WgpuRenderer {
         if let Some(props) = self.world_props.as_mut() {
             props.update_animations(&self.queue, emission_seconds);
         }
-        // The planar target follows the render size; a recreate invalidates the
-        // environment binding that references it.
-        if self.reflections.planar_wanted()
-            && self
-                .reflection_targets
-                .ensure_planar(&self.device, planar_size_for(self.drawable_size))
-        {
-            self.refresh_environment();
-        }
-        // At most one mirror plane per frame: the nearest one whose reflective
-        // geometry survived the frustum test.
-        let plane_index = if self.reflections.planar_wanted() {
+        // A mirror needs a target only when its plane is visible.
+        let mut plane_index = if self.reflections.planar_wanted() {
             nearest_visible_reflection_plane(
                 &self.reflections.routing,
                 frame.eye.into(),
@@ -6471,6 +7362,9 @@ impl WgpuRenderer {
         } else {
             None
         };
+        if plane_index.is_some() && !self.prepare_planar_target() {
+            plane_index = None;
+        }
         self.active_plane = plane_index;
         // Pending receiver work survives skipped views. A later visible frame
         // consumes the latest uploaded pose before its first draw. Any active
@@ -6569,6 +7463,9 @@ impl WgpuRenderer {
             let _update_stats = environment.update(&self.queue, &view_uniform);
         }
         let offscreen = self.ensure_post_targets();
+        if !offscreen && self.post.is_some() {
+            return;
+        }
         self.prepare_main_view(&frame, &lights, &environment_template, offscreen);
         if let Some(sky) = self.sky.as_ref()
             && let Some(pipeline) = self.sky_pipeline.as_mut()
@@ -6747,6 +7644,8 @@ impl WgpuRenderer {
         serde_json::json!({
             "active": self.water_active,
             "snapshot_texel_bytes": self.refraction_snapshot.as_ref().map_or(0, super::refraction::Snapshot::bytes),
+            "snapshot_extra_texel_bytes": 0,
+            "snapshot_shares_emissive": self.refraction_snapshot.is_some(),
             "interactions": self.water_interactions.diagnostics(),
         })
     }
@@ -6786,8 +7685,10 @@ impl WgpuRenderer {
             .map(|snapshot| snapshot.size)
             != size
         {
-            self.refraction_snapshot = size.zip(targets).map(|(dimensions, (_, depth))| {
-                refraction::Snapshot::new(&self.device, dimensions, depth)
+            self.refraction_snapshot = size.zip(targets).and_then(|_| {
+                self.post
+                    .as_ref()
+                    .and_then(PostProcess::refraction_snapshot)
             });
         }
         if let (Some(snapshot), Some((_, depth))) = (self.refraction_snapshot.as_mut(), targets) {
@@ -6822,6 +7723,227 @@ impl WgpuRenderer {
         self.refraction_region = region;
     }
 
+    fn live_planar_bytes(&self) -> u64 {
+        self.reflection_targets
+            .planar()
+            .map_or(0, |target| super::reflections::planar_bytes(target.size))
+    }
+
+    fn resident_world_charge(&self) -> u64 {
+        let destination = self
+            .runtime_dynamic
+            .as_ref()
+            .map_or(0, GeometryUpload::destination_bytes);
+        self.world_charge_with_dynamic(destination, 0, self.retiring_runtime_dynamic_copy)
+    }
+
+    fn world_charge_with_dynamic(
+        &self,
+        destination: u64,
+        retiring: u64,
+        retiring_copy: bool,
+    ) -> u64 {
+        let live_dynamic = self.dynamic_resident_bytes().saturating_add(retiring);
+        let transfer = if destination != 0 || retiring_copy {
+            super::texture::PREPARED_COPY_BYTES
+        } else {
+            0
+        };
+        self.map_gpu_charge
+            .saturating_add(self.charge_dynamic_bytes(live_dynamic.saturating_add(destination)))
+            .saturating_add(transfer)
+            .saturating_add(self.tool_geometry_transfer_bytes)
+            .saturating_add(self.textures.runtime_extra_bytes())
+            .saturating_add(
+                self.live_planar_bytes()
+                    .saturating_add(self.retiring_planar_bytes)
+                    .saturating_sub(PLANAR_RESERVE),
+            )
+    }
+
+    fn pending_world_charge(&self) -> u64 {
+        self.prepared_install.as_ref().map_or(0, |pending| {
+            pending
+                .incoming_peak
+                .saturating_add(pending.auxiliary_texture_budget.resident)
+        })
+    }
+
+    fn live_frame_bytes(&self) -> u64 {
+        self.post
+            .as_ref()
+            .map_or(0, PostProcess::attachment_bytes)
+            .saturating_add(self.retained_tool_depth_bytes())
+            .saturating_add(self.retained_frozen_bytes())
+    }
+
+    fn retire_planar(&mut self) {
+        if let Some(target) = self.reflection_targets.take_planar() {
+            self.retiring_planar_bytes = self
+                .retiring_planar_bytes
+                .saturating_add(super::reflections::planar_bytes(target.size));
+            self.active_plane = None;
+            self.refresh_environment(); // Detach the binding that owned the old colour view.
+            drop(target);
+            self.fence_upload();
+        }
+    }
+
+    fn prepare_planar_target(&mut self) -> bool {
+        let size = planar_size_for(self.drawable_size);
+        if let Some(target) = self.reflection_targets.planar() {
+            if target.size == size || self.prepared_install.is_some() {
+                return true;
+            }
+            self.retire_planar();
+            return false;
+        }
+        if self.retiring_planar_bytes != 0 || self.upload_complete.is_some() {
+            match self.upload_window_available() {
+                Ok(true) => {}
+                Ok(false) => return false,
+                Err(error) => {
+                    self.mark_fatal(error);
+                    return false;
+                }
+            }
+        }
+        // Do not spend the incoming world's reserve while a transaction is staged.
+        if self.prepared_install.is_some() {
+            return false;
+        }
+        let bytes = super::reflections::planar_bytes(size);
+        let total = self
+            .resident_world_charge()
+            .saturating_add(self.live_frame_bytes())
+            .saturating_add(bytes.saturating_sub(PLANAR_RESERVE));
+        if total > crate::engine::resources::gpu_budget() {
+            logging::warn_once(
+                format!("planar-gpu-budget:{}x{}", size.width, size.height),
+                format!(
+                    "[map-budget] mirror allocation refused at {}x{}: {total} charged bytes",
+                    size.width, size.height
+                ),
+            );
+            return false;
+        }
+        let _created = self.reflection_targets.ensure_planar(&self.device, size);
+        self.refresh_environment();
+        true
+    }
+
+    fn retained_frozen_bytes(&self) -> u64 {
+        self.frozen_transition
+            .as_ref()
+            .map_or(0, |frame| frame.bytes)
+            .saturating_add(self.retiring_frozen_bytes)
+    }
+
+    fn retained_tool_depth_bytes(&self) -> u64 {
+        self.tool_depth.as_ref().map_or(0, |(size, _)| {
+            super::postprocess::target_bytes(*size, super::surface::DEPTH_FORMAT)
+        })
+    }
+
+    fn planned_tool_depth_bytes(&self, level: QualityLevel) -> u64 {
+        if !self.tool_visible() {
+            return 0;
+        }
+        let size = crate::engine::render::common::framebuffer::scene_target_size(
+            level,
+            self.drawable_size,
+        );
+        super::postprocess::target_bytes(size, super::surface::DEPTH_FORMAT)
+    }
+
+    fn refresh_runtime_image_admission(&mut self) {
+        let base = self
+            .resident_world_charge()
+            .saturating_sub(self.textures.runtime_extra_bytes())
+            .saturating_add(self.transition_attachment_bytes(self.quality))
+            .saturating_add(self.pending_world_charge());
+        let room = crate::engine::resources::gpu_budget().saturating_sub(base);
+        self.textures.set_runtime_extra_limit(
+            room,
+            self.publishing_world || self.prepared_install.is_some(),
+        );
+    }
+
+    fn prepare_runtime_sources(
+        &mut self,
+        sources: &[super::texture::TextureSource],
+    ) -> Result<(), String> {
+        self.refresh_runtime_image_admission();
+        self.upload_runtime_sources(sources)
+    }
+
+    fn prepare_runtime_sources_with_base(
+        &mut self,
+        sources: &[super::texture::TextureSource],
+        base: u64,
+    ) -> Result<(), String> {
+        self.textures.set_runtime_extra_limit(
+            crate::engine::resources::gpu_budget().saturating_sub(base),
+            self.publishing_world,
+        );
+        self.upload_runtime_sources(sources)
+    }
+
+    fn upload_runtime_sources(
+        &mut self,
+        sources: &[super::texture::TextureSource],
+    ) -> Result<(), String> {
+        self.textures
+            .preflight_runtime_sources(sources, self.device.limits().max_texture_dimension_2d)?;
+        for source in sources {
+            let _image = self.textures.get_or_upload_with_key(
+                &self.device,
+                &self.queue,
+                source.key.clone(),
+                &source.image,
+                source.origin,
+            );
+        }
+        Ok(())
+    }
+
+    fn transition_attachment_bytes(&self, incoming: QualityLevel) -> u64 {
+        self.post
+            .as_ref()
+            .map_or(0, |post| {
+                let resident = post
+                    .attachment_bytes()
+                    .saturating_add(self.retained_tool_depth_bytes());
+                let projected = |level| {
+                    post.planned_attachment_bytes(
+                        level,
+                        self.drawable_size,
+                        self.anti_aliasing_requested,
+                    )
+                    .saturating_add(self.planned_tool_depth_bytes(level))
+                };
+                resident
+                    .max(projected(self.quality))
+                    .max(projected(incoming))
+            })
+            .saturating_add(self.retained_frozen_bytes())
+    }
+
+    fn retire_post_targets(&mut self) {
+        self.invalidate_frame();
+        self.tool_depth = None;
+        self.refraction_snapshot = None;
+        self.refraction_region = None;
+        if let Some(pipeline) = self.scene_pipeline.as_mut() {
+            pipeline.bind_refraction(&self.device, None);
+        }
+        if let Some(post) = self.post.as_mut() {
+            post.retire_targets();
+        }
+        self.post_retiring = true;
+        self.fence_upload();
+    }
+
     /// Ensures the offscreen post targets match the drawable and level.
     ///
     /// Returns true when the post chain is ready to draw. A no-op while the
@@ -6830,6 +7952,116 @@ impl WgpuRenderer {
         if self.drawable_size.is_empty() {
             return false;
         }
+        if self.post.is_some() && self.depth.take().is_some() {
+            // Surface fallback depth and the post chain are mutually exclusive.
+            self.depth_size = DrawableSize::new(0, 0);
+            self.post_retiring = true;
+            self.fence_upload();
+            return false;
+        }
+        if self.post_retiring {
+            match self.upload_window_available() {
+                Ok(false) => return false,
+                Ok(true) => self.post_retiring = false,
+                Err(error) => {
+                    self.mark_fatal(error);
+                    return false;
+                }
+            }
+        }
+        let Some(post) = self.post.as_ref() else {
+            return false;
+        };
+        let replacement = post
+            .planned_attachment_bytes(
+                self.quality,
+                self.drawable_size,
+                self.anti_aliasing_requested,
+            )
+            .saturating_add(self.planned_tool_depth_bytes(self.quality));
+        let resident = self
+            .resident_world_charge()
+            .saturating_add(self.retained_frozen_bytes());
+        let limit = crate::engine::resources::gpu_budget();
+        let replacing = post.needs_retirement(
+            self.quality,
+            self.drawable_size,
+            self.anti_aliasing_requested,
+        );
+        if replacing || !post.is_ready() {
+            if let Some(pending) = self.prepared_install.as_ref() {
+                if post.is_ready() {
+                    // Persist the admitted generation until the transaction
+                    // commits. The final surface copy scales across a resize.
+                    return true;
+                }
+                let overlap = resident
+                    .saturating_add(pending.incoming_peak)
+                    .saturating_add(pending.auxiliary_texture_budget.resident)
+                    .saturating_add(replacement);
+                if overlap > limit {
+                    // Do not create a larger generation during a staged load.
+                    // The window can still show the existing or frozen frame.
+                    return post.is_ready();
+                }
+            }
+            if resident.saturating_add(replacement) > limit {
+                logging::warn_once(
+                    format!(
+                        "post-gpu-budget:{}x{}:{:?}",
+                        self.drawable_size.width,
+                        self.drawable_size.height,
+                        self.anti_aliasing_requested
+                    ),
+                    format!(
+                        "[map-budget] drawable replacement refused: {} charged bytes, limit {limit}; retaining current targets",
+                        resident.saturating_add(replacement)
+                    ),
+                );
+                return post.is_ready();
+            }
+            if replacing {
+                self.retire_post_targets();
+                return false;
+            }
+            if self.upload_complete.is_some() {
+                match self.upload_window_available() {
+                    Ok(true) => {}
+                    Ok(false) => return false,
+                    Err(error) => {
+                        self.mark_fatal(error);
+                        return false;
+                    }
+                }
+            }
+        }
+        let ready = self.ensure_post_generation();
+        self.ensure_budgeted_tool_depth(resident, replacement, limit);
+        ready
+    }
+
+    fn ensure_budgeted_tool_depth(&mut self, resident: u64, replacement: u64, limit: u64) {
+        if self.tool_visible() && self.tool_depth.is_none() {
+            if let Some(pending) = self.prepared_install.as_ref() {
+                let total = resident
+                    .saturating_add(pending.incoming_peak)
+                    .saturating_add(pending.auxiliary_texture_budget.resident)
+                    .saturating_add(replacement);
+                if total > limit {
+                    return;
+                }
+            } else if resident.saturating_add(replacement) > limit {
+                logging::warn_once(
+                    "tool-depth-gpu-budget",
+                    "The first-person depth allocation was refused by the map GPU budget",
+                );
+                return;
+            }
+            self.prepare_tool_depth();
+        }
+    }
+
+    fn ensure_post_generation(&mut self) -> bool {
         let settings = self.presentation_settings();
         let Some(post) = self.post.as_mut() else {
             return false;
@@ -6856,7 +8088,6 @@ impl WgpuRenderer {
             #[cfg(feature = "visual-diagnostics")]
             self.trace_gpu_resources("post-targets-resized");
         }
-        self.prepare_tool_depth();
         ready
     }
 
@@ -6944,9 +8175,7 @@ impl WgpuRenderer {
             let (scene_totals, pass_draws) = self.encode_scene_body(
                 &mut pass,
                 frame,
-                u8::from(
-                    self.refraction_region.is_some() || self.anti_aliasing_requested.enabled(),
-                ),
+                u8::from(self.refraction_region.is_some() || post.aa_active()),
             );
             totals = scene_totals;
             drop(pass);
@@ -6998,7 +8227,7 @@ impl WgpuRenderer {
         if let Some((snapshot, region)) = refraction {
             post.copy_opaque_scene(encoder, snapshot, region);
         }
-        if (refraction.is_some() || self.anti_aliasing_requested.enabled())
+        if (refraction.is_some() || post.aa_active())
             && let (Some(scene), Some(depth)) =
                 (post.resolved_scene_view(), post.scene_depth_view())
         {
@@ -7631,7 +8860,10 @@ impl WgpuRenderer {
 
     fn render_transition_frame(&mut self) {
         self.ensure_ready();
-        let _targets = self.ensure_post_targets();
+        let offscreen = self.ensure_post_targets();
+        if !offscreen && self.post.is_some() {
+            return;
+        }
         if self.fatal.is_some() || self.needs_configure || self.drawable_size.is_empty() {
             return;
         }
@@ -8661,9 +9893,6 @@ impl WgpuRenderer {
         let Some(pipeline) = self.world_pipeline.as_ref() else {
             return Err("the world pipeline is not built; nothing to capture".to_string());
         };
-        if self.depth.is_none() {
-            return Err("the depth target does not exist; nothing to capture".to_string());
-        }
         let width = self.drawable_size.width.max(1);
         let height = self.drawable_size.height.max(1);
         // The post path copies the raw presented image with no transfer
@@ -8675,6 +9904,9 @@ impl WgpuRenderer {
             .as_ref()
             .and_then(PostProcess::presented_view)
             .is_some();
+        if !post_presented && self.depth.is_none() {
+            return Err("the depth target does not exist; nothing to capture".into());
+        }
         let format = if post_presented {
             PRESENTED_FORMAT
         } else {
@@ -8983,7 +10215,7 @@ impl WgpuRenderer {
             self.mark_fatal(error);
             return;
         }
-        if self.depth_size != self.drawable_size {
+        if self.post.is_none() && self.depth_size != self.drawable_size {
             self.depth = Some(Self::create_depth(&self.device, self.drawable_size));
             self.depth_size = self.drawable_size;
         }
@@ -9239,7 +10471,13 @@ impl WgpuRenderer {
             "runtime_item_sheet_holds": self.runtime_item_sheets.len(),
             "pending_item_sheet_holds": self.prepared_install.as_ref().and_then(|pending|pending.item_sheets.as_ref()).map_or(0,Vec::len),
             "pending_texture_cache": self.prepared_install.as_ref().map(|pending| pending.textures.diagnostic_retention()),
-            "post_attachment_texel_bytes": self.post.as_ref().map_or(0, PostProcess::diagnostic_attachment_bytes),
+            "post_attachment_texel_bytes": self.post.as_ref().map_or(0, PostProcess::attachment_bytes),
+            "tool_depth_texel_bytes": self.retained_tool_depth_bytes(),
+            "frozen_frame_texel_bytes": self.retained_frozen_bytes(),
+            "post_retiring": self.post_retiring,
+            "planar_live_bytes": self.live_planar_bytes(),
+            "planar_retiring_bytes": self.retiring_planar_bytes,
+            "runtime_image_extra_bytes": self.textures.runtime_extra_bytes(),
             "refraction": self.refraction_diagnostics(),
             "water": self.water_diagnostics(),
             "atlas_texel_bytes": self.lightmaps.stats().resident_bytes,
@@ -9604,7 +10842,7 @@ impl WgpuRenderer {
 
     fn upload_decal_step(&self, pending: &mut PreparedInstall) {
         if self.decal_pipeline.is_none() {
-            pending.phase = UploadPhase::Commit;
+            pending.phase = UploadPhase::Dynamic;
             return;
         }
         if pending.decal_upload.is_none() {
@@ -9640,7 +10878,7 @@ impl WgpuRenderer {
             .decal_upload
             .take()
             .map(super::decals::DecalUpload::finish);
-        pending.phase = UploadPhase::Commit;
+        pending.phase = UploadPhase::Dynamic;
     }
 
     fn upload_static_decals_step(&self, pending: &mut PreparedInstall) {
@@ -9772,100 +11010,127 @@ impl WgpuRenderer {
         Ok(false)
     }
 
-    fn movable_prop_images(
+    fn fitted_texture_source(
+        image: &Arc<crate::engine::materials::RawImage>,
+        semantic: super::texture::TextureSemantic,
+        class: TextureClass,
+        quality: QualityLevel,
+        cache: &mut TextureCache,
+    ) -> super::texture::TextureSource {
+        use super::texture::{TextureKey, TextureSource, TextureWrap};
+        TextureSource {
+            key: TextureKey {
+                logical: cache.model_image_key(image),
+                semantic,
+                class,
+                level: quality,
+                wrap: TextureWrap::Clamp,
+            },
+            image: Arc::clone(image),
+            origin: crate::engine::materials::TextureOrigin::Catalog,
+        }
+    }
+
+    fn model_texture_sources(
+        model: &crate::engine::gltf::PropModel,
+        quality: QualityLevel,
+        cache: &mut TextureCache,
+    ) -> Vec<super::texture::TextureSource> {
+        let parts: Vec<_> = model
+            .submeshes
+            .iter()
+            .map(|part| {
+                (
+                    part.texture,
+                    part.emission.mask,
+                    part.response.fluorescence.mask,
+                )
+            })
+            .collect();
+        let mut sources = Vec::new();
+        charge_model_images(&model.textures, &parts, &mut |image, semantic, class| {
+            sources.push(Self::fitted_texture_source(
+                image, semantic, class, quality, cache,
+            ));
+        });
+        sources
+    }
+
+    fn append_runtime_item_sources(
         pending: &mut PreparedInstall,
-    ) -> Vec<Arc<crate::engine::loader::RawImage>> {
-        let mut images = Vec::new();
-        // Movable props are omitted from static batches. Prepare their sheets
-        // through the same bounded mip worker before the atomic item install.
-        for prop in pending
+        sources: &mut Vec<super::texture::TextureSource>,
+    ) {
+        let quality = pending.graphics.quality;
+        let catalog = &pending.loaded.catalog;
+        let mut model_paths: Vec<String> = pending
             .loaded
             .level
             .props
             .iter()
             .filter(|prop| prop.is_physics_movable())
-        {
-            let definition = pending.loaded.catalog.get(&prop.model);
-            let path = definition
-                .model
-                .as_deref()
-                .filter(|path| !path.is_empty())
-                .unwrap_or(&prop.model);
-            if let Ok(asset) = pending.assets.resolve(path) {
-                for (index, image) in asset.model.textures.iter().enumerate() {
-                    if !super::material::ultraviolet_only_texture(
-                        index,
-                        asset.model.submeshes.iter().map(|part| {
-                            (
-                                part.texture,
-                                part.emission.mask,
-                                part.response.fluorescence.mask,
-                            )
-                        }),
-                    ) {
-                        images.push(Arc::clone(image));
-                    }
-                }
+            .map(|prop| {
+                catalog
+                    .get(&prop.model)
+                    .model
+                    .filter(|path| !path.is_empty())
+                    .unwrap_or_else(|| prop.model.clone())
+            })
+            .collect();
+        if !pending.loaded.level.elevators.is_empty() {
+            model_paths.extend(
+                crate::engine::elevator::MODEL_IDS
+                    .into_iter()
+                    .filter_map(|id| catalog.get(id).model),
+            );
+        }
+        if !crate::engine::electrical_panel::Panel::resolve(&pending.loaded.level).is_empty() {
+            model_paths.extend(
+                crate::engine::electrical_panel::MOVING_PARTS
+                    .into_iter()
+                    .map(str::to_string),
+            );
+        }
+        for path in model_paths {
+            if let Ok(asset) = pending.assets.resolve(&path) {
+                let sheets =
+                    Self::model_texture_sources(&asset.model, quality, &mut pending.textures);
+                pending.item_image_ids.extend(
+                    sheets
+                        .iter()
+                        .filter(|source| source.key.class == TextureClass::Prop)
+                        .map(|source| Arc::as_ptr(&source.image).addr()),
+                );
+                sources.extend(sheets);
             }
         }
-        images
     }
 
     fn auxiliary_texture_sources(
+        &self,
         pending: &mut PreparedInstall,
     ) -> std::collections::VecDeque<super::texture::TextureSource> {
-        use super::texture::{TextureKey, TextureSemantic, TextureSource, TextureWrap};
-        let movable_images = Self::movable_prop_images(pending);
-        pending.item_image_ids = movable_images
-            .iter()
-            .map(|image| Arc::as_ptr(image).addr())
-            .collect();
-        let mut seen = std::collections::HashSet::new();
+        use super::texture::{TextureKey, TextureSemantic, TextureSource};
         let quality = pending.graphics.quality;
-        let mut sources = std::collections::VecDeque::new();
-        let mut add = |image: &Arc<crate::engine::loader::RawImage>| {
-            if seen.insert(Arc::as_ptr(image)) {
-                sources.push_back(TextureSource {
-                    key: TextureKey {
-                        logical: pending
-                            .textures
-                            .cached_model_image_key(image)
-                            .unwrap_or_default(),
-                        semantic: TextureSemantic::BaseColorDisplay,
-                        class: TextureClass::Prop,
-                        level: quality,
-                        wrap: TextureWrap::Clamp,
-                    },
-                    image: Arc::clone(image),
-                    origin: crate::engine::materials::TextureOrigin::Catalog,
-                });
-            }
-        };
-        // Static sheets prepare alongside bounded prop geometry. Prewarming
-        // them here would serialize both phases and lengthen total readiness.
+        let mut sources = Vec::new();
         for character in pending
             .characters
             .characters()
             .iter()
             .chain(pending.characters.runtime_characters())
         {
-            let model = &character.asset().model;
-            for (index, image) in model.textures.iter().enumerate() {
-                if !super::material::ultraviolet_only_texture(
-                    index,
-                    model.submeshes.iter().map(|part| {
-                        (
-                            part.texture,
-                            part.emission.mask,
-                            part.response.fluorescence.mask,
-                        )
-                    }),
-                ) {
-                    add(image);
-                }
-            }
+            sources.extend(Self::model_texture_sources(
+                &character.asset().model,
+                quality,
+                &mut pending.textures,
+            ));
             if let Some(image) = character.texture() {
-                add(image);
+                sources.push(Self::fitted_texture_source(
+                    image,
+                    TextureSemantic::BaseColorDisplay,
+                    TextureClass::Prop,
+                    quality,
+                    &mut pending.textures,
+                ));
             }
         }
         for def in &pending.loaded.level.doors {
@@ -9874,15 +11139,70 @@ impl WgpuRenderer {
                 &pending.loaded.materials,
                 pending.loaded.level.door_frame(def),
             ) {
-                for image in &models.textures {
-                    add(image);
-                }
+                sources.extend(models.textures.iter().map(|image| {
+                    Self::fitted_texture_source(
+                        image,
+                        TextureSemantic::BaseColorDisplay,
+                        TextureClass::Prop,
+                        quality,
+                        &mut pending.textures,
+                    )
+                }));
             }
         }
-        for image in &movable_images {
-            add(image);
+        Self::append_runtime_item_sources(pending, &mut sources);
+        if let Some(dynamic) = &pending.dynamic {
+            let scene = dynamic
+                .level
+                .as_ref()
+                .map_or(&self.dynamic, |level| &level.scene);
+            for object in scene.objects() {
+                let mesh = object.mesh();
+                let parts: Vec<_> = mesh
+                    .submeshes
+                    .iter()
+                    .map(|part| {
+                        (
+                            part.texture,
+                            part.emission.mask,
+                            part.response.fluorescence.mask,
+                        )
+                    })
+                    .collect();
+                charge_model_images(&mesh.textures, &parts, &mut |image, semantic, class| {
+                    sources.push(Self::fitted_texture_source(
+                        image,
+                        semantic,
+                        class,
+                        quality,
+                        &mut pending.textures,
+                    ));
+                });
+            }
         }
-        sources
+        let effects = EffectScene::build(&pending.loaded.level, &pending.loaded.materials);
+        for material in effects.textures() {
+            let texture = &material.texture;
+            sources.push(TextureSource {
+                key: TextureKey::new(texture, TextureSemantic::BaseColorDisplay, quality),
+                image: Arc::clone(&texture.image),
+                origin: texture.origin,
+            });
+        }
+        let mut seen = std::collections::HashSet::new();
+        sources.retain(|source| {
+            seen.insert((
+                source.key.clone(),
+                source.origin == crate::engine::materials::TextureOrigin::Pack,
+            ))
+        });
+        for source in &sources {
+            if !pending.textures.planned_source(source) {
+                let _new = pending.auxiliary_images.insert(source.key.clone());
+            }
+        }
+        pending.commit_images.clone_from(&sources);
+        sources.into()
     }
 
     /// False means every sky request has settled (including optional failures).
@@ -9890,11 +11210,10 @@ impl WgpuRenderer {
         if let Some(plan) = pending.sky_plan.as_ref() {
             while let Some(source) = plan.sources.get(pending.sky_cursor) {
                 if let Some(texture) = pending.textures.prepared_texture(&source.key) {
-                    if let Err(error) = pending.auxiliary_texture_budget.charge(
-                        &source.key,
-                        texture.meta().resident_bytes,
-                        true,
-                    ) {
+                    if let Err(error) = pending
+                        .auxiliary_texture_budget
+                        .charge(&source.key, texture.meta().resident_bytes)
+                    {
                         pending.upload_error = Some(error);
                         return true;
                     }
@@ -9932,7 +11251,7 @@ impl WgpuRenderer {
                     return;
                 }
             }
-            pending.auxiliary_sources = Some(Self::auxiliary_texture_sources(pending));
+            pending.auxiliary_sources = Some(self.auxiliary_texture_sources(pending));
             return;
         }
         if self.advance_texture_job(pending) {
@@ -9946,10 +11265,28 @@ impl WgpuRenderer {
                 .textures
                 .upload_is_cached(&source.key, source.origin)
         }) {
-            if let Some(source) = sources.pop_front()
-                && pending
-                    .item_image_ids
-                    .contains(&Arc::as_ptr(&source.image).addr())
+            let Some(source) = sources.pop_front() else {
+                break;
+            };
+            if pending.auxiliary_images.contains(&source.key) {
+                let edge = super::texture::texture_edge(
+                    &source.image,
+                    source.key.level,
+                    source.key.class,
+                    self.device.limits().max_texture_dimension_2d,
+                );
+                let bytes = super::texture::ultra_chain_bytes(&source.image, edge);
+                if let Err(error) = pending.auxiliary_texture_budget.charge(&source.key, bytes) {
+                    pending.upload_error = Some(error);
+                    return;
+                }
+                pending
+                    .textures
+                    .allow_auxiliary(&source.key, source.origin, bytes);
+            }
+            if pending
+                .item_image_ids
+                .contains(&Arc::as_ptr(&source.image).addr())
                 && let Some(holds) = pending.item_sheets.as_mut()
                 && let Some(texture) = pending.textures.prepared_texture(&source.key)
             {
