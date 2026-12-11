@@ -5,7 +5,7 @@ use crate::engine::lighting::transport::{
 
 use super::{
     Accumulator, Arc, AtomicBool, GpuLight, GpuReceiver, Ordering, Parameters, RtxBakeReport,
-    SceneData, TransportScene, Usage, Zeroable, bytes, device, index, map_copies, upload, vector,
+    SceneData, TransportScene, Usage, Zeroable, bytes, device, index, read_mapped, upload, vector,
 };
 
 pub(in super::super::super) const TILE: usize = 1024;
@@ -21,6 +21,7 @@ pub(in super::super::super) struct DirectTransport {
     parameters: wgpu::Buffer,
     light: wgpu::Buffer,
     metrics: wgpu::Buffer,
+    readback: wgpu::Buffer,
     config: Parameters,
     failed: Arc<AtomicBool>,
 }
@@ -93,6 +94,7 @@ impl DirectTransport {
         };
         let materials = geometry.pack(&mut packed)?;
         let volume = packed.add_water(scene, false)?;
+        let readback_bytes = bytes::<GpuLight>(BATCH).saturating_add(bytes::<[u32; 4]>(BATCH));
         device::check_storage(
             &device,
             "direct",
@@ -103,7 +105,7 @@ impl DirectTransport {
                     bytes::<GpuReceiver>(BATCH.saturating_mul(64)),
                 ),
             ],
-            bytes::<GpuLight>(BATCH).saturating_add(bytes::<[u32; 4]>(BATCH)),
+            readback_bytes.saturating_mul(2),
         )?;
         crate::engine::logging::info(format_args!(
             "[bake-rtx-direct] emitters={} prepared_source_vectors={}",
@@ -119,7 +121,9 @@ impl DirectTransport {
         };
         let (pipeline, accel) =
             super::pipeline_and_acceleration(&device, &queue, &geometry, "direct_stencil")?;
+        let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let bindings_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let readback = super::staging(&device, readback_bytes);
         let layout = pipeline.get_bind_group_layout(0);
         let packed_scene = upload(&device, "Direct source data", &packed.0, Usage::STORAGE);
         let receivers = device::storage(
@@ -161,7 +165,9 @@ impl DirectTransport {
                 super::buffer_binding(6, &metrics),
             ],
         });
-        if let Some(error) = pollster::block_on(bindings_scope.pop()) {
+        let validation_error = pollster::block_on(bindings_scope.pop());
+        let memory_error = pollster::block_on(memory.pop());
+        if let Some(error) = validation_error.or(memory_error) {
             return Err(error.to_string());
         }
         Ok(Self {
@@ -173,6 +179,7 @@ impl DirectTransport {
             parameters,
             light,
             metrics,
+            readback,
             config,
             failed,
         })
@@ -229,17 +236,19 @@ impl DirectTransport {
             pass.set_bind_group(0, &self.group, &[]);
             pass.dispatch_workgroups(count, 1, 1);
         }
+        let light_bytes = bytes::<GpuLight>(rows.len());
+        let metric_bytes = bytes::<[u32; 4]>(rows.len());
+        encoder.copy_buffer_to_buffer(&self.light, 0, &self.readback, 0, light_bytes);
+        encoder.copy_buffer_to_buffer(&self.metrics, 0, &self.readback, light_bytes, metric_bytes);
         let submission = self.queue.submit([encoder.finish()]);
         if let Some(error) = pollster::block_on(validation.pop()) {
             return Err(error.to_string());
         }
-        let _submission = submission.ok_or("GPU direct light transport submission failed")?;
-        let light_bytes = bytes::<GpuLight>(rows.len());
-        let metric_bytes = bytes::<[u32; 4]>(rows.len());
-        let field = map_copies(
+        let field = read_mapped(
             &self.device,
-            &self.queue,
-            &[(&self.light, light_bytes), (&self.metrics, metric_bytes)],
+            submission.ok_or("GPU direct light transport submission failed")?,
+            &self.readback,
+            light_bytes.saturating_add(metric_bytes),
             |mapped| unpack_rows(mapped, light_bytes, rows),
         )?;
         if self.failed.load(Ordering::Relaxed) {

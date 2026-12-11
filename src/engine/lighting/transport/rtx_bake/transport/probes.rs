@@ -198,16 +198,25 @@ fn dispatch_probes(
             schedule.first,
         ];
         params.window = [schedule.first, 0, 0, 0];
-        let wait_started = Instant::now();
+        let started = Instant::now();
         let submission = compute.dispatch(params, group)?;
-        device::wait(&compute.device, submission)?;
-        let wait_ms = elapsed_ms(wait_started);
-        let readback_started = Instant::now();
-        let counters = compute.download::<u32>(&compute.counters)?;
-        let readback_ms = elapsed_ms(readback_started);
-        let traced = traced_rays(&counters);
+        let traced = super::read_mapped(
+            &compute.device,
+            submission,
+            &compute.counter_readback,
+            compute.counters.size(),
+            |mapped| {
+                bytemuck::try_cast_slice(mapped)
+                    .map(traced_rays)
+                    .map_err(|error| error.to_string())
+            },
+        )?;
+        if compute.failed.load(Ordering::Relaxed) {
+            return Err("GPU device failed during probe transport".into());
+        }
+        let batch_ms = elapsed_ms(started);
         crate::engine::logging::info(format_args!(
-            "[bake-probe-batch] batch={batch} first={start} rows={rows} traced={traced} delta={} expected={expected_rays} wait_ms={wait_ms:.3} readback_ms={readback_ms:.3}",
+            "[bake-probe-batch] batch={batch} first={start} rows={rows} traced={traced} delta={} expected={expected_rays} dispatch_and_readback_ms={batch_ms:.3}",
             traced.saturating_sub(completed_rays),
         ));
         if traced < completed_rays || traced > expected_rays {

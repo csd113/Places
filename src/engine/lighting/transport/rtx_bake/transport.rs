@@ -429,6 +429,7 @@ struct Compute {
     scene: wgpu::Buffer,
     acceleration: wgpu::Tlas,
     probe_activation: Option<wgpu::Buffer>,
+    counter_readback: wgpu::Buffer,
     total: wgpu::Buffer,
     auxiliary: wgpu::Buffer,
     counters: wgpu::Buffer,
@@ -552,12 +553,13 @@ impl Compute {
                 ("accumulated light", probe_bytes),
                 ("probe activation", activation_bytes),
             ],
-            0,
+            bytes::<u32>(9),
         )?;
         let (pipeline, acceleration) = pipeline_and_acceleration(&device, &queue, geometry, entry)?;
         let memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let bindings_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let receivers = upload(&device, "Transport receivers", prepared, Usage::STORAGE);
+        let counter_readback = staging(&device, bytes::<u32>(9));
         let probe_activation = (activation_bytes > 0).then(|| {
             device::storage(
                 &device,
@@ -638,6 +640,7 @@ impl Compute {
             scene,
             acceleration,
             probe_activation,
+            counter_readback,
             total,
             auxiliary,
             counters,
@@ -662,11 +665,16 @@ impl Compute {
             let [_, count, _, _] = params.dispatch;
             pass.dispatch_workgroups(count, 1, 1);
         }
-        let submission = self.queue.submit([encoder.finish()]);
-        if self.failed.load(Ordering::Relaxed) {
-            return Err("GPU device failed during diffuse transport".into());
-        }
-        submission.ok_or_else(|| "GPU diffuse transport submission failed".into())
+        encoder.copy_buffer_to_buffer(
+            &self.counters,
+            0,
+            &self.counter_readback,
+            0,
+            self.counters.size(),
+        );
+        self.queue
+            .submit([encoder.finish()])
+            .ok_or_else(|| "GPU probe transport submission failed".into())
     }
 
     fn download<T: Pod>(&self, source: &wgpu::Buffer) -> Result<Vec<T>, String> {
@@ -690,6 +698,7 @@ struct Bounce {
     params: wgpu::Buffer,
     scene: wgpu::Buffer,
     first: wgpu::Buffer,
+    readback: wgpu::Buffer,
     auxiliary: wgpu::Buffer,
     counters: wgpu::Buffer,
     failed: Arc<AtomicBool>,
@@ -741,6 +750,7 @@ impl Bounce {
             "Previous transport light",
             Usage::STORAGE | Usage::COPY_SRC | Usage::COPY_DST,
         );
+        let readback = staging(&device, tile_bytes);
         write_light_chunks(&queue, &first, input.direct);
         let auxiliary = device::storage(
             &device,
@@ -804,6 +814,7 @@ impl Bounce {
             params,
             scene,
             first,
+            readback,
             auxiliary,
             counters,
             failed,
@@ -842,13 +853,7 @@ impl Bounce {
         let started = Instant::now();
         let count = result.len();
         let tile = READBACK_TILE.min(count.max(1));
-        let tile_bytes = bytes::<GpuLight>(tile);
-        let readback = device::storage(
-            &self.device,
-            tile_bytes,
-            "Transport bounce readback",
-            Usage::MAP_READ | Usage::COPY_DST,
-        );
+        let readback = &self.readback;
         let mut done = 0_usize;
         while done < count {
             let rows = count.saturating_sub(done).min(tile);
@@ -856,13 +861,7 @@ impl Bounce {
             let mut encoder = self
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-            encoder.copy_buffer_to_buffer(
-                source,
-                bytes::<GpuLight>(done),
-                &readback,
-                0,
-                copy_bytes,
-            );
+            encoder.copy_buffer_to_buffer(source, bytes::<GpuLight>(done), readback, 0, copy_bytes);
             let submission = self
                 .queue
                 .submit([encoder.finish()])
@@ -951,12 +950,7 @@ fn map_copies<T>(
     }
     let memory = gpu.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let validation = gpu.push_error_scope(wgpu::ErrorFilter::Validation);
-    let readback = device::storage(
-        gpu,
-        size,
-        "Transport readback",
-        Usage::MAP_READ | Usage::COPY_DST,
-    );
+    let readback = staging(gpu, size);
     let mut encoder = gpu.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     let mut offset = 0_u64;
     for &(source, copy_size) in buffers {
@@ -970,7 +964,26 @@ fn map_copies<T>(
         return Err(error.to_string());
     }
     let submitted = submission.ok_or("GPU buffer readback submission failed")?;
-    let slice = readback.slice(..);
+    read_mapped(gpu, submitted, &readback, size, read)
+}
+
+fn staging(gpu: &wgpu::Device, size: u64) -> wgpu::Buffer {
+    device::storage(
+        gpu,
+        size,
+        "Transport readback",
+        Usage::MAP_READ | Usage::COPY_DST,
+    )
+}
+
+fn read_mapped<T>(
+    gpu: &wgpu::Device,
+    submitted: wgpu::SubmissionIndex,
+    readback: &wgpu::Buffer,
+    size: u64,
+    read: impl FnOnce(&[u8]) -> Result<T, String>,
+) -> Result<T, String> {
+    let slice = readback.slice(..size);
     let (sent, received) = mpsc::sync_channel(1);
     slice.map_async(wgpu::MapMode::Read, move |result| {
         let _sent = sent.send(result);
