@@ -8642,3 +8642,14 @@ https://ambientcg.com/a/PaintedPlaster017
 Native 8K photographic detail fitted at 4096 x 4096 to each existing
 paint palette and material repeat.
   assets/environments/home/textures/ceilings/ceiling_white_01.png
+
+========================================================================
+Places environment refresh - Home shared cream carpet
+License: Creative Commons CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Carpet016 by ambientCG
+https://ambientcg.com/a/Carpet016
+The complete native 4K colour sheet is fitted to the palette of the
+existing cream carpet. The original 2 m repeat is preserved.
+  assets/environments/home/textures/floors/carpet_cream_01.png
