@@ -530,12 +530,12 @@
   },
   "backrooms:carpet_cool_01": {
     "path": "editor/previews/562d92051b2afd29b9bd2073.png",
-    "sha256": "b99ca95f03632ba91c7ae7b9117551c651505c563ef4e6245a32dbaf586418a3",
+    "sha256": "913baae706a7627bdd6de5ae599422cc8b20dbad5ff04c24557d5ee9fa7715ab",
     "source": "environments/home/textures/floors/carpet_cream_01.png"
   },
   "backrooms:carpet_cream_01": {
     "path": "editor/previews/b09e4122f19c602e571eb0f7.png",
-    "sha256": "b99ca95f03632ba91c7ae7b9117551c651505c563ef4e6245a32dbaf586418a3",
+    "sha256": "913baae706a7627bdd6de5ae599422cc8b20dbad5ff04c24557d5ee9fa7715ab",
     "source": "environments/home/textures/floors/carpet_cream_01.png"
   },
   "backrooms:carpet_olive_01": {
@@ -1762,7 +1762,7 @@
   },
   "home:carpet_cream_01": {
     "path": "editor/previews/466cf4ced7c31f08d26b9bd5.png",
-    "sha256": "b99ca95f03632ba91c7ae7b9117551c651505c563ef4e6245a32dbaf586418a3",
+    "sha256": "913baae706a7627bdd6de5ae599422cc8b20dbad5ff04c24557d5ee9fa7715ab",
     "source": "environments/home/textures/floors/carpet_cream_01.png"
   },
   "home:ceiling_fan": {
