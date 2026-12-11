@@ -282,8 +282,19 @@ impl Renderer {
         assets: &crate::engine::props::PropAssets,
         geometry: &PreparedGeometry,
     ) -> Result<(), crate::engine::resources::MapAdmissionError> {
-        self.renderer
-            .admit_prepared(loaded, build, assets, geometry.upload.geometry_bytes())
+        let decals = geometry.decals.geometry_bytes().saturating_add(
+            geometry
+                .alternate_decals
+                .as_ref()
+                .map_or(0, super::wgpu::decals::DecalUpload::geometry_bytes),
+        );
+        self.renderer.admit_prepared(
+            loaded,
+            build,
+            assets,
+            geometry.upload.geometry_bytes(),
+            decals,
+        )
     }
 
     /// Installs a complete CPU bundle prepared by the loading worker.
@@ -390,7 +401,14 @@ impl Renderer {
         self.renderer.fatal_error()
     }
 
-    /// Records the physical drawable size; returns `true` when it changed.
+    /// Checks whether the requested physical drawable fits the renderer.
+    ///
+    /// # Errors
+    /// Rejects unsupported dimensions or a drawable that exceeds the GPU budget.
+    pub fn check_drawable_admission(&self, size: DrawableSize) -> Result<(), String> {
+        self.renderer.check_drawable_admission(size)
+    }
+
     pub fn set_drawable_size(&mut self, size: DrawableSize) -> bool {
         self.renderer.set_drawable_size(size)
     }
@@ -458,8 +476,18 @@ impl Renderer {
     ///
     /// The gate applies at the next frame's post settings, before the visual
     /// style and UI composition. No world resources are rebuilt.
-    pub const fn set_anti_aliasing(&mut self, enabled: AntiAliasing) {
-        self.renderer.set_anti_aliasing(enabled);
+    pub const fn anti_aliasing(&self) -> AntiAliasing {
+        self.renderer.anti_aliasing()
+    }
+
+    /// # Errors
+    /// Rejects modes whose attachments cannot fit the current drawable budget.
+    pub fn try_set_anti_aliasing(
+        &mut self,
+        mode: AntiAliasing,
+        drawable: DrawableSize,
+    ) -> Result<(), String> {
+        self.renderer.try_set_anti_aliasing(mode, drawable)
     }
 
     /// A cheap status: whether a graphics transition is in flight.
@@ -704,11 +732,11 @@ impl Renderer {
         self.renderer.with_runtime_model_batch(|batch| {
             let mut keys = Vec::new();
             for (key, position, rotation, scale) in instances {
-                keys.push(key);
                 if !batch.spawn(key, model, position, rotation, scale) {
                     let _removed = batch.despawn(&keys);
                     return Err(key);
                 }
+                keys.push(key);
             }
             Ok(())
         })

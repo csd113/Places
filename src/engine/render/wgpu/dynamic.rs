@@ -16,7 +16,7 @@
 //! uniforms and
 //! reuses the buffers, materials and bind groups uploaded with the level.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use super::caustics::CausticsReceiver;
@@ -32,6 +32,335 @@ use crate::engine::quality::{QualityLevel, TextureClass};
 use crate::engine::render::common::dynamic::{DynamicId, DynamicMesh, DynamicObject, DynamicScene};
 use crate::engine::render::common::materials::BatchPass;
 use crate::engine::spatial::Aabb;
+
+fn mesh_id(mesh: &Arc<DynamicMesh>) -> usize {
+    Arc::as_ptr(mesh).addr()
+}
+
+fn vertex_bytes(mesh: &DynamicMesh) -> u64 {
+    u64::try_from(mesh.vertices.len())
+        .unwrap_or(u64::MAX)
+        .saturating_mul(WORLD_VERTEX_STRIDE)
+        .max(4)
+}
+
+fn index_bytes(mesh: &DynamicMesh) -> u64 {
+    u64::try_from(mesh.indices.len())
+        .unwrap_or(u64::MAX)
+        .saturating_mul(2)
+        .saturating_add(3)
+        & !3
+}
+
+fn geometry_bytes(mesh: &DynamicMesh) -> u64 {
+    vertex_bytes(mesh).saturating_add(index_bytes(mesh).max(4))
+}
+
+#[derive(Clone)]
+pub(super) struct GeometryBuffers {
+    vertex: wgpu::Buffer,
+    index: wgpu::Buffer,
+}
+
+impl GeometryBuffers {
+    fn new(device: &wgpu::Device, mesh: &DynamicMesh) -> Self {
+        Self {
+            vertex: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("places-wgpu-dynamic-vertices"),
+                size: vertex_bytes(mesh),
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            index: super::world::staged_index_buffer(
+                device,
+                mesh.indices.len(),
+                "places-wgpu-dynamic-indices",
+            ),
+        }
+    }
+}
+
+/// An exact destination plan and a cursor for at most one transfer window
+/// per step. Nothing allocates until the renderer admits the whole plan.
+pub(super) struct GeometryUpload {
+    wanted: HashSet<usize>,
+    sources: VecDeque<Arc<DynamicMesh>>,
+    buffers: HashMap<usize, GeometryBuffers>,
+    destination_bytes: u64,
+    allocated_bytes: u64,
+    vertex: usize,
+    index: usize,
+}
+
+impl GeometryUpload {
+    pub fn plan(
+        scene: &DynamicScene,
+        reuse: Option<&WgpuDynamic>,
+        max_buffer: u64,
+    ) -> Result<Self, String> {
+        Self::plan_meshes(
+            scene.objects().iter().map(DynamicObject::mesh),
+            reuse,
+            max_buffer,
+        )
+    }
+
+    pub fn plan_meshes<'a>(
+        meshes: impl Iterator<Item = &'a Arc<DynamicMesh>>,
+        reuse: Option<&WgpuDynamic>,
+        max_buffer: u64,
+    ) -> Result<Self, String> {
+        let mut upload = Self {
+            wanted: HashSet::new(),
+            sources: VecDeque::new(),
+            buffers: HashMap::new(),
+            destination_bytes: 0,
+            allocated_bytes: 0,
+            vertex: 0,
+            index: 0,
+        };
+        let existing: HashSet<_> = reuse
+            .into_iter()
+            .flat_map(|gpu| gpu.meshes.iter().map(|mesh| mesh_id(&mesh.source)))
+            .collect();
+        for mesh in meshes {
+            let id = mesh_id(mesh);
+            if !upload.wanted.insert(id) || existing.contains(&id) {
+                continue;
+            }
+            if vertex_bytes(mesh).max(index_bytes(mesh).max(4)) > max_buffer {
+                return Err(format!(
+                    "Dynamic mesh {} exceeds the device buffer limit",
+                    mesh.model_path
+                ));
+            }
+            upload.destination_bytes = upload
+                .destination_bytes
+                .saturating_add(geometry_bytes(mesh));
+            upload.sources.push_back(Arc::clone(mesh));
+        }
+        Ok(upload)
+    }
+
+    pub const fn destination_bytes(&self) -> u64 {
+        self.destination_bytes
+    }
+
+    pub const fn allocated_bytes(&self) -> u64 {
+        self.allocated_bytes
+    }
+
+    pub fn ready(&self) -> bool {
+        self.sources.is_empty()
+    }
+
+    pub fn matches(&self, scene: &DynamicScene) -> bool {
+        self.wanted
+            == scene
+                .objects()
+                .iter()
+                .map(|object| mesh_id(object.mesh()))
+                .collect()
+    }
+
+    pub fn retiring_bytes(&self, old: &WgpuDynamic) -> u64 {
+        old.meshes
+            .iter()
+            .filter(|mesh| !self.wanted.contains(&mesh_id(&mesh.source)))
+            .fold(0_u64, |total, mesh| {
+                total.saturating_add(geometry_bytes(&mesh.source))
+            })
+    }
+
+    pub fn inherit_buffers(&mut self, gpu: &WgpuDynamic) {
+        for mesh in &gpu.meshes {
+            let id = mesh_id(&mesh.source);
+            if self.wanted.contains(&id) {
+                let _retained = self.buffers.entry(id).or_insert_with(|| GeometryBuffers {
+                    vertex: mesh.vertex_buffer.clone(),
+                    index: mesh.index_buffer.clone(),
+                });
+            }
+        }
+    }
+
+    /// Bytes of already allocated destinations that the next plan won't use.
+    pub fn abandoned_bytes(&self, next: &Self) -> u64 {
+        self.buffers
+            .iter()
+            .filter(|(id, _)| !next.wanted.contains(id))
+            .fold(0_u64, |bytes, (_, buf)| {
+                bytes
+                    .saturating_add(buf.vertex.size())
+                    .saturating_add(buf.index.size())
+            })
+    }
+
+    /// Transfer pending ownership without repeating completed copies. The
+    /// prior partial mesh, if still wanted, keeps its offsets and goes first.
+    /// The renderer retains its in-flight fence across the handoff.
+    pub fn reuse_staged(&mut self, previous: Self) {
+        let partial = previous.sources.front().map(mesh_id);
+        // Preserve the proposed mesh order, not hash-table iteration order.
+        let mut previous_buffers = previous.buffers;
+        for mesh in &self.sources {
+            let id = mesh_id(mesh);
+            if let Some(buffers) = previous_buffers.remove(&id) {
+                self.allocated_bytes = self
+                    .allocated_bytes
+                    .saturating_add(buffers.vertex.size())
+                    .saturating_add(buffers.index.size());
+                let _new = self.buffers.insert(id, buffers);
+            }
+        }
+        self.sources.retain(|mesh| {
+            let id = mesh_id(mesh);
+            Some(id) == partial || !self.buffers.contains_key(&id)
+        });
+        if let Some(index) = self
+            .sources
+            .iter()
+            .position(|mesh| Some(mesh_id(mesh)) == partial)
+            && let Some(mesh) = self.sources.remove(index)
+        {
+            self.sources.push_front(mesh);
+            self.vertex = previous.vertex;
+            self.index = previous.index;
+        }
+    }
+
+    /// Check destinations before replacing any live draw state.
+    pub fn has_ready_buffers(&self, retained: Option<&WgpuDynamic>) -> bool {
+        if !self.ready() {
+            return false;
+        }
+        let retained_ids: HashSet<_> = retained
+            .into_iter()
+            .flat_map(|gpu| gpu.meshes.iter().map(|mesh| mesh_id(&mesh.source)))
+            .collect();
+        self.wanted
+            .iter()
+            .all(|id| self.buffers.contains_key(id) || retained_ids.contains(id))
+    }
+
+    pub fn allows(&self, mesh: &Arc<DynamicMesh>) -> bool {
+        self.wanted.contains(&mesh_id(mesh))
+    }
+
+    pub fn finish(self) -> (HashSet<usize>, HashMap<usize, GeometryBuffers>) {
+        (self.wanted, self.buffers)
+    }
+
+    /// Queue at most `PREPARED_COPY_BYTES` of 4-byte-aligned writes. The
+    /// renderer owns the fence and won't reuse the window until retirement.
+    pub fn advance(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<bool, GeometryCopyError> {
+        let mut remaining = super::texture::PREPARED_COPY_BYTES;
+        for _ in 0_u8..32 {
+            let Some(mesh) = self.sources.front() else {
+                break;
+            };
+            let buffers = self.buffers.entry(mesh_id(mesh)).or_insert_with(|| {
+                self.allocated_bytes = self.allocated_bytes.saturating_add(geometry_bytes(mesh));
+                GeometryBuffers::new(device, mesh)
+            });
+            if self.vertex < mesh.vertices.len() {
+                let end = self
+                    .vertex
+                    .saturating_add(
+                        usize::try_from(remaining.saturating_div(WORLD_VERTEX_STRIDE))
+                            .map_err(GeometryCopyError::Conversion)?,
+                    )
+                    .min(mesh.vertices.len());
+                if end == self.vertex {
+                    break;
+                }
+                let vertices: Vec<_> = mesh
+                    .vertices
+                    .get(self.vertex..end)
+                    .ok_or(GeometryCopyError::Range)?
+                    .iter()
+                    .copied()
+                    .map(WorldVertex::from)
+                    .collect();
+                let bytes: &[u8] = bytemuck::cast_slice(&vertices);
+                let offset = u64::try_from(self.vertex)
+                    .ok()
+                    .and_then(|cursor| cursor.checked_mul(WORLD_VERTEX_STRIDE))
+                    .ok_or(GeometryCopyError::Size)?;
+                let size = u64::try_from(bytes.len()).map_err(GeometryCopyError::Conversion)?;
+                remaining = remaining.checked_sub(size).ok_or(GeometryCopyError::Size)?;
+                queue.write_buffer(&buffers.vertex, offset, bytes);
+                self.vertex = end;
+                if end < mesh.vertices.len() {
+                    break;
+                }
+            }
+            if self.index < mesh.indices.len() {
+                let end = self
+                    .index
+                    .saturating_add(
+                        usize::try_from(remaining.saturating_div(4).saturating_mul(2))
+                            .map_err(GeometryCopyError::Conversion)?,
+                    )
+                    .min(mesh.indices.len());
+                if end == self.index {
+                    break;
+                }
+                let count = u64::try_from(
+                    end.checked_sub(self.index)
+                        .ok_or(GeometryCopyError::Range)?,
+                )
+                .map_err(GeometryCopyError::Conversion)?;
+                let size = count
+                    .checked_mul(2)
+                    .and_then(|bytes| bytes.checked_next_multiple_of(4))
+                    .ok_or(GeometryCopyError::Size)?;
+                remaining = remaining.checked_sub(size).ok_or(GeometryCopyError::Size)?;
+                super::world::write_index_slice(
+                    queue,
+                    &buffers.index,
+                    &mesh.indices,
+                    self.index,
+                    end,
+                );
+                self.index = end;
+                if end < mesh.indices.len() {
+                    break;
+                }
+            }
+            let _finished = self.sources.pop_front();
+            self.vertex = 0;
+            self.index = 0;
+        }
+        Ok(remaining != super::texture::PREPARED_COPY_BYTES)
+    }
+}
+
+#[derive(Debug)]
+pub(super) enum GeometryCopyError {
+    Range,
+    Size,
+    Conversion(std::num::TryFromIntError),
+}
+
+impl std::fmt::Display for GeometryCopyError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Range => "dynamic geometry copy cursor falls outside the source mesh",
+            Self::Size => "dynamic geometry copy cannot fit the reserved transfer window",
+            Self::Conversion(error) => {
+                return write!(
+                    formatter,
+                    "dynamic geometry copy size conversion failed: {error}"
+                );
+            }
+        })
+    }
+}
 
 /// One distinct model uploaded in model space.
 struct DynamicMeshGpu {
@@ -220,10 +549,12 @@ impl WgpuDynamic {
         clippy::too_many_lines,
         reason = "One cohesive level upload: the per-model loop and the per-object loop share the same counters and context."
     )]
-    pub fn upload(
+    pub(super) fn upload(
         ctx: &mut DynamicUploadContext<'_>,
         scene: &DynamicScene,
         previous: Option<Self>,
+        mut buffers: HashMap<usize, GeometryBuffers>,
+        admitted: Option<&HashSet<usize>>,
     ) -> Self {
         let mut timer = crate::engine::perf::loading::StageTimer::new("dynamic-upload");
         let mut value = Self::default();
@@ -249,14 +580,24 @@ impl WgpuDynamic {
         for object in scene.objects() {
             let mesh = object.mesh();
             let identity = Arc::as_ptr(mesh).addr();
-            if mesh_slots.contains_key(&identity) {
+            if mesh_slots.contains_key(&identity)
+                || admitted.is_some_and(|ids| !ids.contains(&identity))
+            {
                 continue;
             }
-            let _previous = mesh_slots.insert(identity, value.meshes.len());
             if let Some(retained) = old_meshes.remove(&identity) {
+                let _previous = mesh_slots.insert(identity, value.meshes.len());
                 value.meshes.push(retained);
                 continue;
             }
+            let Some(mesh_buffers) = buffers.remove(&identity) else {
+                crate::engine::logging::warn(format!(
+                    "Dynamic mesh {} has no prepared buffers",
+                    mesh.model_path
+                ));
+                continue;
+            };
+            let _previous = mesh_slots.insert(identity, value.meshes.len());
             value.stats.mesh_uploads = value.stats.mesh_uploads.saturating_add(1);
             let mut mesh_timer = crate::engine::perf::loading::StageTimer::new("dynamic-mesh");
             let mut textures: Vec<Arc<GpuTexture>> = Vec::with_capacity(mesh.textures.len());
@@ -341,9 +682,13 @@ impl WgpuDynamic {
                     index_count: submesh.index_count,
                 })
                 .collect();
-            value
-                .meshes
-                .push(Self::upload_mesh(ctx, mesh, textures, uv_masks, submeshes));
+            value.meshes.push(Self::assemble_mesh(
+                mesh_buffers,
+                mesh,
+                textures,
+                uv_masks,
+                submeshes,
+            ));
             mesh_timer.step("buffers");
         }
         timer.step("meshes");
@@ -629,47 +974,29 @@ impl WgpuDynamic {
         true
     }
 
-    /// Uploads one model's buffers.
-    fn upload_mesh(
-        ctx: &DynamicUploadContext<'_>,
+    fn assemble_mesh(
+        buffers: GeometryBuffers,
         mesh: &Arc<DynamicMesh>,
         textures: Vec<Arc<GpuTexture>>,
         uv_masks: Vec<Option<Arc<GpuTexture>>>,
         submeshes: Vec<DynamicSubmeshGpu>,
     ) -> DynamicMeshGpu {
-        let vertices: Vec<WorldVertex> = mesh
-            .vertices
-            .iter()
-            .map(|vertex| WorldVertex::from(*vertex))
-            .collect();
-        let vertex_buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("places-wgpu-dynamic-vertices"),
-            size: u64::try_from(vertices.len())
-                .unwrap_or(u64::MAX)
-                .saturating_mul(WORLD_VERTEX_STRIDE)
-                .max(4),
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        if !vertices.is_empty() {
-            ctx.queue
-                .write_buffer(&vertex_buffer, 0, bytemuck::cast_slice(&vertices));
-        }
-        let index_buffer = super::world::upload_index_buffer(
-            ctx.device,
-            &mesh.indices,
-            "places-wgpu-dynamic-indices",
-        );
         DynamicMeshGpu {
             source: Arc::clone(mesh),
-            vertex_buffer,
-            index_buffer,
+            vertex_buffer: buffers.vertex,
+            index_buffer: buffers.index,
             vertex_count: u32::try_from(mesh.vertices.len()).unwrap_or(u32::MAX),
             index_count: u32::try_from(mesh.indices.len()).unwrap_or(u32::MAX),
             textures,
             uv_masks,
             submeshes,
         }
+    }
+
+    pub(super) fn geometry_bytes(&self) -> u64 {
+        self.meshes.iter().fold(0_u64, |total, mesh| {
+            total.saturating_add(geometry_bytes(&mesh.source))
+        })
     }
 
     /// Fills the per-frame counters.
@@ -734,7 +1061,16 @@ impl WgpuDynamic {
         )>,
     ) {
         for (slot, object) in self.objects.iter_mut().enumerate() {
-            let Some(live) = scene.objects().get(slot) else {
+            let Some(live) = scene
+                .objects()
+                .get(slot)
+                .filter(|live| live.id() == object.id)
+                .or_else(|| scene.get(object.id))
+            else {
+                // A staged replacement can leave an old draw in the table
+                // until the copy fence completes. Never apply a different
+                // object's pose to it, or draw a despawned object.
+                object.visible = false;
                 continue;
             };
             let Some(model_environment) = object.sync_pose(live, environment) else {
@@ -803,6 +1139,12 @@ impl WgpuDynamic {
         };
         object.visible = visible && !object.diagnostic_hidden;
         true
+    }
+
+    pub(super) fn has_visible_draw(&self, id: DynamicId) -> bool {
+        self.objects
+            .iter()
+            .any(|object| object.id == id && object.visible)
     }
 
     /// Checks the neutral slot hint against the published GPU object. A

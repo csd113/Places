@@ -4,6 +4,39 @@ use super::{
 use crate::engine::render::DrawableSize;
 use wgpu::util::{DeviceExt, TextureDataOrder};
 
+const AREA_PNG: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/assets/shared/render/smaa/area.png"
+));
+const SEARCH_PNG: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/assets/shared/render/smaa/search.png"
+));
+
+pub(super) fn lookup_bytes() -> u64 {
+    // These embedded PNGs are always uploaded as single-level RGBA8.
+    [AREA_PNG, SEARCH_PNG]
+        .into_iter()
+        .map(|png| {
+            let width = png
+                .get(16..20)
+                .and_then(|bytes| bytes.try_into().ok())
+                .map_or(u32::MAX, u32::from_be_bytes);
+            let height = png
+                .get(20..24)
+                .and_then(|bytes| bytes.try_into().ok())
+                .map_or(u32::MAX, u32::from_be_bytes);
+            u64::from(width)
+                .saturating_mul(u64::from(height))
+                .saturating_mul(4)
+        })
+        .fold(0, u64::saturating_add)
+}
+
+pub(super) fn target_bytes(size: DrawableSize) -> u64 {
+    super::target_bytes(size, EDGES).saturating_add(super::target_bytes(size, WEIGHTS))
+}
+
 const EDGES: wgpu::TextureFormat = wgpu::TextureFormat::Rg8Unorm;
 const WEIGHTS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
@@ -104,24 +137,8 @@ impl Program {
 
 impl Programs {
     pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Self, String> {
-        let area = lookup(
-            device,
-            queue,
-            "SMAA AreaTex",
-            include_bytes!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/assets/shared/render/smaa/area.png"
-            )),
-        )?;
-        let search = lookup(
-            device,
-            queue,
-            "SMAA SearchTex",
-            include_bytes!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/assets/shared/render/smaa/search.png"
-            )),
-        )?;
+        let area = lookup(device, queue, "SMAA AreaTex", AREA_PNG)?;
+        let search = lookup(device, queue, "SMAA SearchTex", SEARCH_PNG)?;
         Ok(Self {
             edges: Program::new(
                 device,
