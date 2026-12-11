@@ -8653,3 +8653,12 @@ https://ambientcg.com/a/Carpet016
 The complete native 4K colour sheet is fitted to the palette of the
 existing cream carpet. The original 2 m repeat is preserved.
   assets/environments/home/textures/floors/carpet_cream_01.png
+
+Places environment refresh - Office stained acoustic ceiling
+------------------------------------------------------------
+PaintedPlaster017 by ambientCG (CC0 1.0)
+https://ambientcg.com/a/PaintedPlaster017
+  assets/environments/office/textures/ceilings/ceiling_stained_01.png
+A native 4096 x 4096 colour crop from the publisher's 8K photogrammetry
+supplies the surface detail. The existing Places two-by-two rail profiles
+and low-frequency stain shapes and colour are retained in the fitted sheet.
