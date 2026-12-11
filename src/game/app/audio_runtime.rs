@@ -201,6 +201,15 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn update_game_audio(&mut self) {
+        for position in self.game.entities_mut().take_switch_clicks() {
+            self.play_game_sound(
+                "switch_click",
+                Some(position),
+                0.8,
+                TimeDomain::Real,
+                AudioBus::Effects,
+            );
+        }
         let active = self.gameplay_active();
         self.audio
             .world
@@ -380,30 +389,6 @@ impl FrameLoop<'_> {
             );
         if self.bench.enabled() {
             self.trace.record("audio_authored", self.load_generation, &serde_json::json!({"source":entity,"cue":sound,"position":position.map(|point| point.to_array()),"looping":looping,"played":played}).to_string());
-        }
-    }
-
-    pub(super) fn interaction_audio_feedback(
-        &mut self,
-        index: usize,
-        report: &crate::engine::entities::DispatchReport,
-    ) {
-        if report.lights_toggled > 0 {
-            let position = self.game.interactables().items().get(index).map(|item| {
-                Vec3::from_array(std::array::from_fn(|axis| {
-                    f32::midpoint(
-                        *item.bounds.min.get(axis).unwrap_or(&0.0),
-                        *item.bounds.max.get(axis).unwrap_or(&0.0),
-                    )
-                }))
-            });
-            self.play_game_sound(
-                "switch_click",
-                position,
-                0.8,
-                TimeDomain::Real,
-                AudioBus::Effects,
-            );
         }
     }
 

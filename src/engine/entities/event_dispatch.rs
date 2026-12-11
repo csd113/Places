@@ -1,5 +1,8 @@
 //! Bounded FIFO dispatch and in-flight terminal bindings.
 
+use std::sync::Arc;
+
+use super::events::{Interaction, QueuedEvent};
 use super::{
     DispatchReport, EntityWorld, EventRecord, MAX_CHAIN_DEPTH, MAX_EVENTS_PER_TICK, WorldTick,
     warn_once,
@@ -10,6 +13,7 @@ use crate::engine::level::{ActionDef, MAX_BINDINGS_PER_ENTITY};
 /// across a yield so a later arrival cannot take its first child's slot.
 struct EventDispatch {
     event: EventRecord,
+    interaction: Option<Arc<Interaction>>,
     // Owner-local positions survive compaction of other entities' bindings.
     matched: [Option<usize>; MAX_BINDINGS_PER_ENTITY],
     next_binding: usize,
@@ -20,6 +24,8 @@ struct EventDispatch {
 #[derive(Default)]
 pub(super) struct TerminalDispatch {
     pending: Option<EventDispatch>,
+    caller: Option<(Arc<Interaction>, WorldTick)>,
+    pub(super) switch_clicks: Vec<glam::Vec3>,
     first: bool,
 }
 
@@ -30,6 +36,10 @@ impl TerminalDispatch {
 }
 
 impl EntityWorld {
+    pub(crate) fn take_switch_clicks(&mut self) -> Vec<glam::Vec3> {
+        std::mem::take(&mut self.terminal_dispatch.switch_clicks)
+    }
+
     pub(crate) fn dispatch_replica_travel(&mut self) {
         for _ in 0..MAX_EVENTS_PER_TICK {
             let Some(event) = self.events.pop() else {
@@ -105,13 +115,34 @@ impl EntityWorld {
         }
     }
 
+    pub(super) fn dispatch_interaction_events(
+        &mut self,
+        source: Arc<Interaction>,
+    ) -> DispatchReport {
+        self.terminal_dispatch.caller = Some((source, WorldTick::default()));
+        let pump = self.dispatch_queued_events();
+        let mut report = self
+            .terminal_dispatch
+            .caller
+            .take()
+            .map_or_else(DispatchReport::default, |(_, tick)| tick.into());
+        // A reset from any source must stop the caller's frame.
+        report.player_reset = pump.player_reset;
+        report
+    }
+
     pub(super) fn pump_events(&mut self, tick: &mut WorldTick) {
         self.resume_terminal_event(tick);
         while !self.terminal_dispatch.is_pending()
             && !tick.player_reset
             && tick.events_processed < MAX_EVENTS_PER_TICK
         {
-            let Some((event, terminal)) = self.events.pop_dispatch() else {
+            let Some(QueuedEvent {
+                event,
+                terminal,
+                interaction,
+            }) = self.events.pop_dispatch()
+            else {
                 break;
             };
             tick.events_processed = tick.events_processed.saturating_add(1);
@@ -133,6 +164,7 @@ impl EntityWorld {
             let mut dispatch = EventDispatch {
                 matched: self.match_event_bindings(&event),
                 event,
+                interaction,
                 next_binding: 0,
                 next_action: 0,
                 child_slot: terminal,
@@ -195,14 +227,28 @@ impl EntityWorld {
         }
         self.fixed_mechanisms.local_interaction =
             terminal && dispatch.event.kind == super::EventKind::Interact;
-        let complete = self.advance_event_bindings(dispatch, tick, terminal);
+        self.events.active_interaction = dispatch.interaction.take();
+        let mut report = DispatchReport::default();
+        let complete = self.advance_event_bindings(dispatch, &mut report, terminal);
+        tick.record_dispatch(&report);
+        dispatch.interaction = self.events.active_interaction.take();
+        if let Some(source) = &dispatch.interaction {
+            if report.lights_toggled > 0 {
+                source.click(&mut self.terminal_dispatch.switch_clicks);
+            }
+            if let Some((caller, result)) = &mut self.terminal_dispatch.caller
+                && Arc::ptr_eq(caller, source)
+            {
+                result.record_dispatch(&report);
+            }
+        }
         self.fixed_mechanisms.local_interaction = false;
         if terminal {
             dispatch.child_slot &= self.events.len() == queued_before;
             self.events
                 .hold_terminal_slot(!complete && dispatch.child_slot);
-            self.events.admit_interactions();
         }
+        self.events.admit_interactions();
         self.script_event = None;
         complete
     }
@@ -210,7 +256,7 @@ impl EntityWorld {
     fn advance_event_bindings(
         &mut self,
         dispatch: &mut EventDispatch,
-        tick: &mut WorldTick,
+        report: &mut DispatchReport,
         terminal: bool,
     ) -> bool {
         while let Some(Some(owner_index)) = dispatch.matched.get(dispatch.next_binding).copied() {
@@ -235,14 +281,12 @@ impl EntityWorld {
                 dispatch.next_binding = dispatch.next_binding.saturating_add(1);
                 continue;
             }
-            let mut report = DispatchReport::default();
             let mut binding_completed = true;
             for action in binding.actions.iter().skip(dispatch.next_action) {
                 if let ActionDef::RunScript { script, handler: _ } = action
                     && self.scripts.defer_linked_call(script, terminal)
                 {
                     if terminal {
-                        tick.record_dispatch(&report);
                         return false;
                     }
                     binding_completed = false;
@@ -252,16 +296,14 @@ impl EntityWorld {
                     action,
                     Some(dispatch.event.subject),
                     dispatch.event.origin,
-                    &mut report,
+                    report,
                     dispatch.event.depth,
                 );
                 dispatch.next_action = dispatch.next_action.saturating_add(1);
                 if report.player_reset {
-                    tick.record_dispatch(&report);
                     return true;
                 }
             }
-            tick.record_dispatch(&report);
             if binding_completed && let Some(entry) = self.bindings.get_mut(index) {
                 entry.fired = true;
                 entry.cooldown_remaining = binding.cooldown_seconds;
