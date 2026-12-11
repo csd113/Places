@@ -12,7 +12,7 @@ use crate::engine::lighting::transport::{
 };
 use crate::engine::progress;
 
-use super::super::{materials::Geometry, transport_pipeline, upload};
+use super::super::{materials::Plan, transport_pipeline, upload};
 use super::{
     ACTIVATION_WORKGROUP_SIZE, ActivationCoverage, Instant, Ordering, Parameters, ProbeLattice,
     RtxBakeReport, SceneData, TransportScene, Usage, activation_report, buffer_binding, bytes,
@@ -103,19 +103,18 @@ impl PhaseGpu {
             return Err("GPU probe phase exceeds the lattice budget".into());
         }
         let batch_size = receivers_per_dispatch(report);
-        let geometry = Geometry::get(scene, report)?;
+        let plan = Plan::new(scene, report)?;
         let mut packed = SceneData::default();
         let mut params = Parameters {
             selected: probe_clearance_parameters(scene, false)?,
             ..Parameters::default()
         };
-        pack_probe_clearance(&mut packed, scene, &geometry, &mut params)?;
-        let (gpu, queue, failed) = geometry.context();
+        pack_probe_clearance(&mut packed, scene, plan.layout(), &mut params)?;
         let input_size = bytes::<[f32; 4]>(count);
         let room_bytes = bytes::<u32>(count);
         let counter_bytes = bytes::<u32>(8);
-        device::check_storage(
-            &gpu,
+        let admitted = plan.admit(
+            device::check_storage,
             "probe phase",
             &[
                 ("scene", bytes::<[f32; 4]>(packed.0.len())),
@@ -125,6 +124,8 @@ impl PhaseGpu {
             ],
             room_bytes.saturating_add(counter_bytes),
         )?;
+        let geometry = admitted.build()?;
+        let (gpu, queue, failed) = geometry.context();
         let pipeline = transport_pipeline(&gpu, "classify_probe_phase")?;
         let memory = gpu.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = gpu.push_error_scope(wgpu::ErrorFilter::Validation);

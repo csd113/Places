@@ -483,16 +483,15 @@ impl Compute {
         initial_light: &[GpuLight],
         probes: usize,
         packed: &SceneData,
-        geometry: Arc<materials::Geometry>,
+        plan: materials::Plan,
     ) -> Result<Self, String> {
-        let (device, queue, failed) = geometry.context();
         let count = prepared.len();
         let light_bytes = bytes::<GpuLight>(count);
         let probe_bytes = bytes::<GpuLight>(probes);
         let entry = "probe";
         let activation_bytes = bytes::<[f32; 4]>(probes);
-        device::check_storage_full(
-            &device,
+        let admitted = plan.admit(
+            device::check_storage_full,
             entry,
             &[
                 ("receivers", bytes::<GpuReceiver>(count)),
@@ -504,6 +503,8 @@ impl Compute {
             ],
             bytes::<u32>(9),
         )?;
+        let geometry = admitted.build()?;
+        let (device, queue, failed) = geometry.context();
         let pipeline = transport_pipeline(&device, entry)?;
         let memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let bindings_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -662,17 +663,16 @@ impl Bounce {
     fn new(
         input: &DiffuseInput<'_>,
         packed: &SceneData,
-        geometry: &materials::Geometry,
+        plan: materials::Plan,
         layers: usize,
     ) -> Result<Option<Self>, String> {
-        let (device, queue, failed) = geometry.context();
         let count = input.receivers.len();
         let light_bytes = bytes::<GpuLight>(count.saturating_mul(layers));
         let scene_bytes = bytes::<[f32; 4]>(packed.0.len());
         let receiver_bytes = bytes::<GpuReceiver>(count);
         let tile_bytes = bytes::<GpuLight>(READBACK_TILE.min(count.max(1)));
-        let capacity = device::check_storage_full(
-            &device,
+        let capacity = plan.admit(
+            device::check_storage_full,
             "bounce",
             &[
                 ("receivers", receiver_bytes),
@@ -682,15 +682,18 @@ impl Bounce {
             ],
             tile_bytes,
         );
-        if let Err(reason) = capacity {
-            if layers == 1 {
-                return Err(reason);
+        let admitted = match capacity {
+            Ok(admitted) => admitted,
+            Err(reason) if layers == 1 => return Err(reason),
+            Err(reason) => {
+                crate::engine::logging::info(format_args!(
+                    "[transport-work] sequential GPU layers due to paired capacity: {reason}"
+                ));
+                return Ok(None);
             }
-            crate::engine::logging::info(format_args!(
-                "[transport-work] sequential GPU layers due to paired capacity: {reason}"
-            ));
-            return Ok(None);
-        }
+        };
+        let geometry = admitted.build()?;
+        let (device, queue, failed) = geometry.context();
         crate::engine::logging::info(format_args!(
             "[bake-rtx-capacity] receivers={count} receiver_bytes={receiver_bytes} previous_bytes={light_bytes} next_bytes={light_bytes} readback_tile_bytes={tile_bytes} original_layout_bytes={} capacity_layout_bytes={}",
             bytes::<GpuReceiver>(count).saturating_add(light_bytes.saturating_mul(4)),
@@ -984,7 +987,7 @@ pub(in super::super) fn diffuse(
         return Err("GPU bounce layer size mismatch".into());
     }
     let setup = Instant::now();
-    let geometry = materials::Geometry::get(input.scene, report)?;
+    let plan = materials::Plan::new(input.scene, report)?;
     let mut packed = SceneData::default();
     let surfaces = packed.add_surfaces(input.cache)?;
     let (cells, representatives) = packed.add_cells(input.cache)?;
@@ -995,7 +998,7 @@ pub(in super::super) fn diffuse(
         input.options.taps_per_axis,
     )?;
     let volume = packed.add_water(input.scene, input.global)?;
-    let materials = geometry.materials;
+    let materials = plan.layout().materials;
     let direction_start = packed.append([[0.0; 4]; DIRECTIONS_PER_ORDER])?;
     let [x, y, z] = input.cache.dims;
     let mut params = Parameters {
@@ -1017,10 +1020,10 @@ pub(in super::super) fn diffuse(
             packed.add_sources(input.scene, emitters, false, input.options.taps_per_axis)?;
         params.window[1] = count;
     }
-    let Some(bounce) = Bounce::new(input, &packed, &geometry, layers.len())? else {
+    let Some(bounce) = Bounce::new(input, &packed, plan, layers.len())? else {
         return Ok(None);
     };
-    drop((packed, geometry));
+    drop(packed);
     let mut stats = DiffuseReport {
         setup_ms: elapsed_ms(setup),
         ..DiffuseReport::default()
