@@ -177,7 +177,9 @@ impl Ambient {
         });
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         encoder.copy_buffer_to_buffer(&self.output, 0, &staging, 0, size);
-        let submission = queue.submit([encoder.finish()]);
+        let submission = queue
+            .submit([encoder.finish()])
+            .ok_or("posed ambient readback submission failed")?;
         let (sender, receiver) = std::sync::mpsc::channel();
         staging
             .slice(..)

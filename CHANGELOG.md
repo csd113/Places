@@ -20,6 +20,8 @@ and linked reports retain historical implementation and validation details.
 - Use Vulkan for the Windows game, editor viewport and compiler reflection
   capture. Remove Direct3D 12 and its bundled shader compiler from the Windows
   distribution. Ordinary rendering needs no ray-query support.
+- Update wgpu to 31.0.1 and SDL bindings to 0.23.0 with native SDL 3.4.22.
+  Keep Metal on macOS, Vulkan on Windows and GPU bake failures explicit.
 - Offer the macOS application and portable folder as separate, self-contained
   downloads. Exclude verified loose authoring copies and store shared atlases
   once without changing their pixels or the elevator's independently moving parts.

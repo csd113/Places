@@ -400,7 +400,10 @@ impl PostBuffers {
                 bytes::<GpuLight>(tile.saturating_mul(TEXELS_PER_TILE)),
                 bytemuck::cast_slice(&packed),
             );
-            device::wait(device, queue.submit([]))?;
+            let submission = queue
+                .submit([])
+                .ok_or("GPU post upload submission failed")?;
+            device::wait(device, submission)?;
         }
         Ok(())
     }
@@ -480,7 +483,10 @@ impl PostBuffers {
             pass.set_bind_group(0, group, &[]);
             pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
         }
-        device::wait(device, queue.submit([encoder.finish()]))
+        let submission = queue
+            .submit([encoder.finish()])
+            .ok_or("GPU postprocess submission failed")?;
+        device::wait(device, submission)
     }
 
     fn finish(

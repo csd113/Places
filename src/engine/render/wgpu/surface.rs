@@ -261,7 +261,7 @@ pub fn select_surface_format(
 /// Linear world output relies on hardware encoding for these formats.
 #[must_use]
 pub fn surface_format_is_srgb(format: wgpu::TextureFormat) -> bool {
-    format.is_srgb()
+    format.has_srgb_suffix()
 }
 
 /// Presentation modes the wgpu backend uses, most preferred first.

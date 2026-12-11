@@ -397,7 +397,7 @@ fn build_decal_pipeline(
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some(match (blend, format.is_srgb()) {
+            entry_point: Some(match (blend, format.has_srgb_suffix()) {
                 (false, true) => DECAL_FRAGMENT_ENTRY,
                 (false, false) => DECAL_FRAGMENT_ENTRY_RAW,
                 (true, true) => DECAL_BLEND_ENTRY,
@@ -1106,6 +1106,7 @@ fn upload_sheet(
         mip_level_count: mip_levels,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
+        texture_binding_view_dimension: None,
         format: DECAL_SHEET_FORMAT,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],

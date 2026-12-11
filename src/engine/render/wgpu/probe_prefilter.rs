@@ -1,6 +1,7 @@
 //! Prefilter the resident HDR cubes, then map one packed buffer per quality.
 
 use super::super::PrefilteredProbes;
+use super::readback::poll_offline_capture;
 use super::reflections::{ProbeCube, ProbeFaceReadback};
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 
@@ -115,32 +116,32 @@ pub(super) fn prefilter(
     );
     timer.step("encode-prefilter");
     let trace_capture = std::env::var_os("PLACES_LOAD_TRACE").is_some();
-    let compute_result = if trace_capture {
-        let submission = queue.submit([encoder.finish()]);
-        let result = device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: Some(std::time::Duration::from_secs(30)),
-        });
-        timer.step("gpu-prefilter");
-        encoder =
-            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(LABEL) });
-        Some(result)
-    } else {
-        None
-    };
-    encoder.copy_buffer_to_buffer(&output, 0, &staging, 0, size);
-    encoder.copy_buffer_to_buffer(&coverage, 0, &staging, size, COVERAGE_BYTES);
-    let submission = queue.submit([encoder.finish()]);
+    let submissions = (|| -> Result<(), String> {
+        if trace_capture {
+            let _submission = queue
+                .submit([encoder.finish()])
+                .ok_or("HDR probe filtering submission failed")?;
+            wait_for_prefilter(device)
+                .map_err(|error| format!("cannot wait for HDR probe filtering: {error}"))?;
+            timer.step("gpu-prefilter");
+            encoder = device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(LABEL) });
+        }
+        encoder.copy_buffer_to_buffer(&output, 0, &staging, 0, size);
+        encoder.copy_buffer_to_buffer(&coverage, 0, &staging, size, COVERAGE_BYTES);
+        let _submission = queue
+            .submit([encoder.finish()])
+            .ok_or("HDR probe readback submission failed")?;
+        Ok(())
+    })();
     let validation_error = pollster::block_on(validation.pop());
     let execution_error = pollster::block_on(execution.pop());
     let memory_error = pollster::block_on(memory.pop());
     if let Some(error) = validation_error.or(execution_error).or(memory_error) {
         return Err(error.to_string());
     }
-    if let Some(Err(error)) = compute_result {
-        return Err(format!("cannot wait for HDR probe filtering: {error}"));
-    }
-    let (chains, completed) = readback(device, submission, &staging, size, &plan, expected)?;
+    submissions?;
+    let (chains, completed) = readback(device, &staging, size, &plan, expected)?;
     timer.step("batched-readback");
     Ok(PrefilteredProbes {
         face_edge,
@@ -150,9 +151,18 @@ pub(super) fn prefilter(
     })
 }
 
+fn wait_for_prefilter(device: &wgpu::Device) -> Result<(), String> {
+    poll_offline_capture(
+        device,
+        wgpu::wgt::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(30)),
+        },
+    )
+}
+
 fn readback(
     device: &wgpu::Device,
-    submission: wgpu::SubmissionIndex,
     staging: &wgpu::Buffer,
     size: u64,
     plan: &[Vec<Mip>],
@@ -163,11 +173,7 @@ fn readback(
     slice.map_async(wgpu::MapMode::Read, move |result| {
         let _delivery = send.send(result);
     });
-    let _status = device
-        .poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: Some(std::time::Duration::from_secs(30)),
-        })
+    wait_for_prefilter(device)
         .map_err(|error| format!("cannot wait for HDR probe prefilter: {error}"))?;
     receive
         .try_recv()

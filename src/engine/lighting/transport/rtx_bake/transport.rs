@@ -662,11 +662,11 @@ impl Compute {
             let [_, count, _, _] = params.dispatch;
             pass.dispatch_workgroups(count, 1, 1);
         }
-        let submission = self.queue.submit(Some(encoder.finish()));
+        let submission = self.queue.submit([encoder.finish()]);
         if self.failed.load(Ordering::Relaxed) {
             return Err("GPU device failed during diffuse transport".into());
         }
-        Ok(submission)
+        submission.ok_or_else(|| "GPU diffuse transport submission failed".into())
     }
 
     fn download<T: Pod>(&self, source: &wgpu::Buffer) -> Result<Vec<T>, String> {
@@ -827,11 +827,11 @@ impl Bounce {
             let [_, count, _, _] = params.dispatch;
             pass.dispatch_workgroups(count, 1, 1);
         }
-        let submission = self.queue.submit(Some(encoder.finish()));
+        let submission = self.queue.submit([encoder.finish()]);
         if self.failed.load(Ordering::Relaxed) {
             return Err("GPU device failed during diffuse transport".into());
         }
-        Ok(submission)
+        submission.ok_or_else(|| "GPU diffuse bounce submission failed".into())
     }
 
     fn readback_accumulate(
@@ -863,7 +863,10 @@ impl Bounce {
                 0,
                 copy_bytes,
             );
-            let submission = self.queue.submit(Some(encoder.finish()));
+            let submission = self
+                .queue
+                .submit([encoder.finish()])
+                .ok_or("GPU bounce readback submission failed")?;
             let slice = readback.slice(..copy_bytes);
             let (sent, received) = mpsc::sync_channel(1);
             slice.map_async(wgpu::MapMode::Read, move |mapped| {
@@ -960,18 +963,19 @@ fn map_copies<T>(
         encoder.copy_buffer_to_buffer(source, 0, &readback, offset, copy_size);
         offset = offset.saturating_add(copy_size);
     }
-    let submission = queue.submit(Some(encoder.finish()));
+    let submission = queue.submit([encoder.finish()]);
     let validation_error = pollster::block_on(validation.pop());
     let memory_error = pollster::block_on(memory.pop());
     if let Some(error) = validation_error.or(memory_error) {
         return Err(error.to_string());
     }
+    let submitted = submission.ok_or("GPU buffer readback submission failed")?;
     let slice = readback.slice(..);
     let (sent, received) = mpsc::sync_channel(1);
     slice.map_async(wgpu::MapMode::Read, move |result| {
         let _sent = sent.send(result);
     });
-    device::wait(gpu, submission)?;
+    device::wait(gpu, submitted)?;
     received
         .try_recv()
         .map_err(|error| error.to_string())?
