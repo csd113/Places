@@ -63,7 +63,9 @@ is [`map_compiler::build`](../src/map_compiler/mod.rs) with a
    and numeric alpha on the bake device. The packed binding counts against each
    phase budget until replacement. Dispatch and readback share one submission
    for direct tiles and probe batches. Their staging buffers remain bounded
-   and are reused only after mapping completes.
+   and are reused only after mapping completes. Wall density selection can
+   retain the solve geometry when refinement preserves the exact caster
+   inputs. Receiver and probe targets always use the final chart layout.
 4. **Capture reflection probes when needed.** Probe capture uses the installed
    [shared native renderer](ENGINE.md#runtime-systems) headlessly, independently
    of the lighting transport in step 3. Capture GPU failures are reported by
