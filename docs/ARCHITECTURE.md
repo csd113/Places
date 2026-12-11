@@ -127,7 +127,8 @@ selects and requires the native GPU backend by default for
 [Full lighting](MAP_COMPILER.md#what-a-build-does) and runs the engine's shared
 transport stages. Each attempt shares immutable transport geometry on one device.
 The engine checks geometry and phase capacity before building the acceleration
-structures for that scene.
+structures for that scene. Phase budgets include completed texel layers
+until the atlas writer consumes them.
 A failed GPU submission stops a GPU-required build. The
 editor consumes the compiler's result events, including
 stage receipts, without adding diagnostic logs to map packages.
