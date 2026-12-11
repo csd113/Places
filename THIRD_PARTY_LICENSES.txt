@@ -8287,12 +8287,33 @@ Adapted PNGs:
   assets/environments/home/textures/walls/wall_paint_blue_01.png
   assets/environments/home/textures/walls/wall_paint_offwhite_01.png
   assets/environments/home/textures/walls/wall_paint_warm_01.png
+  assets/environments/pool/textures/ceilings/pool_ceiling_01.png
+Pool ceiling uses a native crop of the 8K color with the existing panel grid.
+
+Tiles043 by ambientCG
+https://ambientcg.com/a/Tiles043
+Adapted 4096 x 4096 color PNG (fitted to the deck repeat, authoring reserve only):
+  assets/environments/pool/textures/floors/pool_tile_deck_tiles043_speckled_4k_master.png
+
+Tiles133A by ambientCG
+https://ambientcg.com/a/Tiles133A
+Adapted 4096 x 4096 color PNGs (10 x 10 tile crops from the 8K source):
+  assets/environments/pool/textures/floors/pool_tile_deck_01.png
+  assets/environments/pool/textures/walls/pool_tile_wall_01.png (graded to match the original wall)
+
+Tiles107 by ambientCG
+https://ambientcg.com/a/Tiles107
+Adapted 4096 x 4096 color PNG (5 x 5 tile crop from the 8K source):
+  assets/environments/pool/textures/floors/pool_coping_01.png
+
+Tiles132A by ambientCG
+https://ambientcg.com/a/Tiles132A
+Adapted 4096 x 4096 color PNG (fitted to the existing basin tile repeat):
+  assets/environments/pool/textures/floors/pool_tile_basin_01.png
 
 Tiles135A by ambientCG
 https://ambientcg.com/a/Tiles135A
-Adapted PNGs:
-  assets/environments/pool/textures/floors/pool_tile_basin_01.png
-  assets/environments/pool/textures/walls/pool_band_01.png
+Adapted PNG: assets/environments/pool/textures/walls/pool_band_01.png
 
 Terrazzo005 by ambientCG
 https://ambientcg.com/a/Terrazzo005
