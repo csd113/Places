@@ -1230,11 +1230,6 @@
     "sha256": "1982688f4cfc7e688f27c506c00411134a0993fa7d5a99d25532bae472f2ab48",
     "source": "shared/doors/hollow_metal_exit_door_single.glb"
   },
-  "core:hot_tub": {
-    "path": "editor/previews/7d36bb4c05bf259e2e4cd830.png",
-    "sha256": "605736dc82788cf2ec56ce8b3b03fda25a70e4d5261f9e96cc16b3b48547fc3e",
-    "source": "environments/pool/props/hot_tub.glb"
-  },
   "core:lamp": {
     "path": "editor/previews/7d94c36776dd66334d5f94ff.png",
     "sha256": "af28478ff1eab79cc85574ade5ea1b8d0bc791f73e9633e4fc91de74445fe8e6",

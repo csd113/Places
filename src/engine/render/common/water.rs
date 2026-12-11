@@ -27,9 +27,9 @@ use crate::engine::lighting::lightmap::PatchKind;
 
 /// Fan segments one circular water surface draws with.
 ///
-/// A fixed, deterministic count: a hot tub reads perfectly round at 48
-/// segments, the fan is tiny next to the level's own geometry budget, and the
-/// same authored circle always produces the same vertices.
+/// With 48 segments, a circular surface looks round without using much of the
+/// level's geometry budget. A fixed count also gives an authored circle the
+/// same vertices every time.
 pub const WATER_DISC_SEGMENTS: usize = 48;
 
 /// Emits one translucent surface per water volume: a quad for a rectangle and
