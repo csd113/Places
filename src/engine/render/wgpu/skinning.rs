@@ -135,6 +135,7 @@ pub(super) struct GpuPose {
     binding: wgpu::BindGroup,
     matrices: wgpu::Buffer,
     values: Vec<[f32; 16]>,
+    pub palette_hash: u32,
     influences: InfluenceBounds,
     count: u32,
     pub pending: bool,
@@ -184,6 +185,7 @@ impl GpuPose {
             binding,
             matrices,
             values: vec![[0.0; 16]; animator.joint_count()],
+            palette_hash: 0,
             influences: InfluenceBounds::new(model, animator.joint_count()),
             count: source.count,
             pending: false,
@@ -206,6 +208,8 @@ impl GpuPose {
             }
             *target = values;
         }
+        // A bucket hint only. Sharing still compares the entire palette and albedo.
+        self.palette_hash = crc32fast::hash(bytemuck::cast_slice(&self.values));
         self.active = true;
         self.pending = true;
         Some(self.influences.posed(animator, glam::Mat4::IDENTITY))

@@ -179,6 +179,7 @@ struct CharacterGpu {
     birth: u64,
     texture_image: Option<Arc<crate::engine::loader::RawImage>>,
     shared_pose: Option<usize>,
+    previous_owner: Option<usize>,
     transparency: Option<CharacterTransparency>,
     blend_batch: Option<usize>,
     /// Cached appearance binding; index geometry is shared across all skins.
@@ -338,6 +339,7 @@ pub struct CharacterGpuStats {
 /// Every character the level draws.
 #[derive(Default)]
 pub struct WgpuCharacters {
+    pose_owners: HashMap<(usize, u32), usize>,
     skin_pipeline: Option<SkinPipeline>,
     blend_batches: Vec<blend::BlendBatch>,
     meshes: Vec<CharacterMeshGpu>,
@@ -629,6 +631,7 @@ impl WgpuCharacters {
             birth: character.blood_identity(),
             texture_image: character.texture().cloned(),
             shared_pose: None,
+            previous_owner: None,
             transparency,
             blend_batch: None,
             texture,
@@ -1144,6 +1147,7 @@ impl WgpuCharacters {
     /// Reuse only the same model, bit-identical joint palette and albedo. Placement,
     /// lighting, opacity and appearance bindings remain owned by each instance.
     fn share_exact_poses(&mut self, scene: &CharacterScene) {
+        self.pose_owners.clear();
         for index in 0..self.characters.len() {
             let (earlier, tail) = self.characters.split_at_mut(index);
             let Some(entry) = tail.first_mut() else {
@@ -1162,13 +1166,16 @@ impl WgpuCharacters {
             let (Some(gpu), Some(character)) = (&entry.pose.gpu, entry.key.resolve(scene)) else {
                 continue;
             };
-            for (slot, previous) in earlier.iter().enumerate() {
-                if previous.mesh != entry.mesh
-                    || previous.shared_pose.is_some()
-                    || !(previous.visible || previous.casts_flashlight_shadow)
-                {
-                    continue;
-                }
+            if !gpu.active {
+                continue;
+            }
+            let key = (entry.mesh, gpu.palette_hash);
+            let mut candidate = self.pose_owners.get(&key).copied();
+            while let Some(slot) = candidate {
+                let Some(previous) = earlier.get(slot) else {
+                    break;
+                };
+                candidate = previous.previous_owner;
                 let (Some(pose), Some(owner)) = (&previous.pose.gpu, previous.key.resolve(scene))
                 else {
                     continue;
@@ -1183,6 +1190,10 @@ impl WgpuCharacters {
                     }
                     break;
                 }
+            }
+            // Keep one owner for each exact appearance, even on hash collisions.
+            if entry.shared_pose.is_none() {
+                entry.previous_owner = self.pose_owners.insert(key, index);
             }
         }
     }
