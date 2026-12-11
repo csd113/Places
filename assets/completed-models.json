@@ -5793,24 +5793,6 @@
       1.600000023841858
     ]
   },
-  "environments/pool/props/hot_tub.glb": {
-    "sha256": "605736dc82788cf2ec56ce8b3b03fda25a70e4d5261f9e96cc16b3b48547fc3e",
-    "triangles": 1436,
-    "texture_edge": 512,
-    "identities": [
-      "core:hot_tub"
-    ],
-    "bounds_min": [
-      -1.3350000381469727,
-      0.0,
-      -1.3350000381469727
-    ],
-    "bounds_max": [
-      1.3350000381469727,
-      1.559999942779541,
-      1.3350000381469727
-    ]
-  },
   "environments/pool/props/pool_basin_tile_module.glb": {
     "sha256": "14848b4ff4c3c92bca17999639b6efe877f41b1d8b5d4ceb9e16300299c09565",
     "triangles": 68,
