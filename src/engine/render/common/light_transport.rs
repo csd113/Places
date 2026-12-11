@@ -214,6 +214,39 @@ pub fn build_transport_scene(
     lighting: &LevelLighting,
     charts: &[(LightmapPatch, Chart)],
 ) -> Option<(TransportScene, TransportSceneStats)> {
+    let (geometry, stats) = transport_geometry(
+        level,
+        mesh,
+        batches,
+        materials,
+        lighting,
+        !charts.is_empty(),
+    )?;
+    finish_transport(level, lighting, charts, geometry, stats)
+}
+
+/// Resolve receiver and probe ownership only after the final chart layout is known.
+pub(super) fn finish_transport(
+    level: &LevelDef,
+    lighting: &LevelLighting,
+    charts: &[(LightmapPatch, Chart)],
+    geometry: TransportScene,
+    stats: TransportSceneStats,
+) -> Option<(TransportScene, TransportSceneStats)> {
+    let scene = geometry
+        .with_receiver_target(receiver_targets(lighting, charts))
+        .with_validated_probe_targets(level, lighting, charts)?;
+    Some((scene, stats))
+}
+
+pub(super) fn transport_geometry(
+    level: &LevelDef,
+    mesh: &LevelMesh,
+    batches: &[PropMeshBatch],
+    materials: &MaterialTable,
+    lighting: &LevelLighting,
+    has_charts: bool,
+) -> Option<(TransportScene, TransportSceneStats)> {
     // Water bodies transmit and attenuate; the drawn surface triangles are
     // matched against the same resolved volumes the player swims in. A dry
     // level must not pay for the floor resolution the water emitter also skips.
@@ -249,7 +282,7 @@ pub fn build_transport_scene(
         (triangles, surfaces, stats, owners)
     };
     let (mut candidate_faces, mut candidate_attributes, candidate_stats, candidate_owners) =
-        collect(SceneAlbedo::for_transport(!charts.is_empty()));
+        collect(SceneAlbedo::for_transport(has_charts));
     let (triangles, surfaces, mut stats, owners) =
         match std::mem::take(&mut candidate_attributes.albedo).resolve(&mut candidate_faces) {
             AlbedoResolution::Complete => (
@@ -288,8 +321,6 @@ pub fn build_transport_scene(
                 .map(TransportWaterBody::from_volume)
                 .collect(),
         )
-        .with_receiver_target(receiver_targets(lighting, charts))
-        .with_validated_probe_targets(level, lighting, charts)?
         .with_sky(crate::engine::lighting::sky_radiance(level));
     let lit_scene = scene.with_global_lights(
         level
@@ -304,6 +335,47 @@ pub fn build_transport_scene(
         crate::engine::logging::warn(format_args!("[lighting-diagnostics] {error}"));
     }
     Some((lit_scene, stats))
+}
+
+/// Refinement can re-batch geometry. Compare every transport input except the
+/// atlas addresses, which only participate in the final receiver layout.
+pub(super) fn same_casters(
+    before: &LevelMesh,
+    after: &LevelMesh,
+    old_props: &[PropMeshBatch],
+    new_props: &[PropMeshBatch],
+) -> bool {
+    let key = |v: &super::Vertex| {
+        (
+            v.pos.map(f32::to_bits),
+            v.normal.map(f32::to_bits),
+            v.color.map(f32::to_bits),
+            v.uv.map(f32::to_bits),
+        )
+    };
+    before.ranges.len() == after.ranges.len()
+        && before.ranges.iter().zip(&after.ranges).all(|(a, b)| {
+            a.key == b.key
+                && a.indices == b.indices
+                && a.vertices.iter().map(key).eq(b.vertices.iter().map(key))
+        })
+        && old_props.len() == new_props.len()
+        && old_props.iter().zip(new_props).all(|(a, b)| {
+            a.casts_static_lighting == b.casts_static_lighting
+                && a.model == b.model
+                && a.source_primitives == b.source_primitives
+                && a.submeshes == b.submeshes
+                && a.indices == b.indices
+                && a.textures.len() == b.textures.len()
+                && a.textures
+                    .iter()
+                    .zip(&b.textures)
+                    .all(|(x, y)| std::sync::Arc::ptr_eq(x, y))
+                && a.vertices
+                    .iter()
+                    .map(|v| key(&v))
+                    .eq(b.vertices.iter().map(|v| key(&v)))
+        })
 }
 
 /// Appends every architecture range's triangles to the transport scene.

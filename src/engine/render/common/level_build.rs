@@ -839,16 +839,31 @@ fn prepare_level_geometry_scoped(
         (PropLightingMode::Lightmap(&mut plan), None),
         &fixtures,
     );
+    let key = lightmap_content_key(level, &lighting, options);
+    let cached = cache.and_then(|lightmap_cache| lightmap_cache.get(&key));
+    let mut prepared_geometry = None;
     if options.solve.taps_per_axis >= 3 && preview_scope.is_none() && !plan.failed() {
-        let detailed_walls = wall_shadows(
-            level,
-            &mesh,
-            &receivers,
-            materials,
-            &lighting,
-            &plan,
-            options.config,
-        )?;
+        let emitters =
+            crate::engine::lighting::switchable::prepare_emitters(level, &lighting).sources;
+        let detailed_walls =
+            crate::engine::lighting::lightmap::wall_detail::charts_with_shadow_edges(
+                || {
+                    if cached.is_some() || plan.charts().is_empty() {
+                        return super::light_transport::build_shadow_scene(
+                            level, &mesh, &receivers, materials,
+                        );
+                    }
+                    let (scene, stats) = super::light_transport::transport_geometry(
+                        level, &mesh, &receivers, materials, &lighting, true,
+                    )?;
+                    let shared = Arc::new(scene);
+                    prepared_geometry = Some((Arc::clone(&shared), stats));
+                    Some(shared)
+                },
+                &emitters,
+                plan.charts(),
+                options.config,
+            )?;
         if !detailed_walls.is_empty() {
             let detailed_count = detailed_walls.len();
             let mut refined_plan =
@@ -870,6 +885,16 @@ fn prepare_level_geometry_scoped(
                         "[lightmaps] increased receiver density on {detailed_count} wall charts"
                     ));
                     crate::engine::lighting::transport::rtx_bake::note_wall_refinement();
+                    if prepared_geometry.is_some()
+                        && !super::light_transport::same_casters(
+                            &mesh,
+                            &refined_mesh,
+                            &receivers,
+                            &refined_receivers,
+                        )
+                    {
+                        prepared_geometry = None;
+                    }
                     mesh = refined_mesh;
                     plan = refined_plan;
                     receivers = refined_receivers;
@@ -917,20 +942,31 @@ fn prepare_level_geometry_scoped(
         // The compiler starts a fresh cache per build; its package/stage
         // fingerprints cover resolved resources. The player consumes those
         // prepared packages and verifies installed dependency hashes.
-        let key = lightmap_content_key(level, &build.lighting, options);
-        if let Some(cached) = cache.and_then(|lightmap_cache| lightmap_cache.get(&key)) {
-            build.lightmaps = Some(cached);
+        if let Some(atlas) = cached {
+            build.lightmaps = Some(atlas);
         } else {
             let scene_started = std::time::Instant::now();
-            match super::light_transport::build_transport_scene(
-                level,
-                &build.mesh,
-                &build.batches,
-                materials,
-                &build.lighting,
-                plan.charts(),
-            )
-            .and_then(|(scene, stats)| {
+            let prepared = if let Some((shared, stats)) = prepared_geometry {
+                let geometry = Arc::try_unwrap(shared)
+                    .map_err(|_still_shared| LightmapFailure::TransportScene)?;
+                super::light_transport::finish_transport(
+                    level,
+                    &build.lighting,
+                    plan.charts(),
+                    geometry,
+                    stats,
+                )
+            } else {
+                super::light_transport::build_transport_scene(
+                    level,
+                    &build.mesh,
+                    &build.batches,
+                    materials,
+                    &build.lighting,
+                    plan.charts(),
+                )
+            };
+            match prepared.and_then(|(scene, stats)| {
                 scene
                     .with_chart_sample_density(plan.sample_densities().to_vec())
                     .map(|sampled_scene| (sampled_scene, stats))
@@ -965,24 +1001,6 @@ fn prepare_level_geometry_scoped(
     }
 
     Ok(PreparedLightmapBuild { build, fill })
-}
-
-fn wall_shadows(
-    level: &LevelDef,
-    mesh: &LevelMesh,
-    batches: &[PropMeshBatch],
-    materials: &MaterialTable,
-    lighting: &LevelLighting,
-    plan: &LightmapPlan,
-    config: LightmapConfig,
-) -> Result<Vec<usize>, LightmapFailure> {
-    let emitters = crate::engine::lighting::switchable::prepare_emitters(level, lighting).sources;
-    crate::engine::lighting::lightmap::wall_detail::charts_with_shadow_edges(
-        || super::light_transport::build_shadow_scene(level, mesh, batches, materials),
-        &emitters,
-        plan.charts(),
-        config,
-    )
 }
 
 /// Source/settings identity for a transient atlas cache and compiler metadata.
