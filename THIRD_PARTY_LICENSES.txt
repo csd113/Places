@@ -98,7 +98,6 @@ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
 AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
 OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-
 ========================================================================
 Text ID: 8ada45cd9f843acf
 Sources:
@@ -306,7 +305,6 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-
 ========================================================================
 Text ID: 23f18e03dc49df91
 Sources:
@@ -349,7 +347,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-
 
 ========================================================================
 Text ID: 62c7a1e35f564068
@@ -543,7 +540,6 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
    of your accepting any such warranty or additional liability.
 
 END OF TERMS AND CONDITIONS
-
 
 ========================================================================
 Text ID: a60eea8175145316
@@ -771,7 +767,6 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-
 ========================================================================
 Text ID: 15656cc11a8331f2
 Sources:
@@ -806,7 +801,6 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-
 ========================================================================
 Text ID: 27995d58ad5c1145
 Sources:
@@ -837,7 +831,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-
 
 ========================================================================
 Text ID: 6485b8ed310d3f03
@@ -871,7 +864,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-
 
 ========================================================================
 Text ID: e3ba223bb1423f0a
@@ -940,7 +932,6 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-
 ========================================================================
 Text ID: 9df9ba60a11af705
 Sources:
@@ -955,7 +946,6 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice (including the next paragraph) shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
 
 ========================================================================
 Text ID: 84b34dd7608f7fb9
@@ -974,7 +964,6 @@ Permission is granted to anyone to use this software for any purpose, including 
 2. Altered source versions must be plainly marked as such, and must not be misrepresented as being the original software.
 
 3. This notice may not be removed or altered from any source distribution.
-
 
 ========================================================================
 Text ID: 0f96a83840e146e4
@@ -1003,7 +992,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
-
 
 ========================================================================
 Text ID: 7e12e5df4bae12cb
@@ -1035,7 +1023,6 @@ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 
 For more information, please refer to <http://unlicense.org/>
-
 
 ========================================================================
 Text ID: 378f5840b258e277
@@ -1069,7 +1056,6 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-
 ========================================================================
 Text ID: 592dc80f1a865d20
 Sources:
@@ -1096,7 +1082,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
 
 ========================================================================
 Text ID: c6596eb7be8581c1
@@ -1307,8 +1292,6 @@ unicode_categories 0.1.1/LICENSE-APACHE
    See the License for the specific language governing permissions and
    limitations under the License.
 
-
-
 ========================================================================
 Text ID: 61d383b05b87d78f
 Sources:
@@ -1335,7 +1318,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
 
 ========================================================================
 Text ID: 7365cc8878a1d7ce
@@ -1368,7 +1350,6 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-
 ========================================================================
 Text ID: 8764a597675778dd
 Sources:
@@ -1399,7 +1380,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-
 
 ========================================================================
 Text ID: 0d542e0c8804e39a
@@ -1588,7 +1568,6 @@ miniz_oxide 0.9.1/LICENSE-APACHE.md
 
    END OF TERMS AND CONDITIONS
 
-
 ========================================================================
 Text ID: c77a4cf9da729987
 Sources:
@@ -1622,7 +1601,6 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-
 ========================================================================
 Text ID: 025436edff4cfcdd
 Sources:
@@ -1654,7 +1632,6 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-
 ========================================================================
 Text ID: 47d9e9e9a4c54af1
 Sources:
@@ -1681,7 +1658,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
 
 ========================================================================
 Text ID: aaff376532ea30a0
@@ -1890,7 +1866,6 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-
 ========================================================================
 Text ID: 29e9fe5074bd27e0
 Sources:
@@ -1922,7 +1897,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-
 
 ========================================================================
 Text ID: 769f80b5bcb42ed0
@@ -2159,7 +2133,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-
 ========================================================================
 Text ID: ff8f68cb076caf8c
 Sources:
@@ -2190,7 +2163,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-
 
 ========================================================================
 Text ID: ecc269ef87fd38a1
@@ -2223,7 +2195,6 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-
 ========================================================================
 Text ID: 0621878e61f0d0fd
 Sources:
@@ -2254,7 +2225,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-
 
 ========================================================================
 Text ID: 123a331b5dbf04c3
@@ -2287,7 +2257,6 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-
 ========================================================================
 Text ID: 01c266bced4a434d
 Sources:
@@ -2296,7 +2265,6 @@ memchr 2.8.3/COPYING
 This project is dual-licensed under the Unlicense and MIT licenses.
 
 You may use this code under the terms of either license.
-
 
 ========================================================================
 Text ID: 4108245a1f2df9d4
@@ -2310,7 +2278,6 @@ Copyright 2013-2014 RAD Game Tools and Valve Software
 Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
 Copyright (c) 2017 Frommi
 Copyright (c) 2017-2024 oyvindln
-
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -2329,7 +2296,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
 
 ========================================================================
 Text ID: 799e9ca9d179295e
@@ -2362,7 +2328,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-
 ========================================================================
 Text ID: 0a54e647fe541046
 Sources:
@@ -2383,7 +2348,6 @@ Permission is granted to anyone to use this software for any purpose, including 
 2. Altered source versions must be plainly marked as such, and must not be misrepresented as being the original software.
 
 3. This notice may not be removed or altered from any source distribution.
-
 
 ========================================================================
 Text ID: 90bf2d659c430451
@@ -2593,7 +2557,6 @@ pxfm 0.1.30/LICENSE-APACHE.md
    See the License for the specific language governing permissions and
    limitations under the License.
 
-
 ========================================================================
 Text ID: 2aa92cada6431e75
 Sources:
@@ -2657,7 +2620,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-
 
 ========================================================================
 Text ID: 0218327e7a480793
@@ -2866,7 +2828,6 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-
 ========================================================================
 Text ID: 4cada0bd02ea3692
 Sources:
@@ -2897,7 +2858,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-
 
 ========================================================================
 Text ID: cfc7749b96f63bd3
@@ -3108,7 +3068,6 @@ tinyvec 1.13.3/LICENSE-APACHE.md
    See the License for the specific language governing permissions and
    limitations under the License.
 
-
 ========================================================================
 Text ID: 7f865e72ab3644ea
 Sources:
@@ -3132,8 +3091,6 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
 
 ========================================================================
 Text ID: 058f01fe181608d0
@@ -3160,7 +3117,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-
 ========================================================================
 Text ID: 90eb64f0279b0d94
 Sources:
@@ -3180,7 +3136,6 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 
 The Rand project includes code from the Rust project
 published under these same licenses.
-
 
 ========================================================================
 Text ID: 35242e7a83f69875
@@ -3365,7 +3320,6 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
 END OF TERMS AND CONDITIONS
 
-
 ========================================================================
 Text ID: 209fbbe0ad52d923
 Sources:
@@ -3399,7 +3353,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-
 
 ========================================================================
 Text ID: 6df43f6f4b5d4587
@@ -3594,7 +3547,6 @@ APPENDIX: How to apply the Apache License to your work.
    same "printed page" as the copyright notice for easier
    identification within third-party archives.
 
-
 ========================================================================
 Text ID: df7af208e28b219a
 Sources:
@@ -3620,7 +3572,6 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
 
 ========================================================================
 Text ID: 5602aff9a3de6c6b
@@ -3752,8 +3703,6 @@ express Statement of Purpose.
     party to this document and has no duty or obligation with respect to
     this CC0 or use of the Work.
 
-
-
 ========================================================================
 Text ID: 3950363b7e154ce3
 Sources:
@@ -3834,7 +3783,6 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-
 ========================================================================
 Text ID: 42a35170233e83e1
 Sources:
@@ -3862,7 +3810,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-
 ========================================================================
 Text ID: fd80a26fbb3f644a
 Sources:
@@ -3873,7 +3820,6 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
 
 ========================================================================
 Text ID: f7db81051789b729
@@ -3920,7 +3866,6 @@ not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
-
 ========================================================================
 Text ID: 23860c2a7b5d96b2
 Sources:
@@ -3933,7 +3878,6 @@ license <LICENSE-MIT or http://opensource.org/licenses/MIT>,
 at your option. All files in the project carrying such
 notice may not be copied, modified, or distributed except
 according to those terms.
-
 
 ========================================================================
 Text ID: 7b63ecd5f1902af1
@@ -3966,7 +3910,6 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-
 ========================================================================
 Text ID: 98a817e7b85e5fe4
 Sources:
@@ -3992,7 +3935,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-
 ========================================================================
 Text ID: cedfcc7ace1639ad
 Sources:
@@ -4017,8 +3959,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
-
 
 ========================================================================
 Text ID: 268872b9816f90fd
@@ -4229,7 +4169,6 @@ wit-bindgen 0.57.1/LICENSE-Apache-2.0_WITH_LLVM-exception
    See the License for the specific language governing permissions and
    limitations under the License.
 
-
 --- LLVM Exceptions to the Apache 2.0 License ----
 
 As an exception, if, as a result of your compiling your source code, portions
@@ -4245,8 +4184,6 @@ conflicts with the conditions of the GPLv2, you may retroactively and
 prospectively choose to deem waived or otherwise exclude such Section(s) of
 the License, but only in their entirety and only with respect to the Combined
 Software.
-
-
 
 ========================================================================
 Text ID: 573f5227db835cd3
@@ -4274,8 +4211,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
-
 
 ========================================================================
 Text ID: c16f8dcf1a368b83
@@ -4485,7 +4420,6 @@ windows-sys 0.61.2/license-apache-2.0
    See the License for the specific language governing permissions and
    limitations under the License.
 
-
 ========================================================================
 Text ID: c2cfccb812fe4821
 Sources:
@@ -4513,7 +4447,6 @@ windows-sys 0.61.2/license-mit
     LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE
-
 
 ========================================================================
 Text ID: 9d185ac6703c4b04
@@ -4723,8 +4656,6 @@ zerocopy-derive 0.8.57/LICENSE-APACHE
    See the License for the specific language governing permissions and
    limitations under the License.
 
-
-
 ========================================================================
 Text ID: 83c1763356e822ad
 Sources:
@@ -4755,7 +4686,6 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
 
 ========================================================================
 Text ID: 1a2f5c12ddc934d5
@@ -4788,8 +4718,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-
-
 
 ========================================================================
 Text ID: 04dc52136d82400b
@@ -4845,7 +4773,6 @@ freely, subject to the following restrictions:
    misrepresented as being the original software.
 
 3. This notice may not be removed or altered from any source distribution.
-
 
 ========================================================================
 Text ID: c71d239df91726fc
@@ -5055,7 +4982,6 @@ zune-jpeg 0.5.15/LICENSE-APACHE
    See the License for the specific language governing permissions and
    limitations under the License.
 
-
 ========================================================================
 Text ID: d30047bca3b51663
 Sources:
@@ -5084,7 +5010,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-
 ========================================================================
 Text ID: d201d14804d3bcd3
 Sources:
@@ -5110,9 +5035,6 @@ freely, subject to the following restrictions:
 2. Altered source versions must be plainly marked as such, and must not be
    misrepresented as being the original software.
 3. This notice may not be removed or altered from any source distribution.
-
-
-
 
 ========================================================================
 Physics dependency supplement — 2026-10-14 UTC
@@ -8145,7 +8067,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-
 ========================================================================
 Sources:
 luau0-src-0.22.0+luau740/LICENSE
@@ -8199,7 +8120,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
-
 
 ========================================================================
 Sources:
@@ -8325,10 +8245,6 @@ Adapted native 4096 x 4096 colour PNG, palette-matched to the existing metal.
 The original shared normal map is unchanged.
   assets/environments/pool/textures/walls/pool_metal_01.png
 
-Tiles135A by ambientCG
-https://ambientcg.com/a/Tiles135A
-Adapted PNG: assets/environments/pool/textures/walls/pool_band_01.png
-
 Terrazzo005 by ambientCG
 https://ambientcg.com/a/Terrazzo005
 Adapted PNGs:
@@ -8392,3 +8308,296 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+The separate model basin atlas uses direct native 4096 x 4096 ceramic
+face detail in the original 16 x 16 grid and original blue/grout palette.
+Both models embed the same image bytes; desktop staging stores them once.
+  assets/environments/pool/props/pool_tub_tiles.png
+  assets/environments/pool/props/pool_basin_tile_module.glb
+  assets/environments/pool/props/pool_entry_steps.glb
+
+Pool shared model atlas (assets/environments/pool/props/pool_materials.png)
+Places original atlas layout, palettes, brush lines, and fitted tile grout.
+CC0 detail crops from the Pool sources cited above, plus ambientCG Plastic010
+(resin), Fabric030 (cloth), Rubber001 (rubber and dark), and PaintedPlaster017
+(coat detail on the bench, blue door, and planter). No normal or gloss changes.
+https://ambientcg.com/a/Plastic010
+https://ambientcg.com/a/Fabric030
+https://ambientcg.com/a/Rubber001
+
+Separate Pool bench surface: native Plastic010 colour detail, fitted in place
+to the original charcoal palette and ten slat divisions.
+  assets/environments/pool/props/pool_bench_charcoal.png
+The potted plant retains its original leaf silhouette, UVs and two greens;
+the vein lines are original vector artwork rasterized at native resolution.
+  assets/environments/pool/props/pool_pointed_leaves.png
+
+Native 4096 x 4096 clean diffuse from Poly Haven, embedded unchanged.
+  assets/environments/pool/props/rubber_duck_ph_albedo.png
+
+The Pool water colour sheet is original periodic optical artwork, evaluated
+directly at 4096 x 4096 from crossing wave folds. The 2 m repeat and opaque
+source alpha are retained. The separate runtime caustic mask is untouched.
+  assets/environments/pool/textures/water/pool_water_01.png
+
+Tiles132A by ambientCG (Pool waterline fit)
+https://ambientcg.com/a/Tiles132A
+The 4096 x 4096 waterline uses overlapping 1:1 face crops from the
+publisher's native 4K colour sheet. The original pale-blue palette and
+10 x 10 cells per metre are retained with a reconstructed narrow grout.
+  assets/environments/pool/textures/walls/pool_band_01.png
+
+  assets/environments/home/textures/walls/wallpaper_offwhite_01.png
+  assets/environments/home/textures/ceilings/ceiling_warm_01.png
+
+Warm wall paint uses native 4096 x 4096 detail from the 8K colour source,
+with the original warm palette, finish, physical repeat, and seamless edges.
+
+Places 0.15.0 environment refresh - Home walnut floor
+License: Creative Commons CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Wood Table 001 by Dimitrios Savva (photography) and Rico Cilliers (processing)
+https://polyhaven.com/a/wood_table_001
+Native photograph grain, rotated to the existing boards and colour-fitted
+at 4096 x 4096. The 1.2 m repeat and the original plank joints are retained.
+  assets/environments/home/textures/floors/hardwood_walnut_02.png
+
+========================================================================
+
+========================================================================
+Places 0.15.0 environment refresh - Home white door surface
+License: Creative Commons CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+
+PaintedPlaster017 by ambientCG
+https://ambientcg.com/a/PaintedPlaster017
+Native 8K photographic detail fitted at 4096 x 4096 to the existing
+paint palette and material repeat.
+  assets/environments/home/textures/doors/door_white_01.png
+
+Places 0.15.0 environment refresh - Home light oak
+License: Creative Commons CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Wood Table 001 by Dimitrios Savva (photography) and Rico Cilliers (processing)
+https://polyhaven.com/a/wood_table_001
+Photographed 8K grain adapted to the existing light-oak board pattern at
+4096 x 4096. The 1.6 m repeat, colors, seams and material remain unchanged.
+  assets/environments/home/textures/floors/hardwood_oak_01.png
+
+========================================================================
+
+========================================================================
+Places 0.15.0 environment refresh - patterned Home wall covering
+License: Creative Commons CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+
+PaintedPlaster017 by ambientCG
+https://ambientcg.com/a/PaintedPlaster017
+Native photograph colour detail for the paper finish; the original
+staggered sprig motif was redrawn from its measured layout at 4096 x 4096.
+The colours, metre repeat and shared asset ID are retained.
+  assets/environments/home/textures/walls/wallpaper_pattern_01.png
+
+========================================================================
+Places 0.15.0 environment refresh - Home model tabletop colour artwork
+License: Creative Commons CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Wood Table 001, photography by Dimitrios Savva and processing by Rico Cilliers
+https://polyhaven.com/a/wood_table_001
+8K source colour grain was fitted and palette-matched to the original UV
+regions of the 4096 x 4096 coffee_table and dining_table atlases.
+
+Places 0.15.0 environment refresh - Home kettle
+License: Creative Commons CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Metal033 and Plastic004 by ambientCG
+https://ambientcg.com/a/Metal033
+https://ambientcg.com/a/Plastic004
+Native source detail fitted to the original metal and handle regions of
+the 4096-square kettle atlas. Material response and UVs are unchanged.
+
+========================================================================
+
+  assets/environments/home/textures/ceilings/ceiling_plaster_warm_01.png (native 8K detail crop, fitted to the existing warm finish)
+The separate Home backsplash uses a native 8K diffuse crop for the
+ceramic detail. Places rebuilt the same 8 x 8 grid on its 1.2 m repeat.
+  assets/environments/home/textures/walls/backsplash_01.png
+
+Native 4096 x 4096 publisher diffuse for the cabinet, encoded as RGB8 to
+match the engine decoder without resampling.
+  assets/environments/home/props/crt_tv_ph_albedo.png
+The existing separate Places screen image remains unchanged.
+
+Places 0.15.0 Home prop albedo sources - Creative Commons CC0 1.0
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Wood Table 001 by Dimitrios Savva (photography) and Rico Cilliers
+(processing), Poly Haven. Native 8K diffuse cropped for lengthwise grain;
+the existing UV regions and stock wood-toned palette remain intact.
+https://polyhaven.com/a/wood_table_001
+  assets/environments/home/props/dining_chair_refined.glb
+  assets/environments/home/props/tv_console.glb
+  assets/environments/home/props/tv_console.png
+
+Plastic010 and Metal033 by ambientCG. Native 4K surface detail crops
+were fitted to the original painted, plastic and metal atlas regions.
+https://ambientcg.com/view?id=Plastic010
+https://ambientcg.com/view?id=Metal033
+  assets/environments/home/props/cabinet_wall.glb
+  assets/environments/home/props/cabinet_wall.png
+  assets/environments/home/props/toaster.glb
+  assets/environments/home/props/toaster.png
+
+========================================================================
+
+Places 0.15.0 environment refresh - Home wood trim and fittings
+License: Creative Commons CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Wood Table 001, photography by Dimitrios Savva and processing by Rico Cilliers
+https://polyhaven.com/a/wood_table_001
+Grain from the 8K colour source was oriented and palette-matched for the
+seamless 4096 x 4096 baseboard_wood_01 and threshold_wood_01 PNGs.
+
+Plastic010 by ambientCG
+https://ambientcg.com/a/Plastic010
+The native 4K colour texture supplied matte detail for the original
+door_casing and outlet atlases. UVs, materials and geometry are unchanged.
+
+========================================================================
+
+Places 0.15.0 environment refresh - Home sink and stove colour atlases
+License: Creative Commons CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Metal033 by ambientCG
+https://ambientcg.com/a/Metal033
+Plastic010 by ambientCG
+https://ambientcg.com/a/Plastic010
+Native source colour detail fitted to the existing Home sink and stove
+UV regions at 4096 x 4096, retaining their original enamel-versus-metal
+palette, padding, and material response.
+
+========================================================================
+
+Home living-room native textures (CC0 donors)
+The armchair and sofa retain one byte-identical atlas, with Fabric030 weave
+and a native Wood Table 001 crop for the existing timber feet. Fabric030
+also adds weave to the cushion without changing its check or palette.
+  https://ambientcg.com/a/Fabric030
+  https://polyhaven.com/a/wood_table_001
+Carpet016 supplies the loop pile of the original bound rug. Paper002 and
+Fabric030 add detail to the existing cloth covers and paper edges of the
+book stack without new titles, UV changes or graphic marks.
+  https://ambientcg.com/a/Carpet016
+  https://ambientcg.com/a/Paper002
+
+Plastic010 by ambientCG (CC0 1.0)
+https://ambientcg.com/a/Plastic010
+Native 4096 x 4096 diffuse detail fitted to the original switch body and
+face atlas regions. Original markings, palette, alpha and material bindings
+are retained. The original Simple Light Switch attribution remains above.
+  assets/environments/home/props/wall_switch.png
+  assets/environments/home/props/wall_switch_sketchfab_01.png
+  assets/environments/home/props/wall_switch_sketchfab_02.png
+  assets/environments/home/props/wall_switch.glb
+  assets/environments/home/props/wall_switch_house.glb
+
+Wood Table 001 by Poly Haven (CC0 1.0)
+https://polyhaven.com/a/wood_table_001
+4096 x 4096 fitted wood color detail for the landscape frame trim and for
+the exact shared dining-chair atlas. The existing landscape artwork and cream
+mount are retained. The refined chair reuses its previously reviewed image.
+  assets/environments/home/props/landscape_frame.png
+  assets/environments/home/props/dining_chair.png
+
+Interior Tiles by Poly Haven (CC0 1.0)
+https://polyhaven.com/a/interior_tiles
+Native glaze detail sampled inside one tile face of the 8K diffuse,
+without grout or its tile layout. The original ceramic colors are retained.
+  assets/environments/home/props/bowl.png
+  assets/environments/home/props/plate.png
+  assets/environments/home/props/plant_table.png (pot only)
+
+LeafSet024 by ambientCG (CC0 1.0)
+https://ambientcg.com/a/LeafSet024
+Photographed leaf detail fitted to the existing plant foliage and UVs.
+  assets/environments/home/props/plant_table.png (foliage only)
+
+Metal033 by ambientCG (CC0 1.0)
+https://ambientcg.com/a/Metal033
+4096 x 4096 fitted color detail; no change to model material settings.
+The cutlery's dark handles and rivet designs are retained.
+  assets/environments/home/props/fork.png
+  assets/environments/home/props/knife.png
+  assets/environments/home/props/spoon.png
+  assets/environments/home/props/frying_pan_seasoned_iron.png
+  assets/environments/home/props/stock_pot_brushed_steel.png
+
+Plastic010 by ambientCG (CC0 1.0)
+https://ambientcg.com/a/Plastic010
+4096 x 4096 fitted diffuse detail retaining the kitchen bin's cream finish.
+  assets/environments/home/props/kitchen_bin.png
+
+Metal033 by ambientCG (CC0 1.0)
+https://ambientcg.com/view?id=Metal033
+Native 4096 x 4096 fitted diffuse detail for the shared tinplate.
+Both consumers keep the exact original Pantry Tomatoes label PNG.
+  assets/environments/home/props/food_can_tinplate.png
+
+Places 0.15.0 Office prop albedo sources - Creative Commons CC0 1.0
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Metal033 and Plastic010 by ambientCG. Native 4K diffuse detail was
+fitted to the existing brushed-metal and molded-plastic finishes.
+Places redrew the copier's existing screen, keys, paper graphic, vents
+and trim at native scale; the original region layout is unchanged.
+https://ambientcg.com/view?id=Metal033
+https://ambientcg.com/view?id=Plastic010
+  assets/environments/office/props/office_wastebasket.glb
+  assets/environments/office/props/office_wastebasket.png
+  assets/environments/office/props/office_photocopier.glb
+  assets/environments/office/props/office_photocopier.png
+
+========================================================================
+
+Office chair and snack machine textures — native-detail pass
+The original chair asset credit below still applies. Fabric030, Plastic010
+and Metal033 supply native upholstery, plastic and hardware detail, fitted
+to the original chair UV islands, colours and wear.
+  assets/environments/office/props/chair.png
+The snack machine uses Metal033 and Plastic010 for the body materials and
+native Paper002 crops for the wrappers. All eight Places prints were traced,
+including their original words, marks, keylines and crimp strips.
+  assets/environments/office/props/snack_materials.png
+CC0 1.0 source textures by ambientCG:
+  https://ambientcg.com/a/Fabric030
+  https://ambientcg.com/a/Plastic010
+  https://ambientcg.com/a/Metal033
+  https://ambientcg.com/a/Paper002
+
+Used as native diffuse detail for the Office drinks machine painted metal,
+steel and dark interior regions. Existing wear locations and colours retained.
+  assets/environments/office/props/drinks_materials.png
+Plastic010 by ambientCG (CC0 1.0)
+https://ambientcg.com/a/Plastic010
+Mapped at native resolution to preserve the dark gasket finish in the same
+drinks machine atlas. Its separate illustrated and emissive fascia is unchanged.
+  assets/environments/office/props/drinks_materials.png
+
+Cork003 by ambientCG (CC0 1.0)
+https://ambientcg.com/a/Cork003
+Native cork detail fitted only to the noticeboard cork UV area. The
+previously reviewed cork image is retained byte-for-byte.
+  assets/environments/office/props/office_noticeboard_sf_albedo.png
+
+Paper002 by ambientCG (CC0 1.0)
+https://ambientcg.com/a/Paper002
+Native source crops fitted to the five existing notices. Places reauthored
+the pins, paper edges, headings and rule lines at 4096 x 4096 without moving
+the notices or changing the cork.
+  assets/environments/office/props/office_noticeboard.png
