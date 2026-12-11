@@ -198,7 +198,7 @@
     "environments/mall/props/security_shutter.png": "504e47afdda4e94bc68eb1d1e813cf429921130c4f82d661856ae45f7661c7e6",
     "environments/mall/props/takeaway_coffee_cup.png": "625d1e6ad8f0cc7c59898a2394b7d889c138566bc7e03579927bb79381fc406f",
     "environments/mall/props/trash_can.png": "697f1627e48c07521cd6182d94d369ee43e919076014d52806fedb97c96d703b",
-    "environments/office/props/office_materials.png": "d1d41f1ced0222626f8263a1d288e9b108a045df3283f46ca98d1afc8fd0666a",
+    "environments/office/props/office_materials.png": "82ac7c775e0b3a678e4d833c9d0b82451663372b6111d3a13e089c4e1b8e9e56",
     "environments/office/props/office_noticeboard.png": "9f880d09d94fb620591c2592faebc5ac86656381388c24df24c230ac5d5ca482",
     "environments/office/props/office_noticeboard_sf_albedo.png": "db26b15c7be8ca112ed7866c2bca77ce8b3e0d9fb732608ce810eee2e7bd82e7",
     "environments/office/props/office_photocopier.png": "3c03381137561c107644b8017d8735423a5c6e08df3cb35c5f3547538aab72ed",
@@ -498,6 +498,14 @@
     "168623c5a4c3c003efd47104a52214a0a6e21339bd8aad381d32b7b060cee0c9": [
       "environments/home/props/food_can_closed.glb",
       "environments/home/props/food_can_dented_open.glb"
+    ],
+    "82ac7c775e0b3a678e4d833c9d0b82451663372b6111d3a13e089c4e1b8e9e56": [
+      "environments/office/props/cabinet.glb",
+      "environments/office/props/desk.glb",
+      "environments/office/props/office_filing_cabinet_tall.glb",
+      "environments/office/props/office_fluorescent_panel.glb",
+      "environments/office/props/office_reception_desk.glb",
+      "environments/office/props/water_cooler.glb"
     ]
   },
   "identical_sheets": [
