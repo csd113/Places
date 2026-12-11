@@ -65,7 +65,7 @@ impl Session {
         }
     }
 
-    pub(super) fn interact(&mut self, audio: &mut AudioSystem) -> Result<(), String> {
+    pub(super) fn interact(&mut self) -> Result<(), String> {
         self.interactions = self.interactions.saturating_add(1);
         match self.target() {
             Some(Target::Pickup(key)) => {
@@ -126,16 +126,6 @@ impl Session {
                             report.unsupported, report.missing_targets
                         ));
                     }
-                    if report.lights_toggled > 0 {
-                        let _played = audio.play(
-                            "switch_click",
-                            PlayRequest {
-                                gain: 0.8,
-                                time_domain: TimeDomain::Real,
-                                ..PlayRequest::default()
-                            },
-                        );
-                    }
                 }
             }
             None => self.status = "No usable object in reach".into(),
@@ -188,6 +178,17 @@ impl Session {
         renderer: &mut Renderer,
         audio: &mut AudioSystem,
     ) -> Result<(), String> {
+        for position in self.game.entities_mut().take_switch_clicks() {
+            let _played = audio.play(
+                "switch_click",
+                PlayRequest {
+                    position: Some(position),
+                    gain: 0.8,
+                    time_domain: TimeDomain::Real,
+                    ..PlayRequest::default()
+                },
+            );
+        }
         let result = self
             .game
             .entities_mut()

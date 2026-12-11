@@ -58,6 +58,9 @@ start a resting leaf after movement, using the player's updated position for
 the same obstruction checks. Each leaf gets at most one step per frame and
 the renderer and collider share the resulting pose.
 
+Switch clicks use the position selected by the original press, so a delayed
+light change still sounds at the correct switch after the player turns away.
+
 Settings are the player's persisted preferences. The game's Settings screen
 writes them to `settings.json`, and the game applies changes to the running
 window, renderer and audio. Graphics changes use a non-blocking renderer

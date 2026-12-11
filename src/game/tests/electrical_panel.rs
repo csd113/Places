@@ -244,6 +244,7 @@ fn noclip_interact_latches_once_and_uses_an_exposed_lever_not_its_door() -> Resu
 
 #[test]
 fn electrical_panel_does_not_broaden_trigger_or_local_light_controls() -> Result<(), String> {
+    use crate::engine::entities::MAX_EVENTS_PER_TICK;
     use crate::engine::{entities::events::EventKind, level::ActionDef};
     let level = LevelDef::from_json(r#"{
         "schema":"places-level","format_version":1,"id":"panel_isolation","name":"Separate controls",
@@ -293,24 +294,28 @@ fn electrical_panel_does_not_broaden_trigger_or_local_light_controls() -> Result
     );
     let _open = game.dispatch_interaction().ok_or("panel door")?;
     settle(&mut game);
-    let _off = game.dispatch_interaction().ok_or("panel lever")?;
-    let local = game
-        .interactables()
-        .index_of("local_switch")
-        .ok_or("local switch")?;
-    let _local = game
-        .dispatch_interaction_at(Some(local))
-        .ok_or("local interaction")?;
-    let trigger = game
-        .entities()
-        .handle_of("trigger")
-        .ok_or("fixture trigger")?;
-    assert!(
-        game.entities_mut()
-            .emit(EventKind::EnterVolume, trigger, "", None),
-        "trigger event enqueued"
-    );
+    let panel = game.interaction_target().ok_or("panel lever")?;
+    let world = game.entities_mut();
+    let trigger = world.handle_of("trigger").ok_or("fixture trigger")?;
+    let targets = world.interactables();
+    let local = targets.index_of("local_switch").ok_or("local switch")?;
+    let centres = [panel, local].map(|slot| targets.get(slot).map(|item| item.bounds.centre()));
+    for with_trigger in [false, true] {
+        if with_trigger {
+            assert!(world.emit(EventKind::EnterVolume, trigger, "", None));
+        }
+        for _ in 0..MAX_EVENTS_PER_TICK {
+            assert!(world.emit(EventKind::Timer, trigger, "", None));
+        }
+    }
+    let off = game.dispatch_interaction().ok_or("panel lever")?;
+    let used = game.dispatch_interaction_at(Some(local)).ok_or("local")?;
+    assert_eq!(off.lights_toggled, 1);
+    assert_eq!(used.lights_toggled, 1, "exclude the trigger's light");
+    assert!(!game.entities().events().is_empty(), "queued presses");
     settle(&mut game);
+    let clicks = game.entities_mut().take_switch_clicks();
+    assert!(clicks.iter().map(|v| Some(v.to_array())).eq(centres));
     assert_eq!(
         read(&game),
         [false; 5],

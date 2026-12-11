@@ -548,14 +548,13 @@ impl FrameLoop<'_> {
         {
             return;
         }
-        let Some(report) = self
+        let Some(_) = self
             .game
             .entities_mut()
             .dispatch_peer_interaction(index, aim.eye())
         else {
             return;
         };
-        self.interaction_audio_feedback(index, &report);
         self.trace_world("shared_guest_interaction");
     }
 

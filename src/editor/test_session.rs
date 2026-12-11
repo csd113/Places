@@ -304,7 +304,7 @@ impl Session {
             self.game.door_colliders(),
         );
         if self.game.take_interact_press() && !self.gameplay_controls_blocked() {
-            self.interact(audio)?;
+            self.interact()?;
         }
         self.apply_commands(renderer, audio)?;
         self.reconcile_cinematic_input();

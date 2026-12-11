@@ -348,7 +348,8 @@ with a visible diagnostic.
 
 Automatic HVAC from placed fixed ducts, room/pool/fluorescent ambience,
 material footsteps and door movement sounds use the player's shared policies and
-spatial mixer. Light switching updates the hum; walking, crouching and wet floors
+spatial mixer. Light changes update the hum. A switch that changes a light
+plays a click at its own position. Walking, crouching and wet floors
 select the same footsteps. One automatic loop per family prevents stacked ducts
 or fixtures from multiplying volume. Legacy HVAC emitter actions remain silent,
 as in the player; other authored emitters/actions retain their source identities,
