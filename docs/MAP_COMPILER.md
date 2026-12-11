@@ -66,6 +66,10 @@ is [`map_compiler::build`](../src/map_compiler/mod.rs) with a
    and are reused only after mapping completes. Wall density selection can
    retain the solve geometry when refinement preserves the exact caster
    inputs. Receiver and probe targets always use the final chart layout.
+   Required Full builds trace paired diffuse layers together when both fields
+   fit. The two layers share intersections and cache visibility, with separate
+   sources, reductions and outputs. A capacity refusal before dispatch selects
+   sequential GPU solves. Failed GPU work still stops the build.
 4. **Capture reflection probes when needed.** Probe capture uses the installed
    [shared native renderer](ENGINE.md#runtime-systems) headlessly, independently
    of the lighting transport in step 3. Capture GPU failures are reported by
