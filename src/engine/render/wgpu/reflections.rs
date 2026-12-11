@@ -586,8 +586,8 @@ impl ReflectionTargets {
     /// a later frame cannot sample (or capture into) a stale mirror image. The
     /// target is recreated lazily by [`Self::ensure_planar`] when the pass is
     /// allowed again.
-    pub fn drop_planar(&mut self) {
-        self.planar = None;
+    pub const fn take_planar(&mut self) -> Option<PlanarTarget> {
+        self.planar.take()
     }
 
     /// Ensures the planar target exists at `size`, recreating it when the size
@@ -603,6 +603,13 @@ impl ReflectionTargets {
         self.planar = Some(PlanarTarget::create(device, size));
         true
     }
+}
+
+/// One HDR colour image and one depth attachment, at their actual capture extent.
+pub(super) fn planar_bytes(size: DrawableSize) -> u64 {
+    super::postprocess::target_bytes(size, REFLECTION_FORMAT).saturating_add(
+        super::postprocess::target_bytes(size, REFLECTION_DEPTH_FORMAT),
+    )
 }
 
 /// The planar target size for the current render size.

@@ -971,6 +971,16 @@ impl DynamicScene {
         Self::default()
     }
 
+    /// Detached successor for a proposed level install. Keep process-local
+    /// handles monotonic without clearing the active scene before admission.
+    pub(in crate::engine::render) fn replacement(&self) -> Self {
+        Self {
+            revision: self.revision.wrapping_add(1),
+            next_id: self.next_id,
+            ..Self::default()
+        }
+    }
+
     /// Enables a bounded pose queue only for wet levels; dry transforms add no work.
     pub fn enable_water_interactions(&mut self, enabled: bool) {
         self.water_interactions = enabled;
@@ -1268,9 +1278,18 @@ impl DynamicScene {
     /// Reuses only an unreferenced asset-cache slot before growing the table.
     /// Object mesh indices and explicit registration handles remain stable.
     fn insert_mesh(&mut self, mesh: Arc<DynamicMesh>, registered: bool) -> Option<usize> {
+        let index = self.mesh_slot(&mesh, None)?;
+        self.install_mesh(index, mesh, registered);
+        Some(index)
+    }
+
+    fn mesh_slot(&self, mesh: &DynamicMesh, replacing: Option<DynamicId>) -> Option<usize> {
         let reusable = self.meshes.iter().enumerate().find_map(|(slot, _)| {
             (!self.registered_meshes.contains(&slot)
-                && !self.objects.iter().any(|object| object.mesh_index == slot))
+                && !self
+                    .objects
+                    .iter()
+                    .any(|object| object.mesh_index == slot && Some(object.id) != replacing))
             .then_some(slot)
         });
         let index = reusable
@@ -1290,6 +1309,10 @@ impl DynamicScene {
             );
             return None;
         }
+        Some(index)
+    }
+
+    fn install_mesh(&mut self, index: usize, mesh: Arc<DynamicMesh>, registered: bool) {
         let path = mesh.model_path.clone();
         if let Some(previous) = self.meshes.get_mut(index) {
             let _old_index = self.mesh_index_by_path.remove(&previous.model_path);
@@ -1302,7 +1325,6 @@ impl DynamicScene {
             self.registered_meshes.push(index);
         }
         self.bump();
-        Some(index)
     }
 
     /// Registers a code-built model under `key`, returning its mesh index.
@@ -1466,10 +1488,104 @@ impl DynamicScene {
         }
         let mesh_index = self.mesh_for(asset)?;
         let mesh = self.meshes.get(mesh_index)?.clone();
-        let id = DynamicId(self.next_id);
+        let candidate = self.spawn_candidate(
+            mesh_index,
+            mesh,
+            translation,
+            base_rotation,
+            axis,
+            spin_degrees,
+            scale,
+            spin_degrees_per_second,
+        );
+        Some(self.commit_model_spawn(candidate, None))
+    }
+
+    /// Prepare a runtime object without claiming its key, mesh slot, or water
+    /// state. The caller can inspect its exact mesh and refuse the transaction.
+    pub(in crate::engine::render) fn prepare_model_spawn(
+        &self,
+        asset: &Arc<LoadedPropAsset>,
+        replacing: Option<DynamicId>,
+        translation: [f32; 3],
+        yaw_degrees: f32,
+        rotation: Option<[f32; 4]>,
+        scale: f32,
+    ) -> Option<DynamicObject> {
+        let replacing_live = replacing.is_some_and(|id| self.get(id).is_some());
+        if (self.objects.len() >= MAX_DYNAMIC_OBJECTS && !replacing_live)
+            || !translation.iter().all(|value| value.is_finite())
+            || !yaw_degrees.is_finite()
+            || !scale.is_finite()
+            || scale <= 0.0
+        {
+            return None;
+        }
+        let (base_rotation, spin_degrees) = if let Some(quaternion) = rotation {
+            (validated_pose_rotation(translation, quaternion)?, 0.0)
+        } else {
+            (Quat::IDENTITY, yaw_degrees)
+        };
+        let (index, mesh) =
+            if let Some(index) = self.mesh_index_by_path.get(&asset.model_path).copied() {
+                (index, Arc::clone(self.meshes.get(index)?))
+            } else {
+                let mesh = Arc::new(DynamicMesh::from_asset(asset)?);
+                (self.mesh_slot(&mesh, replacing)?, mesh)
+            };
+        Some(self.spawn_candidate(
+            index,
+            mesh,
+            translation,
+            base_rotation,
+            Vec3::Y,
+            spin_degrees,
+            scale,
+            0.0,
+        ))
+    }
+
+    /// Commit immediately after the caller admits the prepared candidate.
+    pub(in crate::engine::render) fn commit_model_spawn(
+        &mut self,
+        candidate: DynamicObject,
+        replacing: Option<DynamicId>,
+    ) -> DynamicId {
+        if let Some(id) = replacing {
+            let _despawned = self.despawn(id);
+        }
+        let index = candidate.mesh_index;
+        if self
+            .meshes
+            .get(index)
+            .is_none_or(|mesh| !Arc::ptr_eq(mesh, &candidate.mesh))
+        {
+            self.install_mesh(index, Arc::clone(&candidate.mesh), false);
+        }
+        let id = candidate.id;
         self.next_id = self.next_id.wrapping_add(1);
-        self.objects.push(DynamicObject {
-            id,
+        self.objects.push(candidate);
+        self.bump();
+        id
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "construct a detached object from validated spawn inputs"
+    )]
+    fn spawn_candidate(
+        &self,
+        mesh_index: usize,
+        mesh: Arc<DynamicMesh>,
+        translation: [f32; 3],
+        base_rotation: Quat,
+        axis: Vec3,
+        spin_degrees: f32,
+        scale: f32,
+        spin_degrees_per_second: f32,
+    ) -> DynamicObject {
+        DynamicObject {
+            id: DynamicId(self.next_id),
             visible: true,
             mesh_index,
             mesh,
@@ -1499,9 +1615,7 @@ impl DynamicScene {
             probe_position: [f32::NAN; 3],
             probe_valid: false,
             float: None,
-        });
-        self.bump();
-        Some(id)
+        }
     }
 
     /// Spawns one floating prop at its water surface.

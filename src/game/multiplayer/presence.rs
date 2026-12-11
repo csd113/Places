@@ -130,9 +130,6 @@ impl Presence {
                 return;
             }
         };
-        if self.tool_model != Some(model) {
-            self.remove_tool(renderer);
-        }
         let Some(hand) = renderer.character_socket_transform(MODEL, "hand.R") else {
             self.remove_tool(renderer);
             return;
@@ -140,13 +137,12 @@ impl Presence {
         let world_grip = hand.mul_mat4(&grip);
         let (scale, rotation, position) = world_grip.to_scale_rotation_translation();
         let key = self.tool_key.unwrap_or(REMOTE_TOOL_KEY);
-        if self.tool_model.is_none() {
+        if self.tool_model != Some(model) {
             if !renderer.spawn_runtime_model(key, model, position.to_array(), 0.0, scale.x) {
                 crate::engine::logging::warn_once(
                     "multiplayer-remote-tool",
                     "The remote third-person tool could not be created",
                 );
-                self.tool_model = Some(model);
                 return;
             }
             self.tool_key = Some(key);

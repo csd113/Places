@@ -202,6 +202,9 @@ outside that inventory.
   memory limits allow, preserve aspect ratio when reducing an upload, and keep
   existing assets and Low, Medium and High caps unchanged. Raise the source
   texture edge ceiling to 8,192 pixels.
+- Avoid rejecting Ultra scenes due to overcounted GPU memory without raising
+  the budget or reducing texture quality. Keep the current view or object when
+  a requested change cannot fit.
 - Improve wrapping, spacing and scrolling for long labels and values in game
   menus and selected editor panels.
 
