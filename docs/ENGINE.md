@@ -128,6 +128,12 @@ score only for the same immutable transport scene, camera position, frustum
 planes and projected footprint. It still ranks the current subjects each frame.
 Reloading clears both caches.
 
+The world device requests up to the adapter's supported count of lightmap
+array layers, bounded by 40 pages × 5 groups × 2 planes. Upload admission
+uses the deduplicated physical plane count and page edge. Texture preparation
+uses the shared CPU pool within each memory-bounded batch. Transparent draws
+share bindings only across consecutive compatible entries in sorted order.
+
 Visual style and texture filtering are presentation inputs to the renderer.
 The authored side is [`PresentationLocks`](../src/engine/level/mod.rs); the
 player-facing setting is owned by the game. The engine does not choose between

@@ -403,6 +403,11 @@ pub(super) fn world_device_limits(available: &wgpu::Limits) -> wgpu::Limits {
     };
     wgpu::Limits {
         max_bind_groups: available.max_bind_groups.clamp(5, requested),
+        // A device outlives individual maps. Negotiate only the format's
+        // maximum, then admit each upload by its deduplicated physical count.
+        max_texture_array_layers: available.max_texture_array_layers.min(
+            u32::try_from(super::lightmap::MAX_LOGICAL_PAIRS.saturating_mul(2)).unwrap_or(u32::MAX),
+        ),
         ..wgpu::Limits::default()
     }
 }

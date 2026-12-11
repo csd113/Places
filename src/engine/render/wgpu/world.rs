@@ -2202,7 +2202,10 @@ impl WorldTextures {
             .filter(|entry| entry.0 == CacheOutcome::Uploaded)
             .count();
         stats.cache_hits = stats.textured_draws.saturating_sub(stats.uploads);
+        // Entries own these allocations through the whole plan, so pointer
+        // identity is stable and slot order still follows first occurrence.
         let mut entries: Vec<Arc<GpuTexture>> = Vec::new();
+        let mut slots = HashMap::new();
         let mut per_draw: Vec<usize> = Vec::with_capacity(draws.len());
         for source in &sources {
             let texture = match source {
@@ -2214,7 +2217,7 @@ impl WorldTextures {
                     .map_or_else(|| cache.fallback(), |entry| Arc::clone(&entry.1)),
                 DrawTexture::Fallback => cache.fallback(),
             };
-            let slot = entry_slot(&entries, &texture).unwrap_or_else(|| {
+            let slot = *slots.entry(Arc::as_ptr(&texture)).or_insert_with(|| {
                 entries.push(texture);
                 entries.len().saturating_sub(1)
             });
@@ -2254,15 +2257,6 @@ impl WorldTextures {
     pub const fn stats(&self) -> WorldTextureStats {
         self.stats
     }
-}
-
-/// The entry index of `texture` in `entries`, by shared allocation.
-///
-/// `Arc::ptr_eq` is exactly the right equality here: the cache hands out the
-/// same allocation for the same semantic texture, so an entry is shared by
-/// every draw that resolved the same identity.
-fn entry_slot(entries: &[Arc<GpuTexture>], texture: &Arc<GpuTexture>) -> Option<usize> {
-    entries.iter().position(|entry| Arc::ptr_eq(entry, texture))
 }
 
 /// Uploads 16-bit indices with wgpu's required four-byte copy padding. An odd
@@ -2468,6 +2462,21 @@ struct TransparentEntry {
     item: TransparentItem,
     distance: f32,
     ordinal: usize,
+}
+
+fn selected_slots(
+    selected: Option<&[TransparentEntry]>,
+    count: usize,
+) -> impl Iterator<Item = usize> {
+    (0..selected.map_or(count, <[_]>::len)).filter_map(move |slot| {
+        let Some(run) = selected else {
+            return Some(slot);
+        };
+        match run.get(slot)?.item {
+            TransparentItem::Prop(index) | TransparentItem::Dynamic(index) => Some(index),
+            TransparentItem::World(_) | TransparentItem::Character(_) => None,
+        }
+    })
 }
 
 fn sort_transparency(items: &mut [TransparentEntry]) {
@@ -3987,7 +3996,12 @@ impl WorldPipeline {
                 pass,
                 inputs,
                 &inputs.frame.frustum,
-                inputs.geometry.pass_indices.for_pass(pass_kind),
+                inputs
+                    .geometry
+                    .pass_indices
+                    .for_pass(pass_kind)
+                    .iter()
+                    .copied(),
                 pass_kind,
                 false,
             );
@@ -4047,65 +4061,75 @@ impl WorldPipeline {
         emission_only: bool,
     ) -> WorldDrawTotals {
         let mut totals = WorldDrawTotals::default();
-        for entry in items {
-            let item = entry.item;
-            let submitted = match item {
-                TransparentItem::World(index) => self.encode_class(
+        // Each run borrows the sorted stream in place. Family-local slot numbers
+        // never cross a pipeline family boundary, and no draw changes position.
+        for run in items
+            .chunk_by(|a, b| std::mem::discriminant(&a.item) == std::mem::discriminant(&b.item))
+        {
+            let Some(first) = run.first() else { continue };
+            match first.item {
+                TransparentItem::World(_) => totals.absorb(self.encode_class(
                     pass,
                     inputs,
                     &inputs.frame.frustum,
-                    &[index],
+                    run.iter().filter_map(|entry| {
+                        if let TransparentItem::World(index) = entry.item {
+                            Some(index)
+                        } else {
+                            None
+                        }
+                    }),
                     BatchPass::Translucent,
                     emission_only,
-                ),
-                TransparentItem::Prop(index) => {
-                    inputs.props.map_or_else(WorldDrawTotals::default, |props| {
-                        self.encode_props(
+                )),
+                TransparentItem::Prop(_) => {
+                    if let Some(props) = inputs.props {
+                        totals.absorb(self.encode_props(
                             pass,
                             inputs,
                             props,
                             emission_only,
                             BatchPass::Translucent,
-                            Some(index),
-                        )
-                    })
+                            Some(run),
+                        ));
+                    }
                 }
-                TransparentItem::Dynamic(index) => {
-                    inputs
-                        .dynamic
-                        .map_or_else(WorldDrawTotals::default, |dynamic| {
-                            self.encode_dynamic(
-                                pass,
-                                inputs,
-                                dynamic,
-                                emission_only,
-                                BatchPass::Translucent,
-                                Some(index),
-                            )
-                        })
+                TransparentItem::Dynamic(_) => {
+                    if let Some(dynamic) = inputs.dynamic {
+                        totals.absorb(self.encode_dynamic(
+                            pass,
+                            inputs,
+                            dynamic,
+                            emission_only,
+                            BatchPass::Translucent,
+                            Some(run),
+                        ));
+                    }
                 }
-                TransparentItem::Character(index) => {
+                TransparentItem::Character(_) => {
+                    let Some(characters) = inputs.characters else {
+                        continue;
+                    };
                     self.bind_character_state(
                         pass,
                         emission_only,
                         BatchPass::Translucent,
                         inputs.refraction,
                     );
-                    inputs
-                        .characters
-                        .map_or_else(WorldDrawTotals::default, |characters| {
-                            self.encode_character_submeshes(
+                    for entry in run {
+                        if let TransparentItem::Character(selection) = entry.item {
+                            totals.absorb(self.encode_character_submeshes(
                                 pass,
                                 inputs,
                                 characters,
-                                index,
+                                selection,
                                 emission_only,
                                 BatchPass::Translucent,
-                            )
-                        })
+                            ));
+                        }
+                    }
                 }
-            };
-            totals.absorb(submitted);
+            }
         }
         totals
     }
@@ -4300,7 +4324,7 @@ impl WorldPipeline {
         dynamic: &'a super::dynamic::WgpuDynamic,
         emission_only: bool,
         wanted: BatchPass,
-        selected: Option<usize>,
+        selected: Option<&[TransparentEntry]>,
     ) -> WorldDrawTotals {
         let mut totals = WorldDrawTotals::default();
         if emission_only {
@@ -4310,11 +4334,9 @@ impl WorldPipeline {
         }
         pass.set_bind_group(0, self.camera_binding_for(inputs.refraction), &[]);
         pass.set_bind_group(4, &self.lights_bind_group, &[]);
-        let object_range = selected.map_or_else(
-            || 0..dynamic.object_count(),
-            |index| index..index.saturating_add(1).min(dynamic.object_count()),
-        );
-        for slot in object_range {
+        let mut bound_texture = None;
+        let mut bound_material = None;
+        for slot in selected_slots(selected, dynamic.object_count()) {
             let Some(submission) = dynamic.submission(slot) else {
                 continue;
             };
@@ -4324,8 +4346,6 @@ impl WorldPipeline {
                 continue;
             }
             pass.set_bind_group(3, submission.environment, &[]);
-            let mut bound_texture: Option<usize> = None;
-            let mut bound_material: Option<usize> = None;
             let mut geometry_bound = false;
             let before_draws = totals.draw_calls;
             for submesh in 0..dynamic.submesh_count(object) {
@@ -4357,13 +4377,14 @@ impl WorldPipeline {
                     totals.material_binds = totals.material_binds.saturating_add(1);
                     bound_material = Some(material_slot);
                 }
-                if bound_texture != Some(material_slot) {
-                    let Some(texture) = dynamic.submesh_texture(object, submesh) else {
-                        continue;
-                    };
-                    pass.set_bind_group(1, texture.bind_group(inputs.filtering), &[]);
+                let Some(texture) = dynamic.submesh_texture(object, submesh) else {
+                    continue;
+                };
+                let binding = texture.bind_group(inputs.filtering);
+                if bound_texture != Some(binding) {
+                    pass.set_bind_group(1, binding, &[]);
                     totals.texture_binds = totals.texture_binds.saturating_add(1);
-                    bound_texture = Some(material_slot);
+                    bound_texture = Some(binding);
                 }
                 let Some(indices) =
                     bind_rigid_geometry(pass, dynamic, (object, submesh), !geometry_bound)
@@ -4650,7 +4671,12 @@ impl WorldPipeline {
                 pass,
                 inputs,
                 &inputs.frame.frustum,
-                inputs.geometry.pass_indices.for_pass(pass_kind),
+                inputs
+                    .geometry
+                    .pass_indices
+                    .for_pass(pass_kind)
+                    .iter()
+                    .copied(),
                 pass_kind,
                 true,
             );
@@ -4689,7 +4715,7 @@ impl WorldPipeline {
         props: &'a super::props::WgpuProps,
         emission_only: bool,
         wanted: BatchPass,
-        selected: Option<usize>,
+        selected: Option<&[TransparentEntry]>,
     ) -> WorldDrawTotals {
         let mut totals = WorldDrawTotals::default();
         let mut bound_pipeline: Option<(BatchPass, bool)> = None;
@@ -4700,13 +4726,9 @@ impl WorldPipeline {
         let mut bound_texture: Option<usize> = None;
         let mut bound_material: Option<usize> = None;
         let draws = props.draws();
-        let draw_range = selected.map_or(0..draws.len(), |index| {
-            index..index.saturating_add(1).min(draws.len())
-        });
-        for draw in draws
-            .get(draw_range)
-            .unwrap_or_default()
-            .iter()
+        let slots = selected_slots(selected, draws.len());
+        for draw in slots
+            .filter_map(|index| draws.get(index))
             .filter(|draw| draw.pass == wanted)
         {
             if draw.index_count == 0 {
@@ -4777,11 +4799,12 @@ impl WorldPipeline {
         pass: &mut wgpu::RenderPass<'a>,
         inputs: WorldEncodeInputs<'a>,
         frustum: &Frustum,
-        indices: &[u32],
+        indices: impl Iterator<Item = u32>,
         pass_kind: BatchPass,
         emission_only: bool,
     ) -> WorldDrawTotals {
-        if indices.is_empty() {
+        let mut draws = indices.peekable();
+        if draws.peek().is_none() {
             return WorldDrawTotals::default();
         }
         let geometry = inputs.geometry;
@@ -4800,8 +4823,8 @@ impl WorldPipeline {
         let mut bound_chunk: Option<usize> = None;
         let mut bound_texture: Option<usize> = None;
         let mut bound_material: Option<usize> = None;
-        for index in indices {
-            let Ok(vertex_index) = usize::try_from(*index) else {
+        for index in draws {
+            let Ok(vertex_index) = usize::try_from(index) else {
                 continue;
             };
             let Some(draw) = geometry.draws.get(vertex_index) else {
