@@ -239,6 +239,11 @@ standalone runnable distribution. Validate/play it in the complete project throu
 Project/Export > Export; other member outputs need not be rebuilt for a stale-row bake.
 Finish/cancel builds or stop play before switching levels/projects or closing.
 
+The authoring camera and picking use the full drawable. The renderer clips
+scene rasterization inside opaque docks when no neighboring pixels are needed
+by antialiasing, refraction, bloom or display effects. Quick Test and captures
+use the full frame. The preview worker takes ownership of the filtered draft.
+
 The workspace has three left-dock tabs: **Build**, **Assets** and **Lighting**.
 Build exposes Room, Wall, Door, Stairs and Doorway opening, with a catalog to
 apply materials to the selected surface. Assets browses props, materials and
