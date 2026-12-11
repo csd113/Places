@@ -154,7 +154,7 @@ fn execute(
     if count == 0 || count != input.indirect.len() || count != input.direct.len() {
         return Err("unaligned RTX filter input".into());
     }
-    let geometry = super::materials::Geometry::get(input.scene, report)?;
+    let geometry_plan = super::materials::Plan::new(input.scene, report)?;
     let stencil = filter::SurfaceFilter::new(input.scene, input.charts, input.receivers);
     let mut stats = SurfacePostReport {
         planning_ms: elapsed_ms(start),
@@ -163,9 +163,9 @@ fn execute(
     let setup = Instant::now();
     let apply_fill = input.apply_fill && input.scene.receiver_target.len() == count;
     let (packed, mut parameters) = pack_recovery(input, apply_fill)?;
-    parameters.materials = geometry.materials;
+    parameters.materials = geometry_plan.layout().materials;
+    let (buffers, geometry) = PostBuffers::new(geometry_plan, &packed, count)?;
     let (device, queue, failed) = geometry.context();
-    let buffers = PostBuffers::new(&device, &packed, count)?;
     let denoise = transport_pipeline(&device, "denoise_surfaces")?;
     drop(packed);
     let recovery = apply_fill.then(|| recovery_pipeline(&device)).transpose()?;
@@ -304,11 +304,15 @@ struct PostBuffers {
 }
 
 impl PostBuffers {
-    fn new(gpu: &wgpu::Device, scene: &SceneData, count: usize) -> Result<Self, String> {
+    fn new(
+        plan: super::materials::Plan,
+        scene: &SceneData,
+        count: usize,
+    ) -> Result<(Self, Arc<super::materials::Geometry>), String> {
         let tile = count.min(TEXELS_PER_TILE);
         let texel_bytes = bytes::<GpuTexel>(count);
-        device::check_storage_full(
-            gpu,
+        let admitted = plan.admit(
+            device::check_storage_full,
             "surface-post",
             &[
                 (
@@ -326,6 +330,8 @@ impl PostBuffers {
             ],
             texel_bytes,
         )?;
+        let geometry = admitted.build()?;
+        let gpu = &geometry.device;
         let memory = gpu.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = gpu.push_error_scope(wgpu::ErrorFilter::Validation);
         let loaded = Self {
@@ -378,7 +384,7 @@ impl PostBuffers {
         if let Some(error) = validation_error.or(memory_error) {
             return Err(error.to_string());
         }
-        Ok(loaded)
+        Ok((loaded, geometry))
     }
 
     fn upload_indirect(

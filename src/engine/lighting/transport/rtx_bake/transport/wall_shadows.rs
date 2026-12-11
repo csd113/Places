@@ -10,7 +10,7 @@ use wall_detail::{Prefix, Selection, VisibilityWindow, WINDOW_CANDIDATES, WINDOW
 
 use super::{
     AtomicBool, Parameters, RtxBakeReport, TransportScene, Usage, buffer_binding, bytes, device,
-    download, index, materials::Geometry, upload, vector,
+    download, index, materials::Plan, upload, vector,
 };
 
 const SHADER: &str = concat!(
@@ -85,14 +85,13 @@ struct WallGpu {
 
 impl WallGpu {
     fn new(scene: &TransportScene, report: &mut RtxBakeReport) -> Result<Self, String> {
-        let geometry = Geometry::get(scene, report)?;
-        let materials = geometry.materials;
-        let (gpu, queue, failed) = geometry.context();
+        let plan = Plan::new(scene, report)?;
+        let materials = plan.layout().materials;
         let candidate_bytes = bytes::<GpuCandidate>(WINDOW_CANDIDATES);
         let origin_bytes = bytes::<[f32; 4]>(WINDOW_ORIGINS);
         let receipt_bytes = bytes::<[u32; 8]>(1);
-        device::check_storage(
-            &gpu,
+        let admitted = plan.admit(
+            device::check_storage,
             "wall detail",
             &[
                 ("wall candidate window", candidate_bytes),
@@ -100,6 +99,8 @@ impl WallGpu {
             ],
             receipt_bytes.saturating_mul(2),
         )?;
+        let geometry = admitted.build()?;
+        let (gpu, queue, failed) = geometry.context();
         let memory = gpu.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = gpu.push_error_scope(wgpu::ErrorFilter::Validation);
         let pipeline = wall_pipeline(&gpu);
