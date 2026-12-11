@@ -8273,13 +8273,12 @@ Carpet016 by ambientCG
 https://ambientcg.com/a/Carpet016
 Adapted PNGs:
   assets/environments/home/textures/floors/carpet_cream_01.png
-  assets/environments/office/textures/floors/carpet_beige_01.png
+  assets/environments/office/textures/floors/carpet_beige_01.png (4K source, fitted to the established Office palette)
 
 WoodFloor051 by ambientCG
 https://ambientcg.com/a/WoodFloor051
 Adapted PNGs:
   assets/environments/home/textures/floors/hardwood_oak_01.png
-  assets/environments/home/textures/floors/hardwood_oak_warm_01.png
 
 PaintedPlaster017 by ambientCG
 https://ambientcg.com/a/PaintedPlaster017
@@ -8289,16 +8288,25 @@ Adapted PNGs:
   assets/environments/home/textures/walls/wall_paint_warm_01.png
   assets/environments/pool/textures/ceilings/pool_ceiling_01.png
 Pool ceiling uses a native crop of the 8K color with the existing panel grid.
+Native-resolution colour detail from clean 8K source areas, fitted to the
+existing Home paint and trim profiles:
+  assets/environments/home/textures/ceilings/ceiling_plaster_01.png
+  assets/environments/home/textures/walls/baseboard_white_01.png
 
 Tiles043 by ambientCG
 https://ambientcg.com/a/Tiles043
 Adapted 4096 x 4096 color PNG (fitted to the deck repeat, authoring reserve only):
   assets/environments/pool/textures/floors/pool_tile_deck_tiles043_speckled_4k_master.png
 
+Interior Tiles by Charlotte Baglioni (Poly Haven)
+https://polyhaven.com/a/interior_tiles
+Fitted from the native 16K diffuse for the original 10 x 10, 1.5 m deck
+repeat. The same 4096 x 4096 colour sheet serves dry and wet materials.
+  assets/environments/pool/textures/floors/pool_tile_deck_01.png
+
 Tiles133A by ambientCG
 https://ambientcg.com/a/Tiles133A
-Adapted 4096 x 4096 color PNGs (10 x 10 tile crops from the 8K source):
-  assets/environments/pool/textures/floors/pool_tile_deck_01.png
+Adapted 4096 x 4096 color PNG (10 x 10 tile crop from the 8K source):
   assets/environments/pool/textures/walls/pool_tile_wall_01.png (graded to match the original wall)
 
 Tiles107 by ambientCG
@@ -8310,6 +8318,12 @@ Tiles132A by ambientCG
 https://ambientcg.com/a/Tiles132A
 Adapted 4096 x 4096 color PNG (fitted to the existing basin tile repeat):
   assets/environments/pool/textures/floors/pool_tile_basin_01.png
+
+Metal033 by ambientCG
+https://ambientcg.com/a/Metal033
+Adapted native 4096 x 4096 colour PNG, palette-matched to the existing metal.
+The original shared normal map is unchanged.
+  assets/environments/pool/textures/walls/pool_metal_01.png
 
 Tiles135A by ambientCG
 https://ambientcg.com/a/Tiles135A
@@ -8329,6 +8343,16 @@ Concrete Floor 03 by Matterfield (photography) and Rob Tuytel (processing)
 https://polyhaven.com/a/concrete_floor_03
 Adapted PNGs:
   assets/environments/maintenance/textures/floors/concrete_floor_01.png
+
+========================================================================
+Places 0.15.0 environment refresh - original Places surface artwork
+
+The following 4096 x 4096 colour sheets are newly authored for Places
+at native resolution from the existing visual designs. They do not
+contain third-party texture imagery. The wallpaper is also the shared
+source for its trim and other catalogue material variants.
+  assets/environments/home/textures/floors/hardwood_oak_warm_01.png
+  assets/environments/office/textures/walls/wallpaper_yellow_01.png
 
 ========================================================================
 Places 0.15.0 environment refresh - Sketchfab models
