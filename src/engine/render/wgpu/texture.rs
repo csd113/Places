@@ -468,7 +468,7 @@ impl TextureMeta {
 /// the struct releases the GPU allocation once no draw references it.
 pub struct GpuTexture {
     /// Kept for ownership; the bind groups reference it.
-    _texture: wgpu::Texture,
+    texture: wgpu::Texture,
     /// Kept for ownership; the bind groups were built from it.
     view: wgpu::TextureView,
     /// Texture + the Low world sampler policy.
@@ -491,6 +491,24 @@ impl GpuTexture {
     fn upload_prepared(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        layout: &wgpu::BindGroupLayout,
+        samplers: &Samplers,
+        upload: &TextureUpload<'_>,
+    ) -> Self {
+        let texture = Self::allocate_prepared(device, layout, samplers, upload);
+        for (level, image) in upload.prepared.levels.iter().enumerate() {
+            write_mip(
+                queue,
+                &texture.texture,
+                u32::try_from(level).unwrap_or(u32::MAX),
+                image,
+            );
+        }
+        texture
+    }
+
+    fn allocate_prepared(
+        device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         samplers: &Samplers,
         upload: &TextureUpload<'_>,
@@ -529,15 +547,6 @@ impl GpuTexture {
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-        for (level, image) in prepared.levels.iter().enumerate() {
-            write_mip(
-                queue,
-                &texture,
-                u32::try_from(level).unwrap_or(u32::MAX),
-                image,
-            );
-        }
-
         // The fallback sheet binds the reference's clamped nearest sampler in
         // every slot: it is a solid fill, so no filtering level can disagree
         // about a texel. Every other texture follows its own wrap contract and
@@ -556,7 +565,7 @@ impl GpuTexture {
         let high_bind_group = bind_group_for(TextureFiltering::High);
 
         Self {
-            _texture: texture,
+            texture,
             view,
             low_bind_group,
             medium_bind_group,
@@ -948,6 +957,21 @@ fn prepare_textures(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+pub(super) type PlannedImages = HashMap<(TextureKey, bool), u64>;
+
+/// Sub-allocation of the existing world reserve, including the full wgpu
+/// staging chain for synchronous late users. The limit applies to their sum.
+pub(super) const LATE_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
+
+#[derive(Clone)]
+struct InstallTexturePolicy {
+    planned: PlannedImages,
+    late_bytes: u64,
+    runtime: bool,
+    extra_limit: u64,
+    error: Option<String>,
+}
+
 /// The renderer-owned cache from semantic texture identity to GPU textures.
 ///
 /// Two retention policies:
@@ -970,9 +994,210 @@ pub struct TextureCache {
     persistent: HashMap<TextureKey, Arc<GpuTexture>>,
     level: HashMap<TextureKey, Arc<GpuTexture>>,
     fallback: Arc<GpuTexture>,
+    strip_submitted: bool,
+    install_policy: Option<InstallTexturePolicy>,
 }
 
 impl TextureCache {
+    pub(super) fn remember_plan_keys(&mut self, keys: Vec<(std::sync::Weak<RawImage>, String)>) {
+        for (source, key) in keys {
+            self.model_keys.remember(source, key);
+        }
+    }
+
+    pub(super) fn begin_install_plan(&mut self, planned: PlannedImages) {
+        self.install_policy = Some(InstallTexturePolicy {
+            planned,
+            late_bytes: 0,
+            runtime: false,
+            extra_limit: 0,
+            error: None,
+        });
+    }
+
+    pub(super) fn allow_auxiliary(&mut self, key: &TextureKey, origin: TextureOrigin, bytes: u64) {
+        if let Some(policy) = self.install_policy.as_mut() {
+            let _prior = policy
+                .planned
+                .insert((key.clone(), origin == TextureOrigin::Pack), bytes);
+        }
+    }
+
+    pub(super) fn planned_source(&self, source: &TextureSource) -> bool {
+        self.install_policy.as_ref().is_none_or(|policy| {
+            policy
+                .planned
+                .contains_key(&(source.key.clone(), source.origin == TextureOrigin::Pack))
+        })
+    }
+
+    /// Publish with no implicit misses. Installed runtime callers may later
+    /// buy an explicit allocation from the same world admission budget.
+    pub(super) const fn begin_runtime(&mut self) {
+        if let Some(policy) = self.install_policy.as_mut() {
+            policy.runtime = true;
+            policy.extra_limit = 0;
+        }
+    }
+
+    pub(super) fn finish_install_plan(&mut self) {
+        self.install_policy = None;
+    }
+
+    pub(super) fn runtime_extra_bytes(&self) -> u64 {
+        self.install_policy
+            .as_ref()
+            .filter(|p| p.runtime)
+            .map_or(0, |p| p.late_bytes.saturating_sub(LATE_IMAGE_BYTES))
+    }
+
+    pub(super) fn set_runtime_extra_limit(&mut self, headroom: u64, installing: bool) {
+        if let Some(p) = self.install_policy.as_mut().filter(|p| p.runtime) {
+            // Freeze both the reserve and extra capacity during a staged world.
+            p.extra_limit = if installing {
+                p.late_bytes
+            } else {
+                LATE_IMAGE_BYTES.saturating_add(headroom)
+            };
+        }
+    }
+
+    fn image_charge(source: &TextureSource, device_edge: u32, cached: bool) -> (u64, u64) {
+        let edge = texture_edge(
+            &source.image,
+            source.key.level,
+            source.key.class,
+            device_edge,
+        );
+        let bytes = ultra_chain_bytes(&source.image, edge);
+        let charge = if cached {
+            bytes
+        } else {
+            // Queue staging may pad each row. Retain the full charge until
+            // this world retires rather than guessing the driver's lifetime.
+            bytes.saturating_add(aligned_chain_bytes(&source.image, edge))
+        };
+        (bytes, charge)
+    }
+
+    pub(super) fn preflight_runtime_sources(
+        &self,
+        sources: &[TextureSource],
+        device_edge: u32,
+    ) -> Result<(), String> {
+        let Some(policy) = self.install_policy.as_ref().filter(|p| p.runtime) else {
+            return Ok(());
+        };
+        let mut used = policy.late_bytes;
+        let mut seen = std::collections::HashSet::new();
+        for source in sources {
+            let identity = (source.key.clone(), source.origin == TextureOrigin::Pack);
+            let cached = self.get(&source.key, source.origin).is_some();
+            if (cached && policy.planned.contains_key(&identity)) || !seen.insert(identity) {
+                continue;
+            }
+            used = used.saturating_add(Self::image_charge(source, device_edge, cached).1);
+            if used > policy.extra_limit {
+                return Err(format!(
+                    "[map-budget] runtime texture {} refused before changing the active object",
+                    source.key.logical
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn take_strip_submission(&mut self) -> bool {
+        std::mem::take(&mut self.strip_submitted)
+    }
+
+    pub(super) fn take_install_error(&mut self) -> Option<String> {
+        self.install_policy
+            .as_mut()
+            .and_then(|policy| policy.error.take())
+    }
+
+    fn check_prepared_key(
+        &self,
+        key: &TextureKey,
+        origin: TextureOrigin,
+        bytes: u64,
+    ) -> Result<(), String> {
+        if let Some(policy) = self.install_policy.as_ref()
+            && policy
+                .planned
+                .get(&(key.clone(), origin == TextureOrigin::Pack))
+                .is_none_or(|planned| *planned < bytes)
+        {
+            return Err(format!(
+                "Unplanned prepared texture {} ({} bytes)",
+                key.logical, bytes
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_implicit_use(
+        &mut self,
+        key: &TextureKey,
+        origin: TextureOrigin,
+        bytes: u64,
+        cached: bool,
+        synchronous: bool,
+        padded_staging: u64,
+    ) -> bool {
+        let Some(policy) = self.install_policy.as_mut() else {
+            return true;
+        };
+        let identity = (key.clone(), origin == TextureOrigin::Pack);
+        if cached
+            && policy
+                .planned
+                .get(&identity)
+                .is_some_and(|planned| *planned >= bytes)
+        {
+            return true;
+        }
+        if synchronous && (policy.runtime || key.logical == "engine:caustics_01") {
+            let charge = if cached {
+                bytes
+            } else {
+                bytes.saturating_add(padded_staging)
+            };
+            let limit = if policy.runtime {
+                policy.extra_limit
+            } else {
+                LATE_IMAGE_BYTES
+            };
+            if policy.late_bytes.saturating_add(charge) <= limit {
+                policy.late_bytes = policy.late_bytes.saturating_add(charge);
+                let _prior = policy.planned.insert(identity, bytes);
+                crate::engine::logging::info(format!(
+                    "[map-budget-late-image] {} bytes={} cached={} allowance_used={}",
+                    key.logical, bytes, cached, policy.late_bytes
+                ));
+                return true;
+            }
+        }
+        if policy.runtime {
+            crate::engine::logging::warn_once(
+                format!("runtime-image-budget:{}", key.logical),
+                format!(
+                    "[map-budget] runtime texture {} refused ({} bytes); no allocation",
+                    key.logical, bytes
+                ),
+            );
+            return false;
+        }
+        if policy.error.is_none() {
+            policy.error = Some(format!(
+                "Unstaged texture {} ({} bytes) cannot be allocated in this GPU transaction",
+                key.logical, bytes
+            ));
+        }
+        false
+    }
+
     pub fn model_image_key(&mut self, image: &Arc<RawImage>) -> String {
         self.model_keys.key(image)
     }
@@ -1041,6 +1266,8 @@ impl TextureCache {
             persistent: HashMap::new(),
             level: HashMap::new(),
             fallback,
+            strip_submitted: false,
+            install_policy: None,
         }
     }
 
@@ -1296,7 +1523,16 @@ impl TextureCache {
         let mut first_pending: HashMap<(&TextureKey, bool), usize> = HashMap::new();
         for request in requests {
             self.retire_prior_revision(&request.key, request.origin);
-            if let Some(texture) = self.get(&request.key, request.origin).map(Arc::clone) {
+            let entry = self.get(&request.key, request.origin).cloned();
+            if !self.check_batch_request(
+                request,
+                entry.is_some(),
+                device.limits().max_texture_dimension_2d,
+            ) {
+                plans.push(Plan::Resident(self.fallback()));
+                continue;
+            }
+            if let Some(texture) = entry {
                 plans.push(Plan::Resident(texture));
                 continue;
             }
@@ -1376,6 +1612,25 @@ impl TextureCache {
             .collect()
     }
 
+    fn check_batch_request(
+        &mut self,
+        request: &TextureUploadRequest<'_>,
+        cached: bool,
+        device_max_edge: u32,
+    ) -> bool {
+        if self.install_policy.is_none() {
+            return true;
+        }
+        let edge = texture_edge(
+            request.image,
+            request.key.level,
+            request.key.class,
+            device_max_edge,
+        );
+        let bytes = ultra_chain_bytes(request.image, edge);
+        self.check_implicit_use(&request.key, request.origin, bytes, cached, false, 0)
+    }
+
     /// The shared body of both single-texture upload entry points.
     ///
     /// The key carries the class and level the fit needs, so no caller can
@@ -1389,7 +1644,27 @@ impl TextureCache {
         origin: TextureOrigin,
     ) -> (CacheOutcome, Arc<GpuTexture>) {
         self.retire_prior_revision(&key, origin);
-        if let Some(texture) = self.get(&key, origin).map(Arc::clone) {
+        let entry = self.get(&key, origin).cloned();
+        if self.install_policy.is_some() {
+            let edge = texture_edge(
+                image,
+                key.level,
+                key.class,
+                device.limits().max_texture_dimension_2d,
+            );
+            let bytes = ultra_chain_bytes(image, edge);
+            if !self.check_implicit_use(
+                &key,
+                origin,
+                bytes,
+                entry.is_some(),
+                true,
+                aligned_chain_bytes(image, edge),
+            ) {
+                return (CacheOutcome::Reused, self.fallback());
+            }
+        }
+        if let Some(texture) = entry {
             return (CacheOutcome::Reused, texture);
         }
         let prepared = PreparedTexture::prepare(
@@ -1654,6 +1929,130 @@ fn buffer_len(width: u32, height: u32) -> Option<usize> {
         .checked_mul(usize::try_from(RGBA_BYTES).ok()?)
 }
 
+fn aligned_chain_bytes(image: &RawImage, edge: u32) -> u64 {
+    let (fitted_width, fitted_height) = image
+        .downscaled_dimensions(edge)
+        .unwrap_or((image.width, image.height));
+    let (mut width, mut height) = (fitted_width.max(1), fitted_height.max(1));
+    let mut bytes = 0_u64;
+    loop {
+        let pitch = u64::from(row_bytes(width))
+            .div_ceil(256)
+            .saturating_mul(256);
+        bytes = bytes.saturating_add(pitch.saturating_mul(u64::from(height)));
+        if width == 1 && height == 1 {
+            return bytes;
+        }
+        width = (width / 2).max(1);
+        height = (height / 2).max(1);
+    }
+}
+
+/// One transfer group, including row padding. The renderer permits only
+/// one outstanding group and polls its completion between slices.
+pub(super) const PREPARED_COPY_BYTES: u64 = 2 * 1024 * 1024;
+
+fn upload_prepared_strip_group(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    levels: &[RawImage],
+    level: &mut usize,
+    y: &mut u32,
+) -> Result<bool, String> {
+    let mut bytes = 0;
+    let mut strips = Vec::new();
+    while let Some(image) = levels.get(*level) {
+        let row = row_bytes(image.width);
+        let alignment = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let pitch = row.div_ceil(alignment).saturating_mul(alignment);
+        let capacity = PREPARED_COPY_BYTES
+            .saturating_sub(bytes)
+            .checked_div(u64::from(pitch))
+            .unwrap_or(0);
+        let rows = u32::try_from(capacity)
+            .unwrap_or(u32::MAX)
+            .min(image.height.saturating_sub(*y));
+        if rows == 0 {
+            break;
+        }
+        strips.push((image, *level, *y, rows, pitch, bytes));
+        bytes = bytes.saturating_add(u64::from(pitch).saturating_mul(u64::from(rows)));
+        *y = y.saturating_add(rows);
+        if *y == image.height {
+            *level = level.saturating_add(1);
+            *y = 0;
+        }
+    }
+    if strips.is_empty() {
+        return Err("Cannot fit a prepared image row into the copy buffer".into());
+    }
+    let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("places-prepared-image-copy"),
+        size: bytes,
+        usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: true,
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("places-prepared-image-copy"),
+    });
+    {
+        let mut dst = staging
+            .slice(..)
+            .get_mapped_range_mut()
+            .map_err(|err| format!("Cannot map the prepared image copy buffer: {err}"))?;
+        for (image, mip, first, rows, pitch, offset) in strips {
+            let row = u64::from(row_bytes(image.width));
+            for i in 0..u64::from(rows) {
+                let source_offset = u64::from(first).saturating_add(i).saturating_mul(row);
+                let copy_offset = offset.saturating_add(i.saturating_mul(u64::from(pitch)));
+                let destination = usize::try_from(copy_offset).unwrap_or(usize::MAX);
+                let source = usize::try_from(source_offset).unwrap_or(usize::MAX);
+                let len = usize::try_from(row).unwrap_or(usize::MAX);
+                let Some(pixels) = image.rgba.get(source..source.saturating_add(len)) else {
+                    return Err("Incomplete prepared mip row".into());
+                };
+                let end = destination.saturating_add(len);
+                if end > dst.len() {
+                    return Err("Prepared mip row exceeds its copy buffer".into());
+                }
+                dst.slice(destination..end).copy_from_slice(pixels);
+            }
+            encoder.copy_buffer_to_texture(
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &staging,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset,
+                        bytes_per_row: Some(pitch),
+                        rows_per_image: Some(rows),
+                    },
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: u32::try_from(mip).unwrap_or(u32::MAX),
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: first,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width: image.width,
+                    height: rows,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        drop(dst);
+    }
+    staging.unmap();
+    let _submission = queue
+        .submit([encoder.finish()])
+        .ok_or("Cannot submit the prepared image transfer")?;
+    Ok(*level == levels.len())
+}
+
 /// Writes one mip level through the queue.
 ///
 /// `Queue::write_texture` stages the data internally and accepts a tightly
@@ -1719,23 +2118,18 @@ impl AuxiliaryTextureBudget {
         }
     }
 
-    pub(super) fn check(&mut self, image: &PreparedImage, cached: bool) -> Result<(), String> {
-        self.charge(image.key(), image.resident_bytes(), cached)
+    pub(super) fn check(&mut self, image: &PreparedImage) -> Result<(), String> {
+        self.charge(image.key(), image.resident_bytes())
     }
 
-    pub(super) fn charge(
-        &mut self,
-        key: &TextureKey,
-        bytes: u64,
-        cached: bool,
-    ) -> Result<(), String> {
+    pub(super) fn charge(&mut self, key: &TextureKey, bytes: u64) -> Result<(), String> {
         let resident = if self.seen.contains(key) {
             self.resident
         } else {
             self.resident.saturating_add(bytes)
         };
-        let staging = if cached { 0 } else { bytes };
-        let total = self.base.saturating_add(resident).saturating_add(staging);
+        // The serialized copy window was reserved with the base plan.
+        let total = self.base.saturating_add(resident);
         let limit = crate::engine::resources::gpu_budget();
         if total > limit {
             return Err(format!(

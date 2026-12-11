@@ -300,8 +300,19 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub fn new(device: &wgpu::Device, size: DrawableSize, depth: &wgpu::TextureView) -> Self {
-        Self::create(device, size, Some(depth))
+    pub(super) fn shared(
+        color: &wgpu::Texture,
+        color_view: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        size: DrawableSize,
+    ) -> Self {
+        Self {
+            color: color.clone(),
+            color_view: color_view.clone(),
+            depth_view: depth.clone(),
+            _owned_depth: None,
+            size,
+        }
     }
 
     pub fn fallback(device: &wgpu::Device) -> Self {
@@ -364,9 +375,7 @@ impl Snapshot {
 
     #[cfg(feature = "visual-diagnostics")]
     pub fn bytes(&self) -> u64 {
-        u64::from(self.size.width)
-            .saturating_mul(u64::from(self.size.height))
-            .saturating_mul(8)
+        super::postprocess::target_bytes(self.size, super::postprocess::SCENE_FORMAT)
     }
 }
 

@@ -1,18 +1,15 @@
 //! Retained camera-owned meshes with private depth, no collider/shadow/reflection.
 use super::super as gpu;
-use super::{DepthTarget, WgpuRenderer};
+use super::WgpuRenderer;
 use crate::engine::{
     lighting::entity_receivers::{EntitySpatialLightingContext, entity_lighting},
     quality::QualityLevel,
-    render::common::{
-        dynamic::{DynamicId, DynamicScene},
-        view::DrawableSize,
-    },
+    render::common::dynamic::{DynamicId, DynamicScene},
     rules::pistol,
     tools::{CROWBAR_MODEL, TOOL_ARM_MODEL, ToolViewKind, ToolViewPose},
 };
 use gpu::{
-    dynamic::{DynamicUploadContext, WgpuDynamic},
+    dynamic::{DynamicUploadContext, GeometryBuffers, GeometryUpload, WgpuDynamic},
     world::{WorldDrawTotals, WorldEncodeInputs, WorldFrame},
 };
 
@@ -25,14 +22,15 @@ pub(super) struct ToolView {
     quality: QualityLevel,
     tint: [u32; 3],
     visible: bool,
-    depth: Option<(DrawableSize, DepthTarget)>,
 }
 
 impl WgpuRenderer {
     pub(super) fn clear_actor_scenes(&mut self) {
         self.characters = crate::engine::render::common::character::CharacterScene::new();
         self.dynamic = DynamicScene::new();
+        let bytes = self.tool_geometry_bytes();
         self.tool_view = None;
+        self.retire_dynamic_bytes(bytes);
     }
     /// # Errors
     /// Reports invalid/missing installed meshes before showing a partial pair.
@@ -61,13 +59,20 @@ impl WgpuRenderer {
                 magazine_down: _
             }
         );
-        let mut view =
-            match self.tool_view.take().filter(|view| {
-                view.quality == self.quality && view.pistol_parts.is_some() == pistol
-            }) {
-                Some(view) => view,
-                None => self.create_tool_view(pose.arm_tint, pistol)?,
+        let mut view = if let Some(current) = self
+            .tool_view
+            .take_if(|view| view.quality == self.quality && view.pistol_parts.is_some() == pistol)
+        {
+            current
+        } else {
+            let Some(new) = self.create_tool_view(pose.arm_tint, pistol)? else {
+                return Ok(());
             };
+            let bytes = self.tool_geometry_bytes();
+            self.tool_view = None;
+            self.retire_dynamic_bytes(bytes);
+            new
+        };
         set_piece_pose(&mut view.scene, view.arm, pose, glam::Vec3::ZERO);
         set_piece_pose(&mut view.scene, view.main, pose, glam::Vec3::ZERO);
         if let (
@@ -93,7 +98,11 @@ impl WgpuRenderer {
         }
         if view.tint != pose.arm_tint.map(f32::to_bits) {
             let _tinted = view.scene.set_albedo_tint(view.arm, pose.arm_tint);
-            view.gpu = self.upload_tool_view(&view.scene, Some(view.gpu));
+            view.gpu = self.upload_tool_view(
+                &view.scene,
+                Some(view.gpu),
+                std::collections::HashMap::new(),
+            );
             view.tint = pose.arm_tint.map(f32::to_bits);
         }
         if pistol {
@@ -151,7 +160,22 @@ impl WgpuRenderer {
             .sync_camera_owned(&self.queue, &view.scene, &environment);
     }
 
-    fn create_tool_view(&mut self, tint: [f32; 3], pistol: bool) -> Result<ToolView, String> {
+    pub(super) fn tool_geometry_bytes(&self) -> u64 {
+        self.tool_view
+            .as_ref()
+            .map_or(0, |view| view.gpu.geometry_bytes())
+    }
+
+    fn create_tool_view(
+        &mut self,
+        tint: [f32; 3],
+        pistol: bool,
+    ) -> Result<Option<ToolView>, String> {
+        // Do not interleave a synchronous tool publication with a pending
+        // world or borrow a transfer window another uploader still owns.
+        if self.prepared_install.is_some() || !self.upload_window_available()? {
+            return Ok(None);
+        }
         let mut scene = DynamicScene::new();
         let mut load = |path| {
             let asset = self.prop_assets.resolve(path)?;
@@ -171,8 +195,53 @@ impl WgpuRenderer {
             None
         };
         let _tinted = scene.set_albedo_tint(arm, tint);
-        let gpu = self.upload_tool_view(&scene, None);
-        Ok(ToolView {
+        let mut geometry =
+            GeometryUpload::plan(&scene, None, self.device.limits().max_buffer_size)?;
+        let destination = geometry.destination_bytes();
+        let transfer = gpu::texture::PREPARED_COPY_BYTES;
+        let added = self.dynamic_growth_charge(destination);
+        let base = self
+            .resident_world_charge()
+            .saturating_add(self.transition_attachment_bytes(self.quality))
+            .saturating_add(added)
+            .saturating_add(transfer);
+        let limit = crate::engine::resources::gpu_budget();
+        if base > limit || destination > transfer {
+            return Err(format!(
+                "First-person tool geometry cannot fit the GPU copy window ({destination} bytes, projected total {base}, limit {limit})"
+            ));
+        }
+        let oom = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let copied = geometry.advance(&self.device, &self.queue);
+        if matches!(copied, Ok(true)) {
+            self.tool_geometry_transfer_bytes = destination;
+            self.fence_upload();
+        }
+        let invalid = pollster::block_on(validation_scope.pop());
+        let exhausted = pollster::block_on(oom.pop());
+        if let Some(error) = invalid
+            .or(exhausted)
+            .map(|error| error.to_string())
+            .or_else(|| copied.err().map(|error| error.to_string()))
+        {
+            self.retire_dynamic_bytes(geometry.allocated_bytes());
+            return Err(format!("Cannot upload first-person tool geometry: {error}"));
+        }
+        // Same-queue consumers can use the copy immediately. Retire the
+        // transfer window before admitting any further geometry copies.
+        if !geometry.has_ready_buffers(None) {
+            self.retire_dynamic_bytes(geometry.allocated_bytes());
+            return Err("First-person tool geometry has incomplete destinations".into());
+        }
+        self.refresh_runtime_image_admission();
+        self.textures.set_runtime_extra_limit(
+            limit.saturating_sub(base.saturating_sub(self.textures.runtime_extra_bytes())),
+            false,
+        );
+        let (_, buffers) = geometry.finish();
+        let gpu = self.upload_tool_view(&scene, None, buffers);
+        Ok(Some(ToolView {
             scene,
             arm,
             main,
@@ -181,14 +250,14 @@ impl WgpuRenderer {
             quality: self.quality,
             tint: tint.map(f32::to_bits),
             visible: false,
-            depth: None,
-        })
+        }))
     }
 
     fn upload_tool_view(
         &mut self,
         scene: &DynamicScene,
         previous: Option<WgpuDynamic>,
+        buffers: std::collections::HashMap<usize, GeometryBuffers>,
     ) -> WgpuDynamic {
         let probes: Vec<_> = self
             .reflection_targets
@@ -216,19 +285,24 @@ impl WgpuRenderer {
             },
             scene,
             previous,
+            buffers,
+            None,
         )
     }
 
+    pub(super) fn tool_visible(&self) -> bool {
+        self.tool_view.as_ref().is_some_and(|view| view.visible)
+    }
+
     pub(super) fn prepare_tool_depth(&mut self) {
-        let requested = self
-            .post
-            .as_ref()
-            .and_then(gpu::postprocess::PostProcess::scene_size);
-        if let (Some(view), Some(size)) = (self.tool_view.as_mut(), requested)
-            && view.visible
-            && view.depth.as_ref().is_none_or(|(old, _)| *old != size)
+        if self.tool_visible()
+            && self.tool_depth.is_none()
+            && let Some(size) = self
+                .post
+                .as_ref()
+                .and_then(gpu::postprocess::PostProcess::scene_size)
         {
-            view.depth = Some((size, Self::create_depth(&self.device, size)));
+            self.tool_depth = Some((size, Self::create_depth(&self.device, size)));
         }
     }
 
@@ -280,7 +354,7 @@ impl WgpuRenderer {
         else {
             return WorldDrawTotals::default();
         };
-        let Some((_, depth)) = view.depth.as_ref() else {
+        let Some((_, depth)) = self.tool_depth.as_ref() else {
             return WorldDrawTotals::default();
         };
         let tool_frame = (*frame).with_occlusion(None, false);

@@ -63,6 +63,28 @@ impl DecalUpload {
         }
     }
 
+    pub(in crate::engine::render) fn geometry_bytes(&self) -> u64 {
+        self.packer
+            .chunks
+            .iter()
+            .map(|chunk| {
+                u64::try_from(chunk.vertices.len())
+                    .unwrap_or(u64::MAX)
+                    .saturating_mul(WORLD_VERTEX_STRIDE)
+                    .saturating_add(
+                        u64::try_from(chunk.indices.len())
+                            .unwrap_or(u64::MAX)
+                            .saturating_mul(2),
+                    )
+                    .saturating_add(8) // minimum buffers and alignment
+            })
+            .fold(0, u64::saturating_add)
+    }
+
+    pub(in crate::engine::render::wgpu) const fn has_prepared_strip(&self) -> bool {
+        self.prepared.is_some()
+    }
+
     pub(in crate::engine::render::wgpu) fn advance(
         &mut self,
         device: &wgpu::Device,
@@ -79,7 +101,7 @@ impl DecalUpload {
             } else {
                 return self.advance_sheet(device, queue, cache, quality, budget);
             }
-            if began.elapsed() >= std::time::Duration::from_millis(4) {
+            if self.wrote || began.elapsed() >= std::time::Duration::from_millis(4) {
                 return Ok(false);
             }
         }
@@ -177,16 +199,26 @@ impl DecalUpload {
         if self.value.sheets.len() > self.sheet_ids.len() {
             return Ok(true);
         }
-        if let Some(image) = self.prepared.take() {
+        if let Some(mut image) = self.prepared.take() {
             let key = image.key().clone();
-            budget.check(&image, cache.prepared_texture(&key).is_some())?;
+            budget.check(&image)?;
+            cache.allow_auxiliary(
+                image.key(),
+                crate::engine::materials::TextureOrigin::Catalog,
+                image.resident_bytes(),
+            );
+            match cache.install_prepared_image(device, queue, &mut image)? {
+                Some(super::super::texture::CacheOutcome::Reused) => {}
+                Some(super::super::texture::CacheOutcome::Uploaded) => self.wrote = true,
+                None => {
+                    self.wrote = true;
+                    self.prepared = Some(image);
+                    return Ok(false);
+                }
+            }
             self.diagnostics = self
                 .diagnostics
                 .saturating_add(usize::from(image.is_diagnostic()));
-            self.wrote |= matches!(
-                cache.install_prepared_image(device, queue, image),
-                super::super::texture::CacheOutcome::Uploaded
-            );
             let texture = cache
                 .prepared_texture(&key)
                 .ok_or("Prepared decal sheet was not installed")?;

@@ -2405,7 +2405,7 @@ impl FrameLoop<'_> {
             .set_real_character_self_shadows(self.settings.real_character_self_shadows);
         self.renderer
             .set_bloom_enabled(self.settings.bloom_enabled());
-        self.renderer.set_anti_aliasing(self.settings.anti_aliasing);
+        let _accepted = self.admit_settings_anti_aliasing();
         self.renderer
             .set_texture_filtering(self.requested_graphics().filtering);
     }
@@ -2733,6 +2733,12 @@ impl FrameLoop<'_> {
                 apply_exclusive_mode(self.window, self.video_subsystem, self.settings)?;
             }
         }
+        if !self.window.sync() {
+            return Err("The window mode did not settle before GPU admission".into());
+        }
+        let (width, height) = self.window.size_in_pixels();
+        self.renderer
+            .check_drawable_admission(DrawableSize::new(width, height))?;
         // The backend may report the pre-apply size for a frame; do not mistake
         // that for a player resize (see `refresh_display_status`).
         self.window_apply_in_flight = true;
@@ -2797,7 +2803,18 @@ impl FrameLoop<'_> {
             }
         };
         let window_size = self.window.size();
+        let pixels = self.window.size_in_pixels();
+        let drawable_admission = self
+            .renderer
+            .check_drawable_admission(DrawableSize::new(pixels.0, pixels.1));
+        if let Err(error) = &drawable_admission {
+            logging::warn_once(
+                format!("refused-window-size:{}x{}", pixels.0, pixels.1),
+                error.clone(),
+            );
+        }
         if mode == WindowMode::Windowed
+            && drawable_admission.is_ok()
             && !self.window_apply_in_flight
             && window_size.0 > 0
             && window_size.1 > 0
@@ -2913,6 +2930,15 @@ impl FrameLoop<'_> {
         };
         if !self.window.sync() || Instant::now() >= confirmation.expires {
             self.revert_display_mode();
+            return;
+        }
+        let (width, height) = self.window.size_in_pixels();
+        if let Err(error) = self
+            .renderer
+            .check_drawable_admission(DrawableSize::new(width, height))
+        {
+            self.revert_display_mode();
+            self.ui_state.set_status(error, true);
             return;
         }
         let monitor_matches = self
@@ -4204,9 +4230,37 @@ impl FrameLoop<'_> {
         }
     }
 
+    /// Validate the proposed AA, not the renderer's last accepted mode.
+    /// Both immediate saves and the frame-driven graphics path use this gate.
+    fn admit_settings_anti_aliasing(&mut self) -> bool {
+        let (width, height) = self.window.size_in_pixels();
+        match self.renderer.try_set_anti_aliasing(
+            self.settings.anti_aliasing,
+            DrawableSize::new(width, height),
+        ) {
+            Ok(()) => true,
+            Err(error) => {
+                self.settings.anti_aliasing = self.renderer.anti_aliasing();
+                self.ui_state.set_status(error, true);
+                false
+            }
+        }
+    }
+
     /// Persists settings after a change, surfacing a failure to the player.
     fn save_settings(&mut self) {
-        if self.settings.window_apply_pending() || self.display_confirmation.is_some() {
+        if self.settings.window_apply_pending()
+            || self.display_confirmation.is_some()
+            || !self.admit_settings_anti_aliasing()
+        {
+            return;
+        }
+        let (width, height) = self.window.size_in_pixels();
+        if let Err(error) = self
+            .renderer
+            .check_drawable_admission(DrawableSize::new(width, height))
+        {
+            self.ui_state.set_status(error, true);
             return;
         }
         self.update_local_game_description();
