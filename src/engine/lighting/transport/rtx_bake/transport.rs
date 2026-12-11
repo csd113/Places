@@ -310,7 +310,6 @@ pub(in super::super) struct DiffuseInput<'a> {
     pub receivers: &'a [TransportReceiver],
     pub emitters: &'a [usize],
     pub cache: &'a RadianceCache,
-    pub direct: &'a [Accumulator],
     pub options: SolveOptions,
     pub global: bool,
     pub cancel: Option<&'a AtomicBool>,
@@ -664,14 +663,15 @@ impl Bounce {
         input: &DiffuseInput<'_>,
         packed: &SceneData,
         geometry: &materials::Geometry,
-    ) -> Result<Self, String> {
+        layers: usize,
+    ) -> Result<Option<Self>, String> {
         let (device, queue, failed) = geometry.context();
         let count = input.receivers.len();
-        let light_bytes = bytes::<GpuLight>(count);
+        let light_bytes = bytes::<GpuLight>(count.saturating_mul(layers));
         let scene_bytes = bytes::<[f32; 4]>(packed.0.len());
         let receiver_bytes = bytes::<GpuReceiver>(count);
         let tile_bytes = bytes::<GpuLight>(READBACK_TILE.min(count.max(1)));
-        device::check_storage_full(
+        let capacity = device::check_storage_full(
             &device,
             "bounce",
             &[
@@ -681,7 +681,16 @@ impl Bounce {
                 ("next order", light_bytes),
             ],
             tile_bytes,
-        )?;
+        );
+        if let Err(reason) = capacity {
+            if layers == 1 {
+                return Err(reason);
+            }
+            crate::engine::logging::info(format_args!(
+                "[transport-work] sequential GPU layers due to paired capacity: {reason}"
+            ));
+            return Ok(None);
+        }
         crate::engine::logging::info(format_args!(
             "[bake-rtx-capacity] receivers={count} receiver_bytes={receiver_bytes} previous_bytes={light_bytes} next_bytes={light_bytes} readback_tile_bytes={tile_bytes} original_layout_bytes={} capacity_layout_bytes={}",
             bytes::<GpuReceiver>(count).saturating_add(light_bytes.saturating_mul(4)),
@@ -700,7 +709,8 @@ impl Bounce {
             Usage::STORAGE | Usage::COPY_SRC | Usage::COPY_DST,
         );
         let readback = staging(&device, tile_bytes);
-        write_light_chunks(&queue, &first, input.direct);
+        // Order zero evaluates the emitters at each hit directly. Only
+        // subsequent orders sample previous, after a complete GPU write.
         let auxiliary = device::storage(
             &device,
             light_bytes,
@@ -756,7 +766,7 @@ impl Bounce {
         if let Some(error) = validation_error.or(memory_error) {
             return Err(error.to_string());
         }
-        Ok(Self {
+        Ok(Some(Self {
             device,
             queue,
             pipeline,
@@ -768,7 +778,7 @@ impl Bounce {
             auxiliary,
             counters,
             failed,
-        })
+        }))
     }
 
     fn dispatch(
@@ -798,7 +808,9 @@ impl Bounce {
     fn readback_accumulate(
         &self,
         source: &wgpu::Buffer,
+        layer: usize,
         result: &mut [Accumulator],
+        cancel: Option<&AtomicBool>,
     ) -> Result<f64, String> {
         let started = Instant::now();
         let count = result.len();
@@ -806,12 +818,21 @@ impl Bounce {
         let readback = &self.readback;
         let mut done = 0_usize;
         while done < count {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                return Err("GPU bounce readback cancelled".into());
+            }
             let rows = count.saturating_sub(done).min(tile);
             let copy_bytes = bytes::<GpuLight>(rows);
             let mut encoder = self
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-            encoder.copy_buffer_to_buffer(source, bytes::<GpuLight>(done), readback, 0, copy_bytes);
+            encoder.copy_buffer_to_buffer(
+                source,
+                bytes::<GpuLight>(layer.saturating_mul(count).saturating_add(done)),
+                readback,
+                0,
+                copy_bytes,
+            );
             let submission = self
                 .queue
                 .submit([encoder.finish()])
@@ -844,17 +865,6 @@ impl Bounce {
             done = done.saturating_add(rows);
         }
         Ok(elapsed_ms(started))
-    }
-}
-
-fn write_light_chunks(queue: &wgpu::Queue, target: &wgpu::Buffer, values: &[Accumulator]) {
-    let mut packed = Vec::with_capacity(LIGHT_UPLOAD_CHUNK.min(values.len()));
-    let mut offset = 0_u64;
-    for chunk in values.chunks(LIGHT_UPLOAD_CHUNK) {
-        packed.clear();
-        packed.extend(chunk.iter().map(GpuLight::from));
-        queue.write_buffer(target, offset, bytemuck::cast_slice(&packed));
-        offset = offset.saturating_add(bytes::<GpuLight>(packed.len()));
     }
 }
 
@@ -963,7 +973,16 @@ fn elapsed_ms(started: Instant) -> f64 {
 pub(in super::super) fn diffuse(
     input: &DiffuseInput<'_>,
     report: &mut RtxBakeReport,
-) -> Result<(Vec<Accumulator>, DiffuseReport), String> {
+    layers: &mut [Vec<Accumulator>],
+    switched: Option<&[usize]>,
+) -> Result<Option<DiffuseReport>, String> {
+    if layers.len() != 1_usize.saturating_add(usize::from(switched.is_some()))
+        || layers
+            .iter()
+            .any(|field| field.len() != input.receivers.len())
+    {
+        return Err("GPU bounce layer size mismatch".into());
+    }
     let setup = Instant::now();
     let geometry = materials::Geometry::get(input.scene, report)?;
     let mut packed = SceneData::default();
@@ -993,13 +1012,19 @@ pub(in super::super) fn diffuse(
     let receiver_count = input.receivers.len();
     let count = index(receiver_count)?;
     let samples = input.options.gather_samples.clamp(1, DIRECTIONS_PER_ORDER);
-    let bounce = Bounce::new(input, &packed, &geometry)?;
+    if let Some(emitters) = switched {
+        params.selected =
+            packed.add_sources(input.scene, emitters, false, input.options.taps_per_axis)?;
+        params.window[1] = count;
+    }
+    let Some(bounce) = Bounce::new(input, &packed, &geometry, layers.len())? else {
+        return Ok(None);
+    };
     drop((packed, geometry));
     let mut stats = DiffuseReport {
         setup_ms: elapsed_ms(setup),
         ..DiffuseReport::default()
     };
-    let mut result = input.direct.to_vec();
     let mut last_submission = None;
     let mut readback_ms = 0.0_f64;
     for order in 0..input.options.bounces {
@@ -1018,7 +1043,11 @@ pub(in super::super) fn diffuse(
             .get(usize::from(order % 2))
             .ok_or("missing bounce bind group")?;
         let mut queued_receivers = 0_usize;
-        for start in (0..count).step_by(usize::try_from(RECEIVERS_PER_DISPATCH).unwrap_or(1024)) {
+        // Bound logical work per dispatch and wait even for two active layers.
+        let batch = RECEIVERS_PER_DISPATCH
+            .checked_div(index(layers.len())?)
+            .ok_or("invalid diffuse batch")?;
+        for start in (0..count).step_by(usize::try_from(batch).unwrap_or(1024)) {
             if input
                 .cancel
                 .is_some_and(|cancel| cancel.load(Ordering::Relaxed))
@@ -1028,11 +1057,14 @@ pub(in super::super) fn diffuse(
             if std::env::var("PLACES_BAKE_RTX_TEST_FAILURE").as_deref() == Ok("dispatch") {
                 return Err("injected RTX diffuse dispatch failure".into());
             }
-            let rows = count.saturating_sub(start).min(RECEIVERS_PER_DISPATCH);
+            let rows = count.saturating_sub(start).min(batch);
             params.dispatch = [start, rows, index(samples)?, u32::from(order)];
             last_submission = Some(bounce.dispatch(&params, group)?);
-            queued_receivers =
-                queued_receivers.saturating_add(usize::try_from(rows).unwrap_or(usize::MAX));
+            queued_receivers = queued_receivers.saturating_add(
+                usize::try_from(rows)
+                    .unwrap_or(usize::MAX)
+                    .saturating_mul(layers.len()),
+            );
             if queued_receivers >= MAX_QUEUED_RECEIVERS
                 && let Some(submission) = last_submission.take()
             {
@@ -1054,7 +1086,9 @@ pub(in super::super) fn diffuse(
         } else {
             &bounce.first
         };
-        readback_ms += bounce.readback_accumulate(output, &mut result)?;
+        for (layer, result) in layers.iter_mut().enumerate() {
+            readback_ms += bounce.readback_accumulate(output, layer, result, input.cancel)?;
+        }
         stats.dispatch_ms += elapsed_ms(started);
     }
     let counters = download(
@@ -1064,7 +1098,9 @@ pub(in super::super) fn diffuse(
         bounce.counters.size(),
     )?;
     assign_counts(&counters, &mut stats)?;
-    let expected_rows = u64::from(count).saturating_mul(u64::from(input.options.bounces));
+    let expected_rows = u64::from(count)
+        .saturating_mul(u64::from(input.options.bounces))
+        .saturating_mul(u64::from(index(layers.len())?));
     if counters.get(8).copied().map(u64::from) != Some(expected_rows) {
         return Err(format!(
             "RTX diffuse receiver coverage mismatch: completed={} expected={expected_rows}",
@@ -1074,15 +1110,22 @@ pub(in super::super) fn diffuse(
     stats.receiver_rays = receiver_count
         .saturating_mul(samples)
         .saturating_mul(usize::from(input.options.bounces));
+    crate::engine::logging::info(format_args!(
+        "[transport-work] shared_layers={} geometric_gather_samples={} logical_gather_samples={}",
+        layers.len(),
+        stats.receiver_rays,
+        stats.receiver_rays.saturating_mul(layers.len())
+    ));
+    stats.receiver_rays = stats.receiver_rays.saturating_mul(layers.len());
     stats.readback_ms = readback_ms;
     if stats.gpu_rays == 0
         || stats.gpu_rays != stats.hits.saturating_add(stats.misses)
-        || result.len() != receiver_count
-        || result.iter().any(|value| !value.is_finite())
+        || bounce.failed.load(Ordering::Relaxed)
+        || layers.iter().flatten().any(|value| !value.is_finite())
     {
         return Err("RTX diffuse result failed coverage or finite-light validation".into());
     }
-    Ok((result, stats))
+    Ok(Some(stats))
 }
 
 fn assign_counts(counters: &[u32], stats: &mut DiffuseReport) -> Result<(), String> {
