@@ -109,7 +109,9 @@ prepares renderer-neutral geometry, material state, camera data and atmosphere.
 Game code talks to the facade, never to wgpu directly.
 
 The game, editor viewport and headless compiler reflection capture use Vulkan
-on Windows and Linux and Metal on macOS. On Windows, set
+on Windows and Linux and Metal on macOS. Windows presents through native Vulkan.
+wgpu uses system DXGI for display HDR metadata, not for presentation or D3D12
+interop. Set
 `PLACES_RENDER_ADAPTER` to a hexadecimal PCI vendor:device pair to pin a unique
 compatible Vulkan adapter during diagnostics. `PLACES_VERBOSE=1` reports the
 actual backend and PCI IDs. Ordinary rendering does not require ray queries.

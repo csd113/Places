@@ -192,11 +192,18 @@ impl Renderer {
     }
 
     /// Recreates the probe targets at `quality` and re-captures them.
-    pub fn reprepare_reflection_probes(&mut self, quality: ReflectionQuality) {
-        self.renderer.reprepare_reflection_probes(quality);
+    ///
+    /// # Errors
+    ///
+    /// Returns a GPU error if allocating or rendering the probe faces fails.
+    pub fn reprepare_reflection_probes(
+        &mut self,
+        quality: ReflectionQuality,
+    ) -> Result<(), String> {
+        self.renderer.reprepare_reflection_probes(quality)
     }
 
-    /// Reads the resident probe cubemaps back as RGBA8 base faces.
+    /// Reads the resident probe cubemaps back as RGBA16F base faces.
     ///
     /// The compiler turns each readback into the packaged roughness mip chain
     /// (`ProbeFaceReadback::packaged_mips`); the resident texture is sampled
@@ -211,6 +218,10 @@ impl Renderer {
 
     pub(crate) const fn set_compiler_probe_only(&mut self, enabled: bool) {
         self.renderer.set_compiler_probe_only(enabled);
+    }
+
+    pub(crate) fn check_probe_capture_device(&self) -> Result<(), String> {
+        self.renderer.check_probe_capture_device()
     }
 
     pub(crate) fn read_back_prefiltered_probes(

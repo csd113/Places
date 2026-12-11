@@ -374,7 +374,7 @@ impl App {
         }
     }
 
-    fn update_window(&self, window: &mut sdl3::video::Window, video: &sdl3::VideoSubsystem) {
+    fn update_window(&self, window: &sdl3::video::Window, video: &sdl3::VideoSubsystem) {
         let wants_text = (matches!(self.popup, Some(Popup::SceneSearch(_)))
             && self.focused_action() == Some(ui::Action::SceneSearch))
             || (self.browser_page().is_some() && self.dock.search)
@@ -812,7 +812,7 @@ fn application(options: Options) -> Result<(), String> {
         app.dialogs();
         app.poll_background(&window);
         sync_test_pointer(&sdl, &window, app.runtime_active());
-        app.update_window(&mut window, &video);
+        app.update_window(&window, &video);
         app.viewport.sync_window(&window);
         let presented = app.draw(&window);
         trace.present(&app.viewport, &window, presented);

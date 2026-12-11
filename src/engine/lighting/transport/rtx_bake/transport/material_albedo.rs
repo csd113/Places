@@ -272,12 +272,13 @@ impl AlbedoGpu {
             pass.set_bind_group(0, &self.group, &[]);
             pass.dispatch_workgroups(group_count, 1, 1);
         }
-        let _submission = self.queue.submit([encoder.finish()]);
+        let submission = self.queue.submit([encoder.finish()]);
         let validation_error = pollster::block_on(validation.pop());
         let memory_error = pollster::block_on(memory.pop());
         if let Some(error) = validation_error.or(memory_error) {
             return Err(error.to_string());
         }
+        let _submission = submission.ok_or("GPU material albedo sampling submission failed")?;
         let data_bytes = bytes::<[f32; 4]>(rows.len());
         let output = map_copies(
             &self.device,

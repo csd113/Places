@@ -295,12 +295,13 @@ fn batch(
         pass.set_bind_group(0, &scatter_group, &[]);
         pass.dispatch_workgroups(job_count.min(ROW_GROUPS), job_count.div_ceil(ROW_GROUPS), 1);
     }
-    let _submission = resident.queue.submit([encoder.finish()]);
+    let submission = resident.queue.submit([encoder.finish()]);
     let memory_error = pollster::block_on(memory.pop());
     let validation_error = pollster::block_on(scope.pop());
     if let Some(error) = memory_error.or(validation_error) {
         return Err(error.to_string());
     }
+    let _submission = submission.ok_or("GPU lightmap atlas scatter submission failed")?;
     let bytes = download::<u8>(device, &resident.queue, &output, size)?;
     if resident.failed.load(Ordering::Relaxed) {
         return Err("GPU device failed during RTX atlas assembly".into());

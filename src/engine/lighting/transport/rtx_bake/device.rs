@@ -42,7 +42,6 @@ const TILE_RAYS: u32 = 65_536;
 #[cfg(target_os = "windows")]
 const MISS: u32 = u32::MAX;
 const WAIT: Duration = Duration::from_secs(60);
-const IDENTITY: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 
 /// One device kept alive for the stages of a single compiler Full attempt.
 #[derive(Default)]
@@ -657,7 +656,7 @@ pub(super) fn build_as_geometry(
     let instance = tlas
         .get_mut_single(0)
         .ok_or("failed to allocate the single opaque TLAS instance")?;
-    *instance = Some(wgpu::TlasInstance::new(&blas, IDENTITY, 0, 0xff));
+    *instance = Some(wgpu::TlasInstance::from_blas_untransformed(&blas));
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     let build = wgpu::BlasBuildEntry {
         blas: &blas,
@@ -679,13 +678,16 @@ pub(super) fn build_as_geometry(
         ),
     };
     encoder.build_acceleration_structures(Some(&build), Some(&tlas));
-    let completion = wait(device, queue.submit(Some(encoder.finish())));
+    let submission = queue.submit([encoder.finish()]);
     let validation_error = pollster::block_on(validation.pop());
     let memory_error = pollster::block_on(memory.pop());
     if let Some(error) = validation_error.or(memory_error) {
         return Err(error.to_string());
     }
-    completion?;
+    wait(
+        device,
+        submission.ok_or("GPU acceleration structure submission failed")?,
+    )?;
     Ok(tlas)
 }
 
@@ -907,7 +909,10 @@ impl HardwareQueries {
         }
         let size = u64::from(length) * 4;
         encoder.copy_buffer_to_buffer(&self.output, 0, &self.copy, 0, size);
-        let submission = self.queue.submit(Some(encoder.finish()));
+        let submission = self
+            .queue
+            .submit([encoder.finish()])
+            .ok_or("Vulkan ray query submission failed")?;
         let slice = self.copy.slice(..size);
         let (sent, received) = mpsc::sync_channel(1);
         slice.map_async(wgpu::MapMode::Read, move |mapped| {

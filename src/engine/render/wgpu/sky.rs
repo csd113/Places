@@ -236,7 +236,7 @@ impl SkyPipeline {
                 cache: None,
             })
         };
-        let surface_entry = if surface_format.is_srgb() {
+        let surface_entry = if surface_format.has_srgb_suffix() {
             SKY_FRAGMENT_ENTRY
         } else {
             SKY_FRAGMENT_ENTRY_RAW
