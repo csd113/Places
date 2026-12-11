@@ -105,6 +105,19 @@ pub(in super::super::super) fn retain(charts: &[SolvedChart], resident: Resident
     }
 }
 
+/// Each completed layer moves its unique texel allocation into this map.
+/// Atlas assembly removes its input first, then charges it as a batch binding.
+pub(in super::super) fn retained_bytes(device: &wgpu::Device) -> u64 {
+    RESIDENT.with(|buffers| {
+        buffers
+            .borrow()
+            .values()
+            .filter(|layer| layer.device == *device)
+            .map(|layer| layer.texels.size())
+            .fold(0, u64::saturating_add)
+    })
+}
+
 type PostResult = (Vec<LightmapTexel>, Resident, f64, f64);
 
 pub(in super::super::super) fn process(
@@ -311,6 +324,9 @@ impl PostBuffers {
     ) -> Result<(Self, Arc<super::materials::Geometry>), String> {
         let tile = count.min(TEXELS_PER_TILE);
         let texel_bytes = bytes::<GpuTexel>(count);
+        let counter_bytes = bytes::<u32>(8);
+        let readback_bytes = texel_bytes.saturating_add(counter_bytes);
+        super::check_readback(plan.device(), readback_bytes)?;
         let admitted = plan.admit(
             device::check_storage_full,
             "surface-post",
@@ -327,8 +343,9 @@ impl PostBuffers {
                 ("direct tile", bytes::<GpuLight>(tile)),
                 ("filter taps", bytes::<GpuTap>(tile.saturating_mul(4))),
                 ("processed texels", texel_bytes),
+                ("post counters", counter_bytes),
             ],
-            texel_bytes,
+            readback_bytes.saturating_add(bytes::<Parameters>(1)),
         )?;
         let geometry = admitted.build()?;
         let gpu = &geometry.device;
@@ -374,7 +391,7 @@ impl PostBuffers {
             ),
             counters: device::storage(
                 gpu,
-                bytes::<u32>(8),
+                counter_bytes,
                 "RTX post counts",
                 Usage::STORAGE | Usage::COPY_SRC,
             ),
