@@ -349,6 +349,8 @@ pub enum WorldCommand {
 /// What one action batch or one tick did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DispatchReport {
+    /// A local press could not be admitted even for deferred dispatch.
+    pub interaction_refused: bool,
     /// Actions executed.
     pub actions_run: usize,
     /// Labels toggled on, summed over the batch.
@@ -659,6 +661,9 @@ impl Default for EntityWorld {
 
 #[derive(Default)]
 struct FixedMechanisms {
+    stepped_doors: Vec<bool>,
+    interaction_doors: Vec<bool>,
+    local_interaction: bool,
     animated_doors: Vec<crate::engine::animated_door::AnimatedDoor>,
     electrical_panels: Vec<crate::engine::electrical_panel::Panel>,
     escalators: Vec<crate::engine::escalator::Escalator>,
@@ -2698,10 +2703,26 @@ impl EntityWorld {
         target: Option<usize>,
         origin: Option<Vec3>,
     ) -> Option<DispatchReport> {
+        self.dispatch_interaction_inner(target, origin, true)
+    }
+
+    fn dispatch_interaction_inner(
+        &mut self,
+        target: Option<usize>,
+        origin: Option<Vec3>,
+        local: bool,
+    ) -> Option<DispatchReport> {
         let index = target?;
         let id = self.interactables.get(index)?.id.clone();
         if let Some(report) = self.dispatch_elevator(&id, origin) {
             return Some(report);
+        }
+        if local && self.events.interaction_backlog_full() {
+            crate::engine::logging::warn("[interact] too many pending interactions");
+            return Some(DispatchReport {
+                interaction_refused: true,
+                ..DispatchReport::default()
+            });
         }
         let panel_power = match self.begin_panel_use(&id) {
             electrical_panels::PanelUse::Other => None,
@@ -2722,7 +2743,7 @@ impl EntityWorld {
             .map_or(Vec3::ZERO, |transform| transform.position);
         self.note_stimulus(position, 8.0, "interact", Some(handle));
         let powered = self.interact_circuit_power(handle, panel_power);
-        let _event_queued = self.events.push(EventRecord {
+        let event = EventRecord {
             generation: self.generation,
             kind: EventKind::Interact,
             subject: handle,
@@ -2733,7 +2754,12 @@ impl EntityWorld {
             origin: origin.filter(|point| point.is_finite()),
             depth: 0,
             trigger_visit: None,
-        });
+        };
+        if local {
+            self.events.push_interaction(event);
+        } else {
+            let _queued = self.events.push(event);
+        }
         let mut report = self.dispatch_queued_events();
         if powered {
             report.actions_run = report.actions_run.saturating_add(1);
@@ -2748,7 +2774,7 @@ impl EntityWorld {
         origin: Vec3,
     ) -> Option<DispatchReport> {
         let queued = self.commands.len();
-        let report = self.dispatch_interaction_from(Some(target), Some(origin));
+        let report = self.dispatch_interaction_inner(Some(target), Some(origin), false);
         let mut index = 0_usize;
         self.commands.retain(|command| {
             index = index.saturating_add(1);
@@ -3183,19 +3209,20 @@ impl EntityWorld {
                     report.missing_targets = report.missing_targets.saturating_add(1);
                     return;
                 };
-                if let Some(door) = self
+                if let Some((slot, door)) = self
                     .fixed_mechanisms
                     .animated_doors
                     .iter_mut()
-                    .find(|door| door.id == id)
+                    .enumerate()
+                    .find(|(_, door)| door.id == id)
                 {
                     if door.request_end(request_open) {
-                        report.doors_acted = report.doors_acted.saturating_add(1);
+                        self.record_door_action(report, self.doors.len().saturating_add(slot));
                     }
                     report.actions_run = report.actions_run.saturating_add(1);
                     return;
                 }
-                if self.doors.index_of(&id).is_none() {
+                let Some(slot) = self.doors.index_of(&id) else {
                     report.unsupported = report.unsupported.saturating_add(1);
                     warn_once(
                         "door-action-unsupported",
@@ -3205,7 +3232,7 @@ impl EntityWorld {
                         ),
                     );
                     return;
-                }
+                };
                 let changed = if request_open {
                     self.doors.request_open_from(&id, origin)
                 } else {
@@ -3213,7 +3240,7 @@ impl EntityWorld {
                 };
                 report.actions_run = report.actions_run.saturating_add(1);
                 if changed {
-                    report.doors_acted = report.doors_acted.saturating_add(1);
+                    self.record_door_action(report, slot);
                 }
             }
             ActionDef::Toggle { target } => {
@@ -3221,21 +3248,22 @@ impl EntityWorld {
                     report.missing_targets = report.missing_targets.saturating_add(1);
                     return;
                 };
-                if self.doors.index_of(&id).is_some() {
+                if let Some(slot) = self.doors.index_of(&id) {
                     if self.doors.toggle_from(&id, origin) {
                         report.actions_run = report.actions_run.saturating_add(1);
-                        report.doors_acted = report.doors_acted.saturating_add(1);
+                        self.record_door_action(report, slot);
                     }
                     return;
                 }
-                if let Some(door) = self
+                if let Some((slot, door)) = self
                     .fixed_mechanisms
                     .animated_doors
                     .iter_mut()
-                    .find(|door| door.id == id)
+                    .enumerate()
+                    .find(|(_, door)| door.id == id)
                 {
                     if door.toggle() {
-                        report.doors_acted = report.doors_acted.saturating_add(1);
+                        self.record_door_action(report, self.doors.len().saturating_add(slot));
                     }
                     report.actions_run = report.actions_run.saturating_add(1);
                     return;
@@ -5546,6 +5574,8 @@ impl EntityWorld {
 
     /// Advances every moving door and republishes its collider and aim bound.
     pub fn update_doors(&mut self, ctx: &WorldContext<'_>) -> usize {
+        self.fixed_mechanisms.interaction_doors.clear();
+        self.fixed_mechanisms.stepped_doors.clear();
         let panels_moved = self.advance_panels(ctx);
         if !self.doors.any_moving()
             && !self
@@ -5557,6 +5587,55 @@ impl EntityWorld {
         {
             return 0;
         }
+        self.fixed_mechanisms.stepped_doors.extend(
+            self.doors
+                .iter()
+                .map(crate::engine::door::DoorRuntime::is_moving)
+                .chain(
+                    self.fixed_mechanisms
+                        .animated_doors
+                        .iter()
+                        .map(crate::engine::animated_door::AnimatedDoor::is_moving),
+                ),
+        );
+        self.advance_door_leaves(ctx, panels_moved, false)
+    }
+
+    fn record_door_action(&mut self, report: &mut DispatchReport, slot: usize) {
+        report.doors_acted = report.doors_acted.saturating_add(1);
+        let mechanisms = &mut self.fixed_mechanisms;
+        // A blocked, reversed or just-settled leaf already spent this frame's delta.
+        if mechanisms.local_interaction && mechanisms.stepped_doors.get(slot) != Some(&true) {
+            let requested = &mut mechanisms.interaction_doors;
+            if slot >= requested.len() {
+                requested.resize(slot.saturating_add(1), false);
+            }
+            if let Some(start) = requested.get_mut(slot) {
+                *start = true;
+            }
+        }
+    }
+
+    pub(crate) const fn interaction_started_door(&self) -> bool {
+        !self.fixed_mechanisms.interaction_doors.is_empty()
+    }
+
+    pub(crate) fn start_interaction_doors(&mut self, ctx: &WorldContext<'_>) {
+        if self.interaction_started_door() {
+            let _moved = self.advance_door_leaves(ctx, 0, true);
+            self.fixed_mechanisms.interaction_doors.clear();
+        }
+    }
+
+    fn advance_door_leaves(
+        &mut self,
+        ctx: &WorldContext<'_>,
+        panels_moved: usize,
+        after_input: bool,
+    ) -> usize {
+        let eligible = |index: usize| {
+            !after_input || self.fixed_mechanisms.interaction_doors.get(index) == Some(&true)
+        };
         let player = ctx.feet;
         let body = ctx.body_height;
         let index = ctx.index;
@@ -5575,29 +5654,32 @@ impl EntityWorld {
                 .filter_map(crate::engine::feltling::Feltling::collider)
                 .any(|occupancy| candidate.overlaps_leaf(&occupancy))
         };
-        let mut moved = self.doors.advance(ctx.delta_seconds, |_, candidate| {
-            door_pose_hits_player(candidate, player, body, ctx.body_half)
-                || hits_creature(candidate)
-                || door_pose_hits_static(index, walls, candidate)
-                || agents.iter().any(|agent| {
-                    !matches!(agent.state, crate::engine::ai::AiState::Hidden)
-                        && candidate.overlaps_body_y(agent.position.y, agent.profile.height)
-                        && candidate.overlaps_disc(
-                            agent.position.x,
-                            agent.position.z,
-                            agent.profile.radius,
-                        )
-                })
-                || obstacles
-                    .iter()
-                    .any(|solid| door_pose_hits_box(candidate, solid))
-        });
+        let mut moved = self
+            .doors
+            .advance_selected(ctx.delta_seconds, eligible, |_, candidate| {
+                door_pose_hits_player(candidate, player, body, ctx.body_half)
+                    || hits_creature(candidate)
+                    || door_pose_hits_static(index, walls, candidate)
+                    || agents.iter().any(|agent| {
+                        !matches!(agent.state, crate::engine::ai::AiState::Hidden)
+                            && candidate.overlaps_body_y(agent.position.y, agent.profile.height)
+                            && candidate.overlaps_disc(
+                                agent.position.x,
+                                agent.position.z,
+                                agent.profile.radius,
+                            )
+                    })
+                    || obstacles
+                        .iter()
+                        .any(|solid| door_pose_hits_box(candidate, solid))
+            });
         for slot in 0..self.fixed_mechanisms.animated_doors.len() {
-            if self
-                .fixed_mechanisms
-                .animated_doors
-                .get(slot)
-                .is_none_or(|door| !door.is_moving())
+            if !eligible(self.doors.len().saturating_add(slot))
+                || self
+                    .fixed_mechanisms
+                    .animated_doors
+                    .get(slot)
+                    .is_none_or(|door| !door.is_moving())
             {
                 continue;
             }

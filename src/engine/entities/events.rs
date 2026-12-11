@@ -137,13 +137,13 @@ pub struct EventRecord {
 ///
 /// Producers push in the order they detect an occurrence and the dispatcher
 /// pops in that same order, so a tick's bindings run in a deterministic
-/// sequence. A full queue refuses the push instead of allocating: the producer
-/// keeps the authoritative count from the `false` return, and [`Self::dropped`]
-/// records the total refusals for the once-per-run diagnostic.
+/// sequence. A full FIFO refuses ordinary producers. Local presses can wait
+/// for admission without taking an in-flight binding's reserved child slot.
 #[derive(Clone, Debug, Default)]
 pub struct EventQueue {
     /// Queued occurrences, oldest first.
     records: VecDeque<(EventRecord, bool)>,
+    waiting_interactions: VecDeque<EventRecord>,
     /// Pushes refused since the last [`Self::clear`].
     dropped: usize,
     reserved_terminal_slots: usize,
@@ -171,6 +171,7 @@ impl EventQueue {
     pub const fn new() -> Self {
         Self {
             records: VecDeque::new(),
+            waiting_interactions: VecDeque::new(),
             dropped: 0,
             reserved_terminal_slots: 0,
         }
@@ -184,9 +185,31 @@ impl EventQueue {
         self.push_dispatch(record, false)
     }
 
-    /// Admits a producer's one-shot timer or sequence completion to the same FIFO.
+    /// Queues a binding that must resume at its first unexecuted script.
     pub(super) fn push_terminal(&mut self, record: EventRecord) -> bool {
         self.push_dispatch(record, true)
+    }
+
+    pub(super) fn interaction_backlog_full(&self) -> bool {
+        // One press per pump for a full FIFO drain.
+        self.waiting_interactions.len()
+            >= Self::MAX_QUEUED_EVENTS.div_ceil(super::MAX_EVENTS_PER_TICK)
+    }
+
+    pub(super) fn push_interaction(&mut self, record: EventRecord) {
+        if self.remaining_capacity() > 0 {
+            self.records.push_back((record, true));
+        } else {
+            self.waiting_interactions.push_back(record);
+        }
+    }
+
+    pub(super) fn admit_interactions(&mut self) {
+        while self.remaining_capacity() > 0
+            && let Some(record) = self.waiting_interactions.pop_front()
+        {
+            self.records.push_back((record, true));
+        }
     }
 
     fn push_dispatch(&mut self, record: EventRecord, terminal: bool) -> bool {
@@ -200,11 +223,17 @@ impl EventQueue {
 
     /// Removes and returns the oldest record.
     pub fn pop(&mut self) -> Option<EventRecord> {
-        self.pop_dispatch().map(|(record, _terminal)| record)
+        let (record, _) = self.records.pop_front()?;
+        self.admit_interactions();
+        Some(record)
     }
 
     pub(super) fn pop_dispatch(&mut self) -> Option<(EventRecord, bool)> {
-        self.records.pop_front()
+        let next = self.records.pop_front()?;
+        if !next.1 {
+            self.admit_interactions();
+        }
+        Some(next)
     }
 
     /// Space available to producers, excluding a reserved terminal slot.
@@ -235,18 +264,21 @@ impl EventQueue {
     /// Number of queued records.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.records.len()
+        self.records
+            .len()
+            .saturating_add(self.waiting_interactions.len())
     }
 
     /// True when no record is queued.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.records.is_empty()
+        self.records.is_empty() && self.waiting_interactions.is_empty()
     }
 
     /// Drops every queued record and resets the drop counter.
     pub fn clear(&mut self) {
         self.records.clear();
+        self.waiting_interactions.clear();
         self.dropped = 0;
         self.reserved_terminal_slots = 0;
     }
@@ -264,10 +296,13 @@ impl EventQueue {
     /// Records for `generation` keep their relative order. Returns the number
     /// of records dropped.
     pub fn drain_stale(&mut self, generation: u64) -> usize {
-        let before = self.records.len();
+        let before = self.len();
         self.records
             .retain(|(record, _terminal)| record.generation == generation);
-        before.saturating_sub(self.records.len())
+        self.waiting_interactions
+            .retain(|record| record.generation == generation);
+        self.admit_interactions();
+        before.saturating_sub(self.len())
     }
 }
 
