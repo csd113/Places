@@ -1317,7 +1317,7 @@
   },
   "core:pool_ceiling_01": {
     "path": "editor/previews/426b98017924b885c82843d8.png",
-    "sha256": "185facf8c2b2eb80e3bdc8bfa0b34c920d9c8c556a92b30edf2a702d70c9734d",
+    "sha256": "e52dedbe874b244e20a97884abbdc5705183fa1228164370d38702fdf5ae0b20",
     "source": "environments/pool/textures/ceilings/pool_ceiling_01.png"
   },
   "core:pool_chair": {
@@ -1342,7 +1342,7 @@
   },
   "core:pool_deck_wet_01": {
     "path": "editor/previews/f21321819fdfe11b8a9b2a30.png",
-    "sha256": "89c337b44b8ab42de176ce192384d44806eeebfce43ed6affb9130a5ee794b0b",
+    "sha256": "7f1f4873b014a07963e9b223f109f0d95608eb05f964ffdffbfe38124bb96063",
     "source": "environments/pool/textures/floors/pool_tile_deck_01.png"
   },
   "core:pool_guardrail_corner": {
@@ -1396,17 +1396,17 @@
   },
   "core:pool_tile_basin_01": {
     "path": "editor/previews/a9505750d3fe93274e0aa28a.png",
-    "sha256": "6026cb2dd5adeb26c50390dc872e8167b9773272830431fe0fc73f549c977fd7",
+    "sha256": "abe5f047172a182a3db434e6cf357eb95ab7fb6b85aa0fa45157237aa31bb70c",
     "source": "environments/pool/textures/floors/pool_tile_basin_01.png"
   },
   "core:pool_tile_deck_01": {
     "path": "editor/previews/7933a3da9ee464c46438fba1.png",
-    "sha256": "89c337b44b8ab42de176ce192384d44806eeebfce43ed6affb9130a5ee794b0b",
+    "sha256": "7f1f4873b014a07963e9b223f109f0d95608eb05f964ffdffbfe38124bb96063",
     "source": "environments/pool/textures/floors/pool_tile_deck_01.png"
   },
   "core:pool_tile_wall_01": {
     "path": "editor/previews/2a9a4342cf1c1e0a3f3bcb0a.png",
-    "sha256": "4a07a895c52cc33832e0e79b29f552a231ffc43a1466ae1949bf5f526f06bd40",
+    "sha256": "245c57234830af33e1c3fc24a1e8b179a8405c1021bd27474d13f7a994faa9d1",
     "source": "environments/pool/textures/walls/pool_tile_wall_01.png"
   },
   "core:rubber_duck": {
@@ -2706,7 +2706,7 @@
   },
   "pool:coping_01": {
     "path": "editor/previews/f9ce78990c74a17bb4ce2160.png",
-    "sha256": "d0260cc9d983b4db03aaf7584ee38c86a6c2aac01d041497c1b57da000da832b",
+    "sha256": "53a37a67664fb57486db3ae0a2f4129394698babc0800b512e557925aaef9d2b",
     "source": "environments/pool/textures/floors/pool_coping_01.png"
   },
   "pool:decal_lane_01": {
