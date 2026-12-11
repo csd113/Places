@@ -131,8 +131,8 @@ editor consumes the compiler's result events, including
 stage receipts, without adding diagnostic logs to map packages.
 
 The [engine renderer](ENGINE.md#runtime-systems) retains level-owned contact
-shadow floor samples across frames while evaluating visibility from the live
-camera.
+shadow floor samples and reuses visibility only for unchanged footprints,
+view and transport geometry.
 
 The [item physics world](ENGINE.md#runtime-systems) owns the cached shape
 bounds and pose recovery state. Game and editor consumers still receive live
