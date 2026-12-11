@@ -4009,9 +4009,9 @@
     ]
   },
   "environments/office/props/cabinet.glb": {
-    "sha256": "e59ebdafe232631397af72070f4a8ae13374e05717bd2aae22b1866ea9d055d0",
+    "sha256": "756914806600033e1bedc82a9f6a0a10f75ed0ab9474e6f4986849668eeaa19d",
     "triangles": 324,
-    "texture_edge": 256,
+    "texture_edge": 4096,
     "identities": [
       "core:cabinet"
     ],
@@ -4045,9 +4045,9 @@
     ]
   },
   "environments/office/props/desk.glb": {
-    "sha256": "c79949e4c9e572714cbad8341321012ef192929912ef700491407983a39b79c5",
+    "sha256": "5d2881ac7e01aa3b5068835ee6460618126394f4f159360e2d32178527785bb0",
     "triangles": 640,
-    "texture_edge": 256,
+    "texture_edge": 4096,
     "identities": [
       "core:desk"
     ],
@@ -4063,9 +4063,9 @@
     ]
   },
   "environments/office/props/office_filing_cabinet_tall.glb": {
-    "sha256": "fce79eb6ad1fa212ae328e8d45d31bb8b98bb08d6d88fda90c1294e53e3ed7f9",
+    "sha256": "8ffb0967e6929a6e860207f0120d857fb8aa598f2db88a568f6fa67dccfe7343",
     "triangles": 428,
-    "texture_edge": 256,
+    "texture_edge": 4096,
     "identities": [
       "core:office_filing_cabinet_tall"
     ],
@@ -4081,9 +4081,9 @@
     ]
   },
   "environments/office/props/office_fluorescent_panel.glb": {
-    "sha256": "97074b003c0e141256547783bd959d7cfcf7dd6e6cf00fdacaac3d9fd9481237",
+    "sha256": "4d65f66bd55bc0aa27a54fb3528991e6ef5565108e16e83ab42b5137b6247549",
     "triangles": 440,
-    "texture_edge": 256,
+    "texture_edge": 4096,
     "identities": [
       "core:office_fluorescent_panel_housing"
     ],
@@ -4117,9 +4117,9 @@
     ]
   },
   "environments/office/props/office_reception_desk.glb": {
-    "sha256": "f8a4f4198dcebabfb25519d96acdbcf8a6d352096381e7e85c032b5ffe6351cc",
+    "sha256": "a6d79dbfa3a3c0ed525ad2f6d95098916865b6851521bf1126d2bb6d44fc345f",
     "triangles": 262,
-    "texture_edge": 256,
+    "texture_edge": 4096,
     "identities": [
       "core:office_reception_desk"
     ],
@@ -4172,9 +4172,9 @@
     ]
   },
   "environments/office/props/water_cooler.glb": {
-    "sha256": "4f2b6494431f801f6ad335643ff87e5f8d9df01f4bcd03f510f505363e3185a2",
+    "sha256": "b1bea38cfc041a2e87d1019149b570ff8a044e94683841550b10ed3ab12734fd",
     "triangles": 772,
-    "texture_edge": 256,
+    "texture_edge": 4096,
     "identities": [
       "core:water_cooler"
     ],

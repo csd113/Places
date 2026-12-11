@@ -8269,6 +8269,24 @@ contain third-party texture imagery. The wallpaper is also the shared
 source for its trim and other catalogue material variants.
   assets/environments/home/textures/floors/hardwood_oak_warm_01.png
   assets/environments/office/textures/walls/wallpaper_yellow_01.png
+  assets/environments/office/textures/walls/wallpaper_stained_01.png (original Places paper and hand-traced tide line and drips)
+
+========================================================================
+Places 0.15.0 environment refresh - Office shared model colour atlas
+License: Creative Commons CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Wood Table 001, photography by Dimitrios Savva and processing by Rico Cilliers
+https://polyhaven.com/a/wood_table_001
+Plastic010 by ambientCG
+https://ambientcg.com/a/Plastic010
+Metal033 by ambientCG
+https://ambientcg.com/a/Metal033
+Wood, plastic and metal colour detail was fitted and palette-matched to
+the existing office_materials.png layout at 4096 x 4096 for cabinet, desk,
+office_filing_cabinet_tall, office_fluorescent_panel, office_reception_desk
+and water_cooler. The same PNG is embedded in all six models. Other GLB
+image data, material values, UVs, and geometry were retained.
 
 ========================================================================
 Places 0.15.0 environment refresh - Sketchfab models
@@ -8601,3 +8619,26 @@ Native source crops fitted to the five existing notices. Places reauthored
 the pins, paper edges, headings and rule lines at 4096 x 4096 without moving
 the notices or changing the cork.
   assets/environments/office/props/office_noticeboard.png
+
+========================================================================
+Places environment refresh - Home and Arcade shared ceramic floor
+License: Creative Commons CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Interior Tiles by Charlotte Baglioni (Poly Haven)
+https://polyhaven.com/a/interior_tiles
+Native tile-face detail cropped from the verified 8K colour source and
+fitted to the existing four-by-four layout, colours and 1.2 m repeat.
+The existing grout positions are unchanged.
+  assets/environments/home/textures/floors/tile_home_01.png
+
+========================================================================
+Places environment refresh - Home white ceiling
+License: Creative Commons CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+
+PaintedPlaster017 by ambientCG
+https://ambientcg.com/a/PaintedPlaster017
+Native 8K photographic detail fitted at 4096 x 4096 to each existing
+paint palette and material repeat.
+  assets/environments/home/textures/ceilings/ceiling_white_01.png

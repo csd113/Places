@@ -485,7 +485,7 @@
   },
   "arcade:restroom_tile_01": {
     "path": "editor/previews/e60691f252b8d021e4515d98.png",
-    "sha256": "b97538adee8e8e20fe6a1ec74a7a4be3245bf7e61523cb5b48b984af764c5364",
+    "sha256": "cf31e4c17cfa6cd08dc358610a70b935c8c3a51add00bdd28d7067da1bb619fd",
     "source": "environments/home/textures/floors/tile_home_01.png"
   },
   "arcade:restroom_toilet": {
@@ -1040,7 +1040,7 @@
   },
   "core:cabinet": {
     "path": "editor/previews/303f08f646bef23439dc0362.png",
-    "sha256": "e59ebdafe232631397af72070f4a8ae13374e05717bd2aae22b1866ea9d055d0",
+    "sha256": "756914806600033e1bedc82a9f6a0a10f75ed0ab9474e6f4986849668eeaa19d",
     "source": "environments/office/props/cabinet.glb"
   },
   "core:cardboard_box": {
@@ -1120,7 +1120,7 @@
   },
   "core:desk": {
     "path": "editor/previews/ee0b63bc1dfa8ab2b7c38ef4.png",
-    "sha256": "c79949e4c9e572714cbad8341321012ef192929912ef700491407983a39b79c5",
+    "sha256": "5d2881ac7e01aa3b5068835ee6460618126394f4f159360e2d32178527785bb0",
     "source": "environments/office/props/desk.glb"
   },
   "core:diagnostic_alpha_01": {
@@ -1257,12 +1257,12 @@
   },
   "core:office_filing_cabinet_tall": {
     "path": "editor/previews/ec77e17fceafe0245a200345.png",
-    "sha256": "fce79eb6ad1fa212ae328e8d45d31bb8b98bb08d6d88fda90c1294e53e3ed7f9",
+    "sha256": "8ffb0967e6929a6e860207f0120d857fb8aa598f2db88a568f6fa67dccfe7343",
     "source": "environments/office/props/office_filing_cabinet_tall.glb"
   },
   "core:office_fluorescent_panel_housing": {
     "path": "editor/previews/06f8655476bc48f20bfb1c16.png",
-    "sha256": "97074b003c0e141256547783bd959d7cfcf7dd6e6cf00fdacaac3d9fd9481237",
+    "sha256": "4d65f66bd55bc0aa27a54fb3528991e6ef5565108e16e83ab42b5137b6247549",
     "source": "environments/office/props/office_fluorescent_panel.glb"
   },
   "core:office_noticeboard": {
@@ -1277,7 +1277,7 @@
   },
   "core:office_reception_desk": {
     "path": "editor/previews/1cd11360e3fce6eb1017ff39.png",
-    "sha256": "f8a4f4198dcebabfb25519d96acdbcf8a6d352096381e7e85c032b5ffe6351cc",
+    "sha256": "a6d79dbfa3a3c0ed525ad2f6d95098916865b6851521bf1126d2bb6d44fc345f",
     "source": "environments/office/props/office_reception_desk.glb"
   },
   "core:office_snack_machine": {
@@ -1471,7 +1471,7 @@
   },
   "core:wallpaper_stained_01": {
     "path": "editor/previews/99aa1572b8f62f5b48c0c6cf.png",
-    "sha256": "39847f1bf877eae398563219da98ec026306966858f73e6bbd7bae8482a2a398",
+    "sha256": "76245bacfa8adc3221214f14a9890c0f973381b289ce5ac2be9895634105c841",
     "source": "environments/office/textures/walls/wallpaper_stained_01.png"
   },
   "core:wallpaper_yellow_01": {
@@ -1491,7 +1491,7 @@
   },
   "core:water_cooler": {
     "path": "editor/previews/bd40329f24c56ab1d6c5a11a.png",
-    "sha256": "4f2b6494431f801f6ad335643ff87e5f8d9df01f4bcd03f510f505363e3185a2",
+    "sha256": "b1bea38cfc041a2e87d1019149b570ff8a044e94683841550b10ed3ab12734fd",
     "source": "environments/office/props/water_cooler.glb"
   },
   "core:water_pool_01": {
@@ -1794,7 +1794,7 @@
   },
   "home:ceiling_white_01": {
     "path": "editor/previews/aef86a9ae9dd54c390a5e0a9.png",
-    "sha256": "69e3183327b5592e030f5d6bb421b4f24ca51cac4aef6020a587e7ca3c24dadb",
+    "sha256": "a3fe77cec0ef36fb3a7475fd5f78f7d1d35fea4b93f046a57456f0a5afc91714",
     "source": "environments/home/textures/ceilings/ceiling_white_01.png"
   },
   "home:closet_folding_door": {
@@ -1949,7 +1949,7 @@
   },
   "home:tile_home_01": {
     "path": "editor/previews/2873219d9847196b9920d463.png",
-    "sha256": "b97538adee8e8e20fe6a1ec74a7a4be3245bf7e61523cb5b48b984af764c5364",
+    "sha256": "cf31e4c17cfa6cd08dc358610a70b935c8c3a51add00bdd28d7067da1bb619fd",
     "source": "environments/home/textures/floors/tile_home_01.png"
   },
   "home:toaster": {
