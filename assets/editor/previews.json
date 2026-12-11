@@ -1070,7 +1070,7 @@
   },
   "core:ceiling_stained_01": {
     "path": "editor/previews/9818d9d8dd1fc86260ce5825.png",
-    "sha256": "ce17d289824c5f8883f9b00a5018d3bee3271733709aaac51c722285123e5eda",
+    "sha256": "6c0c0e5634518569e7633e460db933eaa8ee0871d36c275b7e911295ce537eeb",
     "source": "environments/office/textures/ceilings/ceiling_stained_01.png"
   },
   "core:chair": {
