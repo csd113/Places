@@ -27,6 +27,13 @@ struct Rectangle {
     source: [u32; 4],
 }
 
+impl Rectangle {
+    fn job_offsets(&self) -> impl ExactSizeIterator<Item = u32> {
+        let [_, _, width, height] = self.gutter;
+        (0..width.saturating_mul(height)).step_by(64)
+    }
+}
+
 pub(in crate::engine::lighting) fn assemble_resident_atlas(
     config: &LightmapConfig,
     page_count: usize,
@@ -103,6 +110,10 @@ fn assemble(
         .filter(|count| *count > 0)
         .ok_or("RTX atlas exceeds the buffer limit")?;
     let rectangles = plan(config, page_count, charts, solved, resident.count, cancel)?;
+    for pages in rectangles.chunks(batch_capacity) {
+        check_cancel(cancel)?;
+        admit_batch(resident, page_size, pages)?;
+    }
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let shader = device.create_shader_module(wgpu::include_wgsl!("atlas.wgsl"));
     let pipeline = |entry| {
@@ -123,12 +134,9 @@ fn assemble(
     let parameters = upload(device, LABEL, &[[edge, page_pixels, 0, 0]], Usage::UNIFORM);
     let mut pages = Vec::with_capacity(page_count);
     let mut batches = 0_usize;
-    for first in (0..page_count).step_by(batch_capacity) {
+    for batch_rects in rectangles.chunks(batch_capacity) {
         check_cancel(cancel)?;
-        let count = page_count.saturating_sub(first).min(batch_capacity);
-        let batch_rects = rectangles
-            .get(first..first.saturating_add(count))
-            .ok_or("RTX atlas batch outside plan")?;
+        let count = batch_rects.len();
         let size = page_size.saturating_mul(u64::try_from(count).unwrap_or(u64::MAX));
         let rgba = batch(resident, size, &clear, &scatter, &parameters, batch_rects)?;
         let bytes = Arc::new(rgba);
@@ -229,6 +237,34 @@ fn plan(
     Ok(pages)
 }
 
+fn admit_batch(
+    resident: &Resident,
+    page_size: u64,
+    pages: &[Vec<Rectangle>],
+) -> Result<(), String> {
+    let mut rects = 0_usize;
+    let mut jobs = 0_usize;
+    for rect in pages.iter().flatten() {
+        rects = rects.saturating_add(1);
+        jobs = jobs.saturating_add(rect.job_offsets().len());
+    }
+    let _count = index(jobs)?;
+    let size = page_size.saturating_mul(u64::try_from(pages.len()).unwrap_or(u64::MAX));
+    // The input has left RESIDENT. Its sibling layers are still charged by
+    // the device check. Submitted metadata can overlap the staging copy.
+    device::check_storage(
+        &resident.device,
+        "atlas",
+        &[
+            ("processed texels", resident.texels.size()),
+            ("chart rectangles", bytes::<Rectangle>(rects)),
+            ("scatter jobs", bytes::<[u32; 2]>(jobs)),
+            ("packed pages", size),
+        ],
+        size.saturating_add(bytes::<[u32; 4]>(1)),
+    )
+}
+
 fn batch(
     resident: &Resident,
     size: u64,
@@ -244,21 +280,12 @@ fn batch(
         for &source in page {
             let mut rect = source;
             rect.source[1] = index(slot)?;
-            let [_, _, width, height] = rect.gutter;
             let rect_index = index(rects.len())?;
             rects.push(rect);
-            jobs.extend(
-                (0..width.saturating_mul(height))
-                    .step_by(64)
-                    .map(|offset| [rect_index, offset]),
-            );
+            jobs.extend(rect.job_offsets().map(|offset| [rect_index, offset]));
         }
     }
     let job_count = index(jobs.len())?;
-    let limit = device.limits().max_storage_buffer_binding_size;
-    if bytes::<Rectangle>(rects.len()) > limit || bytes::<[u32; 2]>(jobs.len()) > limit {
-        return Err("RTX atlas chart metadata exceeds the storage binding limit".into());
-    }
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let output = device::storage(device, size, LABEL, Usage::STORAGE | Usage::COPY_SRC);

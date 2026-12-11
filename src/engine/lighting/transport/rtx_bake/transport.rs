@@ -490,6 +490,10 @@ impl Compute {
         let probe_bytes = bytes::<GpuLight>(probes);
         let entry = "probe";
         let activation_bytes = bytes::<[f32; 4]>(probes);
+        let counter_bytes = bytes::<u32>(9);
+        // The persistent counter staging buffer is live throughout. Activation
+        // receipts and their copy retire before the activation field is read.
+        let temporary = activation_bytes.max(bytes::<u32>(8).saturating_mul(2));
         let admitted = plan.admit(
             device::check_storage_full,
             entry,
@@ -500,8 +504,11 @@ impl Compute {
                 ("next order", probe_bytes),
                 ("accumulated light", probe_bytes),
                 ("probe activation", activation_bytes),
+                ("probe counters", counter_bytes),
             ],
-            bytes::<u32>(9),
+            counter_bytes
+                .saturating_add(bytes::<Parameters>(1))
+                .saturating_add(temporary),
         )?;
         let geometry = admitted.build()?;
         let (device, queue, failed) = geometry.context();
@@ -509,7 +516,7 @@ impl Compute {
         let memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let bindings_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let receivers = upload(&device, "Transport receivers", prepared, Usage::STORAGE);
-        let counter_readback = staging(&device, bytes::<u32>(9));
+        let counter_readback = staging(&device, counter_bytes);
         let probe_activation = (activation_bytes > 0).then(|| {
             device::storage(
                 &device,
@@ -553,7 +560,7 @@ impl Compute {
         );
         let counters = device::storage(
             &device,
-            bytes::<u32>(9),
+            counter_bytes,
             "Transport hardware counts",
             Usage::STORAGE | Usage::COPY_SRC,
         );
@@ -895,6 +902,16 @@ fn download<T: Pod>(
     })
 }
 
+fn check_readback(gpu: &wgpu::Device, size: u64) -> Result<(), String> {
+    let limit = gpu.limits().max_buffer_size;
+    if size == 0 || size > limit {
+        return Err(format!(
+            "RTX readback requests {size} bytes, buffer limit is {limit}"
+        ));
+    }
+    Ok(())
+}
+
 fn map_copies<T>(
     gpu: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -905,12 +922,7 @@ fn map_copies<T>(
         .iter()
         .map(|(_, size)| *size)
         .fold(0, u64::saturating_add);
-    let limit = gpu.limits().max_buffer_size;
-    if size == 0 || size > limit {
-        return Err(format!(
-            "RTX readback requests {size} bytes, buffer limit is {limit}"
-        ));
-    }
+    check_readback(gpu, size)?;
     let memory = gpu.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let validation = gpu.push_error_scope(wgpu::ErrorFilter::Validation);
     let readback = staging(gpu, size);

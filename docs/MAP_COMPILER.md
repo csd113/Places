@@ -63,10 +63,14 @@ is [`map_compiler::build`](../src/map_compiler/mod.rs) with a
    and numeric alpha on the bake device. Before building a new acceleration
    structure, the compiler packs the immutable data and checks the binding
    size and the requesting phase's storage budget. Each phase counts the
-   binding once, including when it reuses the resident geometry.
-   Dispatch and readback share one submission
-   for direct tiles and probe batches. Their staging buffers remain bounded
-   and are reused only after mapping completes. Wall density selection can
+   binding once, including when it reuses the resident geometry. The budget
+   also includes finished texel layers still waiting for atlas assembly on
+   that device. Each atlas batch must fit its input, rectangle and job lists,
+   packed pages and readback alongside those layers.
+   Dispatch and readback share one submission for direct tiles and probe
+   batches. The last probe batch supplies the cumulative counters. Once
+   activation readback finishes, the compiler releases the solve inputs
+   before compressing the two remaining light fields. Wall density selection can
    retain the solve geometry when refinement preserves the exact caster
    inputs. Receiver and probe targets always use the final chart layout.
    Required Full builds trace paired diffuse layers together when both fields

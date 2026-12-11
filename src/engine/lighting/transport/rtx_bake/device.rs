@@ -538,10 +538,13 @@ fn check_storage_with_budget(
             ));
         }
     }
-    // The immutable binding lives across phase boundaries, even when the
-    // current kernel (e.g. atlas assembly) does not bind it directly.
-    let resident_and_extra =
-        extra_bytes.saturating_add(super::transport::resident_geometry_bytes(device));
+    // Charge same-device allocations that outlive their producing phase.
+    // A geometry cache miss accounts for its pending upload in extra_bytes.
+    let geometry_bytes = super::transport::resident_geometry_bytes(device);
+    let retained_texel_bytes = super::transport::post::retained_bytes(device);
+    let resident_and_extra = extra_bytes
+        .saturating_add(geometry_bytes)
+        .saturating_add(retained_texel_bytes);
     let total = buffers
         .iter()
         .map(|(_, size)| *size)
@@ -552,7 +555,7 @@ fn check_storage_with_budget(
         ));
     }
     crate::engine::logging::info(format_args!(
-        "[bake-rtx-memory] phase={phase} planned_bytes={total} largest_binding_bytes={} binding_limit_bytes={limit} application_storage_budget_bytes={budget}",
+        "[bake-rtx-memory] phase={phase} planned_bytes={total} largest_binding_bytes={} binding_limit_bytes={limit} application_storage_budget_bytes={budget} resident_geometry_bytes={geometry_bytes} retained_texel_bytes={retained_texel_bytes}",
         buffers.iter().map(|(_, bytes)| *bytes).max().unwrap_or(0),
     ));
     Ok(())
