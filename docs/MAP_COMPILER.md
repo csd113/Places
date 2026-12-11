@@ -67,7 +67,9 @@ is [`map_compiler::build`](../src/map_compiler/mod.rs) with a
 
 A **bake** here means the offline light-transport solve and lightmap generation.
 It is not a startup step in the game. The prepared lighting data is carried in
-the package.
+the package. Full GPU bakes confirm visibility in both directions before applying
+authored recovery light. This check uses the same trimmed segment and leaves
+physical direct and diffuse lighting unchanged.
 
 ## What a package contains
 

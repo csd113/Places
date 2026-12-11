@@ -1344,6 +1344,26 @@ fn denoise_surfaces(@builtin(global_invocation_id) lane: vec3<u32>) {
     atomicAdd(&counters[4], 1u);
 }
 
+fn recovery_visibility(origin: vec3<f32>, endpoint: vec3<f32>) -> f32 {
+    let forward = segment_visibility(origin, endpoint, true, true);
+    if forward <= 0.0 {
+        return 0.0;
+    }
+    let delta = origin - endpoint;
+    let distance = length(delta);
+    let minimum = AIR_OFFSET * max(distance, magnitude(endpoint));
+    if distance <= minimum {
+        return forward;
+    }
+    // Confirm the same trimmed segment from the emitter end. This catches
+    // direction-sensitive misses without applying alpha transmission twice.
+    counts.w += 1u;
+    let blocker = solid_hit(endpoint, delta / distance,
+        RAY_FLAG_TERMINATE_ON_FIRST_HIT, minimum, distance);
+    return select(forward, 0.0, blocker.kind == RAY_QUERY_INTERSECTION_TRIANGLE
+        && blocker.t > minimum && blocker.t < distance);
+}
+
 fn emitter_support(point: vec3<f32>, origin: vec3<f32>, sources: vec2<u32>, empty: bool) -> f32 {
     if empty {
         return 1.0;
@@ -1381,7 +1401,7 @@ fn emitter_support(point: vec3<f32>, origin: vec3<f32>, sources: vec2<u32>, empt
             }
             total_taps += 1u;
             if distance_squared(sample_point.xyz, point) > 1.0e-12 {
-                transmitted += segment_visibility(origin, sample_point.xyz, true, true);
+                transmitted += recovery_visibility(origin, sample_point.xyz);
             }
         }
         best = max(best, falloff * (transmitted / f32(max(total_taps, 1u))));

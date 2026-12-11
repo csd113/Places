@@ -203,6 +203,8 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Fix bright flecks where Full GPU bakes applied recovery light through
+  occluding geometry. Rebake existing maps to pick up the fix.
 - Reuse floor checks for contact shadows on props that haven't moved, without
   changing which shadows are visible.
 - Reduce repeated work for resting props, NPCs, character animation, and aiming
