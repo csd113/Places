@@ -12,7 +12,7 @@ use crate::engine::lighting::transport::{
 };
 use crate::engine::progress;
 
-use super::super::{materials::MaterialGeometry, pipeline_and_acceleration, upload};
+use super::super::{materials::Geometry, transport_pipeline, upload};
 use super::{
     ACTIVATION_WORKGROUP_SIZE, ActivationCoverage, Instant, Ordering, Parameters, ProbeLattice,
     RtxBakeReport, SceneData, TransportScene, Usage, activation_report, buffer_binding, bytes,
@@ -103,16 +103,14 @@ impl PhaseGpu {
             return Err("GPU probe phase exceeds the lattice budget".into());
         }
         let batch_size = receivers_per_dispatch(report);
-        let geometry = MaterialGeometry::new(scene, report)?;
+        let geometry = Geometry::get(scene, report)?;
         let mut packed = SceneData::default();
-        let surfaces = packed.add_surface_triangles(scene)?;
         let mut params = Parameters {
-            surfaces: [surfaces, 0, 0, 0],
             selected: probe_clearance_parameters(scene, false)?,
             ..Parameters::default()
         };
         pack_probe_clearance(&mut packed, scene, &geometry, &mut params)?;
-        let (gpu, queue, failed) = device::open_device(report)?;
+        let (gpu, queue, failed) = geometry.context();
         let input_size = bytes::<[f32; 4]>(count);
         let room_bytes = bytes::<u32>(count);
         let counter_bytes = bytes::<u32>(8);
@@ -127,8 +125,7 @@ impl PhaseGpu {
             ],
             room_bytes.saturating_add(counter_bytes),
         )?;
-        let (pipeline, acceleration) =
-            pipeline_and_acceleration(&gpu, &queue, &geometry, "classify_probe_phase")?;
+        let pipeline = transport_pipeline(&gpu, "classify_probe_phase")?;
         let memory = gpu.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = gpu.push_error_scope(wgpu::ErrorFilter::Validation);
         let scene_buffer = upload(&gpu, "Probe phase scene", &packed.0, Usage::STORAGE);
@@ -162,9 +159,10 @@ impl PhaseGpu {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: acceleration.as_binding(),
+                    resource: geometry.acceleration.as_binding(),
                 },
                 buffer_binding(2, &scene_buffer),
+                buffer_binding(18, &geometry.data),
                 buffer_binding(5, &uniforms),
                 buffer_binding(6, &counters),
                 buffer_binding(12, &candidates),

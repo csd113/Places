@@ -83,8 +83,8 @@ impl DirectTransport {
         taps: u8,
         report: &mut RtxBakeReport,
     ) -> Result<Self, String> {
-        let geometry = super::materials::MaterialGeometry::new(scene, report)?;
-        let (device, queue, failed) = device::open_device(report)?;
+        let geometry = super::materials::Geometry::get(scene, report)?;
+        let (device, queue, failed) = geometry.context();
         let mut packed = SceneData::default();
         let sources = packed.add_sources(scene, emitters, global, taps)?;
         let fine_sources = if taps == COARSE_RECT_AXIS {
@@ -92,7 +92,7 @@ impl DirectTransport {
         } else {
             0
         };
-        let materials = geometry.pack(&mut packed)?;
+        let materials = geometry.materials;
         let volume = packed.add_water(scene, false)?;
         let readback_bytes = bytes::<GpuLight>(BATCH).saturating_add(bytes::<[u32; 4]>(BATCH));
         device::check_storage(
@@ -119,8 +119,7 @@ impl DirectTransport {
             volume,
             ..Parameters::default()
         };
-        let (pipeline, accel) =
-            super::pipeline_and_acceleration(&device, &queue, &geometry, "direct_stencil")?;
+        let pipeline = super::transport_pipeline(&device, "direct_stencil")?;
         let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let bindings_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let readback = super::staging(&device, readback_bytes);
@@ -156,10 +155,11 @@ impl DirectTransport {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: accel.as_binding(),
+                    resource: geometry.acceleration.as_binding(),
                 },
                 super::buffer_binding(1, &receivers),
                 super::buffer_binding(2, &packed_scene),
+                super::buffer_binding(18, &geometry.data),
                 super::buffer_binding(4, &light),
                 super::buffer_binding(5, &parameters),
                 super::buffer_binding(6, &metrics),

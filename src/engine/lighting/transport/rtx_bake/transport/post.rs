@@ -12,8 +12,8 @@ use super::super::{SurfacePostReport, full_transport_required, record, request};
 use super::{
     Accumulator, Arc, AtomicBool, GpuLight, GpuReceiver, Instant, Ordering, Parameters, Pod,
     RtxBakeReport, SceneData, TransportReceiver, TransportScene, Usage, Zeroable, buffer_binding,
-    bytes, device, download, elapsed_ms, index, map_copies, pipeline_and_acceleration,
-    transport_pipeline, upload, vector, xyz,
+    bytes, device, download, elapsed_ms, index, map_copies, transport_pipeline, upload, vector,
+    xyz,
 };
 
 const TEXELS_PER_TILE: usize = 65_536;
@@ -154,7 +154,7 @@ fn execute(
     if count == 0 || count != input.indirect.len() || count != input.direct.len() {
         return Err("unaligned RTX filter input".into());
     }
-    let geometry = super::materials::MaterialGeometry::new(input.scene, report)?;
+    let geometry = super::materials::Geometry::get(input.scene, report)?;
     let stencil = filter::SurfaceFilter::new(input.scene, input.charts, input.receivers);
     let mut stats = SurfacePostReport {
         planning_ms: elapsed_ms(start),
@@ -162,18 +162,17 @@ fn execute(
     };
     let setup = Instant::now();
     let apply_fill = input.apply_fill && input.scene.receiver_target.len() == count;
-    let (mut packed, mut parameters) = pack_recovery(input, apply_fill)?;
-    parameters.materials = geometry.pack(&mut packed)?;
-    let (device, queue, failed) = device::open_device(report)?;
+    let (packed, mut parameters) = pack_recovery(input, apply_fill)?;
+    parameters.materials = geometry.materials;
+    let (device, queue, failed) = geometry.context();
     let buffers = PostBuffers::new(&device, &packed, count)?;
-    let (denoise, acceleration) =
-        pipeline_and_acceleration(&device, &queue, &geometry, "denoise_surfaces")?;
-    drop((packed, geometry));
+    let denoise = transport_pipeline(&device, "denoise_surfaces")?;
+    drop(packed);
     let recovery = apply_fill.then(|| recovery_pipeline(&device)).transpose()?;
-    let denoise_group = buffers.bind(&device, &denoise, &acceleration, true)?;
+    let denoise_group = buffers.bind(&device, &denoise, &geometry, true)?;
     let recovery_group = recovery
         .as_ref()
-        .map(|pipeline| buffers.bind(&device, pipeline, &acceleration, false))
+        .map(|pipeline| buffers.bind(&device, pipeline, &geometry, false))
         .transpose()?;
     buffers.upload_indirect(&device, &queue, input.indirect, input.cancel)?;
     stats.setup_ms = elapsed_ms(setup);
@@ -435,17 +434,17 @@ impl PostBuffers {
         &self,
         device: &wgpu::Device,
         pipeline: &wgpu::ComputePipeline,
-        acceleration: &wgpu::Tlas,
+        geometry: &super::materials::Geometry,
         denoise: bool,
     ) -> Result<wgpu::BindGroup, String> {
         let layout = pipeline.get_bind_group_layout(0);
         let mut entries = vec![
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: acceleration.as_binding(),
+                resource: geometry.acceleration.as_binding(),
             },
             buffer_binding(1, &self.receivers),
-            buffer_binding(2, &self.scene),
+            buffer_binding(18, &geometry.data),
             buffer_binding(5, &self.parameters),
             buffer_binding(6, &self.counters),
             buffer_binding(9, &self.texels),
@@ -456,6 +455,8 @@ impl PostBuffers {
                 buffer_binding(8, &self.taps),
                 buffer_binding(10, &self.direct),
             ]);
+        } else {
+            entries.push(buffer_binding(2, &self.scene));
         }
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {

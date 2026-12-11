@@ -46,6 +46,8 @@ struct Hit {
 @group(0) @binding(0) var geometry: acceleration_structure;
 @group(0) @binding(1) var<storage, read> receivers: array<Receiver>;
 @group(0) @binding(2) var<storage, read> scene: array<vec4<f32>>;
+// Scene-wide triangle attributes and exact numeric alpha, indexed with the TLAS.
+@group(0) @binding(18) var<storage, read> surfaces: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read> previous: array<Light>;
 @group(0) @binding(4) var<storage, read_write> output: array<Light>;
 @group(0) @binding(5) var<uniform> params: Parameters;
@@ -138,7 +140,7 @@ fn alpha_pixel(image: vec3<u32>, point: vec2<f32>, repeat: bool) -> f32 {
     let x = u32(texture_coordinate(point.x, i32(image.y), repeat));
     let y = u32(texture_coordinate(point.y, i32(image.z), repeat));
     let pixel = y * image.y + x;
-    let words = bitcast<vec4<u32>>(scene[image.x + pixel / 16u]);
+    let words = bitcast<vec4<u32>>(surfaces[image.x + pixel / 16u]);
     return f32((words[(pixel / 4u) % 4u] >> ((pixel % 4u) * 8u)) & 255u) / 255.0;
 }
 
@@ -158,10 +160,10 @@ fn sampled_alpha(image: vec3<u32>, coordinates: vec2<f32>, repeat: bool) -> f32 
 }
 
 fn alpha_with_weights(weights: vec3<f32>, base: u32) -> f32 {
-    let header = bitcast<vec4<u32>>(scene[base]);
-    let first = scene[base + 1u];
-    let last = scene[base + 2u];
-    let vertex = scene[base + 3u];
+    let header = bitcast<vec4<u32>>(surfaces[base]);
+    let first = surfaces[base + 1u];
+    let last = surfaces[base + 2u];
+    let vertex = surfaces[base + 3u];
     let uv = first.xy * weights.x + first.zw * weights.y + last.xy * weights.z;
     let opacity = sampled_alpha(header.yzw, uv, (bitcast<u32>(vertex.w) & 1u) != 0u);
     return clamp(opacity * dot(vertex.xyz, weights) * last.z, 0.0, 1.0);
@@ -173,7 +175,7 @@ fn alpha_coverage(hit: RayIntersection, base: u32) -> f32 {
 }
 
 fn is_blend(base: u32) -> bool {
-    return (bitcast<u32>(scene[base + 3u].w) & 2u) != 0u;
+    return (bitcast<u32>(surfaces[base + 3u].w) & 2u) != 0u;
 }
 
 fn solid_hit(origin: vec3<f32>, direction: vec3<f32>, flags: u32,
@@ -191,7 +193,7 @@ fn solid_hit(origin: vec3<f32>, direction: vec3<f32>, flags: u32,
                 continue;
             }
             let base = material_base(hit);
-            if !is_blend(base) && alpha_coverage(hit, base) >= scene[base + 2u].w {
+            if !is_blend(base) && alpha_coverage(hit, base) >= surfaces[base + 2u].w {
                 rayQueryConfirmIntersection(&query_state);
             }
         }
@@ -252,9 +254,9 @@ fn closest(origin: vec3<f32>, direction: vec3<f32>) -> Hit {
     if hit.kind == RAY_QUERY_INTERSECTION_TRIANGLE && hit.t > 0.0 {
         var surface = 0u;
         if hit.geometry_index == 0u {
-            surface = bitcast<u32>(scene[params.materials.x + hit.primitive_index].x);
+            surface = bitcast<u32>(surfaces[params.materials.x + hit.primitive_index].x);
         } else {
-            surface = bitcast<u32>(scene[material_base(hit)].x);
+            surface = bitcast<u32>(surfaces[material_base(hit)].x);
         }
         return Hit(surface, hit.t, hit.barycentrics);
     }
@@ -491,12 +493,12 @@ fn same_plane(left: u32, right: u32) -> bool {
     }
     let a = triangle_at(left);
     let b = triangle_at(right);
-    let normal = scene[a + 1u].xyz;
-    if any(abs(normal - scene[b + 1u].xyz) > vec3(8.0 * EPS)) {
+    let normal = surfaces[a + 1u].xyz;
+    if any(abs(normal - surfaces[b + 1u].xyz) > vec3(8.0 * EPS)) {
         return false;
     }
-    let p = scene[a].xyz;
-    let q = scene[b].xyz;
+    let p = surfaces[a].xyz;
+    let q = surfaces[b].xyz;
     return abs(dot(normal, q - p)) <= 2.0 * AIR_OFFSET * max(magnitude(p), magnitude(q));
 }
 
@@ -606,12 +608,12 @@ fn cell_sample(cell: vec3<i32>, surface: u32, endpoint: vec3<f32>) -> u32 {
 
 fn cache_light(point: vec3<f32>, surface: u32) -> vec3<f32> {
     let triangle = triangle_at(surface);
-    let normal = scene[triangle + 1u].xyz;
+    let normal = surfaces[triangle + 1u].xyz;
     let chart = chart_light(point, surface, normal, air_side(point, normal));
     if chart.w != 0.0 {
         return chart.xyz;
     }
-    let projected = point - normal * dot(point - scene[triangle].xyz, normal);
+    let projected = point - normal * dot(point - surfaces[triangle].xyz, normal);
     let endpoint = air_side(projected, normal);
     let coords = (point - params.min_cell.xyz) / params.min_cell.w - vec3(0.5);
     let base = vec3<i32>(floor(coords));
@@ -657,10 +659,10 @@ fn cache_light(point: vec3<f32>, surface: u32) -> vec3<f32> {
 
 fn reflected_at(point: vec3<f32>, hit: Hit) -> vec3<f32> {
     let tri = triangle_at(hit.surface);
-    let normal = scene[tri + 1u].xyz;
+    let normal = surfaces[tri + 1u].xyz;
     let bary = vec3(1.0 - hit.uv.x - hit.uv.y, hit.uv);
-    let interpolated = scene[tri + 2u].xyz * bary.x + scene[tri + 3u].xyz * bary.y
-        + scene[tri + 4u].xyz * bary.z;
+    let interpolated = surfaces[tri + 2u].xyz * bary.x + surfaces[tri + 3u].xyz * bary.y
+        + surfaces[tri + 4u].xyz * bary.z;
     let shading = select(normal, normalize(interpolated), dot(interpolated, interpolated) > 1.0e-12);
     let origin = air_side(point, normal);
     return direct(origin, origin, shading, water_at(origin), false, params.sources, 0u).surface.xyz;
@@ -670,7 +672,7 @@ fn bounce_ray(r: Receiver, direction: vec3<f32>, scale: f32) -> vec3<f32> {
     let surface = bitcast<u32>(r.position_surface.w);
     var geometric = r.normal.xyz;
     if surface != MISS {
-        geometric = scene[triangle_at(surface) + 1u].xyz;
+        geometric = surfaces[triangle_at(surface) + 1u].xyz;
     }
     if dot(direction, geometric) <= 0.0 {
         return vec3(0.0);
@@ -685,7 +687,7 @@ fn bounce_ray(r: Receiver, direction: vec3<f32>, scale: f32) -> vec3<f32> {
     }
     counts.y += 1u;
     let tri = triangle_at(hit.surface);
-    let normal = scene[tri + 1u].xyz;
+    let normal = surfaces[tri + 1u].xyz;
     if dot(direction, normal) >= 0.0 {
         return vec3(0.0);
     }
@@ -696,7 +698,7 @@ fn bounce_ray(r: Receiver, direction: vec3<f32>, scale: f32) -> vec3<f32> {
     } else {
         radiance = cache_light(point, hit.surface);
     }
-    return scene[tri + 5u].xyz * radiance * scale * r.attenuation.xyz * throughput;
+    return surfaces[tri + 5u].xyz * radiance * scale * r.attenuation.xyz * throughput;
 }
 
 @compute @workgroup_size(32)
@@ -812,7 +814,7 @@ fn probe_ray(r: Receiver, direction: vec3<f32>, scale: f32) -> vec3<f32> {
     }
     counts.y += 1u;
     let tri = triangle_at(hit.surface);
-    let normal = scene[tri + 1u].xyz;
+    let normal = surfaces[tri + 1u].xyz;
     if dot(direction, normal) >= 0.0 {
         return vec3(0.0);
     }
@@ -821,7 +823,7 @@ fn probe_ray(r: Receiver, direction: vec3<f32>, scale: f32) -> vec3<f32> {
     if params.dimensions.w != 0u {
         radiance += cache_light(point, hit.surface);
     }
-    return scene[tri + 5u].xyz * radiance * scale * r.attenuation.xyz * throughput;
+    return surfaces[tri + 5u].xyz * radiance * scale * r.attenuation.xyz * throughput;
 }
 
 fn legacy_box_entry(node: u32, origin: vec3<f32>, inverse: vec3<f32>) -> f32 {
@@ -877,11 +879,11 @@ fn nearest_probe_face(origin: vec3<f32>, direction: vec3<f32>) -> u32 {
         }
         var candidate = MISS;
         if hit.geometry_index == 0u {
-            candidate = bitcast<u32>(scene[params.materials.x + hit.primitive_index].x);
+            candidate = bitcast<u32>(surfaces[params.materials.x + hit.primitive_index].x);
         } else {
             let base = material_base(hit);
-            if !is_blend(base) && alpha_coverage(hit, base) >= scene[base + 2u].w {
-                candidate = bitcast<u32>(scene[base].x);
+            if !is_blend(base) && alpha_coverage(hit, base) >= surfaces[base + 2u].w {
+                candidate = bitcast<u32>(surfaces[base].x);
             }
         }
         if candidate == MISS {
@@ -907,7 +909,7 @@ fn probe_in_closed_solid(origin: vec3<f32>) -> bool {
         var direction = vec3(0.0);
         direction[axis / 2u] = select(1.0, -1.0, axis % 2u != 0u);
         let surface = nearest_probe_face(origin, direction);
-        if surface == MISS || dot(scene[triangle_at(surface) + 1u].xyz, direction) <= 0.0 {
+        if surface == MISS || dot(surfaces[triangle_at(surface) + 1u].xyz, direction) <= 0.0 {
             outward = false;
         }
     }
@@ -1036,7 +1038,7 @@ fn near_probe_leaf(first: u32, count: u32, point: vec3<f32>, radius_sq: f32) -> 
         if material == 0u {
             continue;
         }
-        let first_corner = scene[triangle_at(surface)].xyz;
+        let first_corner = surfaces[triangle_at(surface)].xyz;
         if !(probe_triangle_distance_squared(point, first_corner, second.xyz, third.xyz) <= radius_sq) {
             continue;
         }
@@ -1044,7 +1046,7 @@ fn near_probe_leaf(first: u32, count: u32, point: vec3<f32>, radius_sq: f32) -> 
             let base = material - 2u;
             if base < params.materials.y || (base - params.materials.y) % 4u != 0u
                 || (base - params.materials.y) / 4u >= params.materials.z
-                || bitcast<u32>(scene[base].x) != surface {
+                || bitcast<u32>(surfaces[base].x) != surface {
                 return NEAR_ERROR;
             }
             if is_blend(base) {
@@ -1055,7 +1057,7 @@ fn near_probe_leaf(first: u32, count: u32, point: vec3<f32>, radius_sq: f32) -> 
             if weights.w == 0.0 {
                 return NEAR_ERROR;
             }
-            if !(alpha_with_weights(weights.xyz, base) >= scene[base + 2u].w) {
+            if !(alpha_with_weights(weights.xyz, base) >= surfaces[base + 2u].w) {
                 continue;
             }
         }
@@ -1064,8 +1066,7 @@ fn near_probe_leaf(first: u32, count: u32, point: vec3<f32>, radius_sq: f32) -> 
     return NEAR_CLEAR;
 }
 
-fn probe_span_fits(first: u32, count: u32, stride: u32) -> bool {
-    let size = arrayLength(&scene);
+fn probe_span_fits(first: u32, count: u32, stride: u32, size: u32) -> bool {
     return first <= size && count <= (size - first) / stride;
 }
 
@@ -1075,10 +1076,10 @@ fn probe_near_surface(point: vec3<f32>) -> u32 {
     let radius = bitcast<f32>(params.selected.z);
     if node_count == 0u || surface_count == 0u || !(radius > 0.0 && radius < FAR)
         || !all(abs(point) < vec3(FAR))
-        || !probe_span_fits(params.dispatch.z, node_count, 2u)
-        || !probe_span_fits(params.grid.z, surface_count, 2u)
-        || !probe_span_fits(params.surfaces.x, surface_count, 6u)
-        || !probe_span_fits(params.materials.y, params.materials.z, 4u) {
+        || !probe_span_fits(params.dispatch.z, node_count, 2u, arrayLength(&scene))
+        || !probe_span_fits(params.grid.z, surface_count, 2u, arrayLength(&scene))
+        || !probe_span_fits(params.surfaces.x, surface_count, 6u, arrayLength(&surfaces))
+        || !probe_span_fits(params.materials.y, params.materials.z, 4u, arrayLength(&surfaces)) {
         return NEAR_ERROR;
     }
     let radius_sq = radius * radius;
