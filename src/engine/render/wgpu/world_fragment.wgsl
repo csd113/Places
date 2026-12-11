@@ -51,7 +51,8 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool) -> Shaded {
     let receiver_normal = select(vec3<f32>(0.0), normals.geometric, front_facing);
     let selected = caustic_volume(in.world_position, receiver_normal);
     let modulation = caustic_modulation(in.world_position, selected, dpdx(in.world_position.xz * 0.45), dpdy(in.world_position.xz * 0.45), beam, caustic_receiver_light(in, selected));
-    let baked = surface_light(in, normal) * movable_contact_visibility(in, normal);
+    let contact_visibility = movable_contact_visibility(in, normal);
+    let baked = surface_light(in, normal) * contact_visibility;
     let attached = dynamic_light_term(normal, in.world_position);
     let view = normalize(camera.position - in.world_position);
     var incident = baked + attached + beam;
@@ -80,7 +81,7 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool) -> Shaded {
         let veil = select(0.28 * material.glass_frosting, 0.18, material.glass_frosting < 0.0);
         lit += vec3<f32>(diffuse_luma * veil);
     }
-    let focused = lit_linear(base_linear * material.albedo_tint.rgb, in.caustics_albedo, modulation * movable_contact_visibility(in, normal), material.emission_vertex);
+    let focused = lit_linear(base_linear * material.albedo_tint.rgb, in.caustics_albedo, modulation * contact_visibility, material.emission_vertex);
     let pigment = base_linear * material.uv_tint.rgb;
     let fluorescence = ultraviolet_response(in, normal, pigment);
     let color = fogged(max(lit + focused, vec3<f32>(0.0)) + sheen + reflection + emission + fluorescence, in.world_position);

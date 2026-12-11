@@ -1,5 +1,7 @@
 //! Movable contact-shadow admission and floor-footprint ranking.
 
+use std::sync::{Arc, Weak};
+
 use glam::{Vec2, Vec3};
 
 use super::lightmap::LightmapTexel;
@@ -69,12 +71,66 @@ struct FloorSample {
 #[derive(Default)]
 pub(in crate::engine) struct ContactFloorCache {
     samples: Vec<FloorSample>,
+    scene: Weak<TransportScene>,
+    view: Option<([u32; 3], [[u32; 4]; 6])>,
+    relevance: Vec<VisibilitySample>,
+}
+
+struct VisibilitySample {
+    footprint: [[u32; 4]; 4],
+    distance: Option<f32>,
 }
 
 impl ContactFloorCache {
     /// A newly installed level can replace geometry even when its ID is unchanged.
     pub(in crate::engine) fn clear(&mut self) {
         self.samples.clear();
+        self.relevance.clear();
+        self.view = None;
+        self.scene = Weak::new();
+    }
+
+    // Cache one previous frame only. The weak reference prevents allocation
+    // address reuse from aliasing a rebuilt immutable transport scene.
+    fn begin_view(&mut self, scene: &Arc<TransportScene>, eye: Vec3, frustum: &Frustum) {
+        let view = (eye.to_array().map(f32::to_bits), frustum.plane_bits());
+        let current = Arc::downgrade(scene);
+        if self.view != Some(view) || !Weak::ptr_eq(&current, &self.scene) {
+            self.relevance.clear();
+            self.view = Some(view);
+            self.scene = current;
+        }
+    }
+
+    fn visibility(
+        &mut self,
+        slot: usize,
+        shadow: ContactShadow,
+        compute: impl FnOnce() -> Option<f32>,
+    ) -> Option<f32> {
+        let footprint = [
+            shadow.position_floor,
+            shadow.radius_height,
+            shadow.incoming,
+            shadow.receiver_plane,
+        ]
+        .map(|values| values.map(f32::to_bits));
+        if let Some(old) = self.relevance.get(slot)
+            && old.footprint == footprint
+        {
+            return old.distance;
+        }
+        let distance = compute();
+        let sample = VisibilitySample {
+            footprint,
+            distance,
+        };
+        if let Some(prior) = self.relevance.get_mut(slot) {
+            *prior = sample;
+        } else {
+            self.relevance.push(sample);
+        }
+        distance
     }
 
     fn sample(
@@ -114,11 +170,17 @@ pub(in crate::engine) fn rank_contact_shadows<const SLOTS: usize>(
     floors: &mut ContactFloorCache,
     eye: Vec3,
     frustum: &Frustum,
-    scene: Option<&TransportScene>,
+    scene: Option<&Arc<TransportScene>>,
     trace: bool,
 ) -> ([Option<ContactShadow>; SLOTS], usize) {
     use std::time::{Duration, Instant};
 
+    let Some(transport) = scene else {
+        floors.clear();
+        return ([None; SLOTS], 0);
+    };
+    floors.begin_view(transport, eye, frustum);
+    let mut projected_count = 0_usize;
     let mut inputs = 0_usize;
     let mut grounded = 0_usize;
     let mut relevant = 0_usize;
@@ -151,7 +213,10 @@ pub(in crate::engine) fn rank_contact_shadows<const SLOTS: usize>(
         }
         let shadow = projected?;
         let relevance_started = trace.then(Instant::now);
-        let distance = contact_relevance(shadow, eye, frustum, scene);
+        let distance = floors.visibility(projected_count, shadow, || {
+            contact_relevance(shadow, eye, frustum, Some(transport))
+        });
+        projected_count = projected_count.saturating_add(1);
         if let Some(started) = relevance_started {
             relevance_time = relevance_time.saturating_add(started.elapsed());
             grounded = grounded.saturating_add(1);
@@ -161,6 +226,7 @@ pub(in crate::engine) fn rank_contact_shadows<const SLOTS: usize>(
     });
     let ranked = select_contact_shadows(candidates);
     floors.samples.truncate(floor_queries);
+    floors.relevance.truncate(projected_count);
     if trace {
         crate::engine::logging::info(format!(
             "[contact-cpu] inputs={inputs} grounded={grounded} relevant={relevant} slots={} floor_queries={floor_queries} floor_hits={floor_hits} floor_projection_ms={:.6} relevance_ms={:.6}",

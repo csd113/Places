@@ -123,8 +123,10 @@ and resolving new samples. Already submitted work can retire asynchronously.
 
 Movable [contact shadows](../src/engine/lighting/contact_shadows.rs) reuse
 authored floor samples for exact caster positions within the installed level.
-Room surfaces borrow the level data. Reloading clears the samples, and the
-renderer still computes footprint visibility and ranking from the current view.
+Room surfaces borrow the level data. The renderer reuses a previous visibility
+score only for the same immutable transport scene, camera position, frustum
+planes and projected footprint. It still ranks the current subjects each frame.
+Reloading clears both caches.
 
 Visual style and texture filtering are presentation inputs to the renderer.
 The authored side is [`PresentationLocks`](../src/engine/level/mod.rs); the

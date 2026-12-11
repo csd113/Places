@@ -6716,7 +6716,7 @@ impl WgpuRenderer {
             &mut self.contact_floors,
             frame.eye,
             &frame.frustum,
-            self.dynamic_transport.as_deref(),
+            self.dynamic_transport.as_ref(),
             trace.is_some(),
         );
         if let (Some(started), Some(setup)) = (trace, surfaces_time) {
