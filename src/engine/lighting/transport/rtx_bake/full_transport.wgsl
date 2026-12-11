@@ -34,7 +34,7 @@ struct Parameters {
     selected: vec4<u32>,
     recovery: vec4<u32>, // always-on sources, count, scene without emitters
     materials: vec4<u32>, // opaque mapping, alpha records, alpha triangles, has blend
-    window: vec4<u32>, // first global receiver for a probe-local result buffer
+    window: vec4<u32>, // probe-local start, paired bounce field stride (zero for single)
 }
 
 struct Hit {
@@ -515,7 +515,8 @@ fn local_frame(delta: vec3<f32>, u: vec3<f32>, v: vec3<f32>) -> vec2<f32> {
     return vec2(fma(vv, du, -(uv * dv)), fma(uu, dv, -(uv * du))) / determinant;
 }
 
-fn chart_light(point: vec3<f32>, surface: u32, normal: vec3<f32>, endpoint: vec3<f32>) -> vec4<f32> {
+fn chart_light(point: vec3<f32>, surface: u32, normal: vec3<f32>, endpoint: vec3<f32>,
+               other: ptr<function, vec3<f32>>) -> vec4<f32> {
     let range = bitcast<vec2<u32>>(scene[params.surfaces.z + surface].xy);
     let tolerance = 8.0 * AIR_OFFSET * magnitude(point);
     for (var i = range.x; i < range.y; i++) {
@@ -559,9 +560,13 @@ fn chart_light(point: vec3<f32>, surface: u32, normal: vec3<f32>, endpoint: vec3
             let receiver = receivers[ri];
             if same_plane(surface, bitcast<u32>(receiver.position_surface.w)) && visible(receiver.origin.xyz, endpoint) {
                 result += previous[ri].surface.xyz * w;
+                if params.window.y != 0u {
+                    *other += previous[params.window.y + ri].surface.xyz * w;
+                }
                 weight_sum += w;
             }
         }
+        *other /= select(1.0, weight_sum, weight_sum > 0.0);
         return vec4(result / select(1.0, weight_sum, weight_sum > 0.0), 1.0);
     }
     return vec4(0.0);
@@ -606,10 +611,10 @@ fn cell_sample(cell: vec3<i32>, surface: u32, endpoint: vec3<f32>) -> u32 {
     return best;
 }
 
-fn cache_light(point: vec3<f32>, surface: u32) -> vec3<f32> {
+fn cache_light(point: vec3<f32>, surface: u32, other: ptr<function, vec3<f32>>) -> vec3<f32> {
     let triangle = triangle_at(surface);
     let normal = surfaces[triangle + 1u].xyz;
-    let chart = chart_light(point, surface, normal, air_side(point, normal));
+    let chart = chart_light(point, surface, normal, air_side(point, normal), other);
     if chart.w != 0.0 {
         return chart.xyz;
     }
@@ -628,11 +633,15 @@ fn cache_light(point: vec3<f32>, surface: u32) -> vec3<f32> {
             let sample = cell_sample(base + vec3<i32>(axis), surface, endpoint);
             if sample != MISS {
                 result += previous[sample].surface.xyz * w;
+                if params.window.y != 0u {
+                    *other += previous[params.window.y + sample].surface.xyz * w;
+                }
                 weight += w;
             }
         }
     }
     if weight > 0.0 {
+        *other /= weight;
         return result / weight;
     }
     var closest_receiver = MISS;
@@ -652,12 +661,15 @@ fn cache_light(point: vec3<f32>, surface: u32) -> vec3<f32> {
         }
     }
     if closest_receiver != MISS {
+        if params.window.y != 0u {
+            *other = previous[params.window.y + closest_receiver].surface.xyz;
+        }
         return previous[closest_receiver].surface.xyz;
     }
     return vec3(0.0);
 }
 
-fn reflected_at(point: vec3<f32>, hit: Hit) -> vec3<f32> {
+fn reflected_at(point: vec3<f32>, hit: Hit, sources: vec4<u32>) -> vec3<f32> {
     let tri = triangle_at(hit.surface);
     let normal = surfaces[tri + 1u].xyz;
     let bary = vec3(1.0 - hit.uv.x - hit.uv.y, hit.uv);
@@ -665,10 +677,13 @@ fn reflected_at(point: vec3<f32>, hit: Hit) -> vec3<f32> {
         + surfaces[tri + 4u].xyz * bary.z;
     let shading = select(normal, normalize(interpolated), dot(interpolated, interpolated) > 1.0e-12);
     let origin = air_side(point, normal);
-    return direct(origin, origin, shading, water_at(origin), false, params.sources, 0u).surface.xyz;
+    return direct(origin, origin, shading, water_at(origin), false, sources, 0u).surface.xyz;
 }
 
-fn bounce_ray(r: Receiver, direction: vec3<f32>, scale: f32) -> vec3<f32> {
+// Both layers see the same intersection and transmission. Only the first
+// layer may receive sky. Each order reads its own complete previous field.
+fn bounce_ray(r: Receiver, direction: vec3<f32>, scale: f32,
+              other: ptr<function, vec3<f32>>) -> vec3<f32> {
     let surface = bitcast<u32>(r.position_surface.w);
     var geometric = r.normal.xyz;
     if surface != MISS {
@@ -694,9 +709,15 @@ fn bounce_ray(r: Receiver, direction: vec3<f32>, scale: f32) -> vec3<f32> {
     let point = r.origin.xyz + direction * hit.distance;
     var radiance = vec3(0.0);
     if params.dispatch.w == 0u {
-        radiance = reflected_at(point, hit);
+        radiance = reflected_at(point, hit, params.sources);
+        if params.window.y != 0u {
+            *other = reflected_at(point, hit, params.selected);
+        }
     } else {
-        radiance = cache_light(point, hit.surface);
+        radiance = cache_light(point, hit.surface, other);
+    }
+    if params.window.y != 0u {
+        *other = surfaces[tri + 5u].xyz * (*other) * scale * r.attenuation.xyz * throughput;
     }
     return surfaces[tri + 5u].xyz * radiance * scale * r.attenuation.xyz * throughput;
 }
@@ -766,18 +787,32 @@ fn bounce(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_ind
     let rotation = select(first, r.rotation_2.xy, params.dispatch.w >= 2u);
     let inverse = 1.0 / f32(params.dispatch.z);
     var value = empty_light();
+    var switched = empty_light();
     for (var tap = lane; tap < params.dispatch.z; tap += 32u) {
         let local = scene[params.grid.w + tap].xyz;
         let x = local.x * rotation.y - local.y * rotation.x;
         let y = local.x * rotation.x + local.y * rotation.y;
         let direction = tangent * x + bitangent * y + n * local.z;
-        value = add_lobe(value, bounce_ray(r, direction, inverse / local.z), direction, n);
+        var other = vec3(0.0);
+        value = add_lobe(value, bounce_ray(r, direction, inverse / local.z, &other), direction, n);
+        if params.window.y != 0u {
+            switched = add_lobe(switched, other, direction, n);
+        }
     }
     reduce(value, lane);
     if lane == 0u {
         output[index] = gathered[0];
         publish_counts(gathered_counts[0]);
         atomicAdd(&counters[8], 1u);
+    }
+    if params.window.y != 0u {
+        // Finish reading the first reduction before reusing its scratch.
+        workgroupBarrier();
+        reduce(switched, lane);
+        if lane == 0u {
+            output[params.window.y + index] = gathered[0];
+            atomicAdd(&counters[8], 1u);
+        }
     }
 }
 
@@ -819,9 +854,10 @@ fn probe_ray(r: Receiver, direction: vec3<f32>, scale: f32) -> vec3<f32> {
         return vec3(0.0);
     }
     let point = r.origin.xyz + direction * hit.distance;
-    var radiance = reflected_at(point, hit);
+    var radiance = reflected_at(point, hit, params.sources);
     if params.dimensions.w != 0u {
-        radiance += cache_light(point, hit.surface);
+        var unused = vec3(0.0);
+        radiance += cache_light(point, hit.surface, &unused);
     }
     return surfaces[tri + 5u].xyz * radiance * scale * r.attenuation.xyz * throughput;
 }

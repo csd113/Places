@@ -3375,13 +3375,20 @@ impl TransportScene {
                 receivers,
                 emitters,
                 cache,
-                direct: &accumulators,
                 options,
                 global: apply_fill,
                 cancel,
             };
-            match rtx_bake::transport::diffuse(&input, &mut report) {
-                Ok((combined, stats)) => {
+            let mut combined = accumulators.clone();
+            let solved = rtx_bake::transport::diffuse(
+                &input,
+                &mut report,
+                std::slice::from_mut(&mut combined),
+                None,
+            )
+            .and_then(|stats| stats.ok_or_else(|| "missing single-layer GPU solve".to_owned()));
+            match solved {
+                Ok(stats) => {
                     let rays = stats.receiver_rays;
                     report.diffuse.push(stats);
                     rtx_bake::record(report);

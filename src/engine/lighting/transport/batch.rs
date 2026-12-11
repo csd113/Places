@@ -131,9 +131,8 @@ impl TransportScene {
             .try_into()
             .map_err(|_incomplete_layers: Vec<Vec<Accumulator>>| LightmapFailure::FillSize)?;
         let active = [
-            options.bounces > 0
-                && (!apply_fill || self.paired_base_bounce_enabled(base_emitters, options.bounces)),
-            options.bounces > 0,
+            self.paired_base_bounce_enabled(base_emitters, options.bounces, apply_fill),
+            options.bounces > 0 && !emitter.is_empty(),
         ];
         let bounce_started = std::time::Instant::now();
         let (combined, bounce_rays, cache_cells) = self.bounce_pair_orders(
@@ -195,11 +194,12 @@ impl TransportScene {
         })
     }
 
-    fn paired_base_bounce_enabled(&self, emitters: &[usize], bounces: u8) -> bool {
+    fn paired_base_bounce_enabled(&self, emitters: &[usize], bounces: u8, global: bool) -> bool {
         bounces > 0
             && (!emitters.is_empty()
-                || !self.global_lights.is_empty()
-                || self.sky_radiance.iter().any(|channel| *channel > 0.0))
+                || (global
+                    && (!self.global_lights.is_empty()
+                        || self.sky_radiance.iter().any(|channel| *channel > 0.0))))
     }
 
     #[allow(
@@ -329,6 +329,45 @@ impl TransportScene {
         apply_fill: bool,
         cancel: Option<&AtomicBool>,
     ) -> Result<([Vec<Accumulator>; 2], usize, usize), LightmapFailure> {
+        use super::rtx_bake;
+        if active == [true, true]
+            && rtx_bake::full_transport_required()
+            && let Some(mut report) = rtx_bake::request()
+        {
+            let input = rtx_bake::transport::DiffuseInput {
+                scene: self,
+                receivers,
+                emitters: emitters[0],
+                cache,
+                options,
+                global: apply_fill,
+                cancel,
+            };
+            match rtx_bake::transport::diffuse(
+                &input,
+                &mut report,
+                &mut combined,
+                Some(emitters[1]),
+            ) {
+                Ok(Some(stats)) => {
+                    let rays = stats.receiver_rays;
+                    report.diffuse.push(stats);
+                    rtx_bake::record(report);
+                    return Ok((combined, rays, cache.occupied_cells()));
+                }
+                Ok(None) => {} // Paired capacity refused before either destination was touched.
+                Err(reason) => {
+                    if cancel.is_some_and(|flag| flag.load(super::Ordering::Relaxed)) {
+                        return Err(LightmapFailure::FillSize);
+                    }
+                    report
+                        .diffuse_fallbacks
+                        .push(format!("paired diffuse transport: {reason}"));
+                    rtx_bake::record(report);
+                    return Err(LightmapFailure::RtxRequired);
+                }
+            }
+        }
         let mut rays = 0_usize;
         for (channel, ((layer, emitter), enabled)) in
             combined.iter_mut().zip(emitters).zip(active).enumerate()
