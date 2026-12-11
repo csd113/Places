@@ -279,7 +279,7 @@ impl Viewport {
             .filter(|guide| self.focus.included(level, guide.id))
             .collect();
         self.identity_map = identities;
-        self.worker.request(&preview, self.environment_preview());
+        self.worker.request(preview, self.environment_preview());
     }
 
     pub fn update_horde_guides(&mut self, level: &LevelDef) {
@@ -747,6 +747,7 @@ impl Viewport {
         window: &Window,
         ui: &mut Vec<Vertex>,
         audio: &mut crate::engine::audio::AudioSystem,
+        workspace: Option<[f32; 4]>,
     ) -> bool {
         let (width, height) = window.size_in_pixels();
         self.size = DrawableSize::new(width, height);
@@ -772,7 +773,8 @@ impl Viewport {
             return self.renderer.present(window);
         }
         self.advance_camera(delta);
-        self.renderer.render_scene(self.camera.render_camera());
+        self.renderer
+            .render_workspace(self.camera.render_camera(), workspace);
         let mut guides = overlay::Guides::new(
             self.camera.matrix(self.size),
             self.size,
