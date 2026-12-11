@@ -78,17 +78,7 @@ pub(in super::super::super) fn solve(
     let first = lighting.receivers.len();
     let first_index = index(first)?;
     let count = index(lattice.count())?;
-    let size = bytes::<CompressedProbePair>(lattice.count());
-    let counter_size = bytes::<u32>(1);
-    plan.check(
-        device::check_storage,
-        "probe compression",
-        &[
-            ("compressed probe pairs", size),
-            ("pair count", counter_size),
-        ],
-        size.saturating_add(counter_size),
-    )?;
+    check_compression(&plan, lattice.count())?;
     let mut receivers = lighting
         .receivers
         .iter()
@@ -134,7 +124,7 @@ pub(in super::super::super) fn solve(
             .unwrap_or(u64::MAX)
             .saturating_mul(u64::try_from(PROBE_BAKE_RAYS).unwrap_or(u64::MAX)),
     ));
-    dispatch_probes(
+    let counters = dispatch_probes(
         &compute,
         &mut params,
         group,
@@ -146,16 +136,21 @@ pub(in super::super::super) fn solve(
     if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
         return Err("GPU probe compression cancelled".into());
     }
-    // The compact readback includes on-device compression of both fields.
     let readback = Instant::now();
-    let (baked, compression) = compress_fields(&compute, first, count)?;
-    stats.probe_compression = Some(compression);
     let activations = compute.download::<[f32; 4]>(activation)?;
     stats.receiver_rays = applied.active_probes.saturating_mul(PROBE_BAKE_RAYS);
     stats.probe_activation = Some(applied);
-    assign_counts(&compute.download::<u32>(&compute.counters)?, &mut stats)?;
+    assign_counts(&counters, &mut stats)?;
+    validate_coverage(&stats, &activations)?;
+    if compute.failed.load(Ordering::Relaxed) {
+        return Err("GPU device failed during probe readback".into());
+    }
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err("GPU probe compression cancelled".into());
+    }
+    let (baked, compression) = compress_fields(compute, count)?;
+    stats.probe_compression = Some(compression);
     stats.readback_ms = elapsed_ms(readback);
-    validate_coverage(&stats, &compute, activation)?;
     let clearance = lighting.base.then(|| {
         activations
             .iter()
@@ -176,11 +171,12 @@ fn dispatch_probes(
     schedule: ProbeSchedule,
     active_probes: usize,
     cancel: Option<&AtomicBool>,
-) -> Result<(), String> {
+) -> Result<[u32; 9], String> {
     let expected_rays = u64::try_from(active_probes)
         .unwrap_or(u64::MAX)
         .saturating_mul(u64::try_from(PROBE_BAKE_RAYS).unwrap_or(u64::MAX));
     let mut completed_rays = 0_u64;
+    let mut counters = [0; 9];
     let mut last_batch = None;
     for (batch, start) in (0..schedule.count)
         .step_by(usize::try_from(schedule.batch_size).unwrap_or(1024))
@@ -204,20 +200,23 @@ fn dispatch_probes(
         params.window = [schedule.first, 0, 0, 0];
         let started = Instant::now();
         let submission = compute.dispatch(params, group)?;
-        let traced = super::read_mapped(
+        // Each dispatch already copies all nine cumulative counters. Keep the
+        // final receipt for validation instead of submitting a second copy.
+        counters = super::read_mapped(
             &compute.device,
             submission,
             &compute.counter_readback,
             compute.counters.size(),
             |mapped| {
-                bytemuck::try_cast_slice(mapped)
-                    .map(traced_rays)
+                bytemuck::try_from_bytes::<[u32; 9]>(mapped)
+                    .copied()
                     .map_err(|error| error.to_string())
             },
         )?;
         if compute.failed.load(Ordering::Relaxed) {
             return Err("GPU device failed during probe transport".into());
         }
+        let traced = traced_rays(&counters);
         let batch_ms = elapsed_ms(started);
         crate::engine::logging::info(format_args!(
             "[bake-probe-batch] batch={batch} first={start} rows={rows} traced={traced} delta={} expected={expected_rays} dispatch_and_readback_ms={batch_ms:.3}",
@@ -237,7 +236,7 @@ fn dispatch_probes(
             "RTX probe coverage incomplete after dispatch: batch={batch} first={first} rows={rows} traced={completed_rays} expected={expected_rays}"
         ));
     }
-    Ok(())
+    Ok(counters)
 }
 
 fn traced_rays(counters: &[u32]) -> u64 {
@@ -245,18 +244,11 @@ fn traced_rays(counters: &[u32]) -> u64 {
         | (u64::from(counters.get(4).copied().unwrap_or(0)) << 32_u32)
 }
 
-fn validate_coverage(
-    stats: &DiffuseReport,
-    compute: &Compute,
-    activation: &wgpu::Buffer,
-) -> Result<(), String> {
+fn validate_coverage(stats: &DiffuseReport, activations: &[[f32; 4]]) -> Result<(), String> {
     if stats.gpu_rays != u64::try_from(stats.receiver_rays).unwrap_or(u64::MAX)
         || stats.gpu_rays != stats.hits.saturating_add(stats.misses)
     {
-        let active = compute
-            .download::<[f32; 4]>(activation)
-            .map(|rows| rows.iter().filter(|row| row[3] > 0.0).count())
-            .map_or_else(|error| error, |count| count.to_string());
+        let active = activations.iter().filter(|row| row[3] > 0.0).count();
         return Err(format!(
             "RTX probe coverage failed validation: traced={} expected={} hits_plus_misses={} activation_active={active}",
             stats.gpu_rays,
@@ -453,11 +445,40 @@ fn activation_report(
     })
 }
 
+fn check_compression(plan: &super::materials::Plan, count: usize) -> Result<(), String> {
+    let field = bytes::<GpuLight>(count);
+    let output = bytes::<CompressedProbePair>(count);
+    let counter = bytes::<u32>(1);
+    let readback = output.saturating_add(counter);
+    super::check_readback(plan.device(), readback)?;
+    plan.check(
+        device::check_storage,
+        "probe compression",
+        &[
+            ("accumulated light", field),
+            ("next order", field),
+            ("compressed probe pairs", output),
+            ("pair count", counter),
+        ],
+        readback.saturating_add(bytes::<Parameters>(1)),
+    )
+}
+
 fn compress_fields(
-    compute: &Compute,
-    _first: usize,
+    compute: Compute,
     count: u32,
 ) -> Result<(Vec<CompressedProbePair>, ProbeCompressionReport), String> {
+    // The final batch and activation copy have retired. The bind groups own
+    // the previous-order buffer as well as references to the solve inputs.
+    drop((
+        compute.groups,
+        compute.receivers,
+        compute.scene,
+        compute.geometry,
+        compute.probe_activation,
+        compute.counters,
+        compute.counter_readback,
+    ));
     let started = Instant::now();
     let count_usize = usize::try_from(count).map_err(|error| error.to_string())?;
     let first = 0_usize;

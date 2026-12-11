@@ -98,6 +98,13 @@ impl Plan {
         })))
     }
 
+    pub(super) fn device(&self) -> &wgpu::Device {
+        match &self.0 {
+            Source::Resident(geometry) => &geometry.device,
+            Source::Packed(plan) => &plan.device,
+        }
+    }
+
     pub(super) fn layout(&self) -> &Layout {
         match &self.0 {
             Source::Resident(geometry) => &geometry.layout,
@@ -114,11 +121,16 @@ impl Plan {
     ) -> Result<(), String> {
         // The device budget already counts a resident binding. A cache miss
         // must charge the same bytes before the binding exists.
-        let (device, pending) = match &self.0 {
-            Source::Resident(geometry) => (&geometry.device, 0),
-            Source::Packed(plan) => (&plan.device, bytes::<[f32; 4]>(plan.packed.0.len())),
+        let pending = match &self.0 {
+            Source::Resident(_) => 0,
+            Source::Packed(plan) => bytes::<[f32; 4]>(plan.packed.0.len()),
         };
-        check(device, phase, buffers, extra_bytes.saturating_add(pending))
+        check(
+            self.device(),
+            phase,
+            buffers,
+            extra_bytes.saturating_add(pending),
+        )
     }
 
     pub(super) fn admit(
