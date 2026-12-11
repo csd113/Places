@@ -2858,7 +2858,7 @@ fn build_world_pipeline(
     })
 }
 
-fn world_depth_state(shadow: bool, variant: WorldPipelineVariant) -> wgpu::DepthStencilState {
+const fn world_depth_state(shadow: bool, variant: WorldPipelineVariant) -> wgpu::DepthStencilState {
     wgpu::DepthStencilState {
         format: DEPTH_FORMAT,
         depth_write_enabled: Some(shadow || variant.depth_write),

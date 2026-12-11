@@ -14,7 +14,6 @@ use super::{MISS, millis};
 
 pub(in crate::engine::lighting::transport) const TILE_RAYS: usize = 65_536;
 const WAIT: Duration = Duration::from_secs(8);
-const IDENTITY: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 const TILE_IDS_BYTES: u64 = 262_144;
 const TILE_INPUT_BYTES: u64 = 2_097_152;
 
@@ -161,7 +160,10 @@ impl HardwareQueries {
             pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
         }
         encoder.copy_buffer_to_buffer(&self.ids, 0, &self.readback, 0, size);
-        let submitted = self.queue.submit([encoder.finish()]);
+        let submitted = self
+            .queue
+            .submit([encoder.finish()])
+            .ok_or("Metal visibility submission failed")?;
         let slice = self.readback.slice(..size);
         let (sender, receiver) = mpsc::sync_channel(1);
         slice.map_async(wgpu::MapMode::Read, move |status| {
@@ -172,25 +174,26 @@ impl HardwareQueries {
             .try_recv()
             .map_err(|error| format!("Metal map callback: {error}"))?
             .map_err(|error| format!("Metal visibility readback: {error}"))?;
-        let result = (|| {
-            if self.failed.load(Ordering::Relaxed) {
-                return Err("Metal device failed during visibility dispatch".into());
-            }
-            let view = slice
-                .get_mapped_range()
-                .map_err(|error| error.to_string())?;
-            let ids =
-                bytemuck::try_cast_slice::<u8, u32>(&view).map_err(|error| error.to_string())?;
-            if ids.len() != rays.len()
-                || ids
-                    .iter()
-                    .zip(rays)
-                    .any(|(&id, ray)| ray.is_none() && id != MISS)
-            {
-                return Err("Metal visibility readback does not match its inputs".into());
-            }
-            Ok(ids.to_vec())
-        })();
+        if self.failed.load(Ordering::Relaxed) {
+            self.readback.unmap();
+            return Err("Metal device failed during visibility dispatch".into());
+        }
+        let result = slice
+            .get_mapped_range()
+            .map_err(|error| error.to_string())
+            .and_then(|view| {
+                let ids = bytemuck::try_cast_slice::<u8, u32>(&view)
+                    .map_err(|error| error.to_string())?;
+                if ids.len() != rays.len()
+                    || ids
+                        .iter()
+                        .zip(rays)
+                        .any(|(&id, ray)| ray.is_none() && id != MISS)
+                {
+                    return Err("Metal visibility readback does not match its inputs".into());
+                }
+                Ok(ids.to_vec())
+            });
         self.readback.unmap();
         result
     }
@@ -333,7 +336,7 @@ fn build_acceleration_structure(
     *tlas
         .get_mut_single(0)
         .ok_or("could not place the Metal TLAS instance")? =
-        Some(wgpu::TlasInstance::new(&blas, IDENTITY, 0, 0xff));
+        Some(wgpu::TlasInstance::from_blas_untransformed(&blas));
     let build = wgpu::BlasBuildEntry {
         blas: &blas,
         geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
@@ -349,7 +352,10 @@ fn build_acceleration_structure(
     };
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     encoder.build_acceleration_structures(Some(&build), Some(&tlas));
-    wait(device, queue.submit([encoder.finish()]))?;
+    let submission = queue
+        .submit([encoder.finish()])
+        .ok_or("Metal acceleration structure submission failed")?;
+    wait(device, submission)?;
     Ok(tlas)
 }
 

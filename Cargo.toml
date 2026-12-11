@@ -24,7 +24,7 @@ parallel-physics = ["rapier3d/parallel"]
 # makes the layout contract explicit without unsafe transmutation.
 bytemuck = { version = "1.25.2", default-features = false, features = ["derive"] }
 # Compiler-only terminal sizing and cooperative Ctrl-C handling; no UI runtime.
-ctrlc = "3.5.3"
+ctrlc = "3.5.4"
 terminal_size = "0.4.4"
 glam = { version = "0.34.3", features = ["serde"] }
 # Maintained pure-Rust rigid bodies (native and future WASM); the player keeps
@@ -36,23 +36,23 @@ png = "0.18.1"
 pollster = "1.0.3"
 # SDL3 window/input platform layer. sdl3-sys probes pkg-config by default
 # (Homebrew: `brew install sdl3`); `raw-window-handle` 0.6 is the same version
-# wgpu 30 uses and provides HasWindowHandle/HasDisplayHandle for the window. No
+# wgpu uses and provides HasWindowHandle/HasDisplayHandle for the window. No
 # other SDL3 features are enabled. The player renders through wgpu; the small
 # compiler GUI uses SDL's 2D renderer. Neither uses SDL's GPU API.
-sdl3 = { version = "0.22.1", features = ["use-pkg-config", "raw-window-handle"] }
-serde = { version = "1.0.229", features = ["derive"] }
+sdl3 = { version = "0.23.0", features = ["use-pkg-config", "raw-window-handle"] }
+serde = { version = "1.0.230", features = ["derive"] }
 # Raw editor JSON must reread its own floating-point serialization exactly.
 # The default fast parser can round the last decimal digit differently.
-serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 # Package integrity: content-addressed blob names and dependency identities.
 # Pure Rust, no C toolchain and no runtime services; used by both the offline
 # compiler and the player's package reader.
-sha2 = "0.11.2"
+sha2 = "0.11.3"
 # The desktop renderer uses Metal on macOS and Vulkan on Linux and Windows.
 # Windows offline lightmapping can open a separate Vulkan ray-query device.
 # GLES, WebGPU and WebGL stay off. The world, decal, post and UI use WGSL.
-wgpu = { version = "30.0.2", default-features = false, features = ["std", "wgsl"] }
-zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs", "zstd"] }
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs", "zstd"] }
 # Shared ZIP transport uses our window-bounded decoder, not ZIP's default adapter.
 zstd = { version = "0.14.5", default-features = false }
 crc32fast = "1.5.6"
@@ -60,16 +60,16 @@ crc32fast = "1.5.6"
 mlua = { version = "0.12.3", default-features = false, features = ["luau", "vendored", "send"] }
 
 [build-dependencies]
-sha2 = "0.11.2"
+sha2 = "0.11.3"
 
 # One bounded persistent CPU executor for independent runtime preparation.
 # Browser builds retain the identical serial work without native threads.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rayon = "1.12.0"
 # OS-generated, one-use invitations for LAN session admission.
-getrandom = "0.4.3"
+getrandom = "0.4.4"
 # Read the selected interface's actual subnet before trying on-link discovery.
-if-addrs = "0.15.0"
+if-addrs = "0.16.0"
 # Static, preloaded WAV playback; the browser target uses the engine's silent
 # backend. No streaming decoder or general-purpose async runtime is enabled.
 kira = { version = "0.12.6", default-features = false, features = ["wav", "pcm"] }
@@ -83,13 +83,13 @@ libc = "0.2.191"
 rustix = { version = "1.1.6", features = ["fs"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-wgpu = { version = "30.0.2", default-features = false, features = ["vulkan", "wgsl"] }
+wgpu = { version = "31.0.1", default-features = false, features = ["vulkan", "wgsl"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-wgpu = { version = "30.0.2", default-features = false, features = ["metal", "wgsl"] }
+wgpu = { version = "31.0.1", default-features = false, features = ["metal", "wgsl"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-wgpu = { version = "30.0.2", default-features = false, features = ["vulkan", "wgsl"] }
+wgpu = { version = "31.0.1", default-features = false, features = ["vulkan", "wgsl"] }
 
 [lints.rust]
 warnings = "deny"

@@ -442,6 +442,7 @@ fn upload_ui_image(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
+        texture_binding_view_dimension: None,
         format: UI_FONT_FORMAT,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
@@ -610,7 +611,7 @@ fn create_pipeline(
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some(if format.is_srgb() {
+            entry_point: Some(if format.has_srgb_suffix() {
                 UI_FRAGMENT_ENTRY
             } else {
                 UI_FRAGMENT_ENTRY_RAW

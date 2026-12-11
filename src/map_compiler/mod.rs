@@ -1682,7 +1682,7 @@ impl CaptureContext {
             ReflectionQuality::Full,
         )?;
         timer.step("prefilter-readback-encode-full");
-        renderer.reprepare_reflection_probes(ReflectionQuality::Medium);
+        renderer.reprepare_reflection_probes(ReflectionQuality::Medium)?;
         timer.step("render-medium");
         progress::check_cancelled()?;
         let (medium, medium_report) = encode_probe_capture(
@@ -1758,6 +1758,7 @@ fn encode_probe_capture(
                 ));
             }
             Err(error) => {
+                renderer.check_probe_capture_device()?;
                 crate::engine::logging::warn(format_args!(
                     "[{log}] quality={quality} cpu_prefilter_fallback={error}"
                 ));

@@ -53,7 +53,7 @@ use super::lightmap::LightmapAtlas;
 use super::material::{WorldMaterialInputs, WorldMaterials, material_bind_group_layout};
 use super::postprocess::{EMISSIVE_FORMAT, PRESENTED_FORMAT, PostProcess, SCENE_FORMAT};
 use super::props::{PropUpload, WgpuProps};
-use super::readback::{read_back_cube_faces, read_back_rgba};
+use super::readback::{poll_offline_capture, read_back_cube_faces, read_back_rgba};
 use super::reflections::{
     CaptureFrame, ProbeCube, ReflectionTargets, planar_size_for, planar_view_projection,
     probe_bake_position, probe_face_size, probe_face_view_projection, probe_mip_edge,
@@ -492,13 +492,22 @@ impl PreparedInstall {
         self.upload_complete.push_back(complete);
     }
 
-    fn upload_window_available(&mut self, device: &wgpu::Device) -> Result<bool, String> {
+    fn upload_window_available(
+        &mut self,
+        device: &wgpu::Device,
+        offline: bool,
+    ) -> Result<bool, String> {
         if self.upload_complete.is_empty() {
             return Ok(true);
         }
-        let _status = device
-            .poll(wgpu::PollType::Poll)
-            .map_err(|error| format!("Cannot complete prepared uploads: {error}"))?;
+        if offline {
+            poll_offline_capture(device, wgpu::wgt::PollType::Poll)
+                .map_err(|error| format!("Cannot complete prepared uploads: {error}"))?;
+        } else {
+            let _status = device
+                .poll(wgpu::PollType::Poll)
+                .map_err(|error| format!("Cannot complete prepared uploads: {error}"))?;
+        }
         while self
             .upload_complete
             .front()
@@ -4363,9 +4372,13 @@ impl WgpuRenderer {
         let Some(mut pending) = self.prepared_install.take() else {
             return Ok(UploadStep::Waiting);
         };
-        let available = match pending.upload_window_available(&self.device) {
+        let offline = self.surface.is_none();
+        let available = match pending.upload_window_available(&self.device, offline) {
             Ok(ready) => ready,
             Err(error) => {
+                if offline {
+                    self.check_upload_device()?;
+                }
                 self.mark_fatal(error.clone());
                 return Err(error);
             }
@@ -4377,7 +4390,16 @@ impl WgpuRenderer {
             return Ok(UploadStep::Waiting);
         }
         if matches!(pending.phase, UploadPhase::Commit) {
-            self.commit_prepared_install(pending)?;
+            if offline {
+                let device = self.device.clone();
+                let device_lost = Arc::clone(&self.device_lost);
+                with_probe_capture_errors(&device, &device_lost, || {
+                    self.commit_prepared_install(pending)
+                })?;
+                self.check_upload_device()?;
+            } else {
+                self.commit_prepared_install(pending)?;
+            }
             return Ok(UploadStep::Committed);
         }
         self.upload_ready_unit(&mut pending)?;
@@ -7742,11 +7764,14 @@ impl WgpuRenderer {
         if self.fatal.is_some() {
             return;
         }
-        let trace_capture =
-            self.compiler_probe_only && std::env::var_os("PLACES_LOAD_TRACE").is_some();
+        let trace_capture = self.surface.is_none()
+            && self.compiler_probe_only
+            && std::env::var_os("PLACES_LOAD_TRACE").is_some();
         let mut timer = crate::engine::perf::loading::StageTimer::new("compiler-probe-render");
         if trace_capture {
-            profile_probe_queue(&self.device);
+            if !self.profile_probe_queue() {
+                return;
+            }
             timer.step("drain-scene-upload");
         }
         // Transient weather belongs to the presented sightline, never a bake.
@@ -7893,7 +7918,13 @@ impl WgpuRenderer {
                     }
                     let _transparent_stats = pipeline.encode_transparency(&mut pass, inputs, false);
                 }
-                let _submission = self.queue.submit([encoder.finish()]);
+                let submitted = self.queue.submit([encoder.finish()]).is_some();
+                if !submitted || self.device_lost.get().is_some() {
+                    if !self.check_device_lost() {
+                        self.mark_fatal("GPU reflection probe face submission failed".into());
+                    }
+                    return;
+                }
                 baked = baked.saturating_add(1);
             }
         }
@@ -7908,7 +7939,9 @@ impl WgpuRenderer {
         );
         if trace_capture {
             timer.step("encode-and-submit-faces");
-            profile_probe_queue(&self.device);
+            if !self.profile_probe_queue() {
+                return;
+            }
             timer.step("drain-rendered-faces");
         }
         logging::info(format!(
@@ -8657,6 +8690,7 @@ impl WgpuRenderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
+            texture_binding_view_dimension: None,
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
@@ -8737,6 +8771,7 @@ impl WgpuRenderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
+            texture_binding_view_dimension: None,
             format: PRESENTED_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
@@ -8835,28 +8870,60 @@ impl WgpuRenderer {
     ///
     /// The offline compiler calls this after installing a world at Full to
     /// produce the Medium captures from the same prepared scene.
-    pub fn reprepare_reflection_probes(&mut self, quality: ReflectionQuality) {
-        if self.check_device_lost() {
-            return;
+    ///
+    /// # Errors
+    ///
+    /// Returns a GPU error if allocating or rendering the probe faces fails.
+    pub fn reprepare_reflection_probes(
+        &mut self,
+        quality: ReflectionQuality,
+    ) -> Result<(), String> {
+        self.check_probe_capture_device()?;
+        let device = self.device.clone();
+        let device_lost = Arc::clone(&self.device_lost);
+        with_probe_capture_errors(&device, &device_lost, || {
+            self.apply_reflection_targets(quality);
+            self.bake_reflection_probes();
+            self.check_upload_device()
+        })
+    }
+
+    pub(crate) fn check_probe_capture_device(&self) -> Result<(), String> {
+        if let Some(error) = &self.fatal {
+            return Err(error.clone());
         }
-        self.apply_reflection_targets(quality);
-        self.bake_reflection_probes();
+        check_offline_probe_device(&self.device, &self.device_lost)
+    }
+
+    fn profile_probe_queue(&mut self) -> bool {
+        let result = poll_offline_capture(
+            &self.device,
+            wgpu::wgt::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(30)),
+            },
+        );
+        if let Err(error) = result
+            && !self.check_device_lost()
+        {
+            self.mark_fatal(format!(
+                "could not drain the reflection capture queue: {error}"
+            ));
+        }
+        !self.check_device_lost()
     }
 
     pub(crate) fn read_back_prefiltered_probes(
         &self,
     ) -> Result<(wgpu::Backend, super::super::PrefilteredProbes), String> {
-        if self.fatal.is_some() || self.device_lost.get().is_some() {
-            return Err("the GPU device is unavailable for probe prefiltering".into());
-        }
-        let filtered = super::probe_prefilter::prefilter(
-            &self.device,
-            &self.queue,
-            self.reflection_targets.probes(),
-        )?;
-        if self.device_lost.get().is_some() {
-            return Err("the GPU device was lost during probe prefiltering".into());
-        }
+        self.check_probe_capture_device()?;
+        let filtered = with_probe_capture_errors(&self.device, &self.device_lost, || {
+            super::probe_prefilter::prefilter(
+                &self.device,
+                &self.queue,
+                self.reflection_targets.probes(),
+            )
+        })?;
         Ok((self.adapter_info.backend, filtered))
     }
 
@@ -8868,21 +8935,28 @@ impl WgpuRenderer {
     pub fn read_back_probe_faces(
         &self,
     ) -> Result<Vec<super::reflections::ProbeFaceReadback>, String> {
-        if self.fatal.is_some() || self.device_lost.get().is_some() {
-            return Err("the GPU device is unavailable for probe read-back".to_string());
-        }
-        let mut probes = Vec::with_capacity(self.reflection_targets.probes().len());
-        for probe in self.reflection_targets.probes() {
-            let face_size = probe.face_size;
-            let faces =
-                read_back_cube_faces(&self.device, &self.queue, probe.texture(), face_size, 0)?;
-            probes.push(super::reflections::ProbeFaceReadback {
-                position: probe.position,
-                face_size,
-                faces,
-            });
-        }
-        Ok(probes)
+        self.check_probe_capture_device()?;
+        with_probe_capture_errors(&self.device, &self.device_lost, || {
+            self.reflection_targets
+                .probes()
+                .iter()
+                .map(|probe| {
+                    let face_size = probe.face_size;
+                    let faces = read_back_cube_faces(
+                        &self.device,
+                        &self.queue,
+                        probe.texture(),
+                        face_size,
+                        0,
+                    )?;
+                    Ok(super::reflections::ProbeFaceReadback {
+                        position: probe.position,
+                        face_size,
+                        faces,
+                    })
+                })
+                .collect()
+        })
     }
 
     /// The fatal error that stopped the renderer, if any.
@@ -8946,6 +9020,7 @@ impl WgpuRenderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
+            texture_binding_view_dimension: None,
             format: DEPTH_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
@@ -9272,15 +9347,37 @@ impl WgpuRenderer {
     }
 }
 
-fn profile_probe_queue(device: &wgpu::Device) {
-    if let Err(error) = device.poll(wgpu::PollType::Wait {
-        submission_index: None,
-        timeout: Some(std::time::Duration::from_secs(30)),
-    }) {
-        logging::warn(format_args!(
-            "could not drain the reflection capture queue: {error}"
-        ));
+fn with_probe_capture_errors<T>(
+    device: &wgpu::Device,
+    device_lost: &OnceLock<String>,
+    capture: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let driver = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let result = capture();
+    let validation_error = pollster::block_on(validation.pop());
+    let driver_error = pollster::block_on(driver.pop());
+    let memory_error = pollster::block_on(memory.pop());
+    check_offline_probe_device(device, device_lost)?;
+    if let Some(error) = validation_error.or(driver_error).or(memory_error) {
+        return Err(format!("GPU reflection probe capture failed: {error}"));
     }
+    result
+}
+
+fn check_offline_probe_device(
+    device: &wgpu::Device,
+    device_lost: &OnceLock<String>,
+) -> Result<(), String> {
+    if let Some(reason) = device_lost.get() {
+        return Err(format!("wgpu device lost ({reason})"));
+    }
+    device
+        .as_core()
+        .ok_or("offline capture requires a native wgpu device")?
+        .check_is_valid()
+        .map_err(|error| error.to_string())
 }
 
 /// The top mip level the shader may select for the installed probes.

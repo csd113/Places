@@ -87,25 +87,27 @@ impl PendingReadback {
         raw_trace: Option<&mut RawTrace>,
     ) -> Result<f32, TimestampDecodeError> {
         let bytes = u64::from(self.frame.queries).saturating_mul(u64::from(wgpu::QUERY_SIZE));
-        let mapped = buffer
+        buffer
             .slice(0..bytes)
             .get_mapped_range()
-            .map_err(|error| TimestampDecodeError::MappedRange(error.to_string()))?;
-        let decoded = decode_milliseconds(
-            &mapped,
-            self.frame.queries,
-            period_ns,
-            self.frame.empty_pairs,
-        );
-        if let Some(trace) = raw_trace {
-            trace.record(
-                &mapped,
-                &self.frame,
-                period_ns,
-                decoded.as_ref().copied().ok(),
-            );
-        }
-        decoded
+            .map_err(|error| TimestampDecodeError::MappedRange(error.to_string()))
+            .and_then(|mapped| {
+                let decoded = decode_milliseconds(
+                    &mapped,
+                    self.frame.queries,
+                    period_ns,
+                    self.frame.empty_pairs,
+                );
+                if let Some(trace) = raw_trace {
+                    trace.record(
+                        &mapped,
+                        &self.frame,
+                        period_ns,
+                        decoded.as_ref().copied().ok(),
+                    );
+                }
+                decoded
+            })
     }
 }
 

@@ -56,10 +56,16 @@ is [`map_compiler::build`](../src/map_compiler/mod.rs) with a
    to select CPU deliberately. Static-only preparation does not open a bake
    device. [Backend selection and compatibility options](INSTALLATION.md#offline-gpu-lighting-bakes)
    apply equally to editor builds and compiler invocations.
+   Full GPU preparation fails explicitly if a submission is rejected or a
+   phase exceeds device limits. wgpu's per-buffer and per-storage-binding
+   limits are separate from the application's aggregate phase memory budget.
 4. **Capture reflection probes when needed.** Probe capture uses the installed
    [shared native renderer](ENGINE.md#runtime-systems) headlessly, independently
-   of the lighting transport in step 3. On Windows, Vulkan renders the probe
-   views and performs GPU prefiltering when the GPU bake policy calls for it.
+   of the lighting transport in step 3. Capture GPU failures are reported by
+   the compiler. Device loss stops capture without retrying on CPU, even when
+   CPU prefilter fallback is otherwise allowed. On Windows,
+   Vulkan renders the probe views and prefilters them when the GPU bake policy
+   calls for it.
    Ordinary reflection rendering does not itself require Vulkan ray queries.
 5. **Assemble and publish.** The compiler writes record hashes, the manifest and
    the archive, then publishes atomically. A failed build leaves the previous

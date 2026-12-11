@@ -10,8 +10,8 @@ function Get-VerifiedArchive($url, $sha, $name) {
     }
     Expand-Archive $zip -DestinationPath (Join-Path $env:RUNNER_TEMP $name)
 }
-Get-VerifiedArchive 'https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/SDL3-devel-3.4.18-VC.zip' '78d84602ae616cfe26b33a73b7d3b9b6b56e8a6650e53d92c9c6ca938f747acd' 'places-sdl'
-$sdl = Join-Path $env:RUNNER_TEMP 'places-sdl/SDL3-3.4.18'
+Get-VerifiedArchive 'https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-devel-3.4.22-VC.zip' '8e2abf2c6a0d91593b1cc9af6da5368f916da7fc8defae1bb1921247ba30954b' 'places-sdl'
+$sdl = Join-Path $env:RUNNER_TEMP 'places-sdl/SDL3-3.4.22'
 Copy-Item "$sdl/lib/x64/SDL3.dll" $root
 Copy-Item "$sdl/LICENSE.txt" "$root/SDL3-LICENSE.txt"
 $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"

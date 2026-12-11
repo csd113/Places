@@ -155,12 +155,13 @@ fn dispatch(
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(count.div_ceil(WORKGROUP_SIZE), 1, 1);
     }
-    let _submission = queue.submit([encoder.finish()]);
+    let submission = queue.submit([encoder.finish()]);
     let validation_error = pollster::block_on(validation.pop());
     let memory_error = pollster::block_on(memory.pop());
     if let Some(error) = validation_error.or(memory_error) {
         return Err(error.to_string());
     }
+    let _submission = submission.ok_or("GPU indirect light separation submission failed")?;
     map_copies(
         gpu,
         queue,

@@ -3,6 +3,19 @@
 
 use super::reflections::probe_mip_edge;
 
+pub(super) fn poll_offline_capture(
+    device: &wgpu::Device,
+    poll: wgpu::wgt::PollType<wgpu::wgc::SubmissionIndex>,
+) -> Result<(), String> {
+    // The native core poll fires callbacks and returns device errors that
+    // wgpu 31's public Device::poll turns into panics.
+    let core = device
+        .as_core()
+        .ok_or("offline capture requires a native wgpu device")?;
+    let _status = core.poll(poll).map_err(|error| error.to_string())?;
+    core.check_is_valid().map_err(|error| error.to_string())
+}
+
 #[derive(Clone, Copy)]
 enum ReadbackKind {
     Capture,
@@ -96,18 +109,19 @@ pub(super) fn read_back_cube_faces(
             },
         );
     }
-    let _submission = queue.submit([encoder.finish()]);
+    let _submission = queue
+        .submit([encoder.finish()])
+        .ok_or("GPU cube face readback submission failed")?;
     let slice = buffer.slice(..);
     let (sender, receiver) = std::sync::mpsc::channel();
     slice.map_async(wgpu::MapMode::Read, move |result| {
         // A closed receiver means the caller gave up.
         let _delivery_to_optional_receiver = sender.send(result);
     });
-    let _poll_status = device
-        .poll(wgpu::PollType::wait_indefinitely())
+    poll_offline_capture(device, wgpu::wgt::PollType::wait_indefinitely())
         .map_err(|error| format!("wgpu could not wait for the {name} read-back: {error}"))?;
     receiver
-        .recv()
+        .try_recv()
         .map_err(|error| format!("the wgpu {name} read-back callback was lost: {error}"))?
         .map_err(|error| format!("wgpu could not map the {name} buffer: {error}"))?;
     let height = usize::try_from(edge).unwrap_or(usize::MAX);
@@ -204,7 +218,9 @@ fn read_texture(
             depth_or_array_layers: 1,
         },
     );
-    let _submission = queue.submit([encoder.finish()]);
+    let _submission = queue
+        .submit([encoder.finish()])
+        .ok_or("GPU texture readback submission failed")?;
     let slice = buffer.slice(..);
     let (sender, receiver) = std::sync::mpsc::channel();
     slice.map_async(wgpu::MapMode::Read, move |result| {
