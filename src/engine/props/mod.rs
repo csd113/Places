@@ -30,11 +30,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 
-use crate::engine::gltf::{GltfError, PropModel, parse_glb};
+use crate::engine::gltf::{AtlasCache, PendingModel, PropModel};
 use crate::engine::level::{
     ENTITY_TRIANGLE_BUDGET, PROP_TEXTURE_NATIVE_SIZE, PROP_TEXTURE_PACK_BUDGET_BYTES,
     PROP_TRIANGLE_BUDGET,
 };
+use crate::engine::materials::{DecodedBatch, decode_batch, level_decode_workers};
 
 /// One model's decoded asset plus the path it came from.
 #[derive(Debug)]
@@ -200,6 +201,7 @@ pub struct PropAssetStats {
 #[derive(Debug, Default, Clone)]
 pub struct PropAssets {
     inputs: HashMap<String, ModelInput>,
+    atlases: AtlasCache,
     character_textures: HashMap<String, Arc<crate::engine::materials::RawImage>>,
     model_identities: HashMap<String, String>,
     root: Option<PathBuf>,
@@ -244,6 +246,7 @@ impl PropAssets {
             elf_feltling: None,
             textures: HashMap::new(),
             inputs: HashMap::new(),
+            atlases: AtlasCache::new(),
             character_textures: HashMap::new(),
             model_identities: HashMap::new(),
             reported_failures: Vec::new(),
@@ -260,6 +263,7 @@ impl PropAssets {
             elf_feltling: None,
             textures: HashMap::new(),
             inputs: HashMap::new(),
+            atlases: AtlasCache::new(),
             character_textures: HashMap::new(),
             model_identities: HashMap::new(),
             reported_failures: Vec::new(),
@@ -351,6 +355,7 @@ impl PropAssets {
         self.reported_budget_warnings
             .retain(|path| self.models.contains_key(path));
         self.textures.retain(|_, image| image.strong_count() > 0);
+        self.atlases.retain(|_, image| image.strong_count() > 0);
         self.model_identities = identities;
     }
 
@@ -374,6 +379,7 @@ impl PropAssets {
         self.reported_budget_warnings
             .retain(|path| paths.contains(path));
         self.textures.retain(|_, image| image.strong_count() > 0);
+        self.atlases.retain(|_, image| image.strong_count() > 0);
     }
 
     /// Resolves a rig before the compiler has collected level dependencies.
@@ -404,8 +410,58 @@ impl PropAssets {
         if let Some(cached) = self.models.get(model_path) {
             return cached.clone();
         }
-        let result = self.load(model_path);
-        if let Ok(asset) = &result
+        let result = self.model_input(model_path).and_then(|input| {
+            let pending = Self::prepare(model_path, &input)?;
+            self.finish(model_path, pending, &DecodedBatch::new())
+        });
+        self.remember(model_path, &result);
+        result
+    }
+
+    pub(crate) fn prepare_textures<'a>(
+        &mut self,
+        models_to_load: impl Iterator<Item = &'a str>,
+    ) -> Result<(), String> {
+        let mut seen = std::collections::HashSet::new();
+        let paths: Vec<_> = models_to_load
+            .filter(|path| !self.models.contains_key(*path) && seen.insert(*path))
+            .collect();
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let workers = level_decode_workers();
+        for group in paths.chunks(workers) {
+            crate::engine::resources::checkpoint()?;
+            let inputs: Vec<_> = group.iter().map(|path| self.model_input(path)).collect();
+            let models: Vec<_> = group
+                .iter()
+                .zip(&inputs)
+                .map(|(path, input)| {
+                    let bytes = input.as_deref().map_err(Clone::clone)?;
+                    Self::prepare(path, bytes)
+                })
+                .collect();
+            let sources = models
+                .iter()
+                .flatten()
+                .flat_map(PendingModel::sources)
+                .filter(|(hash, _)| {
+                    self.atlases
+                        .get(*hash)
+                        .is_none_or(|image| image.strong_count() == 0)
+                });
+            let batch = decode_batch(sources, workers);
+            for (path, model) in group.iter().zip(models) {
+                crate::engine::resources::checkpoint()?;
+                let result = model.and_then(|pending| self.finish(path, pending, &batch));
+                self.remember(path, &result);
+            }
+        }
+        crate::engine::resources::checkpoint()
+    }
+
+    fn remember(&mut self, model_path: &str, result: &Result<Arc<LoadedPropAsset>, String>) {
+        if let Ok(asset) = result
             && let Some(warning) = art_budget_warning(model_path, &asset.model)
         {
             self.report_budget_warning(model_path, &warning);
@@ -415,7 +471,6 @@ impl PropAssets {
         if crate::engine::progress::check_cancelled().is_ok() {
             drop(self.models.insert(model_path.to_string(), result.clone()));
         }
-        result
     }
 
     pub(crate) fn resolve_placement(
@@ -447,14 +502,17 @@ impl PropAssets {
         Ok(asset)
     }
 
-    fn load(&mut self, model_path: &str) -> Result<Arc<LoadedPropAsset>, String> {
-        let bytes = match self.inputs.get(model_path) {
-            Some(input) => input.clone()?,
-            None => self.read_input(model_path)?,
-        };
+    fn model_input(&self, model_path: &str) -> ModelInput {
+        self.inputs
+            .get(model_path)
+            .cloned()
+            .unwrap_or_else(|| self.read_input(model_path))
+    }
+
+    fn prepare<'a>(model_path: &str, bytes: &'a [u8]) -> Result<PendingModel<'a>, String> {
         let review = completed_model_review(model_path);
         if let Some(accepted) = review
-            && crate::engine::package::hash::sha256_hex(&bytes) != accepted.sha256
+            && crate::engine::package::hash::sha256_hex(bytes) != accepted.sha256
         {
             return Err(format!(
                 "completed model {model_path} differs from its accepted export"
@@ -465,15 +523,26 @@ impl PropAssets {
             .map_or_else(
                 || {
                     if review.is_some_and(|entry| entry.clamped_uv_overscan) {
-                        crate::engine::gltf::parse_glb_with_clamped_overscan(&bytes)
+                        crate::engine::gltf::parse_glb_with_clamped_overscan(bytes)
                     } else {
-                        parse_glb(&bytes)
+                        crate::engine::gltf::prepare_glb(bytes)
                     }
                 },
-                |limit| crate::engine::gltf::parse_glb_with_reviewed_triangle_budget(&bytes, limit),
+                |limit| crate::engine::gltf::parse_glb_with_reviewed_triangle_budget(bytes, limit),
             );
-        let mut model = parsed
-            .map_err(|error: GltfError| format!("prop model {model_path} is invalid: {error}"))?;
+        parsed.map_err(|error| format!("prop model {model_path} is invalid: {error}"))
+    }
+
+    fn finish(
+        &mut self,
+        model_path: &str,
+        pending: PendingModel<'_>,
+        batch: &DecodedBatch,
+    ) -> Result<Arc<LoadedPropAsset>, String> {
+        let mut model = pending
+            .finish(&mut self.atlases, batch)
+            .map_err(|error| format!("prop model {model_path} is invalid: {error}"))?;
+        let review = completed_model_review(model_path);
         if let Some(accepted) = review
             && let (Some(expected_min), Some(expected_max)) =
                 (accepted.bounds_min, accepted.bounds_max)

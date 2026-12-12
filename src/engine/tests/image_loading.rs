@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::{MAX_ENCODED_IMAGE_BYTES, RawImage, TextureCache, decode_relative_image, encode_png};
+use super::{MAX_ENCODED_IMAGE_BYTES, RawImage, TextureCache, encode_png, read_relative_image};
 
 struct Scratch(PathBuf);
 
@@ -46,7 +46,7 @@ fn prefetch_reuses_current_pixels_and_rejects_changed_missing_or_oversize_input(
         let (first, _) = cache.load_relative(&scratch.0, "sample.png", "fixture")?;
         assert_eq!(cache.decoded_count(), 1, "cold prefetch decodes once");
         assert!(
-            decode_relative_image(&scratch.0, "fixture", "sample.png", &cache.images)?.is_none(),
+            read_relative_image(&scratch.0, "fixture", "sample.png", &cache.images)?.is_none(),
             "a warm key must skip PNG decoding rather than discard a duplicate decode"
         );
         cache.decode_references(&scratch.0, &jobs, workers);

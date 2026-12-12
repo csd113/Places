@@ -1,13 +1,9 @@
 //! Material slots and embedded texture decoding for an assembled model.
 
-use std::sync::Arc;
-
 use super::Doc;
 use crate::engine::gltf::accessor::{buffer_view, json_f32, json_usize, numeric_array};
 use crate::engine::gltf::{EXT_TEXTURE_WEBP, GltfError, KHR_MATERIALS_EMISSIVE_STRENGTH};
-use crate::engine::materials::{
-    AlphaMode, DEFAULT_ALPHA_CUTOFF, MaterialAlpha, MaterialEmission, decode_image,
-};
+use crate::engine::materials::{AlphaMode, DEFAULT_ALPHA_CUTOFF, MaterialAlpha, MaterialEmission};
 
 /// `baseColorFactor` of a material that does not declare one: no multiply.
 const DEFAULT_BASE_COLOR: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
@@ -254,11 +250,10 @@ impl Doc<'_> {
             .get("source")
             .and_then(json_usize)
             .ok_or_else(|| GltfError::new(format!("texture {index} has no image source")))?;
-        self.decode_image(source)
+        self.register_image(source)
     }
 
-    /// Decodes one embedded image, once per image index.
-    fn decode_image(&mut self, image_index: usize) -> Result<u16, GltfError> {
+    fn register_image(&mut self, image_index: usize) -> Result<u16, GltfError> {
         if let Some(existing) = self.texture_of_image.get(&image_index) {
             return Ok(*existing);
         }
@@ -287,13 +282,10 @@ impl Doc<'_> {
                 "image {image_index} does not match {mime}"
             )));
         }
-        let decoded = decode_image(bytes).map_err(|error| {
-            GltfError::new(format!("invalid embedded image {image_index}: {error}"))
-        })?;
         let index = u16::try_from(self.textures.len()).map_err(|error| {
             GltfError::new(format!("prop model has too many textures: {error}"))
         })?;
-        self.textures.push(Arc::new(decoded));
+        self.textures.push((image_index, view_index));
         let _previous_value = self.texture_of_image.insert(image_index, index);
         Ok(index)
     }
