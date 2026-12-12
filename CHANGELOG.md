@@ -233,6 +233,8 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Keep swinging doors from flashing dark as the latch passes the frame
+  during opening and closing.
 - Reuse the GPU memory plan when staging a level in the game or editor.
   On Mac, planning time fell by about half on both workloads. One reached
   the first visible game frame consistently sooner.

@@ -3126,10 +3126,12 @@ impl WgpuRenderer {
             let (near, far) = frame.span();
             let air_low = near.min(far) - 0.03;
             let air_high = near.max(far) + 0.03;
-            let leaf_anchor_bounds = crate::engine::spatial::Aabb {
-                min: [leaf_low[0], leaf_low[1], air_low],
-                max: [leaf_high[0], leaf_high[1], air_high],
-            };
+            let leaf_anchor_bounds = crate::engine::render::common::doors::leaf_anchor_bounds(
+                def,
+                leaf_bounds,
+                air_low,
+                air_high,
+            );
             let frame_anchor_bounds = crate::engine::spatial::Aabb {
                 min: [frame_low[0], frame_low[1], air_low],
                 max: [frame_high[0], frame_high[1], air_high],
