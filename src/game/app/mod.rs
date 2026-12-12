@@ -3043,12 +3043,18 @@ impl FrameLoop<'_> {
     }
 
     fn update_display_confirmation(&mut self) {
-        if self
-            .display_confirmation
-            .as_ref()
-            .is_some_and(|confirmation| Instant::now() >= confirmation.expires)
-        {
+        let Some(pending) = &self.display_confirmation else {
+            self.ui_state.display_revert_seconds = None;
+            return;
+        };
+        let remaining = pending.expires.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            self.ui_state.display_revert_seconds = None;
             self.revert_display_mode();
+        } else {
+            let partial_second = u64::from(remaining.subsec_nanos() != 0);
+            self.ui_state.display_revert_seconds =
+                Some(remaining.as_secs().saturating_add(partial_second));
         }
     }
 

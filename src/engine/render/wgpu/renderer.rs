@@ -1778,9 +1778,11 @@ impl WgpuRenderer {
                 .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS),
             self.gpu_timer.period_ns(),
         ));
-        if !surface::surface_format_is_srgb(self.config.format) {
+        if surface::target_is_raw_display(self.config.format) {
+            logging::info("[wgpu] copying encoded display values directly to the 8-bit surface");
+        } else if !surface::surface_format_is_srgb(self.config.format) {
             logging::warn(format!(
-                "[wgpu] surface format {:?} uses encoded display copying; direct raw 8-bit drawing uses software sRGB encoding",
+                "[wgpu] unexpected surface format {:?} uses encoded display copying",
                 self.config.format
             ));
         }
