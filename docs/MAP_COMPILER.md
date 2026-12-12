@@ -67,6 +67,25 @@ is [`map_compiler::build`](../src/map_compiler/mod.rs) with a
    also includes finished texel layers still waiting for atlas assembly on
    that device. Each atlas batch must fit its input, rectangle and job lists,
    packed pages and readback alongside those layers.
+   Direct stencils use a fixed stride with a live sample count per receiver.
+   The compiler checks completion even for empty rows and reports the full
+   upload size including padding. The CPU can prepare one further base batch
+   while the GPU integrates the current batch. Refinement still requires
+   verified visibility results.
+   The CPU mixes the two estimates and accumulates diffuse orders in order
+   after validated downloads. The GPU separates indirect energy from the
+   combined field. The diffuse dispatch interval includes its field readbacks.
+
+   Surface filtering uploads the entire indirect field before sampling chart
+   seams. Each upload window stays within one admitted tile's staging size and
+   the existing light upload limit. Denoising and optional base-only recovery
+   use separate ordered passes in one submission per tile. The surface receipt
+   separates CPU planning and packing, encode/submit time, upload and tile
+   waits, and validated readback. Wait times include queue and driver overhead.
+   Chart indexing and receiver lattice bounds belong to the immutable solve
+   inputs. Planning the next tile can overlap GPU filtering, but buffer reuse
+   waits for completion. Atlas assembly consumes host charts one layer at a
+   time after validation.
    Dispatch and readback share one submission for direct tiles and probe
    batches. The last probe batch supplies the cumulative counters. Once
    activation readback finishes, the compiler releases the solve inputs
@@ -83,7 +102,8 @@ is [`map_compiler::build`](../src/map_compiler/mod.rs) with a
    the compiler. Device loss stops capture without retrying on CPU, even when
    CPU prefilter fallback is otherwise allowed. On Windows,
    Vulkan renders the probe views and prefilters them when the GPU bake policy
-   calls for it.
+   calls for it. Full and Medium captures share a device-local HDR prefilter
+   pipeline. Each capture keeps its own bindings, mip data and coverage checks.
    Ordinary reflection rendering does not itself require Vulkan ray queries.
 5. **Assemble and publish.** The compiler writes record hashes, the manifest and
    the archive, then publishes atomically. A failed build leaves the previous
@@ -175,7 +195,10 @@ Useful options:
   the cheaper vertex-lit world; `full` includes the full lightmap path.
 - `--workers N` bounds CPU parallelism. The compiler caps it at
   [`MAX_WORKERS`](../src/map_compiler/mod.rs).
-- `--force` rebuilds even when the package is current.
+- For fresh measurements, use `--force --json` on a build or export with the
+  same variants, workers and backend. Verify `bypass` for the package and
+  prepared lighting in a level build, and check each member's transport receipt
+  for project exports. Ordinary builds can reuse verified lighting.
 - `--require-current` makes verification fail when the source changed after the
   package was built.
 - `--events` emits versioned NDJSON progress/results and accepts a cancel

@@ -233,6 +233,9 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Show which backend will bake Full lighting and why, then report which
+  levels used it or reused saved lighting. Batch lightmap uploads and
+  prepare the next set of receivers while the GPU works.
 - Fix bright flecks where Full GPU bakes applied recovery light through
   occluding geometry. Rebake existing maps to pick up the fix.
 - Reuse floor checks for contact shadows on props that haven't moved, without

@@ -1,6 +1,6 @@
 //! Bounded receiver stencil batches for the all-RTX direct integrator.
 use crate::engine::lighting::transport::{
-    COARSE_RECT_AXIS, FINE_RECT_AXIS, coverage::FootprintGeometry,
+    COARSE_RECT_AXIS, FINE_RECT_AXIS, coverage::FootprintGeometry, rtx_bake::DirectReport,
 };
 
 use super::{
@@ -188,6 +188,8 @@ impl DirectTransport {
         &self,
         rows: &[Vec<FootprintGeometry>],
         stride: usize,
+        stats: &mut DirectReport,
+        prepare_next: impl FnOnce(),
     ) -> Result<Vec<DirectReceiver>, String> {
         if std::env::var("PLACES_BAKE_RTX_TEST_FAILURE").as_deref() == Ok("dispatch") {
             return Err("injected RTX direct dispatch failure".into());
@@ -201,8 +203,12 @@ impl DirectTransport {
         {
             return Err("direct water stencil exceeds its bounded input range".into());
         }
+        let packing = std::time::Instant::now();
         let mut data = Vec::with_capacity(rows.len().saturating_mul(stride));
         for row in rows {
+            if row.is_empty() {
+                stats.empty_rows = stats.empty_rows.saturating_add(1);
+            }
             let first = data.len();
             data.extend(row.iter().map(packed_receiver));
             data.resize(first.saturating_add(stride), GpuReceiver::zeroed());
@@ -215,6 +221,9 @@ impl DirectTransport {
                 ];
             }
         }
+        stats.input_bytes = stats
+            .input_bytes
+            .saturating_add(bytes::<GpuReceiver>(data.len()));
         let count = index(rows.len())?;
         let settings = Parameters {
             dispatch: [0, count, index(stride)?, self.config.dispatch[3]],
@@ -225,6 +234,7 @@ impl DirectTransport {
             .write_buffer(&self.receivers, 0, bytemuck::cast_slice(&data));
         self.queue
             .write_buffer(&self.parameters, 0, bytemuck::bytes_of(&settings));
+        stats.packing_ms += super::elapsed_ms(packing);
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
@@ -243,13 +253,19 @@ impl DirectTransport {
         if let Some(error) = pollster::block_on(validation.pop()) {
             return Err(error.to_string());
         }
+        let submitted = submission.ok_or("GPU direct light transport submission failed")?;
+        drop(data);
+        prepare_next();
+        let readback = std::time::Instant::now();
         let field = read_mapped(
             &self.device,
-            submission.ok_or("GPU direct light transport submission failed")?,
+            submitted,
             &self.readback,
             light_bytes.saturating_add(metric_bytes),
             |mapped| unpack_rows(mapped, light_bytes, rows),
         )?;
+        stats.wait_decode_ms += super::elapsed_ms(readback);
+        stats.dispatches = stats.dispatches.saturating_add(1);
         if self.failed.load(Ordering::Relaxed) {
             return Err("GPU device failed during direct transport".into());
         }

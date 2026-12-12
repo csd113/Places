@@ -461,6 +461,22 @@ fn build_inner(
     let started = Instant::now();
     let mut phases = Vec::new();
     let bake_backend = select_bake_backend(request)?;
+    if request.variants.contains(&LightmapQuality::Full) {
+        let source = if std::env::var_os(rtx_bake::BACKEND_ENV).is_some() {
+            rtx_bake::BACKEND_ENV
+        } else {
+            "default"
+        };
+        let cache = if request.force {
+            "forced fresh bake"
+        } else {
+            "verified reuse allowed"
+        };
+        progress::stage(format!(
+            "Full {} / {source} / {cache}",
+            bake_backend.label()
+        ));
+    }
     if request.workers == 0 {
         return Err("--workers must be at least 1".to_string());
     }
@@ -745,6 +761,8 @@ fn build_inner(
             reasons: vec![
                 if hit {
                     "quality and common preparation inputs verified"
+                } else if request.force {
+                    "forced rebuild requested"
                 } else {
                     "quality unavailable with current preparation inputs"
                 }
@@ -1240,7 +1258,17 @@ fn select_bake_backend(request: &BuildRequest) -> Result<BakeBackend, String> {
     if request.variants.iter().all(|quality| quality.is_off()) {
         return Ok(BakeBackend::Cpu);
     }
-    let backend = match BakeBackend::selected()? {
+    let backend = configured_bake_backend()?;
+    if backend.requires_gpu() {
+        progress::check_cancelled()?;
+        crate::engine::lighting::transport::diagnostics::validate_bake_options(backend)?;
+    }
+    Ok(backend)
+}
+
+/// Resolve the selection for display without opening a device or running diagnostics.
+pub(crate) fn configured_bake_backend() -> Result<BakeBackend, String> {
+    Ok(match BakeBackend::selected()? {
         BakeBackend::Auto if cfg!(target_os = "macos") => BakeBackend::MetalFullRequired,
         BakeBackend::Auto if cfg!(target_os = "windows") => BakeBackend::RtxFullRequired,
         BakeBackend::Auto => {
@@ -1261,12 +1289,7 @@ fn select_bake_backend(request: &BuildRequest) -> Result<BakeBackend, String> {
         | BakeBackend::RtxUnchecked) => explicit,
         #[cfg(target_os = "macos")]
         BakeBackend::Metal => BakeBackend::Metal,
-    };
-    if backend.requires_gpu() {
-        progress::check_cancelled()?;
-        crate::engine::lighting::transport::diagnostics::validate_bake_options(backend)?;
-    }
-    Ok(backend)
+    })
 }
 
 fn full_bake_backend_key(request: &BuildRequest, backend: BakeBackend) -> Option<&'static str> {

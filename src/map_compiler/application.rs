@@ -64,7 +64,8 @@ OPTIONS:
   --out <path>        Build output package, or new export-lighting directory.
                       Build default: the source's sibling .placesmap.
   --compact           build/export-project/optimize-storage: smaller lossless delivery archive.
-  --force             Rebuild even when the existing package is current.
+  --force             Fresh benchmark build. Bypass package and lighting reuse
+                      (including project members). Normal builds reuse verified work.
   --json              Machine-readable result on stdout.
   PLACES_BAKE_BACKEND (environment): auto (default) requires the native Full GPU
                        bake (Metal on Mac, Vulkan RTX on Windows). Use cpu to

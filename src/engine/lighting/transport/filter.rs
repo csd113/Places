@@ -35,16 +35,17 @@ pub(super) struct SurfaceFilter<'a> {
     scene: &'a TransportScene,
     charts: &'a [(LightmapPatch, Chart)],
     receivers: &'a [TransportReceiver],
+    index: &'a SurfaceIndex,
+}
+
+/// Geometry only. A `ReceiverSet` fixes the exact chart and receiver ordering.
+pub(super) struct SurfaceIndex {
     starts: Vec<usize>,
     surfaces: BTreeMap<u32, Vec<usize>>,
 }
 
-impl<'a> SurfaceFilter<'a> {
-    pub(super) fn new(
-        scene: &'a TransportScene,
-        charts: &'a [(LightmapPatch, Chart)],
-        receivers: &'a [TransportReceiver],
-    ) -> Self {
+impl SurfaceIndex {
+    pub(super) fn new(charts: &[(LightmapPatch, Chart)], receivers: &[TransportReceiver]) -> Self {
         let mut starts = Vec::with_capacity(charts.len());
         let mut surfaces = BTreeMap::<u32, Vec<usize>>::new();
         let mut first = 0_usize;
@@ -64,12 +65,22 @@ impl<'a> SurfaceFilter<'a> {
             }
             first = end;
         }
+        Self { starts, surfaces }
+    }
+}
+
+impl<'a> SurfaceFilter<'a> {
+    pub(super) const fn new(
+        scene: &'a TransportScene,
+        charts: &'a [(LightmapPatch, Chart)],
+        receivers: &'a [TransportReceiver],
+        index: &'a SurfaceIndex,
+    ) -> Self {
         Self {
             scene,
             charts,
             receivers,
-            starts,
-            surfaces,
+            index,
         }
     }
 
@@ -105,7 +116,7 @@ impl<'a> SurfaceFilter<'a> {
             point_triangle_distance_precise,
         )?;
         let surface_id = u32::try_from(surface).ok()?;
-        for candidate in self.surfaces.get(&surface_id)? {
+        for candidate in self.index.surfaces.get(&surface_id)? {
             let (other, chart) = self.charts.get(*candidate)?;
             if other.kind != patch.kind
                 || dot(normal, patch_normal(other)) < super::SHARED_NORMAL_DOT
@@ -130,7 +141,7 @@ impl<'a> SurfaceFilter<'a> {
             if plane_distance > 8.0 * SURFACE_OFFSET_M * magnitude {
                 continue;
             }
-            let first = *self.starts.get(*candidate)?;
+            let first = *self.index.starts.get(*candidate)?;
             let mut tap = Self::interpolate(chart, first, neighbor_u, neighbor_v)?;
             let receiver = self.receivers.get(*tap.indices.first()?)?;
             if !self.scene.same_surface_material(
@@ -196,7 +207,7 @@ impl<'a> SurfaceFilter<'a> {
         let (_, chart) = self.charts.get(chart_index)?;
         let width = usize::try_from(chart.width).ok()?;
         let height = usize::try_from(chart.height).ok()?;
-        let first = *self.starts.get(chart_index)?;
+        let first = *self.index.starts.get(chart_index)?;
         if let (Some(x), Some(y)) = (
             column.checked_add_signed(isize::try_from(di).ok()?),
             row.checked_add_signed(isize::try_from(dj).ok()?),
@@ -246,6 +257,7 @@ impl<'a> SurfaceFilter<'a> {
         let width = usize::try_from(chart.width).ok()?;
         let height = usize::try_from(chart.height).ok()?;
         let index = self
+            .index
             .starts
             .get(chart_index)?
             .saturating_add(row.saturating_mul(width).saturating_add(column));
@@ -289,6 +301,7 @@ impl<'a> SurfaceFilter<'a> {
 
     fn location(&self, index: usize) -> Result<(usize, usize, usize), LightmapFailure> {
         let chart_index = self
+            .index
             .starts
             .partition_point(|first| *first <= index)
             .saturating_sub(1);
@@ -297,6 +310,7 @@ impl<'a> SurfaceFilter<'a> {
             .get(chart_index)
             .ok_or(LightmapFailure::FillSize)?;
         let first = self
+            .index
             .starts
             .get(chart_index)
             .ok_or(LightmapFailure::FillSize)?;
@@ -310,13 +324,14 @@ impl<'a> SurfaceFilter<'a> {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 impl SurfaceFilter<'_> {
-    pub(super) fn plan_taps(
+    pub(super) fn plan_taps<T: Send>(
         &self,
         first: usize,
         count: usize,
         workers: usize,
         cancel: Option<&super::AtomicBool>,
-    ) -> Result<Vec<[Option<SurfaceTap>; 4]>, LightmapFailure> {
+        pack: fn(Option<SurfaceTap>) -> T,
+    ) -> Result<Vec<[T; 4]>, LightmapFailure> {
         super::parallel_map_init(
             count,
             workers,
@@ -330,7 +345,7 @@ impl SurfaceFilter<'_> {
                 let [c, d] = self
                     .pair(chart, col, row, false, intervals)
                     .map_or([None; 2], |pair| pair.map(Some));
-                Ok([a, b, c, d])
+                Ok([a, b, c, d].map(pack))
             },
         )?
         .into_iter()
@@ -347,7 +362,8 @@ pub(super) fn filter_accumulators(
     workers: usize,
     cancel: Option<&super::AtomicBool>,
 ) -> Result<Vec<LightmapTexel>, LightmapFailure> {
-    let field = SurfaceFilter::new(scene, charts, receivers);
+    let surface_index = SurfaceIndex::new(charts, receivers);
+    let field = SurfaceFilter::new(scene, charts, receivers, &surface_index);
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let fit_floor = if super::rtx_bake::used_full_surface_transport() {
         1.0 / 1024.0

@@ -190,6 +190,7 @@ impl App {
         self.escalator = None;
         self.lighting = lighting::Draft::default();
         self.bakes.invalidate();
+        self.bakes.last_members.clear();
         self.preview_audio.clear_world();
         self.sound_preview_until = None;
         self.invalidate_navigation();

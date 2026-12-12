@@ -892,24 +892,24 @@ impl LightmapAtlas {
         config: &LightmapConfig,
         page_count: usize,
         charts: &[(LightmapPatch, Chart)],
-        solution: &TransportSolution,
+        solution: TransportSolution,
         cancel: Option<&AtomicBool>,
     ) -> Result<(Self, Vec<SwitchableLightmaps>), LightmapFailure> {
         let base =
             Self::assemble_solved_layer(config, page_count, charts, &solution.charts, cancel)?;
+        // The validated resident layer (or CPU texels) has now been consumed.
+        // Release its host charts before allocating the next layer's pages.
+        drop(solution.charts);
         if !solution.switchable.is_empty() {
             crate::engine::progress::stage("assembling switchable lightmap atlases");
         }
         check_fill_cancelled(cancel)?;
         let mut switchable = Vec::with_capacity(solution.switchable.len());
-        for (light_index, solved_charts) in &solution.switchable {
+        for (light_index, solved_charts) in solution.switchable {
             let pages =
-                Self::assemble_solved_layer(config, page_count, charts, solved_charts, cancel)?
+                Self::assemble_solved_layer(config, page_count, charts, &solved_charts, cancel)?
                     .into_pages();
-            switchable.push(SwitchableLightmaps {
-                light_index: *light_index,
-                pages,
-            });
+            switchable.push(SwitchableLightmaps { light_index, pages });
         }
         check_fill_cancelled(cancel)?;
         Ok((base, switchable))

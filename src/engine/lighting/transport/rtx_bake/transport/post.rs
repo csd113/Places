@@ -78,6 +78,7 @@ pub(in super::super::super) struct PostInput<'a> {
     pub(in super::super::super) scene: &'a TransportScene,
     pub(in super::super::super) charts: &'a [(LightmapPatch, Chart)],
     pub(in super::super::super) receivers: &'a [TransportReceiver],
+    pub(in super::super::super) filter_index: &'a std::sync::OnceLock<filter::SurfaceIndex>,
     pub(in super::super::super) indirect: &'a [Accumulator],
     pub(in super::super::super) direct: &'a [Accumulator],
     pub(in super::super::super) workers: usize,
@@ -118,7 +119,7 @@ pub(in super::super) fn retained_bytes(device: &wgpu::Device) -> u64 {
     })
 }
 
-type PostResult = (Vec<LightmapTexel>, Resident, f64, f64);
+type PostResult = (Vec<LightmapTexel>, Resident, f64);
 
 pub(in super::super::super) fn process(
     input: &PostInput<'_>,
@@ -128,8 +129,13 @@ pub(in super::super::super) fn process(
     };
     let output = match execute(input, &mut report) {
         Ok((values, resident, stats)) => {
-            let denoise = stats.planning_ms + stats.setup_ms + stats.denoise_ms;
-            let fill = stats.fill_ms;
+            let total = stats.planning_ms
+                + stats.setup_ms
+                + stats.packing_ms
+                + stats.upload_wait_ms
+                + stats.encode_submit_ms
+                + stats.tile_wait_ms
+                + stats.readback_ms;
             crate::engine::logging::info(format_args!(
                 "[bake-rtx-post] denoised={} denoise_rays={} fill_targets={} filled={} fill_rays={} readback_batches=1",
                 stats.denoised_texels,
@@ -139,7 +145,7 @@ pub(in super::super::super) fn process(
                 stats.fill_rays,
             ));
             report.surface_post.push(stats);
-            Some((values, resident, denoise, fill))
+            Some((values, resident, total))
         }
         Err(reason) => {
             crate::engine::logging::warn(format_args!("[bake-rtx-post] GPU failure: {reason}"));
@@ -168,7 +174,11 @@ fn execute(
         return Err("unaligned RTX filter input".into());
     }
     let geometry_plan = super::materials::Plan::new(input.scene, report)?;
-    let stencil = filter::SurfaceFilter::new(input.scene, input.charts, input.receivers);
+    let surface_index = input
+        .filter_index
+        .get_or_init(|| filter::SurfaceIndex::new(input.charts, input.receivers));
+    let stencil =
+        filter::SurfaceFilter::new(input.scene, input.charts, input.receivers, surface_index);
     let mut stats = SurfacePostReport {
         planning_ms: elapsed_ms(start),
         ..SurfacePostReport::default()
@@ -187,10 +197,10 @@ fn execute(
         .as_ref()
         .map(|pipeline| buffers.bind(&device, pipeline, &geometry, false))
         .transpose()?;
-    buffers.upload_indirect(&device, &queue, input.indirect, input.cancel)?;
     stats.setup_ms = elapsed_ms(setup);
+    buffers.upload_indirect(&device, &queue, input.indirect, input.cancel, &mut stats)?;
+    let mut pending = None;
     for (tile_index, receiver_tile) in input.receivers.chunks(TEXELS_PER_TILE).enumerate() {
-        check_cancel(input.cancel)?;
         let first = tile_index.saturating_mul(TEXELS_PER_TILE);
         let end = first.saturating_add(receiver_tile.len());
         crate::engine::progress::stage(format!(
@@ -199,38 +209,45 @@ fn execute(
             count.div_ceil(TEXELS_PER_TILE)
         ));
         let plan_started = Instant::now();
-        let plan = stencil
-            .plan_taps(first, receiver_tile.len(), input.workers, input.cancel)
-            .map_err(|error| error.name().to_owned())?;
-        let taps = plan
-            .into_iter()
-            .flatten()
-            .map(GpuTap::from_tap)
-            .collect::<Vec<_>>();
+        // Only host planning overlaps the prior tile. Drain it even when
+        // planning fails or is cancelled, before reusing any GPU inputs.
+        let plan = stencil.plan_taps(
+            first,
+            receiver_tile.len(),
+            input.workers,
+            input.cancel,
+            GpuTap::from_tap,
+        );
+        stats.planning_ms += elapsed_ms(plan_started);
+        if let Some(submission) = pending.take() {
+            PostBuffers::wait(&device, &failed, submission, &mut stats)?;
+        }
+        check_cancel(input.cancel)?;
+        let taps = plan.map_err(|error| error.name().to_owned())?;
+        let packing = Instant::now();
         let direct = input
             .direct
             .get(first..end)
             .ok_or("RTX direct tile outside input")?;
-        buffers.upload_tile(&queue, receiver_tile, direct, &taps);
-        stats.planning_ms += elapsed_ms(plan_started);
+        buffers.upload_tile(&queue, receiver_tile, direct, taps.as_flattened());
         let mut dispatch = parameters;
         let tile_count = index(receiver_tile.len())?;
         dispatch.dispatch = [index(first)?, tile_count, 0, 0];
         queue.write_buffer(&buffers.parameters, 0, bytemuck::bytes_of(&dispatch));
-        let start_denoise = Instant::now();
-        PostBuffers::run(&device, &queue, &denoise, &denoise_group, tile_count)?;
-        stats.denoise_ms += elapsed_ms(start_denoise);
-        if let Some((pipeline, group)) = recovery.as_ref().zip(recovery_group.as_ref()) {
-            let start_fill = Instant::now();
-            PostBuffers::run(&device, &queue, pipeline, group, tile_count)?;
-            stats.fill_ms += elapsed_ms(start_fill);
-        }
-        if failed.load(Ordering::Relaxed) {
-            return Err(format!(
-                "GPU device failed on lightmap post tile {tile_index}"
-            ));
-        }
+        stats.packing_ms += elapsed_ms(packing);
+        pending = Some(PostBuffers::run(
+            &device,
+            &queue,
+            (&denoise, &denoise_group),
+            recovery.as_ref().zip(recovery_group.as_ref()),
+            tile_count,
+            &mut stats,
+        )?);
     }
+    if let Some(submission) = pending {
+        PostBuffers::wait(&device, &failed, submission, &mut stats)?;
+    }
+    check_cancel(input.cancel)?;
     let readback = Instant::now();
     let values = buffers.finish(&device, &queue, count, &mut stats)?;
     if failed.load(Ordering::Relaxed) {
@@ -410,22 +427,47 @@ impl PostBuffers {
         queue: &wgpu::Queue,
         input: &[Accumulator],
         cancel: Option<&AtomicBool>,
+        stats: &mut SurfacePostReport,
     ) -> Result<(), String> {
         // Chart seams can address texels anywhere in the source atlas. Keep the
         // complete indirect field resident instead of clipping the stencil at
         // tile boundaries. Only the receiver, direct and tap data are tiled.
-        for (tile, values) in input.chunks(TEXELS_PER_TILE).enumerate() {
-            check_cancel(cancel)?;
-            let packed = values.iter().map(GpuLight::from).collect::<Vec<_>>();
-            queue.write_buffer(
-                &self.lights,
-                bytes::<GpuLight>(tile.saturating_mul(TEXELS_PER_TILE)),
-                bytemuck::cast_slice(&packed),
-            );
+        // Borrow at most the staging space a single admitted filter tile uses.
+        // No tile writes overlap these disjoint uploads. Keep the existing
+        // light upload bound even if the device allows a much larger buffer.
+        let staging = self
+            .receivers
+            .size()
+            .saturating_add(self.direct.size())
+            .saturating_add(self.taps.size())
+            .min(device.limits().max_buffer_size)
+            .min(bytes::<GpuLight>(super::LIGHT_UPLOAD_CHUNK));
+        let chunks = staging
+            .checked_div(bytes::<GpuLight>(TEXELS_PER_TILE))
+            .and_then(|count| usize::try_from(count).ok())
+            .unwrap_or(1)
+            .max(1);
+        let mut packed = Vec::with_capacity(TEXELS_PER_TILE.min(input.len()));
+        let mut offset = 0;
+        for window in input.chunks(chunks.saturating_mul(TEXELS_PER_TILE)) {
+            let packing = Instant::now();
+            for values in window.chunks(TEXELS_PER_TILE) {
+                check_cancel(cancel)?;
+                packed.clear();
+                packed.extend(values.iter().map(GpuLight::from));
+                queue.write_buffer(&self.lights, offset, bytemuck::cast_slice(&packed));
+                offset = offset.saturating_add(bytes::<GpuLight>(packed.len()));
+            }
+            stats.packing_ms += elapsed_ms(packing);
+            let submit = Instant::now();
             let submission = queue
                 .submit([])
                 .ok_or("GPU post upload submission failed")?;
+            stats.encode_submit_ms += elapsed_ms(submit);
+            stats.upload_submissions = stats.upload_submissions.saturating_add(1);
+            let wait = Instant::now();
             device::wait(device, submission)?;
+            stats.upload_wait_ms += elapsed_ms(wait);
         }
         Ok(())
     }
@@ -496,21 +538,46 @@ impl PostBuffers {
     fn run(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        pipeline: &wgpu::ComputePipeline,
-        group: &wgpu::BindGroup,
+        denoise: (&wgpu::ComputePipeline, &wgpu::BindGroup),
+        recovery: Option<(&wgpu::ComputePipeline, &wgpu::BindGroup)>,
         count: u32,
-    ) -> Result<(), String> {
+        stats: &mut SurfacePostReport,
+    ) -> Result<wgpu::SubmissionIndex, String> {
+        let start = Instant::now();
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        {
+        // Recovery reads the denoised texels. End the first pass before
+        // opening the second, keeping the tile inputs immutable through both.
+        for (pipeline, group) in std::iter::once(denoise).chain(recovery) {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, group, &[]);
             pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
+            stats.dispatches = stats.dispatches.saturating_add(1);
         }
         let submission = queue
             .submit([encoder.finish()])
             .ok_or("GPU postprocess submission failed")?;
-        device::wait(device, submission)
+        stats.encode_submit_ms += elapsed_ms(start);
+        stats.tile_submissions = stats.tile_submissions.saturating_add(1);
+        Ok(submission)
+    }
+
+    fn wait(
+        device: &wgpu::Device,
+        failed: &AtomicBool,
+        submission: wgpu::SubmissionIndex,
+        stats: &mut SurfacePostReport,
+    ) -> Result<(), String> {
+        let wait = Instant::now();
+        device::wait(device, submission)?;
+        stats.tile_wait_ms += elapsed_ms(wait);
+        if failed.load(Ordering::Relaxed) {
+            return Err(format!(
+                "GPU device failed on lightmap post tile {}",
+                stats.tile_submissions
+            ));
+        }
+        Ok(())
     }
 
     fn finish(
