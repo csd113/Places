@@ -1,6 +1,6 @@
 //! Docked authoring chrome; presentation state never enters document history.
 use super::{ACCENT, Action, Hit, INK, MUTED, button, rect, text};
-use crate::editor::{App, construction::Tool, document::ObjectKind};
+use crate::editor::{App, browser::DockLayout, construction::Tool, document::ObjectKind};
 use crate::engine::render::Vertex;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -74,7 +74,7 @@ fn toolbar(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     text(v, "PLACES / EDITOR", 5.0, 4.0, ACCENT, 28);
     let title = app.document.as_ref().map_or_else(
         || "Create or open a project".into(),
-        |d| format!("{} / {}", d.project().manifest().name, d.level_id()),
+        crate::editor::Document::editor_title,
     );
     text(v, &title, 122.0, 4.0, INK, 29);
     let saved_start = v.len();
@@ -93,7 +93,16 @@ fn toolbar(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     );
     anchor_right(app, v.get_mut(saved_start..).unwrap_or_default(), &mut []);
     let open = app.document.is_some();
+    let busy = app.compile.is_some() || app.play.is_some();
     for (x, width, label, action, enabled) in toolbar_actions(app) {
+        if busy
+            && matches!(
+                action,
+                Action::Workspace | Action::Play | Action::PlayOptions
+            )
+        {
+            continue;
+        }
         let first_vertex = v.len();
         let first_hit = hits.len();
         button(v, hits, [x, 16.0, width, 12.0], label, action, enabled);
@@ -105,7 +114,9 @@ fn toolbar(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
             );
         }
     }
-    draw_stop_button(app, v, hits);
+    if busy {
+        draw_stop_button(app, v, hits);
+    }
     button(
         v,
         hits,
@@ -179,31 +190,36 @@ fn toolbar_actions(app: &App) -> [(f32, f32, &'static str, Action, bool); 11] {
 }
 
 fn draw_stop_button(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
-    if app.compile.is_some() || app.play.is_some() {
-        button(
-            v,
-            hits,
-            [237.0, 16.0, 80.0, 12.0],
-            if app.play.is_some() {
-                "Stop test"
-            } else {
-                "Cancel build"
-            },
-            if app.play.is_some() {
-                Action::Stop
-            } else {
-                Action::Cancel
-            },
-            true,
-        );
-    }
+    let first_vertex = v.len();
+    let first_hit = hits.len();
+    button(
+        v,
+        hits,
+        [237.0, 16.0, 126.0, 12.0],
+        if app.play.is_some() {
+            "Stop test"
+        } else {
+            "Cancel build"
+        },
+        if app.play.is_some() {
+            Action::Stop
+        } else {
+            Action::Cancel
+        },
+        true,
+    );
+    anchor_right(
+        app,
+        v.get_mut(first_vertex..).unwrap_or_default(),
+        hits.get_mut(first_hit..).unwrap_or_default(),
+    );
 }
 
 fn left(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     for (x, width, label, tab) in [
-        (4.0, 27.0, "Build", Tab::Build),
-        (33.0, 30.0, "Assets", Tab::Assets),
-        (65.0, 39.0, "Lighting", Tab::Lighting),
+        (5.0, 24.0, "Build", Tab::Build),
+        (32.0, 28.0, "Assets", Tab::Assets),
+        (63.0, 36.0, "Lighting", Tab::Lighting),
     ] {
         let tab_label = if app.dock.tab == tab {
             label.to_ascii_uppercase()
@@ -228,15 +244,10 @@ fn left(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     if app.compile.is_some() || app.viewport.local_progress().is_some() {
         return;
     }
-    let (scene_top, scene_height) = if app.dock.tab == Tab::Build {
-        (242.0, 10.0)
-    } else {
-        (237.0, 11.0)
-    };
     button(
         v,
         hits,
-        [5.0, scene_top, 45.0, scene_height],
+        DockLayout::pair(239.0, false),
         "Scene >",
         Action::SceneSearch,
         open,
@@ -244,22 +255,9 @@ fn left(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     button(
         v,
         hits,
-        [54.0, scene_top, 45.0, scene_height],
+        DockLayout::pair(239.0, true),
         "Layers >",
         Action::Layers,
-        open,
-    );
-}
-
-fn deck_tool(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, open: bool) {
-    button(
-        v,
-        hits,
-        [54.0, 101.0, 45.0, 11.0],
-        "Deck >",
-        Action::Author(crate::editor::authoring::Command::Open(
-            crate::editor::authoring::Tool::Deck,
-        )),
         open,
     );
 }
@@ -271,42 +269,57 @@ fn primary_tools(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
             text(v, "GEOMETRY", 5.0, 51.0, MUTED, 23);
             for (bounds, label, action) in [
                 (
-                    [5.0, 59.0, 45.0, 11.0],
+                    DockLayout::pair(59.0, false),
                     "Room",
                     Action::Add(ObjectKind::Room),
                 ),
-                ([5.0, 73.0, 94.0, 11.0], "Wall", Action::Place(Tool::Wall)),
-                ([5.0, 87.0, 45.0, 11.0], "Door", Action::Place(Tool::Door)),
-                ([5.0, 101.0, 45.0, 11.0], "Stairs >", Action::StairWizard),
                 (
-                    [5.0, 115.0, 94.0, 11.0],
+                    DockLayout::pair(59.0, true),
+                    "Elevator",
+                    Action::Elevator(crate::editor::elevators::Command::Place),
+                ),
+                (
+                    DockLayout::pair(73.0, false),
+                    "Wall",
+                    Action::Place(Tool::Wall),
+                ),
+                (
+                    DockLayout::pair(73.0, true),
+                    "Railing",
+                    Action::Place(Tool::RailPath),
+                ),
+                (
+                    DockLayout::pair(87.0, false),
+                    "Door",
+                    Action::Place(Tool::Door),
+                ),
+                (DockLayout::pair(87.0, true), "Arches >", Action::Arches),
+                (
+                    DockLayout::pair(101.0, false),
+                    "Stairs >",
+                    Action::StairWizard,
+                ),
+                (
+                    DockLayout::pair(101.0, true),
+                    "Deck >",
+                    Action::Author(crate::editor::authoring::Command::Open(
+                        crate::editor::authoring::Tool::Deck,
+                    )),
+                ),
+                (
+                    DockLayout::row(115.0),
                     "Doorway opening",
                     Action::Place(Tool::Doorway),
                 ),
                 (
-                    [5.0, 129.0, 94.0, 11.0],
+                    DockLayout::row(129.0),
                     "Add escalator",
                     Action::Escalator(crate::editor::escalators::Command::Connect),
                 ),
-                (
-                    [54.0, 59.0, 45.0, 11.0],
-                    "Elevator",
-                    Action::Elevator(crate::editor::elevators::Command::Place),
-                ),
-                ([54.0, 87.0, 45.0, 11.0], "Arches >", Action::Arches),
             ] {
                 button(v, hits, bounds, label, action, open);
             }
             crate::editor::escalators::draw_options(app, v, hits);
-            button(
-                v,
-                hits,
-                [5.0, 171.0, 94.0, 11.0],
-                "Place railing",
-                Action::Place(Tool::RailPath),
-                open,
-            );
-            deck_tool(v, hits, open);
         }
         Tab::Assets => {
             for (x, width, label, catalog) in [

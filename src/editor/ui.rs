@@ -74,6 +74,7 @@ pub(super) enum Action {
     Project,
     ProjectField(super::projects::Field),
     ProjectApply,
+    ProjectInput,
     ProjectEntry,
     ProjectMenuEntryOnly,
     MapCrosshair,
@@ -386,13 +387,18 @@ pub(super) fn button(
             LINE,
         );
     }
+    let inset = if matches!(action, Action::DockTab(_)) {
+        2.0
+    } else {
+        3.0
+    };
     text_px(
         vertices,
         label,
-        x + 3.0,
+        x + inset,
         (height - 7.0).mul_add(0.5, y),
         if active { INK } else { MUTED },
-        width - 6.0,
+        2.0_f32.mul_add(-inset, width),
     );
     if active {
         hits.push(Hit {

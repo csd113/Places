@@ -12,9 +12,9 @@ use super::operation_feedback::{self, Issue, Kind as OperationKind};
 use super::process::{BuildOutcome, CompileJob, PlayJob, PlayOutcome};
 use super::ui::{self, Action, Hit};
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum Pending {
-    New,
+    New(PathBuf, super::document::NewLevel),
     Open,
     Close,
 }
@@ -413,14 +413,6 @@ fn draw_number(
     }
 }
 
-pub(super) fn new_project_path(parent: &Path) -> PathBuf {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    parent.join(format!("untitled-{stamp}"))
-}
-
 impl App {
     pub(super) fn create_project(&mut self, path: &Path) -> Result<(), String> {
         let id = format!(
@@ -442,7 +434,7 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn request(&mut self, pending: Pending, window: &Window) {
+    pub(super) fn request(&mut self, pending: Pending) {
         self.stop_runtime();
         if self.compile.is_some() || self.play.is_some() {
             self.status =
@@ -450,19 +442,32 @@ impl App {
         } else if self.has_unsaved_changes() {
             self.popup = Some(Popup::Unsaved(pending));
         } else {
-            self.perform(pending, window);
+            self.perform(pending);
         }
     }
 
-    pub(super) fn perform(&mut self, pending: Pending, window: &Window) {
+    fn perform(&mut self, pending: Pending) {
         match pending {
             Pending::Close => self.closing = true,
             Pending::Open => self.popup = Some(Popup::Open),
-            Pending::New => self.choose_project_folder(window, true),
+            Pending::New(parent, level) => match self
+                .new_project_parent(&parent)
+                .and_then(|resolved| level.create(&resolved))
+            {
+                Ok(document) => {
+                    self.install_document(document);
+                    self.status = format!("Created {}", level.title);
+                }
+                Err(error) => self.report(Err(error)),
+            },
         }
     }
 
-    pub(super) fn choose_project_folder(&mut self, window: &Window, new: bool) {
+    pub(super) fn choose_project_folder(
+        &mut self,
+        window: &Window,
+        new: Option<super::document::NewLevel>,
+    ) {
         if self.dialog_open {
             return;
         }
@@ -470,6 +475,7 @@ impl App {
         let start = self
             .document
             .as_ref()
+            .filter(|_| new.is_none() || self.package_session.is_none())
             .map(|document| document.root().to_path_buf())
             .or_else(|| paths::user().ok().map(paths::UserPaths::projects));
         sdl3::dialog::show_open_folder_dialog(
@@ -477,7 +483,7 @@ impl App {
             false,
             window,
             Box::new(move |result, _filter| {
-                let _sent = sender.send((super::DialogPurpose::Project(new), result));
+                let _sent = sender.send((super::DialogPurpose::Project(new.clone()), result));
             }),
         );
         self.dialog_open = true;
@@ -510,8 +516,12 @@ impl App {
         choices
     }
 
-    fn confirm_action(&mut self, action: Action, window: &Window) -> Result<(), String> {
-        if let Some(Popup::Unsaved(pending)) = self.popup {
+    fn confirm_action(&mut self, action: Action) -> Result<(), String> {
+        if let Some(Popup::Unsaved(next)) = &self.popup {
+            let pending = next.clone();
+            if let Pending::New(path, level) = &pending {
+                level.check_folder(&self.new_project_parent(path)?)?;
+            }
             if action == Action::ConfirmSave {
                 if self.package_session.is_some() {
                     return self.update_package(Some(pending));
@@ -519,7 +529,7 @@ impl App {
                 self.save()?;
             }
             self.popup = None;
-            self.perform(pending, window);
+            self.perform(pending);
         }
         Ok(())
     }
@@ -680,7 +690,7 @@ impl App {
             }
             return Ok(());
         }
-        if !self.global_action(action, window)? {
+        if !self.global_action(action)? {
             return Err("Unhandled editor command".into());
         }
         Ok(())
@@ -690,7 +700,7 @@ impl App {
         clippy::wildcard_enum_match_arm,
         reason = "Global commands return unrelated contextual commands to the application dispatcher."
     )]
-    fn global_action(&mut self, action: Action, window: &Window) -> Result<bool, String> {
+    fn global_action(&mut self, action: Action) -> Result<bool, String> {
         match action {
             Action::Place(tool) => self.start_placement(tool)?,
             Action::ApplyPlacement => self.apply_path_placement()?,
@@ -708,8 +718,14 @@ impl App {
             Action::BakeLevel(index) => self.build_bake_row(index)?,
             Action::BakeCancel => self.bakes.invalidate(),
             Action::ToggleGpuLightingBakes => self.bake_preferences.toggle()?,
-            Action::New => self.request(Pending::New, window),
-            Action::Open => self.request(Pending::Open, window),
+            Action::New => {
+                self.stop_runtime();
+                if self.compile.is_some() || self.play.is_some() {
+                    return Err("Finish the build or play session before creating a map.".into());
+                }
+                self.open_project_field(super::projects::Field::NewMap);
+            }
+            Action::Open => self.request(Pending::Open),
             Action::Save => {
                 if self.package_session.is_some() {
                     self.update_package(None)?;
@@ -774,7 +790,7 @@ impl App {
             Action::ResetWallSideMaterial => self.assign_wall_side_material(None)?,
             Action::Page(forward) => self.page_library(forward),
             Action::ClosePopup | Action::ConfirmCancel => self.close_popup(),
-            Action::ConfirmSave | Action::ConfirmDiscard => self.confirm_action(action, window)?,
+            Action::ConfirmSave | Action::ConfirmDiscard => self.confirm_action(action)?,
             _ => return Ok(false),
         }
         Ok(true)
@@ -934,10 +950,7 @@ impl App {
                     self.viewport.frame_all();
                 }
             }
-            Action::Grid => {
-                self.view.grid = !self.view.grid;
-                self.viewport.set_grid(self.view.grid);
-            }
+            Action::Grid => self.view.grid = !self.view.grid,
             Action::Mode => {
                 self.view.simple = !self.view.simple;
                 self.status = if self.view.simple {
@@ -1581,7 +1594,7 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn poll_jobs(&mut self, window: &Window) {
+    pub(super) fn poll_jobs(&mut self) {
         if let Some(job) = &mut self.compile {
             if job.cancelling() {
                 self.status = "Cancelling at a safe compiler boundary...".into();
@@ -1600,13 +1613,13 @@ impl App {
             if let Some(outcome) = job.poll() {
                 let output = job.output().to_path_buf();
                 self.compile = None;
-                self.finish_build(outcome, &output, window);
+                self.finish_build(outcome, &output);
             }
         }
         self.poll_player();
     }
 
-    fn finish_build(&mut self, outcome: BuildOutcome, output: &Path, window: &Window) {
+    fn finish_build(&mut self, outcome: BuildOutcome, output: &Path) {
         let project_operation = self.project_operation.take();
         let kind = project_operation.as_ref().map_or_else(
             || {
@@ -1623,7 +1636,7 @@ impl App {
                 self.clear_operation_failure(kind);
                 let lighting = self.bakes.lighting_summary(&report);
                 if let Some(operation) = project_operation {
-                    let result = self.finish_project_operation(operation, output, &report, window);
+                    let result = self.finish_project_operation(operation, output, &report);
                     if result.is_ok() && !lighting.is_empty() {
                         self.status.insert_str(0, &lighting);
                     }

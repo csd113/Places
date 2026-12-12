@@ -222,39 +222,104 @@ impl Browser {
     }
 }
 
-pub(super) fn tile_bounds(offset: usize, compact: bool) -> [f32; 4] {
-    let columns = if compact { 6 } else { 5 };
-    let col = f32::from(u16::try_from(offset.checked_rem(columns).unwrap_or(0)).unwrap_or(0));
-    let row = f32::from(u16::try_from(offset.checked_div(columns).unwrap_or(0)).unwrap_or(0));
-    let (stride, row_stride, height) = if compact {
-        (57.0, 34.0, 26.0)
-    } else {
-        (69.0, 45.0, 36.0)
-    };
-    [
-        col.mul_add(stride, 123.0),
-        row.mul_add(row_stride, 75.0),
-        height * (4.0 / 3.0),
-        height,
-    ]
+pub(super) struct Tile {
+    pub bounds: [f32; 4],
+    pub image: [f32; 4],
+    pub caption: [f32; 4],
 }
 
-pub(super) const fn dock_catalog_top(tab: Tab) -> f32 {
-    match tab {
-        Tab::Build => 182.0,
-        Tab::Assets | Tab::Lighting => 74.0,
+impl Tile {
+    fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        let image_width = height * (4.0 / 3.0);
+        Self {
+            bounds: [x, y, width, height + 11.0],
+            image: [
+                (width - image_width).mul_add(0.5, x),
+                y + 1.0,
+                image_width,
+                height,
+            ],
+            caption: [x + 2.0, y + height + 3.0, width - 4.0, 7.0],
+        }
     }
 }
 
-/// Shared by inline image placement and its visible pointer target.
-pub(super) fn dock_tile_bounds(offset: usize, tab: Tab) -> [f32; 4] {
-    let col = f32::from(u16::try_from(offset.checked_rem(2).unwrap_or(0)).unwrap_or(0));
-    let row = f32::from(u16::try_from(offset.checked_div(2).unwrap_or(0)).unwrap_or(0));
-    let top = match tab {
-        Tab::Build => return [col.mul_add(48.0, 5.0), 205.0, 40.0, 10.0],
-        Tab::Assets | Tab::Lighting => 100.0,
+pub(super) fn tile_bounds(offset: usize, compact: bool) -> Tile {
+    let (columns, stride, row_stride, height) = if compact {
+        (6, 57.0, 34.0, 21.0)
+    } else {
+        (5, 69.0, 46.0, 33.0)
     };
-    [col.mul_add(48.0, 5.0), row.mul_add(40.0, top), 40.0, 30.0]
+    let col = f32::from(u16::try_from(offset.checked_rem(columns).unwrap_or(0)).unwrap_or(0));
+    let row = f32::from(u16::try_from(offset.checked_div(columns).unwrap_or(0)).unwrap_or(0));
+    Tile::new(
+        col.mul_add(stride, 123.0),
+        row.mul_add(row_stride, 75.0),
+        stride - 4.0,
+        height,
+    )
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct DockLayout {
+    pub top: f32,
+    pub compact: bool,
+}
+
+impl DockLayout {
+    pub const fn row(y: f32) -> [f32; 4] {
+        [5.0, y, 94.0, 11.0]
+    }
+
+    pub const fn pair(y: f32, right: bool) -> [f32; 4] {
+        [if right { 54.0 } else { 5.0 }, y, 45.0, 11.0]
+    }
+
+    pub fn tile(self, offset: usize) -> Tile {
+        let row = f32::from(u16::try_from(offset / 2).unwrap_or(0));
+        let top = self.top + 26.0;
+        let height = if self.compact {
+            (210.0 - top).min(30.0)
+        } else {
+            27.0
+        };
+        let [x, y, width, _] = Self::pair(row.mul_add(height + 14.0, top), offset % 2 == 1);
+        Tile::new(x, y, width, height)
+    }
+
+    pub const fn filter(self) -> [f32; 4] {
+        [
+            5.0,
+            self.top + 13.0,
+            if self.compact { 62.0 } else { 94.0 },
+            11.0,
+        ]
+    }
+
+    pub const fn pager(self) -> [[f32; 4]; 3] {
+        if self.compact {
+            [
+                [69.0, self.top + 13.0, 14.0, 11.0],
+                [0.0; 4],
+                [85.0, self.top + 13.0, 14.0, 11.0],
+            ]
+        } else {
+            [
+                [5.0, 223.0, 24.0, 11.0],
+                [31.0, 223.0, 42.0, 11.0],
+                [75.0, 223.0, 24.0, 11.0],
+            ]
+        }
+    }
+
+    const fn bounds(self) -> [f32; 4] {
+        [
+            5.0,
+            self.top,
+            94.0,
+            (if self.compact { 235.0 } else { 234.0 }) - self.top,
+        ]
+    }
 }
 
 pub(super) fn trim_tile_bounds(offset: usize) -> [f32; 4] {
@@ -264,6 +329,16 @@ pub(super) fn trim_tile_bounds(offset: usize) -> [f32; 4] {
 }
 
 impl App {
+    pub(super) const fn dock_layout(&self) -> DockLayout {
+        let compact = matches!(self.dock.tab, Tab::Build);
+        let top = if compact {
+            super::escalators::options_bottom(self) + 3.0
+        } else {
+            72.0
+        };
+        DockLayout { top, compact }
+    }
+
     pub(super) const fn dock_page_size(&self) -> usize {
         match self.dock.tab {
             Tab::Build => 2,
@@ -362,9 +437,9 @@ impl App {
                 let bounds = if trim_picker {
                     trim_tile_bounds(index)
                 } else if modal {
-                    tile_bounds(index, self.browser.compact)
+                    tile_bounds(index, self.browser.compact).image
                 } else {
-                    dock_tile_bounds(index, self.dock.tab)
+                    self.dock_layout().tile(index).image
                 };
                 Some(UiImage {
                     bounds: self.viewport.layout().rect(bounds, modal),
@@ -520,11 +595,10 @@ impl App {
         let over_catalog =
             super::input::ui_point(window, [*mouse_x, *mouse_y]).is_some_and(|point| {
                 if self.popup.is_none() {
-                    let top = dock_catalog_top(self.dock.tab);
                     let [left, upper, width, height] = self
                         .viewport
                         .layout()
-                        .rect([4.0, top, 96.0, 230.0 - top], false);
+                        .rect(self.dock_layout().bounds(), false);
                     self.viewport.layout().left_dock(point)
                         && point[0] >= left
                         && point[0] < left + width

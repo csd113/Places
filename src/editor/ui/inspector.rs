@@ -574,7 +574,7 @@ fn property(
     label: &str,
     setting: Setting,
 ) {
-    text(vertices, label, LEFT, top + 2.0, MUTED, 11);
+    text_px(vertices, label, LEFT, top + 2.0, MUTED, 422.0 - LEFT - 2.0);
     button(
         vertices,
         hits,
@@ -741,7 +741,14 @@ fn scalar(
     } else {
         format!("{label} m")
     };
-    text(vertices, &value_label, LEFT, top + 2.0, MUTED, 11);
+    text_px(
+        vertices,
+        &value_label,
+        LEFT,
+        top + 2.0,
+        MUTED,
+        416.0 - LEFT - 1.0,
+    );
     button(
         vertices,
         hits,

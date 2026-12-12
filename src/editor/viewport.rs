@@ -140,7 +140,6 @@ pub(super) struct Viewport {
     window_size: (u32, u32),
     drag: Drag,
     movement: Vec<Keycode>,
-    show_grid: bool,
     preview_mode: PreviewMode,
     local_preview: LocalPreview,
     uploading: bool,
@@ -204,7 +203,6 @@ impl Viewport {
             window_size: window.size(),
             drag: Drag::Idle,
             movement: Vec::new(),
-            show_grid: true,
             preview_mode: PreviewMode::Inspect,
             local_preview: LocalPreview::Inactive,
             uploading: false,
@@ -388,10 +386,6 @@ impl Viewport {
 
     pub const fn select(&mut self, selected: Option<ObjectId>) {
         self.selected = selected;
-    }
-
-    pub const fn set_grid(&mut self, enabled: bool) {
-        self.show_grid = enabled;
     }
 
     pub const fn target(&self) -> [f32; 3] {
@@ -748,6 +742,7 @@ impl Viewport {
         ui: &mut Vec<Vertex>,
         audio: &mut crate::engine::audio::AudioSystem,
         workspace: Option<[f32; 4]>,
+        grid_floor: Option<f32>,
     ) -> bool {
         let (width, height) = window.size_in_pixels();
         self.size = DrawableSize::new(width, height);
@@ -780,8 +775,8 @@ impl Viewport {
             self.size,
             self.layout.viewport(),
         );
-        if self.show_grid {
-            guides.grid(self.camera.target);
+        if let Some(floor) = grid_floor {
+            guides.grid(&self.camera, floor);
         }
         guides.navigation(
             &self.navigation_coverage,

@@ -66,7 +66,7 @@ use viewport::Viewport;
 use actions::Popup;
 
 enum DialogPurpose {
-    Project(bool),
+    Project(Option<document::NewLevel>),
     MapFile,
     Thumbnail,
 }
@@ -216,16 +216,8 @@ impl App {
         self.status = self.document.as_ref().map_or_else(
             || "Opened project".into(),
             |doc| {
-                doc.recovery_notice().map_or_else(
-                    || {
-                        format!(
-                            "Opened {} / {}",
-                            doc.project().manifest().name,
-                            doc.level_id()
-                        )
-                    },
-                    str::to_owned,
-                )
+                doc.recovery_notice()
+                    .map_or_else(|| format!("Opened {}", doc.editor_title()), str::to_owned)
             },
         );
     }
@@ -378,6 +370,7 @@ impl App {
     fn update_window(&self, window: &sdl3::video::Window, video: &sdl3::VideoSubsystem) {
         let wants_text = (matches!(self.popup, Some(Popup::SceneSearch(_)))
             && self.focused_action() == Some(ui::Action::SceneSearch))
+            || self.focused_action() == Some(ui::Action::ProjectInput)
             || (self.browser_page().is_some() && self.dock.search)
             || matches!(self.popup, Some(Popup::Stairs(_)))
             || matches!(
@@ -391,11 +384,6 @@ impl App {
                             field: _,
                             value: _,
                             touched: _,
-                            error: _
-                        }
-                        | Popup::ProjectText {
-                            field: _,
-                            value: _,
                             error: _
                         }
                         | Popup::ComponentText {
@@ -428,7 +416,7 @@ impl App {
             |d| {
                 format!(
                     "{}{} - Places Editor",
-                    d.project().manifest().name,
+                    d.editor_title(),
                     if d.is_dirty() { " *" } else { "" }
                 )
             },
@@ -456,20 +444,25 @@ impl App {
         self.viewport.set_ui_images(images);
         let workspace = (!self.runtime_active() && !self.runtime_preparing())
             .then(|| self.viewport.layout().viewport());
-        let presented =
-            self.viewport
-                .draw(window, &mut vertices, &mut self.preview_audio, workspace);
+        let grid_floor = (workspace.is_some() && self.view.grid).then(|| self.placement_floor());
+        let presented = self.viewport.draw(
+            window,
+            &mut vertices,
+            &mut self.preview_audio,
+            workspace,
+            grid_floor,
+        );
         if let Some(capture) = &mut self.audio_capture {
             capture.drain(&mut self.preview_audio);
         }
         presented
     }
 
-    fn poll_background(&mut self, window: &sdl3::video::Window) {
+    fn poll_background(&mut self) {
         if !self.runtime_active() {
             self.update_audio_preview();
         }
-        self.poll_jobs(window);
+        self.poll_jobs();
         self.poll_runtime();
         self.bakes.poll();
         self.poll_safety();
@@ -483,10 +476,19 @@ impl App {
                 Ok(paths) => {
                     if let Some(path) = paths.first() {
                         let result = match purpose {
-                            DialogPurpose::Project(true) => {
-                                self.create_project(&actions::new_project_path(path))
+                            DialogPurpose::Project(Some(level)) => {
+                                if let Err(message) = self
+                                    .new_project_parent(path)
+                                    .and_then(|parent| level.check_folder(&parent))
+                                {
+                                    self.project_field_error(projects::Field::NewMap, message)
+                                } else {
+                                    self.popup = None;
+                                    self.request(actions::Pending::New(path.clone(), level));
+                                    Ok(())
+                                }
                             }
-                            DialogPurpose::Project(false) => self.load(path),
+                            DialogPurpose::Project(None) => self.load(path),
                             DialogPurpose::MapFile => self.open_map_file(path.clone()),
                             DialogPurpose::Thumbnail => self
                                 .document
@@ -500,6 +502,7 @@ impl App {
                 }
                 Err(error) => self.report(Err(format!("File picker: {error}"))),
             }
+            self.focus_project_input();
         }
     }
 }
@@ -813,7 +816,7 @@ fn application(options: Options) -> Result<(), String> {
             app.viewport.cancel_navigation();
         }
         app.dialogs();
-        app.poll_background(&window);
+        app.poll_background();
         sync_test_pointer(&sdl, &window, app.runtime_active());
         app.update_window(&window, &video);
         app.viewport.sync_window(&window);

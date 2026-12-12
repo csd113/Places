@@ -62,6 +62,20 @@ impl Drop for PackageSession {
 }
 
 impl App {
+    pub(super) fn new_project_parent(&self, path: &Path) -> Result<PathBuf, String> {
+        let Some(package) = &self.package_session else {
+            return Ok(path.to_path_buf());
+        };
+        let parent = fs::canonicalize(path)
+            .map_err(|error| format!("Cannot resolve the selected folder: {error}"))?;
+        let work = fs::canonicalize(&package.work)
+            .map_err(|error| format!("Cannot verify the temporary package folder: {error}"))?;
+        if parent.starts_with(work) {
+            return Err("Choose a folder outside the temporary package workspace. It is removed when the package closes.".into());
+        }
+        Ok(parent)
+    }
+
     pub(super) fn open_package(&mut self, source: &Path) -> Result<(), String> {
         let package = PackageSession::new(source, &crate::engine::paths::user()?.cache)?;
         self.compile = Some(CompileJob::operation(
@@ -102,7 +116,6 @@ impl App {
         operation: Operation,
         output: &Path,
         report: &BuildReport,
-        window: &sdl3::video::Window,
     ) -> Result<(), String> {
         match operation {
             Operation::Import => self.load(output)?,
@@ -125,7 +138,7 @@ impl App {
                 }
                 self.status = format!("Updated package: {}", output.display());
                 if let Some(next) = then {
-                    self.request(next, window);
+                    self.request(next);
                 }
             }
         }

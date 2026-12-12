@@ -382,6 +382,8 @@ outside that inventory.
 
 ### Editor, import and export
 
+- Name new maps and levels before saving, give asset labels and controls more
+  room, and extend the 3D grid across the visible placement floor (#119).
 - Snap wall faces to room edges and close right-angle joints without changing
   wall thickness. Allow a wall to span adjoining rooms on the same floor and
   stitch compatible wall sections during map compilation (#103).

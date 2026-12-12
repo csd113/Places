@@ -289,12 +289,22 @@ pub(super) fn validate_raw(raw: &Value, expected_id: &str) -> Result<(LevelDef, 
     Ok((level, bytes.len()))
 }
 
-pub(super) fn create_project(path: &Path, id: &str, name: &str) -> Result<(), String> {
+pub(super) fn create_project(
+    path: &Path,
+    id: &str,
+    name: &str,
+    title: Option<&str>,
+) -> Result<(), String> {
+    let relative = format!("levels/{id}.json");
+    let member = title.map_or_else(
+        || serde_json::json!({"id": id, "source": relative}),
+        |display_name| serde_json::json!({"id": id, "source": relative, "display_name": display_name}),
+    );
     let manifest = serde_json::json!({
         "schema": "places-project", "project_format": 1_u32,
         "package_version": "1.0.0",
         "id": id, "name": name, "entry_level": id,
-        "levels": [{"id": id, "source": format!("levels/{id}.json")}]
+        "levels": [member]
     });
     let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|error| error.to_string())?;
     drop(ProjectManifest::from_json(&manifest_bytes)?);

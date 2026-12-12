@@ -134,7 +134,22 @@ inside the editor. Keep `places-map-compiler` beside it for final builds and use
 All tools share installation/user-path resolution and preserve the launch
 directory. `--asset-root`, `PLACES_ASSET_ROOT`, `PLACES_COMPILER`, and
 `PLACES_GAME` support explicit installations. Compiler/game paths are independent.
-**New Map** chooses a parent folder and creates a unique child. **Open Map** lets
+**New Map** (Cmd/Ctrl N) asks for a name, then a parent folder. The editor
+shows the stable ID before you choose the folder. For example, **North Hall**
+creates a new `north_hall` folder with `levels/north_hall.json` and keeps
+**North Hall** as the project name, scene name and menu title. **Project/Export >
+Add level** uses the same name and ID rules inside the open project.
+
+The input starts focused. Tab and Shift Tab move between the field and buttons.
+Enter confirms the field or activates the focused button. Escape or Cancel leaves
+the project unchanged. Use up to 96 printable ASCII characters with at least
+one letter or digit. This matches the editor font and ID limit. Outer spaces
+are trimmed. The ID uses lowercase letters, digits, underscores and hyphens.
+Other permitted characters become underscores. Unsafe filenames, duplicate
+IDs and occupied destinations are refused before saving edits. Changing the
+menu title later leaves the ID and source path intact.
+
+**Open Map** lets
 you choose an existing project folder, a standalone JSON map, or a source-bearing
 package.
 To bake a loose map, choose **Open Map > JSON map or .placesmap** (or
@@ -184,6 +199,10 @@ a new path. The starter contains a six-metre room and a built-in light.
 | Tab / Shift Tab, Enter | Focus next/previous visible control, activate focused control |
 
 Click a value, use Cmd/Ctrl A to clear it, Enter to apply, Esc to cancel.
+The 3D grid has one-metre spacing independent of the snap step. Its height
+follows the placement start, then a selected room floor or wall base, then
+the walkable surface at the camera target, with zero as the fallback. The
+editor clips the grid to the visible workspace and fades distant lines.
 Rooms/walls use minimum-corner coordinates and axis-aligned footprints. Their
 quarter-turn rotation swaps dimensions about the centre and displays zero yaw
 afterwards. Unsafe rotations of profiled/per-face/opening data are refused.
@@ -732,7 +751,7 @@ and [the native stage 6 evidence](https://github.com/csd113/Places/blob/29e12d9a
 
 ## Complete projects and source recovery (stage 7)
 
-`Project/Export >` groups name/author/description, adding a level by stable ID, switching
+`Project/Export >` groups name/author/description, adding a level by name, switching
 the selected level, using it as the entry, attaching a selected-level thumbnail,
 and allowed transition destinations. The existing New Map/Open Map controls remain.
 Metadata changes save current edits first. Level membership/manifest metadata

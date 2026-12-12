@@ -22,6 +22,7 @@ pub(super) enum Field {
     Version,
     Description,
     Thumbnail,
+    NewMap,
     AddLevel,
     Export,
     Import,
@@ -57,6 +58,10 @@ impl Operation {
 }
 
 impl Field {
+    const fn creating(self) -> bool {
+        matches!(self, Self::NewMap | Self::AddLevel)
+    }
+
     fn metadata_key(self) -> Result<&'static str, String> {
         match self {
             Self::Name => Ok("name"),
@@ -65,6 +70,7 @@ impl Field {
             Self::Version => Ok("package_version"),
             Self::Description => Ok("description"),
             Self::Thumbnail
+            | Self::NewMap
             | Self::AddLevel
             | Self::Export
             | Self::Import
@@ -93,6 +99,7 @@ impl Field {
                 .to_string(),
             Self::Transitions => doc.level().transitions.join(", "),
             Self::Thumbnail
+            | Self::NewMap
             | Self::AddLevel
             | Self::Import
             | Self::ImportJson
@@ -110,7 +117,8 @@ impl Field {
             Self::Version => "Package release version (major.minor.patch)",
             Self::Description => "Description",
             Self::Thumbnail => "Selected level thumbnail: existing PNG file path",
-            Self::AddLevel => "New level stable ID (lowercase letters, digits, _ or -)",
+            Self::NewMap => "New map name",
+            Self::AddLevel => "New level name",
             Self::Export => "Export complete project to .placesmap",
             Self::Import => "Recover editable sources from project .placesmap",
             Self::ImportJson => "Import standalone JSON into this project (keeps its stable ID)",
@@ -149,7 +157,19 @@ pub(super) fn draw(app: &App, v: &mut Vec<crate::engine::render::Vertex>, hits: 
     }
     ui::text(
         v,
-        "PROJECT / SOURCES AND DISTRIBUTION",
+        match &app.popup {
+            Some(Popup::ProjectText {
+                field: Field::NewMap,
+                value: _,
+                error: _,
+            }) => "NEW MAP",
+            Some(Popup::ProjectText {
+                field: Field::AddLevel,
+                value: _,
+                error: _,
+            }) => "ADD LEVEL",
+            _ => "PROJECT / SOURCES AND DISTRIBUTION",
+        },
         30.0,
         36.0,
         ui::INK,
@@ -161,7 +181,17 @@ pub(super) fn draw(app: &App, v: &mut Vec<crate::engine::render::Vertex>, hits: 
         error,
     }) = &app.popup
     {
-        draw_text(v, hits, *field, value, error.as_deref());
+        draw_text(
+            v,
+            hits,
+            *field,
+            value,
+            error.as_deref(),
+            app.focused_action() == Some(Action::ProjectInput),
+        );
+        if field.creating() {
+            return;
+        }
     } else {
         draw_project(app, v, hits);
         ui::popup_button(
@@ -238,10 +268,12 @@ fn draw_text(
     field: Field,
     value: &str,
     error: Option<&str>,
+    focused: bool,
 ) {
     ui::text(v, field.label(), 30.0, 60.0, ui::INK, 116);
-    ui::rect(v, [30.0, 78.0, 420.0, 36.0], [0.04, 0.065, 0.08, 1.0]);
-    for (row, line) in value
+    ui::popup_button(v, hits, [30.0, 76.0, 420.0, 40.0], "", Action::ProjectInput);
+    let input = format!("{value}{}", if focused { "|" } else { "" });
+    for (row, line) in input
         .chars()
         .collect::<Vec<_>>()
         .chunks(101)
@@ -261,6 +293,28 @@ fn draw_text(
     }
     if let Some(message) = error {
         operation_feedback::draw_field_error(v, message, [30.0, 122.0], 96, 5);
+    } else if field.creating() {
+        let preview = super::document::NewLevel::parse(value);
+        let message = match preview {
+            Ok(level) => format!("ID: {}", level.id),
+            Err(_) if value.is_empty() => {
+                "Use up to 96 printable ASCII characters, including a letter or number.".into()
+            }
+            Err(problem) => problem,
+        };
+        ui::text(v, &message, 30.0, 124.0, ui::INK, 104);
+        ui::text(
+            v,
+            if field == Field::NewMap {
+                "Enter chooses a parent folder. The new folder uses the ID. Esc cancels."
+            } else {
+                "Enter saves current edits and adds the level. Esc cancels."
+            },
+            30.0,
+            137.0,
+            ui::MUTED,
+            104,
+        );
     } else {
         ui::text(
             v,
@@ -289,7 +343,11 @@ fn draw_text(
         v,
         hits,
         [30.0, 169.0, 100.0, 14.0],
-        if field == Field::Export {
+        if field == Field::NewMap {
+            "Choose parent folder"
+        } else if field == Field::AddLevel {
+            "Add level"
+        } else if field == Field::Export {
             "Export"
         } else {
             "Apply"
@@ -300,8 +358,12 @@ fn draw_text(
         v,
         hits,
         [140.0, 169.0, 100.0, 14.0],
-        "Back",
-        Action::Project,
+        if field.creating() { "Cancel" } else { "Back" },
+        if field == Field::NewMap {
+            Action::ClosePopup
+        } else {
+            Action::Project
+        },
     );
 }
 fn draw_project(app: &App, v: &mut Vec<crate::engine::render::Vertex>, hits: &mut Vec<Hit>) {
@@ -318,7 +380,15 @@ fn draw_project(app: &App, v: &mut Vec<crate::engine::render::Vertex>, hits: &mu
             30.0,
             49.0,
             ui::INK,
-            116,
+            104,
+        );
+        ui::text(
+            v,
+            &format!("ID: {}", doc.level_id()),
+            30.0,
+            58.0,
+            ui::MUTED,
+            104,
         );
         for (row, (label, field)) in [
             ("Name", Field::Name),
@@ -339,7 +409,7 @@ fn draw_project(app: &App, v: &mut Vec<crate::engine::render::Vertex>, hits: &mu
                     30.0,
                     f32::from(u16::try_from(row).unwrap_or(0)).mul_add(13.0, 67.0),
                     190.0,
-                    13.0,
+                    11.0,
                 ],
                 label,
                 if field == Field::Thumbnail {
@@ -403,7 +473,7 @@ fn draw_level(
         v,
         hits,
         [30.0, 159.0, 190.0, 13.0],
-        &format!("Selected: {} / Next >", doc.level_id()),
+        &format!("Next >  Selected: {}", doc.level_title()),
         Action::ProjectSelect(
             doc.level_ids()
                 .position(|id| id == doc.level_id())
@@ -568,7 +638,7 @@ impl App {
         window: &sdl3::video::Window,
     ) -> Result<bool, String> {
         match action {
-            Action::OpenProjectFolder => self.choose_project_folder(window, false),
+            Action::OpenProjectFolder => self.choose_project_folder(window, None),
             Action::OpenMapFile => self.choose_map_file(window)?,
             Action::OpenMapFolder => self.open_selected_map_folder()?,
             Action::Thumbnail => {
@@ -598,7 +668,8 @@ impl App {
             Action::ProjectField(field) => {
                 self.open_project_field(field);
             }
-            Action::ProjectApply => self.apply_project_text()?,
+            Action::ProjectInput => {}
+            Action::ProjectApply => self.apply_project_text(window)?,
             Action::ProjectEntry => {
                 self.save()?;
                 let doc = self.document.as_mut().ok_or("Open a project first")?;
@@ -643,7 +714,7 @@ impl App {
         Ok(true)
     }
 
-    fn open_project_field(&mut self, field: Field) {
+    pub(super) fn open_project_field(&mut self, field: Field) {
         let (value, error) = if field == Field::Export
             && let Some(retry) = &self.export_retry
         {
@@ -663,7 +734,24 @@ impl App {
         });
     }
 
-    fn apply_project_text(&mut self) -> Result<(), String> {
+    pub(super) fn focus_project_input(&mut self) {
+        if matches!(
+            self.popup,
+            Some(Popup::ProjectText {
+                field: _,
+                value: _,
+                error: _
+            })
+        ) {
+            self.ui_focus = ui::build(self)
+                .1
+                .iter()
+                .find(|hit| hit.action == Action::ProjectInput)
+                .map(|hit| hit.id);
+        }
+    }
+
+    fn apply_project_text(&mut self, window: &sdl3::video::Window) -> Result<(), String> {
         let Some(Popup::ProjectText {
             field,
             value,
@@ -673,9 +761,17 @@ impl App {
             return Ok(());
         };
         let (edited_field, edited_value) = (*field, value.clone());
-        let Err(message) = self.apply_project_value(edited_field, &edited_value) else {
+        let Err(message) = self.apply_project_value(edited_field, &edited_value, window) else {
             return Ok(());
         };
+        self.project_field_error(edited_field, message)
+    }
+
+    pub(super) fn project_field_error(
+        &mut self,
+        edited_field: Field,
+        message: String,
+    ) -> Result<(), String> {
         if let Some(Popup::ProjectText {
             field: current,
             value: _,
@@ -685,13 +781,23 @@ impl App {
         {
             crate::engine::logging::warn(&message);
             *error = Some(message);
+            self.ui_focus = None;
             Ok(())
         } else {
             Err(message)
         }
     }
 
-    fn apply_project_value(&mut self, field: Field, value: &str) -> Result<(), String> {
+    fn apply_project_value(
+        &mut self,
+        field: Field,
+        value: &str,
+        window: &sdl3::video::Window,
+    ) -> Result<(), String> {
+        if field == Field::NewMap {
+            self.choose_project_folder(window, Some(super::document::NewLevel::parse(value)?));
+            return Ok(());
+        }
         if field == Field::OpenFilePath {
             return self.open_map_file(PathBuf::from(value));
         }
@@ -725,7 +831,9 @@ impl App {
         if field == Field::Export {
             return self.export_project(Path::new(value));
         }
-        self.save()?;
+        if field != Field::AddLevel {
+            self.save()?;
+        }
         let doc = self.document.as_mut().ok_or("Open a project first")?;
         match field {
             Field::Name
@@ -746,9 +854,11 @@ impl App {
             }
             Field::Thumbnail => doc.attach_thumbnail(Path::new(value))?,
             Field::AddLevel => {
+                doc.validate_assets(&self.catalog)?;
                 doc.add_level(value)?;
                 self.reset_map_selection();
                 self.changed();
+                self.viewport.frame_all();
             }
             Field::ImportJson => {
                 let _imported_id = doc.import_level(Path::new(value))?;
@@ -756,7 +866,8 @@ impl App {
                 self.changed();
                 self.viewport.frame_all();
             }
-            Field::Export
+            Field::NewMap
+            | Field::Export
             | Field::Import
             | Field::Destination
             | Field::OpenFilePath
@@ -798,98 +909,78 @@ impl App {
         clippy::wildcard_enum_match_arm,
         reason = "Only text entry events are consumed by this modal."
     )]
-    pub(super) fn project_text_event(&mut self, event: &Event) -> bool {
+    pub(super) fn project_text_event(
+        &mut self,
+        event: &Event,
+        window: &sdl3::video::Window,
+    ) -> bool {
+        let focused = self.focused_action() == Some(Action::ProjectInput);
         let Some(Popup::ProjectText {
-            field: _,
+            field,
             value,
             error,
         }) = &mut self.popup
         else {
             return false;
         };
-        let mut apply = false;
         match event {
             Event::TextInput {
                 text,
                 timestamp: _,
                 window_id: _,
-            } if value.len().saturating_add(text.len()) <= 4096 => {
-                value.push_str(text);
-                *error = None;
+            } if focused => {
+                append_input(value, error, text);
             }
             Event::KeyDown {
-                keycode: Some(Keycode::Backspace),
-                timestamp: _,
-                window_id: _,
-                scancode: _,
-                keymod: _,
-                repeat: _,
-                which: _,
-                raw: _,
-            } => {
-                let _removed = value.pop();
-                *error = None;
-            }
-            Event::KeyDown {
-                keycode: Some(Keycode::A),
+                keycode: Some(key),
                 keymod,
+                repeat,
                 timestamp: _,
                 window_id: _,
                 scancode: _,
-                repeat: _,
                 which: _,
                 raw: _,
-            } if super::input::command(*keymod) => {
-                value.clear();
-                *error = None;
-            }
-            Event::KeyDown {
-                keycode: Some(Keycode::V),
-                keymod,
-                timestamp: _,
-                window_id: _,
-                scancode: _,
-                repeat: _,
-                which: _,
-                raw: _,
-            } if super::input::command(*keymod) => {
-                if let Ok(context) = sdl3::init()
-                    && let Ok(video) = context.video()
-                    && let Ok(text) = video.clipboard().clipboard_text()
-                    && value.len().saturating_add(text.len()) <= 4096
-                {
-                    value.push_str(&text);
+            } => match *key {
+                Keycode::Tab => return false,
+                Keycode::Escape if !repeat => {
+                    self.popup = (*field != Field::NewMap).then_some(Popup::Project);
+                }
+                _ if !focused => return false,
+                Keycode::Backspace => {
+                    let _removed = value.pop();
                     *error = None;
                 }
-            }
-            Event::KeyDown {
-                keycode: Some(Keycode::Return),
-                repeat: false,
-                timestamp: _,
-                window_id: _,
-                scancode: _,
-                keymod: _,
-                which: _,
-                raw: _,
-            } => apply = true,
-            Event::KeyDown {
-                keycode: Some(Keycode::Escape),
-                timestamp: _,
-                window_id: _,
-                scancode: _,
-                keymod: _,
-                repeat: _,
-                which: _,
-                raw: _,
-            } => self.popup = Some(Popup::Project),
+                Keycode::A if super::input::command(*keymod) => {
+                    value.clear();
+                    *error = None;
+                }
+                Keycode::V if super::input::command(*keymod) => {
+                    if let Ok(context) = sdl3::init()
+                        && let Ok(video) = context.video()
+                        && let Ok(text) = video.clipboard().clipboard_text()
+                    {
+                        append_input(value, error, &text);
+                    }
+                }
+                Keycode::Return if !repeat => {
+                    let result = self.apply_project_text(window);
+                    self.report(result);
+                }
+                _ => {}
+            },
             _ => {}
-        }
-        if apply {
-            let result = self.apply_project_text();
-            self.report(result);
         }
         // Mouse events must still reach visible Apply/Back/Close buttons.
         is_text_event(event)
+    }
+}
+
+fn append_input(value: &mut String, error: &mut Option<String>, text: &str) {
+    if value.len().saturating_add(text.len()) <= 4096 {
+        value.push_str(text);
+        *error = None;
+    } else {
+        *error = Some("Input exceeds 4096 bytes. Paste a shorter value.".into());
     }
 }
 

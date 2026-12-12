@@ -6,7 +6,7 @@ use super::{
 };
 use crate::editor::{
     App,
-    browser::{choice_action, dock_catalog_top, dock_tile_bounds, tile_bounds},
+    browser::{DockLayout, Tile, choice_action, tile_bounds},
     document::ObjectId,
     gameplay_actions::GameplayChoice,
 };
@@ -177,58 +177,12 @@ fn draw_tiles<'a>(
         .skip(page.saturating_mul(page_size))
         .take(page_size)
     {
-        let [x, y, width, height] = tile_bounds(
+        let tile = tile_bounds(
             index.checked_rem(page_size).unwrap_or(0),
             app.browser.compact,
         );
-        popup_button(
-            v,
-            hits,
-            [
-                x,
-                y,
-                if app.browser.compact { 54.0 } else { 64.0 },
-                height + 8.0,
-            ],
-            "",
-            choice_action(choice, index),
-        );
-        if app.browser.image(id).is_none() {
-            text(v, app.browser.feedback(id), x + 2.0, y + 10.0, MUTED, 8);
-        }
-        let chosen = app.asset_catalog().is_some() && app.chosen_asset() == Some(id);
-        let assigned = app.asset_catalog().is_some() && app.asset_assigned(id);
-        if chosen || assigned {
-            let color = if chosen {
-                super::ACCENT
-            } else {
-                [0.37, 0.86, 0.71, 1.0]
-            };
-            for edge in [
-                [x - 1.0, y - 1.0, width + 2.0, 1.0],
-                [x - 1.0, y + height, width + 2.0, 1.0],
-                [x - 1.0, y, 1.0, height],
-                [x + width, y, 1.0, height],
-            ] {
-                rect(v, edge, color);
-            }
-        }
-        let name = app.catalog.get(id).map_or_else(
-            || crate::editor::browser::door_name(id),
-            |e| e.display_name.as_str(),
-        );
-        text(
-            v,
-            name,
-            x,
-            y + height + 1.0,
-            if assigned {
-                [0.37, 0.86, 0.71, 1.0]
-            } else {
-                INK
-            },
-            if app.browser.compact { 13 } else { 16 },
-        );
+        popup_button(v, hits, tile.bounds, "", choice_action(choice, index));
+        draw_tile(app, v, &tile, id);
         if app.focused_action() == Some(choice_action(choice, index)) {
             focused = Some(id.as_str());
         }
@@ -236,10 +190,56 @@ fn draw_tiles<'a>(
     focused
 }
 
-/// Inline catalog tiles occupy the left dock; the modal catalog remains available
-/// for contextual selectors. Both use the same bounded committed-image cache.
+fn draw_tile(app: &App, v: &mut Vec<Vertex>, tile: &Tile, id: &str) {
+    let [x, y, width, height] = tile.image;
+    if app.browser.image(id).is_none() {
+        let label = if app.browser.feedback(id) == "Preview unavailable" {
+            "No image"
+        } else {
+            "Loading"
+        };
+        text_px(
+            v,
+            label,
+            tile.caption[0],
+            (height - 7.0).mul_add(0.5, y),
+            MUTED,
+            tile.caption[2],
+        );
+    }
+    let chosen = app.chosen_asset() == Some(id);
+    let assigned = app.asset_catalog().is_some() && app.asset_assigned(id);
+    let color = if chosen {
+        super::ACCENT
+    } else if assigned {
+        [0.37, 0.86, 0.71, 1.0]
+    } else {
+        INK
+    };
+    if chosen || assigned {
+        for edge in [
+            [x - 0.6, y - 0.6, width + 1.2, 0.6],
+            [x - 0.6, y + height, width + 1.2, 0.6],
+            [x - 0.6, y, 0.6, height],
+            [x + width, y, 0.6, height],
+        ] {
+            rect(v, edge, color);
+        }
+    }
+    let [left, top, available, _] = tile.caption;
+    let name = asset_name(app, id);
+    text_px(
+        v,
+        &format!("{}{name}", if assigned { "* " } else { "" }),
+        left,
+        top,
+        color,
+        available,
+    );
+}
+
 pub(in crate::editor) fn draw_dock(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
-    let top = dock_catalog_top(app.dock.tab);
+    let layout = app.dock_layout();
     let placeholder = match app.dock.catalog {
         Catalog::Materials => "Search materials...",
         Catalog::Models => "Search props...",
@@ -249,108 +249,87 @@ pub(in crate::editor) fn draw_dock(app: &App, v: &mut Vec<Vertex>, hits: &mut Ve
     button(
         v,
         hits,
-        [5.0, top, 90.0, 11.0],
+        DockLayout::row(layout.top),
         &search_label(app, placeholder),
         Action::BrowserSearch,
         true,
     );
+    let filter = layout.filter();
     if app.dock.catalog == Catalog::Doors {
-        text(v, "Built-in door styles", 7.0, top + 16.0, MUTED, 23);
+        text_px(
+            v,
+            "Built-in door styles",
+            filter[0] + 2.0,
+            filter[1] + 2.0,
+            MUTED,
+            filter[2] - 4.0,
+        );
     } else {
         button(
             v,
             hits,
-            [
-                5.0,
-                top + 13.0,
-                if app.dock.tab == Tab::Build {
-                    59.0
-                } else {
-                    90.0
-                },
-                10.0,
-            ],
+            filter,
             app.browser_theme_label(),
             Action::BrowserTheme,
             true,
         );
     }
     let ids = app.dock_choices();
+    if layout.compact {
+        draw_dock_pages(app, v, hits, ids.len(), layout);
+    }
     let focused = draw_dock_tiles(app, v, hits, &ids);
     if ids.is_empty() {
-        let results_y = if app.dock.tab == Tab::Build {
-            205.0
-        } else {
-            top + 36.0
-        };
-        text(v, "No matching assets", 7.0, results_y, INK, 25);
-        text(
-            v,
-            "Clear search to browse",
-            7.0,
-            results_y + 10.0,
-            MUTED,
-            25,
-        );
+        let [x, y, _, _] = layout.tile(0).bounds;
+        text(v, "No matching assets", x, y + 2.0, INK, 23);
+        text(v, "Clear search to browse", x, y + 12.0, MUTED, 23);
     }
-    draw_dock_pages(app, v, hits, &ids, top);
-    draw_dock_actions(app, v, hits);
+    draw_dock_actions(app, v, hits, focused);
+    if !layout.compact {
+        draw_dock_pages(app, v, hits, ids.len(), layout);
+    }
     draw_dock_details(app, v, focused);
 }
 
-fn draw_dock_pages(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, ids: &[String], top: f32) {
-    let page_size = app.dock_page_size();
-    let final_page = ids
-        .len()
-        .saturating_sub(1)
-        .checked_div(page_size)
-        .unwrap_or(0);
-    if app.dock.tab == Tab::Build {
-        button(
+fn draw_dock_pages(
+    app: &App,
+    v: &mut Vec<Vertex>,
+    hits: &mut Vec<Hit>,
+    count: usize,
+    layout: DockLayout,
+) {
+    let pages = count.div_ceil(app.dock_page_size()).max(1);
+    let page = app.dock.page.saturating_add(1);
+    let [prev, [x, y, width, height], next] = layout.pager();
+    button(
+        v,
+        hits,
+        prev,
+        if layout.compact { "<" } else { "Prev" },
+        Action::Page(false),
+        page > 1,
+    );
+    if !layout.compact {
+        let label = format!("{page}/{pages}");
+        let left = (width - crate::game::ui::text_width(&label, 0.5))
+            .max(0.0)
+            .mul_add(0.5, x);
+        text_px(
             v,
-            hits,
-            [66.0, top + 13.0, 13.0, 10.0],
-            "<",
-            Action::Page(false),
-            app.dock.page > 0,
+            &label,
+            left,
+            (height - 7.0).mul_add(0.5, y),
+            MUTED,
+            width,
         );
-        button(
-            v,
-            hits,
-            [82.0, top + 13.0, 13.0, 10.0],
-            ">",
-            Action::Page(true),
-            app.dock.page < final_page,
-        );
-        return;
     }
     button(
         v,
         hits,
-        [5.0, 220.0, 26.0, 10.0],
-        "Prev",
-        Action::Page(false),
-        app.dock.page > 0,
-    );
-    text(
-        v,
-        &format!(
-            "{} / {}",
-            app.dock.page.saturating_add(1),
-            final_page.saturating_add(1)
-        ),
-        35.0,
-        222.0,
-        MUTED,
-        13,
-    );
-    button(
-        v,
-        hits,
-        [65.0, 220.0, 30.0, 10.0],
-        "Next >",
+        next,
+        if layout.compact { ">" } else { "Next" },
         Action::Page(true),
-        app.dock.page < final_page,
+        page < pages,
     );
 }
 
@@ -379,53 +358,16 @@ fn draw_dock_tiles<'a>(
         .take(page_size)
         .enumerate()
     {
-        let [x, y, width, height] = dock_tile_bounds(offset, app.dock.tab);
+        let tile = app.dock_layout().tile(offset);
         button(
             v,
             hits,
-            [x, y, width, height + 7.0],
+            tile.bounds,
             "",
             Action::DockChoose(index),
             app.document.is_some(),
         );
-        if app.browser.image(id).is_none() {
-            text(
-                v,
-                if app.browser.feedback(id) == "Preview unavailable" {
-                    "No image"
-                } else {
-                    "Loading..."
-                },
-                x + 2.0,
-                y + 12.0,
-                MUTED,
-                10,
-            );
-        }
-        let name = app.catalog.get(id).map_or_else(
-            || crate::editor::browser::door_name(id),
-            |entry| entry.display_name.as_str(),
-        );
-        let selected = app.browser.dock_choice(app.dock.catalog) == Some(id);
-        let assigned = app.popup.is_none() && app.asset_assigned(id);
-        if selected {
-            for edge in [
-                [x - 0.6, y - 0.6, width + 1.2, 0.6],
-                [x - 0.6, y + height, width + 1.2, 0.6],
-                [x - 0.6, y, 0.6, height],
-                [x + width, y, 0.6, height],
-            ] {
-                rect(v, edge, super::ACCENT);
-            }
-        }
-        text(
-            v,
-            &format!("{}{name}", if assigned { "* " } else { "" }),
-            x,
-            y + height + 1.0,
-            if selected { super::ACCENT } else { INK },
-            11,
-        );
+        draw_tile(app, v, &tile, id);
         if app.focused_action() == Some(Action::DockChoose(index)) {
             focused = Some(id.as_str());
         }
@@ -485,60 +427,72 @@ fn draw_asset_identity(
     text_px(v, id, x, y + 9.0, MUTED, width);
 }
 
-fn draw_dock_actions(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+fn draw_dock_actions(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, focused: Option<&str>) {
     if app.popup.is_some() {
         return;
     }
     let compact = app.dock.tab == Tab::Build;
-    let operations = app.asset_operations();
-    let chosen = app
-        .chosen_asset()
-        .map_or("Choose an asset", |id| asset_name(app, id));
-    text(v, chosen, 5.0, if compact { 224.0 } else { 179.0 }, INK, 23);
-    let y = if compact { 232.0 } else { 189.0 };
-    let focused_operation = operations
-        .iter()
-        .copied()
-        .find(|operation| app.focused_action() == Some(Action::Asset(*operation)));
-    for (index, (&operation, x)) in operations.iter().zip([5.0, 52.0]).enumerate() {
+    let chosen = app.chosen_asset();
+    if !compact {
+        let label = focused
+            .or(chosen)
+            .map_or("Choose an asset", |id| asset_name(app, id));
+        text_px(
+            v,
+            label,
+            5.0,
+            181.0,
+            if focused.is_some() {
+                super::ACCENT
+            } else {
+                INK
+            },
+            94.0,
+        );
+    }
+    let y = if compact { 224.0 } else { 190.0 };
+    let mut previous = None;
+    for (index, &operation) in app.asset_operations().iter().enumerate() {
         let target = app.asset_target(operation);
+        let bounds = if compact {
+            [5.0, y, 27.0, 11.0]
+        } else {
+            DockLayout::pair(y, index != 0)
+        };
         button(
             v,
             hits,
-            [
-                x,
-                y,
-                if compact { 28.0 } else { 43.0 },
-                if compact { 10.0 } else { 11.0 },
-            ],
+            bounds,
             operation.label(),
             Action::Asset(operation),
             target.is_ok(),
         );
-        let (detail, color) = match &target {
-            Ok(label) => (label.as_str(), INK),
-            Err(reason) => (*reason, MUTED),
+        let (detail, color) = match target {
+            Ok(label) => (label, INK),
+            Err(reason) => (reason.to_owned(), MUTED),
         };
-        if compact && focused_operation.map_or(index != 0, |focused| focused != operation) {
-            // The compact dock has room for one measured detail line. Show
-            // the focused operation's reason rather than overprinting both.
+        if previous.as_ref() == Some(&detail)
+            || (!compact && chosen.is_none() && detail == "Choose an asset")
+        {
             continue;
         }
-        let detail_y = if index == 0 { 202.0 } else { 211.0 };
-        text(
-            v,
-            detail,
-            if compact { 36.0 } else { 5.0 },
-            if compact { y + 2.0 } else { detail_y },
-            color,
-            if compact {
-                15
-            } else if index == 1 && app.dock.catalog == Catalog::Models {
-                14
-            } else {
-                23
-            },
-        );
+        let [left, top, width] = if compact {
+            [35.0, y + 2.0, 64.0]
+        } else if index == 0 {
+            [5.0, 203.0, 94.0]
+        } else {
+            [
+                5.0,
+                213.0,
+                if app.dock.catalog == Catalog::Models {
+                    54.0
+                } else {
+                    94.0
+                },
+            ]
+        };
+        text_px(v, &detail, left, top, color, width);
+        previous = Some(detail);
     }
     if !compact
         && app.dock.catalog == Catalog::Materials
@@ -547,7 +501,7 @@ fn draw_dock_actions(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         button(
             v,
             hits,
-            [52.0, y, 43.0, 11.0],
+            DockLayout::pair(y, true),
             material_surface_label(app),
             Action::MaterialTarget,
             true,
@@ -557,7 +511,7 @@ fn draw_dock_actions(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         button(
             v,
             hits,
-            [62.0, 207.0, 37.0, 11.0],
+            [62.0, 211.0, 37.0, 10.0],
             "Physics",
             Action::OpenPhysicsProp,
             app.document.is_some()
@@ -599,6 +553,15 @@ fn draw_popup_actions(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
             Action::Asset(operation),
             target.is_ok(),
         );
+        if let Err(reason) = target {
+            if summary == reason {
+                continue;
+            }
+            if app.chosen_asset().is_none() {
+                reason.clone_into(&mut summary);
+                continue;
+            }
+        }
         if !summary.is_empty() {
             summary.push_str("  /  ");
         }
