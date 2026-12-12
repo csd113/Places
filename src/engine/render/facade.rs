@@ -81,6 +81,44 @@ pub struct Renderer {
     renderer: WgpuRenderer,
 }
 
+/// A single admitted installation. The exclusive renderer borrow keeps the
+/// device and requested graphics fixed until this world is staged or dropped.
+#[must_use]
+pub struct AdmittedWorld<'a> {
+    renderer: &'a mut WgpuRenderer,
+    loaded: &'a LoadedLevel,
+    build: std::sync::Arc<super::LevelBuild>,
+    assets: crate::engine::props::PropAssets,
+    geometry: PreparedGeometry,
+    plan: super::wgpu::renderer::MapGpuPlan,
+}
+
+impl AdmittedWorld<'_> {
+    /// Stage the admitted geometry and compiler captures before the first GPU step.
+    pub fn install_precompiled(
+        self,
+        characters: CharacterScene,
+        preserve_playback: bool,
+        probes: crate::engine::package::world::ProbeCaptures,
+    ) {
+        self.renderer.install_prepared_precompiled(
+            self.loaded,
+            self.build,
+            self.assets,
+            characters,
+            preserve_playback,
+            probes,
+        );
+        self.renderer.set_prepared_geometry(
+            self.plan,
+            self.geometry.upload,
+            self.geometry.alternate,
+            self.geometry.decals,
+            self.geometry.alternate_decals,
+        );
+    }
+}
+
 /// Decoded catalog-model metadata shared by visual representations and props.
 ///
 /// Bounds are in the model's authored metre scale and include its bind pose.
@@ -272,29 +310,37 @@ impl Renderer {
         self.renderer.check_prepared_atlas(build)
     }
 
-    /// Checks aggregate old/new map admission without mutating either live world.
+    /// Bind the incoming world to its GPU budget and texture plan before staging.
     /// # Errors
     /// Refuses an overlap that exceeds the operating GPU budget.
-    pub fn admit_prepared(
-        &mut self,
-        loaded: &LoadedLevel,
-        build: &std::sync::Arc<super::LevelBuild>,
-        assets: &crate::engine::props::PropAssets,
-        geometry: &PreparedGeometry,
-    ) -> Result<(), crate::engine::resources::MapAdmissionError> {
+    pub fn admit_prepared<'a>(
+        &'a mut self,
+        loaded: &'a LoadedLevel,
+        build: std::sync::Arc<super::LevelBuild>,
+        assets: crate::engine::props::PropAssets,
+        geometry: PreparedGeometry,
+    ) -> Result<AdmittedWorld<'a>, crate::engine::resources::MapAdmissionError> {
         let decals = geometry.decals.geometry_bytes().saturating_add(
             geometry
                 .alternate_decals
                 .as_ref()
                 .map_or(0, super::wgpu::decals::DecalUpload::geometry_bytes),
         );
-        self.renderer.admit_prepared(
+        let plan = self.renderer.admit_prepared(
+            loaded,
+            &build,
+            &assets,
+            geometry.upload.geometry_bytes(),
+            decals,
+        )?;
+        Ok(AdmittedWorld {
+            renderer: &mut self.renderer,
             loaded,
             build,
             assets,
-            geometry.upload.geometry_bytes(),
-            decals,
-        )
+            geometry,
+            plan,
+        })
     }
 
     /// Installs a complete CPU bundle prepared by the loading worker.
@@ -310,42 +356,9 @@ impl Renderer {
             .install_prepared(loaded, build, assets, characters, preserve_playback);
     }
 
-    /// Installs a complete decoded package variant whose reflection probes
-    /// were captured by the compiler.
-    ///
-    /// The player path: packaged probes are uploaded and never baked.
-    pub fn install_prepared_precompiled(
-        &mut self,
-        loaded: &LoadedLevel,
-        build: std::sync::Arc<super::LevelBuild>,
-        assets: crate::engine::props::PropAssets,
-        characters: CharacterScene,
-        preserve_playback: bool,
-        probes: crate::engine::package::world::ProbeCaptures,
-    ) {
-        self.renderer.install_prepared_precompiled(
-            loaded,
-            build,
-            assets,
-            characters,
-            preserve_playback,
-            probes,
-        );
-    }
-
     /// Protect staged item sheets until the atomic gameplay installation publishes them.
     pub fn stage_item_sheets(&mut self) {
         self.renderer.stage_item_sheets();
-    }
-
-    /// Supplies the worker-packed CPU plan before the first GPU step.
-    pub fn set_prepared_geometry(&mut self, geometry: PreparedGeometry) {
-        self.renderer.set_prepared_geometry(
-            geometry.upload,
-            geometry.alternate,
-            geometry.decals,
-            geometry.alternate_decals,
-        );
     }
 
     /// Supplies worker-prepared immutable visibility before staged GPU upload.

@@ -4948,17 +4948,17 @@ impl FrameLoop<'_> {
                     // while the player's selection remains intact. A fresh
                     // level must stage its records with that current selection.
                     self.request_renderer_graphics();
-                    if let Err(error) = self
+                    let admitted = match self
                         .renderer
-                        .admit_prepared(&loaded, &build, &assets, &geometry)
+                        .admit_prepared(&loaded, build, assets, geometry)
                     {
-                        self.recover_from_admission_failure(id, intent, error);
-                        return;
-                    }
-                    self.renderer.install_prepared_precompiled(
-                        &loaded,
-                        build,
-                        assets,
+                        Ok(world) => world,
+                        Err(error) => {
+                            self.recover_from_admission_failure(id, intent, error);
+                            return;
+                        }
+                    };
+                    admitted.install_precompiled(
                         characters,
                         matches!(intent, LoadIntent::Graphics),
                         probes,
@@ -4966,7 +4966,6 @@ impl FrameLoop<'_> {
                     if physical.is_some() {
                         self.renderer.stage_item_sheets();
                     }
-                    self.renderer.set_prepared_geometry(geometry);
                     self.renderer.set_prepared_caustics(caustics);
                     self.renderer.set_prepared_transport(transport.clone());
                     let campaign = self.take_resume_binding();

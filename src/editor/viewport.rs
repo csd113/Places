@@ -630,22 +630,26 @@ impl Viewport {
             self.reject_preview(&error);
             return false;
         }
-        if let Err(error) = self.renderer.admit_prepared(
-            &preview.loaded,
-            &preview.build,
-            &preview.assets,
-            &preview.geometry,
-        ) {
-            self.reject_preview(&error.to_string());
-            return false;
-        }
-        self.testing.pending = preview.test.take().map(Box::new);
+        let mesh = std::sync::Arc::clone(&preview.build.mesh);
         self.renderer
             .set_lightmap_quality(if preview.build.lightmaps.is_some() {
                 LightmapQuality::Full
             } else {
                 LightmapQuality::Off
             });
+        let admitted = match self.renderer.admit_prepared(
+            &preview.loaded,
+            preview.build,
+            preview.assets,
+            preview.geometry,
+        ) {
+            Ok(world) => world,
+            Err(error) => {
+                self.reject_preview(&error.to_string());
+                return false;
+            }
+        };
+        self.testing.pending = preview.test.take().map(Box::new);
         let local_preview = if preview
             .metrics
             .get("local_preview")
@@ -673,22 +677,18 @@ impl Viewport {
                 .collect()
         });
         self.pending_preview = Some(PreviewCommit {
-            mesh: std::sync::Arc::clone(&preview.build.mesh),
+            mesh,
             floor: crate::engine::level::WalkableFloor::from_level(&preview.loaded.level),
             doors: crate::engine::door::Doors::from_level(&preview.loaded.level).colliders(),
             objects,
             local_preview,
         });
         self.upload_samples.clear();
-        self.renderer.install_prepared_precompiled(
-            &preview.loaded,
-            preview.build,
-            preview.assets,
+        admitted.install_precompiled(
             preview.characters,
             false,
             crate::engine::package::world::ProbeCaptures::default(),
         );
-        self.renderer.set_prepared_geometry(preview.geometry);
         self.renderer.set_prepared_caustics(preview.caustics);
         if let Some(metrics) = self.preview_metrics.as_object_mut() {
             drop(metrics.insert("admission_ms".into(), serde_json::json!(admission_ms)));

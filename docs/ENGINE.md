@@ -157,6 +157,13 @@ prepares renderer-neutral geometry, material state, camera data and atmosphere.
 [`src/engine/render/wgpu/`](../src/engine/render/wgpu/) owns the GPU backend.
 Game code talks to the facade, never to wgpu directly.
 
+The player and editor preview use `Renderer::admit_prepared` to check whether a
+prepared world can overlap the displayed one. The returned `AdmittedWorld` owns
+the incoming build, assets, geometry and texture plan and borrows the renderer
+exclusively. Calling `install_precompiled` consumes it, so another device,
+quality setting or load cannot reuse the plan. Staging still accounts for
+retiring resources and dynamic geometry before the new world can replace the old one.
+
 The game, editor viewport and headless compiler reflection capture use Vulkan
 on Windows and Linux and Metal on macOS. Windows presents through native Vulkan.
 wgpu uses system DXGI for display HDR metadata, not for presentation or D3D12
