@@ -103,6 +103,25 @@ map for discovery, and the guest either matches an installed package or receives
 an exact download. The host owns the shared world state; each client owns its
 local player, input, audio and renderer settings.
 
+Guest interaction prompts acknowledge a queued request. Only the host can
+grant a pickup or change the shared state. A failed pickup leaves the guest's
+hands free. On release, the game samples the prop without waiting for the next
+100 ms motion update. The host publishes ownership changes ahead of ordinary
+motion and reserves space for changed lights in each batch.
+
+The game samples level scenes every 50 ms and Horde scenes every 67 ms.
+An interaction can bring the next snapshot forward at most once per 200 ms.
+The [session worker](../src/game/multiplayer/active.rs) forwards the newest
+complete scene and accounts for the 33 ms pose interval when waiting for
+socket activity. These intervals describe scheduling, not network delays.
+During a hitch, an existing avatar holds its last pose until a new sample,
+travel or session teardown. The host still requires fresh poses for aiming.
+
+The [transport](../src/game/multiplayer/transport.rs) polls for writes as
+well as reads when output remains after a bounded step. A new pose can pass
+a queue of host world records at a message boundary. The records keep their
+order, and travel, waves and aimed actions preserve their pose dependencies.
+
 The package carries the authored level, including map locks. A guest does not
 need a separate "map settings" message: it reads the same validated member from
 the transferred package and resolves it against the guest's own saved settings.
