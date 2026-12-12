@@ -3260,6 +3260,7 @@
     {
       "depth": 0.2,
       "height": 4.0,
+      "material": "pool:glazed_wall_01",
       "openings": [
         {
           "height": 2.3,
@@ -3275,6 +3276,7 @@
     {
       "depth": 0.3,
       "height": 4.0,
+      "material": "pool:glazed_wall_01",
       "openings": [
         {
           "height": 2.2,
@@ -3290,6 +3292,7 @@
     {
       "depth": 11.3,
       "height": 4.0,
+      "material": "pool:glazed_wall_01",
       "width": 0.3,
       "x": -0.15,
       "z": -0.15
@@ -3297,6 +3300,7 @@
     {
       "depth": 11.3,
       "height": 4.0,
+      "material": "pool:glazed_wall_01",
       "openings": [
         {
           "height": 2.1,
@@ -3312,6 +3316,7 @@
     {
       "depth": 0.3,
       "height": 3.0,
+      "material": "pool:glazed_wall_01",
       "width": 3.8,
       "x": 15.85,
       "z": 3.85
@@ -3319,6 +3324,7 @@
     {
       "depth": 0.3,
       "height": 3.0,
+      "material": "pool:glazed_wall_01",
       "width": 3.8,
       "x": 15.85,
       "z": 6.25
@@ -3326,6 +3332,7 @@
     {
       "depth": 5.3,
       "height": 3.2,
+      "material": "pool:glazed_wall_01",
       "openings": [
         {
           "height": 2.1,
@@ -3341,6 +3348,7 @@
     {
       "depth": 0.3,
       "height": 3.2,
+      "material": "pool:glazed_wall_01",
       "width": 5.8,
       "x": 19.35,
       "z": 2.25
@@ -3348,6 +3356,7 @@
     {
       "depth": 0.3,
       "height": 3.2,
+      "material": "pool:glazed_wall_01",
       "width": 5.8,
       "x": 19.35,
       "z": 7.25
@@ -3355,6 +3364,7 @@
     {
       "depth": 5.3,
       "height": 3.2,
+      "material": "pool:glazed_wall_01",
       "width": 0.3,
       "x": 24.85,
       "z": 2.25
@@ -3362,7 +3372,7 @@
     {
       "depth": 10.7,
       "height": 4,
-      "material": "core:pool_tile_wall_01",
+      "material": "pool:glazed_wall_01",
       "width": 0.3,
       "x": -0.15,
       "z": 11.15
@@ -3370,7 +3380,7 @@
     {
       "depth": 0.3,
       "height": 4,
-      "material": "core:pool_tile_wall_01",
+      "material": "pool:glazed_wall_01",
       "width": 16.3,
       "x": -0.15,
       "z": 21.85
@@ -3378,7 +3388,7 @@
     {
       "depth": 10.7,
       "height": 4,
-      "material": "core:pool_tile_wall_01",
+      "material": "pool:glazed_wall_01",
       "openings": [
         {
           "height": 2.2,
@@ -3419,7 +3429,7 @@
     {
       "depth": 2.7,
       "height": 4.0,
-      "material": "core:pool_tile_wall_01",
+      "material": "pool:glazed_wall_01",
       "width": 0.2,
       "x": 3.0,
       "y": 0,
@@ -3428,7 +3438,7 @@
     {
       "depth": 2.7,
       "height": 4.0,
-      "material": "core:pool_tile_wall_01",
+      "material": "pool:glazed_wall_01",
       "width": 0.2,
       "x": 0.0,
       "y": 0,
@@ -3437,7 +3447,7 @@
     {
       "depth": 0.2,
       "height": 4.0,
-      "material": "core:pool_tile_wall_01",
+      "material": "pool:glazed_wall_01",
       "width": 2.8,
       "x": 0.2,
       "y": 0,
@@ -3446,7 +3456,7 @@
     {
       "depth": 2.9,
       "height": 0.16,
-      "material": "core:pool_tile_wall_01",
+      "material": "pool:glazed_wall_01",
       "width": 3.2,
       "x": 0.0,
       "y": 4.0,
