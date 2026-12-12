@@ -125,6 +125,8 @@ the application state machine. The engine owns scene validation, collision,
 navigation, entity components and rendering. Its
 [event dispatcher](ENGINE.md#runtime-systems) tracks the source of deferred
 interactions for player and editor feedback.
+The [game's Graphics menu](GAME.md#the-play-loop) reads the selected present
+mode from the renderer to show a VSync fallback.
 
 The Map Compiler prepares source and publishes packages outside the player. It
 selects and requires the native GPU backend by default for

@@ -2712,9 +2712,6 @@ impl FrameLoop<'_> {
                 self.window
                     .set_size(fitted.0, fitted.1)
                     .map_err(|error| error.to_string())?;
-                if was_fullscreen && !self.window.sync() {
-                    return Err("The window did not finish resizing".to_string());
-                }
                 if fitted != requested {
                     self.settings.adopt_window_size(fitted.0, fitted.1);
                 }
@@ -2854,6 +2851,7 @@ impl FrameLoop<'_> {
             let _changed = self.settings.set_window_mode(WindowMode::Windowed);
         }
         self.display_status.mode = mode;
+        self.display_status.present_mode = Some(self.renderer.presentation_mode());
         self.display_status.window_size = window_size;
         self.display_status.active_mode = self.window.display_mode().and_then(display_mode_info);
 

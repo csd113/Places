@@ -189,6 +189,9 @@ outside that inventory.
 
 ### Graphics and settings
 
+- Apply VSync and drawable size changes together before the next frame. Show
+  the active fallback mode in Graphics when VSync is off but Immediate is
+  unavailable.
 - Clip buried portions of flat wall faces and caps, and omit boxes fully
   buried inside walls. Keep authored collision and the visible remainder.
   Leave partial cuts on sloped and curved faces unchanged.
