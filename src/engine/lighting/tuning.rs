@@ -357,7 +357,7 @@ impl FixtureProfile {
 
     /// Actual luminous footprint, separate from the non-emissive body frame.
     ///
-    /// Source taps must lie on the diffuser rather than inside opaque housing.
+    /// The aperture follows the diffuser. Wall sources also clear the housing.
     #[must_use]
     pub const fn emission_shape(self) -> LightShape {
         if let Some((_, shape)) = self.emitter_override {
@@ -423,18 +423,24 @@ impl FixtureProfile {
         }
     }
 
+    /// Leave room between a narrow emitter and a projecting cage. Taps just
+    /// beyond the bars magnify their shadows across the mounting wall.
+    const fn wall_emission_offset(self) -> Option<f32> {
+        let minimum = match self.wall {
+            WallFixture::PoolStrips => 0.111_f32,
+            WallFixture::WarmBulkhead => 0.152_f32,
+            WallFixture::Generic => return None,
+        };
+        let (half_width, _) = self.emission_shape().half_extents();
+        let clearance = (self.half_depth - half_width).max(0.0);
+        Some(minimum.max(self.half_depth + clearance))
+    }
+
     /// Source centre in the same mounting frame as the authored model.
     #[must_use]
     pub fn emission_position(self, mount: [f32; 3], rotation_degrees: f32) -> [f32; 3] {
         let [x, y, z] = mount;
-        let forward = match self.wall {
-            WallFixture::PoolStrips => Some(0.111_f32),
-            // A short source across the oval lens; put its taps just clear of
-            // the delivered cage (Z=0.151 m) so they cannot start inside it.
-            WallFixture::WarmBulkhead => Some(0.152_f32),
-            WallFixture::Generic => None,
-        };
-        if let Some(offset) = forward {
+        if let Some(offset) = self.wall_emission_offset() {
             let (sin, cos) = rotation_degrees.to_radians().sin_cos();
             return [offset.mul_add(sin, x), y, offset.mul_add(cos, z)];
         }
@@ -845,6 +851,11 @@ pub fn model_fingerprint() -> u64 {
         PANEL_BORDER_DEPTH_M,
     ] {
         write(&mut hash, value.to_bits());
+    }
+    for fixture in ["core:pool_light_wall", "maintenance:warm_bulkhead"] {
+        if let Some(offset) = fixture_profile(fixture).wall_emission_offset() {
+            write(&mut hash, offset.to_bits());
+        }
     }
     hash
 }

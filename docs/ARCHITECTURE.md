@@ -97,7 +97,9 @@ A compiled ordinary map is described by
 [`Manifest`](../src/engine/package/manifest.rs). It records the package and
 project identity, release version, automatic Places target, compiler and
 lighting fingerprints, capabilities, content dependencies, archive entries and
-quality variants. The runtime decoder lives in
+quality variants. The lighting fingerprint includes the
+[wall light source offsets](MAP_COMPILER.md#what-a-build-does).
+The runtime decoder lives in
 [`src/engine/package/world.rs`](../src/engine/package/world.rs).
 
 A complete project export is described by

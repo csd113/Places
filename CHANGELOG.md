@@ -360,7 +360,8 @@ outside that inventory.
 - Render only exposed slab side faces where flat floors meet. Rebuild older
   geometry caches for the corrected mesh.
 - Preserve the exact authored angle of wall-mounted warm bulkhead lights
-  through compilation.
+  through compilation. Keep cage shadows close to the fixture on the
+  mounting wall. Rebuild affected maps to update their lighting.
 - Switch the game and map compiler to the new baked lighting system and move
   shared lighting code into the engine’s lighting module. Rebuild affected maps
   with the matching compiler and assets before validating the result in game.
