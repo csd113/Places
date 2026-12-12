@@ -39,6 +39,7 @@ use crate::engine::gltf::{PropModel, PropSubmesh, PropVertex};
 use crate::engine::level::{DoorDef, DoorFrame, DoorKind, door_materials};
 use crate::engine::loader::RawImage;
 use crate::engine::materials::{MaterialAlpha, MaterialEmission, MaterialTable};
+use crate::engine::spatial::Aabb;
 
 /// Frame casing width on the wall face, in metres.
 const FRAME_CASING_M: f32 = 0.07;
@@ -51,6 +52,8 @@ const FRAME_EMBED_M: f32 = 0.002;
 /// sits behind it, exactly like a real door behind a rebate, and the two
 /// surfaces are 4 mm apart rather than coplanar.
 const FRAME_STOP_M: f32 = 0.004;
+/// The commercial stop overlaps the fitting gap behind the restroom panel.
+const RESTROOM_STOP_M: f32 = 0.016;
 /// How far the liner overlaps the wall beyond an opening edge, in metres.
 const FRAME_OVERLAP_M: f32 = 0.03;
 /// Smallest liner depth the build emits, in metres.
@@ -111,6 +114,34 @@ const SAUNA_KNOB_RADIUS_M: f32 = 0.026;
 
 /// Segment count of the round handle and hinge parts.
 const KNOB_SEGMENTS: usize = 12;
+
+const fn frame_stop(width: f32) -> f32 {
+    FRAME_STOP_M.min(width * 0.1)
+}
+
+/// Keep the rotating lighting samples clear of the fixed latch jamb.
+/// In hinge space the largest possible X in either swing is hypot(x, z).
+/// Only sample locations move inward. The slab still interpolates over its
+/// full bounds and the fixed frame remains a separate shadow caster.
+#[must_use]
+pub fn leaf_anchor_bounds(def: &DoorDef, slab: Aabb, air_low: f32, air_high: f32) -> Aabb {
+    let stop = match def.kind {
+        DoorKind::Interior | DoorKind::Sauna => frame_stop(def.width),
+        DoorKind::Restroom => RESTROOM_STOP_M,
+    };
+    let radius = (def.width - stop).max(0.0);
+    // For a very deep or off-centre tunnel, limit the reach into the wall
+    // at the 45-degree diagonal so the latch samples stay on the latch half.
+    let max_z = radius * std::f32::consts::FRAC_1_SQRT_2;
+    let z_lo = air_low.clamp(-max_z, 0.0);
+    let z_hi = air_high.clamp(0.0, max_z);
+    let depth = z_lo.abs().max(z_hi);
+    let max_x = radius.mul_add(radius, -depth * depth).max(0.0).sqrt();
+    Aabb {
+        min: [slab.min[0].clamp(0.0, max_x), slab.min[1], z_lo],
+        max: [slab.max[0].clamp(0.0, max_x), slab.max[1], z_hi],
+    }
+}
 
 /// The models one door draws, plus the textures and alpha contracts their
 /// submeshes reference.
@@ -668,7 +699,7 @@ fn push_frame(builder: &mut MeshBuilder, def: &DoorDef, frame: DoorFrame, tile: 
     // The liner laps this far past each face so a casing always covers its end.
     let z_lo = z0 - FRAME_EMBED_M;
     let z_hi = z1 + FRAME_EMBED_M;
-    let stop = FRAME_STOP_M.min(def.width * 0.1);
+    let stop = frame_stop(def.width);
     let head_stop = FRAME_STOP_M.min(def.height * 0.05);
     let overlap = FRAME_OVERLAP_M;
     // Reveal liner: the two jambs and the head, each reaching into the opening
@@ -788,7 +819,10 @@ fn push_restroom_frame(builder: &mut MeshBuilder, def: &DoorDef, frame: DoorFram
     let stop_far = swing_sign * def.thickness.mul_add(0.5, 0.014);
     let stop_lo = stop_near.min(stop_far);
     let stop_hi = stop_near.max(stop_far);
-    for (lo, hi) in [(-0.025, 0.016), (def.width - 0.016, def.width + 0.025)] {
+    for (lo, hi) in [
+        (-0.025, RESTROOM_STOP_M),
+        (def.width - RESTROOM_STOP_M, def.width + 0.025),
+    ] {
         builder.push_box(
             [lo, -def.y, stop_lo],
             [hi, def.height - 0.012, stop_hi],

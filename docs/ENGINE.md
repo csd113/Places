@@ -199,6 +199,12 @@ score only for the same immutable transport scene, camera position, frustum
 planes and projected footprint. It still ranks the current subjects each frame.
 Reloading clears both caches.
 
+Swinging doors interpolate lighting over the whole slab. The
+[door renderer](../src/engine/render/common/doors.rs) places the latch-side
+samples far enough inward that neither face sweeps through the fixed jamb.
+It limits the samples' depth in unusually deep frames. The frame still casts
+shadows and the physical leaf uses the original hinge and dimensions.
+
 The world device requests up to the adapter's supported count of lightmap
 array layers, bounded by 40 pages × 5 groups × 2 planes. Upload admission
 uses the deduplicated physical plane count and page edge. Texture preparation
