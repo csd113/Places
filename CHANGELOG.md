@@ -121,6 +121,8 @@ and linked reports retain historical implementation and validation details.
 
 ### Environments and props
 
+- Close the gaps where the side trim meets the header on both faces of
+  interior and sauna door frames.
 - Remove the Circular Hot Tub from the asset catalog and editor picker.
   Maps that still reference it need an update before they can be rebuilt.
 - Rebuild the shared 1970s elevator atlas at 2048 px from CC0 wood, terrazzo
