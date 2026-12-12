@@ -1,8 +1,8 @@
 {
   "source_glb_library_file_id": "libfile_fde3_f-a57ab718680081918ead036dd1b8a065_2e37728cdad08191acacf8a0401feb09",
   "source_glb_version": 0,
-  "sha256": "8fbbf1b23c02fed33ab3f3c1b36ff7b1fa685900c6e70f216435e727cb67a1f4",
-  "bytes": 536884,
+  "sha256": "51581a9cbcf2168e747a5b629fef08badee3c73a0c3eec34817927fcbc8dc540",
+  "bytes": 331832,
   "editable_bundle_library_file_id": "libfile_fde3_f-de0c560b4cc88191981fb35a3d7dc2f9_2e37728cdad08191acacf8a0401feb09",
   "editable_bundle_sha256": "f6eb92cddf8b6fcb0249ae101867acfe705a97c986a6d7cbc475afa26b427e53",
   "approved_input_sha256": "755ad2aaf44e9e1fc5ea9bf3230adfd37f10ae5fa6dbf3e687d4033a6a69a068",
@@ -10,7 +10,7 @@
   "joints": 16,
   "pivot": "Approved rig/foot origin retained; catalog envelope is conservative in Z",
   "corrections": "Normalized fitted albedo, ordinary-budget geometry and repaired raised-arm weights; five original motion outputs preserved with rebased keys",
-  "runtime_texture_sha256": "c31fb9941c1ddb5aec59af369c65f131937e6d51d309b60a483cf22d3bd95fad",
+  "runtime_texture_sha256": "5eb34d4f0fb4ae02c082f5d41136c3ed02719cc9386e5cda1655208d3dfaea3f",
   "source_glb_sha256": "d13ccb3fa1c86e132914e9ee549c228e1ff9b055ded6b824bf2886197d4bbb0a",
   "import_normalization": {
     "tool": "tools/entities/normalize_feltling.py",
