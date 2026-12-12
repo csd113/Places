@@ -121,6 +121,9 @@ and linked reports retain historical implementation and validation details.
 
 ### Environments and props
 
+- Replace the Home sofa and armchair with cream upholstery, button-tufted
+  backs, piped cushions and tapered timber feet. Existing placements and
+  collision boxes stay the same. Rebuild maps that use either model.
 - Upgrade Home paint, handrails, sauna wood, counters, shelving, folding
   closet doors and lighting fixtures to 2048 px WebP. Separate the pendant
   and floor lamp emission textures from their colour artwork.
