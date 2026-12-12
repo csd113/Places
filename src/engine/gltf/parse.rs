@@ -105,12 +105,12 @@ fn validate_extensions(json: &serde_json::Value) -> Result<(), GltfError> {
                         "EXT_texture_webp must be declared used and required unless a fallback is supplied",
                     ));
                 }
-                check_source(json, extension, "image/webp")?;
+                check_source(json, extension, &["image/webp"])?;
                 if texture.get("source").is_some() {
-                    check_source(json, texture, "image/png")?;
+                    check_source(json, texture, &["image/png", "image/jpeg"])?;
                 }
             } else {
-                check_source(json, texture, "image/png")?;
+                check_source(json, texture, &["image/png"])?;
             }
         }
     }
@@ -120,15 +120,27 @@ fn validate_extensions(json: &serde_json::Value) -> Result<(), GltfError> {
 fn check_source(
     json: &serde_json::Value,
     texture: &serde_json::Value,
-    mime: &str,
+    allowed: &[&str],
 ) -> Result<(), GltfError> {
     let image = texture
         .get("source")
         .and_then(json_usize)
         .and_then(|source| json.get("images")?.as_array()?.get(source))
-        .ok_or_else(|| GltfError::new(format!("missing or invalid {mime} texture source")))?;
-    if image.get("mimeType").and_then(serde_json::Value::as_str) != Some(mime) {
-        return Err(GltfError::new(format!("expected {mime} texture source")));
+        .ok_or_else(|| {
+            GltfError::new(format!(
+                "missing or invalid {} texture source",
+                allowed.join(" or ")
+            ))
+        })?;
+    if !image
+        .get("mimeType")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|mime| allowed.contains(&mime))
+    {
+        return Err(GltfError::new(format!(
+            "expected {} texture source",
+            allowed.join(" or ")
+        )));
     }
     Ok(())
 }
