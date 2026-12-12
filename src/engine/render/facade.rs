@@ -27,7 +27,7 @@ use crate::engine::level::LevelDef;
 use crate::engine::loader::{LoadedLevel, RawImage};
 use crate::engine::props::PropAssetStats;
 use crate::engine::quality::{AntiAliasing, LightmapQuality, QualityLevel, ReflectionQuality};
-use crate::engine::scene::LocomotionSnapshot;
+use crate::engine::scene::{LocomotionSnapshot, PlayerWave};
 
 /// CPU-only packed world plan. Construction creates no GPU resources; worker
 /// ownership can be cancelled before any part is installed in the renderer.
@@ -1053,14 +1053,9 @@ impl Renderer {
             .set_runtime_character_locomotion(instance_id, locomotion)
     }
 
-    /// Starts an authored runtime one-shot or clears it with `None`.
-    pub(crate) fn set_runtime_character_one_shot(
-        &mut self,
-        instance_id: &str,
-        clip: Option<&str>,
-    ) -> bool {
-        self.renderer
-            .set_runtime_character_one_shot(instance_id, clip)
+    /// Controls the player's right-arm wave independently of locomotion.
+    pub(crate) fn set_player_wave(&mut self, instance_id: &str, request: PlayerWave) -> bool {
+        self.renderer.set_player_wave(instance_id, request)
     }
 
     /// Uses unscaled time for one runtime actor's next animation pass.

@@ -5,8 +5,8 @@ use glam::{Mat4, Quat, Vec3};
 use super::{AppState, Game, player_colour::PlayerColour};
 use crate::engine::{
     physics::ItemWorld,
-    props::TWO_ARM_WAVE,
     render::{RenderCamera, Renderer},
+    scene::PlayerWave,
 };
 
 /// Reserved local visual identity; future held-tool rendering can use its sockets.
@@ -114,7 +114,7 @@ impl MannequinFit {
     }
 
     pub(super) fn wave(renderer: &mut Renderer, id: &str) -> bool {
-        renderer.set_runtime_character_one_shot(id, Some(TWO_ARM_WAVE))
+        renderer.set_player_wave(id, PlayerWave::Start)
     }
 }
 
@@ -140,7 +140,7 @@ impl PlayerModel {
     pub(super) fn cancel_wave(&mut self, renderer: &mut Renderer) {
         self.wave_request = None;
         if self.spawned {
-            let _cancelled = renderer.set_runtime_character_one_shot(PLAYER_MODEL_ID, None);
+            let _cancelled = renderer.set_player_wave(PLAYER_MODEL_ID, PlayerWave::Cancel);
         }
     }
 
