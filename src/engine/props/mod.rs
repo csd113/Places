@@ -297,7 +297,7 @@ impl PropAssets {
                 .any(|pixel| pixel.get(3) != Some(&255))
         {
             return Err(format!(
-                "Character texture `{id}` must be an opaque fitted 1024x1024 PNG"
+                "Character texture `{id}` must be an opaque fitted 1024x1024 image"
             ));
         }
         if self.character_textures.len() >= 128 {

@@ -22,7 +22,7 @@ fn limit(kind: DependencyKind) -> Result<u64, String> {
 }
 
 /// Hash one confined regular installed resource using an 8 KiB buffer and the
-/// same encoded byte limit its GLB/PNG consumer applies, including growth.
+/// same encoded byte limit its model or texture consumer applies, including growth.
 pub fn identity(root: &Path, path: &str, kind: DependencyKind) -> Result<(u64, String), String> {
     if super::normalize_entry_name(path).as_deref() != Some(path) {
         return Err(format!("Unsafe installed dependency path '{path}'"));

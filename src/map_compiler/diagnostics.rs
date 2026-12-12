@@ -162,7 +162,7 @@ fn write_build_identity(
             "normal_texture_index": material.response.normal,
             "emission_mask_texture_index": material.emission.mask
         },
-        "note": "resolved source image metadata; catalog/dependency hashes identify source PNGs; emission is appearance, not transport illumination"
+        "note": "resolved source image metadata; catalog/dependency hashes identify source images; emission is appearance, not transport illumination"
     })).collect::<Vec<_>>();
     dump::write_json(directory, "logical-materials.json", &materials)
 }

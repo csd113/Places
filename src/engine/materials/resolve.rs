@@ -1,6 +1,6 @@
 //! Resolving a level's material ids into the table the renderer binds.
 //!
-//! The chain is: material id -> catalog entry -> logical texture -> PNG bytes
+//! The chain is: material id -> catalog entry -> logical texture -> encoded image bytes
 //! -> decoded image, with the pack's own definitions taking precedence over the
 //! catalog. Failures never panic: they resolve to the diagnostic texture with
 //! the offending ids in the error.
@@ -717,7 +717,7 @@ fn describe_catalog_material(
             tint,
             emission,
             Some(format!(
-                "material `{id}` references texture `{texture_id}`, which has no PNG file in the catalog"
+                "material `{id}` references texture `{texture_id}`, which has no image file in the catalog"
             )),
         )
         .with_grid_metres(grid_scale)
@@ -817,7 +817,7 @@ fn describe_pack_material(
         DEFAULT_TINT,
         MaterialEmission::NONE,
         Some(format!(
-            "pack material `{id}` has no `materials.json` entry and no matching PNG in the pack"
+            "pack material `{id}` has no `materials.json` entry and no matching image in the pack"
         )),
     )
 }
@@ -854,7 +854,7 @@ fn authored_texture(
         return Some(catalog.texture_path(id).map_or_else(
             || AuthoredTexture::Unresolved {
                 error: format!(
-                    "material `{material_id}` {field} `{id}` has no PNG file in the catalog"
+                    "material `{material_id}` {field} `{id}` has no image file in the catalog"
                 ),
             },
             |path| AuthoredTexture::Catalog {
@@ -1046,10 +1046,10 @@ fn resolve_materials_with_budget(
 ) -> Result<MaterialTable, String> {
     let mut table = MaterialTable::logical(level, catalog, pack);
     let missing = Arc::new(missing_texture());
-    // Catalog images are independent PNG files, so decode them ahead of the
+    // Catalog images are independent files, so decode them ahead of the
     // serial pass with a bounded worker pool. The pass below re-reads the same
     // bytes (its content-change contract is unchanged) and finds the decoded
-    // images in the cache instead of paying the PNG cost one material at a
+    // images in the cache instead of paying the decode cost one material at a
     // time.
     if let Some(root) = asset_root {
         let references = catalog_image_references(&table, catalog, pack);
@@ -1232,7 +1232,7 @@ fn decode_albedo(
                 entry.id
             )),
             (_, None) => Err(format!(
-                "material `{}` texture `{key}`: no PNG path in the catalog",
+                "material `{}` texture `{key}`: no image path in the catalog",
                 entry.id
             )),
         },

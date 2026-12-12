@@ -1037,7 +1037,7 @@ pub(crate) fn validate_cached_lighting<R: std::io::Read + std::io::Seek>(
     check_chartless_receivers(mesh_has_receivers || props_have_receivers)
 }
 
-/// Reattaches PNG allocations for compiled material variants. Only semantic
+/// Reattaches texture allocations for compiled material variants. Only semantic
 /// catalog references are resolved here; geometry and lighting stay prepared.
 fn material_variant_textures<R: std::io::Read + std::io::Seek>(
     reader: &mut PackageReader<R>,
@@ -1063,7 +1063,7 @@ fn material_variant_textures<R: std::io::Read + std::io::Seek>(
     let catalog = crate::engine::loader::PropCatalog::load_from_path(&root.join("catalog.json"))
         .ok_or_else(|| "prop material variants require the installed catalog".to_string())?;
     // This secondary lookup needs only override materials. Do not decode all
-    // architecture PNGs again while attaching a few timber/metal sheets.
+    // architecture textures again while attaching a few timber/metal sheets.
     let mut material_level = LevelDef::from_json(
         r#"{"schema":"places-level","format_version":1,"id":"prop_materials","name":"Prop materials","spawn":{"x":0,"z":0}}"#,
     ).map_err(|error| error.to_string())?;

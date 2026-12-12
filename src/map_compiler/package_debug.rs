@@ -37,10 +37,7 @@ fn entry_limit(name: &str) -> u64 {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("navigation"))
     {
         crate::engine::package::MAX_NAVIGATION_BYTES
-    } else if Path::new(name)
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
-    {
+    } else if crate::engine::assets::has_texture_extension(Some(name)) {
         crate::engine::package::MAX_TEXTURE_BYTES
     } else {
         crate::engine::package::MAX_ENTRY_BYTES
