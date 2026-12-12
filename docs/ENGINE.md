@@ -36,9 +36,9 @@ legacy PNG, with the same 32 MiB encoded limit and preallocation dimension check
 It preserves straight RGBA8. Colour is filtered in linear light while normal
 and mask channels stay numeric. A self-contained glTF 2.0 GLB selects the
 `image/webp` buffer view named by [EXT_texture_webp](https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Vendor/EXT_texture_webp/README.md).
-Declare it in `extensionsUsed` and, without a core PNG source, in
+Declare it in `extensionsUsed` and, without a core PNG or JPEG fallback, in
 `extensionsRequired`. A malformed selected image fails decoding even if a
-PNG fallback for older clients exists.
+PNG or JPEG fallback for older clients exists. JPEG-only imports remain unsupported.
 
 Desktop packs can store selected textures or GLBs as byte-exact references to
 `assets/shared/packed/`. The [installed asset reader](../src/engine/assets/installed_storage.rs)
