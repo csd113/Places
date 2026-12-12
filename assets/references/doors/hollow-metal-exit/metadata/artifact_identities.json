@@ -2,13 +2,13 @@
   "files": [
     {
       "path": "runtime/hollow_metal_exit_door_double.glb",
-      "bytes": 115324,
-      "sha256": "d61ac7660d1059ee9f21ac89fdb8106830c8145e4646c7ae2ef311ea831a9c0a"
+      "bytes": 110140,
+      "sha256": "1500de2c9ed49defbf64577132aa561c60a2e870633236a708eae71613c15ebc"
     },
     {
       "path": "runtime/hollow_metal_exit_door_single.glb",
-      "bytes": 72372,
-      "sha256": "1982688f4cfc7e688f27c506c00411134a0993fa7d5a99d25532bae472f2ab48"
+      "bytes": 67200,
+      "sha256": "bdda5602852549e68861d9475f4a4f69b14affa126909854efdd25abfb8fb3aa"
     },
     {
       "path": "source/build_exit_doors.py",
@@ -21,19 +21,19 @@
       "sha256": "63fbb867b30804d4f4bd934b91d4dd4df2f13745354ded2f20656b2c17c7ea04"
     },
     {
-      "path": "source/exit_door_materials_master_1024.png",
-      "bytes": 26717,
-      "sha256": "6be2b021ba11c838d1c79151a483ed7b04fb633a38fedcaae914ae8e54bf4188"
+      "path": "source/exit_door_materials_master_1024.webp",
+      "bytes": 11888,
+      "sha256": "d492b679df117babff896a2b941ece999291dd4acb614b937b50c6195c2313c4"
     },
     {
       "path": "source/hollow_metal_exit_door_double.blend",
-      "bytes": 749808,
-      "sha256": "f1082ed74ad56f23be60891cc80a328e1b5672695e53ea48ce96ff5066223898"
+      "bytes": 744488,
+      "sha256": "244f43aa2f0fe73e698c2627dc659bd69fc8fb0409c76b6b2923676420c84a63"
     },
     {
       "path": "source/hollow_metal_exit_door_single.blend",
-      "bytes": 644968,
-      "sha256": "5c267ef550e07c2b3ad25a52ecefe90ca4f6a9404ff94a7b18880339408f5099"
+      "bytes": 639648,
+      "sha256": "7b7396b8ae7c4ec9cb73f968f3491ba822dd42d75c5fbf5593ac5434425448fb"
     },
     {
       "path": "source/package_preparation.py",
@@ -61,9 +61,9 @@
       "sha256": "aff1513dd593f6f3003dda026b6fca8025ddb9928cffd8ec25fa92e85544dbdd"
     },
     {
-      "path": "textures/exit_door_materials.png",
-      "bytes": 9474,
-      "sha256": "d5414c201a66237fea86876bd38b4c4da8ecbca5a291757efd226ee97ad13c6d"
+      "path": "textures/exit_door_materials.webp",
+      "bytes": 4156,
+      "sha256": "57a28cc318bfd7e2d0fc530a9305cb13d0c327b3b641b55f1c239da3ea9e7585"
     }
   ],
   "unique_runtime_texture_bytes_decoded_rgba8": 262144,

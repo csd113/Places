@@ -29,27 +29,27 @@ Each request used this shared prompt, followed by its subject paragraph:
 > no border. Avoid fine noise, busy small details, futuristic cyberpunk styling,
 > flat emoji icons, childish stick figures.
 
-- `cabinet_racing_side.png`: Subject: a red 1990s sports coupe with large dark
+- `cabinet_racing_side.webp`: Subject: a red 1990s sports coupe with large dark
   tires speeding diagonally toward the viewer along a violet coastal road, a
   sunset of muted amber and hot pink, distant dark seaside palms, sweeping pink
   racing stripes. The chunky red car must be the unmistakable hero, centered
   with room for print cropping.
-- `cabinet_shooter_side.png`: Subject: a chunky blue-grey retro spacecraft in a
+- `cabinet_shooter_side.webp`: Subject: a chunky blue-grey retro spacecraft in a
   dynamic upward diagonal bank, orange thruster trails, distant violet crescent
   planet and a small formation of enemy ships. Deep midnight blue space, cyan
   light on the ship, magenta cosmic mist. The one large ship must be
   unmistakable at tiny texture resolution.
-- `cabinet_action_side.png`: Subject: a tough fictional 1990s street-adventure
+- `cabinet_action_side.webp`: Subject: a tough fictional 1990s street-adventure
   hero in mustard jacket and denim, half body with raised gloved fist, facing
   right; a deep violet nighttime city silhouette and broad warm magenta/orange
   lightning brushstrokes behind. Commercial arcade painted illustration,
   confident bold face and gesture, readable at tiny texture resolution.
-- `cabinet_fighting_side.png`: Subject: two fictional arcade martial artists,
+- `cabinet_fighting_side.webp`: Subject: two fictional arcade martial artists,
   one in red and one in dark cyan-blue, posed facing each other in strong
   full-body fighting stances against a violet and hot-pink painted energy burst.
   Bold muscular silhouettes, cloth belts and stylized illustrated faces,
   classic 1990s fighting-game cabinet print with simple background.
-- `cabinet_scifi_side.png`: Subject: a classic silver 1980s-retro rocket and a
+- `cabinet_scifi_side.webp`: Subject: a classic silver 1980s-retro rocket and a
   helmeted explorer beside it, large lavender crescent planet and blue rings
   behind, restrained mint-cyan highlights and magenta shadow on deep navy.
   Vintage science-fiction arcade painted poster, chunky spacecraft and smooth
@@ -72,7 +72,7 @@ Each request used this shared prompt, followed by its genre paragraph:
 > digits, no logos, no watermarks. Avoid flat minimal vector symbols, childish
 > stick figures, photographic imagery, modern cyberpunk UI.
 
-- `cabinet_racing_screen.png`: Game genre: classic pseudo-3D coastal racing.
+- `cabinet_racing_screen.webp`: Game genre: classic pseudo-3D coastal racing.
   Rear third-person view of one large red sports coupe occupying lower center
   quarter of screen, driving up a curving asphalt road with chunky alternating
   red-white rumble strips; two small opponent cars ahead. Purple mountains,
@@ -81,14 +81,14 @@ Each request used this shared prompt, followed by its genre paragraph:
   of center at the horizon. Sprite/polygon graphics from1996, recognizable car
   tail lights, broad blue rear window, large dark tires. Bright readable road
   and car.
-- `cabinet_shooter_screen.png`: Game genre: vertical scrolling space shooter.
+- `cabinet_shooter_screen.webp`: Game genre: vertical scrolling space shooter.
   Large silver cyan player spacecraft at lower center, three formations of
   distinct red-orange and cyan alien ships across upper-middle screen, broad
   orange laser bolts, one large pink explosion. Dark violet planet surface
   curves through lower-left background and blue-black starfield above. Tiny
   stars sparse. Crisp illustrated sprite graphics from1994; player and enemies
   have visible wings/cockpits and weapon pods, strong small silhouettes.
-- `cabinet_action_screen.png`: Game genre: 1997 side-scrolling urban brawler.
+- `cabinet_action_screen.webp`: Game genre: 1997 side-scrolling urban brawler.
   A mustard-jacket hero with blue jeans at left center and a red-jacket
   opponent at right center, both clearly human detailed pixel sprites in
   fighting stances, not stick figures. Midnight city alley with chunky
@@ -96,7 +96,7 @@ Each request used this shared prompt, followed by its genre paragraph:
   escape silhouette, several windows, wet brick pavement across lower quarter.
   Layered parallax scenery in dark navy/violet. Pixel sprites show heads/hair,
   arms, jacket folds, hands and shoes; warm color highlights.
-- `cabinet_fighting_screen.png`: Game genre: 1998 two-player martial-arts
+- `cabinet_fighting_screen.webp`: Game genre: 1998 two-player martial-arts
   fighting arcade. One red-clothed and one blue-clothed fictional fighter,
   large detailed muscular pixel sprites, facing each other in strong active
   martial arts stances, each occupying one third of image height, feet near
@@ -104,7 +104,7 @@ Each request used this shared prompt, followed by its genre paragraph:
   silhouette, stone lanterns and temple columns, stylized sunset magenta and
   amber bands. Detailed broad sprite shading with sharp square pixels, cloth
   belts and readable arm/leg silhouettes, horizontal arena ground.
-- `cabinet_scifi_screen.png`: Game genre: 1996 first-person sci-fi arcade
+- `cabinet_scifi_screen.webp`: Game genre: 1996 first-person sci-fi arcade
   exploration shooter. Deep perspective metallic space-station corridor with
   strong converging geometric wall and ceiling panels, blue violet ambient
   shades, broad amber/red warning lamp panels, one cyan armored alien soldier

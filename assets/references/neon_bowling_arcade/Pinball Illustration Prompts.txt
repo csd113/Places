@@ -67,10 +67,10 @@ Preserve all other printed illustration, the central gold-orange comet, blue lun
 ----------------------------------------
 
 Final retained opaque RGB inputs (project-relative):
-assets/references/neon_bowling_arcade/illustrations/pinball_cosmic_backglass.png
-assets/references/neon_bowling_arcade/illustrations/pinball_cosmic_playfield.png
-assets/references/neon_bowling_arcade/illustrations/pinball_comet_backglass.png
-assets/references/neon_bowling_arcade/illustrations/pinball_comet_playfield.png
+assets/references/neon_bowling_arcade/illustrations/pinball_cosmic_backglass.webp
+assets/references/neon_bowling_arcade/illustrations/pinball_cosmic_playfield.webp
+assets/references/neon_bowling_arcade/illustrations/pinball_comet_backglass.webp
+assets/references/neon_bowling_arcade/illustrations/pinball_comet_playfield.webp
 
 The backglass inputs are the selected generation results. Each playfield input is the selected cleanup result after removal of misplaced generated bumper medallions. Deterministic offline atlas authoring then places printed landing targets from the existing physical plate dimensions, 11.2-degree pitch and two-pixel UV inset. It also adds exact fictional titles, bonus labels and quiet flipper landing zones. These operations do not alter model geometry, texture UVs, material slots or emission ownership. Original raw generations and discarded variants remain ignored under generated_images/.
 
