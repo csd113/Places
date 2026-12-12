@@ -8,6 +8,63 @@ use std::path::Path;
 
 use crate::engine::level::{LEVEL_FORMAT_VERSION, LEVEL_SCHEMA, LevelDef, MAX_LEVEL_JSON_BYTES};
 
+#[derive(Clone)]
+pub(in crate::editor) struct NewLevel {
+    pub id: String,
+    pub title: String,
+}
+
+impl NewLevel {
+    pub(in crate::editor) fn parse(input: &str) -> Result<Self, String> {
+        if input.bytes().any(|b| !(32..=126).contains(&b)) {
+            return Err(
+                "Use printable ASCII only. The editor font cannot show other characters.".into(),
+            );
+        }
+        let title = input.trim();
+        if title.is_empty() || title.len() > 96 || !title.bytes().any(|b| b.is_ascii_alphanumeric())
+        {
+            return Err("Enter a name of up to 96 characters with a letter or number.".into());
+        }
+        if title.contains('/') || ProjectPath::new(title.into()).is_err() {
+            return Err("Choose a portable name without path separators, reserved filenames or a final dot.".into());
+        }
+        let id = title.to_ascii_lowercase().replace(
+            |c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'),
+            "_",
+        );
+        crate::engine::project::validate_id(&id)?;
+        Ok(Self {
+            id,
+            title: title.into(),
+        })
+    }
+
+    pub(in crate::editor) fn check_folder(&self, parent: &Path) -> Result<(), String> {
+        require_unused(parent, &self.id)
+    }
+
+    pub(in crate::editor) fn create(&self, parent: &Path) -> Result<Document, String> {
+        self.check_folder(parent)?;
+        let path = parent.join(&self.id);
+        persistence::create_project(&path, &self.id, &self.title, Some(&self.title))?;
+        Document::open(&path)
+    }
+}
+
+fn require_unused(parent: &Path, name: &str) -> Result<(), String> {
+    for entry in std::fs::read_dir(parent).map_err(|error| error.to_string())? {
+        let item = entry.map_err(|error| error.to_string())?;
+        if item.file_name().eq_ignore_ascii_case(name) {
+            return Err(format!(
+                "{} already exists. Choose a different name.",
+                item.path().display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 struct StandaloneImport {
     bytes: Vec<u8>,
     level: LevelDef,
@@ -286,24 +343,37 @@ impl Document {
         self.publish_manifest(&manifest)
     }
 
-    /// Creates one new starter level with an explicit stable ID.
+    /// Creates a starter level with a portable ID derived once from its title.
     /// # Errors
     /// Refuses existing files/IDs. A late failure preserves the unlisted source.
-    pub fn add_level(&mut self, id: &str) -> Result<(), String> {
-        self.save_all()?;
+    pub fn add_level(&mut self, name: &str) -> Result<(), String> {
+        let NewLevel { id, title } = NewLevel::parse(name)?;
+        if self
+            .manifest()
+            .levels
+            .iter()
+            .any(|level| level.display_name.trim().eq_ignore_ascii_case(&title))
+        {
+            return Err("A level already has that title. Choose a different name.".into());
+        }
         let mut manifest = self.manifest().clone();
         let source = ProjectPath::new(format!("levels/{id}.json"))?;
         manifest.levels.push(ProjectLevel {
-            id: id.to_owned(),
+            id: id.clone(),
             source: source.clone(),
-            display_name: String::new(),
+            display_name: title.clone(),
             description: String::new(),
             thumbnail: None,
             scripts: Vec::new(),
         });
-        let bytes = persistence::starter_scene_bytes(id, id)?;
+        let bytes = persistence::starter_scene_bytes(&id, &title)?;
+        let size = u64::try_from(bytes.len()).map_err(|error| error.to_string())?;
+        member_publication::check_levels_directory(self.root())?;
+        drop(self.prepare_manifest(&manifest, Some((&source, size)))?);
+        require_unused(&self.root().join("levels"), &format!("{id}.json"))?;
+        self.save_all()?;
         self.publish_member(&manifest, &source, &bytes, None)?;
-        self.select_published_level(id)
+        self.select_published_level(&id)
     }
 
     fn publish_member(
@@ -325,6 +395,9 @@ impl Document {
             Err(error) => return Err(format!("Could not inspect {}: {error}", path.display())),
         }
         let member = manifest.levels.last().ok_or("Missing new project member")?;
+        if imported.is_none() {
+            require_unused(&root.join("levels"), &format!("{}.json", member.id))?;
+        }
         member_publication::stage(&root, &self.manifest_bytes, &manifest_bytes, member, bytes)?;
         let publication = (|| {
             if let Some(level) = imported {

@@ -332,6 +332,41 @@ impl App {
         self.status = status.into();
     }
 
+    pub(super) fn placement_floor(&self) -> f32 {
+        let Some(doc) = &self.document else {
+            return 0.0;
+        };
+        self.placement
+            .as_ref()
+            .and_then(|p| p.start)
+            .map(|s| s[1])
+            .or_else(|| {
+                self.selected.and_then(|id| match id {
+                    ObjectId::Room(i) => doc.level().rooms.get(i).map(|r| r.floor_y),
+                    ObjectId::Wall(i) => doc.level().walls.get(i).map(|w| w.y),
+                    ObjectId::Decal(_)
+                    | ObjectId::Column(_)
+                    | ObjectId::Pillar(_)
+                    | ObjectId::ArcWall(_)
+                    | ObjectId::Prop(_)
+                    | ObjectId::Ramp(_)
+                    | ObjectId::FloorRegion(_)
+                    | ObjectId::Light(_)
+                    | ObjectId::Audio(_)
+                    | ObjectId::Door(_)
+                    | ObjectId::Trigger(_)
+                    | ObjectId::FogRegion(_)
+                    | ObjectId::GroundFog(_)
+                    | ObjectId::SpawnPoint(_) => None,
+                })
+            })
+            .unwrap_or_else(|| {
+                LevelSurfaces::new(doc.level())
+                    .floor_y_at(self.viewport.target()[0], self.viewport.target()[2])
+                    .unwrap_or(0.0)
+            })
+    }
+
     fn placement_position(&mut self, point: [f32; 2]) -> Option<[f32; 3]> {
         if let Some(placement) = &mut self.placement
             && placement.tool == Tool::RailPath
@@ -377,36 +412,7 @@ impl App {
             return Some(self.viewport.target());
         }
         let doc = self.document.as_ref()?;
-        let floor = self
-            .placement
-            .as_ref()
-            .and_then(|p| p.start)
-            .map(|s| s[1])
-            .or_else(|| {
-                self.selected.and_then(|id| match id {
-                    ObjectId::Room(i) => doc.level().rooms.get(i).map(|r| r.floor_y),
-                    ObjectId::Wall(i) => doc.level().walls.get(i).map(|w| w.y),
-                    ObjectId::Decal(_)
-                    | ObjectId::Column(_)
-                    | ObjectId::Pillar(_)
-                    | ObjectId::ArcWall(_)
-                    | ObjectId::Prop(_)
-                    | ObjectId::Ramp(_)
-                    | ObjectId::FloorRegion(_)
-                    | ObjectId::Light(_)
-                    | ObjectId::Audio(_)
-                    | ObjectId::Door(_)
-                    | ObjectId::Trigger(_)
-                    | ObjectId::FogRegion(_)
-                    | ObjectId::GroundFog(_)
-                    | ObjectId::SpawnPoint(_) => None,
-                })
-            })
-            .unwrap_or_else(|| {
-                LevelSurfaces::new(doc.level())
-                    .floor_y_at(self.viewport.target()[0], self.viewport.target()[2])
-                    .unwrap_or(0.0)
-            });
+        let floor = self.placement_floor();
         let mut at = floor_point(self, point, floor)?;
         if self.view.snap {
             at[0] = (at[0] / self.step).round() * self.step;
