@@ -37,7 +37,7 @@
 //! -------------
 //! ```text
 //! builtin.rs   fixed embedded PNG sheets and their build invariants
-//! image.rs     PNG decode/encode, the diagnostic sheet and the session cache
+//! image.rs     PNG/WebP decode, PNG encode, the diagnostic sheet and the session cache
 //! pack.rs      material definitions carried inside a level pack
 //! resolve.rs   material id -> catalog -> texture -> decoded image
 //! decal.rs     external PNG decal sheets
@@ -54,7 +54,7 @@ pub(crate) mod fixture_sheets;
 mod fluorescence;
 mod ground;
 mod image;
-pub(crate) use image::MAX_ENCODED_IMAGE_BYTES;
+pub(crate) use image::{DecodedBatch, MAX_ENCODED_IMAGE_BYTES, decode_batch, level_decode_workers};
 mod pack;
 mod reflection;
 mod resolve;

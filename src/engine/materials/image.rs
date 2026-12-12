@@ -19,18 +19,60 @@ mod tests;
 /// can otherwise consume memory before the decoded dimension policy runs.
 pub const MAX_ENCODED_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 
-/// Prefetch is optional; leave large catalogs to the serial resolver's resident
-/// byte guard. Ordinary PNGs decode to at most 4 MiB, so workers stage at most
-/// 256 MiB of new pixels before the resolver can charge them to the level.
 const MAX_LEVEL_PREFETCH_IMAGES: usize = 64;
-
-/// Most CPUs one level's catalog-image prefetch may use.
-///
-/// Catalog images are independent files, so decoding a few concurrently hides
-/// most of the decode behind one worker. The cap keeps a level resolve inside
-/// the shared CPU budget: the loading worker is already one thread, and the
-/// main thread is presenting the preparation screen at the same time.
+const MAX_BATCH_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_LEVEL_DECODE_WORKERS: usize = 4;
+
+fn decoded_len(bytes: &[u8]) -> Option<usize> {
+    if bytes.len() > MAX_ENCODED_IMAGE_BYTES {
+        return None;
+    }
+    let (width, height) = if bytes.starts_with(b"RIFF") {
+        image_webp::WebPDecoder::new(Cursor::new(bytes))
+            .ok()?
+            .dimensions()
+    } else {
+        let mut decoder = png::Decoder::new(Cursor::new(bytes));
+        let info = decoder.read_header_info().ok()?;
+        (info.width, info.height)
+    };
+    check_dimensions(width, height, false).ok()?;
+    rgba_byte_len(width, height)
+}
+
+pub type DecodedBatch = HashMap<String, Result<Arc<RawImage>, String>>;
+
+pub fn decode_batch<'a>(
+    inputs: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    workers: usize,
+) -> DecodedBatch {
+    let mut remaining = MAX_BATCH_BYTES;
+    let mut seen = HashSet::new();
+    let mut jobs = Vec::new();
+    for (key, bytes) in inputs {
+        if !seen.insert(key) {
+            continue;
+        }
+        let Some(next) = decoded_len(bytes).and_then(|len| remaining.checked_sub(len)) else {
+            continue;
+        };
+        remaining = next;
+        jobs.push((key, bytes, None));
+        if jobs.len() >= workers.min(MAX_LEVEL_DECODE_WORKERS) {
+            break;
+        }
+    }
+    let budget = crate::engine::resources::current();
+    let reads = crate::engine::assets::reads::current();
+    crate::engine::runtime_work::for_each_mut(&mut jobs, 2, |(_, bytes, result)| {
+        let _asset_scope = crate::engine::assets::reads::enter(reads.clone());
+        let _decode_scope = crate::engine::resources::enter(budget.clone());
+        *result = Some(decode_image(bytes).map(Arc::new));
+    });
+    jobs.into_iter()
+        .filter_map(|(key, _, result)| Some((key.to_owned(), result?)))
+        .collect()
+}
 
 /// Bytes per RGBA texel.
 const RGBA_CHANNELS: usize = 4;
@@ -589,62 +631,33 @@ impl TextureCache {
         if jobs.is_empty() {
             return;
         }
-        let workers = level_decode_workers(jobs.len());
+        let workers = level_decode_workers();
         self.decode_references(root, &jobs, workers);
     }
 
-    /// Decodes `jobs` with exactly `workers` threads (1 = serial reference) and
-    /// inserts the results in job order.
-    ///
-    /// Each worker fills its own map; the parent then inserts every result in
-    /// reference order, so the shared cache never depends on completion order.
     fn decode_references(&mut self, root: &Path, jobs: &[&(String, String)], workers: usize) {
-        if workers <= 1 {
-            for (logical, relative) in jobs {
-                if let Ok(Some((key, image))) =
-                    decode_relative_image(root, logical, relative, &self.images)
-                {
-                    self.insert_prefetched(logical, key, image);
+        for group in jobs.chunks(workers.max(1)) {
+            if crate::engine::resources::checkpoint().is_err() {
+                return;
+            }
+            let inputs: Vec<_> = group
+                .iter()
+                .filter_map(|(logical, relative)| {
+                    let (key, bytes) =
+                        read_relative_image(root, logical, relative, &self.images).ok()??;
+                    Some((logical, key, bytes))
+                })
+                .collect();
+            let mut decoded = decode_batch(
+                inputs
+                    .iter()
+                    .map(|(_, key, bytes)| (key.as_str(), bytes.as_slice())),
+                workers,
+            );
+            for (logical, key, _) in inputs {
+                if let Some(Ok(image)) = decoded.remove(&key) {
+                    self.insert_prefetched(logical, key, Arc::unwrap_or_clone(image));
                 }
-            }
-            return;
-        }
-        let chunk = jobs.len().div_ceil(workers);
-        let mut decoded = HashMap::new();
-        let images = &self.images;
-        let budget = crate::engine::resources::current();
-        let asset_reads = crate::engine::assets::reads::current();
-        std::thread::scope(|scope| {
-            let mut handles = Vec::new();
-            for chunk_jobs in jobs.chunks(chunk) {
-                let task_budget = budget.clone();
-                let task_reads = asset_reads.clone();
-                handles.push(scope.spawn(move || {
-                    let _asset_scope = crate::engine::assets::reads::enter(task_reads);
-                    let _decode_scope = crate::engine::resources::enter(task_budget);
-                    chunk_jobs
-                        .iter()
-                        .map(|(logical, relative)| {
-                            (
-                                logical.as_str(),
-                                decode_relative_image(root, logical, relative, images),
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                }));
-            }
-            for handle in handles {
-                if let Ok(part) = handle.join() {
-                    decoded.extend(part);
-                }
-            }
-        });
-        for (logical, _) in jobs {
-            // A worker that panicked leaves its references out; the serial
-            // resolver decodes them exactly as it would have without a
-            // prefetch.
-            if let Some(Ok(Some((key, image)))) = decoded.remove(logical.as_str()) {
-                self.insert_prefetched(logical, key, image);
             }
         }
     }
@@ -693,33 +706,25 @@ impl TextureCache {
     }
 }
 
-/// Widest useful parallel decode for `jobs` catalog images.
-///
-/// Bounded by the process-wide preparation budget when one is set (the offline
-/// compiler stores its `--workers` there, so `--workers 1` stays serial), then
-/// by [`MAX_LEVEL_DECODE_WORKERS`] and the job count.
-fn level_decode_workers(jobs: usize) -> usize {
-    let budget = crate::engine::perf::prepare_workers().unwrap_or_else(|| {
-        std::thread::available_parallelism()
-            .map_or(1, std::num::NonZeroUsize::get)
-            .saturating_sub(1)
-            .max(1)
-    });
-    jobs.clamp(1, MAX_LEVEL_DECODE_WORKERS).min(budget.max(1))
+pub fn level_decode_workers() -> usize {
+    crate::engine::perf::prepare_workers()
+        .unwrap_or(MAX_LEVEL_DECODE_WORKERS)
+        .clamp(1, MAX_LEVEL_DECODE_WORKERS)
+        .min(crate::engine::runtime_work::global().workers())
 }
 
-/// Reads and decodes one catalog PNG without touching a cache.
+/// Reads one catalog image without mutating the cache.
 ///
 /// Returns the content key [`TextureCache::decode_encoded`] computes for the
 /// same bytes, so the prefetched image is found by whichever resolution call
 /// next reads those bytes. A warm content key returns `None` before decoding:
 /// retaining the pixels is useful only if subsequent levels reuse the decode.
-fn decode_relative_image(
+fn read_relative_image(
     root: &Path,
     logical: &str,
     relative: &str,
     images: &HashMap<String, Arc<RawImage>>,
-) -> Result<Option<(String, RawImage)>, String> {
+) -> Result<Option<(String, Vec<u8>)>, String> {
     let path = root.join(relative);
     let bytes = read_asset_bytes(&path, MAX_ENCODED_IMAGE_BYTES)
         .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
@@ -727,8 +732,7 @@ fn decode_relative_image(
     if images.contains_key(&key) {
         return Ok(None);
     }
-    let image = decode_image(&bytes)?;
-    Ok(Some((key, image)))
+    Ok(Some((key, bytes)))
 }
 
 /// Encoded-content identity shared by CPU decoding and GPU texture lookup.

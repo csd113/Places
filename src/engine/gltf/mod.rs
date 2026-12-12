@@ -434,6 +434,52 @@ impl PropModel {
 /// budgets, or vertex data that is non-finite or outside the documented UV
 /// range.
 pub fn parse_glb(bytes: &[u8]) -> Result<PropModel, GltfError> {
+    parse::parse_glb_with_limits(bytes, 1.01, MAX_PROP_TRIANGLES)?.finish(
+        &mut AtlasCache::new(),
+        &crate::engine::materials::DecodedBatch::new(),
+    )
+}
+
+pub(crate) type AtlasCache = std::collections::HashMap<String, std::sync::Weak<RawImage>>;
+
+pub(crate) struct PendingModel<'a> {
+    model: PropModel,
+    images: Vec<(usize, String, &'a [u8])>,
+}
+
+impl PendingModel<'_> {
+    pub(crate) fn sources(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        self.images
+            .iter()
+            .map(|(_, hash, bytes)| (hash.as_str(), *bytes))
+    }
+
+    pub(crate) fn finish(
+        mut self,
+        cache: &mut AtlasCache,
+        batch: &crate::engine::materials::DecodedBatch,
+    ) -> Result<PropModel, GltfError> {
+        for (index, key, bytes) in self.images {
+            let image = if let Some(shared) = cache.get(&key).and_then(std::sync::Weak::upgrade) {
+                shared
+            } else {
+                let decoded = batch
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or_else(|| crate::engine::materials::decode_image(bytes).map(Arc::new))
+                    .map_err(|error| {
+                        GltfError::new(format!("invalid embedded image {index}: {error}"))
+                    })?;
+                drop(cache.insert(key, Arc::downgrade(&decoded)));
+                decoded
+            };
+            self.model.textures.push(image);
+        }
+        Ok(self.model)
+    }
+}
+
+pub(crate) fn prepare_glb(bytes: &[u8]) -> Result<PendingModel<'_>, GltfError> {
     parse::parse_glb_with_limits(bytes, 1.01, MAX_PROP_TRIANGLES)
 }
 
@@ -441,7 +487,7 @@ pub(in crate::engine) use parse::parse_animation_supplement;
 
 /// Hash-verified delivered cloths retain a small fitted-sheet overscan. The
 /// normal import contract remains strict; all model samplers clamp to the edge.
-pub(crate) fn parse_glb_with_clamped_overscan(bytes: &[u8]) -> Result<PropModel, GltfError> {
+pub(crate) fn parse_glb_with_clamped_overscan(bytes: &[u8]) -> Result<PendingModel<'_>, GltfError> {
     parse::parse_glb_with_limits(bytes, 1.05, MAX_PROP_TRIANGLES)
 }
 
@@ -456,7 +502,7 @@ pub(crate) const MAX_REVIEWED_PROP_TRIANGLES: usize = MAX_PROP_TRIANGLES;
 pub(crate) fn parse_glb_with_reviewed_triangle_budget(
     bytes: &[u8],
     triangle_limit: usize,
-) -> Result<PropModel, GltfError> {
+) -> Result<PendingModel<'_>, GltfError> {
     if !(1..=MAX_REVIEWED_PROP_TRIANGLES).contains(&triangle_limit) {
         return Err(GltfError::new(
             "reviewed triangle limit is outside its bounded profile",

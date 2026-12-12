@@ -1,7 +1,7 @@
 //! Scene traversal and assembly of drawable model geometry.
 
+use super::PendingModel;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use glam::{Mat4, Quat, Vec3};
 
@@ -18,7 +18,6 @@ use crate::engine::level::{
     MAX_PROP_MORPH_TARGETS, MAX_PROP_MORPH_TARGETS_PER_MODEL, MAX_PROP_PRIMITIVES,
     MAX_PROP_VERTICES,
 };
-use crate::engine::materials::RawImage;
 
 mod material;
 mod skinning;
@@ -43,13 +42,13 @@ const MAX_NODE_DEPTH: usize = 64;
 /// unbounded work.
 const MAX_NODE_VISITS: usize = 4_096;
 
-pub(super) fn decode_model(
+pub(super) fn decode_model<'a>(
     json: &serde_json::Value,
-    binary: &[u8],
+    binary: &'a [u8],
     materials: usize,
     uv_max: f32,
     triangle_limit: usize,
-) -> Result<PropModel, GltfError> {
+) -> Result<PendingModel<'a>, GltfError> {
     let mut doc = Doc::new(json, binary, materials, triangle_limit)?;
     for root in scene_roots(json)? {
         doc.traverse_node(root, Mat4::IDENTITY, &mut Vec::new())?;
@@ -66,10 +65,19 @@ pub(super) fn decode_model(
         doc.weights = Vec::new();
     }
     let nodes = doc.rig.as_ref().map_or_default(|rig| rig.nodes.clone());
-    Ok(PropModel {
+    let mut images = Vec::with_capacity(doc.textures.len());
+    for (index, view) in doc.textures {
+        let bytes = super::accessor::buffer_view(json, binary, view, "image")?;
+        images.push((
+            index,
+            crate::engine::package::hash::sha256_hex(bytes),
+            bytes,
+        ));
+    }
+    let model = PropModel {
         vertices: doc.vertices,
         indices: doc.indices,
-        textures: doc.textures,
+        textures: Vec::with_capacity(images.len()),
         submeshes: doc.submeshes,
         triangles,
         materials,
@@ -81,7 +89,8 @@ pub(super) fn decode_model(
         mesh_morph_ranges: doc.mesh_morph_ranges,
         animations,
         nodes,
-    })
+    };
+    Ok(PendingModel { model, images })
 }
 
 /// Indices of the nodes a scene walk starts from.
@@ -176,7 +185,7 @@ struct Doc<'a> {
     vertices: Vec<PropVertex>,
     indices: Vec<u16>,
     submeshes: Vec<PropSubmesh>,
-    textures: Vec<Arc<RawImage>>,
+    textures: Vec<(usize, usize)>,
     /// glTF image index -> index in `textures`, in first-use order.
     texture_of_image: HashMap<usize, u16>,
     primitives_seen: usize,
