@@ -1621,8 +1621,12 @@ impl App {
         match outcome {
             BuildOutcome::Succeeded(report) => {
                 self.clear_operation_failure(kind);
+                let lighting = self.bakes.lighting_summary(&report);
                 if let Some(operation) = project_operation {
                     let result = self.finish_project_operation(operation, output, &report, window);
+                    if result.is_ok() && !lighting.is_empty() {
+                        self.status.insert_str(0, &lighting);
+                    }
                     if let Err(error) = &result {
                         self.retain_operation_failure(
                             kind,
@@ -1632,18 +1636,12 @@ impl App {
                     self.report(result);
                 } else {
                     self.status = format!(
-                        "Built {} ({} bytes).{} {}",
+                        "{lighting}Built {} ({} bytes). {}",
                         output.file_name().map_or_else(
                             || output.display().to_string(),
                             |name| name.to_string_lossy().into_owned()
                         ),
                         report.bytes,
-                        report
-                            .full_bake_backend()
-                            .map_or_else(String::new, |backend| format!(
-                                " Full lighting ({}).",
-                                backend.label()
-                            )),
                         report.warnings.join("; ")
                     );
                     if let Some(intent) = self.pending_play.take() {

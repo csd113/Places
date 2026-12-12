@@ -65,6 +65,7 @@ pub(super) fn prefilter(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     probes: &[ProbeCube],
+    cached: &std::sync::OnceLock<wgpu::ComputePipeline>,
 ) -> Result<PrefilteredProbes, String> {
     if std::env::var("PLACES_BAKE_RTX_TEST_FAILURE").as_deref() == Ok("prefilter") {
         return Err("injected RTX reflection prefilter failure".into());
@@ -83,8 +84,14 @@ pub(super) fn prefilter(
         ));
     }
     let mut timer = crate::engine::perf::loading::StageTimer::new("compiler-probe-prefilter");
-    let pipeline = pipeline(device)?;
-    timer.step("pipeline");
+    let pipeline = if let Some(existing) = cached.get() {
+        timer.step("pipeline-reuse");
+        existing
+    } else {
+        let created = pipeline(device)?;
+        timer.step("pipeline-create");
+        cached.get_or_init(|| created)
+    };
     let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let execution = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -108,7 +115,7 @@ pub(super) fn prefilter(
     encode(
         device,
         &mut encoder,
-        &pipeline,
+        pipeline,
         &output,
         &coverage,
         probes,

@@ -107,6 +107,7 @@ pub struct CompileJob {
     diagnostics: String,
     finished: bool,
     retain_receipt: bool,
+    lighting_selection: Option<String>,
     scope: String,
     started: std::time::Instant,
 }
@@ -176,6 +177,7 @@ impl CompileJob {
             diagnostics: String::new(),
             finished: false,
             retain_receipt: operation == "export-project",
+            lighting_selection: preferences.map(Preferences::selection),
             scope: match operation {
                 "export-project" if expected_index.is_some() => {
                     "Update opened .placesmap / each level in turn"
@@ -245,6 +247,7 @@ impl CompileJob {
             diagnostics: String::new(),
             finished: false,
             retain_receipt: true,
+            lighting_selection: preferences.map(Preferences::selection),
             scope: format!("Current level: {level} / other level outputs kept"),
             started: std::time::Instant::now(),
         })
@@ -294,13 +297,28 @@ impl CompileJob {
         self.progress.clone_from(&capture.progress);
         self.diagnostics.clone_from(&capture.diagnostics);
         let cancelling = self.cancelling();
-        let result = match polled {
+        let mut result = match polled {
             Ok(None) => return None,
             Ok(Some(status)) => {
                 completed_build(status.success(), &self.output, &capture, cancelling)
             }
             Err(error) => BuildOutcome::Unconfirmed { error, cancelling },
         };
+        if let Some(progress) = &self.progress
+            && let BuildOutcome::Failed(error)
+            | BuildOutcome::Unconfirmed {
+                error,
+                cancelling: _,
+            } = &mut result
+        {
+            error.insert_str(
+                0,
+                &format!(
+                    "Last progress on {} / {} {}\n",
+                    progress.source, progress.variant, progress.stage
+                ),
+            );
+        }
         self.finished = true;
         if self.retain_receipt
             && let Err(error) = self.write_receipt(&result)
@@ -329,6 +347,7 @@ impl CompileJob {
             "status": status,
             "output": self.output,
             "scope": self.scope,
+            "lighting_selection": self.lighting_selection,
             "last_progress": self.progress,
             "report": report,
             "message": message,
