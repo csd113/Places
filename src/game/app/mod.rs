@@ -1731,6 +1731,7 @@ impl FrameLoop<'_> {
             return;
         }
         if self.game.try_horde_purchase(index) {
+            self.multiplayer.publish_action();
             self.trace_world("horde_purchase");
             return;
         }
@@ -1749,6 +1750,9 @@ impl FrameLoop<'_> {
             self.subtitles
                 .push("Interact".into(), &["Busy. Try again in a moment.".into()]);
             return;
+        }
+        if report.actions_run > 0 {
+            self.multiplayer.publish_action();
         }
         if let Some(lift) = guest_lift
             && report.actions_run > 0
@@ -5947,6 +5951,29 @@ impl FrameLoop<'_> {
         true
     }
 
+    fn append_interaction_hint(&mut self) {
+        if let Some(notice) = self.multiplayer.world.request_notice()
+            && !matches!(
+                self.items.target,
+                Some(item_runtime::InteractionTarget::RepairBoard(_))
+            )
+            && self
+                .items
+                .release_hint(self.settings.developer_console)
+                .is_none()
+        {
+            ui::append_interaction_prompt(self.ui_scratch, notice);
+        } else if self.items.hand_visible() {
+            if let Some(item_runtime::InteractionTarget::World { index, distance: _ }) =
+                self.items.target
+                && let Some(prompt) = self.game.interaction_prompt(index)
+            {
+                ui::append_interaction_prompt(self.ui_scratch, prompt);
+            }
+            ui::append_interaction_hint(self.ui_scratch, &self.settings.bindings.interact);
+        }
+    }
+
     fn append_play_labels(
         &mut self,
         drawable: DrawableSize,
@@ -5983,7 +6010,6 @@ impl FrameLoop<'_> {
         if self.crosshair_visible() {
             ui::append_crosshair(self.ui_scratch, drawable);
         }
-        let item_hint = self.items.hand_visible();
         world_labels::append_world_labels_with_hint(
             self.ui_scratch,
             self.game,
@@ -5993,15 +6019,7 @@ impl FrameLoop<'_> {
             &self.settings.bindings.interact,
         );
         let hand_start = self.ui_scratch.len();
-        if item_hint {
-            if let Some(item_runtime::InteractionTarget::World { index, distance: _ }) =
-                self.items.target
-                && let Some(prompt) = self.game.interaction_prompt(index)
-            {
-                ui::append_interaction_prompt(self.ui_scratch, prompt);
-            }
-            ui::append_interaction_hint(self.ui_scratch, &self.settings.bindings.interact);
-        }
+        self.append_interaction_hint();
         if self.subtitles.active() {
             for vertex in self.ui_scratch.iter_mut().skip(hand_start) {
                 vertex.pos[1] -= 48.0;

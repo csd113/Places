@@ -16,7 +16,6 @@ use std::time::{Duration, Instant};
 const HEARTBEAT: Duration = Duration::from_secs(2);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(12);
 const POSE_INTERVAL: Duration = Duration::from_millis(33);
-const SCENE_INTERVAL: Duration = Duration::from_millis(50);
 const WORLD_INTERVAL: Duration = Duration::from_millis(30);
 // Link metadata is prepared while the visit settles. A travel command waits
 // only this long for exact-revision metadata before the session fails clearly.
@@ -162,9 +161,23 @@ impl Worker {
                 ping = Instant::now();
             }
             connection.flush_active()?;
-            let deadline = contact
+            let mut deadline = contact
                 .checked_add(IDLE_TIMEOUT)
                 .ok_or("The multiplayer idle deadline overflowed")?;
+            // A 16 ms socket poll can otherwise turn the 33 ms pose interval
+            // into three whole polls. Once due, an empty slot waits normally.
+            let now = Instant::now();
+            for due in [
+                game.last_pose.checked_add(POSE_INTERVAL),
+                game.last_world.checked_add(WORLD_INTERVAL),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if due > now {
+                    deadline = deadline.min(due);
+                }
+            }
             if let Some(control) = connection.poll_active(deadline)? {
                 contact = Instant::now();
                 if !game.receive(self, connection, control)? {
@@ -360,7 +373,6 @@ struct ActiveGame<'a> {
     last_pose: Instant,
     wave_clock: Clock,
     last_world: Instant,
-    last_scene: Instant,
     regroup: RegroupGrant,
     all_frames: Rate,
     chat_frames: Rate,
@@ -392,7 +404,6 @@ impl ActiveGame<'_> {
             last_pose: Instant::now(),
             wave_clock: Clock::new(invitation),
             last_world: Instant::now(),
-            last_scene: Instant::now(),
             regroup: RegroupGrant::Idle,
             all_frames: Rate::new(96),
             chat_frames: Rate::new(5),
@@ -607,7 +618,7 @@ impl ActiveGame<'_> {
     }
 
     fn send_scene_updates(
-        &mut self,
+        &self,
         worker: &Worker,
         connection: &mut Connection<'_>,
     ) -> Result<(), String> {
@@ -633,18 +644,19 @@ impl ActiveGame<'_> {
             connection.queue_play(PlayMessage::Horde { epoch, scene })?;
         }
 
-        if self.last_scene.elapsed() >= SCENE_INTERVAL
-            && let Some(SceneUpdate {
-                member,
-                epoch,
-                host_epoch: _,
-                scene,
-            }) = worker
-                .level_scenes
-                .outgoing
-                .lock()
-                .ok()
-                .and_then(|mut slot| slot.take())
+        // The game already paces sampling. Forward its latest complete scene
+        // without starting a second interval on the socket thread.
+        if let Some(SceneUpdate {
+            member,
+            epoch,
+            host_epoch: _,
+            scene,
+        }) = worker
+            .level_scenes
+            .outgoing
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
             && self.role == Role::Host
             && self.peer.epoch() == epoch
             && self.peer.settled() == Some(&member)
@@ -655,7 +667,6 @@ impl ActiveGame<'_> {
                 host_epoch: self.local.epoch(),
                 scene,
             })?;
-            self.last_scene = Instant::now();
         }
         Ok(())
     }

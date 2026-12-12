@@ -379,6 +379,7 @@ impl FrameLoop<'_> {
                     && let Some(world) = self.multiplayer.world.members.get_mut(&member)
                     && world.claim(Role::Host, item.slot, item.version).is_some()
                 {
+                    self.multiplayer.world.picked_up(body_key);
                     self.play_item_sound(body_key);
                     self.trace_world("shared_item_picked_up");
                 }
@@ -400,6 +401,11 @@ impl FrameLoop<'_> {
                 {
                     self.multiplayer.world.next_ticket = ticket;
                     self.multiplayer.world.pending_pickup = Some((ticket, item.slot));
+                    self.multiplayer.world.show_request("Pickup requested");
+                } else {
+                    self.multiplayer
+                        .world
+                        .show_request("Could not request pickup");
                 }
             }
             Role::Guest => {}
@@ -437,7 +443,7 @@ impl FrameLoop<'_> {
                     version,
                     aim: self.local_aim(),
                 };
-                drop(self.session_request(Command::WorldIntent { member, intent }));
+                self.request_shared_interaction(member, intent);
             }
             Role::Guest => {}
         }
@@ -490,13 +496,20 @@ impl FrameLoop<'_> {
             target,
             aim: self.local_aim(),
         };
-        if self
-            .session_request(Command::WorldIntent { member, intent })
-            .is_err()
-        {
-            self.local_gameplay_error("Could not send the shared interaction".into());
-        }
+        self.request_shared_interaction(member, intent);
         true
+    }
+
+    fn request_shared_interaction(&mut self, member: String, intent: Intent) {
+        let message = if self
+            .session_request(Command::WorldIntent { member, intent })
+            .is_ok()
+        {
+            "Interaction requested"
+        } else {
+            "Could not request interaction"
+        };
+        self.multiplayer.world.show_request(message);
     }
 
     fn host_guest_interaction(&mut self, member: &str, epoch: u32, target: &str, aim: Aim) {
@@ -548,13 +561,16 @@ impl FrameLoop<'_> {
         {
             return;
         }
-        let Some(_) = self
+        let Some(report) = self
             .game
             .entities_mut()
             .dispatch_peer_interaction(index, aim.eye())
         else {
             return;
         };
+        if report.actions_run > 0 {
+            self.multiplayer.publish_action();
+        }
         self.trace_world("shared_guest_interaction");
     }
 
@@ -579,6 +595,11 @@ impl FrameLoop<'_> {
         };
         if self.multiplayer.world.guest.as_deref() != Some(member.as_str()) {
             return;
+        }
+        if self.multiplayer.last_scene.is_none()
+            && let Some(world) = self.multiplayer.world.members.get_mut(&member)
+        {
+            world.observe_lights(self.game.entities());
         }
         let scene = match LevelScene::sample(self.game, self.renderer) {
             Ok(scene) => scene,
@@ -1202,9 +1223,11 @@ impl FrameLoop<'_> {
                 .world
                 .pickup(native_key, aim.eye(), aim.direction(), self.game.player_yaw)
             {
+                self.multiplayer.world.picked_up(native_key);
                 self.play_item_sound(native_key);
                 self.trace_world("shared_item_picked_up");
             } else {
+                self.multiplayer.world.show_request("Pickup unavailable");
                 let intent = Intent::Abandon {
                     slot,
                     version: record.version,
@@ -1213,6 +1236,8 @@ impl FrameLoop<'_> {
                     self.local_gameplay_error(error);
                 }
             }
+        } else {
+            self.multiplayer.world.show_request("Pickup unavailable");
         }
     }
 
@@ -1264,13 +1289,7 @@ impl FrameLoop<'_> {
         let Some(role) = self.shared_role() else {
             return;
         };
-        if self
-            .multiplayer
-            .world
-            .last_motion
-            .is_none_or(|last| last.elapsed() >= Duration::from_millis(100))
-        {
-            self.multiplayer.world.last_motion = Some(Instant::now());
+        if self.multiplayer.world.motion_due(self.items.world.held()) {
             if self.shared_live_member().is_some() {
                 self.sample_shared_world(role);
             }
