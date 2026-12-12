@@ -1,5 +1,5 @@
 12 October 2026 — built-in imagegen, one accepted output.
-Retained opaque source: assets/references/neon_bowling_arcade/illustrations/vending_bepsi_front.png
+Retained opaque source: assets/references/neon_bowling_arcade/illustrations/vending_bepsi_front.webp
 Offline fitting: tools/props/author_retro_arcade.py --only vending_machine
 No original concept-board pixels were copied into the runtime texture.
 
