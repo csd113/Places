@@ -620,7 +620,7 @@
   },
   "beach:foam_01": {
     "path": "editor/previews/4a121bddaf87afb94584a7f5.webp",
-    "sha256": "c95f206da4eaa8cb4e7240d1ba465ee056b3339c1f455de24e6f53741d3cd46a",
+    "sha256": "3f956cfd05d943b5048792bf7e589feb296cdf7a2b81c6bcef9b856ce46d6395",
     "source": "environments/beach/textures/water/foam_01.webp"
   },
   "beach:grass_01": {
@@ -665,7 +665,7 @@
   },
   "beach:palm_leaf_01": {
     "path": "editor/previews/18b4e6c191dd85b56cc21e8b.webp",
-    "sha256": "56fa7fab5f8f8f0aecce21101b54d0c706ec54925123a4c6e01dda988487b1ca",
+    "sha256": "78b351c245e0d603228d001b30652e44ccc42d08e18dc759e137ee3e82540d50",
     "source": "environments/beach/textures/walls/palm_leaf_01.webp"
   },
   "beach:palm_small": {
@@ -675,7 +675,7 @@
   },
   "beach:palm_trunk_01": {
     "path": "editor/previews/7dd6903ec4d9d95538dd5f95.webp",
-    "sha256": "4cf67c0a48da0db02b9ffe930a58799402bc36e5b892fe68805f38f835bd1da8",
+    "sha256": "a4c0fb5016da53f16376a3a03a02acdc04d95182d3a16fb9dab823f9d3ca2794",
     "source": "environments/beach/textures/walls/palm_trunk_01.webp"
   },
   "beach:rock_01": {
@@ -685,7 +685,7 @@
   },
   "beach:roof_yellow_01": {
     "path": "editor/previews/784d18631ce814d2f825ef42.webp",
-    "sha256": "b8baf9b1a028f62dd003c16eb6086b10b5f9cb1e1846efa8f9e9f08b2f19ca46",
+    "sha256": "dd27b87fe58285b7ce570680c453187d582e116dc99aaceef61393961fe7ffae",
     "source": "environments/beach/textures/ceilings/roof_yellow_01.webp"
   },
   "beach:sand_01": {
@@ -1577,37 +1577,37 @@
   },
   "frutiger_aero:cyan_glass_01": {
     "path": "editor/previews/041632ec791eb841c270a63b.webp",
-    "sha256": "d61bc0b8400f40b0317674ae9943f2db4bf1e6d492d4ff5e386d0ebc3c252815",
+    "sha256": "58cce90026bf6571e229598e7265048039ed492f35e28e1897b48a815ac1a745",
     "source": "environments/frutiger_aero/textures/walls/cyan_glass_01.webp"
   },
   "frutiger_aero:cyan_water_01": {
     "path": "editor/previews/8ce04e313d641e156382b777.webp",
-    "sha256": "9b64b027f4a20f65c637a976747590499aa68735dee457db3f3491a8dd5c3cb6",
+    "sha256": "59bf11cddcfc3f55a89ffecd9158a9ea8d9dded112b71d390da0c821827f51c6",
     "source": "environments/frutiger_aero/textures/water/cyan_water_01.webp"
   },
   "frutiger_aero:decal_atrium_banner_01": {
     "path": "editor/previews/618595508112b7d5ce96b246.webp",
-    "sha256": "2e91dd7b96e75d87e87b17da50ff5f4648961cf80fdc138cbc170ad9bb635a70",
+    "sha256": "4e315ae6eadaa44b7dae7c26e77f51e27e98ed01a76c949bb1db9a70f7eecb84",
     "source": "environments/frutiger_aero/decals/atrium_banner_01.webp"
   },
   "frutiger_aero:decal_corridor_typography_01": {
     "path": "editor/previews/e77e23ee1e281c40415e165c.webp",
-    "sha256": "65ff05e0f3c1845a47293cf59251fdb555428706989e0d6d89140917f3fb4547",
+    "sha256": "ecc39d7931910fbf2a3ff5aac313cda18a147b635b888ea952cd41df3ec71fd0",
     "source": "environments/frutiger_aero/decals/corridor_typography_01.webp"
   },
   "frutiger_aero:decal_kiosk_typography_01": {
     "path": "editor/previews/161585be4c044059b52151cf.webp",
-    "sha256": "0b376fe83ef28d6895c3ae6a4b2fbebf2c2beb0ccdea752302c09503d9839a30",
+    "sha256": "4101892b251dfaf3b7804e77d0cc74174a3e7dffff500f051fb750ee711b605d",
     "source": "environments/frutiger_aero/decals/kiosk_typography_01.webp"
   },
   "frutiger_aero:decal_leaf_brand_01": {
     "path": "editor/previews/c64ddd246b39f9d26c8f4711.webp",
-    "sha256": "31a2fafb59facc933cedf7fc6278cc9dbce131e0e3e7756a09a824661fa9bb56",
+    "sha256": "ab280a5397294ae6b5b86e4fd77a21aea67996ed1663b33605750e3068962eaa",
     "source": "environments/frutiger_aero/decals/leaf_brand_01.webp"
   },
   "frutiger_aero:decal_reception_banner_01": {
     "path": "editor/previews/f46f50df58657edd86e02971.webp",
-    "sha256": "22617c95a159941650037e7978a097863cbbc300e10f2b16db48d3c8acb7eaf0",
+    "sha256": "ebd4f2d7ce0116539c3b292a5ebf0c4535712ecbd0f6e2c868852070e3c9830a",
     "source": "environments/frutiger_aero/decals/reception_banner_01.webp"
   },
   "frutiger_aero:display_kiosk": {
