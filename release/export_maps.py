@@ -190,12 +190,21 @@ def pack_elevator(store, paths):
         mime = document['images'][0]['mimeType']
         if mime == 'image/webp':
             if (document.get('extensionsUsed') != [webp] or document.get('extensionsRequired') != [webp]
-                    or image[:4] != b'RIFF' or image[8:16] != b'WEBPVP8L'
-                    or len(image) < 25 or image[20] != 0x2f
+                    or image[:4] != b'RIFF' or image[8:12] != b'WEBP' or len(image) < 25
                     or struct.unpack_from('<I', image, 4)[0] + 8 != len(image)):
-                raise ValueError('Expected an embedded lossless WebP elevator sheet')
-            bits, = struct.unpack_from('<I', image, 21)
-            dimensions = ((bits & 16383) + 1, ((bits >> 14) & 16383) + 1)
+                raise ValueError('Invalid embedded WebP elevator sheet')
+            size, = struct.unpack_from('<I', image, 16)
+            if size + (size & 1) + 20 != len(image):
+                raise ValueError('Invalid elevator sheet chunk length')
+            if image[12:16] == b'VP8L' and image[20] == 0x2f:
+                bits, = struct.unpack_from('<I', image, 21)
+                dimensions = ((bits & 16383) + 1, ((bits >> 14) & 16383) + 1)
+            elif (image[12:16] == b'VP8 ' and size >= 10 and not image[20] & 1
+                  and image[23:26] == b'\x9d\x01\x2a'):
+                width, height = struct.unpack_from('<HH', image, 26)
+                dimensions = (width & 16383, height & 16383)
+            else:
+                raise ValueError('Expected a static WebP elevator atlas')
             bundle.update(extensionsUsed=[webp], extensionsRequired=[webp])
         elif mime == 'image/png' and image[:8] == b'\x89PNG\r\n\x1a\n':
             dimensions = struct.unpack_from('>II', image, 16)
