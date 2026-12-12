@@ -2793,26 +2793,26 @@ impl CharacterScene {
             if plan.spatial {
                 let transform = character.transform();
                 let spatial_key = spatial.key(transform, None);
-                if character.spatial_key != spatial_key || character.lighting_refresh_key.is_some()
+                if spatial_key.is_none() || character.lighting_local_bounds.is_empty() {
+                    character.spatial_key = None;
+                    character.spatial_lighting = None;
+                    character.static_rays.invalidate_receiver_shape();
+                } else if character.spatial_key != spatial_key
+                    || character.lighting_refresh_key.is_some()
                 {
                     let supports = character.lighting_surface_supports(lighting);
-                    character.spatial_lighting = (!character.lighting_local_bounds.is_empty())
-                        .then(|| {
-                            spatial.sample(
-                                character.lighting_local_bounds,
-                                transform,
-                                None,
-                                spatial_key,
-                                lighting_revision
-                                    .map(|revision| (&mut character.static_rays, revision)),
-                                super::light_transport::EntitySamplingOptions {
-                                    allow_unmapped: false,
-                                    supports,
-                                    anchor_bounds: None,
-                                },
-                            )
-                        })
-                        .flatten();
+                    character.spatial_lighting = spatial.sample(
+                        character.lighting_local_bounds,
+                        transform,
+                        None,
+                        spatial_key,
+                        lighting_revision.map(|revision| (&mut character.static_rays, revision)),
+                        super::light_transport::EntitySamplingOptions {
+                            allow_unmapped: false,
+                            supports,
+                            anchor_bounds: None,
+                        },
+                    );
                     character.spatial_key = spatial_key;
                     character.lighting_surface_revision = character.animator.revision();
                 }
