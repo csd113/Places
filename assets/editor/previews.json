@@ -245,42 +245,42 @@
   },
   "arcade:party_cloth_rect_arcade": {
     "path": "editor/previews/a237e78a843a20f7b66817cb.webp",
-    "sha256": "19dc28afa74a13f1051841a191ed2b8701dfcc1e05c598c1776c1c8952758934",
+    "sha256": "19be43096ea249e45f5d0934a5279bc75d01bb88ff89b11f95088987bd7763a6",
     "source": "environments/arcade/party/models/party_cloth_rect_arcade.glb"
   },
   "arcade:party_cloth_rect_balloons": {
     "path": "editor/previews/f7636ebe0b34f5deb64eb97f.webp",
-    "sha256": "8a5bd3109aa1bf0d0370a06a8f62988413514cc08169b5b0697eab141738b9d3",
+    "sha256": "cf1845146e2fc70bd11471e51fc04a4b7caa728c54730a4b504ba333c9b77d97",
     "source": "environments/arcade/party/models/party_cloth_rect_balloons.glb"
   },
   "arcade:party_cloth_rect_confetti": {
     "path": "editor/previews/37a32630a3daf70ee1b7f27c.webp",
-    "sha256": "8d646a52a2bce8970d0a06a58493c4132fab83bc97f9dc1d9b9e787f14b91c71",
+    "sha256": "e7fdab461a5c953e3feb400eb55d946bde7067ed7ceefc83d48a02d2809742af",
     "source": "environments/arcade/party/models/party_cloth_rect_confetti.glb"
   },
   "arcade:party_cloth_rect_stars": {
     "path": "editor/previews/927d8161f6d91f5385f2af26.webp",
-    "sha256": "fc0574f596559c19d1e5eade1ea594eed2c38128983c87538dba1a8f37ea790b",
+    "sha256": "2379beb5819ec03661b386b0d2fa5522cbe4afb7877a5dcb44e23fbf9f818ea5",
     "source": "environments/arcade/party/models/party_cloth_rect_stars.glb"
   },
   "arcade:party_cloth_round_arcade": {
     "path": "editor/previews/b3861954972c1394024ce954.webp",
-    "sha256": "efe8b2376ed9eba14f919556830822aad296a0c5fc7450e83e9cd3a3b5b6f85a",
+    "sha256": "200b30d4e7a82e34aabacb6054045ca21ece726b25409e8ce417de57a2f7fa8c",
     "source": "environments/arcade/party/models/party_cloth_round_arcade.glb"
   },
   "arcade:party_cloth_round_balloons": {
     "path": "editor/previews/cf9bb4fc51a72e46327aa123.webp",
-    "sha256": "c01aa03c56a6404a054d0d444e030ff3168d939015ed8363817590a2d623d7a5",
+    "sha256": "399722184d6d07739c9404ebe3aeff9ff06437787008f6b067f210b09e801188",
     "source": "environments/arcade/party/models/party_cloth_round_balloons.glb"
   },
   "arcade:party_cloth_round_confetti": {
     "path": "editor/previews/ddd6dd15abb49ae32fcef7cd.webp",
-    "sha256": "1f97575e54de6eb35acf79cd59de9c6356cd1dd3e723932aa61370f509287a8d",
+    "sha256": "2ed3dea5b38725b55089cd9e8004c3f4d3f3aae527bb33b7848bb2c83b29bbda",
     "source": "environments/arcade/party/models/party_cloth_round_confetti.glb"
   },
   "arcade:party_cloth_round_stars": {
     "path": "editor/previews/0c7684ed8b06ed5068e82eac.webp",
-    "sha256": "96e28602a43500393aeee62a66aec74110b6896c89bdc72a5b5fea1faef091db",
+    "sha256": "b0e4f85086cdef4ba4b098de8af5c5385f9ca89e4617610f10f74ac5e93bff63",
     "source": "environments/arcade/party/models/party_cloth_round_stars.glb"
   },
   "arcade:party_cup_balloons": {
@@ -305,32 +305,32 @@
   },
   "arcade:party_gift_arcade": {
     "path": "editor/previews/3676f8d8cdaa212e7f62e80e.webp",
-    "sha256": "a208d1a30c382e20241bfb6187c3407aa1ae2309a1e54d5b225abd094f8600af",
+    "sha256": "206debc66e9f21d2500fe0b9c9f36d2e8e14f482923cee4fb124f10c309d2c6e",
     "source": "environments/arcade/party/models/party_gift_arcade.glb"
   },
   "arcade:party_gift_confetti": {
     "path": "editor/previews/98270cc506ca7a4badaf17ea.webp",
-    "sha256": "bf7a38b32541f34173d5f3af7218c24556a3275ec4e0d08adc83b137abcdd443",
+    "sha256": "249a2ba9b0301b02a5dc8944e0500ebe6df7f7ad27dc0135bc94b06b3b6dbbd6",
     "source": "environments/arcade/party/models/party_gift_confetti.glb"
   },
   "arcade:party_gift_green": {
     "path": "editor/previews/d6c76001f9d2a944322c5c61.webp",
-    "sha256": "5652a82b83d5dfa46b80c18586ffffcb870ec5c89e78248b138f0c03a5fecbee",
+    "sha256": "a19639a93a1076582ff086c1a394455f0c433cb54d42156d811cc5facce4c412",
     "source": "environments/arcade/party/models/party_gift_green.glb"
   },
   "arcade:party_gift_red": {
     "path": "editor/previews/1a4485937fe24d307f05978a.webp",
-    "sha256": "ca322b234073690b842ba65111b91f625c224f3b8001f5c0253b3f263be48fe8",
+    "sha256": "bb9cb7036f146c41a0f4d5dbe7733c3a28dd6c7be83c60f7de63dcad613d4082",
     "source": "environments/arcade/party/models/party_gift_red.glb"
   },
   "arcade:party_gift_stars": {
     "path": "editor/previews/2767c53e7d0cd3ea9b4680c1.webp",
-    "sha256": "8483b029c72962f0dc07434dceb89e63be1c7970bcc4d080a63a4d6dc3236b13",
+    "sha256": "565a508d667962d4c9255f9593cee74611d866844ce519e12874eb263012113a",
     "source": "environments/arcade/party/models/party_gift_stars.glb"
   },
   "arcade:party_gift_stripes": {
     "path": "editor/previews/30637f0fa3ac1cce716af39c.webp",
-    "sha256": "398b471523f8a38b232d9367f875553635991ff1a3c15b2575db82d2d80ee3b3",
+    "sha256": "b26247005a629ca78d9b2d4aa852447ba74b87d85e6089301b9fc07db52c11d0",
     "source": "environments/arcade/party/models/party_gift_stripes.glb"
   },
   "arcade:party_hat_confetti": {
