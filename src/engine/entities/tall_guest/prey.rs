@@ -3,7 +3,7 @@
 use crate::engine::collision::DoorCollider;
 use glam::{Mat4, Quat, Vec3};
 
-pub const HUNTER_SHA256: &str = "c1391f93a44c8f19e58f5595bb92b2a23e5bcae4328661542bbafbf06351b4a3";
+pub const HUNTER_SHA256: &str = "d2b3f2cfc9698905e5467ff7ea617038d350fd9a771d8a0b70fa42eb6646a5f6";
 
 pub const SETUP: Vec3 = Vec3::new(0.000_048_861_653, 0.0, 1.702_853_8);
 pub const SOCKET: &str = "mouth_capture_socket";
@@ -72,7 +72,7 @@ pub struct CaptureProfile {
 
 pub static FELTLING: CaptureProfile = CaptureProfile {
     id: "feltling-full-size-v03",
-    prey_sha256: "f89602b39812c5112007e324ee358bdef523a8ba9bc697d2636824aea4ee1d7b",
+    prey_sha256: "8fbbf1b23c02fed33ab3f3c1b36ff7b1fa685900c6e70f216435e727cb67a1f4",
     setup: SETUP,
     socket: SOCKET,
     capture_clip: CAPTURE_CLIP,

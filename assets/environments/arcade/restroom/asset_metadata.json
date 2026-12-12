@@ -1,7 +1,7 @@
 {
   "authoring_tool": "5.2.2 LTS",
   "refinement_pass": "C",
-  "palette": "environments/arcade/party/models/party_palette.png",
+  "palette": "environments/arcade/party/models/party_palette.webp",
   "models": {
     "arcade:restroom_toilet": {
       "model": "environments/arcade/restroom/restroom_toilet.glb",

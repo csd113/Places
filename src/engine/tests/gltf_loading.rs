@@ -102,11 +102,11 @@ fn primitive_counts_apply_existing_ceilings_before_reading_data() -> Result<(), 
 
 // Runtime parsing alone accepts a shifted base, an oversized authored mesh,
 // or an unrelated embedded image. Check five installed Office props with the
-// production GLB/PNG decoders, without invoking a generator or preparing a map.
+// production GLB/image decoders, without invoking a generator or preparing a map.
 #[test]
 fn shipped_content_office_meshes_keep_fitted_bounds_and_texture_sheets() -> Result<(), String> {
     use crate::engine::assets::AssetCatalog;
-    use crate::engine::materials::decode_png;
+    use crate::engine::materials::decode_image;
     use std::path::Path;
 
     type FittedSheet = (&'static str, u32, u32);
@@ -115,16 +115,20 @@ fn shipped_content_office_meshes_keep_fitted_bounds_and_texture_sheets() -> Resu
     let catalog = AssetCatalog::load_from_path(&assets.join("catalog.json"))
         .ok_or("shipped asset catalog did not load")?;
     let fixtures: [(&str, usize, &[FittedSheet]); 5] = [
-        ("desk", 800, &[("desk.png", 256, 256)]),
-        ("chair", 800, &[("chair.png", 256, 256)]),
-        ("cabinet", 800, &[("cabinet.png", 256, 256)]),
-        ("water_cooler", 800, &[("water_cooler.png", 256, 256)]),
+        ("desk", 800, &[("office_materials.webp", 2048, 2048)]),
+        ("chair", 800, &[("chair.webp", 2048, 2048)]),
+        ("cabinet", 800, &[("office_materials.webp", 2048, 2048)]),
+        (
+            "water_cooler",
+            800,
+            &[("office_materials.webp", 2048, 2048)],
+        ),
         (
             "vending_machine",
             2869,
             &[
-                ("drinks_materials.png", 256, 256),
-                ("drinks_fascia.png", 256, 512),
+                ("drinks_materials.webp", 2048, 2048),
+                ("drinks_fascia.webp", 256, 512),
             ],
         ),
     ];
@@ -167,7 +171,7 @@ fn shipped_content_office_meshes_keep_fitted_bounds_and_texture_sheets() -> Resu
         let directory = path.parent().ok_or(name)?;
         for &(file, width, height) in sheets {
             let encoded = std::fs::read(directory.join(file)).map_err(|error| error.to_string())?;
-            let sheet = decode_png(&encoded)?;
+            let sheet = decode_image(&encoded)?;
             assert_eq!(
                 (sheet.width, sheet.height),
                 (width, height),
