@@ -185,7 +185,7 @@ impl App {
             || self.drag_event(event, window)
             || self.frosting_event(event, window, hits)
             || self.authoring_event(event)
-            || self.project_text_event(event)
+            || self.project_text_event(event, window)
             || self.script_event(event, window)
             || self.component_text_event(event)
             || self.transform_event(event)
@@ -306,6 +306,9 @@ impl App {
     }
 
     pub(super) fn event(&mut self, event: &Event, window: &Window, hits: &[Hit]) {
+        if self.dialog_open {
+            return;
+        }
         if matches!(
             event,
             Event::Window {
@@ -392,6 +395,12 @@ impl App {
         if !visible.iter().any(|hit| Some(hit.id) == self.ui_focus) {
             self.ui_focus = None;
         }
+        if self.ui_focus.is_none() {
+            self.ui_focus = visible
+                .iter()
+                .find(|hit| hit.action == Action::ProjectInput)
+                .map(|hit| hit.id);
+        }
     }
 
     #[expect(
@@ -400,7 +409,7 @@ impl App {
     )]
     fn route_event(&mut self, event: &Event, window: &Window, hits: &[Hit]) {
         if close_requested(event) {
-            self.request(Pending::Close, window);
+            self.request(Pending::Close);
             return;
         }
         if self.runtime_event(event, window, hits) {
