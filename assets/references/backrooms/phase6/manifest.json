@@ -7,8 +7,8 @@
   },
   "new_models": 25,
   "passes_per_model": 3,
-  "runtime_texture": "textures/liminal_utility_256.png",
-  "master_texture": "textures/liminal_utility_master.png",
+  "runtime_texture": "textures/liminal_utility_256.webp",
+  "master_texture": "textures/liminal_utility_master.webp",
   "editable_texture": "sources/liminal_utility_materials.xcf",
   "new_decoded_texture_bytes": 6553600,
   "coordinate_contract": "+Y up, +Z front, metres, XZ-centred, occupied base at Y=0",
@@ -250,8 +250,8 @@
         "Mount wall breaker with back plane flush to wall; place floor cabinet at Y0. Open variant origin is centred under its occupied bounding box."
       ],
       "file": "models/breaker_panel_closed.glb",
-      "sha256": "6c5c306321e8bf1fb5b2c76d6a16c8698f2c1c1204f93fbde407738f88ff1456",
-      "byte_length": 82732,
+      "sha256": "ed972e1ef642c0243a1f8cdd6b14d9db83ac095290e4b731c5bded44406868ed",
+      "byte_length": 62412,
       "triangles_measured": 512,
       "primitives": 4,
       "materials_count": 4,
@@ -261,9 +261,9 @@
             256,
             256
           ],
-          "bytes": 41696,
+          "bytes": 21148,
           "decoded_rgba_bytes": 262144,
-          "sha256": "bfca8f78778fbff1b348fa84bca43767241e3a477bcbd39fc781163e5295623c"
+          "sha256": "5d3f5ac7f10405f41c98c0d3bb01657415c9282e0edf03512badee6eef2f6907"
         }
       ],
       "bounds_min": [
@@ -313,8 +313,8 @@
         "Mount wall breaker with back plane flush to wall; place floor cabinet at Y0. Open variant origin is centred under its occupied bounding box."
       ],
       "file": "models/breaker_panel_open.glb",
-      "sha256": "9b69770debf62b6b6284e329b5ee5d503faa7d4675c7f5d85888ba9a7dfe63e5",
-      "byte_length": 106760,
+      "sha256": "459c756a967cd632275c919e7b601ded4b4c3e77e92ebcc49ed33052fa4a92c9",
+      "byte_length": 86548,
       "triangles_measured": 816,
       "primitives": 7,
       "materials_count": 7,
@@ -324,9 +324,9 @@
             256,
             256
           ],
-          "bytes": 41696,
+          "bytes": 21148,
           "decoded_rgba_bytes": 262144,
-          "sha256": "bfca8f78778fbff1b348fa84bca43767241e3a477bcbd39fc781163e5295623c"
+          "sha256": "5d3f5ac7f10405f41c98c0d3bb01657415c9282e0edf03512badee6eef2f6907"
         }
       ],
       "bounds_min": [
@@ -373,8 +373,8 @@
         "Mount wall breaker with back plane flush to wall; place floor cabinet at Y0. Open variant origin is centred under its occupied bounding box."
       ],
       "file": "models/electrical_cabinet_closed.glb",
-      "sha256": "4214b55cb90b3232b3902adce9358f86467f3c9de039b79ab5457962b5cc4310",
-      "byte_length": 89460,
+      "sha256": "b1a9c73dc8bdad4bd352295275cc25b89a1e2f61faefb13778b864d552d9a6de",
+      "byte_length": 69136,
       "triangles_measured": 608,
       "primitives": 4,
       "materials_count": 4,
@@ -384,9 +384,9 @@
             256,
             256
           ],
-          "bytes": 41696,
+          "bytes": 21148,
           "decoded_rgba_bytes": 262144,
-          "sha256": "bfca8f78778fbff1b348fa84bca43767241e3a477bcbd39fc781163e5295623c"
+          "sha256": "5d3f5ac7f10405f41c98c0d3bb01657415c9282e0edf03512badee6eef2f6907"
         }
       ],
       "bounds_min": [
@@ -436,8 +436,8 @@
         "Mount wall breaker with back plane flush to wall; place floor cabinet at Y0. Open variant origin is centred under its occupied bounding box."
       ],
       "file": "models/electrical_cabinet_open.glb",
-      "sha256": "daa9a81be184e7baafe9e86005777c80faa7b8818e9ac2f7aabeb27dd72c8578",
-      "byte_length": 122824,
+      "sha256": "5218273d312addb2b2557d016ab81db919672122e87ee083a0dc047d75d8a26c",
+      "byte_length": 102592,
       "triangles_measured": 1032,
       "primitives": 7,
       "materials_count": 7,
@@ -447,9 +447,9 @@
             256,
             256
           ],
-          "bytes": 41696,
+          "bytes": 21148,
           "decoded_rgba_bytes": 262144,
-          "sha256": "bfca8f78778fbff1b348fa84bca43767241e3a477bcbd39fc781163e5295623c"
+          "sha256": "5d3f5ac7f10405f41c98c0d3bb01657415c9282e0edf03512badee6eef2f6907"
         }
       ],
       "bounds_min": [
@@ -498,8 +498,8 @@
         "Mount with top Y at ceiling; hanging cable anchors at measured top. Add switched runtime light source separately."
       ],
       "file": "models/fluorescent_damaged.glb",
-      "sha256": "07ffa8e1d3044feccb7cb0e7075b05cfae29bcaa1927045fd1f02fa7036b0dd1",
-      "byte_length": 78640,
+      "sha256": "a83abd360678a9c6bb81c662a7e0a2b4ed4beb744710a634205df4edd176c495",
+      "byte_length": 58424,
       "triangles_measured": 428,
       "primitives": 7,
       "materials_count": 7,
@@ -509,9 +509,9 @@
             256,
             256
           ],
-          "bytes": 41696,
+          "bytes": 21148,
           "decoded_rgba_bytes": 262144,
-          "sha256": "bfca8f78778fbff1b348fa84bca43767241e3a477bcbd39fc781163e5295623c"
+          "sha256": "5d3f5ac7f10405f41c98c0d3bb01657415c9282e0edf03512badee6eef2f6907"
         }
       ],
       "bounds_min": [
@@ -559,8 +559,8 @@
         "Mount with top Y at ceiling; hanging cable anchors at measured top. Add switched runtime light source separately."
       ],
       "file": "models/fluorescent_hanging.glb",
-      "sha256": "44d286901c43dd031de5e105220b645da2a3e9c4b2a52f76c24821b2d5314402",
-      "byte_length": 83036,
+      "sha256": "600595f45f96ca0155a0ad0399f681537b68f12bc5b608228c0bd186e8c75e16",
+      "byte_length": 62784,
       "triangles_measured": 492,
       "primitives": 6,
       "materials_count": 6,
@@ -570,9 +570,9 @@
             256,
             256
           ],
-          "bytes": 41696,
+          "bytes": 21148,
           "decoded_rgba_bytes": 262144,
-          "sha256": "bfca8f78778fbff1b348fa84bca43767241e3a477bcbd39fc781163e5295623c"
+          "sha256": "5d3f5ac7f10405f41c98c0d3bb01657415c9282e0edf03512badee6eef2f6907"
         }
       ],
       "bounds_min": [
@@ -620,8 +620,8 @@
         "Mount with top Y at ceiling; hanging cable anchors at measured top. Add switched runtime light source separately."
       ],
       "file": "models/fluorescent_missing_diffuser.glb",
-      "sha256": "569e9d53c392adbbbd1c9e9dbad486f9b0eba49b786a5d0a5a1e2af4ec324517",
-      "byte_length": 76064,
+      "sha256": "ad227cb8ae4a49520eae48b32d576fd5dc92ffc9e7c64667b1353ad0687dd4cf",
+      "byte_length": 55812,
       "triangles_measured": 404,
       "primitives": 6,
       "materials_count": 6,
@@ -631,9 +631,9 @@
             256,
             256
           ],
-          "bytes": 41696,
+          "bytes": 21148,
           "decoded_rgba_bytes": 262144,
-          "sha256": "bfca8f78778fbff1b348fa84bca43767241e3a477bcbd39fc781163e5295623c"
+          "sha256": "5d3f5ac7f10405f41c98c0d3bb01657415c9282e0edf03512badee6eef2f6907"
         }
       ],
       "bounds_min": [
@@ -681,8 +681,8 @@
         "Mount with top Y at ceiling; hanging cable anchors at measured top. Add switched runtime light source separately."
       ],
       "file": "models/fluorescent_recessed.glb",
-      "sha256": "6d9447a2ab3723bcf3a4ac2e2c4a7f4888278b8db499de6a5d27e8402e7feb26",
-      "byte_length": 72416,
+      "sha256": "764aec4d9b86326ebd826eeee2b9ffe64e342c365c4f42e4f2d030878205f49c",
+      "byte_length": 52168,
       "triangles_measured": 344,
       "primitives": 6,
       "materials_count": 6,
@@ -692,9 +692,9 @@
             256,
             256
           ],
-          "bytes": 41696,
+          "bytes": 21148,
           "decoded_rgba_bytes": 262144,
-          "sha256": "bfca8f78778fbff1b348fa84bca43767241e3a477bcbd39fc781163e5295623c"
+          "sha256": "5d3f5ac7f10405f41c98c0d3bb01657415c9282e0edf03512badee6eef2f6907"
         }
       ],
       "bounds_min": [
@@ -742,8 +742,8 @@
         "Mount with top Y at ceiling; hanging cable anchors at measured top. Add switched runtime light source separately."
       ],
       "file": "models/fluorescent_surface.glb",
-      "sha256": "863ca4fa10432da47f3d2a88ab9af3d33ccd128187eb79db13c1265b7018d322",
-      "byte_length": 72416,
+      "sha256": "8643e0caef511aaae26dacdfd2c6a4f8e7a9c8d3eb15c79c941e682bbd622e37",
+      "byte_length": 52168,
       "triangles_measured": 344,
       "primitives": 6,
       "materials_count": 6,
@@ -753,9 +753,9 @@
             256,
             256
           ],
-          "bytes": 41696,
+          "bytes": 21148,
           "decoded_rgba_bytes": 262144,
-          "sha256": "bfca8f78778fbff1b348fa84bca43767241e3a477bcbd39fc781163e5295623c"
+          "sha256": "5d3f5ac7f10405f41c98c0d3bb01657415c9282e0edf03512badee6eef2f6907"
         }
       ],
       "bounds_min": [
@@ -812,9 +812,9 @@
             256,
             256
           ],
-          "bytes": 41696,
+          "bytes": 21148,
           "decoded_rgba_bytes": 262144,
-          "sha256": "bfca8f78778fbff1b348fa84bca43767241e3a477bcbd39fc781163e5295623c"
+          "sha256": "5d3f5ac7f10405f41c98c0d3bb01657415c9282e0edf03512badee6eef2f6907"
         }
       ],
       "bounds_min": [
@@ -857,8 +857,8 @@
         "Use connector anchors from manifest, not bounding box dimensions."
       ],
       "file": "models/hvac_duct_short.glb",
-      "sha256": "40f70c7bfb6e8b78a3900ac9a469bf7a389f30e1a621fccddacf13f3dfc168fe",
-      "byte_length": 60924,
+      "sha256": "6bc5a26dd14387048ead627a80c0da91c668aeb9a96177f11c67e370d050b613",
+      "byte_length": 40564,
       "triangles_measured": 228,
       "primitives": 3,
       "materials_count": 3,
@@ -868,9 +868,9 @@
             256,
             256
           ],
-          "bytes": 41696,
+          "bytes": 21148,
           "decoded_rgba_bytes": 262144,
-          "sha256": "bfca8f78778fbff1b348fa84bca43767241e3a477bcbd39fc781163e5295623c"
+          "sha256": "5d3f5ac7f10405f41c98c0d3bb01657415c9282e0edf03512badee6eef2f6907"
         }
       ],
       "bounds_min": [
@@ -914,8 +914,8 @@
         "Use connector anchors from manifest, not bounding box dimensions."
       ],
       "file": "models/hvac_duct_straight.glb",
-      "sha256": "eea788d4ecf50f59810f0106346226ccbfb41ef2aa3fa4c77939b0b650e8ac44",
-      "byte_length": 60912,
+      "sha256": "7c2d9da59ca70b05a3945eb1e4f67d7a012b9fbea57e437c69b3ebf379a949fa",
+      "byte_length": 40552,
       "triangles_measured": 228,
       "primitives": 3,
       "materials_count": 3,
@@ -925,9 +925,9 @@
             256,
             256
           ],
-          "bytes": 41696,
+          "bytes": 21148,
           "decoded_rgba_bytes": 262144,
-          "sha256": "bfca8f78778fbff1b348fa84bca43767241e3a477bcbd39fc781163e5295623c"
+          "sha256": "5d3f5ac7f10405f41c98c0d3bb01657415c9282e0edf03512badee6eef2f6907"
         }
       ],
       "bounds_min": [
@@ -970,8 +970,8 @@
         "Use connector anchors from manifest, not bounding box dimensions."
       ],
       "file": "models/hvac_duct_vertical.glb",
-      "sha256": "9128c4b4dbf43f9ec75df787d5fd36a2e53831ea3591a316e1b49129ae10afd0",
-      "byte_length": 54948,
+      "sha256": "3ac6bc31db0274d0fe6c7f90778119a4cc406a9bedc2964c860877d10176774e",
+      "byte_length": 34556,
       "triangles_measured": 156,
       "primitives": 2,
       "materials_count": 2,
@@ -981,9 +981,9 @@
             256,
             256
           ],
-          "bytes": 41696,
+          "bytes": 21148,
           "decoded_rgba_bytes": 262144,
-          "sha256": "bfca8f78778fbff1b348fa84bca43767241e3a477bcbd39fc781163e5295623c"
+          "sha256": "5d3f5ac7f10405f41c98c0d3bb01657415c9282e0edf03512badee6eef2f6907"
         }
       ],
       "bounds_min": [
@@ -1026,8 +1026,8 @@
         "Horizontal, up and down variants are separate editor-ready meshes; ordinary yaw provides either direction."
       ],
       "file": "models/hvac_elbow_down.glb",
-      "sha256": "417c43f198d0d29c5798f6c41a436db7697434e0950b009362584e1ff977ebaa",
-      "byte_length": 64528,
+      "sha256": "045d70b2e3b8098f40fc754f19602a5030e4e70ffa95e2c5c4cc34af3f212a8f",
+      "byte_length": 44132,
       "triangles_measured": 296,
       "primitives": 2,
       "materials_count": 2,
@@ -1037,9 +1037,9 @@
             256,
             256
           ],
-          "bytes": 41696,
+          "bytes": 21148,
           "decoded_rgba_bytes": 262144,
-          "sha256": "bfca8f78778fbff1b348fa84bca43767241e3a477bcbd39fc781163e5295623c"
+          "sha256": "5d3f5ac7f10405f41c98c0d3bb01657415c9282e0edf03512badee6eef2f6907"
         }
       ],
       "bounds_min": [
@@ -1082,8 +1082,8 @@
         "Horizontal, up and down variants are separate editor-ready meshes; ordinary yaw provides either direction."
       ],
       "file": "models/hvac_elbow_horizontal.glb",
-      "sha256": "1e754d7256918077b90697a5f7c1ec0be0723d14bcf8cc66f7ef533b75ad41ff",
-      "byte_length": 64528,
+      "sha256": "75f1b970d0ec1538b295265e40d48c6a5647ad2743fe99343ac1d19696a27da1",
+      "byte_length": 44132,
       "triangles_measured": 296,
       "primitives": 2,
       "materials_count": 2,
@@ -1093,9 +1093,9 @@
             256,
             256
           ],
-          "bytes": 41696,
+          "bytes": 21148,
           "decoded_rgba_bytes": 262144,
-          "sha256": "bfca8f78778fbff1b348fa84bca43767241e3a477bcbd39fc781163e5295623c"
+          "sha256": "5d3f5ac7f10405f41c98c0d3bb01657415c9282e0edf03512badee6eef2f6907"
         }
       ],
       "bounds_min": [
@@ -1138,8 +1138,8 @@
         "Horizontal, up and down variants are separate editor-ready meshes; ordinary yaw provides either direction."
       ],
       "file": "models/hvac_elbow_up.glb",
-      "sha256": "13f9b080a29ad4ce95dba2df5f083532386d4dab2e65a1128501e8122e403202",
-      "byte_length": 64528,
+      "sha256": "47d285c2ff29c36c561a2d206c3dac5870de847d60c29926ef7860738bb42144",
+      "byte_length": 44132,
       "triangles_measured": 296,
       "primitives": 2,
       "materials_count": 2,
@@ -1149,9 +1149,9 @@
             256,
             256
           ],
-          "bytes": 41696,
+          "bytes": 21148,
           "decoded_rgba_bytes": 262144,
-          "sha256": "bfca8f78778fbff1b348fa84bca43767241e3a477bcbd39fc781163e5295623c"
+          "sha256": "5d3f5ac7f10405f41c98c0d3bb01657415c9282e0edf03512badee6eef2f6907"
         }
       ],
       "bounds_min": [
@@ -1196,8 +1196,8 @@
         "0.47 m approximate footprint, 0.45 m seat height; floor-contact origin."
       ],
       "file": "models/stackable_chair_institutional.glb",
-      "sha256": "07c40a2a285a6da76de263edd67ab7ef7e354e54fa55d0197b66d7711f4cd491",
-      "byte_length": 83912,
+      "sha256": "e0243dc0add10b0e02aa77b0df4d5c1b83dbc4cd1823150c8c877060a9d5c09a",
+      "byte_length": 63588,
       "triangles_measured": 580,
       "primitives": 4,
       "materials_count": 4,
@@ -1207,9 +1207,9 @@
             256,
             256
           ],
-          "bytes": 41696,
+          "bytes": 21148,
           "decoded_rgba_bytes": 262144,
-          "sha256": "bfca8f78778fbff1b348fa84bca43767241e3a477bcbd39fc781163e5295623c"
+          "sha256": "5d3f5ac7f10405f41c98c0d3bb01657415c9282e0edf03512badee6eef2f6907"
         }
       ],
       "bounds_min": [
@@ -1254,8 +1254,8 @@
         "Crooked tile is a fixed damaged pose, not simulated."
       ],
       "file": "models/suspended_ceiling_crooked_tile.glb",
-      "sha256": "8eb0b69f3b736b7a2dfc6a2282a990d82ee5994c76c156f13809eb104cc66253",
-      "byte_length": 72372,
+      "sha256": "6310054026cc9a2b066b653df78dce2e0f8208baa83c71102436b5b496a75e41",
+      "byte_length": 52048,
       "triangles_measured": 368,
       "primitives": 4,
       "materials_count": 4,
@@ -1265,9 +1265,9 @@
             256,
             256
           ],
-          "bytes": 41696,
+          "bytes": 21148,
           "decoded_rgba_bytes": 262144,
-          "sha256": "bfca8f78778fbff1b348fa84bca43767241e3a477bcbd39fc781163e5295623c"
+          "sha256": "5d3f5ac7f10405f41c98c0d3bb01657415c9282e0edf03512badee6eef2f6907"
         }
       ],
       "bounds_min": [
@@ -1311,8 +1311,8 @@
         "Crooked tile is a fixed damaged pose, not simulated."
       ],
       "file": "models/suspended_ceiling_exposed_grid.glb",
-      "sha256": "645ded1396389bd32f1f7d746eaf648b10333326d5182f6b7c942c2bbfb4b77f",
-      "byte_length": 57856,
+      "sha256": "bb45dc5731e24e35ee6786c8fa689ff8b8f1724e86fe6d6270e18e9a3bf40848",
+      "byte_length": 37496,
       "triangles_measured": 192,
       "primitives": 3,
       "materials_count": 3,
@@ -1322,9 +1322,9 @@
             256,
             256
           ],
-          "bytes": 41696,
+          "bytes": 21148,
           "decoded_rgba_bytes": 262144,
-          "sha256": "bfca8f78778fbff1b348fa84bca43767241e3a477bcbd39fc781163e5295623c"
+          "sha256": "5d3f5ac7f10405f41c98c0d3bb01657415c9282e0edf03512badee6eef2f6907"
         }
       ],
       "bounds_min": [
@@ -1369,8 +1369,8 @@
         "Crooked tile is a fixed damaged pose, not simulated."
       ],
       "file": "models/suspended_ceiling_missing_tile.glb",
-      "sha256": "22f42b92497d9435f9955221e461eb82a86c3848ed337796b11e916a13a7907b",
-      "byte_length": 68784,
+      "sha256": "5372c29b86865304332e5206881b812591eee74160e60431226389c621ed2551",
+      "byte_length": 48460,
       "triangles_measured": 324,
       "primitives": 4,
       "materials_count": 4,
@@ -1380,9 +1380,9 @@
             256,
             256
           ],
-          "bytes": 41696,
+          "bytes": 21148,
           "decoded_rgba_bytes": 262144,
-          "sha256": "bfca8f78778fbff1b348fa84bca43767241e3a477bcbd39fc781163e5295623c"
+          "sha256": "5d3f5ac7f10405f41c98c0d3bb01657415c9282e0edf03512badee6eef2f6907"
         }
       ],
       "bounds_min": [
@@ -1428,8 +1428,8 @@
         "Crooked tile is a fixed damaged pose, not simulated."
       ],
       "file": "models/suspended_ceiling_stained_tiles.glb",
-      "sha256": "d1b3f53c9cba398881b66311d44bd8af8ce8ad15c7a9b218891ecbd82ee62b55",
-      "byte_length": 72388,
+      "sha256": "7591107ed2adfeb82361662f790c496267b52a06cc17fcca5930095273260166",
+      "byte_length": 52100,
       "triangles_measured": 368,
       "primitives": 5,
       "materials_count": 5,
@@ -1439,9 +1439,9 @@
             256,
             256
           ],
-          "bytes": 41696,
+          "bytes": 21148,
           "decoded_rgba_bytes": 262144,
-          "sha256": "bfca8f78778fbff1b348fa84bca43767241e3a477bcbd39fc781163e5295623c"
+          "sha256": "5d3f5ac7f10405f41c98c0d3bb01657415c9282e0edf03512badee6eef2f6907"
         }
       ],
       "bounds_min": [
@@ -1490,8 +1490,8 @@
         "Rear frame plane is game Z=-0.092 m before automatic recentering; install against the wall opening, not laid over an uncut wall."
       ],
       "file": "models/utility_door.glb",
-      "sha256": "08dc0e4fd674f95bd5d963536d7dee61c1a6a08514788e41a0d5b8308bd869bf",
-      "byte_length": 107580,
+      "sha256": "d256505fd3d0c9a2d15ccd8bdf6ed7369d459a57874742fabd81e36ab6694c64",
+      "byte_length": 87324,
       "triangles_measured": 828,
       "primitives": 6,
       "materials_count": 6,
@@ -1501,9 +1501,9 @@
             256,
             256
           ],
-          "bytes": 41696,
+          "bytes": 21148,
           "decoded_rgba_bytes": 262144,
-          "sha256": "bfca8f78778fbff1b348fa84bca43767241e3a477bcbd39fc781163e5295623c"
+          "sha256": "5d3f5ac7f10405f41c98c0d3bb01657415c9282e0edf03512badee6eef2f6907"
         }
       ],
       "bounds_min": [
@@ -1553,8 +1553,8 @@
         "Rear frame plane is game Z=-0.092 m before automatic recentering; install against the wall opening, not laid over an uncut wall."
       ],
       "file": "models/utility_double_door_wired.glb",
-      "sha256": "19beab79ff0719a9878afc743ad346ae430b532ab1ad768cf9c8544bcd701292",
-      "byte_length": 152500,
+      "sha256": "c68b33f749426266b11959b70a6e59d8056ff683fbb30d29268721b37faa2ee9",
+      "byte_length": 132248,
       "triangles_measured": 1464,
       "primitives": 6,
       "materials_count": 6,
@@ -1564,9 +1564,9 @@
             256,
             256
           ],
-          "bytes": 41696,
+          "bytes": 21148,
           "decoded_rgba_bytes": 262144,
-          "sha256": "bfca8f78778fbff1b348fa84bca43767241e3a477bcbd39fc781163e5295623c"
+          "sha256": "5d3f5ac7f10405f41c98c0d3bb01657415c9282e0edf03512badee6eef2f6907"
         }
       ],
       "bounds_min": [
@@ -1621,9 +1621,9 @@
             256,
             256
           ],
-          "bytes": 41696,
+          "bytes": 21148,
           "decoded_rgba_bytes": 262144,
-          "sha256": "bfca8f78778fbff1b348fa84bca43767241e3a477bcbd39fc781163e5295623c"
+          "sha256": "5d3f5ac7f10405f41c98c0d3bb01657415c9282e0edf03512badee6eef2f6907"
         }
       ],
       "bounds_min": [
@@ -1677,9 +1677,9 @@
             256,
             256
           ],
-          "bytes": 41696,
+          "bytes": 21148,
           "decoded_rgba_bytes": 262144,
-          "sha256": "bfca8f78778fbff1b348fa84bca43767241e3a477bcbd39fc781163e5295623c"
+          "sha256": "5d3f5ac7f10405f41c98c0d3bb01657415c9282e0edf03512badee6eef2f6907"
         }
       ],
       "bounds_min": [
