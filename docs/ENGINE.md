@@ -47,10 +47,11 @@ and worker limits. Larger images use the ordinary checked decoder individually.
 Shared GLB atlases reuse decoded pixels by encoded SHA-256. The loader applies
 results in model order and the renderer retains ownership of GPU uploads.
 
-Repository surface textures, masks, normals and other data use lossless WebP.
 Prop and character colour sheets use WebP quality 95 with lossless alpha.
-When a surface also supplies a prop, its loose surface copy stays lossless.
-An embedded prop copy can use the colour encoding independently.
+This also applies to colour artwork used exclusively by Beach, Frutiger Aero,
+Christmas and Winter. Other surfaces, light fixtures, normal maps, masks
+and data textures stay lossless. An embedded prop sheet can use the colour
+encoding independently of a shared lossless surface.
 
 Desktop packs can store selected textures or GLBs as byte-exact references to
 `assets/shared/packed/`. The [installed asset reader](../src/engine/assets/installed_storage.rs)
