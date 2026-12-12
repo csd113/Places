@@ -588,6 +588,7 @@ struct PreparedInstall {
     texture_batch_end: usize,
     upload_error: Option<String>,
     auxiliary_sources: Option<std::collections::VecDeque<super::texture::TextureSource>>,
+    retained_character_generation: Option<u64>,
     commit_images: Vec<super::texture::TextureSource>,
     auxiliary_images: std::collections::HashSet<super::texture::TextureKey>,
     sky_plan: Option<super::sky::SkyPlan>,
@@ -4855,6 +4856,7 @@ impl WgpuRenderer {
             texture_batch_end: 0,
             upload_error: None,
             auxiliary_sources: None,
+            retained_character_generation: None,
             commit_images: Vec::new(),
             auxiliary_images: std::collections::HashSet::new(),
             sky_plan: super::sky::SkyPlan::new(
@@ -5698,12 +5700,16 @@ impl WgpuRenderer {
         }
     }
 
+    fn retains_playback(&self, pending: &PreparedInstall) -> bool {
+        pending.preserve_playback
+            && self.level_id.as_deref() == Some(pending.loaded.level.id.as_str())
+    }
+
     fn plan_prepared_dynamic(
         &self,
         pending: &mut PreparedInstall,
     ) -> Result<PreparedDynamic, String> {
-        let preserve = pending.preserve_playback
-            && self.level_id.as_deref() == Some(pending.loaded.level.id.as_str());
+        let preserve = self.retains_playback(pending);
         let new_level = (!preserve).then(|| self.prepare_level_dynamic(pending));
         let scene = new_level
             .as_ref()
@@ -5796,8 +5802,14 @@ impl WgpuRenderer {
             .level
             .as_ref()
             .map_or(&self.dynamic, |level| &level.scene);
-        let preserve = pending.preserve_playback
-            && self.level_id.as_deref() == Some(pending.loaded.level.id.as_str());
+        let preserve = self.retains_playback(pending);
+        if pending.retained_character_generation
+            != preserve.then(|| self.characters.runtime_generation())
+        {
+            return Err(
+                "Runtime characters changed during preparation; active world preserved".into(),
+            );
+        }
         if preserve == dynamic.level.is_some()
             || !dynamic.geometry.matches(scene)
             || !dynamic.geometry.has_ready_buffers(None)
@@ -11133,19 +11145,22 @@ impl WgpuRenderer {
         }
     }
 
-    fn auxiliary_texture_sources(
+    fn append_character_sources(
         &self,
         pending: &mut PreparedInstall,
-    ) -> std::collections::VecDeque<super::texture::TextureSource> {
-        use super::texture::{TextureKey, TextureSemantic, TextureSource};
+        sources: &mut Vec<super::texture::TextureSource>,
+    ) {
+        use super::texture::TextureSemantic;
         let quality = pending.graphics.quality;
-        let mut sources = Vec::new();
-        for character in pending
-            .characters
-            .characters()
-            .iter()
-            .chain(pending.characters.runtime_characters())
-        {
+        // A graphics rebuild inherits runtime actors when the world commits.
+        // Plan their sheets now, before publication freezes texture growth.
+        let runtime = if self.retains_playback(pending) {
+            pending.retained_character_generation = Some(self.characters.runtime_generation());
+            self.characters.runtime_characters()
+        } else {
+            pending.characters.runtime_characters()
+        };
+        for character in pending.characters.characters().iter().chain(runtime) {
             sources.extend(Self::model_texture_sources(
                 &character.asset().model,
                 quality,
@@ -11161,6 +11176,16 @@ impl WgpuRenderer {
                 ));
             }
         }
+    }
+
+    fn auxiliary_texture_sources(
+        &self,
+        pending: &mut PreparedInstall,
+    ) -> std::collections::VecDeque<super::texture::TextureSource> {
+        use super::texture::{TextureKey, TextureSemantic, TextureSource};
+        let quality = pending.graphics.quality;
+        let mut sources = Vec::new();
+        self.append_character_sources(pending, &mut sources);
         for def in &pending.loaded.level.doors {
             if let Some(models) = crate::engine::render::common::doors::build_door_models(
                 def,
@@ -11268,16 +11293,24 @@ impl WgpuRenderer {
         false
     }
 
+    fn prepare_character_pipelines(&mut self, pending: &PreparedInstall) -> Result<bool, String> {
+        let retained =
+            self.retains_playback(pending) && !self.characters.runtime_characters().is_empty();
+        if pending.characters.is_empty() && !retained {
+            return Ok(true);
+        }
+        let blend = super::character::blend::preparation_needed(&pending.characters)
+            || (retained && super::character::blend::preparation_needed(&self.characters));
+        self.poll_character_pipeline(blend)
+    }
+
     fn upload_auxiliary_step(&mut self, pending: &mut PreparedInstall) {
         if pending.auxiliary_sources.is_none() {
             // Reuse the existing immutable shader worker while fitted sheets
             // are prepared/uploaded. It owns no map and never uploads a world.
-            if !pending.characters.is_empty() {
-                let blend = super::character::blend::preparation_needed(&pending.characters);
-                if let Err(error) = self.poll_character_pipeline(blend) {
-                    pending.upload_error = Some(error);
-                    return;
-                }
+            if let Err(error) = self.prepare_character_pipelines(pending) {
+                pending.upload_error = Some(error);
+                return;
             }
             pending.auxiliary_sources = Some(self.auxiliary_texture_sources(pending));
             return;
@@ -11325,13 +11358,7 @@ impl WgpuRenderer {
             if self.upload_sky_step(pending) {
                 return;
             }
-            let ready = if pending.characters.is_empty() {
-                Ok(true)
-            } else {
-                let blend = super::character::blend::preparation_needed(&pending.characters);
-                self.poll_character_pipeline(blend)
-            };
-            match ready {
+            match self.prepare_character_pipelines(pending) {
                 Ok(true) => pending.phase = UploadPhase::Props,
                 Ok(false) => {}
                 Err(error) => pending.upload_error = Some(error),

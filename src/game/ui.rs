@@ -1341,6 +1341,9 @@ pub fn activate_settings_item(
             SettingsAction::None
         }
         SettingsRowKind::Value(value) => {
+            if map_controls_setting(ui_state, *value) {
+                return SettingsAction::None;
+            }
             let step = if direction == 0 { 1 } else { direction };
             adjust_value(*value, ui_state, settings, display, step);
             SettingsAction::Save
@@ -1380,9 +1383,6 @@ fn adjust_value(
     display: &DisplayStatus,
     direction: i32,
 ) {
-    if map_controls_setting(ui_state, value) {
-        return;
-    }
     match value {
         SettingsValue::GraphicsQuality => {
             let next = Settings::quality_step(settings.quality_level(), direction);
@@ -1390,7 +1390,7 @@ fn adjust_value(
             // change, but it is still an explicit request: it must repair a
             // renderer that holds a different configuration after a failed or
             // cancelled transition, so record the apply either way.
-            if !settings.set_quality(next) {
+            if !settings.set_quality_for_map(next, ui_state.map_presentation) {
                 settings.request_graphics_reapply();
             }
             ui_state.set_status(format!("Graphics quality: {}", next.label()), false);
