@@ -121,12 +121,9 @@ and linked reports retain historical implementation and validation details.
 
 - Remove the Circular Hot Tub from the asset catalog and editor picker.
   Maps that still reference it need an update before they can be rebuilt.
-- Rebuild the shared 1970s elevator atlas at 4096 px from CC0 wood, terrazzo and
-  metal sources. Preserve the fitted 16-cell layout, signage, diffuser emission
-  and 256 px preview; Ultra retains the full atlas and lower levels downscale it.
-  Previously compiled maps containing elevators need to be rebuilt against the
-  new assets. Ship refreshed Quiet Collection and Long Way Home level packages
-  with the 0.14.0 game.
+- Rebuild the shared 1970s elevator atlas at 2048 px from CC0 wood, terrazzo
+  and metal sources. Preserve its 16-cell layout, signage, diffuser emission
+  and 256 px preview. Rebuild maps that depend on the updated elevator assets.
 - Add Blue Painted Wall as an optional Home material in the editor.
 - Add four decorative props to the editor catalog. Office gets Office
   Wastebasket and Office Photocopier. Home gets Kitchen Swing-Lid Bin and
@@ -209,10 +206,12 @@ outside that inventory.
 - Keep large CRT phosphor cells across graphics presets without lowering the
   underlying scene resolution. Replace the VHS whole-frame ripple with a
   subtler warp and a narrow distortion band near the bottom.
-- Add Ultra texture quality. Use original texture dimensions where device and
-  memory limits allow, preserve aspect ratio when reducing an upload, and keep
-  existing assets and Low, Medium and High caps unchanged. Raise the source
-  texture edge ceiling to 8,192 pixels.
+- Cap Ultra texture uploads at 2048 pixels on the longest edge. Preserve
+  aspect ratio and smaller textures. High remains the first-launch default,
+  and saved quality choices and lower-tier caps stay unchanged.
+- Support WebP alongside PNG. Use lossless WebP for surfaces and data, and
+  quality 95 with lossless alpha for prop colour. Share embedded atlases and
+  decode independent images on the existing worker pool within a byte budget.
 - Avoid rejecting Ultra scenes due to overcounted GPU memory without raising
   the budget or reducing texture quality. Keep the current view or object when
   a requested change cannot fit.
