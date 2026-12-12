@@ -90,7 +90,7 @@ impl HostRun {
         self.published = Some(now);
     }
 
-    pub(super) const fn new_guest(&mut self) {
+    pub(super) const fn request_update(&mut self) {
         self.published = None;
     }
 

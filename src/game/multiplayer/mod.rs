@@ -165,6 +165,12 @@ pub(super) struct JoinedArchive {
 }
 
 impl LocalMultiplayer {
+    pub(super) fn publish_action(&mut self) {
+        if self.world.expedite_action() {
+            self.last_scene = None;
+        }
+    }
+
     pub(super) fn active_temporary(
         &self,
     ) -> Option<&std::sync::Arc<crate::engine::package::archive::SessionArchive>> {

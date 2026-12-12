@@ -312,16 +312,27 @@ impl Presence {
         delta: f32,
     ) {
         self.name_visible = false;
-        let Some((peer, current)) = self
-            .peer
-            .as_ref()
-            .zip(pose)
-            .filter(|(_, current)| current.received.elapsed() < STALE_POSE)
-        else {
+        let Some((peer, current)) = self.peer.as_ref().zip(pose) else {
             self.remove_avatar(renderer);
             self.remote_flashlight = None;
             return;
         };
+        // A hitch is not a departure. Hold only an existing same-visit avatar
+        // until a fresh sample, travel or session teardown.
+        if current.received.elapsed() >= STALE_POSE {
+            if self
+                .avatar
+                .as_ref()
+                .is_some_and(|avatar| avatar.actor == current.actor)
+            {
+                let _paused = renderer.set_runtime_character_frame_delta(MODEL, 0.0);
+            } else {
+                self.remove_avatar(renderer);
+            }
+            self.remote_flashlight = None;
+            self.avatar_frame_at = None;
+            return;
+        }
         let colour = peer.remote_colour;
         self.remote_flashlight = current
             .pose
