@@ -16,9 +16,9 @@
           0.02422061748802662
         ]
       ],
-      "sha256": "fa6999551bf6a3376b31240a84b9a33999e42b87a13620f864a855ceac98934e",
+      "sha256": "1ed47749ee6f314044bc09dc155705577cea637eb885f5c8790d390c58654677",
       "texture": "assets/entities/mannequin/textures/mannequin-skin.webp",
-      "texture_sha256": "1f8832d9084a126ad674f3a324dd0dda22cbfafb93dd4c156d31fcc6b2ea3ae8"
+      "texture_sha256": "adc07c16e1f00b5cc0ca63c3ee6a25ebc59e73b27a9fa719d6c8df7142c44638"
     },
     "crowbar": {
       "triangles": 1276,
@@ -34,9 +34,9 @@
           0.14532442390918732
         ]
       ],
-      "sha256": "c270ae3b2db96c4735a376c872ce7715284cff2d04c3c77eee37e8acdda18125",
+      "sha256": "6c6ce4268b0535098a4fc38ab274d204c14bb971945e4fb61fec431abd58c8a8",
       "texture": "assets/shared/tools/crowbar.webp",
-      "texture_sha256": "e39953a56173047cfc887f682c9d6b04777c8df6c96ad892bb9e7ed6ee9d933e"
+      "texture_sha256": "0f681d0ffe53b3b3f771ddca823438f09823915e501071d62d178cbf2d1454c4"
     }
   }
 }
