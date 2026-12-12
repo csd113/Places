@@ -180,36 +180,126 @@ impl Guides {
         }
     }
 
-    pub fn grid(&mut self, target: Vec3) {
-        let x = target.x.round();
-        let z = target.z.round();
-        for offset in -16_i16..=16 {
-            let at = f32::from(offset);
-            self.line(
-                Vec3::new(x + at, 0.025, z - 16.0),
-                Vec3::new(x + at, 0.025, z + 16.0),
-                [0.38, 0.48, 0.56, 0.12],
-                0.25,
-            );
-            self.line(
-                Vec3::new(x - 16.0, 0.025, z + at),
-                Vec3::new(x + 16.0, 0.025, z + at),
-                [0.38, 0.48, 0.56, 0.12],
-                0.25,
-            );
+    pub fn grid(&mut self, camera: &super::Camera, floor: f32) {
+        let height = (camera.render_camera().position.y - floor).abs();
+        if self.size.is_empty() || !height.is_finite() || height < 0.001 || !self.matrix.is_finite()
+        {
+            return;
         }
-        self.line(
-            Vec3::new(x - 16.0, 0.035, 0.0),
-            Vec3::new(x + 16.0, 0.035, 0.0),
-            [0.85, 0.28, 0.23, 0.32],
-            0.45,
-        );
-        self.line(
-            Vec3::new(0.0, 0.035, z - 16.0),
-            Vec3::new(0.0, 0.035, z + 16.0),
-            [0.25, 0.48, 0.95, 0.32],
-            0.45,
-        );
+        let reach = camera
+            .distance
+            .mul_add(3.0, 16.0)
+            .max(height * 2.0)
+            .clamp(48.0, 240.0);
+        let footprint = self.grid_footprint(camera.target, floor, reach);
+        if footprint.len() < 3 {
+            return;
+        }
+        for along_x in [true, false] {
+            let coordinate = |p: &Vec3| if along_x { p.z } else { p.x };
+            let first = footprint
+                .iter()
+                .map(coordinate)
+                .fold(f32::INFINITY, f32::min)
+                .ceil();
+            let last = footprint
+                .iter()
+                .map(coordinate)
+                .fold(f32::NEG_INFINITY, f32::max);
+            // The clipped floor spans at most 480 metres on either world axis.
+            for offset in 0..=480_u16 {
+                let at = first + f32::from(offset);
+                if at > last {
+                    break;
+                }
+                let mut lo = f32::INFINITY;
+                let mut hi = f32::NEG_INFINITY;
+                for (a, b) in footprint.iter().zip(footprint.iter().cycle().skip(1)) {
+                    let start = coordinate(a);
+                    let end = coordinate(b);
+                    if at < start.min(end) || at > start.max(end) || (end - start).abs() < 0.000_01
+                    {
+                        continue;
+                    }
+                    let p = a.lerp(*b, (at - start) / (end - start));
+                    let along = if along_x { p.x } else { p.z };
+                    lo = lo.min(along);
+                    hi = hi.max(along);
+                }
+                if lo < hi {
+                    let points = [lo, hi].map(|v| {
+                        if along_x {
+                            Vec3::new(v, floor, at)
+                        } else {
+                            Vec3::new(at, floor, v)
+                        }
+                    });
+                    let (color, width) = if at != 0.0 {
+                        ([0.38, 0.48, 0.56, 0.12], 0.25)
+                    } else if along_x {
+                        ([0.85, 0.28, 0.23, 0.32], 0.45)
+                    } else {
+                        ([0.25, 0.48, 0.95, 0.32], 0.45)
+                    };
+                    let projected = points.map(|p| self.matrix.mul_vec4(p.extend(1.0)));
+                    if projected.iter().any(|p| !p.is_finite() || p.w <= 0.000_01) {
+                        continue;
+                    }
+                    let colors = projected.map(|p| {
+                        let mut tint = color;
+                        tint[3] *= (reach / p.w - 1.0).clamp(0.0, 1.0) * (height / 0.15).min(1.0);
+                        tint
+                    });
+                    self.stroke(projected.map(|p| self.point(p)), colors, width);
+                }
+            }
+        }
+    }
+
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "Clip planes use floating point matrix rows in homogeneous coordinates."
+    )]
+    fn grid_footprint(&self, target: Vec3, floor: f32, reach: f32) -> Vec<Vec3> {
+        let [left, top, right, bottom] = self.viewport;
+        let [x0, y0, x1, y1] = self.size.ui_bounds();
+        let ndc_x = |x: f32| (x - x0).mul_add(2.0 / (x1 - x0), -1.0);
+        let ndc_y = |y: f32| (y - y0).mul_add(-2.0 / (y1 - y0), 1.0);
+        let [x, y, z, w] = self
+            .matrix
+            .transpose()
+            .to_cols_array_2d()
+            .map(Vec4::from_array);
+        let mut polygon = vec![
+            Vec3::new(target.x - reach, floor, target.z - reach),
+            Vec3::new(target.x + reach, floor, target.z - reach),
+            Vec3::new(target.x + reach, floor, target.z + reach),
+            Vec3::new(target.x - reach, floor, target.z + reach),
+        ];
+        let mut clipped = Vec::with_capacity(10);
+        // Clip before perspective division so a horizon crossing never needs an infinite ray.
+        for plane in [
+            z + w,
+            Vec4::W * reach - w,
+            x - w * ndc_x(left),
+            w * ndc_x(right) - x,
+            y - w * ndc_y(bottom),
+            w * ndc_y(top) - y,
+        ] {
+            clipped.clear();
+            for (a, b) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
+                let start = plane.dot(a.extend(1.0));
+                let end = plane.dot(b.extend(1.0));
+                if start >= 0.0 {
+                    clipped.push(*a);
+                }
+                if (start >= 0.0) != (end >= 0.0) {
+                    clipped.push(a.lerp(*b, start / (start - end)));
+                }
+            }
+            std::mem::swap(&mut polygon, &mut clipped);
+        }
+        polygon
     }
 
     pub fn wall_ends(&mut self, handles: &[[f32; 3]; 2]) {
@@ -542,16 +632,31 @@ impl Guides {
         if near_second <= 0.0 {
             second = second.lerp(first, near_second / (near_second - near_first));
         }
-        let Some((a, b)) = clip(self.point(first), self.point(second), self.viewport) else {
+        let Some(segment) = clip(self.point(first), self.point(second), self.viewport) else {
             return;
         };
+        self.stroke(segment.into(), [color; 2], width);
+    }
+
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "Guide widths and endpoints use finite floating point vectors."
+    )]
+    fn stroke(&mut self, [a, b]: [Vec2; 2], [start, end]: [[f32; 4]; 2], width: f32) {
         let delta = b - a;
-        if delta.length_squared() < 0.000_1 {
+        if !delta.is_finite() || delta.length_squared() < 0.000_1 {
             return;
         }
         let side = Vec2::new(-delta.y, delta.x).normalize() * width * 0.5;
         let uv = get_white_uv();
-        for position in [a - side, b - side, b + side, a - side, b + side, a + side] {
+        for (position, color) in [
+            (a - side, start),
+            (b - side, end),
+            (b + side, end),
+            (a - side, start),
+            (b + side, end),
+            (a + side, start),
+        ] {
             self.vertices.push(Vertex::new(
                 [position.x, position.y, 0.0],
                 color,

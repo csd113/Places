@@ -152,7 +152,10 @@ stage receipts, without adding diagnostic logs to map packages.
 The [engine renderer](ENGINE.md#runtime-systems) retains level-owned contact
 shadow floor samples and reuses visibility only for unchanged footprints,
 view and transport geometry. The [editor](EDITOR.md) supplies visible workspace
-bounds for authoring frames without changing the camera projection.
+bounds for authoring frames without changing the camera projection. Its
+[authoring tools](EDITOR.md#day-to-day-reference) share the placement floor
+with the 3D grid. The editor document derives portable IDs from new level names
+and validates destinations before publishing sources and project membership.
 
 The [item physics world](ENGINE.md#runtime-systems) owns the cached shape
 bounds and pose recovery state. Game and editor consumers still receive live

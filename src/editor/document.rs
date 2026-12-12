@@ -47,6 +47,7 @@ use crate::engine::project::{
 
 pub use gameplay::GameplaySetting;
 pub use objects::{ObjectId, ObjectInfo, ObjectKind, Transform};
+pub(super) use project::NewLevel;
 
 use persistence::LevelDocument;
 
@@ -203,7 +204,7 @@ impl Document {
     /// # Errors
     /// Rejects invalid IDs, existing destinations and filesystem failures.
     pub fn create(path: &Path, id: &str, name: &str) -> Result<Self, String> {
-        persistence::create_project(path, id, name)?;
+        persistence::create_project(path, id, name, None)?;
         Self::open(path)
     }
 
@@ -225,6 +226,25 @@ impl Document {
     #[must_use]
     pub fn level_id(&self) -> &str {
         &self.selected.level().id
+    }
+
+    pub(super) fn level_title(&self) -> &str {
+        self.manifest()
+            .level(Some(self.level_id()))
+            .ok()
+            .map(|level| level.display_name.as_str())
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| self.level_id())
+    }
+
+    pub(super) fn editor_title(&self) -> String {
+        let project = &self.manifest().name;
+        let title = self.level_title();
+        if project == title {
+            title.to_owned()
+        } else {
+            format!("{project} / {title}")
+        }
     }
 
     /// Resolves the selected map's actual source file on every call.

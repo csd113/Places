@@ -287,6 +287,23 @@ impl App {
     }
 }
 
+pub(super) const fn options_bottom(app: &App) -> f32 {
+    if matches!(
+        app.escalator,
+        Some(Draft::Free {
+            dimensions: _,
+            turn: _,
+            hover: _
+        })
+    ) {
+        168.0
+    } else if !app.view.simple || app.dock.advanced {
+        154.0
+    } else {
+        140.0
+    }
+}
+
 pub(super) fn draw_options(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     if let Some(Draft::Free {
         dimensions,
@@ -297,7 +314,7 @@ pub(super) fn draw_options(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec
         ui::button(
             vertices,
             hits,
-            [5.0, 143.0, 94.0, 11.0],
+            super::browser::DockLayout::row(143.0),
             &format!("Length: {:.2} m", dimensions.length),
             Action::Escalator(Command::Length),
             true,
@@ -305,7 +322,7 @@ pub(super) fn draw_options(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec
         ui::button(
             vertices,
             hits,
-            [5.0, 157.0, 94.0, 11.0],
+            super::browser::DockLayout::row(157.0),
             "Rotate 90 deg",
             Action::Escalator(Command::Rotate),
             true,
@@ -314,7 +331,7 @@ pub(super) fn draw_options(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec
         ui::button(
             vertices,
             hits,
-            [5.0, 143.0, 94.0, 11.0],
+            super::browser::DockLayout::row(143.0),
             "Free escalator >",
             Action::Escalator(Command::Free),
             app.document.is_some(),
