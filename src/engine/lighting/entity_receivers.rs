@@ -513,17 +513,20 @@ fn static_ray(
         from: from.map(f32::to_bits),
         to: to.map(f32::to_bits),
     };
-    if let Some(value) = storage.rays.get(&key) {
-        return *value;
+    let has_room = storage.rays.len() < 2048;
+    match storage.rays.entry(key) {
+        std::collections::hash_map::Entry::Occupied(hit) => *hit.get(),
+        std::collections::hash_map::Entry::Vacant(miss) => {
+            let value = compute();
+            storage.static_queries = storage.static_queries.saturating_add(1);
+            if has_room {
+                let _stored = miss.insert(value);
+            } else {
+                storage.complete = false;
+            }
+            value
+        }
     }
-    let value = compute();
-    storage.static_queries = storage.static_queries.saturating_add(1);
-    if storage.rays.len() < 2048 {
-        let _previous = storage.rays.insert(key, value);
-    } else {
-        storage.complete = false;
-    }
-    value
 }
 
 /// A read-only snapshot of current movable geometry. Geometry gathering and
@@ -735,6 +738,8 @@ impl<'a> EntitySpatialLightingContext<'a> {
             .as_ref()
     }
 
+    /// No field or no local direct data means no spatial receiver. Check this
+    /// before searching the mesh for valid supports or skinning its vertices.
     pub(in crate::engine) fn key(
         &self,
         model: glam::Mat4,
@@ -958,7 +963,7 @@ fn spatial_anchor_visibility(
         };
         source.taps.map(|[x, y, z, weight]| {
             if weight > 0.0 {
-                scene.map_or_else(
+                let transmission = scene.map_or_else(
                     || {
                         static_ray(
                             cache,
@@ -980,7 +985,14 @@ fn spatial_anchor_visibility(
                             transport.transmittance(world, [x, y, z])
                         })
                     },
-                ) * visibility.transmittance(world, [x, y, z])
+                );
+                // Record even a blocked static ray for dirty-region coverage.
+                // Partial transmission still needs the ordered movable query.
+                if transmission == 0.0 {
+                    0.0
+                } else {
+                    transmission * visibility.transmittance(world, [x, y, z])
+                }
             } else {
                 0.0
             }

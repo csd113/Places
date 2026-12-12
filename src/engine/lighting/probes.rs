@@ -661,11 +661,31 @@ impl ProbeField {
             let high = (coord + 2.0).floor().max(0.0) as usize;
             *range = (low, high.min(dim.saturating_sub(1)));
         }
-        // Exact lookup is checked first so no previously visited candidate
-        // survives when the sample coincides with a valid probe centre.
+        #[expect(
+            clippy::cast_precision_loss,
+            clippy::as_conversions,
+            reason = "Use the same rounded lattice centres as assign_rooms, including large in-memory grids."
+        )]
+        let centre = |index: usize, min: f32| lattice_axis_centre(min, index as f32, self.cell_m);
+        // An exact match needs either a tiny squared distance or bit-identical
+        // rounded centres on all axes. Reject only impossible exact passes,
+        // leaving ties, visibility tests and interpolation order unchanged.
+        let may_be_exact = ranges.iter().zip(coords).zip(self.min).zip(position).all(
+            |(((&(low, high), coord), min), value)| {
+                (low..=high).any(|index| {
+                    #[expect(
+                        clippy::cast_precision_loss,
+                        clippy::as_conversions,
+                        reason = "The index is bounded by the u32 grid dimensions."
+                    )]
+                    let delta = index as f64 - coord;
+                    delta.powi(2) <= 1.0e-20_f64 || centre(index, min).to_bits() == value.to_bits()
+                })
+            },
+        );
         let mut exact = None;
         let mut sum = 0.0_f64;
-        for pass in 0_i32..2_i32 {
+        for pass in i32::from(!may_be_exact)..2_i32 {
             for z in ranges[2].0..=ranges[2].1 {
                 for y in ranges[1].0..=ranges[1].1 {
                     for x in ranges[0].0..=ranges[0].1 {
@@ -684,14 +704,6 @@ impl ProbeField {
                             .zip(coords)
                             .map(|(a, b)| (*a as f64 - b).powi(2))
                             .sum::<f64>();
-                        #[expect(
-                            clippy::cast_precision_loss,
-                            clippy::as_conversions,
-                            reason = "Serialized lattice axes are capped at 64; larger in-memory u32 axes retain the same rounded f32 coordinates used by assign_rooms."
-                        )]
-                        let centre = |index: usize, min: f32| {
-                            lattice_axis_centre(min, index as f32, self.cell_m)
-                        };
                         let world_position = [centre(x, min_x), centre(y, min_y), centre(z, min_z)];
                         if d2 >= 4.0_f64
                             || (pass == 0_i32

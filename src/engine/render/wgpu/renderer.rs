@@ -1062,6 +1062,9 @@ pub struct WgpuRenderer {
     animation_seconds: f32,
     /// Invalidates centre samples when immutable lighting resources or switches change.
     entity_lighting_revision: u64,
+    /// Only replacement of the level visibility buffers invalidates this
+    /// binding. Source switches still advance the receiver lighting revision.
+    static_visibility_revision: u64,
     /// The level's atmosphere (global fog plus any regional volumes), applied
     /// by every world draw from the shared group-3 uniform.
     fog: LevelFog,
@@ -1626,6 +1629,7 @@ impl WgpuRenderer {
             material_animations: LevelEmissionAnimations::default(),
             animation_seconds: 0.0,
             entity_lighting_revision: 0,
+            static_visibility_revision: 0,
             fog: LevelFog::global_only(),
             bloom_requested: true,
             anti_aliasing_requested: AntiAliasing::Off,
@@ -2119,7 +2123,7 @@ impl WgpuRenderer {
         );
         cpu_trace_finish("dynamic_lighting", lighting_started);
         let upload_started = cpu_trace_start(self.animation_seconds);
-        let environment = self.level_environment();
+        let environment = self.entity_environment();
         if let Some(dynamic) = self.world_dynamic.as_mut() {
             let receiver_gain = self
                 .material_animations
@@ -2379,7 +2383,7 @@ impl WgpuRenderer {
                 (&shadow.view, shadow.edge)
             });
         let key = (
-            self.entity_lighting_revision,
+            self.static_visibility_revision,
             shadow_edge,
             self.static_visibility.posed.generation,
         );
@@ -2978,6 +2982,7 @@ impl WgpuRenderer {
             crate::engine::lighting::contact_shadows::ContactFloorCache::default();
         self.static_visibility =
             super::lighting_visibility::StaticVisibility::new(&self.device, None);
+        self.static_visibility_revision = self.static_visibility_revision.wrapping_add(1);
         self.entity_lighting_revision = self.entity_lighting_revision.wrapping_add(1);
         self.world_dynamic = None;
         self.world_characters = None;
@@ -3822,7 +3827,7 @@ impl WgpuRenderer {
         // target is created after it; this keeps that behaviour stable across a
         // later re-upload instead of depending on the target's creation timing.
         let planar = &self.planar_fallback_view;
-        let environment = self.level_environment();
+        let environment = self.entity_environment();
         let mut ctx = DynamicUploadContext {
             device: &self.device,
             queue: &self.queue,
@@ -3910,7 +3915,7 @@ impl WgpuRenderer {
             self.character_runtime_generation = generation;
             self.upload_characters_gpu();
         }
-        let environment = self.level_environment();
+        let environment = self.entity_environment();
         let upload_started = cpu_trace_start(self.animation_seconds);
         if let Some(characters) = self.world_characters.as_mut() {
             let _sync_status = characters.sync_with_blacklight(
@@ -4334,7 +4339,7 @@ impl WgpuRenderer {
         // bound to the live planar target would sample the texture it renders
         // into.
         let planar = &self.planar_fallback_view;
-        let environment = self.level_environment();
+        let environment = self.entity_environment();
         let mut ctx = CharacterUploadContext {
             real_self_shadows: self.real_character_self_shadows,
             device: &self.device,
@@ -6184,6 +6189,7 @@ impl WgpuRenderer {
                     &loaded.materials,
                 );
         }
+        self.static_visibility_revision = self.static_visibility_revision.wrapping_add(1);
         self.static_visibility = super::lighting_visibility::StaticVisibility::new(
             &self.device,
             self.dynamic_transport.as_deref(),
@@ -6635,7 +6641,7 @@ impl WgpuRenderer {
     /// quality preset change reach all of them at once. The region count is a
     /// uniform word recomputed here from the already-resolved level fog, so a
     /// preset switch recovers the fuller set without a rebuild.
-    fn level_environment(&self) -> EnvironmentUniform {
+    fn entity_environment(&self) -> EnvironmentUniform {
         let (page_count, switchable_count, mask) = self.lightmap_selection();
         let fog_regions = self.fog.uploaded_region_count(self.quality);
         let mut result = static_environment(self.lightmaps_resident, self.fog.global)
@@ -6646,13 +6652,17 @@ impl WgpuRenderer {
             .effects
             .snow()
             .map_or_else(Default::default, |snow| snow.storm);
-        result = result.with_contact_shadows(
+        result.with_blacklights(&self.blacklights, self.dynamic_lighting.as_ref())
+    }
+
+    /// Only the world shader receives grounding footprints. Entity and instance
+    /// uniforms keep the zero table and count from `EnvironmentUniform::new`.
+    fn level_environment(&self) -> EnvironmentUniform {
+        self.entity_environment().with_contact_shadows(
             self.contact_shadows
                 .get(..self.contact_shadow_count)
                 .unwrap_or(&[]),
-        );
-        result = result.with_blacklights(&self.blacklights, self.dynamic_lighting.as_ref());
-        result
+        )
     }
 
     fn contact_shadow_subjects(
@@ -7451,7 +7461,7 @@ impl WgpuRenderer {
             );
         }
         if self.capture_weather_active {
-            self.update_actor_weather(&self.level_environment().storm);
+            self.update_actor_weather(&self.entity_environment().storm);
             self.capture_weather_active = false;
         }
         if let Some(characters) = self.world_characters.as_mut() {
@@ -9227,7 +9237,7 @@ impl WgpuRenderer {
         &mut self,
         frame: &super::world::WorldFrame,
         plane_index: usize,
-    ) -> Option<CaptureFrame> {
+    ) -> Option<super::world::WorldFrame> {
         // The main surface applies weather once after sampling its reflection.
         self.clear_capture_weather();
         let plane = self.reflections.routing.planes.get(plane_index)?;
@@ -9235,15 +9245,16 @@ impl WgpuRenderer {
         if let (Some(sky), Some(pipeline)) = (self.sky.as_ref(), self.sky_pipeline.as_mut()) {
             pipeline.upload_camera_with_storm(&self.queue, capture.view_projection, sky, [0.0; 4]);
         }
+        let capture_frame = capture.world_frame().with_clipped_occlusion(
+            self.world.as_ref(),
+            self.culling,
+            capture.clip_plane,
+        );
         if let Some(characters) = self.world_characters.as_mut() {
             characters.prepare_transparency(
                 &self.queue,
                 &self.characters,
-                &capture.world_frame().with_clipped_occlusion(
-                    self.world.as_ref(),
-                    self.culling,
-                    capture.clip_plane,
-                ),
+                &capture_frame,
                 self.culling,
             );
         }
@@ -9267,7 +9278,7 @@ impl WgpuRenderer {
                 .with_clip_plane(capture.clip_plane),
             self.environment.as_ref()?.uploaded_uniform(),
         );
-        Some(capture)
+        Some(capture_frame)
     }
 
     /// Render one planar view using its own order, then submit before the main
@@ -9277,7 +9288,7 @@ impl WgpuRenderer {
         frame: &super::world::WorldFrame,
         plane_index: usize,
     ) -> bool {
-        let Some(capture) = self.prepare_planar_capture(frame, plane_index) else {
+        let Some(capture_frame) = self.prepare_planar_capture(frame, plane_index) else {
             return false;
         };
         let (
@@ -9300,11 +9311,6 @@ impl WgpuRenderer {
         else {
             return false;
         };
-        let capture_frame = capture.world_frame().with_clipped_occlusion(
-            Some(world),
-            self.culling,
-            capture.clip_plane,
-        );
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
