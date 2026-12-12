@@ -176,6 +176,8 @@ outside that inventory.
 
 ### LAN multiplayer
 
+- Keep the world running when the host window loses focus while a guest is
+  on the same level.
 - Wave with the right arm while the left arm rests or swings naturally.
 - Show guests when they request an interaction or pickup and when a pickup
   fails. Send host scene changes sooner after interactions and sample dropped

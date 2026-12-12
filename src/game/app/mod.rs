@@ -1605,7 +1605,7 @@ impl FrameLoop<'_> {
             )
     }
     fn simulation_active(&self) -> bool {
-        self.gameplay_active()
+        (self.playing_world_active() && (self.window_focused || self.hosting_guest_here()))
             || self.menu_active()
             || self.hosted_horde_clock_active()
             || (self.lan_world_active()
@@ -1626,12 +1626,23 @@ impl FrameLoop<'_> {
                 }))
     }
 
-    /// The common clock/input gate; world scaling is applied only after this gate.
+    /// A connected guest on this level still needs the host's clock after focus loss.
+    fn hosting_guest_here(&self) -> bool {
+        self.multiplayer.host.is_some()
+            && self.multiplayer.presence.peer.is_some()
+            && self
+                .shared_live_member()
+                .is_some_and(|member| self.multiplayer.world.guest.as_deref() == Some(member))
+    }
+
     fn gameplay_active(&self) -> bool {
+        self.window_focused && self.playing_world_active()
+    }
+
+    fn playing_world_active(&self) -> bool {
         self.outcome.is_none()
             && self.message.is_none()
             && !self.ui_state.status_is_error
-            && self.window_focused
             && !self.console.is_open()
             && self.load_intent.is_none()
             && self.game.app_state() == AppState::Playing
