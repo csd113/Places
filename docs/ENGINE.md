@@ -31,7 +31,16 @@ logical id such as `core:desk`; the catalog resolves that id to a model,
 material or texture below the asset root. This keeps authored files independent
 of directory layout.
 
-Desktop packs can store selected PNGs or GLBs as byte-exact references to
+The [texture decoder](../src/engine/materials/image.rs) accepts static WebP and
+legacy PNG, with the same 32 MiB encoded limit and preallocation dimension checks.
+It preserves straight RGBA8. Colour is filtered in linear light while normal
+and mask channels stay numeric. A self-contained glTF 2.0 GLB selects the
+`image/webp` buffer view named by [EXT_texture_webp](https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Vendor/EXT_texture_webp/README.md).
+Declare it in `extensionsUsed` and, without a core PNG source, in
+`extensionsRequired`. A malformed selected image fails decoding even if a
+PNG fallback for older clients exists.
+
+Desktop packs can store selected textures or GLBs as byte-exact references to
 `assets/shared/packed/`. The [installed asset reader](../src/engine/assets/installed_storage.rs)
 reconstructs the original logical file from bounded ranges under the asset
 root and checks its length and SHA-256. Model caches still key each elevator

@@ -1,5 +1,19 @@
-"""Read-only decoding of the checked-in, non-interlaced PNG assets."""
+"""Read-only decoding of the checked-in, PNG and WebP assets."""
 import zlib
+
+
+def decode_image(data: bytes) -> tuple[int, int, bytes]:
+    if len(data) > 32 * 1024 * 1024:
+        raise ValueError("encoded texture exceeds 32 MiB")
+    if data.startswith(b"RIFF"):
+        from io import BytesIO
+        from PIL import Image
+
+        with Image.open(BytesIO(data), formats=["WEBP"]) as image:
+            if image.is_animated or max(image.size) > 8192:
+                raise ValueError("expected a bounded static WebP")
+            return image.width, image.height, image.convert("RGBA").tobytes()
+    return decode_png(data)
 
 
 def decode_png(data: bytes) -> tuple[int, int, bytes]:

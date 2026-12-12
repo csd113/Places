@@ -2018,10 +2018,10 @@ impl WgpuRenderer {
     }
 
     fn create_pistol_decal_gpu(&mut self) -> Result<super::effects::WgpuBlood, String> {
-        use crate::engine::materials::{ResolvedTexture, TextureOrigin, load_png_relative};
+        use crate::engine::materials::{ResolvedTexture, TextureOrigin, load_image_relative};
         let relative = crate::engine::rules::pistol::IMPACT_TEXTURE;
         let root = crate::engine::assets::resolve_asset_root().ok_or("Asset root unavailable")?;
-        let image = load_png_relative(&root, relative)?;
+        let image = load_image_relative(&root, relative)?;
         let texture = ResolvedTexture {
             key: relative.to_string(),
             origin: TextureOrigin::Catalog,

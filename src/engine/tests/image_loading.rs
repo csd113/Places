@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::{MAX_ENCODED_PNG_BYTES, RawImage, TextureCache, decode_relative_image, encode_png};
+use super::{MAX_ENCODED_IMAGE_BYTES, RawImage, TextureCache, decode_relative_image, encode_png};
 
 struct Scratch(PathBuf);
 
@@ -97,7 +97,7 @@ fn prefetch_reuses_current_pixels_and_rejects_changed_missing_or_oversize_input(
         let oversized = fs::File::create(&path).map_err(|error| error.to_string())?;
         oversized
             .set_len(
-                u64::try_from(MAX_ENCODED_PNG_BYTES)
+                u64::try_from(MAX_ENCODED_IMAGE_BYTES)
                     .map_err(|error| error.to_string())?
                     .saturating_add(1),
             )
@@ -129,7 +129,7 @@ fn cancelled_map_keeps_engine_fallback_and_restores_external_decode_budget() {
     assert!(current().is_some_and(|active| Arc::ptr_eq(&active, &budget)));
     assert_eq!(checkpoint(), Err("Map preparation cancelled".into()));
     assert_eq!(
-        super::decode_png(include_bytes!(
+        super::decode_image(include_bytes!(
             "../../../assets/shared/textures/missing_01.png"
         )),
         Err("Map preparation cancelled".into())

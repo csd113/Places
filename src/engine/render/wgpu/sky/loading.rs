@@ -67,13 +67,13 @@ impl SkySource {
     pub fn decode(&self) -> Option<RawImage> {
         let decoded = match self.kind {
             ImageKind::Panorama => {
-                crate::engine::materials::load_sky_png_relative(&self.root, &self.path)
+                crate::engine::materials::load_sky_relative(&self.root, &self.path)
             }
             ImageKind::Disc => {
-                crate::engine::materials::load_celestial_png_relative(&self.root, &self.path)
+                crate::engine::materials::load_celestial_relative(&self.root, &self.path)
             }
             ImageKind::Ordinary => {
-                crate::engine::materials::load_png_relative(&self.root, &self.path)
+                crate::engine::materials::load_image_relative(&self.root, &self.path)
             }
         };
         match decoded {

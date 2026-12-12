@@ -1710,20 +1710,20 @@ fn check_emissive_mask(entry: &AssetEntry, catalog: &AssetCatalog) -> Result<(),
     }
     if mask.source != AssetSource::File {
         return Err(format!(
-            "{}: emissive mask `{mask_id}` has no PNG file to load",
+            "{}: emissive mask `{mask_id}` has no image file to load",
             entry.id
         ));
     }
     Ok(())
 }
 
-/// True when a resource path names a PNG (case-insensitive extension).
+/// True when a resource path names a PNG or WebP (case-insensitive extension).
 #[must_use]
-pub fn has_png_extension(path: Option<&str>) -> bool {
+pub fn has_texture_extension(path: Option<&str>) -> bool {
     path.is_some_and(|asset_path| {
-        Path::new(asset_path)
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
+        Path::new(asset_path).extension().is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("png") || extension.eq_ignore_ascii_case("webp")
+        })
     })
 }
 
@@ -1880,7 +1880,7 @@ impl AssetCatalog {
 
 /// Checks every cross-entry reference of a parsed catalog.
 ///
-/// Every texture asset names a PNG, every material's albedo (and any emissive
+/// Every texture asset names a PNG or WebP, every material's albedo (and any emissive
 /// mask) resolves to a declared, file-backed texture, and every material's
 /// `baseboard` names a declared material. Splitting this from
 /// [`AssetCatalog::from_json_str`] keeps the pass readable and lets a test
@@ -1896,23 +1896,23 @@ fn check_references(catalog: &AssetCatalog) -> Result<(), String> {
                 .is_some_and(|asset| asset.is_texture() && asset.source == AssetSource::File)
         {
             return Err(format!(
-                "{}: UV response mask `{mask}` must name a PNG texture asset",
+                "{}: UV response mask `{mask}` must name a file-backed texture asset",
                 entry.id
             ));
         }
-        if entry.is_texture() && !has_png_extension(entry.model.as_deref()) {
+        if entry.is_texture() && !has_texture_extension(entry.model.as_deref()) {
             return Err(format!(
-                "{}: a texture asset must name a `.png` file, found `{}`",
+                "{}: a texture asset must name a `.png` or `.webp` file, found `{}`",
                 entry.id,
                 entry.model.as_deref().unwrap_or("(no model)")
             ));
         }
         if entry.is_light()
             && entry.source == AssetSource::File
-            && !has_png_extension(entry.model.as_deref())
+            && !has_texture_extension(entry.model.as_deref())
         {
             return Err(format!(
-                "{}: a file-backed light fixture must name a `.png` sheet, found `{}`",
+                "{}: a file-backed light fixture must name a `.png` or `.webp` sheet, found `{}`",
                 entry.id,
                 entry.model.as_deref().unwrap_or("(no model)")
             ));
@@ -2103,7 +2103,7 @@ impl AssetCatalog {
         self.get(id)
             .filter(|entry| entry.is_light() && entry.source == AssetSource::File)
             .and_then(|entry| entry.model.as_deref())
-            .filter(|model| has_png_extension(Some(model)))
+            .filter(|model| has_texture_extension(Some(model)))
     }
 
     /// Every material entry, ordered by id.
