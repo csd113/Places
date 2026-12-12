@@ -319,21 +319,24 @@ impl MeshBuilder {
     /// The vertex colour is the quad's baked face shade (`shade` scales the
     /// orientation term), which is how a dynamic model with no per-vertex
     /// normals still shows its relief.
+    fn quad(&mut self, corners: [[f32; 3]; 4], paint: Paint) {
+        let [p0, p1, _, p3] = corners.map(Vec3::from);
+        let u = p1.distance(p0) / paint.tile;
+        let v = p3.distance(p0) / paint.tile;
+        self.quad_uv(corners, paint, [[0.0, 0.0], [u, 0.0], [u, v], [0.0, v]]);
+    }
+
+    /// Accepts continuous UVs for a face split across several quads.
     #[expect(
         clippy::arithmetic_side_effects,
-        reason = "bounded world dimensions and a positive tiling period"
-    )] // bounded world dimensions and a positive tiling period
-    fn quad(&mut self, corners: [[f32; 3]; 4], paint: Paint) {
-        let p0 = Vec3::from(corners[0]);
-        let p1 = Vec3::from(corners[1]);
-        let p3 = Vec3::from(corners[3]);
-        let u = (p1 - p0).length() / paint.tile;
-        let v = (p3 - p0).length() / paint.tile;
+        reason = "edge vectors span bounded world dimensions"
+    )]
+    fn quad_uv(&mut self, corners: [[f32; 3]; 4], paint: Paint, uvs: [[f32; 2]; 4]) {
+        let [p0, p1, _, p3] = corners.map(Vec3::from);
         let normal = (p1 - p0).cross(p3 - p0).normalize_or_zero();
         let level = (face_shade(normal) * paint.shade).clamp(0.0, 1.0);
         let first = u32::try_from(self.indices.len()).unwrap_or(u32::MAX);
         let base = u16::try_from(self.vertices.len()).unwrap_or(u16::MAX);
-        let uvs = [[0.0, 0.0], [u, 0.0], [u, v], [0.0, v]];
         for (corner, uv) in corners.iter().zip(uvs) {
             self.vertices.push(PropVertex {
                 normal: None,
@@ -594,13 +597,67 @@ impl MeshBuilder {
     }
 }
 
+/// Extrude a square-jointed U. Carry the splits at the two inside corners
+/// through the front, back and outer rim so every edge has a matching edge.
+fn push_casing(
+    builder: &mut MeshBuilder,
+    [left, hinge, latch, right]: [f32; 4],
+    [foot, head, top]: [f32; 3],
+    [z0, z1]: [f32; 2],
+    paint: Paint,
+) {
+    // Keep the box face directions, with one metric origin per plane.
+    let tile = paint.tile;
+    for (start, near, far, end, z) in [
+        (left, hinge, latch, right, z1),
+        (right, latch, hinge, left, z0),
+    ] {
+        for (x0, x1, y0, y1) in [
+            (start, near, foot, head),
+            (far, end, foot, head),
+            (start, near, head, top),
+            (near, far, head, top),
+            (far, end, head, top),
+        ] {
+            let corners = [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]];
+            let uvs = corners.map(|[x, y, _]| [(x - start).abs() / tile, (y - foot) / tile]);
+            builder.quad_uv(corners, paint, uvs);
+        }
+    }
+    for (a, b) in [(left, hinge), (hinge, latch), (latch, right)] {
+        let corners = [[a, top, z1], [b, top, z1], [b, top, z0], [a, top, z0]];
+        let uvs = corners.map(|[x, _, z]| [(x - left) / tile, (z1 - z) / tile]);
+        builder.quad_uv(corners, paint, uvs);
+    }
+    for (x, a, b) in [(left, z0, z1), (right, z1, z0)] {
+        for (y0, y1) in [(foot, head), (head, top)] {
+            let corners = [[x, y0, a], [x, y0, b], [x, y1, b], [x, y1, a]];
+            let uvs = corners.map(|[_, y, z]| [(z - a).abs() / tile, (y - foot) / tile]);
+            builder.quad_uv(corners, paint, uvs);
+        }
+    }
+    // Only the opening and feet remain. No end caps inside the joints.
+    for (x, a, b) in [(hinge, z1, z0), (latch, z0, z1)] {
+        builder.quad(
+            [[x, foot, a], [x, foot, b], [x, head, b], [x, head, a]],
+            paint,
+        );
+    }
+    for (a, b, y) in [
+        (left, hinge, foot),
+        (hinge, latch, head),
+        (latch, right, foot),
+    ] {
+        builder.quad([[a, y, z0], [b, y, z0], [b, y, z1], [a, y, z1]], paint);
+    }
+}
+
 /// The static surround around a doorway: reveal liner, stop lip, casings and
 /// hinges.
 ///
 /// `frame` gives the tunnel's two end planes in hinge space, which is where the
 /// casings land; the liner runs the whole tunnel and laps 30 mm into the wall
-/// on every side so no wall reveal shows through a gap. Every box either laps
-/// its neighbour or ends inside it, so no two frame faces share a plane.
+/// on every side so no wall reveal shows through a gap.
 // bounded door dimensions
 fn push_frame(builder: &mut MeshBuilder, def: &DoorDef, frame: DoorFrame, tile: f32) {
     let (near, far) = frame.span();
@@ -633,10 +690,7 @@ fn push_frame(builder: &mut MeshBuilder, def: &DoorDef, frame: DoorFrame, tile: 
         liner,
     );
 
-    // Casing on both end faces: two legs and a head, mitred square at the
-    // corners so the head sits between the legs instead of over them. Each leg
-    // ends inside the liner, so the stop lip remains the only face at the
-    // opening edge.
+    // Keep the casing back from the liner's stop at the opening edge.
     let casing = FRAME_CASING_M.min(def.width * 0.35);
     let leg_inner = stop - JOINT_OVERLAP_M;
     for (face_z, outward) in [(z1, 1.0_f32), (z0, -1.0)] {
@@ -652,15 +706,25 @@ fn push_frame(builder: &mut MeshBuilder, def: &DoorDef, frame: DoorFrame, tile: 
         // never share a plane with the liner's own foot, and the sliver is
         // inside the floor surface.
         let foot = -FLOOR_EMBED_M;
-        builder.push_box([-casing, foot, c0], [leg_inner, top, c1], casing_paint);
-        builder.push_box(
-            [def.width - leg_inner, foot, c0],
-            [def.width + casing, top, c1],
-            casing_paint,
-        );
-        builder.push_box(
-            [stop, def.height, c0],
-            [def.width - stop, top, c1],
+        // Very narrow definitions can leave no positive-width legs.
+        if leg_inner <= -casing {
+            builder.push_box(
+                [stop, def.height, c0],
+                [def.width - stop, top, c1],
+                casing_paint,
+            );
+            continue;
+        }
+        push_casing(
+            builder,
+            [
+                -casing,
+                leg_inner,
+                def.width - leg_inner,
+                def.width + casing,
+            ],
+            [foot, def.height, top],
+            [c0, c1],
             casing_paint,
         );
     }
