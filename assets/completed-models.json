@@ -1559,7 +1559,7 @@
     ]
   },
   "environments/arcade/restroom/restroom_sink.glb": {
-    "sha256": "01adb538b2b0f0b655ad19d3d1f06417c42bb5a5758d6d65d7bbce3ce141cb63",
+    "sha256": "cc1cfa5328a237c17d656e7c57b4a3438234fec3fd800b43f508b90e34e1d286",
     "triangles": 792,
     "texture_edge": 1024,
     "identities": [
@@ -1667,7 +1667,7 @@
     ]
   },
   "environments/arcade/restroom/restroom_toilet.glb": {
-    "sha256": "4db1ee4530d4d7075d263becb495077b5cfbae22d664779ec7f5869e23d885dc",
+    "sha256": "ed0322cfe0f501dc480fb706b428eb5d9e99598f4a579aa80a5da464273c3105",
     "triangles": 760,
     "texture_edge": 1024,
     "identities": [
@@ -3125,9 +3125,9 @@
     ]
   },
   "environments/home/props/ball_light.glb": {
-    "sha256": "462ea364d7a9fff3e2adc9ed40d9610959b86a8214d7a867573c7de04913a831",
+    "sha256": "e373dbfaa85b58ffa4485f1d6ca8d185b730da4c19a6135e8faae85232089563",
     "triangles": 720,
-    "texture_edge": 256,
+    "texture_edge": 2048,
     "identities": [
       "home:ball_light"
     ],
@@ -3179,9 +3179,9 @@
     ]
   },
   "environments/home/props/bookshelf.glb": {
-    "sha256": "c5ff95defbdffee13d843ebbe962afe82a4f5f62220eb645b756a42c7af5e3d5",
+    "sha256": "5de8309325db7a886271e5ca882c6c5a7e56d2058a65f5a9bca9fcb595c9a0b3",
     "triangles": 676,
-    "texture_edge": 256,
+    "texture_edge": 2048,
     "identities": [
       "home:bookshelf"
     ],
@@ -3215,9 +3215,9 @@
     ]
   },
   "environments/home/props/cabinet_base.glb": {
-    "sha256": "2907f19c37c85be47620dc1adfecc6408e88e8b7060994dd14f01f077650ca6a",
+    "sha256": "262e0b962292fa1cf7df8e19714971f38c242969cb12eda811b528b04b012126",
     "triangles": 440,
-    "texture_edge": 256,
+    "texture_edge": 2048,
     "identities": [
       "home:cabinet_base"
     ],
@@ -3233,9 +3233,9 @@
     ]
   },
   "environments/home/props/cabinet_strip.glb": {
-    "sha256": "ffda3ae24c8064f8283737dfd608a2abd96cff7e0a5836eaa563c3c729a6a072",
+    "sha256": "eef0a5ae7c18a9b8b45da1c8ceecdd0e8afa21e5d577caaba102119fa9241c9b",
     "triangles": 136,
-    "texture_edge": 256,
+    "texture_edge": 2048,
     "identities": [
       "home:cabinet_strip"
     ],
@@ -3268,10 +3268,28 @@
       0.16500000655651093
     ]
   },
+  "environments/home/props/ceiling_fan.glb": {
+    "sha256": "7d32e348d59bcba60f4ac29930dc8ae43849fe17abac8dab61b91b8dfb149c33",
+    "triangles": 760,
+    "texture_edge": 2048,
+    "identities": [
+      "home:ceiling_fan"
+    ],
+    "bounds_min": [
+      -0.7799999713897705,
+      -0.30300000309944153,
+      -0.7799999713897705
+    ],
+    "bounds_max": [
+      0.7799999713897705,
+      0.0,
+      0.7799999713897705
+    ]
+  },
   "environments/home/props/closet_folding_door.glb": {
-    "sha256": "e6a556190dfeac9da7a321af491c839b6a5a9e1f8db82795d13df53c1991c4b2",
+    "sha256": "eeec8bd1bebfc4a12b6ec241cf1d787fd82cf325b1726186280755a57a573379",
     "triangles": 792,
-    "texture_edge": 256,
+    "texture_edge": 2048,
     "identities": [
       "home:closet_folding_door"
     ],
@@ -3287,7 +3305,7 @@
     ]
   },
   "environments/home/props/coffee_table.glb": {
-    "sha256": "3e25c39da4f86c74502c37f093825326e083105514cf36d0ef0e2281e5306862",
+    "sha256": "b2f03399e8758952e0330595bd61edb6e83b2ba893fb2e8190e537e168b7d65c",
     "triangles": 624,
     "texture_edge": 2048,
     "identities": [
@@ -3377,7 +3395,7 @@
     ]
   },
   "environments/home/props/dining_table.glb": {
-    "sha256": "fad0497a9774f7682d10ebb6a84e7cbaa36f23ae915453a905aa01618386f5db",
+    "sha256": "9a4b2c996cfeb67c451e338b37de75f257050acb080ed1761332fc27d42af793",
     "triangles": 668,
     "texture_edge": 2048,
     "identities": [
@@ -3392,6 +3410,24 @@
       0.699999988079071,
       0.75,
       0.4000000059604645
+    ]
+  },
+  "environments/home/props/display_shelving_empty.glb": {
+    "sha256": "5d0a3899619edd6b3b61bd5bb9c70f55ff62ab7d2d3448bcf938ae3c78ca6224",
+    "triangles": 332,
+    "texture_edge": 2048,
+    "identities": [
+      "home:display_shelving_empty"
+    ],
+    "bounds_min": [
+      -0.5,
+      0.0,
+      -0.17499999701976776
+    ],
+    "bounds_max": [
+      0.5,
+      1.7999999523162842,
+      0.17499999701976776
     ]
   },
   "environments/home/props/door_casing.glb": {
@@ -3413,9 +3449,9 @@
     ]
   },
   "environments/home/props/floor_lamp.glb": {
-    "sha256": "609bb47f4c04d44c95cebb08c9f2de418fee24c7701c6eec98fb07b8076f0880",
+    "sha256": "3595099fc454c797ce9c136862fdafe2681d3de8151f2077612105c543bd2c37",
     "triangles": 800,
-    "texture_edge": 256,
+    "texture_edge": 2048,
     "identities": [
       "home:floor_lamp"
     ],
@@ -5794,7 +5830,7 @@
     ]
   },
   "environments/pool/props/pool_basin_tile_module.glb": {
-    "sha256": "df0933875525280c35a9337f5ed50d444cd33e61f88539a8724137678777ab88",
+    "sha256": "c49fb7335733c5c5d3e4fbea4b05e1c6b686cc48759e2768008d5b2dfe502721",
     "triangles": 68,
     "texture_edge": 2048,
     "identities": [
@@ -5812,7 +5848,7 @@
     ]
   },
   "environments/pool/props/pool_bench.glb": {
-    "sha256": "1064ce951fd8b7b9353b2c9df191d2c49d2f0eb9708a7a73f82e2b3d13d8c123",
+    "sha256": "793aafa4f343d027b58926f221ece2ed342ee2f013d94df5a3c6c5250ed48fca",
     "triangles": 836,
     "texture_edge": 2048,
     "identities": [
@@ -5830,7 +5866,7 @@
     ]
   },
   "environments/pool/props/pool_ceiling_panel_module.glb": {
-    "sha256": "5c602373b101bd4112ea7c8d354e04a1752d19a2f9e3c9dc1d2b6b3c2d2eab9e",
+    "sha256": "8e6c0c0a05402315cf8290b64406cb81aa1f35159a66823d306ecd86019258fd",
     "triangles": 68,
     "texture_edge": 2048,
     "identities": [
@@ -5848,9 +5884,9 @@
     ]
   },
   "environments/pool/props/pool_chair.glb": {
-    "sha256": "c13ec2c29cf99ce6e58c08834dc9d2fcecd3676b2b2a148c9ed4c98ab917958c",
+    "sha256": "99e9fa97e92d3f6386cdacf1f7295f09a51905649161d0e4d3d8b9d599bf7274",
     "triangles": 2060,
-    "texture_edge": 512,
+    "texture_edge": 2048,
     "identities": [
       "core:pool_chair"
     ],
@@ -5866,7 +5902,7 @@
     ]
   },
   "environments/pool/props/pool_curtain_corner.glb": {
-    "sha256": "8d68752f13b376003cfa294259f86b0c701bbc314de58c40a3ef0fd7a91bbde7",
+    "sha256": "cdffc98b6ec0473ae693374532021830ecfaa32de944757604dac598688faef1",
     "triangles": 988,
     "texture_edge": 2048,
     "identities": [
@@ -5884,7 +5920,7 @@
     ]
   },
   "environments/pool/props/pool_curtain_end.glb": {
-    "sha256": "7600ff5db26eb8290e2425bec5972c73ace0924ded6d041aa198a7a5959fbd8f",
+    "sha256": "18fca2f3fd010daa902dd9609088f840aa2e3a64fe2daed3c403c9590cbf9d5b",
     "triangles": 452,
     "texture_edge": 2048,
     "identities": [
@@ -5902,7 +5938,7 @@
     ]
   },
   "environments/pool/props/pool_curtain_straight.glb": {
-    "sha256": "5d1f6dcc09f1f2d42e113102abaae3511be433ac7aada0f4cab3b7a1b5e4657a",
+    "sha256": "a5bd7b970014f571250fc8c968d370b73a87e59927e59a028313f1df0c1c9779",
     "triangles": 872,
     "texture_edge": 2048,
     "identities": [
@@ -5920,7 +5956,7 @@
     ]
   },
   "environments/pool/props/pool_deck_tile_module.glb": {
-    "sha256": "164e2707fc94ae11e1a796b94ebffc7ca0df288babb9e2f49577fcc9515074cd",
+    "sha256": "6defef3e9cd14f246bd9e155acbd807e59ab657200f50e63248391adf58375a6",
     "triangles": 68,
     "texture_edge": 2048,
     "identities": [
@@ -5938,7 +5974,7 @@
     ]
   },
   "environments/pool/props/pool_drain.glb": {
-    "sha256": "90454ab8e9aff45951b1481c42c42431404cedf145a6894b8a6cb70ce71f37d4",
+    "sha256": "3bfffeed861d144bc4a1d5c85ef87e83920ff816edc881e19daca399f11b3581",
     "triangles": 940,
     "texture_edge": 2048,
     "identities": [
@@ -5956,7 +5992,7 @@
     ]
   },
   "environments/pool/props/pool_entry_steps.glb": {
-    "sha256": "6d800e04ac0f8945da212cfb11cd65db1083e5e38e1847e566aabad571d49b00",
+    "sha256": "8c327487013cf08cdcb8e502f86f90d3dd50942c7c0d8ae26ca8e2b28606ae42",
     "triangles": 168,
     "texture_edge": 2048,
     "identities": [
@@ -5974,7 +6010,7 @@
     ]
   },
   "environments/pool/props/pool_guardrail_corner.glb": {
-    "sha256": "d0709a4d3f2edd2ea64c0c95fa0e080009925e7920b6f2372a2821fee0d2a40c",
+    "sha256": "67bd63ea860ac70e1d1914f0dc7de7cfa9bc505b8fc96cbf1fa72b92ffc824d6",
     "triangles": 440,
     "texture_edge": 2048,
     "identities": [
@@ -5992,7 +6028,7 @@
     ]
   },
   "environments/pool/props/pool_guardrail_end.glb": {
-    "sha256": "26dc9f6c8409272ac012341c6febcba2f6c7be3ebf5b7b2c6c4b0ba6953e9744",
+    "sha256": "90a50a271127b591cfaaa5ff1eadb8490e3ef6a913de08b72cdc9e1a9686f5a5",
     "triangles": 284,
     "texture_edge": 2048,
     "identities": [
@@ -6010,7 +6046,7 @@
     ]
   },
   "environments/pool/props/pool_guardrail_straight.glb": {
-    "sha256": "1919da4be1851c47e1c15f8d37a5edd769b02dfa575f7c18e2e5f1fe2a9b00e3",
+    "sha256": "50c1b127e0f7998b7bac8b1da13b1c995377d3a6117b7b68e0f93bee7910e8cb",
     "triangles": 412,
     "texture_edge": 2048,
     "identities": [
@@ -6028,7 +6064,7 @@
     ]
   },
   "environments/pool/props/pool_ladder.glb": {
-    "sha256": "5240a26e5e031bcbc5238f93e90bfa1f1f42cb47a4a56b1e09fc0d8b75e0ba31",
+    "sha256": "83cbaf610998607b1134512f38fcd192461742a56d69de5cc8760cdb359e04b6",
     "triangles": 1208,
     "texture_edge": 2048,
     "identities": [
@@ -6046,7 +6082,7 @@
     ]
   },
   "environments/pool/props/pool_light_round.glb": {
-    "sha256": "9169144df57141f40fedd109c29c34a2819d97a9e03e014893429302cee697a1",
+    "sha256": "057f6256582da4f9ab7e56b15c427c9fee9fe299f805517fbbeb3f3f2bd0b1f6",
     "triangles": 1016,
     "texture_edge": 2048,
     "identities": [
@@ -6064,7 +6100,7 @@
     ]
   },
   "environments/pool/props/pool_light_wall.glb": {
-    "sha256": "92843c25a79951b7fc74eeb70fdc06d66e1f2657ed777dd8f51d4a7d2b8059f9",
+    "sha256": "75fc12986469e773733c2b0f1721a26de5ce9caf1bbe2535c16b1a088529aeb3",
     "triangles": 540,
     "texture_edge": 2048,
     "identities": [
@@ -6082,7 +6118,7 @@
     ]
   },
   "environments/pool/props/pool_potted_plant.glb": {
-    "sha256": "4b8e8bb537e22791f3050ee9082f275923afcfafc8b633fa73e4d40ba865349e",
+    "sha256": "cdb9548f71ebdfe5958e0ed0588b5da0212aeb30681975a6371948764d7daf84",
     "triangles": 1032,
     "texture_edge": 2048,
     "identities": [
@@ -6100,7 +6136,7 @@
     ]
   },
   "environments/pool/props/pool_safety_sign.glb": {
-    "sha256": "0acca1f645f1287fd8ff703cbdfe689f596c181a2882a3445d0ea22e24ed3b14",
+    "sha256": "895977a64f5ed5d8cfc4ac189cba88a41d1e8cb1e6cb05c4a4505a52f4182817",
     "triangles": 190,
     "texture_edge": 2048,
     "identities": [
@@ -6118,7 +6154,7 @@
     ]
   },
   "environments/pool/props/pool_service_door.glb": {
-    "sha256": "f02b20f19cd3cc4a7afdc4aa051fd1eba209551949bb6092fab584074d09440c",
+    "sha256": "6c536af57044aa461f56443cb2448ae5b3ef92be92179cce35a14c29352e0617",
     "triangles": 496,
     "texture_edge": 2048,
     "identities": [
@@ -6136,7 +6172,7 @@
     ]
   },
   "environments/pool/props/pool_table.glb": {
-    "sha256": "ded5f65c6a644cb1561b4eaa35340b50d721f9864d327188e7fd5f5506b2042a",
+    "sha256": "b4cbb6eecc162dc429baf221111f0531c44cce70878d8207c607ea3ed633cba7",
     "triangles": 540,
     "texture_edge": 2048,
     "identities": [
@@ -6154,7 +6190,7 @@
     ]
   },
   "environments/pool/props/pool_wall_tile_module.glb": {
-    "sha256": "812ff02f381aaaac1a6616225ac234c1bc6e9631903466a20948d1fbf8457512",
+    "sha256": "67535c06a2331fc5fd174e7fe1ef66fb2b27494272ab35f670755cc61071f463",
     "triangles": 68,
     "texture_edge": 2048,
     "identities": [

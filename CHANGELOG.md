@@ -121,6 +121,14 @@ and linked reports retain historical implementation and validation details.
 
 ### Environments and props
 
+- Upgrade Home paint, handrails, sauna wood, counters, shelving, folding
+  closet doors and lighting fixtures to 2048 px WebP. Separate the pendant
+  and floor lamp emission textures from their colour artwork.
+- Refresh the clean Office ceiling, damp carpet and Pool chair at 2048 px.
+  Refine the patio tabletop within the shared Pool atlas.
+- Give dry Pool walls their own finish. Adjust the sheen of dry deck tile,
+  coping, restroom ceramics, brushed metal, elevator hardware, polished
+  terrazzo and sealed tables. Rebuild maps that use the updated assets.
 - Close the gaps where the side trim meets the header on both faces of
   interior and sauna door frames.
 - Remove the Circular Hot Tub from the asset catalog and editor picker.
