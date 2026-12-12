@@ -2,13 +2,13 @@
   "files": [
     {
       "path": "runtime/hollow_metal_exit_door_double.glb",
-      "bytes": 110140,
-      "sha256": "1500de2c9ed49defbf64577132aa561c60a2e870633236a708eae71613c15ebc"
+      "bytes": 106920,
+      "sha256": "789837d2f9a3bee6f4cee50e3acbae82ac03a5af24a7c0604d2871cf773bdd6e"
     },
     {
       "path": "runtime/hollow_metal_exit_door_single.glb",
-      "bytes": 67200,
-      "sha256": "bdda5602852549e68861d9475f4a4f69b14affa126909854efdd25abfb8fb3aa"
+      "bytes": 63976,
+      "sha256": "5b5f85a517241b6188e5d6186a56b937e78d74c75b0da39e6384e42d36be6898"
     },
     {
       "path": "source/build_exit_doors.py",
@@ -22,18 +22,18 @@
     },
     {
       "path": "source/exit_door_materials_master_1024.webp",
-      "bytes": 11888,
-      "sha256": "d492b679df117babff896a2b941ece999291dd4acb614b937b50c6195c2313c4"
+      "bytes": 10544,
+      "sha256": "c6442b0555a5a7ed91a3ff569a8914187f6bf4eea710ad2a44fff0a470090dbf"
     },
     {
       "path": "source/hollow_metal_exit_door_double.blend",
-      "bytes": 744488,
-      "sha256": "244f43aa2f0fe73e698c2627dc659bd69fc8fb0409c76b6b2923676420c84a63"
+      "bytes": 741268,
+      "sha256": "e719f52b5d6c7101bc497593f88c367dcb8b5f9a636f6e251fdad871d9cfeba6"
     },
     {
       "path": "source/hollow_metal_exit_door_single.blend",
-      "bytes": 639648,
-      "sha256": "7b7396b8ae7c4ec9cb73f968f3491ba822dd42d75c5fbf5593ac5434425448fb"
+      "bytes": 636428,
+      "sha256": "7b0fe50f5915ffc4efaac330c288ca904a9a3e7ba496c8120ce2a84a04be9ec5"
     },
     {
       "path": "source/package_preparation.py",
@@ -62,8 +62,8 @@
     },
     {
       "path": "textures/exit_door_materials.webp",
-      "bytes": 4156,
-      "sha256": "57a28cc318bfd7e2d0fc530a9305cb13d0c327b3b641b55f1c239da3ea9e7585"
+      "bytes": 936,
+      "sha256": "5e85fa281cddf975b4f8467c283fd0da4d333bee3a156510b913f7e3f1474526"
     }
   ],
   "unique_runtime_texture_bytes_decoded_rgba8": 262144,
