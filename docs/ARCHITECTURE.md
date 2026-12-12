@@ -16,7 +16,7 @@ lighting. A **bake** is the offline calculation of light transport and the
 resulting lightmaps; the game never bakes a level while it is running. The
 **runtime** is the running game process. The **asset catalog** is
 `assets/catalog.json`, the data file that maps stable ids such as `core:desk` to
-model and texture files.
+model and [PNG or WebP texture files](ENGINE.md#what-the-engine-owns).
 
 ## One walk through the whole system
 

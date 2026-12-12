@@ -130,7 +130,7 @@ fn catalog_decal_sheet<'a>(
     entry
         .model
         .as_deref()
-        .filter(|model| model.to_ascii_lowercase().ends_with(".png"))
+        .filter(|model| crate::engine::assets::has_texture_extension(Some(model)))
 }
 
 /// External decal sheets a level places, in first-use order.

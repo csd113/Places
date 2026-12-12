@@ -1,6 +1,6 @@
-//! PNG decoding, encoding and the session texture cache.
+//! PNG and WebP decoding, PNG encoding and the session texture cache.
 //!
-//! Everything here is about bytes: turning a PNG on disk into an 8-bit RGBA
+//! Everything here is about bytes: turning an image on disk into an 8-bit RGBA
 //! buffer, loading the diagnostic sheet every resolution failure shares,
 //! and sharing decoded content within a level and bounded session retention.
 
@@ -17,7 +17,7 @@ mod tests;
 
 /// Encoded inputs have their own budget: PNG ancillary chunks and compression
 /// can otherwise consume memory before the decoded dimension policy runs.
-pub const MAX_ENCODED_PNG_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_ENCODED_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Prefetch is optional; leave large catalogs to the serial resolver's resident
 /// byte guard. Ordinary PNGs decode to at most 4 MiB, so workers stage at most
@@ -26,7 +26,7 @@ const MAX_LEVEL_PREFETCH_IMAGES: usize = 64;
 
 /// Most CPUs one level's catalog-image prefetch may use.
 ///
-/// Catalog PNGs are independent files, so decoding a few concurrently hides
+/// Catalog images are independent files, so decoding a few concurrently hides
 /// most of the decode behind one worker. The cap keeps a level resolve inside
 /// the shared CPU budget: the loading worker is already one thread, and the
 /// main thread is presenting the preparation screen at the same time.
@@ -225,13 +225,87 @@ pub fn decode_png(bytes: &[u8]) -> Result<RawImage, String> {
     decode_png_with_sky_policy(bytes, false)
 }
 
-/// Decodes a bounded 2:1 power-of-two sky panorama before allocating pixels.
-fn decode_sky_png(bytes: &[u8]) -> Result<RawImage, String> {
-    decode_png_with_sky_policy(bytes, true)
+/// Decodes a static PNG or WebP into straight RGBA8 without colour conversion.
+/// # Errors
+/// Rejects invalid, animated WebP or oversized input before publishing pixels.
+pub fn decode_image(bytes: &[u8]) -> Result<RawImage, String> {
+    decode_with_sky_policy(bytes, false)
+}
+
+fn decode_with_sky_policy(bytes: &[u8], sky: bool) -> Result<RawImage, String> {
+    if bytes.starts_with(b"RIFF") {
+        decode_webp(bytes, sky)
+    } else {
+        decode_png_with_sky_policy(bytes, sky)
+    }
+}
+
+fn check_dimensions(width: u32, height: u32, sky: bool) -> Result<(), String> {
+    if width == 0 || height == 0 {
+        return Err("texture dimensions cannot be zero".into());
+    }
+    if sky {
+        crate::engine::assets::ShippedTextureKind::Sky.check_dimensions(width, height)?;
+    } else if width > MAX_TEXTURE_DIMENSION || height > MAX_TEXTURE_DIMENSION {
+        return Err(format!(
+            "texture dimensions {width}x{height} exceed the {MAX_TEXTURE_DIMENSION}x{MAX_TEXTURE_DIMENSION} limit"
+        ));
+    }
+    Ok(())
+}
+
+fn decode_webp(bytes: &[u8], sky: bool) -> Result<RawImage, String> {
+    if bytes.len() > MAX_ENCODED_IMAGE_BYTES {
+        return Err("encoded WebP exceeds the 32 MiB size limit".into());
+    }
+    let size = bytes
+        .get(4..8)
+        .and_then(|field| field.try_into().ok())
+        .map(u32::from_le_bytes)
+        .and_then(|size| usize::try_from(size).ok());
+    if size != bytes.len().checked_sub(8) {
+        return Err("incorrect WebP container length".into());
+    }
+    let mut decoder = image_webp::WebPDecoder::new(Cursor::new(bytes))
+        .map_err(|error| format!("invalid WebP: {error}"))?;
+    if decoder.is_animated() {
+        return Err("animated WebP textures are not supported".into());
+    }
+    let (width, height) = decoder.dimensions();
+    check_dimensions(width, height, sky)?;
+    let length = rgba_byte_len(width, height).ok_or("WebP dimensions overflow")?;
+    decoder.set_memory_limit(length);
+    let _reservation = crate::engine::resources::allocation(length.saturating_mul(2))?;
+    let mut pixels = vec![
+        0;
+        decoder
+            .output_buffer_size()
+            .ok_or("WebP output size overflow")?
+    ];
+    decoder
+        .read_image(&mut pixels)
+        .map_err(|error| format!("WebP decode error: {error}"))?;
+    let rgba = if decoder.has_alpha() {
+        pixels
+    } else {
+        rgb_to_rgba(&pixels, length)
+    };
+    if rgba.len() != length {
+        return Err("decoded WebP size differs from its dimensions".into());
+    }
+    Ok(RawImage::new(width, height, rgba))
+}
+
+fn rgb_to_rgba(rgb: &[u8], length: usize) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity(length);
+    for &[r, g, b] in rgb.as_chunks::<3>().0 {
+        rgba.extend_from_slice(&[r, g, b, 255]);
+    }
+    rgba
 }
 
 fn decode_png_with_sky_policy(bytes: &[u8], sky: bool) -> Result<RawImage, String> {
-    if bytes.len() > MAX_ENCODED_PNG_BYTES {
+    if bytes.len() > MAX_ENCODED_IMAGE_BYTES {
         return Err("encoded PNG exceeds the 32 MiB size limit".into());
     }
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -245,17 +319,7 @@ fn decode_png_with_sky_policy(bytes: &[u8], sky: bool) -> Result<RawImage, Strin
     let info = reader.info();
     let width = info.width;
     let height = info.height;
-
-    if width == 0 || height == 0 {
-        return Err("texture dimensions cannot be zero".into());
-    }
-    if sky {
-        crate::engine::assets::ShippedTextureKind::Sky.check_dimensions(width, height)?;
-    } else if width > MAX_TEXTURE_DIMENSION || height > MAX_TEXTURE_DIMENSION {
-        return Err(format!(
-            "texture dimensions {width}x{height} exceed the {MAX_TEXTURE_DIMENSION}x{MAX_TEXTURE_DIMENSION} limit"
-        ));
-    }
+    check_dimensions(width, height, sky)?;
 
     let buf_size = reader
         .output_buffer_size()
@@ -274,13 +338,7 @@ fn decode_png_with_sky_policy(bytes: &[u8], sky: bool) -> Result<RawImage, Strin
     let expected_len = rgba_byte_len(width, height);
     let rgba = match output_info.color_type {
         png::ColorType::Rgba => buf,
-        png::ColorType::Rgb => {
-            let mut rgba = Vec::with_capacity(expected_len.unwrap_or_default());
-            for chunk in buf.as_chunks::<3>().0 {
-                rgba.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
-            }
-            rgba
-        }
+        png::ColorType::Rgb => rgb_to_rgba(&buf, expected_len.unwrap_or_default()),
         png::ColorType::Grayscale => {
             let mut rgba = Vec::with_capacity(expected_len.unwrap_or_default());
             for &g in &buf {
@@ -307,23 +365,23 @@ fn decode_png_with_sky_policy(bytes: &[u8], sky: bool) -> Result<RawImage, Strin
     Ok(RawImage::new(width, height, rgba))
 }
 
-/// Reads and decodes a PNG below `root`, naming the file in every error.
+/// Reads and decodes an image below `root`, naming the file in every error.
 /// # Errors
 ///
-/// Returns a message when the file cannot be read or [`decode_png`] rejects it.
-pub fn load_png_relative(root: &Path, relative: &str) -> Result<RawImage, String> {
+/// Returns a message when the file cannot be read or [`decode_image`] rejects it.
+pub fn load_image_relative(root: &Path, relative: &str) -> Result<RawImage, String> {
     let path = root.join(relative);
-    let bytes = read_asset_bytes(&path, MAX_ENCODED_PNG_BYTES)
+    let bytes = read_asset_bytes(&path, MAX_ENCODED_IMAGE_BYTES)
         .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
-    decode_png(&bytes).map_err(|error| format!("`{}`: {error}", path.display()))
+    decode_image(&bytes).map_err(|error| format!("`{}`: {error}", path.display()))
 }
 
 /// Loads a fitted celestial disc with real transparent coverage.
 ///
 /// # Errors
-/// Returns a message if the file cannot be read or fails sky PNG validation.
-pub fn load_celestial_png_relative(root: &Path, relative: &str) -> Result<RawImage, String> {
-    let image = load_png_relative(root, relative)?;
+/// Returns a message if the file cannot be read or fails sky image validation.
+pub fn load_celestial_relative(root: &Path, relative: &str) -> Result<RawImage, String> {
+    let image = load_image_relative(root, relative)?;
     if image.width != image.height
         || !image
             .rgba
@@ -333,7 +391,7 @@ pub fn load_celestial_png_relative(root: &Path, relative: &str) -> Result<RawIma
             .any(|p| p.get(3) == Some(&0))
     {
         return Err(format!(
-            "Celestial texture `{relative}` needs a square PNG with transparent coverage"
+            "Celestial texture `{relative}` needs a square image with transparent coverage"
         ));
     }
     Ok(image)
@@ -342,11 +400,11 @@ pub fn load_celestial_png_relative(root: &Path, relative: &str) -> Result<RawIma
 /// Loads the existing 2:1 panorama class.
 /// # Errors
 /// Returns a named path/image contract error.
-pub fn load_sky_png_relative(root: &Path, relative: &str) -> Result<RawImage, String> {
+pub fn load_sky_relative(root: &Path, relative: &str) -> Result<RawImage, String> {
     let path = root.join(relative);
-    let bytes = read_asset_bytes(&path, MAX_ENCODED_PNG_BYTES)
+    let bytes = read_asset_bytes(&path, MAX_ENCODED_IMAGE_BYTES)
         .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
-    decode_sky_png(&bytes).map_err(|error| format!("`{}`: {error}", path.display()))
+    decode_with_sky_policy(&bytes, true).map_err(|error| format!("`{}`: {error}", path.display()))
 }
 
 /// The one conspicuous pattern a missing or corrupt texture resolves to.
@@ -465,7 +523,7 @@ impl TextureCache {
     /// Reads the current encoded bytes before consulting the decoded cache.
     /// Resolution calls this per referenced image, never per rendered instance.
     /// # Errors
-    /// Returns a read or PNG decode error, without substituting an older image.
+    /// Returns a read or image decode error, without substituting an older image.
     pub fn load_relative(
         &mut self,
         root: &Path,
@@ -473,7 +531,7 @@ impl TextureCache {
         logical: &str,
     ) -> Result<(Arc<RawImage>, String), String> {
         let path = root.join(relative);
-        let bytes = read_asset_bytes(&path, MAX_ENCODED_PNG_BYTES)
+        let bytes = read_asset_bytes(&path, MAX_ENCODED_IMAGE_BYTES)
             .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
         self.decode_encoded(logical, &bytes)
             .map_err(|error| format!("`{}`: {error}", path.display()))
@@ -482,7 +540,7 @@ impl TextureCache {
     /// Reuses only identical encoded content and retires older cached revisions.
     /// Live tables keep their own Arc, so refreshing cannot mutate an old world.
     /// # Errors
-    /// Returns the PNG decoder error for the current bytes.
+    /// Returns the image decoder error for the current bytes.
     pub fn decode_encoded(
         &mut self,
         logical: &str,
@@ -500,7 +558,7 @@ impl TextureCache {
         if let Some(image) = self.images.get(&key) {
             return Ok((Arc::clone(image), key));
         }
-        let decoded = decode_png(bytes)?;
+        let decoded = decode_image(bytes)?;
         let image = self.insert(key.clone(), decoded);
         drop(self.revisions.insert(logical.to_string(), key.clone()));
         Ok((image, key))
@@ -663,13 +721,13 @@ fn decode_relative_image(
     images: &HashMap<String, Arc<RawImage>>,
 ) -> Result<Option<(String, RawImage)>, String> {
     let path = root.join(relative);
-    let bytes = read_asset_bytes(&path, MAX_ENCODED_PNG_BYTES)
+    let bytes = read_asset_bytes(&path, MAX_ENCODED_IMAGE_BYTES)
         .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
     let key = texture_content_key(logical, &bytes);
     if images.contains_key(&key) {
         return Ok(None);
     }
-    let image = decode_png(&bytes)?;
+    let image = decode_image(&bytes)?;
     Ok(Some((key, image)))
 }
 
@@ -680,5 +738,5 @@ pub(super) fn texture_content_key(logical: &str, bytes: &[u8]) -> String {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    format!("{logical}#png-v1-{hash:016x}")
+    format!("{logical}#image-v1-{hash:016x}")
 }

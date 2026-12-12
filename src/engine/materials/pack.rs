@@ -1,6 +1,6 @@
 //! Material definitions carried inside a level pack.
 //!
-//! A pack's `materials.json` is authored data, not catalog data: it names PNG
+//! A pack's `materials.json` is authored data, not catalog data: it names image
 //! bytes inside the pack (or a logical catalog texture) and may override the
 //! tiling period and tint. Both the string shorthand and the object form
 //! parse.
@@ -172,14 +172,14 @@ impl PackMaterialDef {
 pub struct PackMaterials {
     namespace: String,
     definitions: HashMap<String, PackMaterialDef>,
-    /// Raw PNG bytes keyed by the alias paths the pack extractor registered.
+    /// encoded image bytes keyed by the alias paths the pack extractor registered.
     textures: HashMap<String, Arc<[u8]>>,
 }
 
 impl PackMaterials {
     /// Builds the pack material view from `materials.json` and the extracted
     /// texture blobs. Malformed JSON yields no definitions (the pack's own
-    /// `pack:` ids then fall back to the direct `textures/<name>.png` lookup,
+    /// `pack:` ids then fall back to the direct `textures/<name>.webp` or `.png` lookup,
     /// exactly as before).
     #[must_use]
     pub fn new(
@@ -221,6 +221,8 @@ impl PackMaterials {
         }
         let name = material_id.strip_prefix("pack:").unwrap_or(material_id);
         [
+            format!("textures/{name}.webp"),
+            format!("{name}.webp"),
             format!("textures/{name}.png"),
             format!("{name}.png"),
             format!("textures/{name}"),
@@ -230,7 +232,7 @@ impl PackMaterials {
         .find(|candidate| self.lookup(candidate).is_some())
     }
 
-    /// The raw PNG bytes behind a pack-relative path (or a catalog texture id
+    /// The encoded image bytes behind a pack-relative path (or a catalog texture id
     /// the pack reuses), with the pack's own alias rules.
     #[must_use]
     pub fn lookup(&self, path: &str) -> Option<Arc<[u8]>> {
@@ -267,7 +269,7 @@ impl PackMaterials {
     /// # Errors
     ///
     /// Returns a message when the path is absent from the pack or the bytes are
-    /// not a valid PNG.
+    /// not a valid PNG or WebP.
     pub fn decode_texture(
         &self,
         cache: &mut TextureCache,

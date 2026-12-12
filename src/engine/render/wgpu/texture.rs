@@ -21,7 +21,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::engine::materials::{RawImage, ResolvedTexture, TextureOrigin, decode_png};
+use crate::engine::materials::{RawImage, ResolvedTexture, TextureOrigin, decode_image};
 use crate::engine::quality::{QualityLevel, TextureClass};
 
 /// Bytes per RGBA8 texel.
@@ -37,7 +37,7 @@ const RGBA_CHANNELS: usize = 4;
 /// sheet sampled clamped and nearest, with no mip chain. It is a real
 /// repository asset, not a generated fill; the decode below is the only path
 /// that turns it into pixels.
-const FALLBACK_WHITE_PNG: &[u8] = include_bytes!("../../../../assets/shared/textures/white_01.png");
+const FALLBACK_WHITE: &[u8] = include_bytes!("../../../../assets/shared/textures/white_01.png");
 
 /// The logical id of that sheet in the catalog.
 const FALLBACK_TEXTURE_KEY: &str = "core:tex_white_01";
@@ -112,7 +112,7 @@ pub(super) fn model_image_key(image: &RawImage) -> String {
 }
 
 fn revision_source(key: &str) -> Option<&str> {
-    key.rsplit_once("#png-v1-")
+    key.rsplit_once("#image-v1-")
         .or_else(|| key.rsplit_once("#rgba-v1-"))
         .map(|(source, _)| source)
 }
@@ -1673,7 +1673,7 @@ impl TextureCache {
 /// emergency white pixels if the primary repository image cannot decode.
 #[must_use]
 pub fn fallback_white_image() -> RawImage {
-    decode_png(FALLBACK_WHITE_PNG)
+    decode_image(FALLBACK_WHITE)
         .unwrap_or_else(|_| crate::engine::materials::BuiltinImage::EmergencyWhite.decode())
 }
 

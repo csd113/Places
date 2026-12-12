@@ -2,7 +2,7 @@
 //!
 //! A level never stores a physical image path. It references a **material id**
 //! (`core:carpet_beige_01`), the asset catalog maps that material to a logical
-//! **texture id** (`core:tex_carpet_beige_01`), the texture asset names the PNG
+//! **texture id** (`core:tex_carpet_beige_01`), the texture asset names the image
 //! below the asset root, and this module resolves the whole chain into a
 //! [`MaterialTable`] whose entries carry the decoded image, the world tiling
 //! period and the static tint the renderer multiplies in.
@@ -12,24 +12,24 @@
 //!     ↓                  assets/catalog.json
 //! logical texture id     core:tex_carpet_beige_01
 //!     ↓                  catalog `model` path, relative to the asset root
-//! external PNG           environments/office/textures/floors/carpet_beige_01.png
+//! external image           environments/office/textures/floors/carpet_beige_01.png
 //!     ↓                  decoded once per session ([`TextureCache`])
 //! decoded image          Arc<RawImage>, uploaded to one GPU texture per level
 //! ```
 //!
-//! Ids are stable and physical paths are not: moving a PNG between directories
+//! Ids are stable and physical paths are not: moving an image between directories
 //! only requires updating the catalog, and replacing its pixels requires no
 //! Rust change at all. Duplicate ids and dangling references are catalog
-//! errors ([`crate::engine::assets::AssetCatalog`]); a missing or corrupt PNG at
+//! errors ([`crate::engine::assets::AssetCatalog`]); a missing or corrupt image at
 //! runtime resolves to one conspicuous diagnostic texture plus a logged,
 //! context-rich error — never a panic.
 //!
 //! Built-in materials and level-pack materials resolve through the same table:
-//! a `pack:` material uses the pack's own PNG bytes, and everything else uses
+//! a `pack:` material uses the pack's own encoded bytes, and everything else uses
 //! the catalog. Geometry only ever sees table indices.
 //!
-//! Light fixture faces are the one other PNG the renderer loads per level: a
-//! fixture's visible surface resolves through the same catalog, PNG loader and
+//! Light fixture faces are the one other image the renderer loads per level: a
+//! fixture's visible surface resolves through the same catalog, image loader and
 //! session cache, but it is keyed by fixture family rather than by a level
 //! material (see [`crate::engine::loader::resolve_fixture_sheets`]).
 //!
@@ -54,14 +54,14 @@ pub(crate) mod fixture_sheets;
 mod fluorescence;
 mod ground;
 mod image;
-pub(crate) use image::MAX_ENCODED_PNG_BYTES;
+pub(crate) use image::MAX_ENCODED_IMAGE_BYTES;
 mod pack;
 mod reflection;
 mod resolve;
 mod response;
 
 pub(crate) use builtin::BuiltinImage;
-pub(crate) use image::{load_celestial_png_relative, load_sky_png_relative};
+pub(crate) use image::{load_celestial_relative, load_sky_relative};
 
 pub use decal::{ResolvedDecalSheet, resolve_decal_sheet};
 pub use emission::{
@@ -70,7 +70,8 @@ pub use emission::{
 pub use fluorescence::{MAX_UV_RESPONSE, MaterialFluorescence};
 pub use ground::GroundSurface;
 pub use image::{
-    RawImage, TextureCache, decode_png, encode_png, load_png_relative, missing_texture,
+    RawImage, TextureCache, decode_image, decode_png, encode_png, load_image_relative,
+    missing_texture,
 };
 pub use pack::{PackMaterialDef, PackMaterials, parse_materials_json};
 pub use reflection::{

@@ -130,7 +130,7 @@ def main() -> int:
             shutil.copyfile(ROOT/'assets'/name, assets/name)
         for name in ('audio', 'shared', 'environments', 'entities', 'diagnostic'):
             shutil.copytree(ROOT/'assets'/name, assets/name,
-                            ignore=shutil.ignore_patterns('*_master.png', '*.blend', '*.blend1', '*.xcf',
+                            ignore=shutil.ignore_patterns('*_master.png', '*_master.webp', '*.blend', '*.blend1', '*.xcf',
                                                          'CABINET_ARTWORK_PROMPTS.md', '__pycache__'))
         if args.with_editor:
             shutil.copytree(ROOT/'assets/editor', assets/'editor',

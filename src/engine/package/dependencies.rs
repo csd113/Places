@@ -13,7 +13,7 @@ fn limit(kind: DependencyKind) -> Result<u64, String> {
         DependencyKind::Model => {
             u64::try_from(crate::engine::gltf::MAX_ENCODED_GLB_BYTES).map_err(|e| e.to_string())
         }
-        DependencyKind::Texture => u64::try_from(crate::engine::materials::MAX_ENCODED_PNG_BYTES)
+        DependencyKind::Texture => u64::try_from(crate::engine::materials::MAX_ENCODED_IMAGE_BYTES)
             .map_err(|e| e.to_string()),
         DependencyKind::Embedded => {
             Err("Embedded dependencies are archive records, not installed files".into())
