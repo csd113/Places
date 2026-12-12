@@ -229,10 +229,20 @@ Source files saved before compilation stay saved.
 Full lighting requires the native GPU by default for Build Map and Export. A
 failed GPU stage appears in **Error details**, and the compiler does not retry
 the lighting on CPU. To select CPU deliberately, uncheck **Use GPU for lighting
-bakes** under **Project > Bake status / reuse**. The last successful build and
+bakes** under **Project > Bake status / reuse**. The toolbar shows the Full
+selection and its source before launch. An unchecked editor setting selects
+CPU even when the environment requests a GPU. Otherwise an inherited
+`PLACES_BAKE_BACKEND` (shown as **env**) controls the compiler, including an
+explicit CPU selection. A checked box alone does not prove GPU execution.
+
+The completion message groups project levels by actual Full outcome, including
+verified reuse. Bake status shows the last export outcome alongside each saved
+level's current validity while the same project is open. The last successful build and
 last failed build are recorded separately under the Places user-data
 `diagnostics/` folder in `editor-build-success.json` and
-`editor-build-failure.json`. The receipts are local and do not go into the map.
+`editor-build-failure.json`. They include the launch selection and last
+observed progress. The compiler's failure message identifies the cause and
+available device details. The receipts are local and do not go into the map.
 
 A selected-level output with project transitions is a prepared member, not a
 standalone runnable distribution. Validate/play it in the complete project through

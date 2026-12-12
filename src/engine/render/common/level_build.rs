@@ -748,7 +748,7 @@ fn bake_request_with_workers(
         &request.config,
         request.page_count,
         &request.charts,
-        &solution,
+        solution,
         cancel,
     )?;
     crate::engine::logging::info(format_args!(

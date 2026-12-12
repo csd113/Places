@@ -68,8 +68,10 @@ The engine is the shared base. It has no dependency on the editor or the
 compiler's build orchestration. The game, editor and compiler all speak the
 engine's authored scene and package types. The editor also calls shared Map
 Compiler preparation functions for previews and Quick Test, and launches the
-compiler executable for final publication. The compiler can prepare records
-without the game or its menus.
+compiler executable for final publication. The [editor](EDITOR.md) shows the
+configured Full backend before launch. The [compiler](MAP_COMPILER.md) reports
+which levels actually ran transport and which reused verified lighting.
+The compiler can prepare records without the game or its menus.
 
 A few shared admission checks cross the usual line today: engine validation
 calls the trim check in
