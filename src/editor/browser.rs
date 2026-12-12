@@ -212,7 +212,7 @@ impl Browser {
                 .and_then(|v| v.get("path"))
                 .and_then(serde_json::Value::as_str)
                 .ok_or("No committed preview for this asset")?;
-            let image = crate::engine::materials::load_png_relative(root, path)?;
+            let image = crate::engine::materials::load_image_relative(root, path)?;
             if image.width != 160 || image.height != 120 {
                 return Err("Invalid catalog preview dimensions".into());
             }

@@ -598,12 +598,12 @@ active. Metadata details are in [the project and package contracts](ARCHITECTURE
 
 `Add props / signs >` in Basic mode, or the scene-object creation sheet in
 Advanced mode, includes **Add Wall Sign**. Click a rectangular wall's broad
-face to preview and place the hub's existing PNG decal; Escape or loss of
+face to preview and place the hub's existing decal; Escape or loss of
 focus cancels the uncommitted preview. The sign sheet opens after placement
 and through `Wall sign >` / `Configure >` on an existing vertical decal.
 Choose the printed artwork (HOME, POOL, OFFICE, COSMIC LANES, LANTERN HOLLOW,
 WINTER, BEACH, FRUTIGER AERO, CENTRAL HUB or PLACES). Lettering and the subtitle
-belong to those committed PNGs; the current decal format has no free-text field.
+belong to those committed images; the current decal format has no free-text field.
 
 Smaller/Larger and the Width/Height inspector preserve the hub sheets' 4:1
 ratio. The complete Pose sheet accepts both dimensions together. Position is
@@ -1425,7 +1425,7 @@ authored details remain, and overlapping new candidates are skipped.
 Saved placement-intent protections may refuse automatic changes.
 
 These are ordinary `decals[]` using the shared material, lighting and native
-renderer. Real soft-alpha PNGs provide artwork; `opacity` multiplies straight
+renderer. PNG or WebP textures with straight alpha provide artwork; `opacity` multiplies straight
 alpha through the existing blend pass. No architecture, collision, opening,
 fixture, circuit or emission is added. Atomic save/reopen, history and editable
 project export/recovery retain ownership and customizations. A scope admits at

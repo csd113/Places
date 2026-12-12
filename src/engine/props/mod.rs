@@ -286,7 +286,7 @@ impl PropAssets {
             .root
             .as_deref()
             .ok_or("Character texture requires the installed assets")?;
-        let decoded = crate::engine::materials::load_png_relative(root, path)?;
+        let decoded = crate::engine::materials::load_image_relative(root, path)?;
         if decoded.width != 1024
             || decoded.height != 1024
             || decoded

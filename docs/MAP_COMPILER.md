@@ -40,9 +40,9 @@ is [`map_compiler::build`](../src/map_compiler/mod.rs) with a
    are resolved through the asset catalog. Every external dependency is
    recorded with a SHA-256 identity and byte size. Desktop-packed image and
    model ranges are checked as the original reconstructed bytes, so packing
-   alone does not make a dependency stale. Motion-only supplement exports
-   actually change the encoded files. Re-export a map that records an older
-   supplement identity from its editor project, or recover the project with
+   alone does not make a dependency stale. Re-encoding PNG as WebP changes the dependency
+   identity even when the decoded pixels match. Re-export a map that records
+   an older image or model identity from its editor project, or recover the project with
    `import-project` when the archive contains its source. Do not edit recorded
    hashes. If the archive has no editable source, obtain the original project
    or keep using the matching older installation. Use `validate` to identify

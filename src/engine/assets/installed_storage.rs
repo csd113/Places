@@ -1,4 +1,4 @@
-//! Byte-exact storage for packaged PNGs and GLBs. Consumers still see ordinary
+//! Byte-exact storage for packaged textures and GLBs. Consumers still see ordinary
 //! files at their logical identities, including their original SHA-256.
 use std::fs;
 use std::io::{Read as _, Seek as _, SeekFrom};
@@ -38,7 +38,7 @@ pub(super) fn expand(
     if normalize_entry_name(name).as_deref() != Some(name)
         || !matches!(
             name_path.extension().and_then(|ext| ext.to_str()),
-            Some("png" | "glb")
+            Some("png" | "webp" | "glb")
         )
     {
         return Err("Invalid packed asset logical path".into());

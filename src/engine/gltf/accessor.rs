@@ -116,11 +116,6 @@ pub(super) fn read_u32_le(data: &[u8], offset: usize) -> Result<u32, GltfError> 
     read_le_bytes::<4>(data, offset).map(u32::from_le_bytes)
 }
 
-/// Big-endian `u32` at `offset`, or an error when the data is truncated.
-pub(super) fn read_u32_be(data: &[u8], offset: usize) -> Result<u32, GltfError> {
-    read_le_bytes::<4>(data, offset).map(u32::from_be_bytes)
-}
-
 /// Little-endian `u16` at `offset`, or an error when the data is truncated.
 fn read_u16_le(data: &[u8], offset: usize) -> Result<u16, GltfError> {
     read_le_bytes::<2>(data, offset).map(u16::from_le_bytes)

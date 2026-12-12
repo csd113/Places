@@ -2659,8 +2659,7 @@ fn validate_appearance_textures(
             .assets()
             .texture_path(id)
             .ok_or_else(|| format!("Missing celestial texture '{id}'"))?;
-        let _validated_image =
-            crate::engine::materials::load_celestial_png_relative(asset_root, path)?;
+        let _validated_image = crate::engine::materials::load_celestial_relative(asset_root, path)?;
     }
     Ok(())
 }
@@ -2911,7 +2910,7 @@ fn collect_fixed_runtime_dependencies(
         }
     }
     add(DependencyKind::Texture, pistol::IMPACT_TEXTURE)?;
-    let image = crate::engine::materials::load_png_relative(root, pistol::IMPACT_TEXTURE)?;
+    let image = crate::engine::materials::load_image_relative(root, pistol::IMPACT_TEXTURE)?;
     if image.width != 128
         || image.height != 128
         || !image

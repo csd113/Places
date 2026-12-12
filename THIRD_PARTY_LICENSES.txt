@@ -1386,7 +1386,7 @@ Text ID: 0d542e0c8804e39a
 Sources:
 fdeflate 0.3.7/LICENSE-APACHE
 image 0.25.10/LICENSE-APACHE
-image-webp 0.2.4/LICENSE-APACHE
+image-webp 0.2.5/LICENSE-APACHE
 miniz_oxide 0.8.9/LICENSE-APACHE.md
 miniz_oxide 0.9.1/LICENSE-APACHE.md
 ========================================================================
@@ -1573,7 +1573,7 @@ Text ID: c77a4cf9da729987
 Sources:
 fdeflate 0.3.7/LICENSE-MIT
 image 0.25.10/LICENSE-MIT
-image-webp 0.2.4/LICENSE-MIT
+image-webp 0.2.5/LICENSE-MIT
 ========================================================================
 MIT License
 

@@ -25,16 +25,15 @@
 //! * `animations` retained as named clips with per-node translation/rotation/
 //!   scale channels and morph-weight channels; STEP, LINEAR and CUBICSPLINE
 //!   samplers are all sampled by the character path;
-//! * up to [`crate::engine::level::MAX_PROP_IMAGES`] PNG images embedded in
+//! * up to [`crate::engine::level::MAX_PROP_IMAGES`] PNG or WebP images embedded in
 //!   bufferViews (self-contained, no external files or data URIs), each
 //!   distinct image decoded once for the model;
 //! * `pbrMetallicRoughness.baseColorFactor`, `emissiveFactor` and the
-//!   `KHR_materials_emissive_strength` extension - the only glTF extension
-//!   this reader understands.
+//!   `KHR_materials_emissive_strength` and `EXT_texture_webp` extensions.
 //!
 //! Everything else - sparse accessors, external or data-URI images, per-node
 //! morph-weight overrides, a second used skin, texture transforms and every
-//! extension except `KHR_materials_emissive_strength` - produces a descriptive
+//! other extension - produces a descriptive
 //! [`GltfError`] so a malformed asset degrades into the loader's placeholder
 //! box instead of panicking or looping. See the module tests for the exact
 //! supported/unsupported feature table.
@@ -60,6 +59,7 @@ mod tests;
 pub(crate) const MAX_ENCODED_GLB_BYTES: usize = 64 * 1024 * 1024;
 
 /// The one glTF extension this reader understands.
+const EXT_TEXTURE_WEBP: &str = "EXT_texture_webp";
 const KHR_MATERIALS_EMISSIVE_STRENGTH: &str = "KHR_materials_emissive_strength";
 
 /// A parse failure with a message meant for a developer reading the log.
@@ -426,7 +426,7 @@ impl PropModel {
 ///
 /// Returns a [`GltfError`] naming the first problem found: a container that is
 /// not a self-contained glTF 2.0 GLB, a document feature the prop renderer
-/// cannot draw (extensions other than `KHR_materials_emissive_strength`,
+/// cannot draw (unsupported extensions,
 /// sparse accessors), a malformed scene graph (a
 /// cycle, dangling node or non-finite transform), a malformed skin (an
 /// out-of-range joint slot, a non-finite or non-positive weight, an inverse

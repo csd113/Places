@@ -31,6 +31,7 @@ glam = { version = "0.34.3", features = ["serde"] }
 # its established controller and shares the same metre/second gravity value.
 rapier3d = "0.36.1"
 png = "0.18.1"
+image-webp = "0.2.5"
 # Blocking adapter/device initialization for the wgpu backend: two futures and
 # no async runtime.
 pollster = "1.0.3"

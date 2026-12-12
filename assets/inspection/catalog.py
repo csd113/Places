@@ -9,11 +9,11 @@ The checks here are the tooling half of the asset architecture:
   known class (``environment``, ``entity``, ``core``, ``diagnostic``) and type
   (``prop``, ``material``, ``texture``, ``light``, ``decal``, ``entity``);
 * file-backed assets name a relative resource path that exists exactly once
-  below ``assets/`` (a GLB for a placeable, a PNG for a texture, a decal sheet
+  below ``assets/`` (a GLB for a placeable, a PNG or WebP for a texture, a decal sheet
   or a fixture face), generated assets never name a file, and definition
-  assets (materials) resolve to a file-backed PNG texture instead;
+  assets (materials) resolve to a file-backed texture instead;
 * definition materials may author emission (``emissive``, ``emissive_intensity``
-  and an ``emissive_mask`` that resolves to a file-backed PNG texture exactly
+  and an ``emissive_mask`` that resolves to a file-backed texture exactly
   like the material's own ``texture``);
 * ``spooner-man`` is a single canonical entity resource under
   ``entities/spooner-man/``, never a duplicate prop file;
@@ -638,8 +638,8 @@ def validate_catalog(catalog: dict, asset_root: str = ASSET_ROOT) -> Tuple[List[
             # A light's mesh is generated geometry, so its `model` is not a GLB:
             # it is the PNG sheet of the fixture's visible face, exactly like a
             # file-backed decal's `model`.
-            if asset_type == "light" and not model.lower().endswith(".png"):
-                errors.append(f"{where}: a light fixture must name a .png sheet, found '{model}'")
+            if asset_type in ("light", "texture", "decal") and not model.lower().endswith((".png", ".webp")):
+                errors.append(f"{where}: {asset_type} must name a .png or .webp sheet, found '{model}'")
         elif source == "file" or (not source and asset_type in PLACEABLE_TYPES):
             errors.append(f"{where}: a file asset must declare a model")
         elif asset_type in PLACEABLE_TYPES and not model:
@@ -795,7 +795,7 @@ def validate_catalog(catalog: dict, asset_root: str = ASSET_ROOT) -> Tuple[List[
 
         # Material emission: a colour triple, an intensity and an optional mask
         # texture. Only definition materials may author it, and the mask must
-        # resolve to a file-backed PNG texture exactly like the material's own
+        # resolve to a file-backed texture exactly like the material's own
         # `texture` (checked with the other cross-entry references below).
         emissive = entry.get("emissive")
         emissive_intensity = entry.get("emissive_intensity")
@@ -853,7 +853,7 @@ def validate_catalog(catalog: dict, asset_root: str = ASSET_ROOT) -> Tuple[List[
             if not (isinstance(size, list) and len(size) == 3 and all(isinstance(v, (int, float)) and v > 0 for v in size)):
                 errors.append(f"{where}: placeable assets need a positive [width, height, depth] size")
 
-    # Every material resolves to a real, file-backed PNG texture.  The catalog
+    # Every material resolves to a real, file-backed texture.  The catalog
     # is the only lookup: a material never carries a physical path itself.
     entries_by_id: Dict[str, dict] = {}
     for entry in catalog_entries(catalog):
@@ -873,8 +873,8 @@ def validate_catalog(catalog: dict, asset_root: str = ASSET_ROOT) -> Tuple[List[
         target_model = str(target_model).strip() if isinstance(target_model, str) else ""
         if target_source != "file":
             errors.append(f"{material_id}: texture '{texture_id}' must be a file asset")
-        elif not target_model.lower().endswith(".png"):
-            errors.append(f"{material_id}: texture '{texture_id}' must name a .png model")
+        elif not target_model.lower().endswith((".png", ".webp")):
+            errors.append(f"{material_id}: texture '{texture_id}' must name a .png or .webp model")
         elif not os.path.isfile(os.path.join(asset_root, target_model)):
             errors.append(
                 f"{material_id}: texture '{texture_id}' file '{target_model}' does not exist below assets/"
@@ -894,8 +894,8 @@ def validate_catalog(catalog: dict, asset_root: str = ASSET_ROOT) -> Tuple[List[
             errors.append(f"{material_id}: normal_texture '{normal_id}' must be a file asset")
             continue
         target_model = str(target.get("model", "")).strip()
-        if not target_model.lower().endswith(".png"):
-            errors.append(f"{material_id}: normal_texture '{normal_id}' must name a .png model")
+        if not target_model.lower().endswith((".png", ".webp")):
+            errors.append(f"{material_id}: normal_texture '{normal_id}' must name a .png or .webp model")
             continue
         if not os.path.isfile(os.path.join(asset_root, target_model)):
             errors.append(
@@ -917,8 +917,8 @@ def validate_catalog(catalog: dict, asset_root: str = ASSET_ROOT) -> Tuple[List[
         target_model = str(target_model).strip() if isinstance(target_model, str) else ""
         if target_source != "file":
             errors.append(f"{material_id}: emissive_mask '{mask_id}' must be a file asset")
-        elif not target_model.lower().endswith(".png"):
-            errors.append(f"{material_id}: emissive_mask '{mask_id}' must name a .png model")
+        elif not target_model.lower().endswith((".png", ".webp")):
+            errors.append(f"{material_id}: emissive_mask '{mask_id}' must name a .png or .webp model")
         elif not os.path.isfile(os.path.join(asset_root, target_model)):
             errors.append(
                 f"{material_id}: emissive_mask '{mask_id}' file '{target_model}' does not exist below assets/"
@@ -936,8 +936,8 @@ def validate_catalog(catalog: dict, asset_root: str = ASSET_ROOT) -> Tuple[List[
         target_model = str(target.get("model", "")).strip()
         if target.get("source") != "file":
             errors.append(f"{material_id}: uv_response_mask '{mask_id}' must be a file asset")
-        elif not target_model.lower().endswith(".png"):
-            errors.append(f"{material_id}: uv_response_mask '{mask_id}' must name a .png model")
+        elif not target_model.lower().endswith((".png", ".webp")):
+            errors.append(f"{material_id}: uv_response_mask '{mask_id}' must name a .png or .webp model")
         elif not os.path.isfile(os.path.join(asset_root, target_model)):
             errors.append(f"{material_id}: uv_response_mask '{mask_id}' file '{target_model}' does not exist below assets/")
 

@@ -174,10 +174,11 @@ def pack_elevator(store, paths):
     binary = bytearray()
     parts = []
     atlas = None
+    webp = 'EXT_texture_webp'
     for path in paths:
         data = path.read_bytes()
         document, base = glb(data)
-        if (set(document) != set(bundle) or len(document['nodes']) != 1
+        if (set(document) - {'extensionsUsed', 'extensionsRequired'} != set(arrays) | {'asset', 'scene'} or len(document['nodes']) != 1
                 or document['scene'] != 0 or document['scenes'][0]['nodes'] != [0]
                 or len(document['meshes']) != 1 or len(document['images']) != 1
                 or len(document['buffers']) != 1):
@@ -186,12 +187,25 @@ def pack_elevator(store, paths):
         image = data[begin:end]
         if atlas is None:
             atlas = image
-        if image != atlas or image[:8] != b'\x89PNG\r\n\x1a\n' or struct.unpack_from('>II', image, 16) != (4096, 4096):
-            raise ValueError('Elevator parts must share exactly the original 4K PNG')
+        mime = document['images'][0]['mimeType']
+        if mime == 'image/webp':
+            if (document.get('extensionsUsed') != [webp] or document.get('extensionsRequired') != [webp]
+                    or image[:4] != b'RIFF' or image[8:17] != b'WEBPVP8L\x2f'
+                    or struct.unpack_from('<I', image, 4)[0] + 8 != len(image)):
+                raise ValueError('Expected an embedded lossless WebP elevator sheet')
+            bits, = struct.unpack_from('<I', image, 21)
+            dimensions = ((bits & 16383) + 1, ((bits >> 14) & 16383) + 1)
+            bundle.update(extensionsUsed=[webp], extensionsRequired=[webp])
+        elif mime == 'image/png' and image[:8] == b'\x89PNG\r\n\x1a\n':
+            dimensions = struct.unpack_from('>II', image, 16)
+        else:
+            raise ValueError('Invalid elevator atlas format')
+        if image != atlas or dimensions != (4096, 4096):
+            raise ValueError('Elevator parts must share the reviewed atlas')
         binary.extend(b'\0' * (-len(binary) % 4))
         geometry = len(binary)
         binary.extend(data[base:begin])
-        # Align the first view after the PNG in the combined GLB. Its old byte
+        # Align the first view after the atlas in the combined GLB. Its old byte
         # offset need not have been aligned after the atlas was replaced.
         tail_views = [base + view.get('byteOffset', 0) - end for view in document['bufferViews']
                       if base + view.get('byteOffset', 0) >= end]
@@ -220,7 +234,8 @@ def pack_elevator(store, paths):
         bundle['samplers'].extend(document['samplers'])
         texture_offset = len(bundle['textures'])
         for item in document['textures']:
-            if item['source'] != 0:
+            source = item['extensions'][webp] if mime == 'image/webp' else item
+            if source['source'] != 0 or (mime == 'image/webp' and 'source' in item):
                 raise ValueError(f'Elevator texture references unexpected image: {path}')
             item['sampler'] += sampler_offset
             bundle['textures'].append(item)
@@ -245,7 +260,7 @@ def pack_elevator(store, paths):
     binary.extend(b'\0' * (-len(binary) % 4))
     atlas_offset = len(binary)
     binary.extend(atlas)
-    bundle['images'].append(dict(bufferView=len(bundle['bufferViews']), mimeType='image/png'))
+    bundle['images'].append(dict(bufferView=len(bundle['bufferViews']), mimeType=mime))
     bundle['bufferViews'].append(dict(buffer=0, byteOffset=atlas_offset, byteLength=len(atlas)))
     bundle['buffers'] = [dict(byteLength=len(binary))]
     packed, base_packed = encode_glb(bundle, binary)
