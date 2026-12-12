@@ -130,6 +130,8 @@ navigation, entity components and rendering. Its
 interactions for player and editor feedback.
 The [game's Graphics menu](GAME.md#the-play-loop) reads the selected present
 mode from the renderer to show a VSync fallback.
+The [renderer](ENGINE.md#runtime-systems) selects the window's color format
+and keeps the scene and HUD on the same output path.
 For [LAN play](GAME.md#lan-play), the game samples the host world and the
 session worker schedules framed messages on the socket.
 
@@ -152,6 +154,9 @@ bounds for authoring frames without changing the camera projection.
 The [item physics world](ENGINE.md#runtime-systems) owns the cached shape
 bounds and pose recovery state. Game and editor consumers still receive live
 physical observations and trigger occupancy through the normal frame flow.
+
+The [game loop](GAME.md#the-play-loop) owns the display confirmation timer.
+The menu shows the remaining seconds while the player previews a mode change.
 
 ## Map controls versus player settings
 

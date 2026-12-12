@@ -68,6 +68,11 @@ transaction, so a lightmap or quality rebuild does not reset the player's
 position or pause state. With VSync off, Graphics shows the selected fallback
 mode if the surface cannot use Immediate. The saved preference stays off.
 
+When you enter or leave fullscreen or borderless mode, or change the
+fullscreen resolution, the game previews the change for ten seconds. Click
+or press Enter to keep it. Press Escape or wait for the countdown to end
+to restore the previous mode.
+
 ## Map locks and player settings
 
 First launch uses High. Saved quality choices persist. Ultra fits loose and

@@ -1361,6 +1361,21 @@ fn draw_page_help(
     display: &DisplayStatus,
     version: &str,
 ) {
+    if let Some(seconds) = ui.display_revert_seconds {
+        small_line(
+            vertices,
+            &format!("Keep this display mode? Reverting in {seconds}s"),
+            238.0,
+            ACCENT,
+        );
+        small_line(
+            vertices,
+            "Esc to undo   Any other key or click to keep",
+            250.0,
+            TEXT,
+        );
+        return;
+    }
     let help_y = if matches!(state, AppState::LevelSelect | AppState::LocalGames) {
         0.0
     } else {

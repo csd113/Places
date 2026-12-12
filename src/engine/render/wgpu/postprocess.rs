@@ -654,12 +654,6 @@ impl PostProcess {
             pipelines,
             surface_format,
         } = programs;
-        if !surface_format_is_srgb(surface_format) {
-            logging::warn_once(
-                "wgpu-post-surface-format",
-                "[wgpu] the surface format is not sRGB; presentation copies encoded display values and direct 8-bit drawing uses software encoding",
-            );
-        }
         let quad_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("places-wgpu-post-quad"),
             contents: bytemuck::cast_slice(&PRESENT_QUAD),

@@ -274,6 +274,8 @@ pub struct UiState {
     pub settings_idx: usize,
     /// Which Settings page is open (the root by default).
     pub settings_page: SettingsPage,
+    /// Time left to keep the current display mode before automatic rollback.
+    pub(crate) display_revert_seconds: Option<u64>,
     /// Whether the Graphics page's Advanced group is expanded.
     ///
     /// Session-only UI state: collapsed by default, reset whenever a Settings
@@ -459,6 +461,7 @@ fn ui_signature(
     ui_state.pause_menu_idx.hash(&mut hasher);
     ui_state.settings_idx.hash(&mut hasher);
     ui_state.settings_page.hash(&mut hasher);
+    ui_state.display_revert_seconds.hash(&mut hasher);
     ui_state.restore_confirmation.hash(&mut hasher);
     ui_state.advanced_expanded.hash(&mut hasher);
     ui_state.rebinding_action.hash(&mut hasher);

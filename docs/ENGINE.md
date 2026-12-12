@@ -161,6 +161,11 @@ compatible Vulkan adapter during diagnostics. `PLACES_VERBOSE=1` reports the
 actual backend and PCI IDs. Ordinary rendering does not require ray queries.
 The compiler's optional GPU lighting transport uses a separate device.
 
+The game and HUD supply display-ready colors. On Windows the renderer prefers
+an 8-bit BGRA or RGBA surface that copies those values directly. If only an
+sRGB surface is available, the final shader decodes the colors once before
+the hardware encodes them for display.
+
 The renderer selects a supported present mode when VSync changes and configures
 the surface once with the latest physical drawable size before acquisition.
 Verbose configuration lines report that mode and the requested frame latency.
