@@ -86,6 +86,8 @@ pub struct DisplayStatus {
     /// Windowed, borderless or exclusive fullscreen, as the backend currently
     /// reports it (not just what `settings.json` asks for).
     pub mode: WindowMode,
+    /// Surface mode selected by the renderer, once the window is running.
+    pub present_mode: Option<&'static str>,
     /// Actual logical window size.
     pub window_size: (u32, u32),
     /// Actual drawable size in physical pixels.
@@ -107,6 +109,7 @@ impl Default for DisplayStatus {
     fn default() -> Self {
         Self {
             mode: WindowMode::default(),
+            present_mode: None,
             window_size: (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT),
             drawable_size: (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT),
             usable_bounds: (0, 0),
