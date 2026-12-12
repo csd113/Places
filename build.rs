@@ -42,10 +42,10 @@ fn main() -> io::Result<()> {
             "Cargo.lock",
             "rust-toolchain.toml",
             "assets/completed-models.json",
-            "assets/shared/decals/validation_atlas_01.png",
-            "assets/shared/textures/missing_01.png",
-            "assets/shared/textures/white_fallback_01.png",
-            "assets/shared/textures/white_01.png",
+            "assets/shared/decals/validation_atlas_01.webp",
+            "assets/shared/textures/missing_01.webp",
+            "assets/shared/textures/white_fallback_01.webp",
+            "assets/shared/textures/white_01.webp",
         ]
         .map(Into::into),
     );

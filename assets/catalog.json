@@ -986,7 +986,7 @@
       "theme": "office",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/office/textures/floors/carpet_beige_01.png",
+      "model": "environments/office/textures/floors/carpet_beige_01.webp",
       "surface": "floor",
       "description": "Final artwork: maintained office carpet."
     },
@@ -997,7 +997,7 @@
       "theme": "office",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/office/textures/floors/carpet_damp_01.png",
+      "model": "environments/office/textures/floors/carpet_damp_01.webp",
       "surface": "floor",
       "description": "Final artwork: water-damaged office carpet."
     },
@@ -1008,7 +1008,7 @@
       "theme": "office",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/office/textures/ceilings/ceiling_panel_01.png",
+      "model": "environments/office/textures/ceilings/ceiling_panel_01.webp",
       "surface": "ceiling",
       "description": "Final artwork: maintained suspended office ceiling."
     },
@@ -1019,7 +1019,7 @@
       "theme": "office",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/office/textures/ceilings/ceiling_stained_01.png",
+      "model": "environments/office/textures/ceilings/ceiling_stained_01.webp",
       "surface": "ceiling",
       "description": "Final artwork: water-damaged office ceiling."
     },
@@ -1029,7 +1029,7 @@
       "asset_class": "diagnostic",
       "asset_type": "texture",
       "source": "file",
-      "model": "diagnostic/textures/diagnostic_alpha_01.png",
+      "model": "diagnostic/textures/diagnostic_alpha_01.webp",
       "surface": "wall",
       "description": "RGBA diagnostic sheet with a transparent margin and a translucent ring."
     },
@@ -1039,7 +1039,7 @@
       "asset_class": "diagnostic",
       "asset_type": "texture",
       "source": "file",
-      "model": "diagnostic/textures/diagnostic_alt_01.png",
+      "model": "diagnostic/textures/diagnostic_alt_01.webp",
       "surface": "floor",
       "description": "Deliberately non-power-of-two, non-square diagnostic sheet (96x64)."
     },
@@ -1049,7 +1049,7 @@
       "asset_class": "diagnostic",
       "asset_type": "texture",
       "source": "file",
-      "model": "diagnostic/textures/diagnostic_ceiling_01.png",
+      "model": "diagnostic/textures/diagnostic_ceiling_01.webp",
       "surface": "ceiling",
       "description": "Concentric-ring diagnostic sheet for ceiling orientation."
     },
@@ -1059,7 +1059,7 @@
       "asset_class": "diagnostic",
       "asset_type": "texture",
       "source": "file",
-      "model": "diagnostic/textures/diagnostic_floor_01.png",
+      "model": "diagnostic/textures/diagnostic_floor_01.webp",
       "surface": "floor",
       "description": "Checker-and-arrow diagnostic sheet for floor orientation."
     },
@@ -1069,7 +1069,7 @@
       "asset_class": "diagnostic",
       "asset_type": "texture",
       "source": "file",
-      "model": "diagnostic/textures/diagnostic_wall_01.png",
+      "model": "diagnostic/textures/diagnostic_wall_01.webp",
       "surface": "wall",
       "description": "Stripe-and-arrow diagnostic sheet for wall orientation."
     },
@@ -1080,7 +1080,7 @@
       "theme": "office",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/office/textures/walls/wallpaper_stained_01.png",
+      "model": "environments/office/textures/walls/wallpaper_stained_01.webp",
       "surface": "wall",
       "description": "Final artwork: water-damaged office wallpaper."
     },
@@ -1091,7 +1091,7 @@
       "theme": "office",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/office/textures/walls/wallpaper_yellow_01.png",
+      "model": "environments/office/textures/walls/wallpaper_yellow_01.webp",
       "surface": "wall",
       "description": "Final artwork: maintained liminal office wallpaper."
     },
@@ -1102,7 +1102,7 @@
       "theme": "pool",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/pool/textures/floors/pool_tile_deck_01.png",
+      "model": "environments/pool/textures/floors/pool_tile_deck_01.webp",
       "surface": "floor",
       "description": "Commercial 15 cm deck tile at a 1.5 m repeat."
     },
@@ -1113,7 +1113,7 @@
       "theme": "pool",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/pool/textures/floors/pool_tile_basin_01.png",
+      "model": "environments/pool/textures/floors/pool_tile_basin_01.webp",
       "surface": "floor",
       "description": "Small-format 10 cm basin tile at a 1 m repeat."
     },
@@ -1124,7 +1124,7 @@
       "theme": "pool",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/pool/textures/walls/pool_tile_wall_01.png",
+      "model": "environments/pool/textures/walls/pool_tile_wall_01.webp",
       "surface": "wall",
       "description": "Commercial pale 20 cm wall tile at a 2 m repeat."
     },
@@ -1135,7 +1135,7 @@
       "theme": "pool",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/pool/textures/ceilings/pool_ceiling_01.png",
+      "model": "environments/pool/textures/ceilings/pool_ceiling_01.webp",
       "surface": "ceiling",
       "description": "Sterile painted ceiling panel at a 2 m repeat."
     },
@@ -1146,7 +1146,7 @@
       "theme": "office",
       "asset_type": "light",
       "source": "file",
-      "model": "environments/office/textures/lights/fluorescent_panel_01.png",
+      "model": "environments/office/textures/lights/fluorescent_panel_01.webp",
       "description": "Recessed twin-tube ceiling fixture used throughout the office interiors. The named PNG is the fixture's visible diffuser face, drawn once across the panel; the geometry stays generated."
     },
     {
@@ -1156,7 +1156,7 @@
       "theme": "pool",
       "asset_type": "light",
       "source": "file",
-      "model": "environments/pool/textures/lights/pool_light_round_01.png",
+      "model": "environments/pool/textures/lights/pool_light_round_01.webp",
       "description": "Round recessed downlight for the pool room ceiling; mounts like a ceiling fixture. The named PNG is the diffuser face seen from below."
     },
     {
@@ -1166,7 +1166,7 @@
       "theme": "pool",
       "asset_type": "light",
       "source": "file",
-      "model": "environments/pool/textures/lights/pool_light_wall_01.png",
+      "model": "environments/pool/textures/lights/pool_light_wall_01.webp",
       "description": "Wall-mounted pool luminaire; author `mount: \"wall\"` and a world `y` for each placed fixture. The named PNG is the luminaire's lens face."
     },
     {
@@ -1175,7 +1175,7 @@
       "asset_class": "environment",
       "asset_type": "decal",
       "source": "file",
-      "model": "shared/decals/detail_floor_grime_01.png",
+      "model": "shared/decals/detail_floor_grime_01.webp",
       "alpha_mode": "blend"
     },
     {
@@ -1184,7 +1184,7 @@
       "asset_class": "environment",
       "asset_type": "decal",
       "source": "file",
-      "model": "shared/decals/detail_vent_stain_01.png",
+      "model": "shared/decals/detail_vent_stain_01.webp",
       "alpha_mode": "blend"
     },
     {
@@ -1193,7 +1193,7 @@
       "asset_class": "environment",
       "asset_type": "decal",
       "source": "file",
-      "model": "shared/decals/detail_door_wear_01.png",
+      "model": "shared/decals/detail_door_wear_01.webp",
       "alpha_mode": "blend"
     },
     {
@@ -1202,7 +1202,7 @@
       "asset_class": "environment",
       "asset_type": "decal",
       "source": "file",
-      "model": "shared/decals/arrow_01.png",
+      "model": "shared/decals/arrow_01.webp",
       "description": "Floor-direction wayfinding arrow, an external PNG cut-out that can be replaced without a Rust change."
     },
     {
@@ -1211,7 +1211,7 @@
       "asset_class": "environment",
       "asset_type": "decal",
       "source": "file",
-      "model": "shared/decals/stripes_01.png",
+      "model": "shared/decals/stripes_01.webp",
       "description": "Diagonal hazard striping, an external PNG cut-out that can be replaced without a Rust change."
     },
     {
@@ -1220,7 +1220,7 @@
       "asset_class": "environment",
       "asset_type": "decal",
       "source": "file",
-      "model": "shared/decals/ceiling_vent_01.png",
+      "model": "shared/decals/ceiling_vent_01.webp",
       "description": "Low-poly ceiling supply grille, an external PNG cut-out sized to sit centred on one 0.6 m ceiling tile."
     },
     {
@@ -1250,7 +1250,7 @@
       "theme": "pool",
       "asset_type": "decal",
       "source": "file",
-      "model": "environments/pool/decals/no_diving_01.png",
+      "model": "environments/pool/decals/no_diving_01.webp",
       "description": "Final pool safety sign sheet: the authoritative PNG lives under assets/ and can be replaced without a Rust change."
     },
     {
@@ -1259,7 +1259,7 @@
       "asset_class": "environment",
       "asset_type": "decal",
       "source": "file",
-      "model": "shared/decals/temptation_adam_eve_01.png",
+      "model": "shared/decals/temptation_adam_eve_01.webp",
       "description": "User-supplied painting photograph, preserved at 900 x 546 pixels inside a transparent 1024-square sheet. Place a 2.048 m square quad with core:painting_frame_landscape_01; the visible image is 1.800 x 1.092 m."
     },
     {
@@ -1268,7 +1268,7 @@
       "asset_class": "diagnostic",
       "asset_type": "decal",
       "source": "file",
-      "model": "shared/decals/validation_atlas_01.png",
+      "model": "shared/decals/validation_atlas_01.webp",
       "description": "Fixed validation atlas with the original four-cell layout and bottom-up row convention."
     },
     {
@@ -1277,7 +1277,7 @@
       "asset_class": "diagnostic",
       "asset_type": "texture",
       "source": "file",
-      "model": "shared/textures/missing_01.png",
+      "model": "shared/textures/missing_01.webp",
       "description": "Embedded 64x64 magenta and dark checker for broken external textures."
     },
     {
@@ -1286,7 +1286,7 @@
       "asset_class": "diagnostic",
       "asset_type": "texture",
       "source": "file",
-      "model": "shared/ui/font_01.png",
+      "model": "shared/ui/font_01.webp",
       "description": "Embedded 128x64 ASCII atlas with sixteen 8x8 cells per row and the reserved opaque white UI cell."
     },
     {
@@ -1295,7 +1295,7 @@
       "asset_class": "diagnostic",
       "asset_type": "texture",
       "source": "file",
-      "model": "shared/textures/white_fallback_01.png",
+      "model": "shared/textures/white_fallback_01.webp",
       "description": "Embedded 2x2 opaque white sheet used only if the primary white asset cannot decode."
     },
     {
@@ -1327,7 +1327,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "wall",
-      "model": "shared/textures/glass/glass_clear_01.png",
+      "model": "shared/textures/glass/glass_clear_01.webp",
       "description": "Nearly transparent glass sheet: a faint green-grey tint and a barely-there alpha."
     },
     {
@@ -1337,7 +1337,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "wall",
-      "model": "shared/textures/glass/glass_dirty_01.png",
+      "model": "shared/textures/glass/glass_dirty_01.webp",
       "description": "Unwashed glass sheet: blotchy alpha, a dried-film tint and a few drip trails."
     },
     {
@@ -1347,7 +1347,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "wall",
-      "model": "shared/textures/glass/glass_tinted_01.png",
+      "model": "shared/textures/glass/glass_tinted_01.webp",
       "description": "Uniformly tinted teal glass sheet at roughly half opacity."
     },
     {
@@ -1357,7 +1357,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "floor",
-      "model": "shared/textures/floors/linoleum_01.png",
+      "model": "shared/textures/floors/linoleum_01.webp",
       "description": "Polished linoleum sheet: pale speckled field with faint sheet seams."
     },
     {
@@ -1367,7 +1367,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "wall",
-      "model": "shared/textures/walls/metal_panel_01.png",
+      "model": "shared/textures/walls/metal_panel_01.webp",
       "description": "Brushed metal sheet with a panel seam and two rivet rows."
     },
     {
@@ -1377,7 +1377,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "wall",
-      "model": "shared/textures/metal/brass_01.png",
+      "model": "shared/textures/metal/brass_01.webp",
       "description": "Warm brass with a fine circular polish; the material carries the highlight."
     },
     {
@@ -1387,7 +1387,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "wall",
-      "model": "shared/textures/walls/plastic_panel_01.png",
+      "model": "shared/textures/walls/plastic_panel_01.webp",
       "description": "Moulded plastic sheet: pale, near-neutral, softly periodic."
     },
     {
@@ -1396,7 +1396,7 @@
       "asset_class": "environment",
       "asset_type": "texture",
       "source": "file",
-      "model": "shared/textures/normals/normal_panel_01.png",
+      "model": "shared/textures/normals/normal_panel_01.webp",
       "description": "Tangent-space normal sheet with soft moulded dimples; generic detail, not aligned to any albedo."
     },
     {
@@ -1405,7 +1405,7 @@
       "asset_class": "environment",
       "asset_type": "texture",
       "source": "file",
-      "model": "shared/textures/normals/normal_brushed_01.png",
+      "model": "shared/textures/normals/normal_brushed_01.webp",
       "description": "Tangent-space normal sheet with fine horizontal brushing; generic detail, not aligned to any albedo."
     },
     {
@@ -1665,7 +1665,7 @@
       "theme": "pool",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/pool/textures/water/pool_water_01.png",
+      "model": "environments/pool/textures/water/pool_water_01.webp",
       "surface": "floor",
       "description": "Tileable pale pool water at a 2 m repeat: soft multi-scale caustics over a faint diagonal ripple. Drawn only by the water surface."
     },
@@ -1694,7 +1694,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "wall",
-      "model": "shared/textures/walls/grille_01.png",
+      "model": "shared/textures/walls/grille_01.webp",
       "description": "Alpha cut-out grille sheet: slats are solid, the openings between them are transparent."
     },
     {
@@ -1723,7 +1723,7 @@
       "asset_class": "core",
       "asset_type": "texture",
       "source": "file",
-      "model": "shared/textures/effects/steam_01.png",
+      "model": "shared/textures/effects/steam_01.webp",
       "description": "Soft white-grey wispy puff with an alpha falloff to every edge; sampled by steam effect billboards at the effect material's `tile_metres`."
     },
     {
@@ -1744,7 +1744,7 @@
       "asset_class": "core",
       "asset_type": "texture",
       "source": "file",
-      "model": "shared/textures/effects/snowflake_01.png",
+      "model": "shared/textures/effects/snowflake_01.webp",
       "description": "Full-UV weather flake with white centre, blue-grey rim and transparent margins."
     },
     {
@@ -1765,7 +1765,7 @@
       "asset_class": "core",
       "asset_type": "texture",
       "source": "file",
-      "model": "shared/textures/white_01.png",
+      "model": "shared/textures/white_01.webp",
       "description": "The shared untextured sheet: a flat opaque white fill the renderer binds to fixture housings, plain body geometry and any texture slot with nothing better to show. Not artwork and not tileable; loaded once at renderer startup as a single un-mipped level."
     },
     {
@@ -1776,7 +1776,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "wall",
-      "model": "environments/home/textures/walls/wallpaper_offwhite_01.png",
+      "model": "environments/home/textures/walls/wallpaper_offwhite_01.webp",
       "description": "Clean off-white residential wallpaper: a fine paper weave with no pattern."
     },
     {
@@ -1787,7 +1787,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "wall",
-      "model": "environments/home/textures/walls/wallpaper_pattern_01.png",
+      "model": "environments/home/textures/walls/wallpaper_pattern_01.webp",
       "description": "Quiet sage sprigs on warm cream paper, a 25 cm cell."
     },
     {
@@ -1798,7 +1798,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "wall",
-      "model": "environments/home/textures/walls/wall_paint_blue_01.png",
+      "model": "environments/home/textures/walls/wall_paint_blue_01.webp",
       "description": "Muted blue interior paint with subtle roller stipple; tiles in both directions."
     },
     {
@@ -1809,7 +1809,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "wall",
-      "model": "environments/home/textures/walls/wall_paint_offwhite_01.png",
+      "model": "environments/home/textures/walls/wall_paint_offwhite_01.webp",
       "description": "Plain painted off-white wall: a roller-stipple micro-texture, no pattern."
     },
     {
@@ -1820,7 +1820,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "wall",
-      "model": "environments/home/textures/walls/baseboard_wood_01.png",
+      "model": "environments/home/textures/walls/baseboard_wood_01.webp",
       "description": "Residential wood skirting: horizontal grain, restrained, no damage."
     },
     {
@@ -1831,7 +1831,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "wall",
-      "model": "environments/home/textures/walls/baseboard_white_01.png",
+      "model": "environments/home/textures/walls/baseboard_white_01.webp",
       "description": "Painted white skirting: smooth finish with a fine brush grain."
     },
     {
@@ -1842,7 +1842,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "wall",
-      "model": "environments/home/textures/walls/handrail_wood_01.png",
+      "model": "environments/home/textures/walls/handrail_wood_01.webp",
       "description": "Varnished handrail wood: warm, fine straight grain."
     },
     {
@@ -1853,7 +1853,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "floor",
-      "model": "environments/home/textures/floors/threshold_wood_01.png",
+      "model": "environments/home/textures/floors/threshold_wood_01.webp",
       "description": "Transition-strip hardwood: a warm oak tone with fine grain."
     },
     {
@@ -1864,7 +1864,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "floor",
-      "model": "environments/home/textures/floors/hardwood_oak_01.png",
+      "model": "environments/home/textures/floors/hardwood_oak_01.webp",
       "description": "Finished oak floorboards, 20 cm planks, warm and clean."
     },
     {
@@ -1875,7 +1875,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "floor",
-      "model": "environments/home/textures/floors/hardwood_walnut_02.png",
+      "model": "environments/home/textures/floors/hardwood_walnut_02.webp",
       "description": "Finished walnut floorboards, 15 cm planks, darker and cooler than the oak."
     },
     {
@@ -1886,7 +1886,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "floor",
-      "model": "environments/home/textures/floors/carpet_cream_01.png",
+      "model": "environments/home/textures/floors/carpet_cream_01.webp",
       "description": "Clean cream short-pile carpet, no stains and no metre checker."
     },
     {
@@ -1897,7 +1897,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "floor",
-      "model": "environments/home/textures/floors/tile_home_01.png",
+      "model": "environments/home/textures/floors/tile_home_01.webp",
       "description": "Warm 30 cm domestic ceramic with quiet mineral flecks and visible fine grout."
     },
     {
@@ -1908,7 +1908,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "ceiling",
-      "model": "environments/home/textures/ceilings/ceiling_white_01.png",
+      "model": "environments/home/textures/ceilings/ceiling_white_01.webp",
       "description": "Flat white painted ceiling, near-flat with a faint roller variation."
     },
     {
@@ -1919,7 +1919,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "ceiling",
-      "model": "environments/home/textures/ceilings/ceiling_plaster_01.png",
+      "model": "environments/home/textures/ceilings/ceiling_plaster_01.webp",
       "description": "Fine plaster ceiling: a very light stipple, not a popcorn texture."
     },
     {
@@ -1930,7 +1930,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "wall",
-      "model": "environments/home/textures/doors/sauna_wood_01.png",
+      "model": "environments/home/textures/doors/sauna_wood_01.webp",
       "description": "Light cedar sauna boards: narrow vertical staves with soft even grain."
     },
     {
@@ -1941,7 +1941,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "wall",
-      "model": "environments/home/textures/doors/door_white_01.png",
+      "model": "environments/home/textures/doors/door_white_01.webp",
       "description": "White painted door stock: a smooth finish with a faint vertical brush."
     },
     {
@@ -2175,7 +2175,7 @@
       "theme": "home",
       "asset_type": "light",
       "source": "file",
-      "model": "environments/home/textures/lights/ceiling_light_round_01.png",
+      "model": "environments/home/textures/lights/ceiling_light_round_01.webp",
       "description": "Ordinary circular residential flush-mount ceiling lamp: a white diffuser disc in a shallow drum body, warm white light."
     },
     {
@@ -2616,7 +2616,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "floor",
-      "model": "environments/outdoor/textures/floors/grass_ground_01.png",
+      "model": "environments/outdoor/textures/floors/grass_ground_01.webp",
       "description": "Tileable night lawn: short mottled blades in muted greens, no bright or dark edge band, readable under a small pool of warm lamplight."
     },
     {
@@ -2627,7 +2627,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "floor",
-      "model": "environments/outdoor/textures/floors/dirt_gravel_01.png",
+      "model": "environments/outdoor/textures/floors/dirt_gravel_01.webp",
       "description": "Stylized packed dirt with scattered pale gravel; tileable in both axes and deliberately low-contrast so a feathered edge blends into grass."
     },
     {
@@ -2638,7 +2638,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "floor",
-      "model": "environments/outdoor/textures/floors/concrete_pavement_01.png",
+      "model": "environments/outdoor/textures/floors/concrete_pavement_01.webp",
       "description": "Restrained poured-concrete walkway: pale grey with subtle panel grain and a few darker pores, tileable in both axes."
     },
     {
@@ -2649,7 +2649,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "wall",
-      "model": "environments/outdoor/textures/walls/siding_01.png",
+      "model": "environments/outdoor/textures/walls/siding_01.webp",
       "description": "Horizontal painted clapboard siding in a muted dark green-grey, tileable in both axes."
     },
     {
@@ -2660,7 +2660,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "ceiling",
-      "model": "environments/outdoor/textures/ceilings/roof_shingle_01.png",
+      "model": "environments/outdoor/textures/ceilings/roof_shingle_01.webp",
       "description": "Dark asphalt roof shingles in overlapping rows, tileable in both axes."
     },
     {
@@ -2671,7 +2671,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "sky",
-      "model": "environments/outdoor/textures/sky/sky_stars_01.png",
+      "model": "environments/outdoor/textures/sky/sky_stars_01.webp",
       "description": "Equirectangular 2:1 night sky: near-black with a small number of faint stars in the upper hemisphere and no moon, Milky Way, glow or daylight horizon."
     },
     {
@@ -2746,7 +2746,7 @@
       "theme": "outdoor",
       "asset_type": "decal",
       "source": "file",
-      "model": "environments/outdoor/decals/path_edge_01.png",
+      "model": "environments/outdoor/decals/path_edge_01.webp",
       "alpha_mode": "blend",
       "description": "Straight path-edge feather strip: the dirt/gravel grain fades out across the strip width so a dirt patch meets grass without a hard rectangular seam. Place with width across the seam and height along the edge; rotate to face either side or a diagonal run."
     },
@@ -2757,7 +2757,7 @@
       "theme": "outdoor",
       "asset_type": "decal",
       "source": "file",
-      "model": "environments/outdoor/decals/path_end_01.png",
+      "model": "environments/outdoor/decals/path_end_01.webp",
       "alpha_mode": "blend",
       "description": "Rounded path-end feather: grain fades radially so a path can stop, fork or flare into gravel without a cut edge."
     },
@@ -2768,7 +2768,7 @@
       "theme": "outdoor",
       "asset_type": "decal",
       "source": "file",
-      "model": "environments/outdoor/decals/path_corner_01.png",
+      "model": "environments/outdoor/decals/path_corner_01.webp",
       "alpha_mode": "blend",
       "description": "Corner feather piece for a path bend or junction: two soft fades meeting at a rounded inner corner."
     },
@@ -4583,7 +4583,7 @@
       "theme": "outdoor",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/outdoor/textures/floors/showcase_asphalt_01.png",
+      "model": "environments/outdoor/textures/floors/showcase_asphalt_01.webp",
       "surface": "floor"
     },
     {
@@ -4702,7 +4702,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "floor",
-      "model": "environments/winter/textures/floors/ice_01.png"
+      "model": "environments/winter/textures/floors/ice_01.webp"
     },
     {
       "id": "winter:tex_sky_aurora_01",
@@ -4712,7 +4712,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "sky",
-      "model": "environments/winter/textures/sky/sky_aurora_01.png",
+      "model": "environments/winter/textures/sky/sky_aurora_01.webp",
       "description": "Opaque 2:1 equirectangular deep-blue night with small stars, distant sweeping green/cyan aurora ribbons and restrained violet fringes; open blue sky, quiet wrap margins and no landscape. Background only, independent of cool moonlight and baked ambient fill."
     },
     {
@@ -4723,7 +4723,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "floor",
-      "model": "environments/winter/textures/floors/snow_01.png"
+      "model": "environments/winter/textures/floors/snow_01.webp"
     },
     {
       "id": "winter:tree_snow_01",
@@ -5427,7 +5427,7 @@
       "theme": "pool",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/pool/textures/floors/pool_coping_01.png",
+      "model": "environments/pool/textures/floors/pool_coping_01.webp",
       "surface": "floor"
     },
     {
@@ -5450,7 +5450,7 @@
       "theme": "pool",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/pool/textures/walls/pool_band_01.png",
+      "model": "environments/pool/textures/walls/pool_band_01.webp",
       "surface": "wall"
     },
     {
@@ -5473,7 +5473,7 @@
       "theme": "pool",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/pool/textures/walls/pool_metal_01.png",
+      "model": "environments/pool/textures/walls/pool_metal_01.webp",
       "surface": "wall"
     },
     {
@@ -5561,7 +5561,7 @@
       "theme": "pool",
       "asset_type": "decal",
       "source": "file",
-      "model": "environments/pool/decals/lane_01.png"
+      "model": "environments/pool/decals/lane_01.webp"
     },
     {
       "id": "home:sofa",
@@ -6147,7 +6147,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "wall",
-      "model": "environments/home/textures/walls/backsplash_01.png"
+      "model": "environments/home/textures/walls/backsplash_01.webp"
     },
     {
       "id": "home:backsplash_01",
@@ -6212,7 +6212,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "wall",
-      "model": "environments/home/textures/walls/wall_paint_warm_01.png",
+      "model": "environments/home/textures/walls/wall_paint_warm_01.webp",
       "description": "Plain painted off-white wall: a roller-stipple micro-texture, no pattern."
     },
     {
@@ -6237,7 +6237,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "floor",
-      "model": "environments/home/textures/floors/hardwood_oak_warm_01.png",
+      "model": "environments/home/textures/floors/hardwood_oak_warm_01.webp",
       "description": "Finished oak floorboards, 20 cm planks, warm and clean."
     },
     {
@@ -6262,7 +6262,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "ceiling",
-      "model": "environments/home/textures/ceilings/ceiling_warm_01.png",
+      "model": "environments/home/textures/ceilings/ceiling_warm_01.webp",
       "description": "Flat white painted ceiling, near-flat with a faint roller variation."
     },
     {
@@ -6287,7 +6287,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "ceiling",
-      "model": "environments/home/textures/ceilings/ceiling_plaster_warm_01.png",
+      "model": "environments/home/textures/ceilings/ceiling_plaster_warm_01.webp",
       "description": "Fine plaster ceiling: a very light stipple, not a popcorn texture."
     },
     {
@@ -6693,7 +6693,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "wall",
-      "model": "environments/winter/textures/walls/stone_masonry_01.png"
+      "model": "environments/winter/textures/walls/stone_masonry_01.webp"
     },
     {
       "id": "winter:stone_masonry_01",
@@ -6716,7 +6716,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "wall",
-      "model": "environments/winter/textures/walls/timber_01.png"
+      "model": "environments/winter/textures/walls/timber_01.webp"
     },
     {
       "id": "winter:timber_01",
@@ -6764,7 +6764,7 @@
       "theme": "beach",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/beach/textures/floors/sand_01.png",
+      "model": "environments/beach/textures/floors/sand_01.webp",
       "surface": "floor",
       "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime PNG."
     },
@@ -6775,7 +6775,7 @@
       "theme": "beach",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/beach/textures/water/water_01.png",
+      "model": "environments/beach/textures/water/water_01.webp",
       "surface": "floor",
       "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime PNG."
     },
@@ -6786,7 +6786,7 @@
       "theme": "beach",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/beach/textures/walls/rock_01.png",
+      "model": "environments/beach/textures/walls/rock_01.webp",
       "surface": "wall",
       "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime PNG."
     },
@@ -6797,7 +6797,7 @@
       "theme": "beach",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/beach/textures/walls/stucco_01.png",
+      "model": "environments/beach/textures/walls/stucco_01.webp",
       "surface": "wall",
       "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime PNG."
     },
@@ -6808,7 +6808,7 @@
       "theme": "beach",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/beach/textures/floors/wood_plank_01.png",
+      "model": "environments/beach/textures/floors/wood_plank_01.webp",
       "surface": "floor",
       "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime PNG."
     },
@@ -6819,7 +6819,7 @@
       "theme": "beach",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/beach/textures/walls/palm_trunk_01.png",
+      "model": "environments/beach/textures/walls/palm_trunk_01.webp",
       "surface": "wall",
       "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime PNG."
     },
@@ -6830,7 +6830,7 @@
       "theme": "beach",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/beach/textures/walls/palm_leaf_01.png",
+      "model": "environments/beach/textures/walls/palm_leaf_01.webp",
       "surface": "wall",
       "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime PNG."
     },
@@ -6841,7 +6841,7 @@
       "theme": "beach",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/beach/textures/floors/grass_01.png",
+      "model": "environments/beach/textures/floors/grass_01.webp",
       "surface": "floor",
       "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime PNG."
     },
@@ -6852,7 +6852,7 @@
       "theme": "beach",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/beach/textures/ceilings/roof_yellow_01.png",
+      "model": "environments/beach/textures/ceilings/roof_yellow_01.webp",
       "surface": "ceiling",
       "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime PNG."
     },
@@ -6863,7 +6863,7 @@
       "theme": "beach",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/beach/textures/water/foam_01.png",
+      "model": "environments/beach/textures/water/foam_01.webp",
       "surface": "floor",
       "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime PNG."
     },
@@ -6875,7 +6875,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "sky",
-      "model": "environments/beach/textures/sky/sky_day_01.png",
+      "model": "environments/beach/textures/sky/sky_day_01.webp",
       "description": "Seamless opaque 2048x1024 equirectangular day sky with a pale horizon, chunky faceted clouds and a small sun at bearing/elevation +45 degrees."
     },
     {
@@ -7685,7 +7685,7 @@
       "theme": "frutiger_aero",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/frutiger_aero/textures/walls/white_panel_01.png",
+      "model": "environments/frutiger_aero/textures/walls/white_panel_01.webp",
       "surface": "wall",
       "description": "1024-square retained master and 512-square seamless runtime artwork; ordinary builds load committed PNGs."
     },
@@ -7696,7 +7696,7 @@
       "theme": "frutiger_aero",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/frutiger_aero/textures/floors/aqua_tile_01.png",
+      "model": "environments/frutiger_aero/textures/floors/aqua_tile_01.webp",
       "surface": "floor",
       "description": "1024-square retained master and 512-square seamless runtime artwork; ordinary builds load committed PNGs."
     },
@@ -7707,7 +7707,7 @@
       "theme": "frutiger_aero",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/frutiger_aero/textures/walls/cyan_glass_01.png",
+      "model": "environments/frutiger_aero/textures/walls/cyan_glass_01.webp",
       "surface": "wall",
       "description": "Seamless 512-square cyan glass with straight alpha52..64; retained1024-square master, no painted highlights."
     },
@@ -7718,7 +7718,7 @@
       "theme": "frutiger_aero",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/frutiger_aero/textures/water/cyan_water_01.png",
+      "model": "environments/frutiger_aero/textures/water/cyan_water_01.webp",
       "surface": "floor",
       "description": "1024-square retained master and 512-square seamless runtime artwork; ordinary builds load committed PNGs."
     },
@@ -7729,7 +7729,7 @@
       "theme": "frutiger_aero",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/frutiger_aero/textures/sky/sky_day_01.png",
+      "model": "environments/frutiger_aero/textures/sky/sky_day_01.webp",
       "surface": "sky",
       "description": "Opaque U-periodic 2048x1024 equirectangular day panorama; +45 degree sun bearing/elevation."
     },
@@ -7740,7 +7740,7 @@
       "theme": "frutiger_aero",
       "asset_type": "decal",
       "source": "file",
-      "model": "environments/frutiger_aero/decals/atrium_banner_01.png",
+      "model": "environments/frutiger_aero/decals/atrium_banner_01.webp",
       "description": "Exact concept typography/leaf artwork, POT fitted RGBA cutout; transparent margins and placement aspect preserved."
     },
     {
@@ -7750,7 +7750,7 @@
       "theme": "frutiger_aero",
       "asset_type": "decal",
       "source": "file",
-      "model": "environments/frutiger_aero/decals/corridor_typography_01.png",
+      "model": "environments/frutiger_aero/decals/corridor_typography_01.webp",
       "description": "Exact concept typography/leaf artwork, POT fitted RGBA cutout; transparent margins and placement aspect preserved."
     },
     {
@@ -7760,7 +7760,7 @@
       "theme": "frutiger_aero",
       "asset_type": "decal",
       "source": "file",
-      "model": "environments/frutiger_aero/decals/reception_banner_01.png",
+      "model": "environments/frutiger_aero/decals/reception_banner_01.webp",
       "description": "Exact concept typography/leaf artwork, POT fitted RGBA cutout; transparent margins and placement aspect preserved."
     },
     {
@@ -7770,7 +7770,7 @@
       "theme": "frutiger_aero",
       "asset_type": "decal",
       "source": "file",
-      "model": "environments/frutiger_aero/decals/kiosk_typography_01.png",
+      "model": "environments/frutiger_aero/decals/kiosk_typography_01.webp",
       "description": "Exact concept typography/leaf artwork, POT fitted RGBA cutout; transparent margins and placement aspect preserved."
     },
     {
@@ -7780,7 +7780,7 @@
       "theme": "frutiger_aero",
       "asset_type": "decal",
       "source": "file",
-      "model": "environments/frutiger_aero/decals/leaf_brand_01.png",
+      "model": "environments/frutiger_aero/decals/leaf_brand_01.webp",
       "description": "Exact concept typography/leaf artwork, POT fitted RGBA cutout; transparent margins and placement aspect preserved."
     },
     {
@@ -9224,7 +9224,7 @@
       "theme": "arcade",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/arcade/textures/floors/carpet_cosmic_bowl_01.png",
+      "model": "environments/arcade/textures/floors/carpet_cosmic_bowl_01.webp",
       "surface": "floor",
       "description": "Opaque seamless 256-square native artwork from a retained 1024-square master; 4 m repeat. Concept motifs reconstructed, never cropped."
     },
@@ -9235,7 +9235,7 @@
       "theme": "arcade",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/arcade/textures/floors/carpet_cosmic_bowl_uv_mask_01.png",
+      "model": "environments/arcade/textures/floors/carpet_cosmic_bowl_uv_mask_01.webp",
       "description": "Opaque numeric RGB fluorescence coverage; black backing, motif-aligned response. Shares carpet UV coordinates, orientation and repeat."
     },
     {
@@ -9266,7 +9266,7 @@
       "theme": "arcade",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/arcade/textures/floors/carpet_neon_confetti_01.png",
+      "model": "environments/arcade/textures/floors/carpet_neon_confetti_01.webp",
       "surface": "floor",
       "description": "Opaque seamless 256-square native artwork from a retained 1024-square master; 4 m repeat. Concept motifs reconstructed, never cropped."
     },
@@ -9277,7 +9277,7 @@
       "theme": "arcade",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/arcade/textures/floors/carpet_neon_confetti_uv_mask_01.png",
+      "model": "environments/arcade/textures/floors/carpet_neon_confetti_uv_mask_01.webp",
       "description": "Opaque numeric RGB fluorescence coverage; black backing, motif-aligned response. Shares carpet UV coordinates, orientation and repeat."
     },
     {
@@ -9308,7 +9308,7 @@
       "theme": "arcade",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/arcade/textures/floors/carpet_starburst_01.png",
+      "model": "environments/arcade/textures/floors/carpet_starburst_01.webp",
       "surface": "floor",
       "description": "Opaque seamless 256-square native artwork from a retained 1024-square master; 4 m repeat. Concept motifs reconstructed, never cropped."
     },
@@ -9319,7 +9319,7 @@
       "theme": "arcade",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/arcade/textures/floors/carpet_starburst_uv_mask_01.png",
+      "model": "environments/arcade/textures/floors/carpet_starburst_uv_mask_01.webp",
       "description": "Opaque numeric RGB fluorescence coverage; black backing, motif-aligned response. Shares carpet UV coordinates, orientation and repeat."
     },
     {
@@ -9350,7 +9350,7 @@
       "theme": "arcade",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/arcade/textures/floors/carpet_retro_swirl_01.png",
+      "model": "environments/arcade/textures/floors/carpet_retro_swirl_01.webp",
       "surface": "floor",
       "description": "Opaque seamless 256-square native artwork from a retained 1024-square master; 4 m repeat. Concept motifs reconstructed, never cropped."
     },
@@ -9361,7 +9361,7 @@
       "theme": "arcade",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/arcade/textures/floors/carpet_retro_swirl_uv_mask_01.png",
+      "model": "environments/arcade/textures/floors/carpet_retro_swirl_uv_mask_01.webp",
       "description": "Opaque numeric RGB fluorescence coverage; black backing, motif-aligned response. Shares carpet UV coordinates, orientation and repeat."
     },
     {
@@ -9392,7 +9392,7 @@
       "theme": "arcade",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/arcade/textures/floors/carpet_geometric_01.png",
+      "model": "environments/arcade/textures/floors/carpet_geometric_01.webp",
       "surface": "floor",
       "description": "Opaque seamless 256-square native artwork from a retained 1024-square master; 4 m repeat. Concept motifs reconstructed, never cropped."
     },
@@ -9403,7 +9403,7 @@
       "theme": "arcade",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/arcade/textures/floors/carpet_geometric_uv_mask_01.png",
+      "model": "environments/arcade/textures/floors/carpet_geometric_uv_mask_01.webp",
       "description": "Opaque numeric RGB fluorescence coverage; black backing, motif-aligned response. Shares carpet UV coordinates, orientation and repeat."
     },
     {
@@ -9434,7 +9434,7 @@
       "theme": "arcade",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/arcade/textures/floors/carpet_arcade_grid_01.png",
+      "model": "environments/arcade/textures/floors/carpet_arcade_grid_01.webp",
       "surface": "floor",
       "description": "Opaque seamless 256-square native artwork from a retained 1024-square master; 4 m repeat. Concept motifs reconstructed, never cropped."
     },
@@ -9445,7 +9445,7 @@
       "theme": "arcade",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/arcade/textures/floors/carpet_arcade_grid_uv_mask_01.png",
+      "model": "environments/arcade/textures/floors/carpet_arcade_grid_uv_mask_01.webp",
       "description": "Opaque numeric RGB fluorescence coverage; black backing, motif-aligned response. Shares carpet UV coordinates, orientation and repeat."
     },
     {
@@ -9476,7 +9476,7 @@
       "theme": "arcade",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/arcade/textures/walls/wall_navy_01.png",
+      "model": "environments/arcade/textures/walls/wall_navy_01.webp",
       "surface": "wall"
     },
     {
@@ -9486,7 +9486,7 @@
       "theme": "arcade",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/arcade/textures/ceilings/ceiling_acoustic_01.png",
+      "model": "environments/arcade/textures/ceilings/ceiling_acoustic_01.webp",
       "surface": "ceiling"
     },
     {
@@ -9496,7 +9496,7 @@
       "theme": "arcade",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/arcade/textures/floors/lane_wood_01.png",
+      "model": "environments/arcade/textures/floors/lane_wood_01.webp",
       "surface": "floor"
     },
     {
@@ -9506,7 +9506,7 @@
       "theme": "arcade",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/arcade/textures/floors/gutter_dark_01.png",
+      "model": "environments/arcade/textures/floors/gutter_dark_01.webp",
       "surface": "floor"
     },
     {
@@ -9577,7 +9577,7 @@
       "theme": "arcade",
       "asset_type": "light",
       "source": "file",
-      "model": "environments/arcade/textures/lights/fluorescent_panel_01.png",
+      "model": "environments/arcade/textures/lights/fluorescent_panel_01.webp",
       "description": "Existing 1.2\u00d70.6 m recessed family with fitted 2:1 diffuser; real neutral-warm local lighting."
     },
     {
@@ -9587,7 +9587,7 @@
       "theme": "arcade",
       "asset_type": "light",
       "source": "file",
-      "model": "environments/arcade/textures/lights/blacklight_tube_01.png",
+      "model": "environments/arcade/textures/lights/blacklight_tube_01.webp",
       "description": "Operational 1.2\u00d70.15 m narrow batten with fitted 8:1 violet lens and nonemissive dark housing. Visible brightness and ultraviolet excitation are distinct."
     },
     {
@@ -9597,7 +9597,7 @@
       "theme": "arcade",
       "asset_type": "decal",
       "source": "file",
-      "model": "environments/arcade/decals/bowling_mural_01.png"
+      "model": "environments/arcade/decals/bowling_mural_01.webp"
     },
     {
       "id": "arcade:decal_lane_arrow_01",
@@ -9606,7 +9606,7 @@
       "theme": "arcade",
       "asset_type": "decal",
       "source": "file",
-      "model": "environments/arcade/decals/lane_arrow_01.png"
+      "model": "environments/arcade/decals/lane_arrow_01.webp"
     },
     {
       "id": "arcade:decal_foul_line_01",
@@ -9615,7 +9615,7 @@
       "theme": "arcade",
       "asset_type": "decal",
       "source": "file",
-      "model": "environments/arcade/decals/foul_line_01.png"
+      "model": "environments/arcade/decals/foul_line_01.webp"
     },
     {
       "id": "arcade:tex_wall_party_purple_01",
@@ -9625,7 +9625,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "wall",
-      "model": "environments/arcade/textures/walls/wall_party_purple_01.png",
+      "model": "environments/arcade/textures/walls/wall_party_purple_01.webp",
       "description": "Seamless dark-purple commercial roller stipple; retained 1024 master, ordinary non-emissive 256 native."
     },
     {
@@ -11220,7 +11220,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "wall",
-      "model": "environments/janitor_closet/textures/concrete_formwork_01.png",
+      "model": "environments/janitor_closet/textures/concrete_formwork_01.webp",
       "description": "Weathered poured concrete with casting seams and subdued moisture stains."
     },
     {
@@ -11231,7 +11231,7 @@
       "asset_type": "texture",
       "source": "file",
       "surface": "wall",
-      "model": "environments/janitor_closet/textures/concrete_formwork_spalled_01.png",
+      "model": "environments/janitor_closet/textures/concrete_formwork_spalled_01.webp",
       "description": "Matching cast concrete with a localized crack and exposed reinforcement."
     },
     {
@@ -11241,7 +11241,7 @@
       "theme": "janitor_closet",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/maintenance/textures/floors/concrete_floor_01.png",
+      "model": "environments/maintenance/textures/floors/concrete_floor_01.webp",
       "surface": "floor"
     },
     {
@@ -11276,7 +11276,7 @@
       "theme": "janitor_closet",
       "asset_type": "light",
       "source": "file",
-      "model": "environments/maintenance/textures/lights/warm_bulkhead.png",
+      "model": "environments/maintenance/textures/lights/warm_bulkhead.webp",
       "description": "Wall-mounted caged oval bulkhead with a ribbed lens and warm default illumination."
     },
     {
@@ -11810,7 +11810,7 @@
       "asset_class": "environment",
       "asset_type": "decal",
       "source": "file",
-      "model": "shared/decals/collection_home.png",
+      "model": "shared/decals/collection_home.webp",
       "alpha_mode": "cutout",
       "description": "4:1 fitted wayfinding plate, upright text, transparent perimeter. Place at width/height 4:1."
     },
@@ -11820,7 +11820,7 @@
       "asset_class": "environment",
       "asset_type": "decal",
       "source": "file",
-      "model": "shared/decals/collection_pool.png",
+      "model": "shared/decals/collection_pool.webp",
       "alpha_mode": "cutout",
       "description": "4:1 fitted wayfinding plate, upright text, transparent perimeter. Place at width/height 4:1."
     },
@@ -11830,7 +11830,7 @@
       "asset_class": "environment",
       "asset_type": "decal",
       "source": "file",
-      "model": "shared/decals/collection_office.png",
+      "model": "shared/decals/collection_office.webp",
       "alpha_mode": "cutout",
       "description": "4:1 fitted wayfinding plate, upright text, transparent perimeter. Place at width/height 4:1."
     },
@@ -11840,7 +11840,7 @@
       "asset_class": "environment",
       "asset_type": "decal",
       "source": "file",
-      "model": "shared/decals/collection_arcade.png",
+      "model": "shared/decals/collection_arcade.webp",
       "alpha_mode": "cutout",
       "description": "4:1 fitted wayfinding plate, upright text, transparent perimeter. Place at width/height 4:1."
     },
@@ -11850,7 +11850,7 @@
       "asset_class": "environment",
       "asset_type": "decal",
       "source": "file",
-      "model": "shared/decals/collection_lantern_hollow.png",
+      "model": "shared/decals/collection_lantern_hollow.webp",
       "alpha_mode": "cutout",
       "description": "4:1 fitted wayfinding plate, upright text, transparent perimeter. Place at width/height 4:1."
     },
@@ -11860,7 +11860,7 @@
       "asset_class": "environment",
       "asset_type": "decal",
       "source": "file",
-      "model": "shared/decals/collection_winter.png",
+      "model": "shared/decals/collection_winter.webp",
       "alpha_mode": "cutout",
       "description": "4:1 fitted wayfinding plate, upright text, transparent perimeter. Place at width/height 4:1."
     },
@@ -11870,7 +11870,7 @@
       "asset_class": "environment",
       "asset_type": "decal",
       "source": "file",
-      "model": "shared/decals/collection_beach.png",
+      "model": "shared/decals/collection_beach.webp",
       "alpha_mode": "cutout",
       "description": "4:1 fitted wayfinding plate, upright text, transparent perimeter. Place at width/height 4:1."
     },
@@ -11880,7 +11880,7 @@
       "asset_class": "environment",
       "asset_type": "decal",
       "source": "file",
-      "model": "shared/decals/collection_aero.png",
+      "model": "shared/decals/collection_aero.webp",
       "alpha_mode": "cutout",
       "description": "4:1 fitted wayfinding plate, upright text, transparent perimeter. Place at width/height 4:1."
     },
@@ -11890,7 +11890,7 @@
       "asset_class": "environment",
       "asset_type": "decal",
       "source": "file",
-      "model": "shared/decals/collection_hub.png",
+      "model": "shared/decals/collection_hub.webp",
       "alpha_mode": "cutout",
       "description": "4:1 fitted wayfinding plate, upright text, transparent perimeter. Place at width/height 4:1."
     },
@@ -11900,7 +11900,7 @@
       "asset_class": "environment",
       "asset_type": "decal",
       "source": "file",
-      "model": "shared/decals/collection_welcome.png",
+      "model": "shared/decals/collection_welcome.webp",
       "alpha_mode": "cutout",
       "description": "4:1 fitted wayfinding plate, upright text, transparent perimeter. Place at width/height 4:1."
     },
@@ -11955,7 +11955,7 @@
       "asset_type": "texture",
       "source": "file",
       "description": "Opaque fitted mannequin albedo; canonical R2 UV, shared model/rig/animations.",
-      "model": "entities/mannequin/textures/man-skin.png"
+      "model": "entities/mannequin/textures/man-skin.webp"
     },
     {
       "id": "core:mannequin_skin_woman",
@@ -11964,7 +11964,7 @@
       "asset_type": "texture",
       "source": "file",
       "description": "Opaque fitted mannequin albedo; canonical R2 UV, shared model/rig/animations.",
-      "model": "entities/mannequin/textures/woman-skin.png"
+      "model": "entities/mannequin/textures/woman-skin.webp"
     },
     {
       "id": "core:mannequin_skin_zombie",
@@ -11973,7 +11973,7 @@
       "asset_type": "texture",
       "source": "file",
       "description": "Opaque fitted mannequin albedo; canonical R2 UV, shared model/rig/animations.",
-      "model": "entities/mannequin/textures/zombie-skin.png"
+      "model": "entities/mannequin/textures/zombie-skin.webp"
     },
     {
       "id": "core:mannequin_skin_robot",
@@ -11982,7 +11982,7 @@
       "asset_type": "texture",
       "source": "file",
       "description": "Opaque fitted mannequin albedo; canonical R2 UV, shared model/rig/animations.",
-      "model": "entities/mannequin/textures/robot-skin.png"
+      "model": "entities/mannequin/textures/robot-skin.webp"
     },
     {
       "id": "core:mannequin_skin_scientist",
@@ -11991,7 +11991,7 @@
       "asset_type": "texture",
       "source": "file",
       "description": "Opaque fitted mannequin albedo; canonical R2 UV, shared model/rig/animations.",
-      "model": "entities/mannequin/textures/scientist-skin.png"
+      "model": "entities/mannequin/textures/scientist-skin.webp"
     },
     {
       "id": "core:celestial_sun",
@@ -12001,7 +12001,7 @@
       "source": "file",
       "theme": "outdoor",
       "description": "Fitted square transparent celestial disc; placement follows the owning directional source.",
-      "model": "environments/outdoor/textures/celestial/sun.png"
+      "model": "environments/outdoor/textures/celestial/sun.webp"
     },
     {
       "id": "core:celestial_moon",
@@ -12011,7 +12011,7 @@
       "source": "file",
       "theme": "outdoor",
       "description": "Fitted square transparent celestial disc; placement follows the owning directional source.",
-      "model": "environments/outdoor/textures/celestial/moon.png"
+      "model": "environments/outdoor/textures/celestial/moon.webp"
     },
     {
       "id": "backrooms:tex_chevron_01",
@@ -12019,7 +12019,7 @@
       "asset_class": "environment",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/backrooms/textures/walls/chevron_01.png",
+      "model": "environments/backrooms/textures/walls/chevron_01.webp",
       "surface": "wall",
       "theme": "backrooms"
     },
@@ -12947,7 +12947,7 @@
       "theme": "backrooms",
       "asset_type": "light",
       "source": "file",
-      "model": "environments/backrooms/textures/lights/light_fluorescent_recessed.png",
+      "model": "environments/backrooms/textures/lights/light_fluorescent_recessed.webp",
       "description": "Operational utility fixture. Mount at ceiling; use Circuits to wire switches and light states. Housing and emitter use measured source geometry.",
       "tags": [
         "utility-kit",
@@ -12963,7 +12963,7 @@
       "theme": "backrooms",
       "asset_type": "light",
       "source": "file",
-      "model": "environments/backrooms/textures/lights/light_fluorescent_surface.png",
+      "model": "environments/backrooms/textures/lights/light_fluorescent_surface.webp",
       "description": "Operational utility fixture. Mount at ceiling; use Circuits to wire switches and light states. Housing and emitter use measured source geometry.",
       "tags": [
         "utility-kit",
@@ -12979,7 +12979,7 @@
       "theme": "backrooms",
       "asset_type": "light",
       "source": "file",
-      "model": "environments/backrooms/textures/lights/light_fluorescent_hanging.png",
+      "model": "environments/backrooms/textures/lights/light_fluorescent_hanging.webp",
       "description": "Operational utility fixture. Mount at ceiling; use Circuits to wire switches and light states. Housing and emitter use measured source geometry.",
       "tags": [
         "utility-kit",
@@ -12995,7 +12995,7 @@
       "theme": "backrooms",
       "asset_type": "light",
       "source": "file",
-      "model": "environments/backrooms/textures/lights/light_fluorescent_damaged.png",
+      "model": "environments/backrooms/textures/lights/light_fluorescent_damaged.webp",
       "description": "Operational utility fixture. Mount at ceiling; use Circuits to wire switches and light states. Housing and emitter use measured source geometry.",
       "tags": [
         "utility-kit",
@@ -13011,7 +13011,7 @@
       "theme": "backrooms",
       "asset_type": "light",
       "source": "file",
-      "model": "environments/backrooms/textures/lights/light_fluorescent_missing_diffuser.png",
+      "model": "environments/backrooms/textures/lights/light_fluorescent_missing_diffuser.webp",
       "description": "Operational utility fixture. Mount at ceiling; use Circuits to wire switches and light states. Housing and emitter use measured source geometry.",
       "tags": [
         "utility-kit",
@@ -14722,7 +14722,7 @@
       "theme": "mall",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/mall/textures/floors/terrazzo_warm_01.png",
+      "model": "environments/mall/textures/floors/terrazzo_warm_01.webp",
       "surface": "floor",
       "description": "Warm pale polished terrazzo tile with restrained mineral chips and fine grout. Four 0.60 m tiles per 1.20 m repeat."
     },
@@ -14747,7 +14747,7 @@
       "theme": "mall",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/mall/textures/walls/ivory_panel_01.png",
+      "model": "environments/mall/textures/walls/ivory_panel_01.webp",
       "surface": "wall",
       "description": "Warm ivory satin architectural panels with quiet mineral detail and shallow neutral reveals. Each panel is 0.60 m wide and 1.20 m high."
     },
@@ -14772,7 +14772,7 @@
       "theme": "mall",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/mall/textures/ceilings/acoustic_tgrid_01.png",
+      "model": "environments/mall/textures/ceilings/acoustic_tgrid_01.webp",
       "surface": "ceiling",
       "description": "Off-white mineral acoustic tile with a finely perforated face and painted suspended T-rails. Grid pitch 0.60 m."
     },
@@ -17936,7 +17936,7 @@
       "theme": "mall",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/mall/textures/walls/brushed_stainless_01.png",
+      "model": "environments/mall/textures/walls/brushed_stainless_01.webp",
       "surface": "wall",
       "description": "Neutral satin stainless for caps, posts and opening trim."
     },
@@ -17961,7 +17961,7 @@
       "theme": "mall",
       "asset_type": "texture",
       "source": "file",
-      "model": "environments/mall/textures/walls/railing_glass_clear_01.png",
+      "model": "environments/mall/textures/walls/railing_glass_clear_01.webp",
       "surface": "wall",
       "description": "Nearly clear neutral green-grey straight-alpha architectural glass. Use on the new generated glass infill."
     },
@@ -17987,7 +17987,7 @@
       "theme": "mall",
       "asset_type": "light",
       "source": "file",
-      "model": "environments/mall/textures/lights/atrium_tray_optic_01.png",
+      "model": "environments/mall/textures/lights/atrium_tray_optic_01.webp",
       "description": "Broad powered rectangular ceiling optic with a shallow white rim."
     },
     {
@@ -18014,7 +18014,7 @@
       "theme": "mall",
       "asset_type": "light",
       "source": "file",
-      "model": "environments/mall/textures/lights/shop_downlight_optic_01.png",
+      "model": "environments/mall/textures/lights/shop_downlight_optic_01.webp",
       "description": "Small neutral-warm circular recessed ceiling optic."
     },
     {

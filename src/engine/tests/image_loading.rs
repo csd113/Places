@@ -130,7 +130,7 @@ fn cancelled_map_keeps_engine_fallback_and_restores_external_decode_budget() {
     assert_eq!(checkpoint(), Err("Map preparation cancelled".into()));
     assert_eq!(
         super::decode_image(include_bytes!(
-            "../../../assets/shared/textures/missing_01.png"
+            "../../../assets/shared/textures/missing_01.webp"
         )),
         Err("Map preparation cancelled".into())
     );
