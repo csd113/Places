@@ -40,6 +40,13 @@ Declare it in `extensionsUsed` and, without a core PNG or JPEG fallback, in
 `extensionsRequired`. A malformed selected image fails decoding even if a
 PNG or JPEG fallback for older clients exists. JPEG-only imports remain unsupported.
 
+Level loading uses the [runtime workers](../src/engine/runtime/work.rs) for
+independent catalog images and selected embedded atlases. Each batch admits
+up to four images and 64 MiB of decoded RGBA8, subject to the existing memory
+and worker limits. Larger images use the ordinary checked decoder individually.
+Shared GLB atlases reuse decoded pixels by encoded SHA-256. The loader applies
+results in model order and the renderer retains ownership of GPU uploads.
+
 Desktop packs can store selected textures or GLBs as byte-exact references to
 `assets/shared/packed/`. The [installed asset reader](../src/engine/assets/installed_storage.rs)
 reconstructs the original logical file from bounded ranges under the asset

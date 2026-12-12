@@ -17,6 +17,7 @@ resulting lightmaps; the game never bakes a level while it is running. The
 **runtime** is the running game process. The **asset catalog** is
 `assets/catalog.json`, the data file that maps stable ids such as `core:desk` to
 model and [PNG or WebP texture files](ENGINE.md#what-the-engine-owns).
+Level loading shares the runtime CPU workers across independent image decodes.
 
 ## One walk through the whole system
 

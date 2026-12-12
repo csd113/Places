@@ -3,8 +3,8 @@
 use super::accessor::{json_usize, read_u32_le};
 use super::mesh::decode_model;
 use super::{
-    EXT_TEXTURE_WEBP, GltfError, KHR_MATERIALS_EMISSIVE_STRENGTH, MAX_ENCODED_GLB_BYTES, PropModel,
-    list_len,
+    EXT_TEXTURE_WEBP, GltfError, KHR_MATERIALS_EMISSIVE_STRENGTH, MAX_ENCODED_GLB_BYTES,
+    PendingModel, list_len,
 };
 use crate::engine::level::{MAX_PROP_ANIMATIONS, MAX_PROP_IMAGES, MAX_PROP_MATERIALS};
 
@@ -16,7 +16,7 @@ pub(super) fn parse_glb_with_limits(
     bytes: &[u8],
     uv_max: f32,
     triangle_limit: usize,
-) -> Result<PropModel, GltfError> {
+) -> Result<PendingModel<'_>, GltfError> {
     let (json, binary) = parse_container(bytes)?;
     let materials = validate_document_root(&json)?;
     decode_model(&json, binary, materials, uv_max, triangle_limit)

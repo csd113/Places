@@ -1269,6 +1269,12 @@ fn decode_variant<R: std::io::Read + std::io::Seek>(
         || Ok(std::collections::HashMap::new()),
         |package_manifest| material_variant_textures(reader, package_manifest, assets, &props),
     )?;
+    assets.prepare_textures(
+        props
+            .iter()
+            .filter(|batch| !variant_textures.contains_key(&batch.model))
+            .map(|batch| batch.model.as_str()),
+    )?;
     attach_prop_textures(&mut props, assets, &variant_textures);
     timer.step("prop-textures");
     let shared_semantics = canonical_semantics(reader, manifest, assets)?;
