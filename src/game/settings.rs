@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 
 use crate::engine::game_mode::PLAYER_WALK_SPEED_MPS;
 use crate::engine::input::canonical_key_name;
+use crate::engine::level::PresentationLocks;
 use crate::engine::quality::{
     AntiAliasing, GraphicsSpec, LightmapQuality, QualityLevel, ReflectionQuality,
 };
@@ -1115,11 +1116,23 @@ impl Settings {
     /// A change selects matching Texture Filtering and records one graphics
     /// apply. Lighting, Reflections and their startup overrides stay selected.
     pub fn set_quality(&mut self, level: QualityLevel) -> bool {
+        self.set_quality_for_map(level, PresentationLocks::default())
+    }
+
+    /// A map can lock the filter while leaving quality adjustable. Keep the
+    /// player's previous filtering preference for when that lock is released.
+    pub(crate) fn set_quality_for_map(
+        &mut self,
+        level: QualityLevel,
+        locks: PresentationLocks,
+    ) -> bool {
         let changed = self.quality_level() != level;
         self.overrides.quality = None;
         self.quality = level.name().to_string();
         if changed {
-            self.texture_filtering = texture_filtering_for(level).to_string();
+            if locks.texture_filtering.is_none() {
+                self.texture_filtering = texture_filtering_for(level).to_string();
+            }
             self.pending.graphics = true;
         }
         changed

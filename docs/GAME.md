@@ -88,6 +88,9 @@ map's value when locked, otherwise that player's saved value. Applying a lock
 never writes `settings.json`. The Settings screen shows a controlled row as
 `VHS (map)` or `High (map)`, disables that one row, and leaves quality, lighting,
 anti-aliasing, resolution, bloom and other independent options adjustable.
+If a map controls filtering, you can change texture quality without changing
+your saved filter. On an unlocked map, changing quality still selects its
+matching filter preset.
 
 The policy follows the loaded member:
 

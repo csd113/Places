@@ -1098,7 +1098,7 @@ fn description(
                 }
                 Some(SettingsRowKind::Value(value)) => match value {
                     SettingsValue::VisualStyle if ui.map_presentation.visual_style.is_some() => {
-                        "Controlled by this map. Your saved visual style changes when you leave it."
+                        "Controlled by this map. Your saved visual style returns when you leave."
                     }
                     SettingsValue::VisualStyle => {
                         "Standard, CRT, Legacy or VHS. Applies immediately; quality stays independent."
