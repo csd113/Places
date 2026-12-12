@@ -534,6 +534,7 @@ pub struct EntityWorld {
     elevators: Vec<crate::engine::elevator::Elevator>,
     local_elevator_departure: Option<crate::engine::elevator::LocalDeparture>,
     elevator_sounds: Vec<(Vec3, &'static str)>,
+    switch_clicks: Vec<Vec3>,
     fixed_mechanisms: FixedMechanisms,
     pub(super) guests: Vec<crate::engine::tall_guest::Guest>,
     guest_error: Option<String>,
@@ -723,6 +724,7 @@ impl EntityWorld {
             elevators: Vec::new(),
             local_elevator_departure: None,
             elevator_sounds: Vec::new(),
+            switch_clicks: Vec::new(),
             door_colliders: Vec::new(),
             guest_collider_start: 0,
             fixed_mechanisms: FixedMechanisms::default(),
@@ -1050,7 +1052,7 @@ impl EntityWorld {
         self.spawn_groups.reset();
         self.reset_bindings();
         self.clear_scripted_poses();
-        self.clear_event_dispatch();
+        self.cancel_pending_events();
         self.stimuli.clear();
         self.sim_time = 0.0;
         self.reset_ai_controllers();
@@ -2759,7 +2761,7 @@ impl EntityWorld {
         };
         let source = std::sync::Arc::new(events::Interaction::new(centre));
         if powered {
-            source.click(&mut self.terminal_dispatch.switch_clicks);
+            source.click(&mut self.switch_clicks);
         }
         self.events.push_interaction(event, source.clone(), local);
         let mut report = self.dispatch_interaction_events(source);

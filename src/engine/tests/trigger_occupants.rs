@@ -983,6 +983,7 @@ fn event_light_toggle_reports_feedback_only_when_binding_runs() -> Result<(), St
         assert_eq!(world.take_switch_clicks(), Vec::<Vec3>::new());
         if simulate {
             tick(&mut world, 0.01);
+            world.reset_runtime();
         } else {
             let suppressed = world
                 .dispatch_interaction(Some(target))
@@ -995,6 +996,12 @@ fn event_light_toggle_reports_feedback_only_when_binding_runs() -> Result<(), St
         assert_eq!(world.take_switch_clicks(), [centre]);
         assert_eq!(world.take_switch_clicks(), Vec::<Vec3>::new());
     }
+    let last = world
+        .dispatch_interaction(Some(target))
+        .ok_or("reset switch")?;
+    assert_eq!(last.lights_toggled, 1);
+    world.resolve(&level);
+    assert_eq!(world.take_switch_clicks(), Vec::<Vec3>::new());
     Ok(())
 }
 
