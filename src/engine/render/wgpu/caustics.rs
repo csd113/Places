@@ -1,7 +1,7 @@
 //! Source-resolved pool caustics. Compiled visibility prepares a bounded
 //! receiver field once; live source changes only recompose its sparse bases.
 //! Movable blockers refresh complete cell certificates on scene revisions.
-//! One threaded volume tree serves every camera and receiver. Imagery is a PNG.
+//! One threaded volume tree serves every camera and receiver. Imagery comes from a linear mask.
 
 use crate::engine::lighting::caustics_controls::{self, WaterUpdate};
 use crate::engine::lighting::caustics_field as field;
@@ -332,7 +332,7 @@ impl Caustics {
         let Some(image) = decoded else {
             crate::engine::logging::warn_once(
                 "caustics-mask",
-                "[caustics] missing mask PNG; effect disabled",
+                "[caustics] missing mask image; effect disabled",
             );
             result.focus_enabled = false;
             result.update(queue, 0.0, false);

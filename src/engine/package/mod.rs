@@ -19,7 +19,7 @@
 //! blobs/<sha256>.probes.json        probe positions and face size for one payload
 //! blobs/<sha256>.collision          compile-time static collision record, binary
 //! blobs/<sha256>.navigation         compile-time baked navigation grid, binary
-//! blobs/<sha256>.png                embedded texture pixels (community packages)
+//! blobs/<sha256>.{png,webp}         embedded texture pixels (community packages)
 //! ```
 //!
 //! Blobs are content-addressed: the entry name carries the SHA-256 of the
