@@ -1,13 +1,13 @@
 {
   "asset": {
     "filename": "Tall_Guest_Head_Repair_v0_4_2.glb",
-    "sha256": "d2b3f2cfc9698905e5467ff7ea617038d350fd9a771d8a0b70fa42eb6646a5f6",
-    "bytes": 5064744,
+    "sha256": "836a92499dd65d3f9099f01664fdc26da2d0a29d73372b31925c6c95abe46254",
+    "bytes": 4857600,
     "version": "0.4.2-approach-blend-repair"
   },
   "contract": {
     "asset": "Tall_Guest_Head_Repair_v0_4_2.glb",
-    "asset_sha256": "d2b3f2cfc9698905e5467ff7ea617038d350fd9a771d8a0b70fa42eb6646a5f6",
+    "asset_sha256": "836a92499dd65d3f9099f01664fdc26da2d0a29d73372b31925c6c95abe46254",
     "version": "0.4.2-approach-blend-repair",
     "status": "Accepted in current-source Mac native game; multi-angle approach, capture, swallow, recovery, default and realtime comparison.",
     "units": "metres, seconds; right-handed +Y up, +Z forward; scale unchanged",
@@ -84,9 +84,9 @@
   "prey_profiles": [
     {
       "id": "feltling_reference_v1",
-      "asset_sha256": "d2b3f2cfc9698905e5467ff7ea617038d350fd9a771d8a0b70fa42eb6646a5f6",
+      "asset_sha256": "836a92499dd65d3f9099f01664fdc26da2d0a29d73372b31925c6c95abe46254",
       "reference_prey_geometry_sha256": "d13ccb3fa1c86e132914e9ee549c228e1ff9b055ded6b824bf2886197d4bbb0a",
-      "integrated_lossless_consolidation_sha256": "8fbbf1b23c02fed33ab3f3c1b36ff7b1fa685900c6e70f216435e727cb67a1f4",
+      "integrated_lossless_consolidation_sha256": "51581a9cbcf2168e747a5b629fef08badee3c73a0c3eec34817927fcbc8dc540",
       "reference_triangles": 2990,
       "reference_vertices": 2204,
       "prey_scale": [
@@ -167,7 +167,7 @@
     }
   ],
   "asset_geometry_qa": {
-    "asset_sha256": "d2b3f2cfc9698905e5467ff7ea617038d350fd9a771d8a0b70fa42eb6646a5f6",
+    "asset_sha256": "836a92499dd65d3f9099f01664fdc26da2d0a29d73372b31925c6c95abe46254",
     "dense_static_poses": 1094,
     "fresh_changed_pair_continuous_families": 5,
     "source_parity": {
