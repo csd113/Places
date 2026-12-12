@@ -115,6 +115,12 @@ the package. Full GPU bakes confirm visibility in both directions before applyin
 authored recovery light. This check uses the same trimmed segment and leaves
 physical direct and diffuse lighting unchanged.
 
+The engine's [fixture profiles](../src/engine/lighting/tuning.rs) place wall
+light sources along the authored mounting normal. Narrow emitters on deep
+housings need extra clearance to keep the cage shadow near the fixture.
+The housing still blocks light. The resolved offsets enter the lighting
+fingerprint, so a rebuild discards lighting baked with older offsets.
+
 ## What a package contains
 
 An ordinary package is a ZIP archive with:
