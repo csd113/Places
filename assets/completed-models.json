@@ -90,22 +90,22 @@
     ]
   },
   "entities/mannequin/model/mannequin.glb": {
-    "sha256": "9f3927231a24d0b7e4f4f1d9a71d461ab8412599365e51513d97e2eeba6a7570",
-    "triangles": 2412,
+    "sha256": "d0eba1ea1d6e868e4793d26a7b01729f963af8b5bfa63d389721ca21d1f60365",
+    "triangles": 2986,
     "texture_edge": 1024,
     "identities": [
       "mannequin",
       "core:mannequin_black"
     ],
     "bounds_min": [
-      -0.28588390350341797,
+      -0.28505489230155945,
       0.0,
-      -0.10095217823982239
+      -0.10114485025405884
     ],
     "bounds_max": [
-      0.28588390350341797,
+      0.28505489230155945,
       1.7230345010757446,
-      0.15543562173843384
+      0.15543560683727264
     ]
   },
   "entities/pumpkin-skeleton/model/pumpkin-skeleton.glb": {
