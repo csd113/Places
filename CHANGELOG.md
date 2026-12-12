@@ -233,6 +233,9 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Reuse the GPU memory plan when staging a level in the game or editor.
+  On Mac, planning time fell by about half on both workloads. One reached
+  the first visible game frame consistently sooner.
 - Skip redundant lighting uploads and shadow checks for props and characters.
   A dense scene used less CPU time for game updates on Mac. Frame times varied
   by scene, and all matched captures were identical.

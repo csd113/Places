@@ -122,8 +122,10 @@ asset root and user paths, loads `settings.json`, creates the window and
 renderer, then asks [`LevelManager`](../src/engine/loader/manager.rs) what maps
 are installed. The menu background is itself a compiled level. Explore loads a
 selected entry through the loader, which reads and validates the package into a
-[`LoadedLevel`](../src/engine/loader/mod.rs). The game installs that world,
-resets the player and entities, and enters the frame loop.
+[`LoadedLevel`](../src/engine/loader/mod.rs). The [renderer facade](../src/engine/render/facade.rs)
+checks the GPU budget for the incoming and displayed worlds together. The game
+stages the admitted world across frames and resets the player and entities
+when installation succeeds.
 
 The game owns input, menus, player movement, checkpoints, local LAN sessions and
 the application state machine. The engine owns scene validation, collision,
