@@ -4,7 +4,7 @@
 `assets/completed-models.json` (SHA-256 `6627807d4cddf7331cc7f96b03adb43f3686af71366bc8dc257f881b6ddf1156`).
 It uses metres, +Y up, +Z forward and a floor-centred rest origin. Preserve the
 existing catalogue envelope, physics/navigation values and black preset tint.
-The opaque fitted 1024² `textures/mannequin-skin.png` matches its embedded PNG.
+The opaque fitted 1024² `textures/mannequin-skin.webp` matches its embedded WebP.
 Historical source sheets are retained; do not repack the new UV layout.
 
 The original `pose_stand`, `pose_arms_up`, `pose_arms_forward`, `walk`, `run` and
