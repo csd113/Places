@@ -1,7 +1,7 @@
 {
   "authoring_tool": "5.2.2 LTS",
   "refinement_pass": "C",
-  "asset_class": "fitted model PNG (opaque)",
+  "asset_class": "fitted model WebP (opaque)",
   "models": {
     "arcade:party_table_rect": {
       "model": "environments/arcade/party/models/party_table_rect.glb",

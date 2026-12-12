@@ -1147,7 +1147,7 @@
       "asset_type": "light",
       "source": "file",
       "model": "environments/office/textures/lights/fluorescent_panel_01.webp",
-      "description": "Recessed twin-tube ceiling fixture used throughout the office interiors. The named PNG is the fixture's visible diffuser face, drawn once across the panel; the geometry stays generated."
+      "description": "Recessed twin-tube ceiling fixture used throughout the office interiors. The named WebP is the fixture's visible diffuser face, drawn once across the panel; the geometry stays generated."
     },
     {
       "id": "core:pool_light_round",
@@ -1157,7 +1157,7 @@
       "asset_type": "light",
       "source": "file",
       "model": "environments/pool/textures/lights/pool_light_round_01.webp",
-      "description": "Round recessed downlight for the pool room ceiling; mounts like a ceiling fixture. The named PNG is the diffuser face seen from below."
+      "description": "Round recessed downlight for the pool room ceiling; mounts like a ceiling fixture. The named WebP is the diffuser face seen from below."
     },
     {
       "id": "core:pool_light_wall",
@@ -1167,7 +1167,7 @@
       "asset_type": "light",
       "source": "file",
       "model": "environments/pool/textures/lights/pool_light_wall_01.webp",
-      "description": "Wall-mounted pool luminaire; author `mount: \"wall\"` and a world `y` for each placed fixture. The named PNG is the luminaire's lens face."
+      "description": "Wall-mounted pool luminaire; author `mount: \"wall\"` and a world `y` for each placed fixture. The named WebP is the luminaire's lens face."
     },
     {
       "id": "core:detail_floor_grime_01",
@@ -1203,7 +1203,7 @@
       "asset_type": "decal",
       "source": "file",
       "model": "shared/decals/arrow_01.webp",
-      "description": "Floor-direction wayfinding arrow, an external PNG cut-out that can be replaced without a Rust change."
+      "description": "Floor-direction wayfinding arrow, an external WebP cut-out that can be replaced without a Rust change."
     },
     {
       "id": "core:decal_stripes_01",
@@ -1212,7 +1212,7 @@
       "asset_type": "decal",
       "source": "file",
       "model": "shared/decals/stripes_01.webp",
-      "description": "Diagonal hazard striping, an external PNG cut-out that can be replaced without a Rust change."
+      "description": "Diagonal hazard striping, an external WebP cut-out that can be replaced without a Rust change."
     },
     {
       "id": "core:decal_ceiling_vent_01",
@@ -1221,7 +1221,7 @@
       "asset_type": "decal",
       "source": "file",
       "model": "shared/decals/ceiling_vent_01.webp",
-      "description": "Low-poly ceiling supply grille, an external PNG cut-out sized to sit centred on one 0.6 m ceiling tile."
+      "description": "Low-poly ceiling supply grille, an external WebP cut-out sized to sit centred on one 0.6 m ceiling tile."
     },
     {
       "id": "core:ceiling_diffuser_01",
@@ -1251,7 +1251,7 @@
       "asset_type": "decal",
       "source": "file",
       "model": "environments/pool/decals/no_diving_01.webp",
-      "description": "Final pool safety sign sheet: the authoritative PNG lives under assets/ and can be replaced without a Rust change."
+      "description": "Final pool safety sign sheet: the authoritative WebP lives under assets/ and can be replaced without a Rust change."
     },
     {
       "id": "core:decal_temptation_adam_eve_01",
@@ -4630,7 +4630,7 @@
       ],
       "specular": 0.08,
       "shine": 0.12,
-      "description": "Dedicated snow PNG with broad diffuse response and restrained soft sheen; cool shadows come from authored sky lighting."
+      "description": "Dedicated snow WebP with broad diffuse response and restrained soft sheen; cool shadows come from authored sky lighting."
     },
     {
       "id": "winter:snow_packed_01",
@@ -6766,7 +6766,7 @@
       "source": "file",
       "model": "environments/beach/textures/floors/sand_01.webp",
       "surface": "floor",
-      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime PNG."
+      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime WebP."
     },
     {
       "id": "beach:tex_water_01",
@@ -6777,7 +6777,7 @@
       "source": "file",
       "model": "environments/beach/textures/water/water_01.webp",
       "surface": "floor",
-      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime PNG."
+      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime WebP."
     },
     {
       "id": "beach:tex_rock_01",
@@ -6788,7 +6788,7 @@
       "source": "file",
       "model": "environments/beach/textures/walls/rock_01.webp",
       "surface": "wall",
-      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime PNG."
+      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime WebP."
     },
     {
       "id": "beach:tex_stucco_01",
@@ -6799,7 +6799,7 @@
       "source": "file",
       "model": "environments/beach/textures/walls/stucco_01.webp",
       "surface": "wall",
-      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime PNG."
+      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime WebP."
     },
     {
       "id": "beach:tex_wood_plank_01",
@@ -6810,7 +6810,7 @@
       "source": "file",
       "model": "environments/beach/textures/floors/wood_plank_01.webp",
       "surface": "floor",
-      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime PNG."
+      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime WebP."
     },
     {
       "id": "beach:tex_palm_trunk_01",
@@ -6821,7 +6821,7 @@
       "source": "file",
       "model": "environments/beach/textures/walls/palm_trunk_01.webp",
       "surface": "wall",
-      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime PNG."
+      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime WebP."
     },
     {
       "id": "beach:tex_palm_leaf_01",
@@ -6832,7 +6832,7 @@
       "source": "file",
       "model": "environments/beach/textures/walls/palm_leaf_01.webp",
       "surface": "wall",
-      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime PNG."
+      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime WebP."
     },
     {
       "id": "beach:tex_grass_01",
@@ -6843,7 +6843,7 @@
       "source": "file",
       "model": "environments/beach/textures/floors/grass_01.webp",
       "surface": "floor",
-      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime PNG."
+      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime WebP."
     },
     {
       "id": "beach:tex_roof_yellow_01",
@@ -6854,7 +6854,7 @@
       "source": "file",
       "model": "environments/beach/textures/ceilings/roof_yellow_01.webp",
       "surface": "ceiling",
-      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime PNG."
+      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime WebP."
     },
     {
       "id": "beach:tex_foam_01",
@@ -6865,7 +6865,7 @@
       "source": "file",
       "model": "environments/beach/textures/water/foam_01.webp",
       "surface": "floor",
-      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime PNG."
+      "description": "Opaque seamless broad-facet artwork: 1024-square source and 512-square runtime WebP."
     },
     {
       "id": "beach:tex_sky_day_01",
@@ -7687,7 +7687,7 @@
       "source": "file",
       "model": "environments/frutiger_aero/textures/walls/white_panel_01.webp",
       "surface": "wall",
-      "description": "1024-square retained master and 512-square seamless runtime artwork; ordinary builds load committed PNGs."
+      "description": "1024-square retained master and 512-square seamless runtime artwork; ordinary builds load committed WebP images."
     },
     {
       "id": "frutiger_aero:tex_aqua_tile_01",
@@ -7698,7 +7698,7 @@
       "source": "file",
       "model": "environments/frutiger_aero/textures/floors/aqua_tile_01.webp",
       "surface": "floor",
-      "description": "1024-square retained master and 512-square seamless runtime artwork; ordinary builds load committed PNGs."
+      "description": "1024-square retained master and 512-square seamless runtime artwork; ordinary builds load committed WebP images."
     },
     {
       "id": "frutiger_aero:tex_cyan_glass_01",
@@ -7720,7 +7720,7 @@
       "source": "file",
       "model": "environments/frutiger_aero/textures/water/cyan_water_01.webp",
       "surface": "floor",
-      "description": "1024-square retained master and 512-square seamless runtime artwork; ordinary builds load committed PNGs."
+      "description": "1024-square retained master and 512-square seamless runtime artwork; ordinary builds load committed WebP images."
     },
     {
       "id": "frutiger_aero:tex_sky_day_01",
@@ -11205,7 +11205,7 @@
       "color": "#111216",
       "category": "Decorative",
       "solid": false,
-      "description": "Charcoal-black albedo preset of the installed mannequin rig. Original fitted PNG, UVs and animations; non-emissive.",
+      "description": "Charcoal-black albedo preset of the installed mannequin rig. Fitted colour sheet with the original UVs and animations; non-emissive.",
       "tint": [
         0.04,
         0.045,
@@ -11942,7 +11942,7 @@
       "color": "#d8d2b8",
       "category": "Decorative",
       "solid": false,
-      "description": "Append-only walk and sit derivative of the accepted skeleton. Original skin, geometry, UVs, PNG and pose clips unchanged.",
+      "description": "Append-only walk and sit derivative of the accepted skeleton. Original skin, geometry, UVs and pose clips with the fitted colour sheet.",
       "authoring": {
         "tool": "completed",
         "source": "completed-models.json"
@@ -13045,7 +13045,7 @@
         0.22,
         1.0
       ],
-      "description": "Colored fountain control preset of the canonical animated wall switch; unchanged model, PNG, UVs, alpha, pivots and toggle clip."
+      "description": "Colored fountain control preset of the canonical animated wall switch; the same model, texture, UVs, alpha, pivots and toggle clip."
     },
     {
       "id": "collection:fountain_switch_white",
@@ -13072,7 +13072,7 @@
         1,
         1
       ],
-      "description": "Colored fountain control preset of the canonical animated wall switch; unchanged model, PNG, UVs, alpha, pivots and toggle clip."
+      "description": "Colored fountain control preset of the canonical animated wall switch; the same model, texture, UVs, alpha, pivots and toggle clip."
     },
     {
       "id": "collection:fountain_switch_lime",
@@ -13099,7 +13099,7 @@
         1,
         0.025
       ],
-      "description": "Colored fountain control preset of the canonical animated wall switch; unchanged model, PNG, UVs, alpha, pivots and toggle clip."
+      "description": "Colored fountain control preset of the canonical animated wall switch; the same model, texture, UVs, alpha, pivots and toggle clip."
     },
     {
       "id": "core:elevator_cabin_70s",
