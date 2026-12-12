@@ -394,20 +394,37 @@ def read_glb(data: bytes) -> ReadMesh:
     textures = gltf.get("textures", [])
     images = gltf.get("images", [])
     for texture in textures:
-        source = texture.get("source")
-        if source is None:
-            raise GltfError("texture has no image source")
+        webp = "EXT_texture_webp"
+        extension = texture.get("extensions", {}).get(webp)
+        if extension is not None:
+            if webp not in mesh.extensions_used or (
+                "source" not in texture and webp not in gltf.get("extensionsRequired", [])
+            ):
+                raise GltfError("missing EXT_texture_webp declaration")
+            if "source" in texture:
+                fallback = texture["source"]
+                if type(fallback) is not int or not 0 <= fallback < len(images) or images[fallback].get("mimeType") != "image/png":
+                    raise GltfError("invalid PNG fallback")
+        source = (extension if extension is not None else texture).get("source")
+        if type(source) is not int or not 0 <= source < len(images):
+            raise GltfError("invalid texture image source")
         image = images[source]
+        mime = "image/webp" if extension is not None else "image/png"
+        if image.get("mimeType", mime if "uri" in image else None) != mime:
+            raise GltfError(f"texture requires {mime}")
         if "uri" in image:
             uri = image["uri"]
             if uri.startswith("data:"):
                 payload = base64.b64decode(uri.split(",", 1)[1])
             else:
-                raise GltfError("external image files are not allowed; props must embed their PNG")
+                raise GltfError("external image files are not allowed; props must embed their images")
         else:
             view = gltf["bufferViews"][image["bufferView"]]
             start = view.get("byteOffset", 0)
             payload = blob[start : start + view["byteLength"]]
+        if not (payload.startswith(b"RIFF") and payload[8:12] == b"WEBP"
+                if extension is not None else payload.startswith(b"\x89PNG\r\n\x1a\n")):
+            raise GltfError(f"image data does not match {mime}")
         mesh.texture_pngs.append(payload)
     if mesh.texture_pngs:
         mesh.texture_png = mesh.texture_pngs[0]

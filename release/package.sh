@@ -265,7 +265,7 @@ for directory in shared environments entities diagnostic; do
     cp -R "$REPO/assets/$directory" "$STAGE/Places/assets/$directory"
 done
 rm -rf "$STAGE/Places/assets/shared/branding"
-find "$STAGE/Places/assets" -type f \( -name '.DS_Store' -o -name '*_master.png' -o -name '*.blend' -o -name '*.blend1' -o -name '*.xcf' -o -name 'CABINET_ARTWORK_PROMPTS.md' \) -delete
+find "$STAGE/Places/assets" -type f \( -name '.DS_Store' -o -name '*_master.png' -o -name '*_master.webp' -o -name '*.blend' -o -name '*.blend1' -o -name '*.xcf' -o -name 'CABINET_ARTWORK_PROMPTS.md' \) -delete
 python3 -B "$REPO/release/export_maps.py" --prepare-assets "$STAGE/Places/assets"
 if [ -n "$MENU_PACKAGE" ]; then
     cp -- "$MENU_PACKAGE" "$STAGE/Places/assets/shared/menu/scene.bin"

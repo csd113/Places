@@ -4,33 +4,27 @@ use super::{
 use crate::engine::render::DrawableSize;
 use wgpu::util::{DeviceExt, TextureDataOrder};
 
-const AREA_PNG: &[u8] = include_bytes!(concat!(
+const AREA: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/assets/shared/render/smaa/area.png"
 ));
-const SEARCH_PNG: &[u8] = include_bytes!(concat!(
+const SEARCH: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/assets/shared/render/smaa/search.png"
 ));
 
+const AREA_SIZE: (u32, u32) = (160, 560);
+const SEARCH_SIZE: (u32, u32) = (64, 16);
+
 pub(super) fn lookup_bytes() -> u64 {
-    // These embedded PNGs are always uploaded as single-level RGBA8.
-    [AREA_PNG, SEARCH_PNG]
+    [AREA_SIZE, SEARCH_SIZE]
         .into_iter()
-        .map(|png| {
-            let width = png
-                .get(16..20)
-                .and_then(|bytes| bytes.try_into().ok())
-                .map_or(u32::MAX, u32::from_be_bytes);
-            let height = png
-                .get(20..24)
-                .and_then(|bytes| bytes.try_into().ok())
-                .map_or(u32::MAX, u32::from_be_bytes);
+        .map(|(width, height)| {
             u64::from(width)
                 .saturating_mul(u64::from(height))
                 .saturating_mul(4)
         })
-        .fold(0, u64::saturating_add)
+        .sum()
 }
 
 pub(super) fn target_bytes(size: DrawableSize) -> u64 {
@@ -137,8 +131,8 @@ impl Program {
 
 impl Programs {
     pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Self, String> {
-        let area = lookup(device, queue, "SMAA AreaTex", AREA_PNG)?;
-        let search = lookup(device, queue, "SMAA SearchTex", SEARCH_PNG)?;
+        let area = lookup(device, queue, "SMAA AreaTex", AREA, AREA_SIZE)?;
+        let search = lookup(device, queue, "SMAA SearchTex", SEARCH, SEARCH_SIZE)?;
         Ok(Self {
             edges: Program::new(
                 device,
@@ -245,8 +239,12 @@ fn lookup(
     queue: &wgpu::Queue,
     label: &'static str,
     bytes: &[u8],
+    expected: (u32, u32),
 ) -> Result<wgpu::TextureView, String> {
-    let image = crate::engine::materials::decode_png(bytes)?;
+    let image = crate::engine::materials::decode_image(bytes)?;
+    if (image.width, image.height) != expected {
+        return Err(format!("{label} must be {}x{}", expected.0, expected.1));
+    }
     let texture = device.create_texture_with_data(
         queue,
         &wgpu::TextureDescriptor {

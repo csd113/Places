@@ -3,7 +3,8 @@
 use super::accessor::{json_usize, read_u32_le};
 use super::mesh::decode_model;
 use super::{
-    GltfError, KHR_MATERIALS_EMISSIVE_STRENGTH, MAX_ENCODED_GLB_BYTES, PropModel, list_len,
+    EXT_TEXTURE_WEBP, GltfError, KHR_MATERIALS_EMISSIVE_STRENGTH, MAX_ENCODED_GLB_BYTES, PropModel,
+    list_len,
 };
 use crate::engine::level::{MAX_PROP_ANIMATIONS, MAX_PROP_IMAGES, MAX_PROP_MATERIALS};
 
@@ -64,27 +65,75 @@ fn validate_document_root(json: &serde_json::Value) -> Result<usize, GltfError> 
     Ok(materials)
 }
 
-/// Rejects every glTF extension except `KHR_materials_emissive_strength`.
 fn validate_extensions(json: &serde_json::Value) -> Result<(), GltfError> {
-    for key in ["extensionsUsed", "extensionsRequired"] {
-        let Some(list) = json.get(key).and_then(|value| value.as_array()) else {
-            continue;
-        };
-        for name in list.iter().filter_map(|entry| entry.as_str()) {
-            if name != KHR_MATERIALS_EMISSIVE_STRENGTH {
-                return Err(GltfError::new(format!(
-                    "glTF extensions are not supported by the prop reader: {name} \
-                     (only {KHR_MATERIALS_EMISSIVE_STRENGTH} is allowed)"
-                )));
+    let mut used = false;
+    let mut required = false;
+    for (key, present) in [
+        ("extensionsUsed", &mut used),
+        ("extensionsRequired", &mut required),
+    ] {
+        if let Some(value) = json.get(key) {
+            let list = value
+                .as_array()
+                .ok_or_else(|| GltfError::new(format!("{key} must be an array")))?;
+            for entry in list {
+                match entry.as_str() {
+                    Some(KHR_MATERIALS_EMISSIVE_STRENGTH) => {}
+                    Some(EXT_TEXTURE_WEBP) if !*present => *present = true,
+                    _ => {
+                        return Err(GltfError::new(format!(
+                            "invalid or unsupported glTF extension {entry} in {key}"
+                        )));
+                    }
+                }
             }
         }
     }
-    reject_unknown_extensions(json)
+    if required && !used {
+        return Err(GltfError::new(
+            "required EXT_texture_webp missing from extensionsUsed",
+        ));
+    }
+    if let Some(textures) = json.get("textures").and_then(serde_json::Value::as_array) {
+        for texture in textures {
+            if let Some(extension) = texture
+                .get("extensions")
+                .and_then(|value| value.get(EXT_TEXTURE_WEBP))
+            {
+                if !used || (!required && texture.get("source").is_none()) {
+                    return Err(GltfError::new(
+                        "EXT_texture_webp must be declared used and required unless a fallback is supplied",
+                    ));
+                }
+                check_source(json, extension, "image/webp")?;
+                if texture.get("source").is_some() {
+                    check_source(json, texture, "image/png")?;
+                }
+            } else {
+                check_source(json, texture, "image/png")?;
+            }
+        }
+    }
+    reject_unknown_extensions(json, false)
 }
 
-/// Walks the document and rejects any `extensions` object naming an extension
-/// other than the emissive-strength one.
-fn reject_unknown_extensions(value: &serde_json::Value) -> Result<(), GltfError> {
+fn check_source(
+    json: &serde_json::Value,
+    texture: &serde_json::Value,
+    mime: &str,
+) -> Result<(), GltfError> {
+    let image = texture
+        .get("source")
+        .and_then(json_usize)
+        .and_then(|source| json.get("images")?.as_array()?.get(source))
+        .ok_or_else(|| GltfError::new(format!("missing or invalid {mime} texture source")))?;
+    if image.get("mimeType").and_then(serde_json::Value::as_str) != Some(mime) {
+        return Err(GltfError::new(format!("expected {mime} texture source")));
+    }
+    Ok(())
+}
+
+fn reject_unknown_extensions(value: &serde_json::Value, texture: bool) -> Result<(), GltfError> {
     match value {
         serde_json::Value::Object(map) => {
             for (key, child) in map {
@@ -93,25 +142,26 @@ fn reject_unknown_extensions(value: &serde_json::Value) -> Result<(), GltfError>
                     continue;
                 }
                 if key == "extensions" {
-                    let Some(extensions) = child.as_object() else {
-                        continue;
-                    };
+                    let extensions = child
+                        .as_object()
+                        .ok_or_else(|| GltfError::new("invalid glTF extensions object"))?;
                     for name in extensions.keys() {
-                        if name != KHR_MATERIALS_EMISSIVE_STRENGTH {
+                        if name != KHR_MATERIALS_EMISSIVE_STRENGTH
+                            && !(texture && name == EXT_TEXTURE_WEBP)
+                        {
                             return Err(GltfError::new(format!(
-                                "glTF extension {name} is not supported; \
-                                 only {KHR_MATERIALS_EMISSIVE_STRENGTH} may be used"
+                                "unsupported glTF extension {name}"
                             )));
                         }
                     }
                     continue;
                 }
-                reject_unknown_extensions(child)?;
+                reject_unknown_extensions(child, key == "textures")?;
             }
         }
         serde_json::Value::Array(items) => {
             for item in items {
-                reject_unknown_extensions(item)?;
+                reject_unknown_extensions(item, texture)?;
             }
         }
         serde_json::Value::Null

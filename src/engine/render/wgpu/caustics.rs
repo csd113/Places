@@ -323,7 +323,7 @@ impl Caustics {
         result.focus_enabled = !disabled;
         result.prepare_field(device, queue, level, lighting, &volumes, prepared);
         let decoded = crate::engine::assets::resolve_asset_root().and_then(|root| {
-            crate::engine::materials::load_png_relative(
+            crate::engine::materials::load_image_relative(
                 &root,
                 crate::engine::assets::CAUSTICS_MASK_PATH,
             )
