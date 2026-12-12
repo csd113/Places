@@ -183,7 +183,7 @@ impl VisualDiagnosticMode {
                 "ordinary final composition including sky, fog, response, emission, reflections and post"
             }
             Self::Albedo => {
-                "sampled authored base PNG RGB only; excludes tint, lighting and post; source tint is not recoverable from vertex-lit static colors"
+                "sampled authored base image RGB only; excludes tint, lighting and post; source tint is not recoverable from vertex-lit static colors"
             }
             Self::VertexNormal => {
                 "uploaded interpolated world normal, normalized; RGB=(N+1)/2; missing source normals use geometric shading in world-normal mode"

@@ -104,7 +104,7 @@ pub(super) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     );
     ui::text(
         v,
-        "Letters are in the PNG. Choose the printed sign:",
+        "Letters are part of the artwork. Choose the printed sign:",
         140.0,
         84.0,
         ui::MUTED,

@@ -1079,7 +1079,7 @@ fn append_material_images(
     let image = material
         .image
         .as_ref()
-        .ok_or_else(|| format!("material override `{}` has no decoded PNG", material.id))?;
+        .ok_or_else(|| format!("material override `{}` has no decoded image", material.id))?;
     let texture = intern_override_image(textures, image)?;
     let mut response = material.response;
     response.normal = remap_override_image(response.normal, materials, textures)?;
