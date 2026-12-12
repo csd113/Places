@@ -65,7 +65,8 @@ Settings are the player's persisted preferences. The game's Settings screen
 writes them to `settings.json`, and the game applies changes to the running
 window, renderer and audio. Graphics changes use a non-blocking renderer
 transaction, so a lightmap or quality rebuild does not reset the player's
-position or pause state.
+position or pause state. With VSync off, Graphics shows the selected fallback
+mode if the surface cannot use Immediate. The saved preference stays off.
 
 ## Map locks and player settings
 

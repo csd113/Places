@@ -1804,7 +1804,7 @@ impl WgpuRenderer {
         ));
     }
 
-    /// Records the player's `VSync` preference and rebuilds the presentation mode.
+    /// Selects the mode now and applies it with the next drawable size before acquisition.
     ///
     /// Returns the interval the presentation mode corresponds to (`1` for the
     /// synchronized FIFO path, `0` for immediate).
@@ -1819,15 +1819,14 @@ impl WgpuRenderer {
         };
         let mode = surface::select_present_mode(capabilities, want_vsync);
         if mode != self.config.present_mode {
+            self.pending_frame = None;
             self.config.present_mode = mode;
             self.needs_configure = true;
-            self.ensure_ready();
-            logging::info(format!(
-                "[wgpu] present mode {} ({})",
-                present_mode_label(mode),
-                if want_vsync { "vsync" } else { "immediate" }
-            ));
         }
+        logging::info(format!(
+            "[wgpu] present mode {} (VSync requested: {want_vsync})",
+            present_mode_label(mode),
+        ));
         // Report the interval the selected mode really corresponds to: a
         // surface that cannot present immediately keeps the synchronized path.
         i32::from(mode != wgpu::PresentMode::Immediate)
@@ -10256,11 +10255,14 @@ impl WgpuRenderer {
                     self.adapter_info.backend,
                     self.config.present_mode,
                 );
-                if latency != self.config.desired_maximum_frame_latency {
-                    self.config.desired_maximum_frame_latency = latency;
-                    logging::info(format!("[wgpu] desired maximum frame latency {latency}"));
-                }
+                self.config.desired_maximum_frame_latency = latency;
                 surface.configure(&self.device, &self.config);
+                logging::info(format!(
+                    "[wgpu] configured {}x{} | present mode {} | desired maximum frame latency {latency}",
+                    self.config.width,
+                    self.config.height,
+                    present_mode_label(self.config.present_mode),
+                ));
             }
             self.needs_configure = false;
         }
