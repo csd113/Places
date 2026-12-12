@@ -4048,8 +4048,12 @@ impl WorldPipeline {
     ) -> WorldDrawTotals {
         let mut items = self.transparent_scratch.borrow_mut();
         Self::transparent_items(inputs, &mut items, self.programs.format == DEPTH_FORMAT);
-        sort_transparency(&mut items);
-        coalesce_character_triangles(&mut items);
+        // Depth writes only need coverage. Shadow entries include whole posed
+        // submeshes, never the per-triangle spans used by the colour order.
+        if self.programs.format != DEPTH_FORMAT {
+            sort_transparency(&mut items);
+            coalesce_character_triangles(&mut items);
+        }
         self.encode_transparent_items(pass, inputs, &items, emission_only)
     }
 

@@ -233,6 +233,9 @@ outside that inventory.
 
 ### Lighting and performance
 
+- Skip redundant lighting uploads and shadow checks for props and characters.
+  A dense scene used less CPU time for game updates on Mac. Frame times varied
+  by scene, and all matched captures were identical.
 - Show which backend will bake Full lighting and why, then report which
   levels used it or reused saved lighting. Batch lightmap uploads and
   prepare the next set of receivers while the GPU works.

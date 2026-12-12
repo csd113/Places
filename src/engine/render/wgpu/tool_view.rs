@@ -119,7 +119,7 @@ impl WgpuRenderer {
                 self.dynamic_lighting.as_ref(),
                 self.dynamic_field.as_deref(),
             );
-            let environment = self.level_environment();
+            let environment = self.entity_environment();
             view.gpu
                 .sync_with_blacklight(&self.queue, &view.scene, &environment, None, None, None);
         }
@@ -152,8 +152,7 @@ impl WgpuRenderer {
             |(centre, anchors)| (Some(*centre), Some(anchors)),
         );
         let environment = self
-            .level_environment()
-            .with_contact_shadows(&[])
+            .entity_environment()
             .with_entity_lighting(centre)
             .with_spatial_lighting(anchors);
         view.gpu
@@ -265,7 +264,7 @@ impl WgpuRenderer {
             .iter()
             .map(gpu::reflections::ProbeCube::view)
             .collect();
-        let environment = self.level_environment();
+        let environment = self.entity_environment();
         WgpuDynamic::upload(
             &mut DynamicUploadContext {
                 device: &self.device,

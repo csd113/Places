@@ -745,11 +745,12 @@ impl DynamicObject {
         );
         let model = self.transform();
         let receiver = Some(self.id);
+        let key = context.key(model, receiver)?;
         context.sample(
             self.lighting_receiver_bounds(),
             model,
             receiver,
-            context.key(model, receiver),
+            Some(key),
             None,
             super::light_transport::EntitySamplingOptions {
                 allow_unmapped: self.lighting_probe.is_some(),
@@ -887,7 +888,11 @@ impl DynamicObject {
         if plan.spatial {
             let transform = self.transform();
             let spatial_key = spatial.key(transform, Some(self.id));
-            if self.spatial_key != spatial_key || self.lighting_refresh_key.is_some() {
+            if spatial_key.is_none() {
+                self.spatial_key = None;
+                self.spatial_lighting = None;
+                self.static_rays.invalidate_receiver_shape();
+            } else if self.spatial_key != spatial_key || self.lighting_refresh_key.is_some() {
                 let supports = self.lighting_supports.or_else(|| {
                     self.lighting_probe
                         .is_none()
