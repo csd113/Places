@@ -183,7 +183,15 @@ struct OutboundFrame {
 enum QueueClass {
     Urgent,
     Reliable,
+    WorldState,
     Replaceable(u8),
+}
+
+#[derive(Clone, Copy)]
+enum Interest {
+    Read,
+    Write,
+    ReadOrWrite,
 }
 
 const POSE_SLOT: u8 = 0;
@@ -307,6 +315,9 @@ impl<'a> Connection<'a> {
                 scene: _,
             } => QueueClass::Replaceable(SCENE_SLOT),
             PlayMessage::Horde { epoch: _, scene: _ } => QueueClass::Replaceable(HORDE_SLOT),
+            PlayMessage::World {
+                packet: WorldPacket::State { epoch: _, frame: _ },
+            } => QueueClass::WorldState,
             PlayMessage::Pose {
                 pose: _,
                 stamp: _,
@@ -322,7 +333,13 @@ impl<'a> Connection<'a> {
             | PlayMessage::Regroup
             | PlayMessage::RegroupTo { member: _ }
             | PlayMessage::RegroupDeclined
-            | PlayMessage::World { packet: _ }
+            | PlayMessage::World {
+                packet:
+                    WorldPacket::Intent {
+                        epoch: _,
+                        intent: _,
+                    },
+            }
             | PlayMessage::HordeIntent {
                 epoch: _,
                 intent: _,
@@ -417,7 +434,7 @@ impl<'a> Connection<'a> {
                 return Err("The multiplayer leave could not be sent in time".into());
             }
             let wait = self.poll.min(deadline.saturating_duration_since(now));
-            match readiness::wait(&self.stream, true, wait) {
+            match readiness::wait(&self.stream, Interest::Write, wait) {
                 Ok(_) => {}
                 Err(error) if interrupted(&error) => {}
                 Err(error) => {
@@ -534,6 +551,11 @@ impl<'a> Connection<'a> {
             offset: 0,
             deadline: None,
         };
+        if let QueueClass::Replaceable(slot) = class
+            && let Some(replaced) = self.replaceable.remove(&slot)
+        {
+            self.queued_bytes = self.queued_bytes.saturating_sub(replaced.bytes.len());
+        }
         let queued = self.queued_frames();
         if queued >= OUTBOUND_FRAMES
             || self
@@ -548,21 +570,13 @@ impl<'a> Connection<'a> {
         {
             return Err("The multiplayer send queue is full".into());
         }
+        self.queued_bytes = self.queued_bytes.saturating_add(queued_frame.bytes.len());
         match class {
             QueueClass::Urgent => self.urgent.push_back(queued_frame),
-            QueueClass::Reliable => self.reliable.push_back(queued_frame),
+            QueueClass::Reliable | QueueClass::WorldState => self.reliable.push_back(queued_frame),
             QueueClass::Replaceable(slot) => {
-                if let Some(replaced) = self.replaceable.insert(slot, queued_frame) {
-                    self.queued_bytes = self.queued_bytes.saturating_sub(replaced.bytes.len());
-                }
+                let _previous = self.replaceable.insert(slot, queued_frame);
             }
-        }
-        if let Some(added) = match class {
-            QueueClass::Urgent => self.urgent.back(),
-            QueueClass::Reliable => self.reliable.back(),
-            QueueClass::Replaceable(slot) => self.replaceable.get(&slot),
-        } {
-            self.queued_bytes = self.queued_bytes.saturating_add(added.bytes.len());
         }
         Ok(())
     }
@@ -584,6 +598,18 @@ impl<'a> Connection<'a> {
 
     fn pop_outbound(&mut self) -> Option<OutboundFrame> {
         if let Some(frame) = self.urgent.pop_front() {
+            self.queued_bytes = self.queued_bytes.saturating_sub(frame.bytes.len());
+            return Some(frame);
+        }
+        // A pose can pass independent host state, never an arrival, wave,
+        // aimed action or its pinned pose. World records stay FIFO.
+        if self.replaceable.contains_key(&POSE_SLOT)
+            && self
+                .reliable
+                .iter()
+                .all(|frame| frame.class == QueueClass::WorldState)
+            && let Some(frame) = self.replaceable.remove(&POSE_SLOT)
+        {
             self.queued_bytes = self.queued_bytes.saturating_sub(frame.bytes.len());
             return Some(frame);
         }
@@ -1021,7 +1047,16 @@ impl<'a> Connection<'a> {
                 return Ok(false);
             }
             let wait = self.poll.min(until.saturating_duration_since(now));
-            match readiness::wait(&self.stream, write, wait) {
+            // After a bounded write, a writable socket should wake the next
+            // step even when the peer has nothing to send. Reads are nonblocking.
+            let interest = if write {
+                Interest::Write
+            } else if self.has_queued() {
+                Interest::ReadOrWrite
+            } else {
+                Interest::Read
+            };
+            match readiness::wait(&self.stream, interest, wait) {
                 Ok(true) => return Ok(true),
                 Ok(false) => {}
                 Err(error) if interrupted(&error) => {}
@@ -1164,11 +1199,19 @@ mod readiness {
     use std::os::unix::io::AsRawFd as _;
     use std::time::Duration;
 
-    pub(super) fn wait(stream: &TcpStream, write: bool, time: Duration) -> io::Result<bool> {
+    pub(super) fn wait(
+        stream: &TcpStream,
+        interest: super::Interest,
+        time: Duration,
+    ) -> io::Result<bool> {
         let timeout = i32::try_from(time.as_millis().max(1)).unwrap_or(i32::MAX);
         let mut descriptor = libc::pollfd {
             fd: stream.as_raw_fd(),
-            events: if write { libc::POLLOUT } else { libc::POLLIN },
+            events: match interest {
+                super::Interest::Read => libc::POLLIN,
+                super::Interest::Write => libc::POLLOUT,
+                super::Interest::ReadOrWrite => libc::POLLIN | libc::POLLOUT,
+            },
             revents: 0,
         };
         // SAFETY: `descriptor` is one initialized pollfd, owned by this call.
@@ -1203,7 +1246,11 @@ mod readiness {
         fn WSAGetLastError() -> i32;
     }
 
-    pub(super) fn wait(stream: &TcpStream, write: bool, time: Duration) -> io::Result<bool> {
+    pub(super) fn wait(
+        stream: &TcpStream,
+        interest: super::Interest,
+        time: Duration,
+    ) -> io::Result<bool> {
         let socket = usize::try_from(stream.as_raw_socket()).map_err(|error| {
             io::Error::other(format!(
                 "The LAN socket handle did not fit a usize: {error}"
@@ -1212,7 +1259,11 @@ mod readiness {
         let timeout = i32::try_from(time.as_millis().max(1)).unwrap_or(i32::MAX);
         let mut descriptor = PollFd {
             socket,
-            events: if write { POLLWRNORM } else { POLLRDNORM },
+            events: match interest {
+                super::Interest::Read => POLLRDNORM,
+                super::Interest::Write => POLLWRNORM,
+                super::Interest::ReadOrWrite => POLLRDNORM | POLLWRNORM,
+            },
             revents: 0,
         };
         // SAFETY: `descriptor` is initialized; the borrowed stream keeps the socket open.

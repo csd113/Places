@@ -260,6 +260,9 @@ impl FrameLoop<'_> {
             self.local_gameplay_error(error);
         } else {
             self.multiplayer.horde_intent_sequence = sequence.get();
+            if action == Action::Purchase {
+                self.multiplayer.world.show_request("Purchase requested");
+            }
             if matches!(
                 action,
                 Action::Pistol | Action::Reload | Action::CancelReload | Action::Purchase
@@ -294,6 +297,7 @@ impl FrameLoop<'_> {
         {
             return;
         }
+        self.multiplayer.publish_action();
         let Some(health) = self.game.entities().horde_peer_health() else {
             return;
         };

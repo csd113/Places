@@ -164,6 +164,11 @@ outside that inventory.
 
 ### LAN multiplayer
 
+- Show guests when they request an interaction or pickup and when a pickup
+  fails. Send host scene changes sooner after interactions and sample dropped
+  props on release. Keep the other player visible through a brief hitch.
+- Let fresh player poses pass queued host world records between messages.
+  Continue large scene writes as the socket becomes writable.
 - Host from the pause menu and join through Explore → Local Games. Show host,
   connection and player information, support lobby chat and a rebindable wave,
   and offer to download missing maps with transfer progress. Players can choose

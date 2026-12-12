@@ -127,6 +127,8 @@ navigation, entity components and rendering. Its
 interactions for player and editor feedback.
 The [game's Graphics menu](GAME.md#the-play-loop) reads the selected present
 mode from the renderer to show a VSync fallback.
+For [LAN play](GAME.md#lan-play), the game samples the host world and the
+session worker schedules framed messages on the socket.
 
 The Map Compiler prepares source and publishes packages outside the player. It
 selects and requires the native GPU backend by default for

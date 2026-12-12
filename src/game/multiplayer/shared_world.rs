@@ -207,11 +207,17 @@ pub(super) enum WorldPacket {
     State { epoch: u32, frame: WorldFrame },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ItemChange {
+    Ownership,
+    Motion,
+}
+
 pub(in crate::game) struct MemberWorld {
     pub(in crate::game) items: BTreeMap<u64, SharedItem>,
     pub(in crate::game) lights: SharedLighting,
     pub(in crate::game) light_version: u32,
-    changed_items: BTreeSet<u64>,
+    changed_items: BTreeSet<(ItemChange, u64)>,
     changed_lights: BTreeMap<u64, SharedLight>,
     motion_leases: BTreeMap<u64, MotionLease>,
 }
@@ -341,7 +347,7 @@ impl MemberWorld {
         } else {
             let _removed = self.motion_leases.remove(&slot);
         }
-        let _inserted = self.changed_items.insert(slot);
+        let _inserted = self.changed_items.insert((ItemChange::Ownership, slot));
         Some(*item)
     }
 
@@ -374,7 +380,11 @@ impl MemberWorld {
                 lease.settling = Some((lease.last, body.position));
             }
         }
-        let _inserted = self.changed_items.insert(slot);
+        if released {
+            let _inserted = self.changed_items.insert((ItemChange::Ownership, slot));
+        } else {
+            let _inserted = self.changed_items.insert((ItemChange::Motion, slot));
+        }
         Some(*item)
     }
 
@@ -425,7 +435,7 @@ impl MemberWorld {
             item.body = item.body.at_rest();
         }
         let _removed = self.motion_leases.remove(&slot);
-        let _inserted = self.changed_items.insert(slot);
+        let _inserted = self.changed_items.insert((ItemChange::Ownership, slot));
         Some(*item)
     }
 
@@ -450,7 +460,7 @@ impl MemberWorld {
         }
         let record = item.reclaim()?;
         let _removed = self.motion_leases.remove(&slot);
-        let _inserted = self.changed_items.insert(slot);
+        let _inserted = self.changed_items.insert((ItemChange::Ownership, slot));
         Some(record)
     }
 
@@ -461,7 +471,9 @@ impl MemberWorld {
             .filter(|item| item.driver == Role::Guest)
             .filter_map(|item| {
                 let record = item.reclaim()?;
-                let _inserted = self.changed_items.insert(record.slot);
+                let _inserted = self
+                    .changed_items
+                    .insert((ItemChange::Ownership, record.slot));
                 Some(record)
             })
             .collect()
@@ -533,14 +545,19 @@ impl MemberWorld {
     }
 
     fn delta(&mut self) -> Option<WorldFrame> {
-        let items: Vec<_> = self
-            .changed_items
-            .iter()
-            .take(RECORDS_PER_FRAME)
-            .filter_map(|slot| self.items.get(slot).copied())
-            .collect();
-        for item in &items {
-            let _removed = self.changed_items.remove(&item.slot);
+        // Publish ownership edges first and reserve room for switches even
+        // while a full frame of physics bodies keeps moving.
+        let reserved = self.changed_lights.len().min(RECORDS_PER_FRAME / 2);
+        let mut items = Vec::new();
+        while items.len() < RECORDS_PER_FRAME.saturating_sub(reserved)
+            && let Some((change, slot)) = self.changed_items.pop_first()
+        {
+            if change == ItemChange::Ownership {
+                let _coalesced = self.changed_items.remove(&(ItemChange::Motion, slot));
+            }
+            if let Some(item) = self.items.get(&slot) {
+                items.push(*item);
+            }
         }
         let lights: Vec<_> = self
             .changed_lights
@@ -572,8 +589,11 @@ pub(in crate::game) struct SharedWorld {
     seen_items: BTreeSet<u64>,
     seen_lights: BTreeSet<u64>,
     pub(in crate::game) pending_pickup: Option<(u32, u64)>,
+    local_hold: Option<u64>,
+    request_notice: Option<(Instant, &'static str)>,
+    last_action_update: Option<Instant>,
     pub(in crate::game) next_ticket: u32,
-    pub(in crate::game) last_motion: Option<Instant>,
+    last_motion: Option<Instant>,
     pub(in crate::game) pending_layout: Option<(u64, Role, MemberWorld)>,
     pub(in crate::game) released: BTreeSet<(u64, u32)>,
     frames: VecDeque<WorldFrame>,
@@ -581,6 +601,51 @@ pub(in crate::game) struct SharedWorld {
 }
 
 impl SharedWorld {
+    pub(in crate::game) fn show_request(&mut self, message: &'static str) {
+        self.request_notice = Some((Instant::now(), message));
+    }
+
+    pub(in crate::game) fn request_notice(&mut self) -> Option<&'static str> {
+        let (started, text) = self.request_notice?;
+        if started.elapsed() < Duration::from_millis(500) {
+            return Some(text);
+        }
+        self.request_notice = None;
+        None
+    }
+
+    pub(in crate::game) const fn picked_up(&mut self, key: u64) {
+        self.local_hold = Some(key);
+        self.request_notice = None;
+    }
+
+    pub(in crate::game) fn motion_due(&mut self, held: Option<u64>) -> bool {
+        let released = self.local_hold.take_if(|key| Some(*key) != held).is_some();
+        if released
+            || self
+                .last_motion
+                .is_none_or(|last| last.elapsed() >= Duration::from_millis(100))
+        {
+            self.last_motion = Some(Instant::now());
+            return true;
+        }
+        false
+    }
+
+    // At most five early updates per second, within both scene budgets.
+    pub(super) fn expedite_action(&mut self) -> bool {
+        if self.guest.is_none()
+            || self
+                .last_action_update
+                .is_some_and(|last| last.elapsed() < Duration::from_millis(200))
+        {
+            return false;
+        }
+        self.last_action_update = Some(Instant::now());
+        self.horde_host.request_update();
+        true
+    }
+
     pub(in crate::game) fn arrival(
         &mut self,
         member: String,
@@ -600,7 +665,7 @@ impl SharedWorld {
             .map_or_else(VecDeque::new, MemberWorld::frames);
         self.guest = Some(member);
         self.guest_epoch = epoch;
-        self.horde_host.new_guest();
+        self.horde_host.request_update();
         Ok(())
     }
 
@@ -684,6 +749,8 @@ impl SharedWorld {
     pub(in crate::game) fn reset_baseline(&mut self) {
         self.ready = false;
         self.pending_pickup = None;
+        self.local_hold = None;
+        self.request_notice = None;
         self.seen_items.clear();
         self.seen_lights.clear();
         self.released.clear();
