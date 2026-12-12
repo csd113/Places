@@ -70,7 +70,7 @@ use crate::engine::lighting::receiver_refresh::{
 };
 use crate::engine::lighting::{LevelLighting, character_cavity::CharacterCavity};
 use crate::engine::props::{LoadedPropAsset, PropAssets};
-use crate::engine::scene::{LocomotionSnapshot, LocomotionState};
+use crate::engine::scene::{LocomotionSnapshot, LocomotionState, PlayerWave};
 use crate::engine::spatial::Aabb;
 
 /// Explicit per-entity pose requests live on the gameplay side
@@ -2538,6 +2538,38 @@ impl CharacterScene {
         true
     }
 
+    /// Only player mannequins opt into the right-arm gesture. An ordinary
+    /// one-shot of the same source clip still plays the whole authored pose.
+    pub(crate) fn set_player_wave(&mut self, instance_id: &str, request: PlayerWave) -> bool {
+        let Some(character) = self.runtime_character_mut(instance_id) else {
+            return false;
+        };
+        let animator = &mut character.animator;
+        match request {
+            PlayerWave::Start => {
+                if character.ragdoll.is_physical() || animator.is_rigid() {
+                    return false;
+                }
+                let Some(wave) = WavePlayback::start(animator) else {
+                    return false;
+                };
+                animator.player_wave = Some(Box::new(wave));
+            }
+            PlayerWave::Cancel => {
+                if let Some(wave) = &mut animator.player_wave {
+                    // Restore locomotion on the next pose pass, even when paused.
+                    wave.time = None;
+                }
+            }
+            PlayerWave::Background(elapsed) => {
+                if let Some(wave) = &mut animator.player_wave {
+                    wave.background_step = elapsed.as_secs_f32();
+                }
+            }
+        }
+        true
+    }
+
     /// Starts or restarts an authored runtime one-shot. `None` lets the next
     /// pose pass use locomotion. Entity frame cues retain priority.
     pub fn set_runtime_character_one_shot(
@@ -3417,6 +3449,79 @@ impl AnimatorDefinition {
 
 type ArmBase = [(usize, LocalTrs); 6];
 
+struct WavePlayback {
+    clip: usize,
+    time: Option<f32>,
+    background_step: f32,
+    // Resolve just the three rotation channels once per request. A replay
+    // eases from the displayed arm instead of snapping back to the first key.
+    arm: [(usize, usize, Option<Quat>); 3],
+}
+
+impl WavePlayback {
+    fn start(animator: &CharacterAnimator) -> Option<Self> {
+        let clip = animator.clip_index(crate::engine::props::TWO_ARM_WAVE)?;
+        let source = animator.clips.as_ref()?.clips.get(clip)?;
+        if !source.duration.is_finite() || source.duration <= 0.0 {
+            return None;
+        }
+        let replay = animator
+            .player_wave
+            .as_ref()
+            .is_some_and(|wave| wave.time.is_some());
+        let joint = |name: &str| {
+            let node = animator
+                .rig
+                .nodes
+                .iter()
+                .position(|bone| bone.name == name)?;
+            let channel = source
+                .channels
+                .get(node)?
+                .iter()
+                .position(|track| track.path == crate::engine::gltf::AnimationPath::Rotation)?;
+            let from = replay.then_some(animator.pose.get(node)?.rotation);
+            Some((node, channel, from))
+        };
+        Some(Self {
+            clip,
+            time: Some(0.0),
+            background_step: 0.0,
+            arm: [joint("upper_arm.R")?, joint("forearm.R")?, joint("hand.R")?],
+        })
+    }
+
+    fn apply(&mut self, step: f32, source: &Clip, pose: &mut [LocalTrs]) -> bool {
+        let Some(time) = &mut self.time else {
+            return false;
+        };
+        *time += step.max(std::mem::take(&mut self.background_step));
+        if *time >= source.duration {
+            return false;
+        }
+        let edge = time.min(source.duration - *time);
+        let t = (edge / BLEND_TIME_CONSTANT_S).min(1.0);
+        let weight = t * t * 2.0_f32.mul_add(-t, 3.0);
+        for (node, channel, replay) in self.arm {
+            if let Some(local) = pose.get_mut(node)
+                && let Some(rotation) = source
+                    .channels
+                    .get(node)
+                    .and_then(|tracks| tracks.get(channel))
+                    .and_then(|track| track.sample_rotation(*time))
+            {
+                let from = if *time < BLEND_TIME_CONSTANT_S {
+                    replay.unwrap_or(local.rotation)
+                } else {
+                    local.rotation
+                };
+                local.rotation = from.slerp(rotation, weight);
+            }
+        }
+        true
+    }
+}
+
 struct BellReach {
     // Unmodified displayed pose, restored before the next sample or crossfade.
     base: ArmBase,
@@ -3428,6 +3533,7 @@ struct BellReach {
 pub struct CharacterAnimator {
     rig: Arc<Rig>,
     definition: Arc<AnimatorDefinition>,
+    player_wave: Option<Box<WavePlayback>>,
     bell_reach: Option<Box<BellReach>>,
     /// True for a clips-only model posed through the node hierarchy (a rigid
     /// prop). A rigid animator ignores the locomotion snapshot: with no pose
@@ -3854,6 +3960,7 @@ impl CharacterAnimator {
         Self {
             rig,
             definition,
+            player_wave: None,
             bell_reach: None,
             rigid,
             balloon_rig,
@@ -3948,10 +4055,25 @@ impl CharacterAnimator {
             }
             LocomotionState::Idle | LocomotionState::Crouching | LocomotionState::Airborne => {}
         }
+        if let Some(wave) = &self.player_wave {
+            moved = step > 0.0 || wave.time.is_none() || wave.background_step > 0.0;
+        }
         if !moved {
             return false;
         }
-        if !self.sample_locomotion_clips(step, state) {
+        // A stationary base can still have a moving arm. Always sample the
+        // unmodified base first so the overlay never feeds back into itself.
+        let changed = self.sample_locomotion_clips(step, state);
+        if let Some(wave) = &mut self.player_wave {
+            if !self
+                .clips
+                .as_ref()
+                .and_then(|player| player.clips.get(wave.clip))
+                .is_some_and(|source| wave.apply(step, source, &mut self.pose))
+            {
+                self.player_wave = None;
+            }
+        } else if !changed {
             return false;
         }
         self.compose_globals();

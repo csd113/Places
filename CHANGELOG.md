@@ -173,6 +173,7 @@ outside that inventory.
 
 ### LAN multiplayer
 
+- Wave with the right arm while the left arm rests or swings naturally.
 - Show guests when they request an interaction or pickup and when a pickup
   fails. Send host scene changes sooner after interactions and sample dropped
   props on release. Keep the other player visible through a brief hitch.
