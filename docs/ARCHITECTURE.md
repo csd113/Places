@@ -136,6 +136,8 @@ The [game's Graphics menu](GAME.md#the-play-loop) reads the selected present
 mode from the renderer to show a VSync fallback.
 The [renderer](ENGINE.md#runtime-systems) selects the window's color format
 and keeps the scene and HUD on the same output path.
+The engine's [door renderer](../src/engine/render/common/doors.rs) places the moving leaf's
+lighting samples relative to the fixed frame.
 For [LAN play](GAME.md#lan-play), the game samples the host world and the
 session worker schedules framed messages on the socket. The game sends wave
 requests for both player mannequins to the same [character animator](ENGINE.md#runtime-systems).
