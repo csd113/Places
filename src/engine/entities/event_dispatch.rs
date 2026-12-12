@@ -25,7 +25,6 @@ struct EventDispatch {
 pub(super) struct TerminalDispatch {
     pending: Option<EventDispatch>,
     caller: Option<(Arc<Interaction>, WorldTick)>,
-    pub(super) switch_clicks: Vec<glam::Vec3>,
     first: bool,
 }
 
@@ -37,7 +36,7 @@ impl TerminalDispatch {
 
 impl EntityWorld {
     pub(crate) fn take_switch_clicks(&mut self) -> Vec<glam::Vec3> {
-        std::mem::take(&mut self.terminal_dispatch.switch_clicks)
+        std::mem::take(&mut self.switch_clicks)
     }
 
     pub(crate) fn dispatch_replica_travel(&mut self) {
@@ -79,6 +78,11 @@ impl EntityWorld {
     }
 
     pub(super) fn clear_event_dispatch(&mut self) {
+        self.cancel_pending_events();
+        self.switch_clicks.clear();
+    }
+
+    pub(super) fn cancel_pending_events(&mut self) {
         self.events.clear();
         self.trigger_loops.clear();
         self.pending_checkpoint_loops.clear();
@@ -234,7 +238,7 @@ impl EntityWorld {
         dispatch.interaction = self.events.active_interaction.take();
         if let Some(source) = &dispatch.interaction {
             if report.lights_toggled > 0 {
-                source.click(&mut self.terminal_dispatch.switch_clicks);
+                source.click(&mut self.switch_clicks);
             }
             if let Some((caller, result)) = &mut self.terminal_dispatch.caller
                 && Arc::ptr_eq(caller, source)
