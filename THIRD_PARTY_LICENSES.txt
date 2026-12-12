@@ -8308,6 +8308,8 @@ Adapted WebP: assets/environments/office/props/office_noticeboard_sf_albedo.webp
 Aged Plastic Garden Chair by Nikoleta.Zhecheva
 Source: https://sketchfab.com/3d-models/aged-plastic-garden-chair-4a92b3b9964c446cb5ec9eff053d830c
 Places fitted the floor contact and seat height and softened the albedo weathering.
+The 2048 px adaptation adds fine Plastic013B surface detail from ambientCG
+while retaining the chair's wear pattern and UV layout.
 Adapted GLB: assets/environments/pool/props/pool_chair.glb
 Adapted WebP: assets/environments/pool/props/pool_chair_sf_albedo.webp
 
@@ -8663,3 +8665,37 @@ https://ambientcg.com/a/PaintedPlaster017
 A 2048 x 2048 colour crop from the publisher's 8K photogrammetry
 supplies the surface detail. The existing Places two-by-two rail profiles
 and low-frequency stain shapes and colour are retained in the fitted sheet.
+
+========================================================================
+Places environment refresh - Home, Office and Pool surface detail
+License: Creative Commons CC0 1.0 Universal for the following source textures
+https://creativecommons.org/publicdomain/zero/1.0/
+
+ambientCG
+  https://ambientcg.com/a/PaintedPlaster017
+  https://ambientcg.com/a/Carpet016
+  https://ambientcg.com/a/Paper002
+  https://ambientcg.com/a/Metal033
+  https://ambientcg.com/a/Fabric030
+  https://ambientcg.com/a/Plastic010
+  https://ambientcg.com/a/Plastic011
+  https://ambientcg.com/a/Plastic013B
+
+Poly Haven
+  Wood Table 001 by Dimitrios Savva (photography) and Rico Cilliers (processing)
+  https://polyhaven.com/a/wood_table_001
+  Terry Cloth by colormass (photography) and Rico Cilliers (processing)
+  https://polyhaven.com/a/terry_cloth
+
+Places cropped and fitted the texture detail to the existing palettes,
+pattern repeats and model UVs. Painted plaster supplies the blue and
+off-white wall paints and clean ceiling panels. Terry Cloth and Carpet016
+supply the loop and backing detail for the damp Office carpet. Wood Table
+001 supplies the handrail, sauna wood, fan blades and shelving. Both
+shelving models share the same wood and Paper002 book atlas. The folding
+closet uses painted plaster and metal. The countertop and patio tabletop
+use Plastic010 and Plastic011. The pendant, floor lamp, cabinet strip and
+ceiling fan use fitted fabric, metal and plastic details. Plastic013B
+supplies the fine grain on the Aged Plastic Garden Chair. The chair's
+CC BY 4.0 attribution and modification history appear in the Sketchfab
+models section above.

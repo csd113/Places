@@ -880,9 +880,11 @@
       "surface": "floor",
       "texture": "core:tex_pool_tile_deck_01",
       "tile_metres": 1.5,
-      "specular": 0.3,
-      "shine": 0.4,
-      "description": "Pale commercial tile for the pool deck: glazed, so a restrained visible sheen, never a mirror."
+      "specular": 0.36,
+      "shine": 0.43,
+      "description": "Pale commercial tile for the pool deck: glazed, so a restrained visible sheen, never a mirror.",
+      "reflection_mode": "probe",
+      "reflection_strength": 0.12
     },
     {
       "id": "core:pool_tile_basin_01",
@@ -911,6 +913,22 @@
       "specular": 0.3,
       "shine": 0.4,
       "description": "Pale 20 cm glazed wall ceramic with quiet fine grout."
+    },
+    {
+      "id": "pool:glazed_wall_01",
+      "display_name": "Glazed Pool Wall (Dry)",
+      "asset_class": "environment",
+      "theme": "pool",
+      "asset_type": "material",
+      "source": "definition",
+      "surface": "wall",
+      "texture": "core:tex_pool_tile_wall_01",
+      "tile_metres": 2.0,
+      "specular": 0.38,
+      "shine": 0.46,
+      "description": "Above-water glazed ceramic. Use Pool Wall Tile on submerged edges.",
+      "reflection_mode": "probe",
+      "reflection_strength": 0.14
     },
     {
       "id": "core:pool_ceiling_01",
@@ -1547,7 +1565,7 @@
         0.93,
         1.0
       ],
-      "shine": 0.35,
+      "shine": 0.43,
       "normal_texture": "core:tex_normal_brushed_01",
       "normal_strength": 0.35,
       "description": "Aged brushed metal: a cool tinted sheen, broad highlights and a faint environmental reflection plus a fine directional normal map, so it reads as metal rather than as grey paint without becoming chrome. Raise `shine` on a deliberately polished fixture.",
@@ -5440,8 +5458,10 @@
       "texture": "pool:tex_coping_01",
       "surface": "floor",
       "tile_metres": 1.5,
-      "specular": 0.25,
-      "shine": 0.35
+      "specular": 0.32,
+      "shine": 0.41,
+      "reflection_mode": "probe",
+      "reflection_strength": 0.1
     },
     {
       "id": "pool:tex_band_01",
@@ -10750,8 +10770,8 @@
       "surface": "floor",
       "texture": "home:tex_tile_home_01",
       "tile_metres": 1.2,
-      "specular": 0.18,
-      "shine": 0.22,
+      "specular": 0.26,
+      "shine": 0.34,
       "description": "Ordinary cream 30 cm commercial ceramic; no ultraviolet response or carpet trim."
     },
     {
@@ -14736,9 +14756,11 @@
       "surface": "floor",
       "texture": "mall:tex_terrazzo_warm_01",
       "tile_metres": 1.2,
-      "specular": 0.22,
-      "shine": 0.32,
-      "description": "Warm pale polished terrazzo tile with restrained mineral chips and fine grout. Four 0.60 m tiles per 1.20 m repeat."
+      "specular": 0.36,
+      "shine": 0.53,
+      "description": "Warm pale polished terrazzo tile with restrained mineral chips and fine grout. Four 0.60 m tiles per 1.20 m repeat.",
+      "reflection_mode": "probe",
+      "reflection_strength": 0.18
     },
     {
       "id": "mall:tex_ivory_panel_01",
@@ -17950,9 +17972,11 @@
       "texture": "mall:tex_brushed_stainless_01",
       "surface": "wall",
       "tile_metres": 0.6,
-      "specular": 0.33,
-      "shine": 0.41,
-      "description": "Neutral satin stainless for caps, posts and opening trim."
+      "specular": 0.48,
+      "shine": 0.46,
+      "description": "Neutral satin stainless for caps, posts and opening trim.",
+      "reflection_mode": "probe",
+      "reflection_strength": 0.15
     },
     {
       "id": "mall:tex_railing_glass_clear_01",
