@@ -93,6 +93,8 @@ and linked reports retain historical implementation and validation details.
 - Add a player mannequin with eight saved colours and refine its movement and
   tool animations. On health-enabled maps the death camera and audio follow the
   ragdoll’s head. Respawn and level changes clean up the previous body.
+- Round the shared mannequin’s head, shoulders and joints, shape its torso and
+  taper its limbs while keeping the existing player colours, NPC skins and animations.
 - Add the opt-in [Backrooms encounter lab](maps/projects/encounter-lab) with
   independently timed zombie spawn zones and up to five crowbar-wielding robot
   companions that follow the player and fight zombies. Fallen combatants stay as
