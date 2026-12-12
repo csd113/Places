@@ -436,7 +436,7 @@ const DYNAMIC_RESERVE: u64 = 8 * 1024 * 1024;
 const PLANAR_RESERVE: u64 = 16 * 1024 * 1024;
 
 #[derive(Default)]
-struct MapGpuPlan {
+pub(in crate::engine::render) struct MapGpuPlan {
     geometry: u64,
     atlas: u64,
     surfaces: u64,
@@ -4537,14 +4537,14 @@ impl WgpuRenderer {
 
     /// Admission covers both live worlds while uploads are staged. Drawable
     /// attachments and the serialized transfer window are shared, not per-world.
-    pub fn admit_prepared(
+    pub(in crate::engine::render) fn admit_prepared(
         &mut self,
         loaded: &LoadedLevel,
         build: &Arc<LevelBuild>,
         assets: &crate::engine::props::PropAssets,
         world_bytes: usize,
         decal_bytes: u64,
-    ) -> Result<(), crate::engine::resources::MapAdmissionError> {
+    ) -> Result<MapGpuPlan, crate::engine::resources::MapAdmissionError> {
         let mut plan = Self::map_gpu_plan(
             loaded,
             build,
@@ -4591,7 +4591,7 @@ impl WgpuRenderer {
             crate::engine::resources::process_memory_bytes(),
             crate::engine::resources::cpu_budget()
         ));
-        Ok(())
+        Ok(plan)
     }
 
     fn map_gpu_geometry(build: &LevelBuild, world_bytes: usize) -> (usize, u64) {
@@ -4897,6 +4897,7 @@ impl WgpuRenderer {
 
     pub(in crate::engine::render) fn set_prepared_geometry(
         &mut self,
+        plan: MapGpuPlan,
         geometry: super::world::WorldUpload,
         alternate: Option<super::world::WorldUpload>,
         decals: super::decals::DecalUpload,
@@ -4906,22 +4907,6 @@ impl WgpuRenderer {
         let attachments = self.transition_attachment_bytes(quality);
         let resident = self.resident_world_charge();
         if let Some(pending) = &mut self.prepared_install {
-            let mut plan = Self::map_gpu_plan(
-                &pending.loaded,
-                &pending.build,
-                &pending.assets,
-                geometry.geometry_bytes(),
-                pending.graphics.quality,
-                self.device.limits().max_texture_dimension_2d,
-            );
-            plan.geometry = plan
-                .geometry
-                .saturating_add(decals.geometry_bytes())
-                .saturating_add(
-                    alternate_decals
-                        .as_ref()
-                        .map_or(0, super::decals::DecalUpload::geometry_bytes),
-                );
             pending.incoming_peak = plan.peak(0);
             pending.incoming_resident = Some(plan.resident());
             pending.textures.begin_install_plan(plan.images);
