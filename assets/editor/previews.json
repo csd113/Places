@@ -1242,7 +1242,7 @@
   },
   "core:mannequin_black": {
     "path": "editor/previews/8005ec6629e40b6e797d9757.webp",
-    "sha256": "9f3927231a24d0b7e4f4f1d9a71d461ab8412599365e51513d97e2eeba6a7570",
+    "sha256": "d0eba1ea1d6e868e4793d26a7b01729f963af8b5bfa63d389721ca21d1f60365",
     "source": "entities/mannequin/model/mannequin.glb"
   },
   "core:metal_brass_01": {
@@ -2186,7 +2186,7 @@
   },
   "mannequin": {
     "path": "editor/previews/0e41c7d8c0dbe214604fe5b0.webp",
-    "sha256": "9f3927231a24d0b7e4f4f1d9a71d461ab8412599365e51513d97e2eeba6a7570",
+    "sha256": "d0eba1ea1d6e868e4793d26a7b01729f963af8b5bfa63d389721ca21d1f60365",
     "source": "entities/mannequin/model/mannequin.glb"
   },
   "outdoor:boundary_ridge": {
