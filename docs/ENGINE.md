@@ -85,6 +85,8 @@ The interaction report counts only work from that press during the call.
 A reset from any source still ends the frame. The first light change queues
 one click per press, even if another input or a simulation tick runs the action.
 The player and editor drain these positions with `take_switch_clicks`.
+Resetting to spawn preserves clicks from completed actions until that drain.
+Replacing the world or restoring a checkpoint discards them.
 
 The **collision** and **navigation** modules turn authored shapes and compiled
 records into movement queries. The game owns the player controller and feeds it
