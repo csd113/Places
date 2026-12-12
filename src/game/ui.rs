@@ -520,6 +520,7 @@ fn ui_signature(
     settings.developer_console.hash(&mut hasher);
     // The *effective* values: a startup override changes what the screen says.
     settings.vsync_enabled().hash(&mut hasher);
+    display.present_mode.hash(&mut hasher);
     settings.bloom_enabled().hash(&mut hasher);
     settings.anti_aliasing.hash(&mut hasher);
     settings.reflection_quality().hash(&mut hasher);
@@ -989,7 +990,7 @@ pub fn settings_rows(
 ) -> Vec<SettingsRow> {
     match page {
         SettingsPage::Root => root_rows(),
-        SettingsPage::Graphics => graphics_rows(settings, advanced_expanded, presentation),
+        SettingsPage::Graphics => graphics_rows(settings, display, advanced_expanded, presentation),
         SettingsPage::Display => display_rows(settings, display),
         SettingsPage::Audio => audio_rows(settings),
         SettingsPage::Controls => controls_rows(settings),
@@ -1054,6 +1055,7 @@ fn root_rows() -> Vec<SettingsRow> {
 /// strings are the player-facing labels, never an internal parameter.
 fn graphics_rows(
     settings: &Settings,
+    display: &DisplayStatus,
     advanced_expanded: bool,
     presentation: PresentationLocks,
 ) -> Vec<SettingsRow> {
@@ -1104,13 +1106,14 @@ fn graphics_rows(
         ),
         SettingsRowKind::Value(SettingsValue::Bloom),
     );
+    let vsync = match (settings.vsync_enabled(), display.present_mode) {
+        (false, Some(mode)) if mode != "Immediate" => format!("Off (using {mode})"),
+        (enabled, _) => on_off(enabled).to_owned(),
+    };
     push_row(
         &mut rows,
         "VSync",
-        selector_with_override(
-            on_off(settings.vsync_enabled()),
-            settings.vsync_overridden(),
-        ),
+        selector_with_override(&vsync, settings.vsync_overridden()),
         SettingsRowKind::Value(SettingsValue::Vsync),
     );
     push_row(

@@ -134,6 +134,11 @@ compatible Vulkan adapter during diagnostics. `PLACES_VERBOSE=1` reports the
 actual backend and PCI IDs. Ordinary rendering does not require ray queries.
 The compiler's optional GPU lighting transport uses a separate device.
 
+The renderer selects a supported present mode when VSync changes and configures
+the surface once with the latest physical drawable size before acquisition.
+Verbose configuration lines report that mode and the requested frame latency.
+The latency hint does not measure the actual number of queued frames.
+
 Native GPU pass timing records on demand for the performance overlay, explicit
 native traces, and benchmarks. Closing the last consumer stops issuing queries
 and resolving new samples. Already submitted work can retire asynchronously.

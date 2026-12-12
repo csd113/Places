@@ -376,12 +376,8 @@ impl Renderer {
         self.renderer.cancel_prepared_install();
     }
 
-    /// Applies the player's `VSync` preference and reports the interval in force.
-    ///
-    /// The renderer selects the supported presentation mode (Fifo/Immediate)
-    /// and reconfigures; returning the interval keeps the benchmark report
-    /// meaningful. Presentation is wgpu's surface configuration, not an SDL
-    /// swap interval, so no SDL handle is needed here.
+    /// Selects a supported presentation mode and returns its interval for the
+    /// benchmark. The surface is configured with the next drawable size.
     pub fn set_swap_interval(&mut self, want_vsync: bool) -> i32 {
         self.renderer.set_swap_interval(want_vsync)
     }
