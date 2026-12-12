@@ -20,7 +20,7 @@ License: Creative Commons Attribution 4.0 International
 https://creativecommons.org/licenses/by/4.0/
 
 Places selected model variants, fitted meshes to existing placements and
-collision dimensions, normalized PNG textures and material response, and
+collision dimensions, normalized textures and material response, and
 retained existing switch motion, shelf heights and signage or screen art
 where needed for compatibility.
 
@@ -34,7 +34,7 @@ Adapted GLBs: assets/environments/backrooms/props/fluorescent_surface_passive.gl
 
 Lowpoly Wall Clock by AspectStudios (https://sketchfab.com/AspectStudio)
 Source: https://sketchfab.com/3d-models/lowpoly-wall-clock-4f302dd158cc492cbf4fa2c2eacf3331
-Retained prior-source PNGs: assets/environments/backrooms/props/wall_clock_institutional_sketchfab_01.png
+Prior source artwork: assets/environments/backrooms/props/wall_clock_institutional_sketchfab_01.webp
 
 School wall mount speaker by Zixel (https://sketchfab.com/Zixel_3d)
 Source: https://sketchfab.com/3d-models/school-wall-mount-speaker-170610808bad49a2b202a0284f1e6111
@@ -42,7 +42,7 @@ Adapted GLBs: assets/environments/backrooms/props/wall_speaker_institutional.glb
 
 Old CRT TV - PSX/PS1 Style Low Poly by Potato Head (https://sketchfab.com/potato_head)
 Source: https://sketchfab.com/3d-models/old-crt-tv-psxps1-style-low-poly-159d1c197c014bb183ffa66bda09a992
-Prior CRT source sheets: assets/environments/home/props/crt_tv_sketchfab_02.png, assets/shared/props/tv_sketchfab_01.png. The fitted screen retains Places artwork.
+Prior CRT source sheets: assets/environments/home/props/crt_tv_sketchfab_02.webp, assets/shared/props/tv_sketchfab_01.webp. The fitted screen retains Places artwork.
 
 Simple Light Switch by BillieBones (https://sketchfab.com/BillieBones)
 Source: https://sketchfab.com/3d-models/simple-light-switch-32d02fa06d474f4db5a433aa134be612
@@ -54,7 +54,7 @@ Adapted GLBs: assets/environments/janitor_closet/models/cardboard_supply_box.glb
 
 Low Poly Metal Shelf - Game Ready by Rashad Ibrahimli (https://sketchfab.com/rashad-ibrahimli)
 Source: https://sketchfab.com/3d-models/low-poly-metal-shelf-game-ready-3d5b26f0f6b8498c92ebde021b0c117e
-Retained prior-source PNGs: assets/environments/janitor_closet/models/metal_storage_rack_sketchfab_*.png
+Prior source artwork: assets/environments/janitor_closet/models/metal_storage_rack_sketchfab_*.webp
 
 Wet Floor Sign by louis-muir (https://sketchfab.com/louir-muir)
 Source: https://sketchfab.com/3d-models/wet-floor-sign-d340f904c4684645a4e5282b5fbe963b
@@ -62,11 +62,11 @@ Adapted GLBs: assets/environments/janitor_closet/models/wet_floor_sign.glb
 
 Industrial Bulkhead Wall Lamp Lowpoly by iwanPlays (https://sketchfab.com/iwanPlays)
 Source: https://sketchfab.com/3d-models/industrial-bulkhead-wall-lamp-lowpoly-4c50439bcbc247629fe2194862d7acc9
-Retained prior-source PNGs: assets/environments/maintenance/props/warm_bulkhead_sketchfab_*.png
+Prior source artwork: assets/environments/maintenance/props/warm_bulkhead_sketchfab_*.webp
 
 Low-Poly Takeaway Coffee Cup by PickledCactusAlan (https://sketchfab.com/PickledCactusAlan)
 Source: https://sketchfab.com/3d-models/low-poly-takeaway-coffee-cup-9c6836087036459b98a1b978d02c2e00
-Retained prior-source PNGs: assets/environments/mall/props/takeaway_coffee_cup_sketchfab_*.png
+Prior source artwork: assets/environments/mall/props/takeaway_coffee_cup_sketchfab_*.webp
 
 PSX Office Chair by emnix (https://sketchfab.com/emnix)
 Source: https://sketchfab.com/3d-models/psx-office-chair-715256fa219e46ef9e793f2a06f04904
@@ -74,11 +74,11 @@ Used for the Office chair in earlier Places builds.
 
 PSX-Style Cork Board, Notes, Polaroids & Pins by Icevanilla (https://sketchfab.com/vanillao03)
 Source: https://sketchfab.com/3d-models/psx-style-cork-board-notes-polaroids-pins-92c8eed11d404a01b0ca2237919c79c6
-Retained prior-source PNG: assets/environments/office/props/office_noticeboard_sketchfab_01.png
+Prior source artwork: assets/environments/office/props/office_noticeboard_sketchfab_01.webp
 
 Low Poly Exit Sign – Emergency Light 3D Model by KenVeel (https://sketchfab.com/KenVeel)
 Source: https://sketchfab.com/3d-models/low-poly-exit-sign-emergency-light-3d-model-fdbada9b16c4448c9fc6377a8e6b271d
-Retained prior-source PNGs: assets/shared/props/exit_sign_sketchfab_*.png
+Prior source artwork: assets/shared/props/exit_sign_sketchfab_*.webp
 
 ========================================================================
 Text ID: 861399f8c21c042b
@@ -8187,89 +8187,89 @@ https://polyhaven.com/a/wooden_bookshelf_worn
 Adapted GLB: assets/shared/props/bookshelf.glb
 
 Places retinted the albedos, preserved the authored grout and tile layout,
-and stored each final square repeating albedo as a PNG.
+and stored each final square repeating albedo as WebP.
 
 Carpet016 by ambientCG
 https://ambientcg.com/a/Carpet016
-Adapted PNGs:
-  assets/environments/home/textures/floors/carpet_cream_01.png
-  assets/environments/office/textures/floors/carpet_beige_01.png (4K source, fitted to the established Office palette)
+Adapted WebP:
+  assets/environments/home/textures/floors/carpet_cream_01.webp
+  assets/environments/office/textures/floors/carpet_beige_01.webp (fitted to the established Office palette)
 
 WoodFloor051 by ambientCG
 https://ambientcg.com/a/WoodFloor051
-Adapted PNGs:
-  assets/environments/home/textures/floors/hardwood_oak_01.png
+Adapted WebP:
+  assets/environments/home/textures/floors/hardwood_oak_01.webp
 
 PaintedPlaster017 by ambientCG
 https://ambientcg.com/a/PaintedPlaster017
-Adapted PNGs:
-  assets/environments/home/textures/walls/wall_paint_blue_01.png
-  assets/environments/home/textures/walls/wall_paint_offwhite_01.png
-  assets/environments/home/textures/walls/wall_paint_warm_01.png
-  assets/environments/pool/textures/ceilings/pool_ceiling_01.png
+Adapted WebP:
+  assets/environments/home/textures/walls/wall_paint_blue_01.webp
+  assets/environments/home/textures/walls/wall_paint_offwhite_01.webp
+  assets/environments/home/textures/walls/wall_paint_warm_01.webp
+  assets/environments/pool/textures/ceilings/pool_ceiling_01.webp
 Pool ceiling uses a native crop of the 8K color with the existing panel grid.
 Native-resolution colour detail from clean 8K source areas, fitted to the
 existing Home paint and trim profiles:
-  assets/environments/home/textures/ceilings/ceiling_plaster_01.png
-  assets/environments/home/textures/walls/baseboard_white_01.png
+  assets/environments/home/textures/ceilings/ceiling_plaster_01.webp
+  assets/environments/home/textures/walls/baseboard_white_01.webp
 
 Tiles043 by ambientCG
 https://ambientcg.com/a/Tiles043
-Adapted 4096 x 4096 color PNG (fitted to the deck repeat, authoring reserve only):
-  assets/environments/pool/textures/floors/pool_tile_deck_tiles043_speckled_4k_master.png
+Adapted 2048 x 2048 color WebP (fitted to the deck repeat, authoring reserve only):
+  assets/environments/pool/textures/floors/pool_tile_deck_tiles043_speckled_2k_master.webp
 
 Interior Tiles by Charlotte Baglioni (Poly Haven)
 https://polyhaven.com/a/interior_tiles
 Fitted from the native 16K diffuse for the original 10 x 10, 1.5 m deck
-repeat. The same 4096 x 4096 colour sheet serves dry and wet materials.
-  assets/environments/pool/textures/floors/pool_tile_deck_01.png
+repeat. The same 2048 x 2048 colour sheet serves dry and wet materials.
+  assets/environments/pool/textures/floors/pool_tile_deck_01.webp
 
 Tiles133A by ambientCG
 https://ambientcg.com/a/Tiles133A
-Adapted 4096 x 4096 color PNG (10 x 10 tile crop from the 8K source):
-  assets/environments/pool/textures/walls/pool_tile_wall_01.png (graded to match the original wall)
+Adapted 2048 x 2048 color WebP (10 x 10 tile crop from the 8K source):
+  assets/environments/pool/textures/walls/pool_tile_wall_01.webp (graded to match the original wall)
 
 Tiles107 by ambientCG
 https://ambientcg.com/a/Tiles107
-Adapted 4096 x 4096 color PNG (5 x 5 tile crop from the 8K source):
-  assets/environments/pool/textures/floors/pool_coping_01.png
+Adapted 2048 x 2048 color WebP (5 x 5 tile crop from the 8K source):
+  assets/environments/pool/textures/floors/pool_coping_01.webp
 
 Tiles132A by ambientCG
 https://ambientcg.com/a/Tiles132A
-Adapted 4096 x 4096 color PNG (fitted to the existing basin tile repeat):
-  assets/environments/pool/textures/floors/pool_tile_basin_01.png
+Adapted 2048 x 2048 color WebP (fitted to the existing basin tile repeat):
+  assets/environments/pool/textures/floors/pool_tile_basin_01.webp
 
 Metal033 by ambientCG
 https://ambientcg.com/a/Metal033
-Adapted native 4096 x 4096 colour PNG, palette-matched to the existing metal.
+Adapted 2048 x 2048 colour WebP, palette-matched to the existing metal.
 The original shared normal map is unchanged.
-  assets/environments/pool/textures/walls/pool_metal_01.png
+  assets/environments/pool/textures/walls/pool_metal_01.webp
 
 Terrazzo005 by ambientCG
 https://ambientcg.com/a/Terrazzo005
-Adapted PNGs:
-  assets/environments/mall/textures/floors/terrazzo_warm_01.png
+Adapted WebP:
+  assets/environments/mall/textures/floors/terrazzo_warm_01.webp
 
 Asphalt031 by ambientCG
 https://ambientcg.com/a/Asphalt031
-Adapted PNGs:
-  assets/environments/outdoor/textures/floors/showcase_asphalt_01.png
+Adapted WebP:
+  assets/environments/outdoor/textures/floors/showcase_asphalt_01.webp
 
 Concrete Floor 03 by Matterfield (photography) and Rob Tuytel (processing)
 https://polyhaven.com/a/concrete_floor_03
-Adapted PNGs:
-  assets/environments/maintenance/textures/floors/concrete_floor_01.png
+Adapted WebP:
+  assets/environments/maintenance/textures/floors/concrete_floor_01.webp
 
 ========================================================================
 Places 0.15.0 environment refresh - original Places surface artwork
 
-The following 4096 x 4096 colour sheets are newly authored for Places
-at native resolution from the existing visual designs. They do not
+The following 2048 x 2048 colour sheets use original Places artwork
+resampled from the existing visual designs. They do not
 contain third-party texture imagery. The wallpaper is also the shared
 source for its trim and other catalogue material variants.
-  assets/environments/home/textures/floors/hardwood_oak_warm_01.png
-  assets/environments/office/textures/walls/wallpaper_yellow_01.png
-  assets/environments/office/textures/walls/wallpaper_stained_01.png (original Places paper and hand-traced tide line and drips)
+  assets/environments/home/textures/floors/hardwood_oak_warm_01.webp
+  assets/environments/office/textures/walls/wallpaper_yellow_01.webp
+  assets/environments/office/textures/walls/wallpaper_stained_01.webp (original Places paper and hand-traced tide line and drips)
 
 ========================================================================
 Places 0.15.0 environment refresh - Office shared model colour atlas
@@ -8283,9 +8283,9 @@ https://ambientcg.com/a/Plastic010
 Metal033 by ambientCG
 https://ambientcg.com/a/Metal033
 Wood, plastic and metal colour detail was fitted and palette-matched to
-the existing office_materials.png layout at 4096 x 4096 for cabinet, desk,
+the existing office_materials.webp layout at 2048 x 2048 for cabinet, desk,
 office_filing_cabinet_tall, office_fluorescent_panel, office_reception_desk
-and water_cooler. The same PNG is embedded in all six models. Other GLB
+and water_cooler. The same WebP is embedded in all six models. Other GLB
 image data, material values, UVs, and geometry were retained.
 
 ========================================================================
@@ -8297,19 +8297,19 @@ Office Chair by crow (https://sketchfab.com/crow.bite)
 Source: https://sketchfab.com/3d-models/office-chair-5cd859cd7b9a430db0195af2ba89949b
 Places fitted the seated pose, repaired and reduced the mesh, and darkened the albedo.
 Adapted GLB: assets/environments/office/props/chair.glb
-Adapted PNG: assets/environments/office/props/chair.png
+Adapted WebP: assets/environments/office/props/chair.webp
 
 Corkboard by Sousinho
 Source: https://sketchfab.com/3d-models/corkboard-1e5469eaf8b54337aacfc42a713b3a98
 Places fitted the wall mount, reduced pin meshes and added its own Office notices.
 Adapted GLB: assets/environments/office/props/office_noticeboard.glb
-Adapted PNG: assets/environments/office/props/office_noticeboard_sf_albedo.png
+Adapted WebP: assets/environments/office/props/office_noticeboard_sf_albedo.webp
 
 Aged Plastic Garden Chair by Nikoleta.Zhecheva
 Source: https://sketchfab.com/3d-models/aged-plastic-garden-chair-4a92b3b9964c446cb5ec9eff053d830c
 Places fitted the floor contact and seat height and softened the albedo weathering.
 Adapted GLB: assets/environments/pool/props/pool_chair.glb
-Adapted PNG: assets/environments/pool/props/pool_chair_sf_albedo.png
+Adapted WebP: assets/environments/pool/props/pool_chair_sf_albedo.webp
 
 Cofee Mug by MahdeyRabee
 Source: https://sketchfab.com/3d-models/cofee-mug-856c8e743e11439ebcb8e5da55b8fc73
@@ -8327,14 +8327,14 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-The separate model basin atlas uses direct native 4096 x 4096 ceramic
+The separate model basin atlas uses resampled ceramic
 face detail in the original 16 x 16 grid and original blue/grout palette.
 Both models embed the same image bytes; desktop staging stores them once.
-  assets/environments/pool/props/pool_tub_tiles.png
+  assets/environments/pool/props/pool_tub_tiles.webp
   assets/environments/pool/props/pool_basin_tile_module.glb
   assets/environments/pool/props/pool_entry_steps.glb
 
-Pool shared model atlas (assets/environments/pool/props/pool_materials.png)
+Pool shared model atlas (assets/environments/pool/props/pool_materials.webp)
 Places original atlas layout, palettes, brush lines, and fitted tile grout.
 CC0 detail crops from the Pool sources cited above, plus ambientCG Plastic010
 (resin), Fabric030 (cloth), Rubber001 (rubber and dark), and PaintedPlaster017
@@ -8345,30 +8345,31 @@ https://ambientcg.com/a/Rubber001
 
 Separate Pool bench surface: native Plastic010 colour detail, fitted in place
 to the original charcoal palette and ten slat divisions.
-  assets/environments/pool/props/pool_bench_charcoal.png
+  assets/environments/pool/props/pool_bench_charcoal.webp
 The potted plant retains its original leaf silhouette, UVs and two greens;
-the vein lines are original vector artwork rasterized at native resolution.
-  assets/environments/pool/props/pool_pointed_leaves.png
+the vein lines use original Places vector artwork.
+  assets/environments/pool/props/pool_pointed_leaves.webp
 
-Native 4096 x 4096 clean diffuse from Poly Haven, embedded unchanged.
-  assets/environments/pool/props/rubber_duck_ph_albedo.png
+Poly Haven clean diffuse fitted to the model. The separate 16-bit
+source remains in rubber_duck_ph_albedo.png.
+  assets/environments/pool/props/rubber_duck_ph_albedo.webp
 
 The Pool water colour sheet is original periodic optical artwork, evaluated
-directly at 4096 x 4096 from crossing wave folds. The 2 m repeat and opaque
+from crossing wave folds. The 2 m repeat and opaque
 source alpha are retained. The separate runtime caustic mask is untouched.
-  assets/environments/pool/textures/water/pool_water_01.png
+  assets/environments/pool/textures/water/pool_water_01.webp
 
 Tiles132A by ambientCG (Pool waterline fit)
 https://ambientcg.com/a/Tiles132A
-The 4096 x 4096 waterline uses overlapping 1:1 face crops from the
-publisher's native 4K colour sheet. The original pale-blue palette and
+The 2048 x 2048 waterline uses overlapping 1:1 face crops from the
+publisher's colour sheet. The original pale-blue palette and
 10 x 10 cells per metre are retained with a reconstructed narrow grout.
-  assets/environments/pool/textures/walls/pool_band_01.png
+  assets/environments/pool/textures/walls/pool_band_01.webp
 
-  assets/environments/home/textures/walls/wallpaper_offwhite_01.png
-  assets/environments/home/textures/ceilings/ceiling_warm_01.png
+  assets/environments/home/textures/walls/wallpaper_offwhite_01.webp
+  assets/environments/home/textures/ceilings/ceiling_warm_01.webp
 
-Warm wall paint uses native 4096 x 4096 detail from the 8K colour source,
+Warm wall paint uses fitted detail from the 8K colour source,
 with the original warm palette, finish, physical repeat, and seamless edges.
 
 Places 0.15.0 environment refresh - Home walnut floor
@@ -8378,8 +8379,8 @@ https://creativecommons.org/publicdomain/zero/1.0/
 Wood Table 001 by Dimitrios Savva (photography) and Rico Cilliers (processing)
 https://polyhaven.com/a/wood_table_001
 Native photograph grain, rotated to the existing boards and colour-fitted
-at 4096 x 4096. The 1.2 m repeat and the original plank joints are retained.
-  assets/environments/home/textures/floors/hardwood_walnut_02.png
+at 2048 x 2048. The 1.2 m repeat and the original plank joints are retained.
+  assets/environments/home/textures/floors/hardwood_walnut_02.webp
 
 ========================================================================
 
@@ -8390,9 +8391,9 @@ https://creativecommons.org/publicdomain/zero/1.0/
 
 PaintedPlaster017 by ambientCG
 https://ambientcg.com/a/PaintedPlaster017
-Native 8K photographic detail fitted at 4096 x 4096 to the existing
+Native 8K photographic detail fitted at 2048 x 2048 to the existing
 paint palette and material repeat.
-  assets/environments/home/textures/doors/door_white_01.png
+  assets/environments/home/textures/doors/door_white_01.webp
 
 Places 0.15.0 environment refresh - Home light oak
 License: Creative Commons CC0 1.0 Universal
@@ -8401,8 +8402,8 @@ https://creativecommons.org/publicdomain/zero/1.0/
 Wood Table 001 by Dimitrios Savva (photography) and Rico Cilliers (processing)
 https://polyhaven.com/a/wood_table_001
 Photographed 8K grain adapted to the existing light-oak board pattern at
-4096 x 4096. The 1.6 m repeat, colors, seams and material remain unchanged.
-  assets/environments/home/textures/floors/hardwood_oak_01.png
+2048 x 2048. The 1.6 m repeat, colors, seams and material remain unchanged.
+  assets/environments/home/textures/floors/hardwood_oak_01.webp
 
 ========================================================================
 
@@ -8414,9 +8415,9 @@ https://creativecommons.org/publicdomain/zero/1.0/
 PaintedPlaster017 by ambientCG
 https://ambientcg.com/a/PaintedPlaster017
 Native photograph colour detail for the paper finish; the original
-staggered sprig motif was redrawn from its measured layout at 4096 x 4096.
+staggered sprig motif was redrawn from its measured layout and fitted to 2048 x 2048.
 The colours, metre repeat and shared asset ID are retained.
-  assets/environments/home/textures/walls/wallpaper_pattern_01.png
+  assets/environments/home/textures/walls/wallpaper_pattern_01.webp
 
 ========================================================================
 Places 0.15.0 environment refresh - Home model tabletop colour artwork
@@ -8426,7 +8427,7 @@ https://creativecommons.org/publicdomain/zero/1.0/
 Wood Table 001, photography by Dimitrios Savva and processing by Rico Cilliers
 https://polyhaven.com/a/wood_table_001
 8K source colour grain was fitted and palette-matched to the original UV
-regions of the 4096 x 4096 coffee_table and dining_table atlases.
+regions of the 2048 x 2048 coffee_table and dining_table atlases.
 
 Places 0.15.0 environment refresh - Home kettle
 License: Creative Commons CC0 1.0 Universal
@@ -8436,19 +8437,19 @@ Metal033 and Plastic004 by ambientCG
 https://ambientcg.com/a/Metal033
 https://ambientcg.com/a/Plastic004
 Native source detail fitted to the original metal and handle regions of
-the 4096-square kettle atlas. Material response and UVs are unchanged.
+the 2048-square kettle atlas. Material response and UVs are unchanged.
 
 ========================================================================
 
-  assets/environments/home/textures/ceilings/ceiling_plaster_warm_01.png (native 8K detail crop, fitted to the existing warm finish)
+  assets/environments/home/textures/ceilings/ceiling_plaster_warm_01.webp (native 8K detail crop, fitted to the existing warm finish)
 The separate Home backsplash uses a native 8K diffuse crop for the
 ceramic detail. Places rebuilt the same 8 x 8 grid on its 1.2 m repeat.
-  assets/environments/home/textures/walls/backsplash_01.png
+  assets/environments/home/textures/walls/backsplash_01.webp
 
-Native 4096 x 4096 publisher diffuse for the cabinet, encoded as RGB8 to
-match the engine decoder without resampling.
-  assets/environments/home/props/crt_tv_ph_albedo.png
-The existing separate Places screen image remains unchanged.
+Publisher diffuse for the cabinet, resampled for the 2K atlas to
+match the original UVs.
+  assets/environments/home/props/crt_tv_ph_albedo.webp
+The separate screen retains the existing Places artwork.
 
 Places 0.15.0 Home prop albedo sources - Creative Commons CC0 1.0
 https://creativecommons.org/publicdomain/zero/1.0/
@@ -8459,16 +8460,16 @@ the existing UV regions and stock wood-toned palette remain intact.
 https://polyhaven.com/a/wood_table_001
   assets/environments/home/props/dining_chair_refined.glb
   assets/environments/home/props/tv_console.glb
-  assets/environments/home/props/tv_console.png
+  assets/environments/home/props/tv_console.webp
 
-Plastic010 and Metal033 by ambientCG. Native 4K surface detail crops
+Plastic010 and Metal033 by ambientCG. Original surface detail crops
 were fitted to the original painted, plastic and metal atlas regions.
 https://ambientcg.com/view?id=Plastic010
 https://ambientcg.com/view?id=Metal033
   assets/environments/home/props/cabinet_wall.glb
-  assets/environments/home/props/cabinet_wall.png
+  assets/environments/home/props/cabinet_wall.webp
   assets/environments/home/props/toaster.glb
-  assets/environments/home/props/toaster.png
+  assets/environments/home/props/toaster.webp
 
 ========================================================================
 
@@ -8479,11 +8480,11 @@ https://creativecommons.org/publicdomain/zero/1.0/
 Wood Table 001, photography by Dimitrios Savva and processing by Rico Cilliers
 https://polyhaven.com/a/wood_table_001
 Grain from the 8K colour source was oriented and palette-matched for the
-seamless 4096 x 4096 baseboard_wood_01 and threshold_wood_01 PNGs.
+seamless 2048 x 2048 baseboard_wood_01 and threshold_wood_01 WebP sheets.
 
 Plastic010 by ambientCG
 https://ambientcg.com/a/Plastic010
-The native 4K colour texture supplied matte detail for the original
+The colour texture supplied matte detail for the original
 door_casing and outlet atlases. UVs, materials and geometry are unchanged.
 
 ========================================================================
@@ -8497,7 +8498,7 @@ https://ambientcg.com/a/Metal033
 Plastic010 by ambientCG
 https://ambientcg.com/a/Plastic010
 Native source colour detail fitted to the existing Home sink and stove
-UV regions at 4096 x 4096, retaining their original enamel-versus-metal
+UV regions at 2048 x 2048, retaining their original enamel-versus-metal
 palette, padding, and material response.
 
 ========================================================================
@@ -8516,70 +8517,70 @@ book stack without new titles, UV changes or graphic marks.
 
 Plastic010 by ambientCG (CC0 1.0)
 https://ambientcg.com/a/Plastic010
-Native 4096 x 4096 diffuse detail fitted to the original switch body and
+Diffuse detail fitted to the original switch body and
 face atlas regions. Original markings, palette, alpha and material bindings
 are retained. The original Simple Light Switch attribution remains above.
-  assets/environments/home/props/wall_switch.png
-  assets/environments/home/props/wall_switch_sketchfab_01.png
-  assets/environments/home/props/wall_switch_sketchfab_02.png
+  assets/environments/home/props/wall_switch.webp
+  assets/environments/home/props/wall_switch_sketchfab_01.webp
+  assets/environments/home/props/wall_switch_sketchfab_02.webp
   assets/environments/home/props/wall_switch.glb
   assets/environments/home/props/wall_switch_house.glb
 
 Wood Table 001 by Poly Haven (CC0 1.0)
 https://polyhaven.com/a/wood_table_001
-4096 x 4096 fitted wood color detail for the landscape frame trim and for
+2048 x 2048 fitted wood color detail for the landscape frame trim and for
 the exact shared dining-chair atlas. The existing landscape artwork and cream
 mount are retained. The refined chair reuses its previously reviewed image.
-  assets/environments/home/props/landscape_frame.png
-  assets/environments/home/props/dining_chair.png
+  assets/environments/home/props/landscape_frame.webp
+  assets/environments/home/props/dining_chair.webp
 
 Interior Tiles by Poly Haven (CC0 1.0)
 https://polyhaven.com/a/interior_tiles
 Native glaze detail sampled inside one tile face of the 8K diffuse,
 without grout or its tile layout. The original ceramic colors are retained.
-  assets/environments/home/props/bowl.png
-  assets/environments/home/props/plate.png
-  assets/environments/home/props/plant_table.png (pot only)
+  assets/environments/home/props/bowl.webp
+  assets/environments/home/props/plate.webp
+  assets/environments/home/props/plant_table.webp (pot only)
 
 LeafSet024 by ambientCG (CC0 1.0)
 https://ambientcg.com/a/LeafSet024
 Photographed leaf detail fitted to the existing plant foliage and UVs.
-  assets/environments/home/props/plant_table.png (foliage only)
+  assets/environments/home/props/plant_table.webp (foliage only)
 
 Metal033 by ambientCG (CC0 1.0)
 https://ambientcg.com/a/Metal033
-4096 x 4096 fitted color detail; no change to model material settings.
+2048 x 2048 fitted color detail; no change to model material settings.
 The cutlery's dark handles and rivet designs are retained.
-  assets/environments/home/props/fork.png
-  assets/environments/home/props/knife.png
-  assets/environments/home/props/spoon.png
-  assets/environments/home/props/frying_pan_seasoned_iron.png
-  assets/environments/home/props/stock_pot_brushed_steel.png
+  assets/environments/home/props/fork.webp
+  assets/environments/home/props/knife.webp
+  assets/environments/home/props/spoon.webp
+  assets/environments/home/props/frying_pan_seasoned_iron.webp
+  assets/environments/home/props/stock_pot_brushed_steel.webp
 
 Plastic010 by ambientCG (CC0 1.0)
 https://ambientcg.com/a/Plastic010
-4096 x 4096 fitted diffuse detail retaining the kitchen bin's cream finish.
-  assets/environments/home/props/kitchen_bin.png
+2048 x 2048 fitted diffuse detail retaining the kitchen bin's cream finish.
+  assets/environments/home/props/kitchen_bin.webp
 
 Metal033 by ambientCG (CC0 1.0)
 https://ambientcg.com/view?id=Metal033
-Native 4096 x 4096 fitted diffuse detail for the shared tinplate.
-Both consumers keep the exact original Pantry Tomatoes label PNG.
-  assets/environments/home/props/food_can_tinplate.png
+Fitted diffuse detail for the shared tinplate.
+Both consumers use the same Pantry Tomatoes label artwork.
+  assets/environments/home/props/food_can_tinplate.webp
 
 Places 0.15.0 Office prop albedo sources - Creative Commons CC0 1.0
 https://creativecommons.org/publicdomain/zero/1.0/
 
-Metal033 and Plastic010 by ambientCG. Native 4K diffuse detail was
+Metal033 and Plastic010 by ambientCG. Original diffuse detail was
 fitted to the existing brushed-metal and molded-plastic finishes.
 Places redrew the copier's existing screen, keys, paper graphic, vents
-and trim at native scale; the original region layout is unchanged.
+and trim with the original region layout.
 https://ambientcg.com/view?id=Metal033
 https://ambientcg.com/view?id=Plastic010
   assets/environments/office/props/office_wastebasket.glb
-  assets/environments/office/props/office_wastebasket.png
+  assets/environments/office/props/office_wastebasket.webp
   assets/environments/office/props/office_photocopier.glb
-  assets/environments/office/props/office_photocopier.png
+  assets/environments/office/props/office_photocopier.webp
 
 ========================================================================
 
@@ -8587,11 +8588,11 @@ Office chair and snack machine textures — native-detail pass
 The original chair asset credit below still applies. Fabric030, Plastic010
 and Metal033 supply native upholstery, plastic and hardware detail, fitted
 to the original chair UV islands, colours and wear.
-  assets/environments/office/props/chair.png
+  assets/environments/office/props/chair.webp
 The snack machine uses Metal033 and Plastic010 for the body materials and
 native Paper002 crops for the wrappers. All eight Places prints were traced,
 including their original words, marks, keylines and crimp strips.
-  assets/environments/office/props/snack_materials.png
+  assets/environments/office/props/snack_materials.webp
 CC0 1.0 source textures by ambientCG:
   https://ambientcg.com/a/Fabric030
   https://ambientcg.com/a/Plastic010
@@ -8600,25 +8601,25 @@ CC0 1.0 source textures by ambientCG:
 
 Used as native diffuse detail for the Office drinks machine painted metal,
 steel and dark interior regions. Existing wear locations and colours retained.
-  assets/environments/office/props/drinks_materials.png
+  assets/environments/office/props/drinks_materials.webp
 Plastic010 by ambientCG (CC0 1.0)
 https://ambientcg.com/a/Plastic010
-Mapped at native resolution to preserve the dark gasket finish in the same
-drinks machine atlas. Its separate illustrated and emissive fascia is unchanged.
-  assets/environments/office/props/drinks_materials.png
+Fitted to preserve the dark gasket finish in the same
+drinks machine atlas. The separate fascia retains its illustration and emission.
+  assets/environments/office/props/drinks_materials.webp
 
 Cork003 by ambientCG (CC0 1.0)
 https://ambientcg.com/a/Cork003
 Native cork detail fitted only to the noticeboard cork UV area. The
 previously reviewed cork image is retained byte-for-byte.
-  assets/environments/office/props/office_noticeboard_sf_albedo.png
+  assets/environments/office/props/office_noticeboard_sf_albedo.webp
 
 Paper002 by ambientCG (CC0 1.0)
 https://ambientcg.com/a/Paper002
 Native source crops fitted to the five existing notices. Places reauthored
-the pins, paper edges, headings and rule lines at 4096 x 4096 without moving
+the pins, paper edges, headings and rule lines at 2048 x 2048 without moving
 the notices or changing the cork.
-  assets/environments/office/props/office_noticeboard.png
+  assets/environments/office/props/office_noticeboard.webp
 
 ========================================================================
 Places environment refresh - Home and Arcade shared ceramic floor
@@ -8630,7 +8631,7 @@ https://polyhaven.com/a/interior_tiles
 Native tile-face detail cropped from the verified 8K colour source and
 fitted to the existing four-by-four layout, colours and 1.2 m repeat.
 The existing grout positions are unchanged.
-  assets/environments/home/textures/floors/tile_home_01.png
+  assets/environments/home/textures/floors/tile_home_01.webp
 
 ========================================================================
 Places environment refresh - Home white ceiling
@@ -8639,9 +8640,9 @@ https://creativecommons.org/publicdomain/zero/1.0/
 
 PaintedPlaster017 by ambientCG
 https://ambientcg.com/a/PaintedPlaster017
-Native 8K photographic detail fitted at 4096 x 4096 to each existing
+Native 8K photographic detail fitted at 2048 x 2048 to each existing
 paint palette and material repeat.
-  assets/environments/home/textures/ceilings/ceiling_white_01.png
+  assets/environments/home/textures/ceilings/ceiling_white_01.webp
 
 ========================================================================
 Places environment refresh - Home shared cream carpet
@@ -8650,15 +8651,15 @@ https://creativecommons.org/publicdomain/zero/1.0/
 
 Carpet016 by ambientCG
 https://ambientcg.com/a/Carpet016
-The complete native 4K colour sheet is fitted to the palette of the
+The complete colour sheet is fitted to the palette of the
 existing cream carpet. The original 2 m repeat is preserved.
-  assets/environments/home/textures/floors/carpet_cream_01.png
+  assets/environments/home/textures/floors/carpet_cream_01.webp
 
 Places environment refresh - Office stained acoustic ceiling
 ------------------------------------------------------------
 PaintedPlaster017 by ambientCG (CC0 1.0)
 https://ambientcg.com/a/PaintedPlaster017
-  assets/environments/office/textures/ceilings/ceiling_stained_01.png
-A native 4096 x 4096 colour crop from the publisher's 8K photogrammetry
+  assets/environments/office/textures/ceilings/ceiling_stained_01.webp
+A 2048 x 2048 colour crop from the publisher's 8K photogrammetry
 supplies the surface detail. The existing Places two-by-two rail profiles
 and low-frequency stain shapes and colour are retained in the fitted sheet.
