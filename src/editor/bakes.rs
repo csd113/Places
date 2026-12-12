@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     engine::{lighting::transport::rtx_bake::BACKEND_ENV, paths, render::Vertex},
-    map_compiler::VerifyReport,
+    map_compiler::{BuildReport, VerifyReport},
 };
 use std::{
     ffi::OsStr,
@@ -35,17 +35,17 @@ const MAX_PREFERENCES_BYTES: u64 = 16_384;
 pub(super) struct Preferences {
     use_gpu_for_lighting_bakes: bool,
     #[serde(skip)]
-    inherited_cpu: bool,
-    #[serde(skip)]
     inherited_backend: bool,
+    #[serde(skip)]
+    saved: bool,
 }
 
 impl Default for Preferences {
     fn default() -> Self {
         Self {
             use_gpu_for_lighting_bakes: true,
-            inherited_cpu: false,
             inherited_backend: false,
+            saved: false,
         }
     }
 }
@@ -66,7 +66,7 @@ impl Preferences {
     }
 
     pub fn configure(self, command: &mut Command) {
-        if !self.use_gpu_for_lighting_bakes || self.inherited_cpu {
+        if !self.use_gpu_for_lighting_bakes {
             let _configured = command.env(BACKEND_ENV, "cpu");
         } else if !self.inherited_backend {
             let _configured = command.env(BACKEND_ENV, "auto");
@@ -74,8 +74,25 @@ impl Preferences {
         // With GPU enabled, inherit an explicitly selected backend verbatim.
     }
 
-    fn with_inherited(mut self, backend: Option<&OsStr>) -> Self {
-        self.inherited_cpu = backend == Some(OsStr::new("cpu"));
+    pub(super) fn selection(self) -> String {
+        if !self.use_gpu_for_lighting_bakes {
+            return "Full CPU / editor setting".into();
+        }
+        let backend = crate::map_compiler::configured_bake_backend().map_or(
+            "unavailable",
+            crate::engine::lighting::transport::rtx_bake::BakeBackend::label,
+        );
+        let source = if self.inherited_backend {
+            "env"
+        } else if self.saved {
+            "editor setting"
+        } else {
+            "default"
+        };
+        format!("Full {backend} / {source}")
+    }
+
+    const fn with_inherited(mut self, backend: Option<&OsStr>) -> Self {
         self.inherited_backend = backend.is_some();
         self
     }
@@ -95,12 +112,16 @@ impl Preferences {
         if u64::try_from(bytes_read).unwrap_or(u64::MAX) > MAX_PREFERENCES_BYTES {
             return Err("Editor settings file is too large".into());
         }
-        serde_json::from_slice(&bytes).map_err(|error| format!("Invalid editor settings: {error}"))
+        let mut preferences: Self = serde_json::from_slice(&bytes)
+            .map_err(|error| format!("Invalid editor settings: {error}"))?;
+        preferences.saved = true;
+        Ok(preferences)
     }
 
     fn toggle_at(&mut self, path: &Path) -> Result<(), String> {
         let updated = Self {
             use_gpu_for_lighting_bakes: !self.use_gpu_for_lighting_bakes,
+            saved: true,
             ..*self
         };
         let bytes = serde_json::to_vec_pretty(&updated).map_err(|error| error.to_string())?;
@@ -131,6 +152,7 @@ struct Update {
 
 #[derive(Default)]
 pub(super) struct Planner {
+    pub last_members: std::collections::BTreeMap<String, &'static str>,
     pub rows: Vec<(String, Result<VerifyReport, String>)>,
     receiver: Option<mpsc::Receiver<Update>>,
     cancel: Arc<AtomicBool>,
@@ -139,6 +161,30 @@ pub(super) struct Planner {
     pub page: usize,
 }
 impl Planner {
+    pub fn lighting_summary(&mut self, report: &BuildReport) -> String {
+        if report.project_full_lighting.is_empty() {
+            return report
+                .full_bake_backend()
+                .map_or_else(String::new, |backend| {
+                    format!("Full lighting ({}). ", backend.label())
+                });
+        }
+        self.last_members.clear();
+        let mut counts = std::collections::BTreeMap::new();
+        for member in &report.project_full_lighting {
+            let label = member.backend.label();
+            let _previous = self.last_members.insert(member.level.clone(), label);
+            let count = counts.entry(label).or_insert(0_usize);
+            *count = count.saturating_add(1);
+        }
+        let outcomes = counts
+            .into_iter()
+            .map(|(label, count)| format!("{count} {label}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("Full lighting ({outcomes}). ")
+    }
+
     pub fn invalidate(&mut self) {
         self.rows.clear();
         self.size.clear();
@@ -389,16 +435,14 @@ pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         ui::INK,
         100,
     );
-    if app.bake_preferences.inherited_cpu {
-        ui::text(
-            vertices,
-            "CPU via PLACES_BAKE_BACKEND=cpu",
-            292.0,
-            36.0,
-            ui::MUTED,
-            40,
-        );
-    }
+    ui::text(
+        vertices,
+        &app.bake_preferences.selection(),
+        257.0,
+        36.0,
+        ui::INK,
+        49,
+    );
     ui::text(
         vertices,
         if app.bakes.busy() {
@@ -472,6 +516,16 @@ pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
 }
 
 fn draw_rows(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+    if app.bake_preferences.inherited_backend && app.bake_preferences.use_gpu_for_lighting_bakes {
+        ui::text(
+            vertices,
+            "env = PLACES_BAKE_BACKEND",
+            323.0,
+            163.0,
+            ui::MUTED,
+            32,
+        );
+    }
     for (index, (id, result)) in app
         .bakes
         .rows
@@ -504,11 +558,16 @@ fn draw_rows(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
             ),
             Err(error) => (format!("{id}: unknown"), error.as_str()),
         };
+        let row_label = if let Some(last) = app.bakes.last_members.get(id) {
+            format!("Last export ({last}) / {label}")
+        } else {
+            label
+        };
         ui::button(
             vertices,
             hits,
             [25.0, y, 428.0, 10.0],
-            &label,
+            &row_label,
             Action::BakeLevel(index),
             !result.as_ref().is_ok_and(|report| report.current),
         );

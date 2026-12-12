@@ -76,8 +76,9 @@ fn toolbar(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         || "Create or open a project".into(),
         |d| format!("{} / {}", d.project().manifest().name, d.level_id()),
     );
-    text(v, &title, 122.0, 4.0, INK, 65);
+    text(v, &title, 122.0, 4.0, INK, 29);
     let saved_start = v.len();
+    text(v, &app.bake_preferences.selection(), 244.0, 4.0, ACCENT, 36);
     text(
         v,
         if app.has_unsaved_changes() {

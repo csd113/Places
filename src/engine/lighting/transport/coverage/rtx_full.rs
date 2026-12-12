@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use super::super::rtx_bake::{
     self, DirectReport, RtxBakeReport,
-    transport::direct::{BATCH, DirectTransport},
+    transport::direct::{BATCH, DirectReceiver, DirectTransport},
 };
 use super::super::{MAX_TRANSPORT_WORKERS, add_scaled};
 use super::{
@@ -54,59 +54,51 @@ fn run(
     report: &mut RtxBakeReport,
 ) -> Result<(Vec<DirectSample>, DirectReport), String> {
     let started = Instant::now();
+    let mut stats = DirectReport::default();
     let gpu = DirectTransport::new(pass.scene, pass.emitters, pass.global, pass.taps, report)?;
     let executor = crate::engine::runtime_work::RuntimeWork::new(
         workers.clamp(1, MAX_TRANSPORT_WORKERS.min(8)),
     )?;
     let work = crate::engine::progress::Work::current(pass.receivers.len());
-    let mut refined_receivers = 0_usize;
     let mut fine_rect_rays = 0_usize;
     let mut gpu_water_taps = 0_usize;
     let mut output = Vec::with_capacity(pass.receivers.len());
     let base_axis = pass.base_axis();
-    for first in (0..pass.receivers.len()).step_by(BATCH) {
-        if cancelled(cancel) {
-            return Err("RTX direct transport cancelled".into());
-        }
+    // The next base stencil depends only on geometry. Prepare at most one
+    // host batch while the device owns the previous upload. Refinement still
+    // waits for that row's complete, validated direct result.
+    let prepare_base = |first: usize| {
         let end = first.saturating_add(BATCH).min(pass.receivers.len());
+        let prepare_started = Instant::now();
         let footprints = (first..end)
             .map(|index| pass.footprint(index))
             .collect::<Vec<_>>();
         let rows = prepare(pass, &footprints, base_axis, &executor);
-        let mut base = gpu.run(&rows, usize::from(base_axis.pow(2)))?;
-        if pass.taps >= 3 {
-            let refine = footprints
-                .iter()
-                .zip(&base)
-                .enumerate()
-                .filter_map(|(index, (footprint, sample))| {
-                    (sample.refined
-                        && matches!(
-                            footprint,
-                            Some(Footprint::Area {
-                                domain: _,
-                                receiver: _,
-                                point: _
-                            })
-                        ))
-                    .then_some((index, *footprint))
-                })
-                .collect::<Vec<_>>();
-            let fine_footprints = refine
-                .iter()
-                .map(|(_, footprint)| *footprint)
-                .collect::<Vec<_>>();
-            let fine_rows = prepare(pass, &fine_footprints, 8, &executor);
-            for ((index, _), fine) in refine.into_iter().zip(gpu.run(&fine_rows, 64)?) {
-                let sample = base.get_mut(index).ok_or("missing RTX base stencil")?;
-                let base_light = std::mem::take(&mut sample.light);
-                add_scaled(&mut sample.light, &base_light, 0.2);
-                add_scaled(&mut sample.light, &fine.light, 0.8);
-                sample.rays = sample.rays.saturating_add(fine.rays);
-                sample.fine_rect_rays = sample.fine_rect_rays.saturating_add(fine.fine_rect_rays);
-                sample.water_taps = sample.water_taps.saturating_add(fine.water_taps);
-                refined_receivers = refined_receivers.saturating_add(1);
+        (
+            footprints,
+            rows,
+            prepare_started.elapsed().as_secs_f64() * 1_000.0_f64,
+        )
+    };
+    let mut next = None;
+    for first in (0..pass.receivers.len()).step_by(BATCH) {
+        if cancelled(cancel) {
+            return Err("RTX direct transport cancelled".into());
+        }
+        let (footprints, rows, prepare_ms) = next.take().unwrap_or_else(|| prepare_base(first));
+        stats.prepare_ms += prepare_ms;
+        let mut base = gpu.run(&rows, usize::from(base_axis.pow(2)), &mut stats, || {
+            let start = first.saturating_add(BATCH);
+            if start < pass.receivers.len() && !cancelled(cancel) {
+                next = Some(prepare_base(start));
             }
+        })?;
+        drop(rows);
+        if cancelled(cancel) {
+            return Err("RTX direct transport cancelled".into());
+        }
+        if pass.taps >= 3 {
+            refine_rows(pass, &footprints, &mut base, &gpu, &executor, &mut stats)?;
         }
         output.extend(base.into_iter().map(|value| {
             fine_rect_rays = fine_rect_rays.saturating_add(value.fine_rect_rays);
@@ -134,10 +126,61 @@ fn run(
             skipped: None,
             rays,
             fine_rect_rays,
-            refined_receivers,
             milliseconds: started.elapsed().as_secs_f64() * 1_000.0,
+            ..stats
         },
     ))
+}
+
+fn refine_rows(
+    pass: &FootprintPass<'_>,
+    footprints: &[Option<Footprint<'_>>],
+    base: &mut [DirectReceiver],
+    gpu: &DirectTransport,
+    executor: &crate::engine::runtime_work::RuntimeWork,
+    stats: &mut DirectReport,
+) -> Result<(), String> {
+    let fine_started = Instant::now();
+    let refine = footprints
+        .iter()
+        .zip(base.iter())
+        .enumerate()
+        .filter_map(|(index, (footprint, sample))| {
+            (sample.refined
+                && matches!(
+                    footprint,
+                    Some(Footprint::Area {
+                        domain: _,
+                        receiver: _,
+                        point: _
+                    })
+                ))
+            .then_some((index, *footprint))
+        })
+        .collect::<Vec<_>>();
+    let fine_footprints = refine
+        .iter()
+        .map(|(_, footprint)| *footprint)
+        .collect::<Vec<_>>();
+    let fine_rows = prepare(pass, &fine_footprints, 8, executor);
+    stats.prepare_ms = fine_started
+        .elapsed()
+        .as_secs_f64()
+        .mul_add(1_000.0, stats.prepare_ms);
+    for ((index, _), fine) in refine
+        .into_iter()
+        .zip(gpu.run(&fine_rows, 64, stats, || {})?)
+    {
+        let sample = base.get_mut(index).ok_or("missing RTX base stencil")?;
+        let base_light = std::mem::take(&mut sample.light);
+        add_scaled(&mut sample.light, &base_light, 0.2);
+        add_scaled(&mut sample.light, &fine.light, 0.8);
+        sample.rays = sample.rays.saturating_add(fine.rays);
+        sample.fine_rect_rays = sample.fine_rect_rays.saturating_add(fine.fine_rect_rays);
+        sample.water_taps = sample.water_taps.saturating_add(fine.water_taps);
+        stats.refined_receivers = stats.refined_receivers.saturating_add(1);
+    }
+    Ok(())
 }
 
 fn prepare(
@@ -159,6 +202,7 @@ fn prepare(
             receiver,
             point,
         }) => {
+            samples.reserve_exact(usize::from(axis.pow(2)));
             let mut intervals = Vec::with_capacity(8);
             for v in 0..axis {
                 for u in 0..axis {

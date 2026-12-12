@@ -1090,6 +1090,8 @@ pub struct WgpuRenderer {
     /// planar mirror both reverse winding), the reflection colour
     /// format.
     capture_pipeline: Option<WorldPipeline>,
+    /// Fixed HDR format and shader. Bindings and uniforms stay capture-local.
+    probe_prefilter_pipeline: OnceLock<wgpu::ComputePipeline>,
     compiler_probe_only: bool,
     /// The mirror plane selected for the last rendered frame, if any.
     active_plane: Option<usize>,
@@ -1636,6 +1638,7 @@ impl WgpuRenderer {
             reflection_targets: ReflectionTargets::default(),
             packaged_probes: None,
             capture_pipeline: None,
+            probe_prefilter_pipeline: OnceLock::new(),
             compiler_probe_only: false,
             active_plane: None,
             capture_weather_active: false,
@@ -10188,6 +10191,7 @@ impl WgpuRenderer {
                 &self.device,
                 &self.queue,
                 self.reflection_targets.probes(),
+                &self.probe_prefilter_pipeline,
             )
         })?;
         Ok((self.adapter_info.backend, filtered))

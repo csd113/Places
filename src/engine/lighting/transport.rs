@@ -1364,18 +1364,19 @@ struct BvhNode {
 /// Every walk that must line up with the solved texel list (receiver
 /// construction, [`receiver_targets`], [`probe_targets`]) goes through this
 /// one loop so the orders cannot drift apart. A zero-sized axis emits nothing.
-fn for_each_texel(chart: &Chart, mut visit: impl FnMut(f32, f32)) {
+fn texel_coordinates(chart: &Chart) -> impl Iterator<Item = (f32, f32)> {
     let width = usize::try_from(chart.width).unwrap_or(0);
     let height = usize::try_from(chart.height).unwrap_or(0);
-    if width == 0 || height == 0 {
-        return;
-    }
-    for j in 0..height {
+    let rows = if width == 0 { 0 } else { height };
+    (0..rows).flat_map(move |j| {
         let v = texel_axis(j, height);
-        for i in 0..width {
-            let u = texel_axis(i, width);
-            visit(u, v);
-        }
+        (0..width).map(move |i| (texel_axis(i, width), v))
+    })
+}
+
+fn for_each_texel(chart: &Chart, mut visit: impl FnMut(f32, f32)) {
+    for (u, v) in texel_coordinates(chart) {
+        visit(u, v);
     }
 }
 
@@ -1628,21 +1629,10 @@ pub fn probe_targets(
 }
 
 fn chart_probe_lattice(charts: &[(LightmapPatch, Chart)]) -> Option<ProbeLattice> {
-    let mut positions: Vec<[f32; 3]> = Vec::new();
-    for (patch, chart) in charts {
-        let width = usize::try_from(chart.width).unwrap_or(0);
-        let height = usize::try_from(chart.height).unwrap_or(0);
-        positions.reserve(width.saturating_mul(height));
-        if width == 0 || height == 0 {
-            continue;
-        }
+    probe_lattice(charts.iter().flat_map(|(patch, chart)| {
         let normal = patch_normal(patch);
-        for_each_texel(chart, |u, v| {
-            positions.push(receiver_position(patch.point_at(u, v), normal));
-        });
-    }
-    let (min, cell, dims) = probe_lattice(positions.iter())?;
-    Some(ProbeLattice { min, cell, dims })
+        texel_coordinates(chart).map(move |(u, v)| receiver_position(patch.point_at(u, v), normal))
+    }))
 }
 
 fn lattice_probe_targets(lighting: &LevelLighting, lattice: ProbeLattice) -> Vec<ProbeTarget> {
@@ -1803,9 +1793,7 @@ impl<'a> ProbePhaseBalance<'a> {
     clippy::as_conversions,
     reason = "Finite extents and positive spacing yield axis counts clamped to 1..=64 before truncation; the resulting small counts convert exactly back to f32 for centering."
 )]
-fn probe_lattice<'a>(
-    positions: impl IntoIterator<Item = &'a [f32; 3]>,
-) -> Option<([f32; 3], f32, [usize; 3])> {
+fn probe_lattice(positions: impl IntoIterator<Item = [f32; 3]>) -> Option<ProbeLattice> {
     let mut min = [f32::INFINITY; 3];
     let mut max = [f32::NEG_INFINITY; 3];
     for position in positions {
@@ -1857,7 +1845,7 @@ fn probe_lattice<'a>(
         let lower_bound = f32::midpoint(*low, high) - 0.5 * count as f32 * cell;
         *low = lower_bound;
     }
-    Some((min, cell, dims))
+    Some(ProbeLattice { min, cell, dims })
 }
 
 impl TransportScene {
@@ -3269,7 +3257,7 @@ impl TransportScene {
         if let Some(probe_field) = probes {
             *probe_field = Some(bake_probe_field(
                 self,
-                receivers,
+                prepared,
                 prepared.cache(self, charts),
                 &indirect,
                 emitters,
@@ -3289,11 +3277,12 @@ impl TransportScene {
             self.audit_indirect(charts, receivers, &indirect, taps);
         }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        if let Some((filtered, resident, filter_ms, fill_ms)) =
+        if let Some((filtered, resident, post_ms)) =
             rtx_bake::transport::post::process(&rtx_bake::transport::post::PostInput {
                 scene: self,
                 charts,
                 receivers,
+                filter_index: &prepared.filter_index,
                 indirect: &indirect,
                 direct,
                 workers,
@@ -3301,10 +3290,11 @@ impl TransportScene {
                 cancel,
             })?
         {
+            drop(indirect);
             let solved = assemble_solved_charts(charts, receivers, &filtered)?;
             rtx_bake::transport::post::retain(&solved, resident);
             crate::engine::logging::info(format_args!(
-                "[transport-timing] base={apply_fill} taps={taps} bounces={bounces} receivers_ms={receiver_ms:.3} direct_visibility_ms={direct_ms:.3} indirect_ms={bounce_ms:.3} probes_ms={probe_ms:.3} filter_ms={filter_ms:.3} fill_ms={fill_ms:.3}"
+                "[transport-timing] base={apply_fill} taps={taps} bounces={bounces} receivers_ms={receiver_ms:.3} direct_visibility_ms={direct_ms:.3} indirect_ms={bounce_ms:.3} probes_ms={probe_ms:.3} post_ms={post_ms:.3}"
             ));
             return Ok(solved);
         }
@@ -4156,6 +4146,9 @@ struct DirectLightingSample {
 /// The lazy cache is identical for gathers and probes over these exact receivers.
 struct ReceiverSet {
     receivers: Vec<TransportReceiver>,
+    probe_lattice: std::sync::OnceLock<Option<ProbeLattice>>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    filter_index: std::sync::OnceLock<filter::SurfaceIndex>,
     cache: std::sync::OnceLock<RadianceCache>,
     receiver_ms: f64,
 }
@@ -4191,6 +4184,9 @@ impl ReceiverSet {
         Ok(Self {
             receivers,
             cache: std::sync::OnceLock::new(),
+            probe_lattice: std::sync::OnceLock::new(),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            filter_index: std::sync::OnceLock::new(),
             receiver_ms,
         })
     }
@@ -4507,7 +4503,7 @@ fn channel_luminance(color: [f32; 3]) -> f32 {
 )]
 fn bake_probe_field(
     scene: &TransportScene,
-    receivers: &[TransportReceiver],
+    prepared: &ReceiverSet,
     cache: &RadianceCache,
     values: &[Accumulator],
     emitters: &[usize],
@@ -4517,16 +4513,11 @@ fn bake_probe_field(
     cancel: Option<&AtomicBool>,
     base: bool,
 ) -> Result<ProbeField, LightmapFailure> {
-    let Some((original_min, original_cell, original_dims)) =
-        probe_lattice(receivers.iter().map(|receiver| &receiver.position))
-    else {
-        return Err(LightmapFailure::InvalidConfig);
-    };
-    let original = ProbeLattice {
-        min: original_min,
-        cell: original_cell,
-        dims: original_dims,
-    };
+    let receivers = &prepared.receivers;
+    let original = prepared
+        .probe_lattice
+        .get_or_init(|| probe_lattice(receivers.iter().map(|receiver| receiver.position)))
+        .ok_or(LightmapFailure::InvalidConfig)?;
     let lattice = match scene.probe_layout {
         Some((expected, selected)) if expected == original => selected,
         Some(_) => return Err(LightmapFailure::FillSize),

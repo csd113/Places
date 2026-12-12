@@ -90,8 +90,13 @@ pub(super) struct SurfacePostReport {
     fill_rays: u32,
     planning_ms: f64,
     setup_ms: f64,
-    denoise_ms: f64,
-    fill_ms: f64,
+    packing_ms: f64,
+    upload_wait_ms: f64,
+    upload_submissions: usize,
+    tile_submissions: usize,
+    dispatches: usize,
+    encode_submit_ms: f64,
+    tile_wait_ms: f64,
     readback_ms: f64,
 }
 
@@ -235,6 +240,19 @@ impl BakeBackend {
             Ok("metal-full-required") => Ok(Self::MetalFullRequired),
             Ok(value) => Err(format!("unknown PLACES_BAKE_BACKEND value: {value}")),
             Err(error) => Err(format!("could not read PLACES_BAKE_BACKEND: {error}")),
+        }
+    }
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "native GPU",
+            Self::Cpu => "CPU",
+            Self::MetalFullRequired => "Metal GPU",
+            Self::RtxFullRequired => "Vulkan RTX",
+            #[cfg(target_os = "macos")]
+            Self::Metal => "Metal + CPU",
+            Self::Rtx => "RTX + CPU",
+            Self::RtxUnchecked => "unchecked RTX + CPU",
         }
     }
 
@@ -728,8 +746,15 @@ pub(in crate::engine::lighting) fn prepare_material_albedo(
     result
 }
 
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
 pub(super) struct DirectReport {
+    pub(super) empty_rows: usize,
+    pub(super) input_bytes: u64,
+    pub(super) dispatches: usize,
+    pub(super) prepare_ms: f64,
+    pub(super) packing_ms: f64,
+    pub(super) wait_decode_ms: f64,
     #[serde(default)]
     pub(super) receiver_rows: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -919,10 +944,7 @@ pub(super) fn record_empty_direct(receiver_rows: usize) {
         record_full_direct(DirectReport {
             receiver_rows,
             skipped: Some(DirectSkip::NoDirectSources),
-            rays: 0,
-            fine_rect_rays: 0,
-            refined_receivers: 0,
-            milliseconds: 0.0,
+            ..DirectReport::default()
         });
     }
 }

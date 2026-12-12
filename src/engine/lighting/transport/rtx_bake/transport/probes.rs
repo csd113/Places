@@ -79,17 +79,23 @@ pub(in super::super::super) fn solve(
     let first_index = index(first)?;
     let count = index(lattice.count())?;
     check_compression(&plan, lattice.count())?;
-    let mut receivers = lighting
-        .receivers
-        .iter()
-        .map(GpuReceiver::from)
-        .collect::<Vec<_>>();
-    let mut lights = vec![GpuLight::zeroed(); first.saturating_add(lattice.count())];
+    // Chart lookups only need surface identity, position and visibility origin.
+    // Probe eligibility and authored recovery belong to the appended rows.
+    let rows = first.saturating_add(lattice.count());
+    let mut receivers = Vec::with_capacity(rows);
+    receivers.extend(lighting.receivers.iter().map(|receiver| GpuReceiver {
+        position_surface: vector(receiver.position, f32::from_bits(receiver.surface)),
+        origin: vector(receiver.ray_origin, 0.0),
+        ..GpuReceiver::zeroed()
+    }));
+    let mut lights = Vec::with_capacity(rows);
     if let Some(indirect) = lighting.indirect {
-        for (slot, value) in lights.iter_mut().zip(indirect) {
-            *slot = GpuLight::from(value);
+        if indirect.len() != first {
+            return Err("GPU probe chart lighting does not match receiver count".into());
         }
+        lights.extend(indirect.iter().map(GpuLight::from));
     }
+    lights.resize(rows, GpuLight::zeroed());
     let candidates = append_probe_receivers(scene, lighting.base, lattice, cancel, &mut receivers)?;
     let compute = Compute::new(&receivers, &lights, lattice.count(), &packed, plan)?;
     drop((receivers, lights, packed));

@@ -164,7 +164,9 @@ interop. Set
 `PLACES_RENDER_ADAPTER` to a hexadecimal PCI vendor:device pair to pin a unique
 compatible Vulkan adapter during diagnostics. `PLACES_VERBOSE=1` reports the
 actual backend and PCI IDs. Ordinary rendering does not require ray queries.
-The compiler's optional GPU lighting transport uses a separate device.
+The compiler's [Full lighting transport](MAP_COMPILER.md) uses a separate
+ray-query device by default. CPU scene preparation, chart planning, result
+validation and archive work can run alongside a strict GPU solve.
 
 The game and HUD supply display-ready colors. On Windows the renderer prefers
 an 8-bit BGRA or RGBA surface that copies those values directly. If only an
