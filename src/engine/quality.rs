@@ -7,20 +7,18 @@
 //! no auto-detection and no per-setting zoo.
 //!
 //! ```text
-//! source PNG (asset)  ──decode──▶  Ultra runtime image (original source)
+//! source image        ──decode──▶  Ultra runtime image (2048 px ceiling)
 //!                     ──decode──▶  High runtime image  (native artwork)
 //!                     ──decode──▶  Medium runtime image (384 px sheet budget)
 //!                     ──decode──▶  Low runtime image (a quarter of it)
 //! ```
 //!
 //! All four levels use the same assets and the same source images. A lower
-//! level is not a second art library: it is the same PNG, downscaled further,
+//! level is not a second art library: it is the same image, downscaled further,
 //! so the visual identity (and every id, material and fixture) stays identical.
 //!
-//! High uploads the native artwork unchanged — a 256x256 prop atlas stays
-//! 256x256, and a 1024x1024 surface sheet stays 1024x1024. Ultra removes the
-//! class budgets and retains the accepted source dimensions, including GLB
-//! images, within the decoder, device and checked memory bounds. Medium and Low
+//! High caps ordinary sheets and props at 1024. Ultra fits all asset classes,
+//! including embedded images, to 2048 within device and memory bounds. Medium and Low
 //! are optional display-budget reductions for players who want them: sheets at
 //! 384 and 256, and native 256 px prop atlases at 192 and 128. The trade is an
 //! intentional quality/performance choice, not a hardware requirement of the
@@ -149,7 +147,7 @@ impl QualityProfile {
     /// Largest edge length, in texels, an image of `class` may reach the GPU
     /// with under this profile.
     ///
-    /// The returned value is a *runtime* budget: the source PNG may legally be
+    /// The returned value is a *runtime* budget: the source image may legally be
     /// larger (up to [`crate::engine::assets::MAX_TEXTURE_DIMENSION`]) and is downscaled
     /// once, at load time, to fit.
     #[must_use]
@@ -179,7 +177,7 @@ impl QualityProfile {
     /// the same geometry and the same albedo, emission and alpha; Low simply
     /// leaves the response term out, which is the one per-fragment cost a
     /// constrained GPU can drop without changing what an author authored. It is
-    /// a shader gate, not a different asset: the same PNGs and the same
+    /// a shader gate, not a different asset: the same images and the same
     /// materials reach the GPU under either profile.
     #[must_use]
     pub const fn draws_surface_response(self) -> bool {
@@ -265,7 +263,7 @@ impl QualityProfile {
 ///
 /// Low and High delegate to the validated [`QualityProfile`] values, so a level
 /// can never drift from the profile the lightmap planner and content key use;
-/// Medium introduces intermediate values, and Ultra retains the source image
+/// Medium introduces intermediate values, and Ultra uses a 2048 px edge limit
 /// while matching High for every non-texture preset decision.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum QualityLevel {
@@ -277,18 +275,13 @@ pub enum QualityLevel {
     /// The intended normal Places presentation: native textures, unchanged.
     #[default]
     High,
-    /// Original source dimensions for every texture class, within device and
+    /// Up to 2048 pixels for every texture class, within device and
     /// checked memory budgets. Render scale, filtering and bake behavior match
     /// High.
     Ultra,
 }
 
-/// Texture budget sentinel meaning "retain the accepted source dimensions".
-///
-/// It is never a texel edge: [`crate::engine::materials::RawImage::downscaled_to`]
-/// treats zero as no reduction, so no upscale or synthetic 0-pixel image can
-/// result. Device limits are checked by the uploader.
-pub const SOURCE_TEXTURE_BUDGET: u32 = 0;
+pub(crate) const ULTRA_TEXTURE_EDGE: u32 = 2_048;
 
 impl QualityLevel {
     /// Every level, in player-facing order.
@@ -351,7 +344,7 @@ impl QualityLevel {
     /// Largest edge length, in texels, an image of `class` may reach the GPU
     /// with under this level.
     ///
-    /// The returned value is a *runtime* budget: the source PNG may legally be
+    /// The returned value is a *runtime* budget: the source image may legally be
     /// larger (up to [`crate::engine::assets::MAX_TEXTURE_DIMENSION`]) and is downscaled
     /// once, at load time, to fit.
     #[must_use]
@@ -367,7 +360,7 @@ impl QualityLevel {
                 TextureClass::Sky => MEDIUM_SKY_EDGE,
             },
             Self::High => QualityProfile::Full.budget(class),
-            Self::Ultra => SOURCE_TEXTURE_BUDGET,
+            Self::Ultra => ULTRA_TEXTURE_EDGE,
         }
     }
 

@@ -70,6 +70,13 @@ mode if the surface cannot use Immediate. The saved preference stays off.
 
 ## Map locks and player settings
 
+First launch uses High. Saved quality choices persist. Ultra fits loose and
+embedded asset textures to a longest edge of 2048 pixels within GPU limits.
+High keeps 1024 for ordinary surfaces and props, 512 for emission masks and
+2048 for skies. Both presets keep smaller images at source size when they
+fit, so their upload dimensions can match. Baked lightmaps have separate
+budgets.
+
 A map may lock **visual style** and **texture filtering** independently. The
 authored values live on the level as `presentation` and travel in the compiled
 manifest. Each field is either omitted (unlocked) or set to one explicit
