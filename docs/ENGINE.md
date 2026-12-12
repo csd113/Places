@@ -46,6 +46,10 @@ up to four images and 64 MiB of decoded RGBA8, subject to the existing memory
 and worker limits. Larger images use the ordinary checked decoder individually.
 Shared GLB atlases reuse decoded pixels by encoded SHA-256. The loader applies
 results in model order and the renderer retains ownership of GPU uploads.
+When graphics settings rebuild a live world, the renderer prepares the
+textures for its current players and other runtime characters at the new
+quality too. If a character joins, leaves or changes its texture after
+texture planning and before the switch, the current world stays active.
 
 Prop and character colour sheets use WebP quality 95 with lossless alpha.
 Exclusive surface and decal artwork for Beach, Frutiger Aero, Christmas and

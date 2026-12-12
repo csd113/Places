@@ -1162,7 +1162,7 @@ impl FrameLoop<'_> {
                 .bench
                 .quality_cycle_at(self.ready_frames.saturating_add(1))
         {
-            let _quality_changed = self.settings.set_quality(level);
+            let _quality_changed = self.set_bench_quality(level);
         }
         if self.bench.enabled()
             && self.load_intent.is_none()
@@ -2252,12 +2252,9 @@ impl FrameLoop<'_> {
     /// the saved gameplay preference. Never rewrite settings to load the menu.
     fn graphics_for_level(&self, id: &str) -> quality::GraphicsSpec {
         let mut spec = self.settings.graphics_spec();
-        let locks = self
-            .current_level
-            .as_ref()
-            .filter(|loaded| loaded.level.id == id)
-            .map_or_default(|loaded| loaded.level.presentation);
-        spec.filtering = game::presentation::resolve(self.settings, locks).texture_filtering;
+        // Filtering switches the live sampler immediately. Keep the current
+        // world's lock until install_live_level commits the destination.
+        spec.filtering = self.effective_presentation().texture_filtering;
         if id == "places_menu" {
             spec.lightmaps = quality::LightmapQuality::Full;
         }
@@ -2501,6 +2498,11 @@ impl FrameLoop<'_> {
         }
     }
 
+    fn set_bench_quality(&mut self, level: quality::QualityLevel) -> bool {
+        self.settings
+            .set_quality_for_map(level, self.ui_state.map_presentation)
+    }
+
     /// Applies one scripted `PLACES_BENCH_GRAPHICS_CYCLE` change.
     ///
     /// Each entry goes through the same [`Settings`] setter the menu uses, so a
@@ -2509,7 +2511,9 @@ impl FrameLoop<'_> {
     fn apply_bench_graphics_change(&mut self, change: bench::GraphicsChange) {
         match change {
             bench::GraphicsChange::Filtering(name) => {
-                let _ = self.settings.set_texture_filtering(name);
+                if self.ui_state.map_presentation.texture_filtering.is_none() {
+                    let _ = self.settings.set_texture_filtering(name);
+                }
             }
             bench::GraphicsChange::Lightmaps(quality) => {
                 let _ = self.settings.set_lightmap_quality(quality);
@@ -3493,7 +3497,7 @@ impl FrameLoop<'_> {
             }
             actions::Action::Quality { level } => {
                 if let Some(quality) = quality::QualityLevel::parse(&level)
-                    && !self.settings.set_quality(quality)
+                    && !self.set_bench_quality(quality)
                 {
                     // The script asked for the configuration already stored:
                     // still an explicit request, so it may repair a renderer
@@ -6496,7 +6500,7 @@ impl FrameLoop<'_> {
         if self.game.frame_count() == 1 && !skip_render {
             perf::startup_mark("first scene attempted");
         }
-        // Apply a changed texture filtering setting to existing GL textures
+        // Apply a changed texture filtering setting to existing textures
         // without re-uploading their pixel data. A loaded map's lock is part of
         // the effective value, never written back to the player's settings.
         let effective_filtering = self.effective_presentation().texture_filtering;

@@ -71,8 +71,8 @@ python3 release/package-levels.py /path/to/ReleaseMaps \
 
 Each application package needs its own native game/editor/compiler and a menu
 export prepared by that same release compiler. Open the unchanged saved
-`maps/projects/menu` in Places Editor and choose **Project > Export all levels +
-sources**. Use the resulting Static/Full `.placesmap` as the packager's
+`maps/projects/menu` in Places Editor and choose **Project/Export > Export
+complete project**. Use the resulting Static/Full `.placesmap` as the packager's
 `--menu-package` input. Keep the checkout's bundled runtime menu unchanged.
 Run the local preparation and packaging commands from the root of the matching
 source checkout.
@@ -341,13 +341,15 @@ without baking. Include the
 the other catalog resources. Keep user-imported maps and recovery copies intact;
 the repository retirement does not delete anyone's installed user maps.
 
-Models are external catalog-selected `.glb` files, **not embedded in the player**.
-The supported GLB profile stores its PNG material images inside the GLB itself;
-it does not load image URIs from the launch directory. Surface, fixture, decal,
-normal and emissive PNGs are external catalog resources. `gameplay.json` is the
+The asset catalog selects the installed `.glb` models. Each model carries its
+own material images, including WebP images selected by `EXT_texture_webp`.
+The game also reads standalone WebP textures and supports legacy PNG images
+both inside models and in the catalog. Keep the entire installed asset folder
+together. Some images and models share packed data that the game reconstructs
+and checks against the original file hashes. `gameplay.json` is the
 optional shared physical-profile sidecar (included by the exporter). Audio has its own
 external catalog, WAV files and credits. WGSL shaders, completed-model review
-metadata and a few font/diagnostic/fallback PNGs are compiled into the executable.
+metadata and a few font, diagnostic and fallback images are compiled into the executable.
 Those small fallbacks do not replace the required installed library.
 
 A `.placesmap` carries prepared world records, semantics, lighting/captures and

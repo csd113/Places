@@ -18,6 +18,8 @@ resulting lightmaps; the game never bakes a level while it is running. The
 `assets/catalog.json`, the data file that maps stable ids such as `core:desk` to
 model and [PNG or WebP texture files](ENGINE.md#what-the-engine-owns).
 Level loading shares the runtime CPU workers across independent image decodes.
+Graphics changes also prepare textures for players and other characters that
+will stay in the world when the renderer switches quality.
 
 ## One walk through the whole system
 
@@ -163,10 +165,12 @@ All players resolve the same pair through
 [`game::presentation`](../src/game/presentation.rs): a lock wins, otherwise the
 player's persisted value is used. The map policy is applied when a world
 commits, changes when linked travel commits a different member, and is cleared
-when the player leaves for the menu. Applying a lock never writes
-`settings.json`. The Settings screen marks controlled rows as `(map)` and leaves
-independent options such as quality, lighting, resolution and anti-aliasing
-alone. LAN guests receive the same validated member package as the host; each
+when the player leaves for the menu. During a load the current world keeps
+its sampler until the next world commits. Applying a lock or selecting a
+locked row never writes `settings.json`. The Settings screen marks controlled
+rows as `(map)` and leaves independent options such as quality, lighting,
+resolution and anti-aliasing alone. LAN guests receive the same validated
+member package as the host. Each
 client still resolves its own local settings where the map is unlocked, so no
 extra network field is needed.
 
