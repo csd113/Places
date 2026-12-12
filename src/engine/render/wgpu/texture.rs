@@ -649,7 +649,10 @@ struct PreparedTexture {
 pub(super) fn ultra_texture_edge_budget(image: &RawImage, device_max_edge: u32) -> u32 {
     let budget = crate::engine::resources::gpu_budget() / 4;
     let mut low = 1_u32;
-    let mut high = image.longest_edge().min(device_max_edge).max(1);
+    let mut high = image
+        .longest_edge()
+        .min(device_max_edge)
+        .clamp(1, crate::engine::quality::ULTRA_TEXTURE_EDGE);
     while low < high {
         let mid = low.saturating_add(high.saturating_sub(low).div_ceil(2));
         if ultra_chain_bytes(image, mid) <= budget {
@@ -732,7 +735,9 @@ impl PreparedTexture {
         let fit_reason = if width == image.width && height == image.height {
             "source"
         } else if level == QualityLevel::Ultra {
-            if max_edge < image.longest_edge().min(device_max_edge) {
+            if max_edge == crate::engine::quality::ULTRA_TEXTURE_EDGE {
+                "quality-budget"
+            } else if max_edge < image.longest_edge().min(device_max_edge) {
                 "budget"
             } else {
                 "device-limit"
