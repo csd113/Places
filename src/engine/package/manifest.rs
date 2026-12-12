@@ -90,7 +90,7 @@ pub struct PackageEntry {
 pub enum DependencyKind {
     /// A prop/animation model (GLB) read from the installed asset root.
     Model,
-    /// A surface/decal/fixture texture (PNG) read from the installed asset
+    /// A surface/decal/fixture texture (PNG or WebP) read from the installed asset
     /// root.
     Texture,
     /// A texture embedded in the package itself.

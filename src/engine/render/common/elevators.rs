@@ -184,7 +184,7 @@ fn attach_buttons(
         || button.textures.len() != 1
         || cabin.textures.first().map(|t| &t.rgba) != button.textures.first().map(|t| &t.rgba)
     {
-        return Err("Elevator components must share the fitted PNG atlas".into());
+        return Err("Elevator components must share the fitted atlas".into());
     }
     let mut groups: Vec<(PropSubmesh, Vec<u16>)> = Vec::new();
     let mut collect = |model: &PropModel, vertex_offset: u16| -> Result<(), String> {
