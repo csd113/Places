@@ -1707,7 +1707,7 @@
   },
   "home:armchair": {
     "path": "editor/previews/1c8cf3cc4dadfb4697bbb3a1.webp",
-    "sha256": "e77e22688f3f91c082a0dc4ecf60771ebbc1e89e4c2399435614261ec1f9a388",
+    "sha256": "cc52d5913566994a86fe40fb312a598621de4e8ad2d48163d64b15ef89a2b9c8",
     "source": "environments/home/props/armchair.glb"
   },
   "home:backsplash_01": {
@@ -1929,7 +1929,7 @@
   },
   "home:sofa": {
     "path": "editor/previews/6d99da2fabfe95f4a8ffcce0.webp",
-    "sha256": "685482059f174047c51a3cc0089d5e615da6440bb691a47541655ccb61b5d19b",
+    "sha256": "c3f8b6df4499404e255c5a4b7d56afec32b2fb1e7766c9baf745e1a48cd225bc",
     "source": "environments/home/props/sofa.glb"
   },
   "home:spoon": {
