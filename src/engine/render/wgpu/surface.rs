@@ -228,23 +228,23 @@ pub unsafe fn create(
 
 /// Presentation formats the wgpu backend prefers, most preferred first.
 ///
-/// Places presents 8-bit colour everywhere; an sRGB surface format preserves
-/// the current presentation intent (values reaching the display are treated as
-/// sRGB, exactly like the reference framebuffer). The list is short and
-/// explicit so the presentation policy is reviewable in one place.
-const PREFERRED_SURFACE_FORMATS: [wgpu::TextureFormat; 2] = [
+/// The scene and HUD are already encoded for display. On Windows, prefer
+/// copying those bytes directly. Some Vulkan swapchains advertise sRGB
+/// but show the decoded, darker image when the final encode is missing.
+/// The sRGB path remains available when raw 8-bit formats are absent.
+const PREFERRED_SURFACE_FORMATS: &[wgpu::TextureFormat] = &[
+    #[cfg(target_os = "windows")]
+    wgpu::TextureFormat::Bgra8Unorm,
+    #[cfg(target_os = "windows")]
+    wgpu::TextureFormat::Rgba8Unorm,
     wgpu::TextureFormat::Bgra8UnormSrgb,
     wgpu::TextureFormat::Rgba8UnormSrgb,
 ];
 
 /// Chooses the surface format from the adapter's capabilities.
 ///
-/// The first preferred sRGB format the surface supports wins; when neither is
-/// supported the first format the surface reports is used so the backend is
-/// never blocked on a hard-coded format. `None` means the surface is
-/// incompatible with the adapter.
-///
-/// Raw 8-bit fallback surfaces receive software-encoded RGB.
+/// If no preferred format is supported, use the first reported format.
+/// An empty list means the surface is incompatible with the adapter.
 #[must_use]
 pub fn select_surface_format(
     capabilities: &wgpu::SurfaceCapabilities,
