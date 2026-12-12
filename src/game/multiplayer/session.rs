@@ -84,7 +84,7 @@ impl Command {
                     slot: _,
                     version: _,
                     body: _,
-                    released: _
+                    released: false
                 }
             }
         ) || matches!(
