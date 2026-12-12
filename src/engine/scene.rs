@@ -27,3 +27,11 @@ pub struct LocomotionSnapshot {
     /// Actual horizontal speed for the frame, in m/s.
     pub speed: f32,
 }
+
+/// The peer's wave can keep playing when the local game clock stops.
+#[derive(Clone, Copy)]
+pub(crate) enum PlayerWave {
+    Start,
+    Cancel,
+    Background(std::time::Duration),
+}

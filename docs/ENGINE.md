@@ -131,6 +131,11 @@ current stimulus queue at their existing tick phase. Character animation and
 attached lights share the first matching frame, with sockets sampled after
 that character's pose advances.
 
+For a player wave, the [character animator](../src/engine/render/common/character.rs)
+samples locomotion first, then blends in just the right upper arm, forearm and
+hand rotations from `Waving_Both_Arms`. Ordinary one-shots still sample the
+whole clip. The player wave can advance independently of a stopped gait.
+
 [Item physics](../src/engine/physics/mod.rs) reuses exact shape bounds for
 unchanged poses and remembers the last safe recovery sample. It still validates
 motion and publishes current trigger paths, held state and sleeping state.
