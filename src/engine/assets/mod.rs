@@ -41,7 +41,7 @@ pub(crate) mod installed_storage;
 pub(crate) mod reads;
 
 pub(crate) const CELESTIAL_BACKGROUND_TEXTURE: &str = "core:tex_white_fallback_01";
-pub(crate) const CAUSTICS_MASK_PATH: &str = "shared/textures/effects/caustics_01.png";
+pub(crate) const CAUSTICS_MASK_PATH: &str = "shared/textures/effects/caustics_01.webp";
 
 /// Catalog file name inside the asset root.
 pub const CATALOG_FILE_NAME: &str = "catalog.json";
@@ -542,7 +542,7 @@ impl fmt::Display for AssetType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssetSource {
     /// A physical file below the asset root, named by `model`: a GLB for a
-    /// placeable, a PNG for a surface texture, an external decal sheet or a
+    /// placeable, an image for a surface texture, an external decal sheet or a
     /// fixture's visible face.
     File,
     /// A resource the renderer generates in code (the decal atlas patterns).
@@ -1792,7 +1792,7 @@ impl AssetCatalog {
 
         // Second pass: every material must reference a texture this catalog
         // actually declares (its albedo and any emissive mask), every texture
-        // asset must be a PNG, and every file-backed fixture must name the PNG
+        // asset must be an image, and every file-backed fixture must name the
         // face it draws. Doing this after all entries exist means a material
         // may be declared before the texture it draws with, but never with a
         // dangling reference.
@@ -1950,7 +1950,7 @@ fn check_references(catalog: &AssetCatalog) -> Result<(), String> {
         }
         if texture.source != AssetSource::File {
             return Err(format!(
-                "{}: material texture `{texture_id}` has no PNG file to load",
+                "{}: material texture `{texture_id}` has no image file to load",
                 entry.id
             ));
         }
@@ -2083,7 +2083,7 @@ impl AssetCatalog {
         self.material(id)?.emissive_mask.as_deref()
     }
 
-    /// The canonical PNG path of a texture asset, relative to the asset root.
+    /// The canonical image path of a texture asset, relative to the asset root.
     #[must_use]
     pub fn texture_path(&self, id: &str) -> Option<&str> {
         self.get(id)
@@ -2091,13 +2091,13 @@ impl AssetCatalog {
             .and_then(|entry| entry.model.as_deref())
     }
 
-    /// The canonical PNG of a file-backed light fixture's visible face.
+    /// The canonical image of a file-backed light fixture's visible face.
     ///
     /// A built-in fixture's mesh is generated in code, but what that mesh shows
-    /// is ordinary external artwork: the light entry names its own `.png` sheet
+    /// is ordinary external artwork: the light entry names its own image sheet
     /// exactly like a file-backed decal, and the renderer resolves it through
-    /// the same catalog -> PNG -> texture-cache path a surface texture uses.
-    /// `None` for an unknown id, a generated fixture or a non-PNG resource.
+    /// the same catalog -> image -> texture-cache path a surface texture uses.
+    /// `None` for an unknown id, a generated fixture or a non-image resource.
     #[must_use]
     pub fn fixture_sheet_path(&self, id: &str) -> Option<&str> {
         self.get(id)

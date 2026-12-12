@@ -4,7 +4,7 @@
     "GIMP": "3.2.6"
   },
   "license": "MIT - original offline artwork; CC0 texture sources noted below",
-  "atlas": "4x4 fitted cells, 4096 master / 256 preview, 4096 embedded runtime atlas; opaque clamped UVs",
+  "atlas": "4x4 fitted cells, 2048 master / 256 preview, 2048 embedded runtime atlas; opaque clamped UVs",
   "texture_sources": [
     {
       "id": "Wood069",

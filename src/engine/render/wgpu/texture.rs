@@ -37,7 +37,7 @@ const RGBA_CHANNELS: usize = 4;
 /// sheet sampled clamped and nearest, with no mip chain. It is a real
 /// repository asset, not a generated fill; the decode below is the only path
 /// that turns it into pixels.
-const FALLBACK_WHITE: &[u8] = include_bytes!("../../../../assets/shared/textures/white_01.png");
+const FALLBACK_WHITE: &[u8] = include_bytes!("../../../../assets/shared/textures/white_01.webp");
 
 /// The logical id of that sheet in the catalog.
 const FALLBACK_TEXTURE_KEY: &str = "core:tex_white_01";

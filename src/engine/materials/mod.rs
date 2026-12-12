@@ -12,7 +12,7 @@
 //!     ↓                  assets/catalog.json
 //! logical texture id     core:tex_carpet_beige_01
 //!     ↓                  catalog `model` path, relative to the asset root
-//! external image           environments/office/textures/floors/carpet_beige_01.png
+//! external image           environments/office/textures/floors/carpet_beige_01.webp
 //!     ↓                  decoded once per session ([`TextureCache`])
 //! decoded image          Arc<RawImage>, uploaded to one GPU texture per level
 //! ```

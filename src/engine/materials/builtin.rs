@@ -23,16 +23,16 @@ impl BuiltinImage {
     )]
     pub(crate) fn decode(self) -> RawImage {
         let bytes: &[u8] = match self {
-            Self::EditorFont => include_bytes!("../../../assets/shared/ui/editor_font.png"),
-            Self::FontAtlas => include_bytes!("../../../assets/shared/ui/font_01.png"),
+            Self::EditorFont => include_bytes!("../../../assets/shared/ui/editor_font.webp"),
+            Self::FontAtlas => include_bytes!("../../../assets/shared/ui/font_01.webp"),
             Self::DecalAtlas => {
-                include_bytes!("../../../assets/shared/decals/validation_atlas_01.png")
+                include_bytes!("../../../assets/shared/decals/validation_atlas_01.webp")
             }
             Self::MissingTexture => {
-                include_bytes!("../../../assets/shared/textures/missing_01.png")
+                include_bytes!("../../../assets/shared/textures/missing_01.webp")
             }
             Self::EmergencyWhite => {
-                include_bytes!("../../../assets/shared/textures/white_fallback_01.png")
+                include_bytes!("../../../assets/shared/textures/white_fallback_01.webp")
             }
         };
         // These fixed engine sheets are baseline resources, not cancellable

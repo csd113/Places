@@ -6,11 +6,11 @@ use wgpu::util::{DeviceExt, TextureDataOrder};
 
 const AREA: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/assets/shared/render/smaa/area.png"
+    "/assets/shared/render/smaa/area.webp"
 ));
 const SEARCH: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/assets/shared/render/smaa/search.png"
+    "/assets/shared/render/smaa/search.webp"
 ));
 
 const AREA_SIZE: (u32, u32) = (160, 560);

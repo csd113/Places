@@ -190,7 +190,8 @@ def pack_elevator(store, paths):
         mime = document['images'][0]['mimeType']
         if mime == 'image/webp':
             if (document.get('extensionsUsed') != [webp] or document.get('extensionsRequired') != [webp]
-                    or image[:4] != b'RIFF' or image[8:17] != b'WEBPVP8L\x2f'
+                    or image[:4] != b'RIFF' or image[8:16] != b'WEBPVP8L'
+                    or len(image) < 25 or image[20] != 0x2f
                     or struct.unpack_from('<I', image, 4)[0] + 8 != len(image)):
                 raise ValueError('Expected an embedded lossless WebP elevator sheet')
             bits, = struct.unpack_from('<I', image, 21)
@@ -200,7 +201,7 @@ def pack_elevator(store, paths):
             dimensions = struct.unpack_from('>II', image, 16)
         else:
             raise ValueError('Invalid elevator atlas format')
-        if image != atlas or dimensions != (4096, 4096):
+        if image != atlas or dimensions != (2048, 2048):
             raise ValueError('Elevator parts must share the reviewed atlas')
         binary.extend(b'\0' * (-len(binary) % 4))
         geometry = len(binary)

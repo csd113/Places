@@ -1,6 +1,6 @@
 {
   "entities/beach_crab/model/beach_crab.glb": {
-    "sha256": "8ce197a7b57c56459d8367fa8eae1ff4d444265b0bd5f019b6a5f68bccbf1975",
+    "sha256": "d4baaf20b40f0e28739fdc1b45184a49ec0f19c9ac4dddb0bc5360ee2aa3061d",
     "triangles": 900,
     "texture_edge": 256,
     "identities": [
@@ -18,7 +18,7 @@
     ]
   },
   "entities/beach_fish/model/beach_fish.glb": {
-    "sha256": "2e4f6d310041d362481557e33e0c72636d973c5096d80ebf3fab0f6e2c583ad2",
+    "sha256": "818444f578919ad57e459325ff9634ff8e1c1571c69956d851b60265d83b507e",
     "triangles": 472,
     "texture_edge": 256,
     "identities": [
@@ -36,7 +36,7 @@
     ]
   },
   "entities/beach_seagull/model/beach_seagull.glb": {
-    "sha256": "a9389f44a0daaa4f7c3fc25e13f9d83e1f5875a0f9d8f161f0dc735d0ae286bf",
+    "sha256": "7c5a51f31443f2f40b079b621cec00c5fa002c3d03925a0546a23d82c16fcf3e",
     "triangles": 556,
     "texture_edge": 256,
     "identities": [
@@ -54,7 +54,7 @@
     ]
   },
   "entities/carved-pumpkin/model/carved-pumpkin.glb": {
-    "sha256": "0111a91e5581547accda95762ee2b218693b9306eb3d051b07df7f8fb6354e20",
+    "sha256": "23810d6562b5f3f9a3d0b13800ae36d3c9544c92aa6b0846c46bd54928bd42b1",
     "triangles": 2384,
     "texture_edge": 256,
     "identities": [
@@ -72,7 +72,7 @@
     ]
   },
   "entities/cockroach/model/cockroach.glb": {
-    "sha256": "4c60eae3ae36f4a5e213c3c9bd77a7f789bb0fffa637880609cedde0a5396e60",
+    "sha256": "12ce1151f2b8120dcca5204559ca219bddd68066167c50cc9d9a782bdd480a5e",
     "triangles": 792,
     "texture_edge": 128,
     "identities": [
@@ -90,7 +90,7 @@
     ]
   },
   "entities/mannequin/model/mannequin.glb": {
-    "sha256": "4042ec146859a9184b6f5799a611d049091c2c03f58211ccef2e12479a04de8a",
+    "sha256": "13a8cd0e5afac541497f204373bd60f2568279ccb9a8e5f9eb0968506a2ebbfd",
     "triangles": 2412,
     "texture_edge": 1024,
     "identities": [
@@ -109,7 +109,7 @@
     ]
   },
   "entities/pumpkin-skeleton/model/pumpkin-skeleton.glb": {
-    "sha256": "10b46046036f5f591660f0f2525ad3dd7f37393e1ec18cf90855c7bda04bab2e",
+    "sha256": "f54b514cd692ea496173f0dfeeee3351bdd59aaa5a8643e2a3a30ab460b3a5b9",
     "triangles": 5554,
     "texture_edge": 512,
     "identities": [
@@ -127,7 +127,7 @@
     ]
   },
   "entities/rat/model/rat.glb": {
-    "sha256": "8ff5a200921bed790e281f2f85ce09968f7dc5adda9bca48147c472e9fdccca4",
+    "sha256": "9bf76bbefa974f3bcaea5fea92844968ade81383c4708b30815e946339d8be1c",
     "triangles": 1718,
     "texture_edge": 256,
     "identities": [
@@ -145,7 +145,7 @@
     ]
   },
   "entities/santa_claus/model/santa_claus.glb": {
-    "sha256": "87c96b534ded4e8c148dda40fd49660bda70ceb33ae1652f1d5472fb9b129fe6",
+    "sha256": "3746ec29b7ad6ca18f9d93c44b72dd639927886315aebc8d8638b924459364eb",
     "triangles": 2920,
     "texture_edge": 256,
     "identities": [
@@ -163,7 +163,7 @@
     ]
   },
   "entities/sheet-ghost-cat/model/sheet-ghost-cat.glb": {
-    "sha256": "2991b1680bd080137d4a1f3bc923df726f51a4ffb5ad404171646a0db6c4c938",
+    "sha256": "f6cb7aaf2537475e733e8cb31de418e7216527b67641c727d94c6f00b367d575",
     "triangles": 434,
     "texture_edge": 256,
     "identities": [
@@ -181,7 +181,7 @@
     ]
   },
   "entities/skeleton/model/skeleton.glb": {
-    "sha256": "5fa19f040b07eae5d2f2bb158be7501969a7377a9314731fbd5419ad64dddf31",
+    "sha256": "1732eab659aa8999d5b2aabd824061d7efecfc9b9bf7410ec873f9197fd54bf5",
     "triangles": 4650,
     "texture_edge": 256,
     "identities": [
@@ -199,7 +199,7 @@
     ]
   },
   "entities/spooner-man/model/spooner-man.glb": {
-    "sha256": "2871b03131db716908bbc340f097ee6d70f11576fece6e93641097cc5144556d",
+    "sha256": "6b13f721d1672e0ba89f848a966782d753645e0487e4381c7ee3d7de37308452",
     "triangles": 5688,
     "texture_edge": 512,
     "identities": [
@@ -217,7 +217,7 @@
     ]
   },
   "environments/arcade/party/models/party_balloon.glb": {
-    "sha256": "e97ff359f6228359bb0ff0e6b299a79cbbf82d0d8563184c519b6274b97c6678",
+    "sha256": "bd6acfcfa1cf90636956216a6afece832f9a75e0edce2b67b74c8559450c0bba",
     "triangles": 588,
     "texture_edge": 32,
     "identities": [
@@ -235,7 +235,7 @@
     ]
   },
   "environments/arcade/party/models/party_balloon_weight.glb": {
-    "sha256": "09274c8591d761d9f4a6306afa35a05efe1c8e0b3827b8d0da3ef8440633274c",
+    "sha256": "8e67fff402fdf1de7b1c425354cd7a8a16b5491f2b41026dbc08d5083ab7af91",
     "triangles": 268,
     "texture_edge": 32,
     "identities": [
@@ -253,7 +253,7 @@
     ]
   },
   "environments/arcade/party/models/party_cake_lit.glb": {
-    "sha256": "d7971c1841d3699dd2ee7d1597d88c9c0a52c34920338492ea36172a0732e185",
+    "sha256": "bd0f5f651e42c3ca5f216c0b1b9fac5187bb375c625bfb8d34652b47e2e6cc0c",
     "triangles": 1164,
     "texture_edge": 1024,
     "identities": [
@@ -271,7 +271,7 @@
     ]
   },
   "environments/arcade/party/models/party_cake_unlit.glb": {
-    "sha256": "614cca0838b0eac7633e16faa331e9cd8a5191ead35693ec1cd19e3517cf6a73",
+    "sha256": "460ad9ce5948f217b5ee5dedcbc0d020a5df63f8eec51a68301404539fe2fa22",
     "triangles": 912,
     "texture_edge": 1024,
     "identities": [
@@ -289,7 +289,7 @@
     ]
   },
   "environments/arcade/party/models/party_cloth_rect_arcade.glb": {
-    "sha256": "3868e5dc46348683b9e042894e05d01d3ff597be83877c23576f76512f1f614e",
+    "sha256": "9e2446a8015d0eaaac037b15f7632b3f26f1e6eefe5aa8efb895d92dce44a2c6",
     "triangles": 384,
     "texture_edge": 1024,
     "identities": [
@@ -308,7 +308,7 @@
     "clamped_uv_overscan": true
   },
   "environments/arcade/party/models/party_cloth_rect_balloons.glb": {
-    "sha256": "0e7d92adf6874e3de2bb8ef13f26a981f24150a4a1f7f8babbe992224f4ed2ca",
+    "sha256": "d834660ca0f9ed06f21259d3667620c0a9e2ae2f302e920cddd3f1239b6fb701",
     "triangles": 384,
     "texture_edge": 1024,
     "identities": [
@@ -327,7 +327,7 @@
     "clamped_uv_overscan": true
   },
   "environments/arcade/party/models/party_cloth_rect_confetti.glb": {
-    "sha256": "8f4704d52fd1b4a29b0b34ab67fb855dffb4aec53b6f55f13ac9a077ee4e791c",
+    "sha256": "d5fa140cbb3a4b77dc8e88c0e14fd68ddeec51f75de145e8b60d3323a73a1ca3",
     "triangles": 384,
     "texture_edge": 1024,
     "identities": [
@@ -346,7 +346,7 @@
     "clamped_uv_overscan": true
   },
   "environments/arcade/party/models/party_cloth_rect_stars.glb": {
-    "sha256": "76291501f4f98bd747567c8fbc6b4b27768c63ca22b10e0f6b16c3e6dce9f7b3",
+    "sha256": "8beb20ba0a52fd092bed5adf23fe27aa59938f311db9ecfac539cf29b0337ac6",
     "triangles": 384,
     "texture_edge": 1024,
     "identities": [
@@ -365,7 +365,7 @@
     "clamped_uv_overscan": true
   },
   "environments/arcade/party/models/party_cloth_round_arcade.glb": {
-    "sha256": "1a7aa8bffa18b7fb1eeb19d1557f647cf0b0b30fe2791edc41b929ce69fa8ce6",
+    "sha256": "bb45f766173e459bf51b1c2d735ebfe7befce72ff52d0890172dbdbc0d50cbf6",
     "triangles": 576,
     "texture_edge": 1024,
     "identities": [
@@ -383,7 +383,7 @@
     ]
   },
   "environments/arcade/party/models/party_cloth_round_balloons.glb": {
-    "sha256": "7036ebe9ff9e5c155fa5abd8ac2b366b44f9f3bfff163e05b1fccc876c0fe762",
+    "sha256": "4a5dc7d3c6eb8fe9baff9896f80afb3d4d7181f0a9bf06d468575d7c9db68b0b",
     "triangles": 576,
     "texture_edge": 1024,
     "identities": [
@@ -401,7 +401,7 @@
     ]
   },
   "environments/arcade/party/models/party_cloth_round_confetti.glb": {
-    "sha256": "773151496fbb6288e9f903d5abc10021d966dcf631b1931a10eb82798f4096ae",
+    "sha256": "2e43275e1617c918660bf2590f6544ef37e0aa38b441b34ec3041f2226f2e043",
     "triangles": 576,
     "texture_edge": 1024,
     "identities": [
@@ -419,7 +419,7 @@
     ]
   },
   "environments/arcade/party/models/party_cloth_round_stars.glb": {
-    "sha256": "93284857291e467cd4bed09652fb405f645969e2cc7b69bfdd0725d2adbce7ea",
+    "sha256": "661d8bbe5301e78e88adeb8fb06e6ac6ed13d7c58ba0e0ba2b6f1091d5957c36",
     "triangles": 576,
     "texture_edge": 1024,
     "identities": [
@@ -437,7 +437,7 @@
     ]
   },
   "environments/arcade/party/models/party_cup_balloons.glb": {
-    "sha256": "3a6d65fc9762a30eceb75d5cd864cc4741d5628374152407fd6512f073087390",
+    "sha256": "f58c5343ab9b0ea089e2f811e206ae59d4bd051806848716e0c9bbdb2ff50d55",
     "triangles": 288,
     "texture_edge": 512,
     "identities": [
@@ -455,7 +455,7 @@
     ]
   },
   "environments/arcade/party/models/party_cup_confetti.glb": {
-    "sha256": "c0a33105974e322bcd1634aa0aeb397e807b2cba1c8dabdf319ca2b525208b9e",
+    "sha256": "edb200e71fb1ea557a3c55569e0bd9810de1b61316d202e00e58dcb9a87a9319",
     "triangles": 288,
     "texture_edge": 512,
     "identities": [
@@ -473,7 +473,7 @@
     ]
   },
   "environments/arcade/party/models/party_cup_geometric.glb": {
-    "sha256": "f3d601b87aecf1c9965ffba038d1709751308ad1b6f6961661e39c5a20433421",
+    "sha256": "adce05a3a1e7ded442c81b3a15159877a043097b9af930d30c0c19f609a0ef48",
     "triangles": 288,
     "texture_edge": 512,
     "identities": [
@@ -491,7 +491,7 @@
     ]
   },
   "environments/arcade/party/models/party_cup_stars.glb": {
-    "sha256": "8ae4cfad460d2f630b73ddb9abe2c4214619181680fb962e2f8a47277025c0b1",
+    "sha256": "796d707f73b0fa6cc59cc2cd04076a448e11d2f7aa641bfdb76f1b293f84454f",
     "triangles": 288,
     "texture_edge": 512,
     "identities": [
@@ -509,7 +509,7 @@
     ]
   },
   "environments/arcade/party/models/party_gift_arcade.glb": {
-    "sha256": "39614124ae7768b6dadbe9cef61928826e809b89cc3895b0a3cefc39226880b9",
+    "sha256": "edc46cb177822303d9aa1437b248f8d1f91ed8b07e040c1a77599c9834a788e5",
     "triangles": 656,
     "texture_edge": 512,
     "identities": [
@@ -527,7 +527,7 @@
     ]
   },
   "environments/arcade/party/models/party_gift_confetti.glb": {
-    "sha256": "e3b8d8c160d83f3abefb65a949897991081d040214f9ea98f41cdb0e1ed4688c",
+    "sha256": "d7b46711194815a8c909ca1e997d7561776395fbb052ef2957798bc9c4955931",
     "triangles": 656,
     "texture_edge": 512,
     "identities": [
@@ -545,7 +545,7 @@
     ]
   },
   "environments/arcade/party/models/party_gift_green.glb": {
-    "sha256": "8e28a4aaf2eec3ef00110077396669726b47bafbfdb165d4979f61b405bb81bd",
+    "sha256": "c52cb89b724c1b083121f0e65c2964de3ee1371ecacea92d01f5995415f69d79",
     "triangles": 656,
     "texture_edge": 512,
     "identities": [
@@ -563,7 +563,7 @@
     ]
   },
   "environments/arcade/party/models/party_gift_red.glb": {
-    "sha256": "0c0d4c9860947987fc64edc6d6c1955270cc6704e6823fb81b8eaac711c124b9",
+    "sha256": "18a9e1aec63af3400ba30d1fd956d0cde51259e8b8d6a1fa5f81745cccf0ddd5",
     "triangles": 656,
     "texture_edge": 512,
     "identities": [
@@ -581,7 +581,7 @@
     ]
   },
   "environments/arcade/party/models/party_gift_stars.glb": {
-    "sha256": "d0b61be5c49febe0756f4ec8451682150230ad98154580f2a714a5c33291a3f1",
+    "sha256": "bd5f095f8a9b2add9f4645a1534eda923a85174c070fa8fe57d6c33bfd431809",
     "triangles": 656,
     "texture_edge": 512,
     "identities": [
@@ -599,7 +599,7 @@
     ]
   },
   "environments/arcade/party/models/party_gift_stripes.glb": {
-    "sha256": "dcc35c9b59c8b936b970cb47ac72f7b39c3cc6f7a7c30390f3b501e8594e0cc5",
+    "sha256": "46931416d04e8d965297ae55c75c782962efeec0e9aafcb83498b25cd72aa5aa",
     "triangles": 656,
     "texture_edge": 512,
     "identities": [
@@ -617,7 +617,7 @@
     ]
   },
   "environments/arcade/party/models/party_hat_confetti.glb": {
-    "sha256": "4ef8e7bff75e5752e065cf1e7f7e7707663a0c9caf8209d274385d15f0162fbb",
+    "sha256": "08a8f1def40c1d29980ce7875d6ca1e21b98bceb15f677939e3b460d6f4780a8",
     "triangles": 188,
     "texture_edge": 512,
     "identities": [
@@ -635,7 +635,7 @@
     ]
   },
   "environments/arcade/party/models/party_hat_dots.glb": {
-    "sha256": "803c765b92aedfc2b8780d189ba6a1623ef2b28753b4ad07e76431cc4926fcf3",
+    "sha256": "71689c5fd31b4b2e0d5df52aeabfa7872d03419a73e67d4134c502876b0d377d",
     "triangles": 188,
     "texture_edge": 512,
     "identities": [
@@ -653,7 +653,7 @@
     ]
   },
   "environments/arcade/party/models/party_hat_shapes.glb": {
-    "sha256": "810eda02d6c83c4124eb2a06061b44b957fb7de346f9b6cc273f7caa4225997f",
+    "sha256": "6bc3531b8e5c288069ab32aa9e1d06486e1f46f6bc1cd7bf8b4987bfa65648ba",
     "triangles": 188,
     "texture_edge": 512,
     "identities": [
@@ -671,7 +671,7 @@
     ]
   },
   "environments/arcade/party/models/party_hat_stars.glb": {
-    "sha256": "ef8ee70df9c270fce3ee3bc6bafcd6fe485c503de4cab442059e1c3d35b29c1a",
+    "sha256": "f12abdf7282333e405d04d60cac825110f35ca23f8c0b28d3e2a1e6cc7d99c17",
     "triangles": 188,
     "texture_edge": 512,
     "identities": [
@@ -689,7 +689,7 @@
     ]
   },
   "environments/arcade/party/models/party_hat_stripes.glb": {
-    "sha256": "799956dc1e5e462415b444c839a6430f232c5d8e9bbb91522b71795a41373bad",
+    "sha256": "ab18662a1a063004035c8eeeaf912030b39ba41084676f894de75975ad33d19a",
     "triangles": 188,
     "texture_edge": 512,
     "identities": [
@@ -707,7 +707,7 @@
     ]
   },
   "environments/arcade/party/models/party_plate_balloons.glb": {
-    "sha256": "ffa1087eed3fcfde09d3928f87b093621b014ce34d172bd5e68e5abe5cf8939a",
+    "sha256": "13e5986a824bbc945e0add633c7f95998bc05a181f48819a44e9520b73eff5ea",
     "triangles": 384,
     "texture_edge": 512,
     "identities": [
@@ -725,7 +725,7 @@
     ]
   },
   "environments/arcade/party/models/party_plate_border.glb": {
-    "sha256": "13cd4810dbf100188f629a729471656243a37c1a86a6b9560ebf4cb9cabe463f",
+    "sha256": "828017a4ac04ce91a94b0541b32ba158ad623b34b4bbb479069e32364a1777b5",
     "triangles": 384,
     "texture_edge": 512,
     "identities": [
@@ -743,7 +743,7 @@
     ]
   },
   "environments/arcade/party/models/party_plate_confetti.glb": {
-    "sha256": "2f939f173aa3f3a2130ad69ccbb30510d354e9d120f28a78ffe795df7f698009",
+    "sha256": "1bda593883b5495e43cef29ec217fee5de17640db9b70345cb96f3fe080ee1a9",
     "triangles": 384,
     "texture_edge": 512,
     "identities": [
@@ -761,7 +761,7 @@
     ]
   },
   "environments/arcade/party/models/party_plate_stars.glb": {
-    "sha256": "edeee6e90dc1a61b723832ff5c3ff74196dc5c3e47dbe37bc0072cb2f419ff53",
+    "sha256": "c57c44cb9588fe204aecd51d509b39fa142cbcfe71923e3b5f60ec7b04f4820c",
     "triangles": 384,
     "texture_edge": 512,
     "identities": [
@@ -801,7 +801,7 @@
     ]
   },
   "environments/arcade/party/models/party_table_rect.glb": {
-    "sha256": "eda7147468cb82d9a8bdbf2c89e15920588a47ca84b30077ce5a0ab88c51eaf9",
+    "sha256": "0097d3f5864275174b12d53966149c37c424a6bcc7d244b092de17129adbb315",
     "triangles": 848,
     "texture_edge": 512,
     "identities": [
@@ -819,7 +819,7 @@
     ]
   },
   "environments/arcade/party/models/party_table_round.glb": {
-    "sha256": "595bd435e58ec0040f5deb0f79c4ca40cfd34267f14de8d9eae6876a11e26804",
+    "sha256": "c6cec214c17292746417211977a08960e7bace53528361fd0a5deea957790eb1",
     "triangles": 576,
     "texture_edge": 512,
     "identities": [
@@ -837,7 +837,7 @@
     ]
   },
   "environments/arcade/props/ball_rack.glb": {
-    "sha256": "3359aa8f853efe9cb4fcce16e448dceec73d8d461f20aa1cf1af9c3429c328e9",
+    "sha256": "ff3813ddab553c8b6e3d051a1ac41e30fd050306c83cb9133222d652ccbc3cb8",
     "triangles": 432,
     "texture_edge": 512,
     "identities": [
@@ -855,7 +855,7 @@
     ]
   },
   "environments/arcade/props/ball_return.glb": {
-    "sha256": "479ae504680378ec4b51a873db376a7e54454434e7ef4282dc5891df983aec4f",
+    "sha256": "a520f4c8b32bde5100f1cd1fd36d60df5fed5ac9f5875a3720cef48f856b69dd",
     "triangles": 452,
     "texture_edge": 512,
     "identities": [
@@ -873,7 +873,7 @@
     ]
   },
   "environments/arcade/props/bench_three_seat_blue_red_blue.glb": {
-    "sha256": "26aabc444925d00c02136c76c58b4e02ca3340e7958f904162600dbf71bf903d",
+    "sha256": "9980e9a4c3c4874e8abc45c88d6db3f997b89a23322377c4d3cb27a9db307b7c",
     "triangles": 1620,
     "texture_edge": 128,
     "identities": [
@@ -891,7 +891,7 @@
     ]
   },
   "environments/arcade/props/bench_three_seat_red_blue_red.glb": {
-    "sha256": "2e405fadaebe0a4e1e8bb9a91886fe2975c3a608ea76276205578823d62bd319",
+    "sha256": "0b910e45f7430bf752079521ceb2d2d2868ae4ecc217ac8256624d9f2a2dc7a4",
     "triangles": 1620,
     "texture_edge": 128,
     "identities": [
@@ -909,7 +909,7 @@
     ]
   },
   "environments/arcade/props/blacklight_fixture.glb": {
-    "sha256": "15fa1649fd7d7eb265a0ea7c01b658a58f52fe5d30ed34b490a13c398756015c",
+    "sha256": "3b76062c541b2740c417c1381c213446096d3497f4804fa3231f9cb2bd9e2bf0",
     "triangles": 456,
     "texture_edge": 256,
     "identities": [
@@ -927,7 +927,7 @@
     ]
   },
   "environments/arcade/props/bowling_ball_black.glb": {
-    "sha256": "497ea77d36cfe2a2a9f4f98312d6ad519c184bc1748cf618fb34d40b41c04880",
+    "sha256": "6e61156d2d6fdde33dd27f5a0311839c552cec0364123fbf945967783cf5752b",
     "triangles": 654,
     "texture_edge": 512,
     "identities": [
@@ -945,7 +945,7 @@
     ]
   },
   "environments/arcade/props/bowling_ball_burgundy.glb": {
-    "sha256": "20c607d9ae9a52636e35a1e073dda48bea5e5e48af673216754fe7be30924ff2",
+    "sha256": "70a205285fe9fffe5b98d4da31a94ed9f92e762805cca22ecfebc808df7f91ff",
     "triangles": 654,
     "texture_edge": 512,
     "identities": [
@@ -963,7 +963,7 @@
     ]
   },
   "environments/arcade/props/bowling_ball_cobalt.glb": {
-    "sha256": "a234d89de1806caf83181ba0f2fac3a9305cf47ba9b9df7ceca5fd1b668ca647",
+    "sha256": "b62fe7c2a9854783557a7c6afdf753f3c2ad67971580ef5ba780320b53f12330",
     "triangles": 654,
     "texture_edge": 512,
     "identities": [
@@ -981,7 +981,7 @@
     ]
   },
   "environments/arcade/props/bowling_ball_green.glb": {
-    "sha256": "4cd6e29aa3e27dd992f1720f30e234a96541e8e2914fad1af30ebc13154dda09",
+    "sha256": "e0f73716f862bf14a2f9d9be91e94ecf1f0bea2f7914efdbc43c58fe63e2b465",
     "triangles": 654,
     "texture_edge": 512,
     "identities": [
@@ -999,7 +999,7 @@
     ]
   },
   "environments/arcade/props/bowling_ball_marbled.glb": {
-    "sha256": "f1bf8c5db3c42bc55ec814bc73eca5df515b76daaf906cf531319cd916e306c7",
+    "sha256": "fa1e81ec2b9ca2c98420d4154bd2e4fde6241fb242a9dda007d410f25aa79187",
     "triangles": 654,
     "texture_edge": 512,
     "identities": [
@@ -1017,7 +1017,7 @@
     ]
   },
   "environments/arcade/props/bowling_ball_purple.glb": {
-    "sha256": "4ca5b33c37b7269d348b12ba11e4ba4138518b95bd46d786a6036b1196f59a7e",
+    "sha256": "a659b84d88a44bba42de161b5c1989f7a3db821f52576fa9b6665880a2b4f3d3",
     "triangles": 654,
     "texture_edge": 512,
     "identities": [
@@ -1035,7 +1035,7 @@
     ]
   },
   "environments/arcade/props/bowling_ball_red.glb": {
-    "sha256": "0206b0d9d2217490ff3662f681c8f0124d1126210ec02be7e412624ea7ede2f9",
+    "sha256": "c7babc9d3509a81f5e928361cbe879e91d1d5010884325d7145975cf46a331c5",
     "triangles": 654,
     "texture_edge": 512,
     "identities": [
@@ -1053,7 +1053,7 @@
     ]
   },
   "environments/arcade/props/bowling_pin.glb": {
-    "sha256": "b69dbe1e804c9859c7c3454970c2c93f4a323f242fc5076f5c6f63432c14fbb8",
+    "sha256": "e950b769096dfff5672e6c09ae72df18b4df64babb499873c35c317fdf8a2cc9",
     "triangles": 356,
     "texture_edge": 512,
     "identities": [
@@ -1071,7 +1071,7 @@
     ]
   },
   "environments/arcade/props/cabinet_action.glb": {
-    "sha256": "3b4a635ec5886de5b5be3f5fd11a586dc9f721c0130ad59cd835de92cfa7e104",
+    "sha256": "32f7317709360b85b99ff01c57a23bb6a71cff8f9e6815c43d25e09719533337",
     "triangles": 1822,
     "texture_edge": 512,
     "identities": [
@@ -1089,7 +1089,7 @@
     ]
   },
   "environments/arcade/props/cabinet_fighting.glb": {
-    "sha256": "2d3bc12b26e1505b0d7c8fdffcd4a470708cbd5c539f4fcc61f16f022c1ffe17",
+    "sha256": "17abac3040d38e66ccfd7bbf8f595300797315134777e684a4a549d5f36ade91",
     "triangles": 2430,
     "texture_edge": 512,
     "identities": [
@@ -1107,7 +1107,7 @@
     ]
   },
   "environments/arcade/props/cabinet_racing.glb": {
-    "sha256": "86b935d4335e1e1eb8a999b53d418a2187a907a2e674e4d64a69bb5a641d75ac",
+    "sha256": "c4ac130674001e07e672ff90a92bbf7fad0e53725a4066f2b79463dcb232be5a",
     "triangles": 2058,
     "texture_edge": 512,
     "identities": [
@@ -1125,7 +1125,7 @@
     ]
   },
   "environments/arcade/props/cabinet_scifi.glb": {
-    "sha256": "be6a2a0210d279ed73eec2fdd6106544af690197495b5efca539c58f63c240f9",
+    "sha256": "1f4bee541d6924ec15337b7b493034933be6cf84880ed91c2f163c9e5c927681",
     "triangles": 1826,
     "texture_edge": 512,
     "identities": [
@@ -1143,7 +1143,7 @@
     ]
   },
   "environments/arcade/props/cabinet_shooter.glb": {
-    "sha256": "3adc486595257b934f54da3fd7152019435d448dc995454388260a6b4e5d7fef",
+    "sha256": "5f52d11d142e38ce6137a51b51c4778429d1200612b46d6283833f1f288607a7",
     "triangles": 1822,
     "texture_edge": 512,
     "identities": [
@@ -1161,7 +1161,7 @@
     ]
   },
   "environments/arcade/props/cat_plush.glb": {
-    "sha256": "33faafd23411a834610b241928c644148b7201ee425a674503b0991cafaadc47",
+    "sha256": "84947b2e6dc59ab6b27053bee69b24bd41c6c82bf6bbdcb88d29765c7f0408c7",
     "triangles": 1328,
     "texture_edge": 512,
     "identities": [
@@ -1179,7 +1179,7 @@
     ]
   },
   "environments/arcade/props/change_machine.glb": {
-    "sha256": "a732446f0af3691d5cf21188c2dfcf9d613b6b8724ac95248a9db94ba5e72b78",
+    "sha256": "48b08479c893ce850816fa751a51cde8d90d129543949ad1955d8502fa4b0468",
     "triangles": 788,
     "texture_edge": 512,
     "identities": [
@@ -1197,7 +1197,7 @@
     ]
   },
   "environments/arcade/props/fixed_chair_blue.glb": {
-    "sha256": "f50dd7e68e49d087d0fb207423eae718af7f88d8e4f8c439e06b985827420905",
+    "sha256": "e9b8b703d7250e542998d63961c484862ffbeab33ce0fa3345d435fcc236641d",
     "triangles": 244,
     "texture_edge": 256,
     "identities": [
@@ -1215,7 +1215,7 @@
     ]
   },
   "environments/arcade/props/fixed_chair_red.glb": {
-    "sha256": "1f996c9a4ddbbba9383c2103c91ca876216d3b942c5e8dbc67ef393cf59b10f9",
+    "sha256": "cc36dadac2daba5368308da70cd867fa46a278c2fbaf6274e5d23b5ea3045c48",
     "triangles": 244,
     "texture_edge": 256,
     "identities": [
@@ -1233,7 +1233,7 @@
     ]
   },
   "environments/arcade/props/gutter_segment.glb": {
-    "sha256": "d80d475b9715a0aef527daca2a3b64127c6218e1e88afa3b9172d1ff9bd35ccf",
+    "sha256": "e38d99fd0748e6c6c2c82265df57a61b523d22bd10a579d3d92370701316325d",
     "triangles": 148,
     "texture_edge": 512,
     "identities": [
@@ -1251,7 +1251,7 @@
     ]
   },
   "environments/arcade/props/lane_divider.glb": {
-    "sha256": "0bdc9274f222fe50ee80d7f42fe0bcf706c68bf7b1b04b397d035fe7032cd8f7",
+    "sha256": "20cf3517b213731626a9eb07f839adcf8a21c18c3ac894da4e1d162b52816bc6",
     "triangles": 20,
     "texture_edge": 512,
     "identities": [
@@ -1269,7 +1269,7 @@
     ]
   },
   "environments/arcade/props/litter_bottle_fallen.glb": {
-    "sha256": "bec7375fb247f52f85dab237afa694059375fbd8c4b30d4e5158a87733395a00",
+    "sha256": "75323c45aa537f8d0d64deb4020f91a04d720fb818d31a9954cdcc8880a47783",
     "triangles": 500,
     "texture_edge": 512,
     "identities": [
@@ -1287,7 +1287,7 @@
     ]
   },
   "environments/arcade/props/litter_can.glb": {
-    "sha256": "7dc50582c3ade31228a05ff615acee896ce6c9330458c5ded86e9a561b6053ac",
+    "sha256": "b543d62232ce8a7c820d3af07da11104f801a21bfd1ef096754ed9673ff93bd4",
     "triangles": 440,
     "texture_edge": 512,
     "identities": [
@@ -1305,7 +1305,7 @@
     ]
   },
   "environments/arcade/props/litter_cup.glb": {
-    "sha256": "41854c4994631cbff81ea5b242ac63d81cfff0b5dbcc5304874f38030249bc1c",
+    "sha256": "33936a9182a139e9494b82bd95f728cba84fe786798ea33af50f94fdf4e5f835",
     "triangles": 284,
     "texture_edge": 512,
     "identities": [
@@ -1323,7 +1323,7 @@
     ]
   },
   "environments/arcade/props/litter_paper.glb": {
-    "sha256": "51b750aad313b5b2d244ca5d8a2c43a802cec905b939f43e05ef023ccd62c4cd",
+    "sha256": "0813b777b1c63fe78739af4de7eff4714d05f10163b7bc3b618b04fc95c8c7b4",
     "triangles": 76,
     "texture_edge": 512,
     "identities": [
@@ -1341,7 +1341,7 @@
     ]
   },
   "environments/arcade/props/litter_wrapper.glb": {
-    "sha256": "8b8f18d7e1b3a8bb60a034a66f691b9d3ebfa631bde6a60051d795c2fef67c39",
+    "sha256": "6628c11935c46ce77bdcbb567afeac54a6e141b955dacd9ed6c9a098237730be",
     "triangles": 76,
     "texture_edge": 512,
     "identities": [
@@ -1359,7 +1359,7 @@
     ]
   },
   "environments/arcade/props/neon_bowl.glb": {
-    "sha256": "e099ebc952bf6fa5bc523db0935d9bca0eae1e27d5293009c978da52a7dc5df9",
+    "sha256": "75013a2e1687fb5c5dd9387d4f1bf0866b0bfd581d081c0a4c2f56369636ea26",
     "triangles": 1548,
     "texture_edge": 256,
     "identities": [
@@ -1377,7 +1377,7 @@
     ]
   },
   "environments/arcade/props/pedestal_table.glb": {
-    "sha256": "0640eac6aa650147613b67a58c68fea486e3b8b9bda34f45b7173dceff58b7c8",
+    "sha256": "8c4bf969fff39f3308afa54adcc00a35f670e15852a1fe0ae6dab6ab94088bd6",
     "triangles": 364,
     "texture_edge": 256,
     "identities": [
@@ -1395,7 +1395,7 @@
     ]
   },
   "environments/arcade/props/pinball_comet.glb": {
-    "sha256": "a13fd807366415739b24379a31a2597542472a1d6c58f9bf0428ecb09ace27bb",
+    "sha256": "12f6d4ee7de7ebc6a5ba20063e7895936821f411210f06dd0a77c992a160baac",
     "triangles": 1532,
     "texture_edge": 512,
     "identities": [
@@ -1413,7 +1413,7 @@
     ]
   },
   "environments/arcade/props/pinball_cosmic.glb": {
-    "sha256": "56f7e6ac0747a1af69f3b44aab65abe1c09e74b2be337f92f2383f9befa076cb",
+    "sha256": "86a09cc4c4ef39cb98e70818a2f1bcc21834e7c9d7b7965b4c7a7691474e1728",
     "triangles": 1532,
     "texture_edge": 512,
     "identities": [
@@ -1431,7 +1431,7 @@
     ]
   },
   "environments/arcade/props/score_monitor.glb": {
-    "sha256": "88c176e99e592fd24060ab87737e210fd51af3b9356c0a8d9a9f30cb0dee4343",
+    "sha256": "f325033ac478e91f080668494f384125f4cbfc466995c4edf52c49dfafe6bcad",
     "triangles": 646,
     "texture_edge": 512,
     "identities": [
@@ -1449,7 +1449,7 @@
     ]
   },
   "environments/arcade/props/score_monitor_inactive.glb": {
-    "sha256": "8966ccc18a5ba0c0131f2be8750122a28d4762eacff9fcb97dc667caef4fbb28",
+    "sha256": "2708f5ff94b2fe93bf6bb7da755d028af7201acefec4f23eb0247be89e8e4d92",
     "triangles": 646,
     "texture_edge": 512,
     "identities": [
@@ -1467,7 +1467,7 @@
     ]
   },
   "environments/arcade/props/soda_bottle.glb": {
-    "sha256": "c30c4349b27bf6e2e8223f407a77f0fe9550d9dc46ba2e44440a4ab76f5f9ca2",
+    "sha256": "426230cfc08f6e98663449a4ca7f3b0df653daa67ce7a73a2eae300c26e3cf1b",
     "triangles": 500,
     "texture_edge": 512,
     "identities": [
@@ -1485,7 +1485,7 @@
     ]
   },
   "environments/arcade/props/vending_machine.glb": {
-    "sha256": "7c6f257682ef89fd39da3d5d3cf5cfc32c457d4b0a0cba55877906b22814c1ef",
+    "sha256": "027bf047d31658c1bff354c878950eb46285d7b7ab8a326d74a1736d7bfdb082",
     "triangles": 1284,
     "texture_edge": 512,
     "identities": [
@@ -1505,7 +1505,7 @@
     "correction": "tools/props/trim_bepsi_dispenser.py: lower-print trim with original affine UVs; 0.2mm rim clearance"
   },
   "environments/arcade/restroom/restroom_grab_bar.glb": {
-    "sha256": "fec32e33cc28d525c9ba589548101781538f12161786a79462a4ab551df680f1",
+    "sha256": "701b4d3cceb07ad0678fa3b3c2e95c530132dfe6208a3ee3fe3fd820100af2d8",
     "triangles": 460,
     "texture_edge": 1024,
     "identities": [
@@ -1523,7 +1523,7 @@
     ]
   },
   "environments/arcade/restroom/restroom_mirror_frame.glb": {
-    "sha256": "3426c8f5490ff84012541aeb853d4ec5fd7147cd9468264df881031a177b86b9",
+    "sha256": "321e3dc3f5c2218897c8d9ee650ef3a3529a94852b6add967694b673cf33e3f5",
     "triangles": 96,
     "texture_edge": 1024,
     "identities": [
@@ -1541,7 +1541,7 @@
     ]
   },
   "environments/arcade/restroom/restroom_paper_holder.glb": {
-    "sha256": "76ed83d0fcfbf5c69e89a512db3248ee420ca171074af3784f91577c44d9024a",
+    "sha256": "5fdd4fa066be0d143ffe4fb5851339769548c044fca61e9db55d5b7a05349a19",
     "triangles": 436,
     "texture_edge": 1024,
     "identities": [
@@ -1559,7 +1559,7 @@
     ]
   },
   "environments/arcade/restroom/restroom_sink.glb": {
-    "sha256": "0d4714fce8c5fda4b751a4a199fd6a4f0cf989b563a45671d51f2ee74443c338",
+    "sha256": "d989d83bdbd1ffad025234441a2dc87393d0bd090f17fb48e71bf0abfa2b3cad",
     "triangles": 792,
     "texture_edge": 1024,
     "identities": [
@@ -1577,7 +1577,7 @@
     ]
   },
   "environments/arcade/restroom/restroom_soap_dispenser.glb": {
-    "sha256": "db34289428ea31f3a5edd2632262da0157226d8a2498420536fa445cc7bfaa51",
+    "sha256": "aa9a11f22df8ab2f6fb72de201b565e6aa3d8bff839b4a3f889ee0c0dfc4c0a1",
     "triangles": 100,
     "texture_edge": 1024,
     "identities": [
@@ -1595,7 +1595,7 @@
     ]
   },
   "environments/arcade/restroom/restroom_stall_divider.glb": {
-    "sha256": "1526e856a369528c5614b755cd9912171d11028cbb2e8ea892e34da0e1260c5e",
+    "sha256": "e2635fae29ed74fbdf9e3439dc1557cb6471c89116af839e12eabffb5bc9baba",
     "triangles": 264,
     "texture_edge": 1024,
     "identities": [
@@ -1613,7 +1613,7 @@
     ]
   },
   "environments/arcade/restroom/restroom_stall_door.glb": {
-    "sha256": "371b25ab18786cc6fc8b34a715370ce4a82df51b0896b6f323847f68761e951a",
+    "sha256": "b4fc51366c09b3a9fa12bbae8a8047f1078d39d810c984723b0fe1ec49f25550",
     "triangles": 200,
     "texture_edge": 1024,
     "identities": [
@@ -1631,7 +1631,7 @@
     ]
   },
   "environments/arcade/restroom/restroom_stall_front.glb": {
-    "sha256": "db3e16ca3ae1afd267cc95f3a760d4a07eb43a490b9da0f8672abbabc54bc068",
+    "sha256": "4cbdec0b31ffb9b52de91bb4bedb0f78a32180a96e8943c5c1f87109872d1dde",
     "triangles": 264,
     "texture_edge": 1024,
     "identities": [
@@ -1649,7 +1649,7 @@
     ]
   },
   "environments/arcade/restroom/restroom_stall_front_wide.glb": {
-    "sha256": "54d5fbf93e2b2b1274ccf000c4cdab830772d3f1ad3a24e872e4af0efe4cf443",
+    "sha256": "848262f3d49c939523ec207d8e96eea69377fd5c4e010aab9fe70665b541a742",
     "triangles": 264,
     "texture_edge": 1024,
     "identities": [
@@ -1667,7 +1667,7 @@
     ]
   },
   "environments/arcade/restroom/restroom_toilet.glb": {
-    "sha256": "982ebf190e4a8ace8a63aad9581254a1a275bb7a8ea4b4eec6cfccbe7bc3e500",
+    "sha256": "7a8d3d338c0143cd293110cd0c58679fc60d2b8d431569880f059bca44b78a0a",
     "triangles": 760,
     "texture_edge": 1024,
     "identities": [
@@ -1685,7 +1685,7 @@
     ]
   },
   "environments/beach/props/bunting.glb": {
-    "sha256": "7f4df9756ea80fd638d7965b6ca68f610445c6fbb154c29001c514491b60db3d",
+    "sha256": "622ba25237cfcfc4263083659d35765c682ac87551d1444f5cc651b67d503233",
     "triangles": 280,
     "texture_edge": 256,
     "identities": [
@@ -1703,7 +1703,7 @@
     ]
   },
   "environments/beach/props/coastal_rock.glb": {
-    "sha256": "8c0619bb090505f2fc6497ca9a3863b56117cedcb4c3ec660585eee6adef40a3",
+    "sha256": "959ba59a409684dd1cdc3f922652aa282b715071dd8a168feb903593dde7c4ed",
     "triangles": 60,
     "texture_edge": 256,
     "identities": [
@@ -1721,7 +1721,7 @@
     ]
   },
   "environments/beach/props/coastal_rock_wide.glb": {
-    "sha256": "a29653c5359a2e3136c7176c106e47fdaf17c6a0537ce33886ac352c5e9b2fcb",
+    "sha256": "1e88b538f3ad6b0c262b96fa62463ea3984df33e0df9f15b23ae9c9a4a2484e9",
     "triangles": 68,
     "texture_edge": 256,
     "identities": [
@@ -1739,7 +1739,7 @@
     ]
   },
   "environments/beach/props/cove_foam.glb": {
-    "sha256": "d84f929d1c4e6e79d3fa1dd068821db4bfdfef05858f756dcea2827879cb33f7",
+    "sha256": "7051678628cfc6f74fa4be2904b3e96bfdcb854d2c693ac29259b449645c203f",
     "triangles": 548,
     "texture_edge": 256,
     "identities": [
@@ -1757,7 +1757,7 @@
     ]
   },
   "environments/beach/props/crate.glb": {
-    "sha256": "a9709e74cb72290e4d34844c27ebf60d6e651fe35eb543edd9797eb3dbe8a450",
+    "sha256": "8fb63b5bcfc494343cfde23da8b7fb754e76e75d7531d3a0bffe30ec7bd06ad9",
     "triangles": 468,
     "texture_edge": 256,
     "identities": [
@@ -1775,7 +1775,7 @@
     ]
   },
   "environments/beach/props/dock.glb": {
-    "sha256": "8aa31cb16277437ca15dd6c7055a2cab8688f08abf45fe1e2d0cf8e9a373305a",
+    "sha256": "c12f68b7a95b35e7336a1a2d70bd7571b2e05ebdf38f78ee3905d90eb5b0333f",
     "triangles": 300,
     "texture_edge": 256,
     "identities": [
@@ -1793,7 +1793,7 @@
     ]
   },
   "environments/beach/props/grassy_bank.glb": {
-    "sha256": "119eaefab3d4e501f907c829045822c0c7459e66bdf4ccab27092ac472bb0ec7",
+    "sha256": "297c072dce7dc97a72032ee83b74b930566a60da85371f54139eac7024513b25",
     "triangles": 70,
     "texture_edge": 256,
     "identities": [
@@ -1811,7 +1811,7 @@
     ]
   },
   "environments/beach/props/hut_brown.glb": {
-    "sha256": "bf45684e15316c651a7637e2f992400fea818f448be60699b8491a93ecde1550",
+    "sha256": "3217f1acf1dcba6f1d815e56be684872f6709431e7d754fe5b1d89391bab5518",
     "triangles": 396,
     "texture_edge": 256,
     "identities": [
@@ -1829,7 +1829,7 @@
     ]
   },
   "environments/beach/props/island.glb": {
-    "sha256": "d8938c5f98e1a0da52ae8cd09027f944516ddcf7f1aef4efe41fa169dedb85e9",
+    "sha256": "c6248e3c91f1d5de9bf32f6bf605ca6377737c5e876f63b6f138d7a4690a37b7",
     "triangles": 84,
     "texture_edge": 256,
     "identities": [
@@ -1847,7 +1847,7 @@
     ]
   },
   "environments/beach/props/kiosk.glb": {
-    "sha256": "a7f2ef7a712acead5f8effb31f67c49485656677ea188bc0bcaac0f0f0718c5e",
+    "sha256": "98671a3132d0c00fddc82916ac7b27b89c4fdc0fa58a111a7ba5b18f67c462a6",
     "triangles": 400,
     "texture_edge": 256,
     "identities": [
@@ -1865,7 +1865,7 @@
     ]
   },
   "environments/beach/props/lighthouse.glb": {
-    "sha256": "8ee1c15888096bdd3a25ced8245221628c64aab7febae21633e84aedb28e7969",
+    "sha256": "3861117b745c7928c68e0a2ca05d7ca7aa688205b5ce24ca5fde8436bbf24384",
     "triangles": 528,
     "texture_edge": 256,
     "identities": [
@@ -1883,7 +1883,7 @@
     ]
   },
   "environments/beach/props/lounge_chair.glb": {
-    "sha256": "89336b1806ef8829a718cd2ba046f6f1640d8faf76fedb9ff20483e6aa8fbdbd",
+    "sha256": "2bec1a52759b7ab59f2759461b52acfa3a1bbcf52fdc9fdbcfae73ef5c6c9e65",
     "triangles": 212,
     "texture_edge": 256,
     "identities": [
@@ -1901,7 +1901,7 @@
     ]
   },
   "environments/beach/props/palm.glb": {
-    "sha256": "6d807a1aabaa0dc0dedf6fbd3709f194e0371d52eefe2e2305513a68198a8821",
+    "sha256": "862565725d4ec06065e35fd7e52f7a5352cab12eb50643a30346d6b6099b43f4",
     "triangles": 634,
     "texture_edge": 256,
     "identities": [
@@ -1919,7 +1919,7 @@
     ]
   },
   "environments/beach/props/palm_small.glb": {
-    "sha256": "efa270c62df189944a812f928df1a636b7131f67c3d6fca315ba6c20fc068bc1",
+    "sha256": "f63bdad1021ac50f3156f8e38d1515fc59b02d0516ee40981db5c83b2c5f1337",
     "triangles": 558,
     "texture_edge": 256,
     "identities": [
@@ -1937,7 +1937,7 @@
     ]
   },
   "environments/beach/props/sand_patch.glb": {
-    "sha256": "4c376c9c13e1f7d7a389e607f4eb98d4885df39bd6bf171aac5284d48e99a741",
+    "sha256": "3dcc50b92686a37e2f3f4817e3113789878775629ceeaa61a6fc4e11aad51063",
     "triangles": 46,
     "texture_edge": 256,
     "identities": [
@@ -1955,7 +1955,7 @@
     ]
   },
   "environments/beach/props/sea_arch.glb": {
-    "sha256": "5d76a1ad7b818b8e7cde361840bb32b0e49889c65c87822f87d26bb82a24455a",
+    "sha256": "0bcf92c8e74aa4389924bdd37c17e4d5c68002c1ac976f9ac3743b53afd9e7e5",
     "triangles": 216,
     "texture_edge": 256,
     "identities": [
@@ -1973,7 +1973,7 @@
     ]
   },
   "environments/beach/props/shoreline_foam.glb": {
-    "sha256": "8971eb04f522be9d27f936d69f4557fd76d530aed8b511f07cfb18ff7dd32f13",
+    "sha256": "27bedb329ab68af87b7a3716bd46f1073eab2a93cef7b4ce1f3ab1c822c86a15",
     "triangles": 248,
     "texture_edge": 256,
     "identities": [
@@ -1991,7 +1991,7 @@
     ]
   },
   "environments/beach/props/signpost.glb": {
-    "sha256": "0b603b8a9bda1aed725dcff01f6bebed7df78393ba8b074ba501cafb7650203a",
+    "sha256": "989de34e7748f8962a90660931782c84f4884e8525cdac21413c8f926cf73537",
     "triangles": 84,
     "texture_edge": 256,
     "identities": [
@@ -2009,7 +2009,7 @@
     ]
   },
   "environments/beach/props/stilt_house_blue.glb": {
-    "sha256": "bf43b052e210865599aeb1333ad22b7e21ea41fd60effef04e9b07e739c41ad4",
+    "sha256": "18cc8c2222da4d52adb4b6e43fe185609c3ae8f0a5b35ed33e47a79729200988",
     "triangles": 672,
     "texture_edge": 256,
     "identities": [
@@ -2027,7 +2027,7 @@
     ]
   },
   "environments/beach/props/town_arch.glb": {
-    "sha256": "41e49903f406a1f42fe1d07f2ab5f6583f29b29e9ec69ccbdd309dd4a21d72f6",
+    "sha256": "63af4c91ad131fc3fce171d7a40b62b43468965ad12a883331001b954c67f3ca",
     "triangles": 176,
     "texture_edge": 256,
     "identities": [
@@ -2045,7 +2045,7 @@
     ]
   },
   "environments/beach/props/town_house_blue.glb": {
-    "sha256": "4bc605b60f8a89a4df2b75363d876b560b2d64c8e44c8e05dc812e01f5920be6",
+    "sha256": "a14677ffea45e773490383a9efe6829ad5cf0c46df534ebb299a78e8da189dbd",
     "triangles": 384,
     "texture_edge": 256,
     "identities": [
@@ -2063,7 +2063,7 @@
     ]
   },
   "environments/beach/props/town_house_coral.glb": {
-    "sha256": "35df3ebbb1db093f2ae8b83ba82eba27dae4c6714f26b6fa13fbcec89a41ee14",
+    "sha256": "9aa50d0f8c0aeac19b8306ccc1c1e93caa0111a48b0bef396817838239f1277b",
     "triangles": 444,
     "texture_edge": 256,
     "identities": [
@@ -2081,7 +2081,7 @@
     ]
   },
   "environments/beach/props/town_house_cream.glb": {
-    "sha256": "ea51fbb517d0ae51324b067fb9c81f2e3c8440e4014585d977ced194e748748a",
+    "sha256": "c25d66d41ab506d2ed9abc617a9d4c1858a7809e5cc8db1e02e66b07dad61415",
     "triangles": 444,
     "texture_edge": 256,
     "identities": [
@@ -2099,7 +2099,7 @@
     ]
   },
   "environments/beach/props/town_parapet.glb": {
-    "sha256": "d5450782ec0334994dd8d97740cc941f4f9edf247de4d8c342da907f6739809c",
+    "sha256": "d2a8fa58ba55ed237f76f9daa1dfab3befa778fd37cbc14827b24f2615881726",
     "triangles": 32,
     "texture_edge": 256,
     "identities": [
@@ -2117,7 +2117,7 @@
     ]
   },
   "environments/beach/props/town_shrub.glb": {
-    "sha256": "6b061b99100fc2e8b694616858262b484d79ed5d658d46780e88ea8b85ac3d2d",
+    "sha256": "03572c4ae1980ef27c2a537625af07bd5aa936dd438ead1b4499df388b5f6b52",
     "triangles": 132,
     "texture_edge": 256,
     "identities": [
@@ -2135,7 +2135,7 @@
     ]
   },
   "environments/beach/props/town_stairs.glb": {
-    "sha256": "170a47f08013e3d3c60826ddfa0ee4f3d689cb661a552d51522b569327b239dc",
+    "sha256": "16716b46a9bc5a8588d16fc1bcebc53d7aa23ecbabeafd213826cb8a1aeb2da9",
     "triangles": 308,
     "texture_edge": 256,
     "identities": [
@@ -2153,7 +2153,7 @@
     ]
   },
   "environments/beach/props/town_terrace.glb": {
-    "sha256": "081d02b77a74b616eb514ae6714ce00d06d0b0de2e7995403217a7c7cdb9896a",
+    "sha256": "cb913e05ea5151bdc055b2866dba2283bc00a872d965e49123833fff854ababb",
     "triangles": 140,
     "texture_edge": 256,
     "identities": [
@@ -2171,7 +2171,7 @@
     ]
   },
   "environments/beach/props/town_terrace_base.glb": {
-    "sha256": "f87829d74b7ae13af63e71fe00ff8f6c529ec7bc72371994702e7bfd7b9fc40c",
+    "sha256": "0ac9e4a2c383d5fe0f06f7598d0ff0e7ed0b0318e08228ee80dee8009d62028c",
     "triangles": 424,
     "texture_edge": 256,
     "identities": [
@@ -2189,7 +2189,7 @@
     ]
   },
   "environments/beach/props/umbrella.glb": {
-    "sha256": "7943f234867b8a539f5123972e022901e9322c9a7daab54c73fd9f5efb5cf94e",
+    "sha256": "d35e83d8d6ae4d24de9b55d51483af618b88c5fcabfd3077e0b380f2cf1009cc",
     "triangles": 308,
     "texture_edge": 256,
     "identities": [
@@ -2207,7 +2207,7 @@
     ]
   },
   "environments/christmas/props/angel_statue.glb": {
-    "sha256": "816e9d57ab1252c20e73bbd32fe99ed30ef35d61e21822b9d2d6ba3ecc4ce21c",
+    "sha256": "1ef062366760f8454ec47522845158629b526b5184ba3e54b77168bd3f204159",
     "triangles": 912,
     "texture_edge": 256,
     "identities": [
@@ -2279,7 +2279,7 @@
     ]
   },
   "environments/christmas/props/gingerbread_cookie.glb": {
-    "sha256": "28480fd15ebdce81329adee1ab21eacf21af5806f7c52a5280e638233c7d3590",
+    "sha256": "8f4a5d5052b403466e1df4b821347219a607253d7118749caf16ada37d72c86e",
     "triangles": 1040,
     "texture_edge": 256,
     "identities": [
@@ -2297,7 +2297,7 @@
     ]
   },
   "environments/christmas/props/gingerbread_house.glb": {
-    "sha256": "906992c3bdcf44462d726cbfc1440784c2b4245028afa615a5a916ac9b30b752",
+    "sha256": "d8c51587f118f1e8b23a64624a42db012a5cf11348c36429a6d1b103e55c7280",
     "triangles": 1488,
     "texture_edge": 256,
     "identities": [
@@ -2333,7 +2333,7 @@
     ]
   },
   "environments/christmas/props/marzipan_loaf.glb": {
-    "sha256": "9868cf020a5f658fa4ecb792972fb244065e78066d64604d6843f3e514dd1325",
+    "sha256": "2514bc5ffa0ac7f451d4058a8b0fea835ac02aeded2ebf0056c341edf4daba09",
     "triangles": 346,
     "texture_edge": 256,
     "identities": [
@@ -2351,7 +2351,7 @@
     ]
   },
   "environments/christmas/props/nutcracker.glb": {
-    "sha256": "4323932118554c3b1b032e29863dea5a933fe3200bc8e1a6b713660cec238d7e",
+    "sha256": "c02008f159e2b79bd66c011f5eaddbc86c966decda64705219dd51eb99487e02",
     "triangles": 1260,
     "texture_edge": 256,
     "identities": [
@@ -2369,7 +2369,7 @@
     ]
   },
   "environments/christmas/props/parcel_flake.glb": {
-    "sha256": "42353409afddeddc057b3f9fb4c4d9704cb28ddd556b9dbff155b2d7bc44b8da",
+    "sha256": "fc35f0125a4b208da636e81d869fd736fa65b674416a6032141b4cc3e5a3f7ff",
     "triangles": 404,
     "texture_edge": 256,
     "identities": [
@@ -2387,7 +2387,7 @@
     ]
   },
   "environments/christmas/props/parcel_round_sprig.glb": {
-    "sha256": "2d3c9d16f671ba551d89691b7a09ab84861767f45a9aef8056da25eb0054095f",
+    "sha256": "f0b264afdeab9d1dedb3aef0545c90449600088986f769f33450a85dc72729d5",
     "triangles": 456,
     "texture_edge": 256,
     "identities": [
@@ -2405,7 +2405,7 @@
     ]
   },
   "environments/christmas/props/parcel_round_star.glb": {
-    "sha256": "b7abe5a79869d891e89aa5ade98a47ebf5e7b88a32588722fbbcfd7894e8781b",
+    "sha256": "1173b50c0eaf19559fdaeab42470407f7ac3a038dd5f831a35a4570792754464",
     "triangles": 456,
     "texture_edge": 256,
     "identities": [
@@ -2423,7 +2423,7 @@
     ]
   },
   "environments/christmas/props/parcel_sprig.glb": {
-    "sha256": "e8f7b280ed434e5339b664a3c03ccb54b6f7ddb70a86a6867b70ca3c17481941",
+    "sha256": "26022403a2de91732bf0332d5a43c03e35b18945678c37080d333457a35f29fb",
     "triangles": 404,
     "texture_edge": 256,
     "identities": [
@@ -2441,7 +2441,7 @@
     ]
   },
   "environments/christmas/props/parcel_star.glb": {
-    "sha256": "ea3a6cf5af2d65b9cd25b62128607ea8762e81515a1a6eeb5001191932bbc9b2",
+    "sha256": "8c74a9be93d2e4f193c3fd016f35805bfd1cdf09bdec5adef45ccb4ba9abdee8",
     "triangles": 404,
     "texture_edge": 256,
     "identities": [
@@ -2459,7 +2459,7 @@
     ]
   },
   "environments/christmas/props/pinecone_single.glb": {
-    "sha256": "3d179cfcac1477368d3ae268a34796d0a5f3ff29543f149b7274ebb7ffe45142",
+    "sha256": "ca7e1e4343d974cb7a36dec9e4b71bc8e978ccf6eddf438aff38b669e866eaad",
     "triangles": 380,
     "texture_edge": 256,
     "identities": [
@@ -2477,7 +2477,7 @@
     ]
   },
   "environments/christmas/props/pinecones_pair.glb": {
-    "sha256": "1e6e7ab74c836064d401a79792f654fd9efeffa414c5f714471998c7765c3e09",
+    "sha256": "ac1493f2570ffece0a182b5ef6392ad86717aaa4d7d43157156f870cc24cefb4",
     "triangles": 760,
     "texture_edge": 256,
     "identities": [
@@ -2495,7 +2495,7 @@
     ]
   },
   "environments/christmas/props/snow_globe_spruce.glb": {
-    "sha256": "86bfb01df14ce069c60213652b2f858d914abdd8624c2ff57e84b94d74dc7c43",
+    "sha256": "8cd24f48e402c6c4d780c8a309b3b5bea752179bd901841bfbc8575d85103180",
     "triangles": 1442,
     "texture_edge": 256,
     "identities": [
@@ -2513,7 +2513,7 @@
     ]
   },
   "environments/christmas/props/snow_globe_village.glb": {
-    "sha256": "1d2d651c872df2f69967f4949330998513aba60ca4aeaa3c866ce6ab77b09da2",
+    "sha256": "0bda97f656e20adb8669efee66895b9a402fd368cf0d83ce466670c18c4fc99d",
     "triangles": 1446,
     "texture_edge": 256,
     "identities": [
@@ -2549,7 +2549,7 @@
     ]
   },
   "environments/christmas/props/snowman_small.glb": {
-    "sha256": "2e9ff0da8d3d6d6fbe87f4b84583c8729b55793433eab11bc1f93e957af67411",
+    "sha256": "c164694845efca73950b32a4300dd4debc068acb6a4635594366468ea7aa9b97",
     "triangles": 974,
     "texture_edge": 256,
     "identities": [
@@ -2567,7 +2567,7 @@
     ]
   },
   "environments/christmas/props/stocking_wall.glb": {
-    "sha256": "b2e5ff4a7729bc36e8c9736bb48c4b98846ae34b5b08d16df8eef467807632c8",
+    "sha256": "18b6357615f1cbe2821d519bf952af914e81510278d81360957f6ea1294e4764",
     "triangles": 616,
     "texture_edge": 256,
     "identities": [
@@ -2585,7 +2585,7 @@
     ]
   },
   "environments/christmas/props/toy_rocking_horse.glb": {
-    "sha256": "b2461543c5987f5f4a74a40e388a907be69343d243e108f3dd56769ffbe09687",
+    "sha256": "efb7513c7fd19bc31fa0fa762f55feca161688d5e788da6b996fae025dc4530e",
     "triangles": 1110,
     "texture_edge": 256,
     "identities": [
@@ -2603,7 +2603,7 @@
     ]
   },
   "environments/christmas/props/toy_spinning_top.glb": {
-    "sha256": "8942499e782dc7483c12db93ad4bdf8070b8a82c412760ea7b50c3199bcbbc32",
+    "sha256": "1b686f3a83970c1df5d176719c51d4ddb18279387d8b8b5cc2d49c638a6d5ff7",
     "triangles": 412,
     "texture_edge": 256,
     "identities": [
@@ -2621,7 +2621,7 @@
     ]
   },
   "environments/christmas/props/toy_train.glb": {
-    "sha256": "f05fc82774b5714fda829e87afdc3602746f0c59cc128653a7b68e56a503ee32",
+    "sha256": "63f9b323de47dfc179e02835e997bd8ca5c8d45d09b8ebf62daa62884c3feb20",
     "triangles": 824,
     "texture_edge": 256,
     "identities": [
@@ -2675,7 +2675,7 @@
     ]
   },
   "environments/frutiger_aero/props/accent_panel.glb": {
-    "sha256": "3587856a886ef16af108dc17dcf97099500202180e18c188e5b9ca90d9d03b68",
+    "sha256": "ee8e32b481742c90a8c359763a63e00264d6b5b63cfdae1d7d715a22f0c5b88f",
     "triangles": 36,
     "texture_edge": 256,
     "identities": [
@@ -2693,7 +2693,7 @@
     ]
   },
   "environments/frutiger_aero/props/atrium_dome.glb": {
-    "sha256": "f606af57dc7f8880968e3138b878375ce576e4ef51f6a37e976a6753d8ca5486",
+    "sha256": "0c2b6891b6b24a14e5eb085b75f1363951fed36a2f3a8bc1191649fd56a82941",
     "triangles": 1212,
     "texture_edge": 256,
     "identities": [
@@ -2711,7 +2711,7 @@
     ]
   },
   "environments/frutiger_aero/props/banner_atrium.glb": {
-    "sha256": "c73163cc32583929d418ff0b7ee5211e7b38a3c56ffa3545aec99903b28e48c1",
+    "sha256": "334b2b56f72ae8185ae95748590ac02da6aa501ecd1dc23b6db8626d6d07a997",
     "triangles": 36,
     "texture_edge": 256,
     "identities": [
@@ -2729,7 +2729,7 @@
     ]
   },
   "environments/frutiger_aero/props/banner_corridor.glb": {
-    "sha256": "c81f3444f9f89e5cf2d47e8db4979ffdcefdedb03077fc077d260b9144817165",
+    "sha256": "186e849b1e309a5b8967694c94e7dbb463c7f7865761ddfca35de5853193bbd9",
     "triangles": 36,
     "texture_edge": 256,
     "identities": [
@@ -2747,7 +2747,7 @@
     ]
   },
   "environments/frutiger_aero/props/banner_reception.glb": {
-    "sha256": "7e64880ac8576e11772ded8042b37d082249eb62399e80133021e0b4066d3e97",
+    "sha256": "4018463919609e35becd0a0cf7e7ca614c6c9b108cc82bba8423a1d2f39d97a8",
     "triangles": 36,
     "texture_edge": 256,
     "identities": [
@@ -2765,7 +2765,7 @@
     ]
   },
   "environments/frutiger_aero/props/bubble_sculpture.glb": {
-    "sha256": "1b98726f19bc4c24e2c685c3455b211880f187c8d6a48623327c1db8db09ed99",
+    "sha256": "11ea47ff4da4cbf97b0aff6ca1a91f7fb101c45d365d840ddb3147b7e276f491",
     "triangles": 324,
     "texture_edge": 256,
     "identities": [
@@ -2783,7 +2783,7 @@
     ]
   },
   "environments/frutiger_aero/props/ceiling_ring.glb": {
-    "sha256": "8a05b6d13d88c3b441d4aa8f7583f30a7c4a925e7bd8ef5f885d912dcb04c482",
+    "sha256": "93a44cbda6994a26f19b0ceba3036bf0b5e12b24bc304460df282412d3f66b55",
     "triangles": 444,
     "texture_edge": 256,
     "identities": [
@@ -2801,7 +2801,7 @@
     ]
   },
   "environments/frutiger_aero/props/city_backdrop.glb": {
-    "sha256": "79199e360405dad8e7a7b13c10dc51988a7dffc263f405737181d94140cb2395",
+    "sha256": "adf7c81c25b340664601e6858399b9553ce3e9a2cacd1662fd70a6b2a6b1a2c9",
     "triangles": 576,
     "texture_edge": 256,
     "identities": [
@@ -2819,7 +2819,7 @@
     ]
   },
   "environments/frutiger_aero/props/display_kiosk.glb": {
-    "sha256": "7c97886ad6aa725dc215dcbea8a4828736cbf5e0b711a09e5b9fd1c7572520a5",
+    "sha256": "211a54fe192f4698c14bdc60bea320045a6078e366cd3cb8822ec4b56fca17af",
     "triangles": 148,
     "texture_edge": 256,
     "identities": [
@@ -2837,7 +2837,7 @@
     ]
   },
   "environments/frutiger_aero/props/double_doors.glb": {
-    "sha256": "f041773df2c4d8fcd53a366355c76535ffeadb4280136dfcd894c1ea5ca7e19f",
+    "sha256": "8fcf30ca8da9379eef9b74da04cf08a7ad631607e9d1df5f71e21b6739f534fe",
     "triangles": 156,
     "texture_edge": 256,
     "identities": [
@@ -2855,7 +2855,7 @@
     ]
   },
   "environments/frutiger_aero/props/double_doors_open.glb": {
-    "sha256": "330096c572a65376c407e0a3dca329335c8bbbe0bed7db0232fe3154548083ca",
+    "sha256": "c74cf27fae32ced24e24d2012546da2ba9e9e133bdb504c9786388e509944439",
     "triangles": 156,
     "texture_edge": 256,
     "identities": [
@@ -2873,7 +2873,7 @@
     ]
   },
   "environments/frutiger_aero/props/fountain_basin.glb": {
-    "sha256": "539a3da4f1a1025140396540e040abdf2f8ad900bb3bd78941176e70d1ab92d9",
+    "sha256": "d70ab5dd8d2f5ef955c31e00a0b4585ef54a95e859ca30fde5ec7ebc35c4f7b2",
     "triangles": 676,
     "texture_edge": 256,
     "identities": [
@@ -2891,7 +2891,7 @@
     ]
   },
   "environments/frutiger_aero/props/glass_canopy.glb": {
-    "sha256": "a331d9230cdf877da306825d563a706ce42dcaea9b22448be7101a71cf011801",
+    "sha256": "e769d534155e266c161073c4d1f5899463215ef7a039a19b42723a904e992684",
     "triangles": 480,
     "texture_edge": 256,
     "identities": [
@@ -2909,7 +2909,7 @@
     ]
   },
   "environments/frutiger_aero/props/glass_partition.glb": {
-    "sha256": "d4152cb58f399a1df348fe5486753c535b48b17f9336447344f115b9bb43dbf5",
+    "sha256": "d5b8c86063720ef1149f012c0c2b937b5f71107fa0566e73d725f6f55a8e77e7",
     "triangles": 240,
     "texture_edge": 256,
     "identities": [
@@ -2927,7 +2927,7 @@
     ]
   },
   "environments/frutiger_aero/props/green_backdrop.glb": {
-    "sha256": "1e804e5ef403aa8eab9014df7f47f27d19471f1fa1e83b3b14cd1441d3db8f91",
+    "sha256": "669dcddc4e3419e0e0068228cb1a1f500503927a33b4aa952bbd7f943f94602d",
     "triangles": 70,
     "texture_edge": 256,
     "identities": [
@@ -2945,7 +2945,7 @@
     ]
   },
   "environments/frutiger_aero/props/light_pod.glb": {
-    "sha256": "18de406555e12b0585d6151d0c3f774e41cfdd07c8a064b3e355d43e7db4c307",
+    "sha256": "6e6837dcf4604ae115ef115912f731809c9c46b1400e6616a07d1f3770a2d016",
     "triangles": 316,
     "texture_edge": 256,
     "identities": [
@@ -2963,7 +2963,7 @@
     ]
   },
   "environments/frutiger_aero/props/lime_arch.glb": {
-    "sha256": "31c10b2ff03dcd149326b342520a3f4f3dc419b840883208fdf90d5e718996c4",
+    "sha256": "266be989f67bf8ed1f8ca7755f0d8b1ebbd653a0ade2106ccea58ea4c3783a52",
     "triangles": 192,
     "texture_edge": 256,
     "identities": [
@@ -2981,7 +2981,7 @@
     ]
   },
   "environments/frutiger_aero/props/portal_spandrel.glb": {
-    "sha256": "0b6b7202dea46c09c42ce58319e1b88c9d6e5c77a7c2fb72e94a4f293ffad9ff",
+    "sha256": "f5f8f16eff79ddbbb29623378773f62f4ef614a640f2489837d4423137dc28b6",
     "triangles": 76,
     "texture_edge": 256,
     "identities": [
@@ -2999,7 +2999,7 @@
     ]
   },
   "environments/frutiger_aero/props/reception_counter.glb": {
-    "sha256": "e92d2a5132dda86ed8e36914d9b05f92e8473d0ed9c81004cf60000736b85da0",
+    "sha256": "c246d3ef319c2425b67fac42c4cfe0341286242b950cb808c251edd944bf4d59",
     "triangles": 560,
     "texture_edge": 256,
     "identities": [
@@ -3017,7 +3017,7 @@
     ]
   },
   "environments/frutiger_aero/props/reception_soffit.glb": {
-    "sha256": "623a7ed4a55a78c6f3dabfb2866421d534c46032112e2227e59abc3fcdd7f6da",
+    "sha256": "134ce365f39b7632cfe32e2c3e88e3d14ba804ea90f929d2699be5d685b9d5c0",
     "triangles": 572,
     "texture_edge": 256,
     "identities": [
@@ -3035,7 +3035,7 @@
     ]
   },
   "environments/frutiger_aero/props/seating_pod.glb": {
-    "sha256": "8518ea4fd6916941cd7e80cbe6460027bcc3a04893792c77bf8b8b3e8b81dc0e",
+    "sha256": "a77468cb02217bc0cf709ec7648c88e1f1c03ef1fbf4caaad85a7b9c322dbd49",
     "triangles": 472,
     "texture_edge": 256,
     "identities": [
@@ -3053,7 +3053,7 @@
     ]
   },
   "environments/frutiger_aero/props/tree_planter.glb": {
-    "sha256": "3f01a68515dbbf19fcc18ab688f6a26fb2fd34ced80dc9f0816d64f7f4d139b6",
+    "sha256": "bf9b53128537070c53a8ef59ea1ed578bfa97dec705a370dbdf03f09bc7342df",
     "triangles": 1244,
     "texture_edge": 256,
     "identities": [
@@ -3071,7 +3071,7 @@
     ]
   },
   "environments/frutiger_aero/props/wall_bay.glb": {
-    "sha256": "78bc2b7363c6031853cdb84c57bda4c4f2d330ce787747cb1df8d6a4e91acdf9",
+    "sha256": "c04bbd9f5558a9379dab0c0cbeb722a175c61cd3b3de01a5bc9ff17f6db3d40f",
     "triangles": 312,
     "texture_edge": 256,
     "identities": [
@@ -3089,7 +3089,7 @@
     ]
   },
   "environments/frutiger_aero/props/wall_bay_tall.glb": {
-    "sha256": "118809eda4d93f8e1fa1c1c97f74339c08dee03492c6b7af6855d68b4d5b545e",
+    "sha256": "43b6f22eb569ea9c6f642d77c4b3483d449e234f69235f9e6708768bb2fb6158",
     "triangles": 312,
     "texture_edge": 256,
     "identities": [
@@ -3107,9 +3107,9 @@
     ]
   },
   "environments/home/props/armchair.glb": {
-    "sha256": "1cde23aee6ae7d29e93992ef72447c8ff937a3d8c90c71cf55076179341ee044",
+    "sha256": "65441bb7ecc04ec909ed2361b502b8c954ba45875f2251aad315e5ed73b72458",
     "triangles": 492,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "home:armchair"
     ],
@@ -3125,7 +3125,7 @@
     ]
   },
   "environments/home/props/ball_light.glb": {
-    "sha256": "c182f73af6431910decfddd5c0c704e1385be0c37655f4353e7355f2721a421a",
+    "sha256": "fd5d47711c06a9a674667b7fcc484c597a02836c816682af9598f17ceacebcde",
     "triangles": 720,
     "texture_edge": 256,
     "identities": [
@@ -3143,7 +3143,7 @@
     ]
   },
   "environments/home/props/beer_bottle.glb": {
-    "sha256": "9305632567a63873a1e10e54eb388a08e52d5808d2fe5045ed928a18b5114cf4",
+    "sha256": "a101790ee023ebd4b473d86ff2e96a1e7deaf42f8253afd4cfb22f0e8fdfa60f",
     "triangles": 856,
     "texture_edge": 256,
     "identities": [
@@ -3161,9 +3161,9 @@
     ]
   },
   "environments/home/props/book_stack.glb": {
-    "sha256": "98e50d1c7813c38ba39b8e97146516828ce9b48db3eae4b4f897cdb9c5470a30",
+    "sha256": "5540e05f0f29eefa0f547b4db3db29c5a6428f5696b28a98108fab4fade9d4f5",
     "triangles": 436,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "home:book_stack"
     ],
@@ -3179,7 +3179,7 @@
     ]
   },
   "environments/home/props/bookshelf.glb": {
-    "sha256": "a50fbd8df25ff353d40d8ff427d297a373e5dbd75ff4395f348e4caaab307bff",
+    "sha256": "285d30dbdfeb8e6665f4ff2c7b4548b22099767740cb79af03bd807dd98ce2f2",
     "triangles": 676,
     "texture_edge": 256,
     "identities": [
@@ -3197,9 +3197,9 @@
     ]
   },
   "environments/home/props/bowl.glb": {
-    "sha256": "f2a078158f85b33c00db941915dcddcd5186eca38aea6fd53ffd60bfa0fca9b0",
+    "sha256": "ee27a8ba7148e871f04158a58184009a3d4f9282bb33ad0a0041efeac653b8f1",
     "triangles": 1004,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "home:bowl"
     ],
@@ -3215,7 +3215,7 @@
     ]
   },
   "environments/home/props/cabinet_base.glb": {
-    "sha256": "f305c13beb81efb6f03ecb930b5967d370cf6367fbcf77c3e80ba198e36048ff",
+    "sha256": "4b2da1f3b28ebfbbc6eda755f62d9bda093d5926dba8cbde9146bbbceb1a9951",
     "triangles": 440,
     "texture_edge": 256,
     "identities": [
@@ -3233,7 +3233,7 @@
     ]
   },
   "environments/home/props/cabinet_strip.glb": {
-    "sha256": "4fc96e8f28be2579ec753d3b807205ece154b4c26dcb4138fb06fcb35cca13e0",
+    "sha256": "e1078842953a05a4bc1817f95c10331a6135d8f484ee0c9504ded1e2e45b3eda",
     "triangles": 136,
     "texture_edge": 256,
     "identities": [
@@ -3251,9 +3251,9 @@
     ]
   },
   "environments/home/props/cabinet_wall.glb": {
-    "sha256": "5d4115b8c3cda909063a4466164d76fbf6e75e99646ed5c616afa9ddbdf0ad80",
+    "sha256": "3218bbf3d237e62f373ef2fc4587e40a00127951fa046f0fd5207fcbb296eb91",
     "triangles": 272,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "home:cabinet_wall"
     ],
@@ -3269,7 +3269,7 @@
     ]
   },
   "environments/home/props/closet_folding_door.glb": {
-    "sha256": "8e713092feff04f385606ad2b9e69bfdf07638ad5d3e44981cbb72894227e9d9",
+    "sha256": "ded19f66f6d60fd57eac5ea9b9611231aa98d919f00067a298a8e33fd902676a",
     "triangles": 792,
     "texture_edge": 256,
     "identities": [
@@ -3287,9 +3287,9 @@
     ]
   },
   "environments/home/props/coffee_table.glb": {
-    "sha256": "f8f726b566faa01d855e7dff711a6f0af56ba58390a9acfdada96adedd609693",
+    "sha256": "e0de24ffd5fb361d40e8ff27d9ce2d2f51fc4797802d547884edf44b04b83c5a",
     "triangles": 624,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "home:coffee_table"
     ],
@@ -3305,9 +3305,9 @@
     ]
   },
   "environments/home/props/crt_tv.glb": {
-    "sha256": "af1cea8d9c55702089f5be8229bb9c6a2c356e2ed25b7710c64f3a63a2fc1525",
+    "sha256": "4cc845965c90d179f53244ab0f329f8d6179a07ea57ea0331351b31c89c011f7",
     "triangles": 2310,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "home:crt_tv"
     ],
@@ -3323,9 +3323,9 @@
     ]
   },
   "environments/home/props/cushion.glb": {
-    "sha256": "f3e13f8265c7a5a655adf866bf5257f46b38e9e5616f9d846b901759c70326cb",
+    "sha256": "354d743e1ad2ca655fd8d33fd2a0a98ef7f528e2e0d94dcc25d80fe549bb1fe7",
     "triangles": 124,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "home:cushion"
     ],
@@ -3341,9 +3341,9 @@
     ]
   },
   "environments/home/props/dining_chair.glb": {
-    "sha256": "d1d1b51c7e2f31efa1c0e2fea3e52209622b6f50a97c509259515401b21901ec",
+    "sha256": "4bc93c71cec353649b8b88f39240f839b3f6a83dca4a2cd041ce309269660ee4",
     "triangles": 476,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "home:dining_chair"
     ],
@@ -3359,9 +3359,9 @@
     ]
   },
   "environments/home/props/dining_chair_refined.glb": {
-    "sha256": "342097dabd8f6b94aa04f95db5e14dc3401d2e89efd55f5fbee98716689c7f99",
+    "sha256": "0eb1a266a70a2124f2ef36c5610a9d08e152d30d7f387180ddc119b96e70d8ab",
     "triangles": 460,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "home:dining_chair_refined"
     ],
@@ -3377,9 +3377,9 @@
     ]
   },
   "environments/home/props/dining_table.glb": {
-    "sha256": "1d4ffa2bf3b425aed29aa5b095639afcf43a0a48a1d65fc05852a447a4104235",
+    "sha256": "3bbbded0b16ab4ea1f967393811b070e62f1f54b4cc0d21a8a37516d2b690a5d",
     "triangles": 668,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "home:dining_table"
     ],
@@ -3395,9 +3395,9 @@
     ]
   },
   "environments/home/props/door_casing.glb": {
-    "sha256": "507190b54cbf1b9d529aa4ac74e9557b9142f018182805e0afb90205618e1c34",
+    "sha256": "a1d9fdc6256de36b19376d7ccb3104b9c7af4b7cc317f459e5d1c1c724204976",
     "triangles": 144,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "home:door_casing"
     ],
@@ -3413,7 +3413,7 @@
     ]
   },
   "environments/home/props/floor_lamp.glb": {
-    "sha256": "30a89683ce98acb4fe3ffd2584b508c7fdb1ab262485dfda80378d050c6267f9",
+    "sha256": "03080c8388c3eb3766c30abbabaf3cc7acde29835c90bdf5c3dd58302dba6f10",
     "triangles": 800,
     "texture_edge": 256,
     "identities": [
@@ -3431,9 +3431,9 @@
     ]
   },
   "environments/home/props/food_can_closed.glb": {
-    "sha256": "20f90fe960c6c0cb1f85af2897ea36c00bd8d3e45399e98031e09fa079545a45",
+    "sha256": "1a24614f5d1c932cdaa18a287f149da8494613f4194307331e930922d8497953",
     "triangles": 2212,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:food_can_closed"
     ],
@@ -3449,9 +3449,9 @@
     ]
   },
   "environments/home/props/food_can_dented_open.glb": {
-    "sha256": "6ea6c2762c44741fb8bef4948a0d7c1cc0722de630766179be4fba57b488f712",
+    "sha256": "ea52e25323dcd6eb13c13e2c9edc8bf624e7027899f3c8336eff801288285e1a",
     "triangles": 2532,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:food_can_dented_open"
     ],
@@ -3467,9 +3467,9 @@
     ]
   },
   "environments/home/props/fork.glb": {
-    "sha256": "b873ff207df9649fde2815c3f0f5b4f4cbec9ec57e200e768e7e21f6e6636089",
+    "sha256": "5e95a8ea2638ac626ad544c350f0632544e4c59799f41346a478cd590ca6344d",
     "triangles": 396,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "home:fork"
     ],
@@ -3485,9 +3485,9 @@
     ]
   },
   "environments/home/props/frying_pan.glb": {
-    "sha256": "d7428dfc88fff6563da97f0eee0762020434031bfb6e0a3401d3b07520f4d53a",
+    "sha256": "01234806e6fc4205864d6cb757028de949a3d36b3bd694d673c23d1882807a73",
     "triangles": 1060,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:frying_pan"
     ],
@@ -3503,7 +3503,7 @@
     ]
   },
   "environments/home/props/gin_bottle.glb": {
-    "sha256": "924de4279e1e6ba22acfc58ccd68178a897d609deb746da11665b034a5a7a7da",
+    "sha256": "a71e25fafe22902ac27c30878aebbfad0c0bfe8ae3fc98716a0810987a947076",
     "triangles": 952,
     "texture_edge": 256,
     "identities": [
@@ -3521,9 +3521,9 @@
     ]
   },
   "environments/home/props/kettle.glb": {
-    "sha256": "21477ab5eed4d88177c278427c473d100d5312c913f8eca805e1f559d077b164",
+    "sha256": "c55763146c8a4ebf8f342fd233bf32b68aef209b19a605b2b28398bd3894e3e7",
     "triangles": 548,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "home:kettle"
     ],
@@ -3539,9 +3539,9 @@
     ]
   },
   "environments/home/props/knife.glb": {
-    "sha256": "a1362ed62cafa9beb094a4ff67e5acc35158c69a3920b3d90417832902bcba8b",
+    "sha256": "9c169fecde6d337e652e339f10c562dd28f8577cdcf4b0787ed883dba3b73e4c",
     "triangles": 256,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "home:knife"
     ],
@@ -3557,9 +3557,9 @@
     ]
   },
   "environments/home/props/landscape_frame.glb": {
-    "sha256": "f3d1eb2b1ce041d5ead21051b40740c2d3dcaa37c015ac8bdb31834daf92572f",
+    "sha256": "4e6b6f4759b14b396ddd6d0b63d9a3d048af633a822d7f5c98dcac16de2543b3",
     "triangles": 426,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "home:landscape_frame"
     ],
@@ -3593,9 +3593,9 @@
     ]
   },
   "environments/home/props/outlet.glb": {
-    "sha256": "304e00b65f961e4f8d7b9fb751a0b34b632ac8949d9b51173c2320d14a2476b3",
+    "sha256": "3dbf1004269305132015b6b94f7d01ff085274dba88392e5faab1c698cc97dc6",
     "triangles": 380,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "home:outlet"
     ],
@@ -3611,9 +3611,9 @@
     ]
   },
   "environments/home/props/plant_table.glb": {
-    "sha256": "5c5e87df8faf6968d44c252eff748f2b2cbb90849310de9153e94a32d3475472",
+    "sha256": "e50fb0523cbda396f8902a2a7ef5d6324be4ad60f4cba4cab340f53d93f88251",
     "triangles": 996,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "home:plant_table"
     ],
@@ -3629,9 +3629,9 @@
     ]
   },
   "environments/home/props/plate.glb": {
-    "sha256": "2b66d5186f6a54c6089bd88bb397b9b42c3c780449e353a9ca12837893121f55",
+    "sha256": "2e145fbacd9c90dbb9959a11590dd5cb20b145e1b029089e5955d9efc85e4a7e",
     "triangles": 908,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "home:plate"
     ],
@@ -3647,9 +3647,9 @@
     ]
   },
   "environments/home/props/rug.glb": {
-    "sha256": "a793a7cae04e41e2741576490f28c7f5e174d783b3d0ab53bcf08ad857820085",
+    "sha256": "c3f8c29ce979e6b07143057cb50dcca7162753c2a5087d86f01276a0a613b174",
     "triangles": 296,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "home:rug"
     ],
@@ -3665,9 +3665,9 @@
     ]
   },
   "environments/home/props/sink.glb": {
-    "sha256": "3f20ecefae10e617914c4f452d01d7dda769b729693bebb45f69a4ea3688f610",
+    "sha256": "2f537cd177b904c20262683f1aa37906441dbccea2ee705153062200bfeafbb4",
     "triangles": 752,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "home:sink"
     ],
@@ -3683,9 +3683,9 @@
     ]
   },
   "environments/home/props/sofa.glb": {
-    "sha256": "a27903b0f46e8b00c0cd7f5cc5ce114ba1284cdda27560f0bcb7481f747e83ad",
+    "sha256": "3d7568fa2e202d016bcac72a7ed93c13ad91bfe662628bce95d5468544503e61",
     "triangles": 748,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "home:sofa"
     ],
@@ -3701,9 +3701,9 @@
     ]
   },
   "environments/home/props/spoon.glb": {
-    "sha256": "8a49cea57c2155c5ef3fa310546cc6e25a4fdab37094c4edf10868395b139957",
+    "sha256": "6d0ff86c802a101c9fe5d95d9092240598228f39725b4e182f3837885e5a2304",
     "triangles": 676,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "home:spoon"
     ],
@@ -3719,9 +3719,9 @@
     ]
   },
   "environments/home/props/stock_pot.glb": {
-    "sha256": "0cedf75d8d290c04e3540307623060b2de897d03613f9443c5718d883e72188a",
+    "sha256": "3ef80312f1a7081c0cd841be58e7c5e3fa53b8ee514fc73e39bd53ba4cfbcc7e",
     "triangles": 1740,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:stock_pot"
     ],
@@ -3737,9 +3737,9 @@
     ]
   },
   "environments/home/props/stove.glb": {
-    "sha256": "8a541cfc543c6c3a84871c90327072ac7b8dacb29dd0d1bd1f2dae1ef3520dca",
+    "sha256": "85c4d30ef4063a63603fc4b3be11bb22e1053503a8047a6f8ee95153f2317510",
     "triangles": 784,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "home:stove"
     ],
@@ -3755,9 +3755,9 @@
     ]
   },
   "environments/home/props/toaster.glb": {
-    "sha256": "2eda31b809640949515170d053a954a759c1f467b5b1b68bbd51dddb25322548",
+    "sha256": "2e1ea6af9db0e853d83825258d862666a071307903a4453b384cc06eebbb9c71",
     "triangles": 216,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "home:toaster"
     ],
@@ -3773,9 +3773,9 @@
     ]
   },
   "environments/home/props/tv_console.glb": {
-    "sha256": "d8ab48130b77347af132677cd69dfa11f994495a3993883773b768f9ccedfae1",
+    "sha256": "1ef8c53ae416c64adfc064046faccf38b83b46807d6e21ee2f6d21e3e110512c",
     "triangles": 732,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "home:tv_console"
     ],
@@ -3791,7 +3791,7 @@
     ]
   },
   "environments/home/props/vodka_bottle.glb": {
-    "sha256": "382ea1ae38bae3fbfc24f695b9b626eeb15c0552d3b778bab6ec693e3669b8f5",
+    "sha256": "4c94a42262b87bf3e81a3a0e46f9f139e3ba388b168a558cec42e094fe24d1b8",
     "triangles": 904,
     "texture_edge": 256,
     "identities": [
@@ -3809,9 +3809,9 @@
     ]
   },
   "environments/home/props/wall_switch.glb": {
-    "sha256": "f878fb036046751e395b0ef3321d02fee769d154d024f0c0a67215894c3eccbb",
+    "sha256": "bf72a7b3d1acee1dad2c6f7d18cf06b68093e2a3fe83b121d678d1df4184b294",
     "triangles": 304,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "collection:fountain_switch_blue",
       "collection:fountain_switch_lime",
@@ -3829,9 +3829,9 @@
     ]
   },
   "environments/home/props/wall_switch_house.glb": {
-    "sha256": "c760300bfb50520c23dbf58005cb6bee815b47f3cd34b873723efe61aa1ccfc6",
+    "sha256": "3988df6aaaac032d9a7d3e7def70348b9c3b0c697f3a858c466a359c70b4b70a",
     "triangles": 526,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "home:wall_switch"
     ],
@@ -3847,7 +3847,7 @@
     ]
   },
   "environments/maintenance/props/electrical_panel_body.glb": {
-    "sha256": "5f708395829f9906d8b5989677583a8620c81b3333a12d1d9b47bf4fa4da2c59",
+    "sha256": "34ee1cd1d559cbef29b2f414b03fd7f53eaa483f4c5af2576fd0428992978a3e",
     "triangles": 1328,
     "texture_edge": 256,
     "bounds_min": [
@@ -3865,7 +3865,7 @@
     ]
   },
   "environments/maintenance/props/electrical_panel_conduit_clamp.glb": {
-    "sha256": "f663c1b5ca997c7ce1f88d303e07680423485a1bbb116ec74939718f4dcfad30",
+    "sha256": "7f2e29d82701fa0e69419c1939634c5598c6ca7bd52e258b735ab0fe38e1466b",
     "triangles": 212,
     "bounds_min": [
       -0.19850000739097595,
@@ -3883,7 +3883,7 @@
     ]
   },
   "environments/maintenance/props/electrical_panel_conduit_collars.glb": {
-    "sha256": "9f1cb0083d1f2e3808a8ee14c7af06a125d0ee2518b8b60698a6b8a0242cff80",
+    "sha256": "d98fd1f9557a6dd2f85d49026c219b5f5fd42758cb7f69e23ac6fa86c19929ca",
     "triangles": 224,
     "bounds_min": [
       -0.19098076224327087,
@@ -3901,7 +3901,7 @@
     ]
   },
   "environments/maintenance/props/electrical_panel_conduits.glb": {
-    "sha256": "58e63175b66d6a1671f10fe9bf50444d9f7b8be02ccaef48c67349d55a3af7be",
+    "sha256": "fed88d8cea71de9d02b038a728849281b5ad73da150800ded599c1debfd6cfec",
     "triangles": 144,
     "bounds_min": [
       -0.18497219681739807,
@@ -3919,7 +3919,7 @@
     ]
   },
   "environments/maintenance/props/electrical_panel_door.glb": {
-    "sha256": "09d82e2bde37cae3078d720444fbd7403a96f9dd818f9a6152ef24c87d7f3c0b",
+    "sha256": "23537b47931b35809d9fe0152556f6831599fd2a620ef0a84c6e9969270ed63c",
     "triangles": 336,
     "texture_edge": 256,
     "bounds_min": [
@@ -3937,7 +3937,7 @@
     ]
   },
   "environments/maintenance/props/electrical_panel_lever.glb": {
-    "sha256": "3b109fbfaffad60d10c8c08c9fb675c464e8fe03075fb58f882b72471c33c66e",
+    "sha256": "8aa70394140d2c65267ed6844187a173214da20a42785ca6228d2dbfcf284915",
     "triangles": 124,
     "texture_edge": 256,
     "bounds_min": [
@@ -3955,7 +3955,7 @@
     ]
   },
   "environments/maintenance/props/warm_bulkhead.glb": {
-    "sha256": "8a8f392ff02d85743b03943eed6e761b10afb509303e496a3f09f54e5dbe6a21",
+    "sha256": "c9faf179c35f33a5c1d9d1a17761d08e77e9cb801807d741eaad8bf880f07053",
     "triangles": 4446,
     "texture_edge": 512,
     "identities": [
@@ -3973,7 +3973,7 @@
     ]
   },
   "environments/mall/props/bench.glb": {
-    "sha256": "24d7182770b05eb74daee0622cc9a52ed962774e8ee658ce6e11704589bbec29",
+    "sha256": "7afc912f13f8d2057d1895b4fc24406570cf4d371f1bf11935e4142cf7cfdac6",
     "triangles": 240,
     "texture_edge": 128,
     "identities": [
@@ -3991,7 +3991,7 @@
     ]
   },
   "environments/mall/props/trash_can.glb": {
-    "sha256": "9996ae1f5757321ef1c37a3a89dcbe6d7869e02044e6eb8273638e8f0c76d188",
+    "sha256": "de6f136f4ec6d4b2d27abf3693b867c687f139f3585a8bc3da6949ea922497fc",
     "triangles": 1512,
     "texture_edge": 256,
     "identities": [
@@ -4009,9 +4009,9 @@
     ]
   },
   "environments/office/props/cabinet.glb": {
-    "sha256": "756914806600033e1bedc82a9f6a0a10f75ed0ab9474e6f4986849668eeaa19d",
+    "sha256": "0c25533f8e591a25d734ec1a81d36e5c1101f0609fe36a4279d88ef6d1ee8ee0",
     "triangles": 324,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:cabinet"
     ],
@@ -4027,9 +4027,9 @@
     ]
   },
   "environments/office/props/chair.glb": {
-    "sha256": "cd3993fd36d0fb7617feb6b882486f0a71dba5c94ad9f95ad178771b92699a0c",
+    "sha256": "9329fc71f65fc9e0dcc013f8bcce460626c1c09319d647b53770fd51a28184e0",
     "triangles": 788,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:chair"
     ],
@@ -4045,9 +4045,9 @@
     ]
   },
   "environments/office/props/desk.glb": {
-    "sha256": "5d2881ac7e01aa3b5068835ee6460618126394f4f159360e2d32178527785bb0",
+    "sha256": "df5a0584bc994541aa96aad7436750613a7ec2b70ee1fa7a99f5594b63ee28a5",
     "triangles": 640,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:desk"
     ],
@@ -4063,9 +4063,9 @@
     ]
   },
   "environments/office/props/office_filing_cabinet_tall.glb": {
-    "sha256": "8ffb0967e6929a6e860207f0120d857fb8aa598f2db88a568f6fa67dccfe7343",
+    "sha256": "841aa9a3cb3b92816fcfdd3908ee4c201a5202fbc0181026011c095b1ccf5cdb",
     "triangles": 428,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:office_filing_cabinet_tall"
     ],
@@ -4081,9 +4081,9 @@
     ]
   },
   "environments/office/props/office_fluorescent_panel.glb": {
-    "sha256": "4d65f66bd55bc0aa27a54fb3528991e6ef5565108e16e83ab42b5137b6247549",
+    "sha256": "483c223b827ff8ae16aa19947da54b2209c62512565fb97d89cb798c12b3b1d1",
     "triangles": 440,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:office_fluorescent_panel_housing"
     ],
@@ -4099,9 +4099,9 @@
     ]
   },
   "environments/office/props/office_noticeboard.glb": {
-    "sha256": "ab1c3948458e77fc08f7053ff4d84db5ec42c826ed7a672f5547dac92868e723",
+    "sha256": "97ba4078614013ef4af53105330a4e898e8164f26a1635522c64eb199769fdd4",
     "triangles": 1576,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:office_noticeboard"
     ],
@@ -4117,9 +4117,9 @@
     ]
   },
   "environments/office/props/office_reception_desk.glb": {
-    "sha256": "a6d79dbfa3a3c0ed525ad2f6d95098916865b6851521bf1126d2bb6d44fc345f",
+    "sha256": "eb58dca759ed105b4d11d960a57ede36e9c6eb0bbb6fa07b02099f27fcd14295",
     "triangles": 262,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:office_reception_desk"
     ],
@@ -4135,9 +4135,9 @@
     ]
   },
   "environments/office/props/office_snack_machine.glb": {
-    "sha256": "cdf0df1454ec327b97aadba891ad428c10626aaadfd5e9974c1c229c67076fa8",
+    "sha256": "5804dc89d76795be2ce610cb699ac0799d78c42ea7d1980627c080aab7c57c4c",
     "triangles": 16240,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:office_snack_machine"
     ],
@@ -4154,9 +4154,9 @@
     "engine_triangle_limit": 16240
   },
   "environments/office/props/vending_machine.glb": {
-    "sha256": "159bdfc387b82a48cc0cbacb75e0434b54d176a8fb5637813f9cc8799094a0fe",
+    "sha256": "ad701776486737e753658f455ebf4b5a0b04156965e44a82e42fc320e5f26928",
     "triangles": 2869,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:vending_machine"
     ],
@@ -4172,9 +4172,9 @@
     ]
   },
   "environments/office/props/water_cooler.glb": {
-    "sha256": "b1bea38cfc041a2e87d1019149b570ff8a044e94683841550b10ed3ab12734fd",
+    "sha256": "428405a54ac601087d0ae1cc8a4eff7305ea856f957ec9f661fa67c6266ab171",
     "triangles": 772,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:water_cooler"
     ],
@@ -4190,7 +4190,7 @@
     ]
   },
   "environments/outdoor/props/boundary_ridge.glb": {
-    "sha256": "bfd808f2f09969d0fc23d29ea481fe3e1b88440353897049ffda4fdb3b6c83c8",
+    "sha256": "a72d7b42a88719c9958804f8cbf2f3cb56096aba173e22f3278023ab9dfd163a",
     "triangles": 86,
     "texture_edge": 256,
     "identities": [
@@ -4208,7 +4208,7 @@
     ]
   },
   "environments/outdoor/props/bush_low.glb": {
-    "sha256": "234df30c08665c96cb439cb4d0ba25a7c072cb70fa419c5ecffe322eb0b1a739",
+    "sha256": "55eae41ef95dabdb3c89f311a5eef809a8a023fe87e9e5a4cca0d213f6739e4d",
     "triangles": 324,
     "texture_edge": 256,
     "identities": [
@@ -4226,7 +4226,7 @@
     ]
   },
   "environments/outdoor/props/bush_round.glb": {
-    "sha256": "13e3e7b22675a34ee0664e560959b256adee3e757627309198df89d9a2519185",
+    "sha256": "2b986ff6e845e40c688a97b7709f400fa034abb3952a9bb9c7deb1c5c7f0e9e9",
     "triangles": 324,
     "texture_edge": 256,
     "identities": [
@@ -4244,7 +4244,7 @@
     ]
   },
   "environments/outdoor/props/campfire_static.glb": {
-    "sha256": "86c629e1fa3e964965d83dc5e4c283b6c203169afe21b3fe1c043dfb581e3665",
+    "sha256": "01b5cb8da31b671316549f7c08220fa01a9b2d05711ca5836d8469df73c7d04d",
     "triangles": 954,
     "texture_edge": 128,
     "identities": [
@@ -4262,7 +4262,7 @@
     ]
   },
   "environments/outdoor/props/collision_peg.glb": {
-    "sha256": "3c64cf6830ae01b49d6c9b57a911193c73913ecbba022b9aa4f2555d31f60b99",
+    "sha256": "268f0021a871479cc0227c9e7e32fc47999c9876f6a2fa0a2cad7b32726bb3bb",
     "triangles": 12,
     "texture_edge": 32,
     "identities": [
@@ -4280,7 +4280,7 @@
     ]
   },
   "environments/outdoor/props/concrete_step.glb": {
-    "sha256": "d07fd267f9866caccec934e500ac64b007c3d7dab48893fd97d79becdb1cb9de",
+    "sha256": "e8b08a3e1c65631c4e132d637b6645847a0936eb88827893e8ca99aa2811f499",
     "triangles": 136,
     "texture_edge": 128,
     "identities": [
@@ -4298,7 +4298,7 @@
     ]
   },
   "environments/outdoor/props/fence_post.glb": {
-    "sha256": "7f2386920dba3705b428b9c9b5df110b8041df81452e3a492fbd1adc38de4b53",
+    "sha256": "264f195a920b17cd71f87abb8fb47ab21fb9a5dcc0ab7b4ff398b6f077e1ecf6",
     "triangles": 88,
     "texture_edge": 128,
     "identities": [
@@ -4316,7 +4316,7 @@
     ]
   },
   "environments/outdoor/props/fence_two_rail.glb": {
-    "sha256": "1a4d15a75bcf9fd77b0b269f657cfd2f418b24ff18c2dc484ea6afca75500ce4",
+    "sha256": "95cf303348f7692ec984e5d482fc973a164490aff32a73f6b9c05ff1d6fa08b6",
     "triangles": 432,
     "texture_edge": 256,
     "identities": [
@@ -4334,7 +4334,7 @@
     ]
   },
   "environments/outdoor/props/grass_patch_large.glb": {
-    "sha256": "ee1a0f9061245b06255b07ecbbb615c39c02c8a2e82eac2a3c428dd18ff10f1c",
+    "sha256": "473062e8720eb620f77ce71dd9ad1f2e314d36ae1e45e3e50d5d75b273b48ad2",
     "triangles": 48,
     "texture_edge": 256,
     "identities": [
@@ -4352,7 +4352,7 @@
     ]
   },
   "environments/outdoor/props/grass_patch_small.glb": {
-    "sha256": "e5b5b651736e80cbda7d80d879f0ab4c1a0bb8fb306605ed1b0c61302a386b20",
+    "sha256": "2a0c22c069c397800a08133329d46d35d119ee241e673e06a2eccf6f52eb53f9",
     "triangles": 36,
     "texture_edge": 256,
     "identities": [
@@ -4370,7 +4370,7 @@
     ]
   },
   "environments/outdoor/props/house_01_corner_trim.glb": {
-    "sha256": "541b3c5ab5d7572f66a4acca723b9a8cdcc4c1b2a9845fd0ffe8b88f21e6dc86",
+    "sha256": "7580581e5fae9821a387186b0154c9fb522323b9be52f1e6332878955486e7be",
     "triangles": 88,
     "texture_edge": 128,
     "identities": [
@@ -4388,7 +4388,7 @@
     ]
   },
   "environments/outdoor/props/house_01_gable.glb": {
-    "sha256": "7320e9cdb82ea0028d04bae0333137a5402875c0b9f33597d2ad9ebd522ee201",
+    "sha256": "b4db1769ad0ccc2f265a8d7d59faa84a42baa7e6c13febe0ea5f777eb553253d",
     "triangles": 28,
     "texture_edge": 256,
     "identities": [
@@ -4406,7 +4406,7 @@
     ]
   },
   "environments/outdoor/props/house_01_porch_deck.glb": {
-    "sha256": "cf2cc2a29f321f06e12709c690f2893aa51046387c28d8b5e8c86a423f8b0d06",
+    "sha256": "4c474d9a46469de1a36a3222d13af555e08839227c95ceb184909858d0019348",
     "triangles": 572,
     "texture_edge": 256,
     "identities": [
@@ -4424,7 +4424,7 @@
     ]
   },
   "environments/outdoor/props/house_01_porch_post.glb": {
-    "sha256": "d3c2078fb42aa5e892a7521b90230328c421898e4fb67fe5072095f5c32c7c36",
+    "sha256": "430e172562297ab12df9765f2eadedf999b7fbb21a62b029d37a18b3cac8d7d6",
     "triangles": 176,
     "texture_edge": 128,
     "identities": [
@@ -4442,7 +4442,7 @@
     ]
   },
   "environments/outdoor/props/house_01_roof_ridge.glb": {
-    "sha256": "2b200301c9966e3681869c1b41550941cedb51be533a545d0223446fe1e76d4b",
+    "sha256": "cac16e9467e9cd0d076fc4bca5f64aa5387e136ab32ea41892a6b258fa74dcda",
     "triangles": 152,
     "texture_edge": 128,
     "identities": [
@@ -4460,7 +4460,7 @@
     ]
   },
   "environments/outdoor/props/house_01_roof_slope.glb": {
-    "sha256": "96be3f354285400853f63f870f1d2e38bba5aca1eb9f43aff717ad034f5aaa71",
+    "sha256": "7a111fd933fafe21e6298a1dd7f1793813e137e7ba53a7dbff0d164aa91d8827",
     "triangles": 152,
     "texture_edge": 256,
     "identities": [
@@ -4478,7 +4478,7 @@
     ]
   },
   "environments/outdoor/props/house_01_wall_doorway.glb": {
-    "sha256": "6b743003192cfb3dac684f34db645b339d5d3262b9f07679509cc91510692a68",
+    "sha256": "1046175073936909e53cb98c4de2515246b775b214c0cd66ea667e320fc8f74d",
     "triangles": 940,
     "texture_edge": 256,
     "identities": [
@@ -4496,7 +4496,7 @@
     ]
   },
   "environments/outdoor/props/house_01_wall_solid.glb": {
-    "sha256": "05045eafc303ec15edd47f91a3357eaecbc6bc3d7a4f0648ecc00f83fb3f4ffe",
+    "sha256": "838bdf531c81e1d8e21e15a418b70fd16911322c2bcc6802865c21fbebbbaf87",
     "triangles": 432,
     "texture_edge": 256,
     "identities": [
@@ -4514,7 +4514,7 @@
     ]
   },
   "environments/outdoor/props/house_01_wall_window.glb": {
-    "sha256": "fd89df7cbfa9ff1e09ffaf35aa077825faa0aa604e0504781d971627baf6699a",
+    "sha256": "186b332ae969bfb4fa580a5330a5e09d2de099cf28163e700043df55624bc458",
     "triangles": 956,
     "texture_edge": 256,
     "identities": [
@@ -4532,7 +4532,7 @@
     ]
   },
   "environments/outdoor/props/house_02_corner_trim.glb": {
-    "sha256": "6fb1d14134e5d684cadc96c4a9d708b93adb95680cd99a63eb6339b764937831",
+    "sha256": "ffbfe6bae8f536b46e4f3a12f7a274ed12d3f23e0acef5531a6b00033024c3ee",
     "triangles": 132,
     "texture_edge": 128,
     "identities": [
@@ -4550,7 +4550,7 @@
     ]
   },
   "environments/outdoor/props/house_02_gable.glb": {
-    "sha256": "23239b85faa2b686b44dcd80e4406452cb4dfb471f793dd13a9274d568b98eee",
+    "sha256": "9227bbd8f718bfc1fdaa2a1a27e9c74c3981ef5d35d11c5889ac257ed798b719",
     "triangles": 28,
     "texture_edge": 256,
     "identities": [
@@ -4568,7 +4568,7 @@
     ]
   },
   "environments/outdoor/props/house_02_porch_deck.glb": {
-    "sha256": "941002657a9eecc33fe2c695f36b40651777d673b59a99759cd028a9fdf55824",
+    "sha256": "bfcf22a281507fdb749e601655d55cb1e89e9f1a60c973804595f4ae5688239e",
     "triangles": 572,
     "texture_edge": 256,
     "identities": [
@@ -4586,7 +4586,7 @@
     ]
   },
   "environments/outdoor/props/house_02_porch_post.glb": {
-    "sha256": "fb8b3bf2ea0105c7504532c9dbf9a4134c8e53359e368a2f137057c327e5b802",
+    "sha256": "077b8b40765841054fdd16fbb7b35a15bb9956e313be47cfd9eb86a91d9af92d",
     "triangles": 220,
     "texture_edge": 128,
     "identities": [
@@ -4604,7 +4604,7 @@
     ]
   },
   "environments/outdoor/props/house_02_roof_ridge.glb": {
-    "sha256": "67486c20ef072d9d2993c7479fb5d63775c35e88c31bd02306ba740cb19c40bd",
+    "sha256": "a67ac6547efbb46c4dafd61fc712fc3fe6e0b0fdae3cdf64f5f5dbf5741d9d96",
     "triangles": 152,
     "texture_edge": 128,
     "identities": [
@@ -4622,7 +4622,7 @@
     ]
   },
   "environments/outdoor/props/house_02_roof_slope.glb": {
-    "sha256": "1b333e8dbaf76dc8b8344b77d65e8bf65d2a5e8304d25e9c6441d009eab0294b",
+    "sha256": "2db0215d4bff1b07caf3ee45d4a07cee4642ba043fe0446a718c316c2f71d336",
     "triangles": 284,
     "texture_edge": 256,
     "identities": [
@@ -4640,7 +4640,7 @@
     ]
   },
   "environments/outdoor/props/house_02_wall_doorway.glb": {
-    "sha256": "c1cb5b912113f725fdcf2ceeae99dec6233e85024ba59d56f610be8e5b31e612",
+    "sha256": "9dbec22a20a55da978b4c1603bea7905f5f9762170f1e807080a84e19cb29562",
     "triangles": 940,
     "texture_edge": 256,
     "identities": [
@@ -4658,7 +4658,7 @@
     ]
   },
   "environments/outdoor/props/house_02_wall_solid.glb": {
-    "sha256": "8c07468cc84786c64b838bc75fef418cef1502f834cdf5ba5107cefab9483c57",
+    "sha256": "5d3fa71108e6e5c073d90c7c88351a998308e78cf962087de2aaf6dcb1f32572",
     "triangles": 432,
     "texture_edge": 256,
     "identities": [
@@ -4676,7 +4676,7 @@
     ]
   },
   "environments/outdoor/props/house_02_wall_window.glb": {
-    "sha256": "bd80b120bf450ff87f6c6626870407a91a283fc57cbb83783e68bb2d967ccd9c",
+    "sha256": "6fbbd9bb13c76103e82922c370bcc2e104d632fa32dc95152fdafe58825ee7fb",
     "triangles": 1068,
     "texture_edge": 256,
     "identities": [
@@ -4694,7 +4694,7 @@
     ]
   },
   "environments/outdoor/props/house_03_corner_trim.glb": {
-    "sha256": "e1101303ba630f2499e5fe6d5e8428a9d01b2ccd40bdce02536b4339d2f06658",
+    "sha256": "46abdf2f45041e9fc47a9a929e0f03a2fd7841e1eb911c61adea51bf3431ec7a",
     "triangles": 88,
     "texture_edge": 128,
     "identities": [
@@ -4712,7 +4712,7 @@
     ]
   },
   "environments/outdoor/props/house_03_gable.glb": {
-    "sha256": "6dae524a0df521f9535b49df93d0d5b1bfe9087346663fab8b514006766a01fa",
+    "sha256": "1631d801e83ab418b973f285874ce089572038d27aee8dbbf627a3a741644600",
     "triangles": 28,
     "texture_edge": 256,
     "identities": [
@@ -4730,7 +4730,7 @@
     ]
   },
   "environments/outdoor/props/house_03_porch_deck.glb": {
-    "sha256": "5af519a9915b8950f1034520f2aca4904c2c1916613a00841f98085e58b9ed98",
+    "sha256": "15f8059986f29bfedc80b08d049df83b693a242d5265f2df69396755542ffade",
     "triangles": 572,
     "texture_edge": 256,
     "identities": [
@@ -4748,7 +4748,7 @@
     ]
   },
   "environments/outdoor/props/house_03_porch_post.glb": {
-    "sha256": "2c92faed6dfba68e6c555df1f9173ebff5dfbee4a0dce436268a482558854c81",
+    "sha256": "ad9abc1588af6edab37b5fe7a2b63e69f9ced72e11542185fbdcea40229a785d",
     "triangles": 160,
     "texture_edge": 128,
     "identities": [
@@ -4766,7 +4766,7 @@
     ]
   },
   "environments/outdoor/props/house_03_roof_ridge.glb": {
-    "sha256": "1e627201f3a310b373249de002e2841c97d0c81392459265847fa8ceeb8644ba",
+    "sha256": "72f3a6ca40f898285ac2b0ee7f21b22f7374e4a04285a7bfda50be7bbfeeb561",
     "triangles": 152,
     "texture_edge": 128,
     "identities": [
@@ -4784,7 +4784,7 @@
     ]
   },
   "environments/outdoor/props/house_03_roof_slope.glb": {
-    "sha256": "27e5aa7e5228c42cd7aa9ce2bfe56f9aed1e35cea166d56d92b209d4f78f1574",
+    "sha256": "57a1e6e24fb95bfe0ba9fb85c7824b5904aa3aae494ff0308dac182e7bf27863",
     "triangles": 152,
     "texture_edge": 256,
     "identities": [
@@ -4802,7 +4802,7 @@
     ]
   },
   "environments/outdoor/props/house_03_wall_doorway.glb": {
-    "sha256": "ec9fcf1334bf1e84e2540d9009f1d8138df4577cdeaf734364976ecdac48d4a3",
+    "sha256": "f1ca8b0e934da9e6027a9334185e5496a2aeb9e2eb25567fc566ab295e230f34",
     "triangles": 1012,
     "texture_edge": 256,
     "identities": [
@@ -4820,7 +4820,7 @@
     ]
   },
   "environments/outdoor/props/house_03_wall_solid.glb": {
-    "sha256": "b55c3ac72721c51fd1ba76a861b427bd4bbf97ab7bda67d3c883eb67a1752517",
+    "sha256": "1a1f1ed7b9671ec4cf457f790d3ecfff0bb8251ed4c1609300eb44d220bd6dda",
     "triangles": 480,
     "texture_edge": 256,
     "identities": [
@@ -4838,7 +4838,7 @@
     ]
   },
   "environments/outdoor/props/house_03_wall_window.glb": {
-    "sha256": "fcdc5b2bc782243c0906b3270276fbaa8339bfa29ff06184d84aba17f4d1b345",
+    "sha256": "1140979024d4bc0c3895d05649edb90b7ed8789934221aa35ec5edad173a74cd",
     "triangles": 1120,
     "texture_edge": 256,
     "identities": [
@@ -4856,7 +4856,7 @@
     ]
   },
   "environments/outdoor/props/house_04_corner_trim.glb": {
-    "sha256": "88c57b741e01d7b0363aee2549c37cdfa61922b0325ae948e927d29addf750e2",
+    "sha256": "eaf128b5bda6b3333d6fdc0bca224f3b09eb234945b7d97f3263b1b8f973aaed",
     "triangles": 132,
     "texture_edge": 128,
     "identities": [
@@ -4874,7 +4874,7 @@
     ]
   },
   "environments/outdoor/props/house_04_gable.glb": {
-    "sha256": "a5b69104fba85a44c7a0f17b7e535369b973eb8ffa65c18e0f7ee0636b4dfdf8",
+    "sha256": "c7af28fa709f9beed032b03ce97b45a4691268c0aca80ee7f5d4d1a9d2177a42",
     "triangles": 72,
     "texture_edge": 256,
     "identities": [
@@ -4892,7 +4892,7 @@
     ]
   },
   "environments/outdoor/props/house_04_porch_deck.glb": {
-    "sha256": "ff6a241b46e11173df8e737cbcb585d5117e7f659eb70cc8a5f59f35b84023e2",
+    "sha256": "afd8606b312f02f9408bcbb9cf6cc1f9280bc3bbab8c9d2d17d1ce85b2bde52c",
     "triangles": 572,
     "texture_edge": 256,
     "identities": [
@@ -4910,7 +4910,7 @@
     ]
   },
   "environments/outdoor/props/house_04_porch_post.glb": {
-    "sha256": "ae73804c1d8746c05c01ad40df5d5c71e8f72488ac3eb87d9f5b4ac4aa5a5ae5",
+    "sha256": "152b2719af3c22b276d35081c4a73f6c0114317db736065c2c658fcb228491da",
     "triangles": 220,
     "texture_edge": 128,
     "identities": [
@@ -4928,7 +4928,7 @@
     ]
   },
   "environments/outdoor/props/house_04_roof_ridge.glb": {
-    "sha256": "b81df8aced889f82cee305dd0a008eeae10f5edb03e8d45f1faba7f0cb59727b",
+    "sha256": "9ffd443135eb19be352c7b93883ec8f4b5672b617ac7a0197aab0c247480fc5e",
     "triangles": 152,
     "texture_edge": 128,
     "identities": [
@@ -4946,7 +4946,7 @@
     ]
   },
   "environments/outdoor/props/house_04_roof_slope.glb": {
-    "sha256": "7fd11568ed571c381ab16ed8888beb14fb4cc46cc5e3cf0880340cf6e2146d7c",
+    "sha256": "5c9f6c1dade6ed2a724f41c483564fdeca704571d4f262c8043e31f245a67e7a",
     "triangles": 284,
     "texture_edge": 256,
     "identities": [
@@ -4964,7 +4964,7 @@
     ]
   },
   "environments/outdoor/props/house_04_wall_doorway.glb": {
-    "sha256": "3aafd2765c65c4cdc308bf70975f620bc048b0dd3c338368a07beea9c06c4e4a",
+    "sha256": "c5593b8340dda2b968730fb84a13dbd5b849b87fc5053a03b7005a647d93efc1",
     "triangles": 628,
     "texture_edge": 256,
     "identities": [
@@ -4982,7 +4982,7 @@
     ]
   },
   "environments/outdoor/props/house_04_wall_solid.glb": {
-    "sha256": "55886462754337170e0ff25ae49c72cad460818506f1248e285a06805b25218e",
+    "sha256": "772acdda89e34276717df7797336a1db3f052a15cdc1ed8508f262bc8cf0e922",
     "triangles": 384,
     "texture_edge": 256,
     "identities": [
@@ -5000,7 +5000,7 @@
     ]
   },
   "environments/outdoor/props/house_04_wall_window.glb": {
-    "sha256": "f7559fef117b10fd72f0be2210bdd21ced7260a802216cdc798ad790c64633c1",
+    "sha256": "1a723bfa45dea3959a62194d64e34d395acbe8a0a6ece8a672124ccb752fd68c",
     "triangles": 952,
     "texture_edge": 256,
     "identities": [
@@ -5018,7 +5018,7 @@
     ]
   },
   "environments/outdoor/props/house_05_corner_trim.glb": {
-    "sha256": "5d365343345bac2c460d1bd4491b9ea1325fa1c1036416ee37ae7fa3f49669ae",
+    "sha256": "57c835d8676c1e64f36c91e81a36694c92908b394c6f078d2b660edb76213423",
     "triangles": 132,
     "texture_edge": 128,
     "identities": [
@@ -5036,7 +5036,7 @@
     ]
   },
   "environments/outdoor/props/house_05_gable.glb": {
-    "sha256": "37929b126b9f7cc1c263c124643a51d722db7a29e93bf34a3bb51e90b2e4a264",
+    "sha256": "7ecd137814347285a5df400a0d3e7d806e3858781e4273a69e8f5d9d3d283c1a",
     "triangles": 392,
     "texture_edge": 256,
     "identities": [
@@ -5054,7 +5054,7 @@
     ]
   },
   "environments/outdoor/props/house_05_porch_deck.glb": {
-    "sha256": "3ce0949f199859a5e72b56e02069459be18b0a54f50341618d6438314dcfb83c",
+    "sha256": "b47da824133c5f7036d0628ce1b35f08f2ee1a054b92a483a66dd14d1b400072",
     "triangles": 572,
     "texture_edge": 256,
     "identities": [
@@ -5072,7 +5072,7 @@
     ]
   },
   "environments/outdoor/props/house_05_porch_post.glb": {
-    "sha256": "34ebe361d1f4be4e47ff72555a902059387c8cf36a3b0c888d25105ba18512cb",
+    "sha256": "8d84b3591a7bc12c2801a8cb67dbcd0a45768686cfcadd87e8e0299e39127bf1",
     "triangles": 220,
     "texture_edge": 128,
     "identities": [
@@ -5090,7 +5090,7 @@
     ]
   },
   "environments/outdoor/props/house_05_roof_ridge.glb": {
-    "sha256": "b0cb3981679718e5a12804e0800d4685da997498c48adcf7a9480258c9a0eec1",
+    "sha256": "d427493148c57c824f94bad44b9d451d31306c193ebed57dca53cbbef6a48cc9",
     "triangles": 152,
     "texture_edge": 128,
     "identities": [
@@ -5108,7 +5108,7 @@
     ]
   },
   "environments/outdoor/props/house_05_roof_slope.glb": {
-    "sha256": "f39626b2d80f032cc69425bff5bf444785ccd58b86ed80c879f1746ffeb499f9",
+    "sha256": "78cd818ce75a13ae30dfb1f5beeedae4963f844c31d6ed8788b40f9d2f71d24e",
     "triangles": 284,
     "texture_edge": 256,
     "identities": [
@@ -5126,7 +5126,7 @@
     ]
   },
   "environments/outdoor/props/house_05_wall_doorway.glb": {
-    "sha256": "cbd151618ad1fe32ba8e846f52ceb4b3e568642b686e7114bb460dc209de2914",
+    "sha256": "fbe277ff373474f9df33f3664e66d211f3fc5bfb1c0ff8cc1f5a5f57e7addfdb",
     "triangles": 1108,
     "texture_edge": 256,
     "identities": [
@@ -5144,7 +5144,7 @@
     ]
   },
   "environments/outdoor/props/house_05_wall_solid.glb": {
-    "sha256": "cfa3bfe13856934e057e6c885d892c79295b2a05c6f4e7e93d987d0c9c5859c6",
+    "sha256": "62fc5438ac30d2b872b8c24a9727b82031e2fac3cec5f9ff9b871f58d49e7bdb",
     "triangles": 528,
     "texture_edge": 256,
     "identities": [
@@ -5162,7 +5162,7 @@
     ]
   },
   "environments/outdoor/props/house_05_wall_window.glb": {
-    "sha256": "597f7b1d98ac4c0227a4810b7f673bf6546a2c1abf7ca7d90685fb3e62f1ff04",
+    "sha256": "91f2d245ee45aaaac37ac438404845b8596a583ed1333ed4d6d5b26764ae27d9",
     "triangles": 1368,
     "texture_edge": 256,
     "identities": [
@@ -5180,7 +5180,7 @@
     ]
   },
   "environments/outdoor/props/house_corner_trim.glb": {
-    "sha256": "36960427800e3ad65a524aed166c9388ef8f865b47a4e23bd844a09772b4484b",
+    "sha256": "f59fc7b90d51530eab6f605cb423cfed9a5b04156b62e5510d71a9eeef4987d4",
     "triangles": 88,
     "texture_edge": 128,
     "identities": [
@@ -5198,7 +5198,7 @@
     ]
   },
   "environments/outdoor/props/house_roof_ridge.glb": {
-    "sha256": "228d2140be29953cdbfde34a8e2746ee884cc26f305d71f4c2dbfc794a71009c",
+    "sha256": "6be6b56473c3fa32819279f5f87807d2a72a98fd4b98c7ff9a3af25e116c3f7a",
     "triangles": 152,
     "texture_edge": 128,
     "identities": [
@@ -5216,7 +5216,7 @@
     ]
   },
   "environments/outdoor/props/house_roof_slope.glb": {
-    "sha256": "f43b0261eac7bafe4e8557c17d98271d23f0589b70c9f001c2620d173b240c35",
+    "sha256": "7e68e7a2823c97b5e514df4347c90d3dacfab1080f324595cb06570ddd6407a8",
     "triangles": 152,
     "texture_edge": 256,
     "identities": [
@@ -5234,7 +5234,7 @@
     ]
   },
   "environments/outdoor/props/house_wall_doorway.glb": {
-    "sha256": "a848d430cb0ebbb47b2a92690dc418a92d51e2096709941fba04dd607ca240fb",
+    "sha256": "3caa8884fc8e24c33b9b95d24a9859fd6f1bcbd011bcf6f6161aca4a155df294",
     "triangles": 940,
     "texture_edge": 256,
     "identities": [
@@ -5252,7 +5252,7 @@
     ]
   },
   "environments/outdoor/props/house_wall_solid.glb": {
-    "sha256": "7fbd89dcdc853644e592de748a7da99f889f2db8447849f50474cd4cb5f8e256",
+    "sha256": "29e2beb28f8479f567557b05020f639acf1efbbfe1957eb8d539e17a1cfa8925",
     "triangles": 432,
     "texture_edge": 256,
     "identities": [
@@ -5270,7 +5270,7 @@
     ]
   },
   "environments/outdoor/props/house_wall_window.glb": {
-    "sha256": "233f77d008462c29b9d6695cf1932541818c72ce3d9450cbeceebba4cca04445",
+    "sha256": "a0e649df255cee3047177854b7683898d459b094a204343135c04cf8593fdc4f",
     "triangles": 912,
     "texture_edge": 256,
     "identities": [
@@ -5288,7 +5288,7 @@
     ]
   },
   "environments/outdoor/props/lamp_fence.glb": {
-    "sha256": "6f8725ed96a7d8d854310ac7cfa2030a785ccf55fb84a7d9c77579e23364d490",
+    "sha256": "a1410f5b0bf98ac86c741c0a69ac5dae1d30027c398cd85a2e10e2388e88ba72",
     "triangles": 324,
     "texture_edge": 256,
     "identities": [
@@ -5306,7 +5306,7 @@
     ]
   },
   "environments/outdoor/props/lamp_stand.glb": {
-    "sha256": "1c45841a07dbebb4c9866425b11646380169be6e8e78b968309bc4f36110558f",
+    "sha256": "8a70f1acd5f5b27f4cbce22af9df58e5cdeb82ea42cedb821bac9c460fbcee24",
     "triangles": 352,
     "texture_edge": 256,
     "identities": [
@@ -5324,7 +5324,7 @@
     ]
   },
   "environments/outdoor/props/lamp_wall.glb": {
-    "sha256": "e86bcc17a76146941c1e7d1a19f57a293c640db81058db98f781ae5c97de28ac",
+    "sha256": "6a7f8fbfbc90ce2b1a73e8fb196e8d190c9831ae8e425bbc5025128b4d33bcea",
     "triangles": 384,
     "texture_edge": 256,
     "identities": [
@@ -5342,7 +5342,7 @@
     ]
   },
   "environments/outdoor/props/masonry_pier.glb": {
-    "sha256": "a2dd3fe027539731db86d60d93f7a51c18a9e4f5c0b23ebb9e9b389a50b1c64c",
+    "sha256": "c475c37a7da6cdbdea15948d554f2a0fa6fb858f5bb2f08e12cfac7c1bb5fe2e",
     "triangles": 568,
     "texture_edge": 256,
     "identities": [
@@ -5360,7 +5360,7 @@
     ]
   },
   "environments/outdoor/props/porch_canopy.glb": {
-    "sha256": "d8f6fb74809ecbfe3290faa031bebcbe6beb91fac7b21dced53120c17e4a6f7e",
+    "sha256": "9be9a6152c0d37f4bebe527973e921fcd05c48b86165c5857e0368c827ee4d98",
     "triangles": 180,
     "texture_edge": 256,
     "identities": [
@@ -5378,7 +5378,7 @@
     ]
   },
   "environments/outdoor/props/porch_post.glb": {
-    "sha256": "fca23500c3390901e53d1277232ddeb549a48d02a677e7bf426cb745874a51f0",
+    "sha256": "9618d592d6fb31d07170c7bb31e476a00a070d9a6b2a57eb04eceb027ba29260",
     "triangles": 176,
     "texture_edge": 128,
     "identities": [
@@ -5396,7 +5396,7 @@
     ]
   },
   "environments/outdoor/props/porch_railing_corner.glb": {
-    "sha256": "53da9ddff353dce14e5c6a403c3b93a0f2634c2839d5106a2d82197bed9c96c8",
+    "sha256": "aa8e31dc73c5758dd1fcac776c45f038f59f71ac83b283c9bedd6b9be414a31c",
     "triangles": 208,
     "texture_edge": 128,
     "identities": [
@@ -5414,7 +5414,7 @@
     ]
   },
   "environments/outdoor/props/porch_railing_end.glb": {
-    "sha256": "7281af350b8f0390d39f0a05fe31fb782627ccd1d7c4c26be80496f7756b535d",
+    "sha256": "67455852dd9f9962ab6bc04724e32e935093bb6b4ebe181c13faa8f4c001cc09",
     "triangles": 280,
     "texture_edge": 128,
     "identities": [
@@ -5432,7 +5432,7 @@
     ]
   },
   "environments/outdoor/props/porch_railing_straight.glb": {
-    "sha256": "0b9379bb6db8a1cd7e01cd151c263433a21a8e34ac68f9152b15b17d49614d28",
+    "sha256": "553c3a38bdbe3c0c8b107956202e039a3c82104a5cf9c112a67a54906b750415",
     "triangles": 456,
     "texture_edge": 128,
     "identities": [
@@ -5450,7 +5450,7 @@
     ]
   },
   "environments/outdoor/props/road_barrier.glb": {
-    "sha256": "37ad035aed10d948d5a7315d5f13530d130256cfe7127f10dd560ff4ffea3e81",
+    "sha256": "e76421d4adfa53bde2cebf1f1b6adc2bb8fcbdaf2b5b2726a7e20317a0bf21a9",
     "triangles": 352,
     "texture_edge": 256,
     "identities": [
@@ -5468,7 +5468,7 @@
     ]
   },
   "environments/outdoor/props/showcase_boulder.glb": {
-    "sha256": "bfd27a3124dc5c21972d6cb17c3e79d3c30b90b9de60abc07b2459e5a2355a9f",
+    "sha256": "70c8e88d26388fc3e7768360fd4b4e99543a9a56eaff7127a347399d26b48a82",
     "triangles": 194,
     "texture_edge": 256,
     "identities": [
@@ -5486,7 +5486,7 @@
     ]
   },
   "environments/outdoor/props/showcase_campfire.glb": {
-    "sha256": "fad61f4eab6142c48dc646c0f605daa6eec59673de223e94f419734b412c2f5b",
+    "sha256": "3f9972f2956804a6841de82ea7139dd6bcad13832a4e2762e7dffb661ce48607",
     "triangles": 954,
     "texture_edge": 128,
     "identities": [
@@ -5504,7 +5504,7 @@
     ]
   },
   "environments/outdoor/props/showcase_curb.glb": {
-    "sha256": "fcf11e2df36cee5eee65bac610a95513a392038e1e294d3e3ff7c865986721a1",
+    "sha256": "4924d69e43ee15230dcd62c8ead506b43e443d2422ac79c13e8778724530cc8b",
     "triangles": 120,
     "texture_edge": 128,
     "identities": [
@@ -5522,7 +5522,7 @@
     ]
   },
   "environments/outdoor/props/showcase_curb_ramp.glb": {
-    "sha256": "87d2f13694a6d1485a2c7bfba9c1526d9683c09062fea64398fe997123212968",
+    "sha256": "fd6662d417520b2361f465ee00413708bb4c9d0168681963ef66e80b50d4ed86",
     "triangles": 60,
     "texture_edge": 128,
     "identities": [
@@ -5540,7 +5540,7 @@
     ]
   },
   "environments/outdoor/props/showcase_road_dash.glb": {
-    "sha256": "45a92b580d7e897f8f3952288cd5d80e57fc370a450b9202c969bce3aaeab8db",
+    "sha256": "1da74a93e2a4d20439d6c8ae833f056d5818a43df3a36b7ee42c728df8a11f47",
     "triangles": 44,
     "texture_edge": 128,
     "identities": [
@@ -5558,7 +5558,7 @@
     ]
   },
   "environments/outdoor/props/showcase_road_gate.glb": {
-    "sha256": "59ac8c00bf98a693e73ffc3d45518d0820dba5a304165b2173ad71653787c0b9",
+    "sha256": "202d22b756424561d1a7156ec34a3e930ef5c9da8874b52745b141e944d14da9",
     "triangles": 980,
     "texture_edge": 128,
     "identities": [
@@ -5576,7 +5576,7 @@
     ]
   },
   "environments/outdoor/props/showcase_road_straight.glb": {
-    "sha256": "7516f21091880d62e10044b330f40b105ee4848eae44ac26d8cb1619b214afc3",
+    "sha256": "44a4269441cd5e8464a8131ccb73aa2ca659dcf2a4c5ef5c9e863ef9fff2de5d",
     "triangles": 44,
     "texture_edge": 128,
     "identities": [
@@ -5594,7 +5594,7 @@
     ]
   },
   "environments/outdoor/props/showcase_road_unmarked.glb": {
-    "sha256": "95b50e0a993458d88b2f96d4ea43fba3f0ec520a5b243766634e346b62c45441",
+    "sha256": "89d035dc7a79919dd4ec265d25182bbc5f8358c92632d3eedfd73c8dc4b77f2f",
     "triangles": 20,
     "texture_edge": 128,
     "identities": [
@@ -5612,7 +5612,7 @@
     ]
   },
   "environments/outdoor/props/showcase_rock_face.glb": {
-    "sha256": "f7db3c419d4936120070029c650a71189e60038645bc5508b17eb51705607bf2",
+    "sha256": "6de490d7f898309cb6cb4707b08c8b933d3ec8b87c2964df49c8a173d3b80e90",
     "triangles": 86,
     "texture_edge": 256,
     "identities": [
@@ -5630,7 +5630,7 @@
     ]
   },
   "environments/outdoor/props/showcase_rock_face_variant.glb": {
-    "sha256": "bbf90f30014c0b64cc2fb8791a4efe8cabd31b5873501100ff25b76fceda4cb1",
+    "sha256": "dbf5d14c587fdf8c5af81c20b61227590e8de1902ec7f7fbf78540491353c2f9",
     "triangles": 86,
     "texture_edge": 256,
     "identities": [
@@ -5648,7 +5648,7 @@
     ]
   },
   "environments/outdoor/props/showcase_sidewalk.glb": {
-    "sha256": "2e0f00f74107824939be1d3a11e1d0de9555a29a7f0cd013d4a82669a7ed4b72",
+    "sha256": "7a2eca3445da676d266ffcb67f35515cfd9ac99daf305b8d3d83aa06ae83bd0b",
     "triangles": 220,
     "texture_edge": 128,
     "identities": [
@@ -5666,7 +5666,7 @@
     ]
   },
   "environments/outdoor/props/showcase_sidewalk_corner.glb": {
-    "sha256": "757c6f2fa927899d39290534ff937a6976a1eced81e16bdf80461fa434b91f51",
+    "sha256": "72533336e1fde56823cf9848747e61ca2712fd0baf25aacfee9e0a1d85f0a24b",
     "triangles": 100,
     "texture_edge": 128,
     "identities": [
@@ -5684,7 +5684,7 @@
     ]
   },
   "environments/outdoor/props/showcase_sidewalk_transition.glb": {
-    "sha256": "a1acc82ac59ba97b6ad1750f4b0c2e7819904f11d467845ee15cee9ca7284d17",
+    "sha256": "96d426b27bba269ee9238503c779985811ce6be96010caf313917f75fc00a361",
     "triangles": 60,
     "texture_edge": 128,
     "identities": [
@@ -5702,7 +5702,7 @@
     ]
   },
   "environments/outdoor/props/showcase_stump_seat.glb": {
-    "sha256": "7444511efdc0bd31f34f4e7240b47977216080be8e4c68651782ec9c89068db0",
+    "sha256": "996965d04e8aa33f917d52fdbd4bd1d006d3107bad1fc1f6a1948a2763663bb9",
     "triangles": 172,
     "texture_edge": 128,
     "identities": [
@@ -5720,7 +5720,7 @@
     ]
   },
   "environments/outdoor/props/streetlight.glb": {
-    "sha256": "da55ba8663ab5bcb4018154953ab82a31897287885b3c577b98ce822199377d5",
+    "sha256": "06a2523709a7aa8272b63c28f9349f7b53a09b86a0ead6394cb639953de9b4fc",
     "triangles": 432,
     "texture_edge": 256,
     "identities": [
@@ -5738,7 +5738,7 @@
     ]
   },
   "environments/outdoor/props/tree_01.glb": {
-    "sha256": "45b1346e148fcf497726f34dd8c48e95a43153634e377881cc329d83ce26df50",
+    "sha256": "e8bf5311ff854a5533945b13694a7966311306205e50fdd6a894b1bd4e53601e",
     "triangles": 10326,
     "texture_edge": 512,
     "identities": [
@@ -5757,7 +5757,7 @@
     "engine_triangle_limit": 10326
   },
   "environments/outdoor/props/tree_02.glb": {
-    "sha256": "90f032e61b79deda26afe8fe70aecb6bb3080eb59a5a2e48b7766319db286907",
+    "sha256": "540b9782332a9277c55991f9b341a94d0ccf07eb93885fed736c87b3c28e6467",
     "triangles": 11916,
     "texture_edge": 512,
     "identities": [
@@ -5776,7 +5776,7 @@
     "engine_triangle_limit": 11916
   },
   "environments/outdoor/props/tree_03.glb": {
-    "sha256": "8b7a3fa19d272ddff860a45724cd6fe73b0566834e7f0632cc79a77e0f142a5f",
+    "sha256": "e6a69941bb7577dc8b8e243b7c3f3d1aacdb26b9dc8675a181b7c5cb7cdab798",
     "triangles": 3460,
     "texture_edge": 512,
     "identities": [
@@ -5794,9 +5794,9 @@
     ]
   },
   "environments/pool/props/pool_basin_tile_module.glb": {
-    "sha256": "41667557f5dc2fd618c18c744b68cbb8842dd74e9fb1c7e5caf2d8edd005fe08",
+    "sha256": "04deb09e5093898ed40d41e278aadf6e2124ba9fdf566492228295b78f54ff37",
     "triangles": 68,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "pool:pool_basin_tile_module"
     ],
@@ -5812,9 +5812,9 @@
     ]
   },
   "environments/pool/props/pool_bench.glb": {
-    "sha256": "8cae858a567fdc3ac1718327a9bbf487033df75d85f9dad3a0dcec5776be4af4",
+    "sha256": "7e91e9e32ed62ef1b65146e4f38d3c5fe59a081fd1b068d036db0078f46b5782",
     "triangles": 836,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "pool:pool_bench"
     ],
@@ -5830,9 +5830,9 @@
     ]
   },
   "environments/pool/props/pool_ceiling_panel_module.glb": {
-    "sha256": "c1bab42cd412687efe03bf804e261d09336037b578b6db7764bb911fbebfe0dd",
+    "sha256": "48a6b31563d7bb1311132a03a1ac9f53e195b9a3c638d1e769aa541c80c9e256",
     "triangles": 68,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "pool:pool_ceiling_panel_module"
     ],
@@ -5848,7 +5848,7 @@
     ]
   },
   "environments/pool/props/pool_chair.glb": {
-    "sha256": "11be80f2372869edfefc276510d21e269a908ab3e936f44664c8c6cbf5178d02",
+    "sha256": "352fc260cdbd4d3ad05eda60f1d61df4fe55b8fcba07c5cc84f364d8bd784654",
     "triangles": 2060,
     "texture_edge": 512,
     "identities": [
@@ -5866,9 +5866,9 @@
     ]
   },
   "environments/pool/props/pool_curtain_corner.glb": {
-    "sha256": "707c1691f6196e6d214d1e8baefe26a6f5d579af38c52fccb73ad757189616ef",
+    "sha256": "3b469c2f957c30fda800d0589457b7faf68b4d4a7383cadac044f4ffe105e357",
     "triangles": 988,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:pool_curtain_corner"
     ],
@@ -5884,9 +5884,9 @@
     ]
   },
   "environments/pool/props/pool_curtain_end.glb": {
-    "sha256": "1f0a51f4b6a2f2a43ff3df8e902c6b8fe0480446a96968cc189def3f8ba8ed79",
+    "sha256": "ed0786d3910b0cab94bad27b50554d9c82e85f287fb3a50af2d37f6cbbfa2015",
     "triangles": 452,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:pool_curtain_end"
     ],
@@ -5902,9 +5902,9 @@
     ]
   },
   "environments/pool/props/pool_curtain_straight.glb": {
-    "sha256": "51bd7b60ddd98665d58cd8e006250e6afb8c76d55a4d224bf6968db7d94d16a7",
+    "sha256": "f852bbb30eac6d6129635e23bd35a028ea1029ba2be4213c4837b01b323a5c86",
     "triangles": 872,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:pool_curtain_straight"
     ],
@@ -5920,9 +5920,9 @@
     ]
   },
   "environments/pool/props/pool_deck_tile_module.glb": {
-    "sha256": "5c774c83b1978010f8b83b75ed6742aa4e74e79e995669c2097a597820af8579",
+    "sha256": "c3999fa1e5ec0cb7e0b34ee196a9b59fdbb31943a9016dd13d374655ecda7bca",
     "triangles": 68,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "pool:pool_deck_tile_module"
     ],
@@ -5938,9 +5938,9 @@
     ]
   },
   "environments/pool/props/pool_drain.glb": {
-    "sha256": "1bf8d1f18e9fecde18d3ed7d4f9fbbcaf6349b124b780c148eb623da2e192b4e",
+    "sha256": "16b3942f265eb4bd794b413b35b886c9c14b35c11962b3725ee3288d2bea22fd",
     "triangles": 940,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "pool:pool_drain"
     ],
@@ -5956,9 +5956,9 @@
     ]
   },
   "environments/pool/props/pool_entry_steps.glb": {
-    "sha256": "0871f8952d74dfb8d64ae4f4960b57a38370f0f4690c87bb8676b56549502f7f",
+    "sha256": "8bbd0030f743604aeef03dd2ebad242be1cf441bdaf666e18f61eadd6b055ac5",
     "triangles": 168,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "pool:pool_entry_steps"
     ],
@@ -5974,9 +5974,9 @@
     ]
   },
   "environments/pool/props/pool_guardrail_corner.glb": {
-    "sha256": "f20efcd35953d1cbcc80ed4b9bfd8c4fd47d560ff77cf97612397a0f276c74d7",
+    "sha256": "fe55646394d098ded44cf7c5f247bce772cafb4cc79310cf1ad9a3d9c9722a3e",
     "triangles": 440,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:pool_guardrail_corner"
     ],
@@ -5992,9 +5992,9 @@
     ]
   },
   "environments/pool/props/pool_guardrail_end.glb": {
-    "sha256": "8ba030136e16b96b8bdfde0f4c13f94bf139ccfa87a95147f6576a45cac82703",
+    "sha256": "55de5adba19b7aa8211fb95190a8d97a63566f4263142b81162e6f98b1ec940d",
     "triangles": 284,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:pool_guardrail_end"
     ],
@@ -6010,9 +6010,9 @@
     ]
   },
   "environments/pool/props/pool_guardrail_straight.glb": {
-    "sha256": "068068de963d5bd2932ae47001344a7ddd23eb2e81daeed627e81b0c40d6b8cc",
+    "sha256": "1ee106a8fcc1e1bc5f837548bcfb342c86cd01c95b5faf68b40544c86121fdbb",
     "triangles": 412,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:pool_guardrail_straight"
     ],
@@ -6028,9 +6028,9 @@
     ]
   },
   "environments/pool/props/pool_ladder.glb": {
-    "sha256": "08adfb1967c2a0522e0cd50c4a6783d50e0b1e75acb510627b5faf0fd6274418",
+    "sha256": "5309014d5aeab283c106478c3c69f6df8782fb56c21f5e957c12f246c1c40812",
     "triangles": 1208,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:pool_ladder"
     ],
@@ -6046,9 +6046,9 @@
     ]
   },
   "environments/pool/props/pool_light_round.glb": {
-    "sha256": "c871dc2709ee63759c24214de7672f217b365eae7afe65ef3e7c0222c7285488",
+    "sha256": "5c717474b31bd40127357810029b45ffc894a5e6bc85e5bd8c74692a6a53e2b9",
     "triangles": 1016,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:pool_light_round_housing"
     ],
@@ -6064,9 +6064,9 @@
     ]
   },
   "environments/pool/props/pool_light_wall.glb": {
-    "sha256": "95d23e308441aac0ec60b00522238cc767d8fc18e6bde0edd06e3a8448349ab3",
+    "sha256": "d2327586e648222a258daa3d53644619564cdeed511d6b08c6011b61450862dc",
     "triangles": 540,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:pool_light_wall_housing"
     ],
@@ -6082,9 +6082,9 @@
     ]
   },
   "environments/pool/props/pool_potted_plant.glb": {
-    "sha256": "a4167a658bb15683311bfe43e744735edd26b35f517e297af857ef3ca4041ca1",
+    "sha256": "6728a517696a5526b0c16216da9fb7e2899f0a6d6b7afc2334f61ecc18da0c45",
     "triangles": 1032,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "pool:pool_potted_plant"
     ],
@@ -6100,9 +6100,9 @@
     ]
   },
   "environments/pool/props/pool_safety_sign.glb": {
-    "sha256": "3e79e4a923d197ba47b7ac87a923509507040e3c79b3782796f7760b3a03c917",
+    "sha256": "6e8efa615af222e39c3bd1c55f0044d57f9411178da919fc3260104f9bc38a07",
     "triangles": 190,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "pool:pool_safety_sign"
     ],
@@ -6118,9 +6118,9 @@
     ]
   },
   "environments/pool/props/pool_service_door.glb": {
-    "sha256": "85821ce8d2dce9cf45c87d11dfceed77eac33327953beb4227282cf8d83ae848",
+    "sha256": "86b31bc595b8fc304db3dfcfa2ed0e9e404bed232fd6c4471776eccffc7b3949",
     "triangles": 496,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "pool:pool_service_door"
     ],
@@ -6136,9 +6136,9 @@
     ]
   },
   "environments/pool/props/pool_table.glb": {
-    "sha256": "277cbd32145be5c0f2ebdba77d0e85dd00f4e1f8919afc90ac5e932d948178a9",
+    "sha256": "6f4b5a8ddfa443a4b481356e8b644face1ec5947f0321ba4836c33bfe2cdf6b6",
     "triangles": 540,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:pool_table"
     ],
@@ -6154,9 +6154,9 @@
     ]
   },
   "environments/pool/props/pool_wall_tile_module.glb": {
-    "sha256": "f19ec2c4202751e286e003e1d1bd1c299c2060efc8142b0e416db6bc8bb0d08b",
+    "sha256": "20dd6d97822f93ff0166a37f6ba230e390311ff1d9171b2de37826989917d32b",
     "triangles": 68,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "pool:pool_wall_tile_module"
     ],
@@ -6172,9 +6172,9 @@
     ]
   },
   "environments/pool/props/rubber_duck.glb": {
-    "sha256": "efed9bdc1638c124bcadb6fe19866ec491a2b5f5bd0d895b6ec550131bfb5a1e",
+    "sha256": "5fbc8cdf7af5bb8ac0453299fe3deac886bae82ea02ed9971645183384794cad",
     "triangles": 4288,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:rubber_duck"
     ],
@@ -6190,7 +6190,7 @@
     ]
   },
   "environments/winter/props/boulder_snow.glb": {
-    "sha256": "5da4037ba8423c4b8fbd916704ed77a1a908dc35caf4de81f1b934ab8f79dcbb",
+    "sha256": "70afdf4d2073c114f64b6f08afbd94c529f7a81b96aac8598b396c1f7ba27762",
     "triangles": 124,
     "texture_edge": 512,
     "identities": [
@@ -6208,7 +6208,7 @@
     ]
   },
   "environments/winter/props/door_hood_snow.glb": {
-    "sha256": "05a0ba3ef0db5c12925bdfc434fab2de2e568644771ad098f1b9a288984464e2",
+    "sha256": "8511dced190711004de2adbd8d61bb1034136ad514bf871d0e12fb5ffd59e244",
     "triangles": 422,
     "texture_edge": 512,
     "identities": [
@@ -6226,7 +6226,7 @@
     ]
   },
   "environments/winter/props/drift_fence.glb": {
-    "sha256": "f2fbd99a02000d9a6bd2e2ceac0f56cc9acba0ef65e893d54d122e0ce88dc1f7",
+    "sha256": "f1a75a822b6a7394bf99b984d16c9e402d1f90ff9dbd542ccafa3842ab478838",
     "triangles": 78,
     "texture_edge": 512,
     "identities": [
@@ -6244,7 +6244,7 @@
     ]
   },
   "environments/winter/props/drift_large.glb": {
-    "sha256": "c223759be3ffa70bd8b9b645a0bc651d0dc482fcd90afe2972702132ac522e83",
+    "sha256": "7285a7411d6248383c0a63861d575f2beb0b5c99764bdd9f34248d7490bd7dc6",
     "triangles": 78,
     "texture_edge": 512,
     "identities": [
@@ -6262,7 +6262,7 @@
     ]
   },
   "environments/winter/props/drift_medium.glb": {
-    "sha256": "53c134f6065a6cf1c720a9c48e30c032d76cd98744bfc405c861d76d79ab40ec",
+    "sha256": "635b1902ec3af154b14f823a86ee62b35489fda975e19c372f84d8e66aada0aa",
     "triangles": 78,
     "texture_edge": 512,
     "identities": [
@@ -6280,7 +6280,7 @@
     ]
   },
   "environments/winter/props/drift_small.glb": {
-    "sha256": "e53e74c2b49bf879eedada73a4805b47b46c9ddde89ad9a1485f52c7ec568b4c",
+    "sha256": "9d5c7391d2d83f2a2ded5f3bad27927fbaef97dcb0657b36c815417958684702",
     "triangles": 78,
     "texture_edge": 512,
     "identities": [
@@ -6298,7 +6298,7 @@
     ]
   },
   "environments/winter/props/drift_wall.glb": {
-    "sha256": "021bc655357910caf722fddfd13e50d69022ca87ad3d17756ca6f76e34630b22",
+    "sha256": "ac5c6a29cb03f8c9bec1c4ff2186211b4043ae07000813afc93e228b278772e8",
     "triangles": 78,
     "texture_edge": 512,
     "identities": [
@@ -6316,7 +6316,7 @@
     ]
   },
   "environments/winter/props/entrance_frame.glb": {
-    "sha256": "ce529356ddb34bfcb6f840bcae3cea03d5aa5f6b6f7c15c23a82bb74c8d87d18",
+    "sha256": "ae31cf61e908913490f8fe6166e84d162a857091212141f93268bb7af867612e",
     "triangles": 440,
     "texture_edge": 512,
     "identities": [
@@ -6334,7 +6334,7 @@
     ]
   },
   "environments/winter/props/fence_post_snow.glb": {
-    "sha256": "7396d045071f63171f3648784c7de6ac92345fdc0fa695ed0d60923868d3a49a",
+    "sha256": "960c1e6fa7ff70dc6c7c5ac0438e6c2046098b9c0698e942256ec44f25d2f521",
     "triangles": 134,
     "texture_edge": 512,
     "identities": [
@@ -6352,7 +6352,7 @@
     ]
   },
   "environments/winter/props/ice_fragment.glb": {
-    "sha256": "709b7063bb5203c2865b0108e248e150d161cce84f45e07391466a4f2b47badb",
+    "sha256": "3aad939c176b005d09c0166834c2a6483b6a766d1fb1f593fa548718b6df5080",
     "triangles": 94,
     "texture_edge": 512,
     "identities": [
@@ -6370,7 +6370,7 @@
     ]
   },
   "environments/winter/props/icicle_cluster_mixed.glb": {
-    "sha256": "dba91fa97aa4b42bd22f56d543e8660459e27cea36297e96c980702888f5eba7",
+    "sha256": "51c4f796b9731ed4e2f34711ac684d50a9fbb81993ecfc6a51aee278d8bdef9d",
     "triangles": 252,
     "texture_edge": 512,
     "identities": [
@@ -6388,7 +6388,7 @@
     ]
   },
   "environments/winter/props/icicle_cluster_sparse.glb": {
-    "sha256": "f0cfcf06bf7460e1b8713371b908f6e340cd0dfbb7c56cd141fab71af1bf9c57",
+    "sha256": "4b6aadfa463c8a9ce5842344ee7df1b8afe0193d937dd64b5978877e18b1a036",
     "triangles": 108,
     "texture_edge": 512,
     "identities": [
@@ -6406,7 +6406,7 @@
     ]
   },
   "environments/winter/props/icicle_long.glb": {
-    "sha256": "d811fc98c4f4c29aefd46388ec11b28e04a1855b33b36a41631040ad9f1ae85a",
+    "sha256": "f26013fae0e35d637d307e11045a0fc100eae87930d48b8db43d06094d70f743",
     "triangles": 36,
     "texture_edge": 512,
     "identities": [
@@ -6424,7 +6424,7 @@
     ]
   },
   "environments/winter/props/icicle_medium.glb": {
-    "sha256": "5f2a4c6ca50172a7e14a7047604e82d891915bb3619f062b31ca8492143dac09",
+    "sha256": "79401251581f66d7563b92dffb237b031c3ca0ae5fd5ffe000d2d76fb430111b",
     "triangles": 36,
     "texture_edge": 512,
     "identities": [
@@ -6442,7 +6442,7 @@
     ]
   },
   "environments/winter/props/icicle_short.glb": {
-    "sha256": "2e6c8914473d2abc874578575548b3ff33f14d9a071802d3668a39974347c0d2",
+    "sha256": "d43a7a8fd934185dfbb0b3362bb197492070a893f43427aa3a7aeed374a2899c",
     "triangles": 36,
     "texture_edge": 512,
     "identities": [
@@ -6460,7 +6460,7 @@
     ]
   },
   "environments/winter/props/masonry_pier_snow.glb": {
-    "sha256": "1c04479eee481e6d823184f905941c98cd9487056afc995302ab61780574461d",
+    "sha256": "a8b013573319358dd7c9867fe17a06c30d84a5a1d06a41b0216e9eb9647861ba",
     "triangles": 330,
     "texture_edge": 512,
     "identities": [
@@ -6478,7 +6478,7 @@
     ]
   },
   "environments/winter/props/mound_irregular.glb": {
-    "sha256": "58c12ccaa7fbff909aa269490e60baf666b3ea5ec45d832dd3c5db5b92f3252f",
+    "sha256": "00948a83362c8699647b95d4b667a61bad5ef04338c2dc81216a08f9661ec428",
     "triangles": 78,
     "texture_edge": 512,
     "identities": [
@@ -6496,7 +6496,7 @@
     ]
   },
   "environments/winter/props/railing_snow_corner_assembly.glb": {
-    "sha256": "d723af24f0683976f0d23bdd7a597e012da8863ee78fe2325d103741e3822fb1",
+    "sha256": "4c0c1f03efdabb7bd8d2a90f741005fdaca4c177b67425280b04641f75e2bc09",
     "triangles": 310,
     "texture_edge": 512,
     "identities": [
@@ -6514,7 +6514,7 @@
     ]
   },
   "environments/winter/props/railing_snow_end.glb": {
-    "sha256": "768331f84bb83680e28b1b7de785650b539bedceceb38d33f4b0b95049f40db9",
+    "sha256": "2da2cd9e24e09403b7090dc5d670eedea8ad19858205eda73d17e44584854f0b",
     "triangles": 222,
     "texture_edge": 512,
     "identities": [
@@ -6532,7 +6532,7 @@
     ]
   },
   "environments/winter/props/railing_snow_straight_assembly.glb": {
-    "sha256": "115c197fd0856030e486dcaf3d3ffcf7f5e4979121410752ae8c73934846216e",
+    "sha256": "457386b661dc29fe8286167d90931965b79a7e95edc51c42dcae0708dd6f1a4f",
     "triangles": 488,
     "texture_edge": 512,
     "identities": [
@@ -6550,7 +6550,7 @@
     ]
   },
   "environments/winter/props/rock_face_snow.glb": {
-    "sha256": "e72ccb8a57c7d412a50cb946aa5846dd6fd8da7cbd45cc10f5d7807c62338fa4",
+    "sha256": "6147a9dde5e22eb2aaf9bac125a5f6e4a3383595faec19a83f0c22dc973c7a77",
     "triangles": 124,
     "texture_edge": 512,
     "identities": [
@@ -6568,7 +6568,7 @@
     ]
   },
   "environments/winter/props/snow_awning.glb": {
-    "sha256": "fb1379fc0b49f082d2e1b9ce9ede5f5572bdc6d09b828705323c544620b19c70",
+    "sha256": "236768a46cc8c1694eb618146385aafa1ad686969b820aa532fa85cfaafd1890",
     "triangles": 66,
     "texture_edge": 512,
     "identities": [
@@ -6586,7 +6586,7 @@
     ]
   },
   "environments/winter/props/snow_door_overhang.glb": {
-    "sha256": "5ea72390072c247d2c2bbdbea9ef173cb476f12b93545413dd929cc8111f6e92",
+    "sha256": "ee6771c71bfc1ae034d62097c3c032919e5bb94e970bc86a1f2e68f429c1310d",
     "triangles": 66,
     "texture_edge": 512,
     "identities": [
@@ -6604,7 +6604,7 @@
     ]
   },
   "environments/winter/props/snow_ledge.glb": {
-    "sha256": "a714c9ff0ade9afb746b517ac14f0356fb631f8f88c351f548a66962c744e1d2",
+    "sha256": "4b6a63de6d328e76e6075fe82b38cf3c89e8c0b7d585e386ff010eb7036cb75c",
     "triangles": 66,
     "texture_edge": 512,
     "identities": [
@@ -6622,7 +6622,7 @@
     ]
   },
   "environments/winter/props/snow_porch_edge.glb": {
-    "sha256": "0dd9a4fd79abb2d76bcabb7570335d6150902402ca17c95cf3b109e8596a8d14",
+    "sha256": "1ea5c2bfd2cd1771e72f88be66c16ec33bb67e8a9769709a4dfa745f20e6b0d4",
     "triangles": 66,
     "texture_edge": 512,
     "identities": [
@@ -6640,7 +6640,7 @@
     ]
   },
   "environments/winter/props/snow_post_cap.glb": {
-    "sha256": "7fea3ac7f7e6ce39bd46a9eb877343696ec7b0e1b114b4a9dc2a322dc1ee2148",
+    "sha256": "12dd5091898b0f6a35c7a2ec8cedf1cf57a536614dfc54c77576b27277597dca",
     "triangles": 66,
     "texture_edge": 512,
     "identities": [
@@ -6658,7 +6658,7 @@
     ]
   },
   "environments/winter/props/snow_rail_top.glb": {
-    "sha256": "5ed89b379db5ae731a3dec7eeab4d676e75114704562b41235d35fcb3e4966f3",
+    "sha256": "69eeafb84f74f95b8694732d208e255a7d940532d7261c5cb82835e2319d4e26",
     "triangles": 66,
     "texture_edge": 512,
     "identities": [
@@ -6676,7 +6676,7 @@
     ]
   },
   "environments/winter/props/snow_roof_blanket.glb": {
-    "sha256": "d5b557beb44984d6c415d717460fb2450ef35ccc28818668eab2109a577680c8",
+    "sha256": "ca499c234898211be254cf5bf262b5ef2073f3937515cbba1a61ed056db8e634",
     "triangles": 108,
     "texture_edge": 512,
     "identities": [
@@ -6694,7 +6694,7 @@
     ]
   },
   "environments/winter/props/snow_roof_edge.glb": {
-    "sha256": "22dfe160376fa105e12be21924416b413a5a451a70fcde32d675ded91e692ba5",
+    "sha256": "3176c74ce3ca11e71e0819514badbaddab676c3098e2cc6df498ed3493bd5d7a",
     "triangles": 66,
     "texture_edge": 512,
     "identities": [
@@ -6712,7 +6712,7 @@
     ]
   },
   "environments/winter/props/snow_roof_slope.glb": {
-    "sha256": "86ccdbcd0636aeebcfe8df2621eeb7c9189f3dbab662dd9f51da96515b87f909",
+    "sha256": "65802a6e1ab457effc577b5125fd77605ff86ad1556b3845e48ff0c44e0413a2",
     "triangles": 66,
     "texture_edge": 512,
     "identities": [
@@ -6730,7 +6730,7 @@
     ]
   },
   "environments/winter/props/snow_stair_edge.glb": {
-    "sha256": "2e6d674bc93a24d52d465a0896667757b91d2885df718ac249f4ca26cbafe24c",
+    "sha256": "505a5f534fd6251a349223d383580816f05c54e10c6cd58b167efa67d48408f7",
     "triangles": 66,
     "texture_edge": 512,
     "identities": [
@@ -6748,7 +6748,7 @@
     ]
   },
   "environments/winter/props/stone_wall_snow.glb": {
-    "sha256": "fd5757241a988edf11c7ae6dcdc549c688932c5c41b862d2365f834a190ad61d",
+    "sha256": "ba3a165d408520645d8445d1f58ee0151533a4a126610506dd21b60b8a7c2434",
     "triangles": 1210,
     "texture_edge": 512,
     "identities": [
@@ -6766,7 +6766,7 @@
     ]
   },
   "environments/winter/props/string_lights_long.glb": {
-    "sha256": "393e67492e24ccdae389814ee479c8d5e0704db2bfc3b7c8317cb9e28b3258c4",
+    "sha256": "8dc60e06c1c7ac27938eb600d93be0c3b03e14c62a1e5b9f07f0dc59c214702b",
     "triangles": 1284,
     "texture_edge": 512,
     "identities": [
@@ -6784,7 +6784,7 @@
     ]
   },
   "environments/winter/props/string_lights_medium.glb": {
-    "sha256": "c873c2e45ed918fd5efd9297ad6754066f9882b1fad3eef3129354c090988fed",
+    "sha256": "4815796846584f36a59de2e9d8b9b2d674e6ee51af07bbd12b8d8cf992a17af7",
     "triangles": 980,
     "texture_edge": 512,
     "identities": [
@@ -6802,7 +6802,7 @@
     ]
   },
   "environments/winter/props/string_lights_short.glb": {
-    "sha256": "846305cd7bda71c8001a583adbc248a19c06157223dfad46c7adb0c8d7312772",
+    "sha256": "b6a5bb638033b6ecaa294ddd4424b926a2dca65dfc2dbc8965705d639b00387c",
     "triangles": 828,
     "texture_edge": 512,
     "identities": [
@@ -6820,7 +6820,7 @@
     ]
   },
   "environments/winter/props/timber_lantern.glb": {
-    "sha256": "e819c4f0ad15f66f72fba0b7048368c4b950d2fee1d20b6210a2506ee859c539",
+    "sha256": "17bc0437ce4b17b747912d43c2ef4622124370ceccd1841196e86d76e024fea0",
     "triangles": 564,
     "texture_edge": 512,
     "identities": [
@@ -6838,7 +6838,7 @@
     ]
   },
   "environments/winter/props/tree_snow_01.glb": {
-    "sha256": "2ff6bb6523796318201d40e47dc66e624e3c24c01e89b44b0e47ae2202f3e200",
+    "sha256": "bcb6f1bab28c9571e8101d4de037a867fcb4b95f8c34bfe3a0d1bab8a498ddef",
     "triangles": 7982,
     "texture_edge": 512,
     "identities": [
@@ -6857,7 +6857,7 @@
     "engine_triangle_limit": 7982
   },
   "environments/winter/props/tree_snow_02.glb": {
-    "sha256": "c8729e9320ac6c007143c0c5fe49b541e01c8a0261d656258db19cbd38c56181",
+    "sha256": "fa6653f071182fe00a25586b0f98be6c2359fa56c73f534e37fd5692c0e9d19b",
     "triangles": 9958,
     "texture_edge": 512,
     "identities": [
@@ -6876,7 +6876,7 @@
     "engine_triangle_limit": 9958
   },
   "environments/winter/props/window_frame.glb": {
-    "sha256": "37a818d334b437ac9f809819cb1998afa3e91720dea06e89a11005acadf1d834",
+    "sha256": "c5d1179a4d1823a81e4d90b8e319b0c1077004fe1cb24ec33e79cb0868f9e33f",
     "triangles": 716,
     "texture_edge": 512,
     "identities": [
@@ -6894,7 +6894,7 @@
     ]
   },
   "environments/home/props/wine_bottle.glb": {
-    "sha256": "a7f35436501abf44affcc76ce1609a7b61029ccf58fea656b487762c20462793",
+    "sha256": "186b32649ea6c7354c44ce3c0c4a6180295960732e4861d90595046f59ca02fc",
     "triangles": 1000,
     "texture_edge": 256,
     "identities": [
@@ -6912,7 +6912,7 @@
     ]
   },
   "environments/janitor_closet/models/cardboard_supply_box.glb": {
-    "sha256": "549e966b11fec8b4f8003a7e43d67f06d2062003656cc249731645d9a673ff5d",
+    "sha256": "4474a81251e08a14f96c3e017d66b55ccfd4a5a6c3b107315378e3b7eca2d7f6",
     "triangles": 44,
     "texture_edge": 512,
     "identities": [
@@ -6930,7 +6930,7 @@
     ]
   },
   "environments/janitor_closet/models/cleaner_jug.glb": {
-    "sha256": "62f7ff12b77a871c4a53b4d10a8f04b46779962e2d1916d2bddf330351b27595",
+    "sha256": "f62cc4adf6a1c15e0cd2acea8322c4d34ad41fdf538c5209f01983f43c9af518",
     "triangles": 266,
     "texture_edge": 1024,
     "identities": [
@@ -6948,7 +6948,7 @@
     ]
   },
   "environments/janitor_closet/models/detergent_bottle.glb": {
-    "sha256": "62fe70065cb9d91bd3cf26bf318c1a4b992cd383cfca4d054aee16d624aa95f6",
+    "sha256": "4ae426371c91e7901f297aba06c4d1b0110623e1fad5da96500cb70a2113c0fb",
     "triangles": 204,
     "texture_edge": 1024,
     "identities": [
@@ -6966,7 +6966,7 @@
     ]
   },
   "environments/janitor_closet/models/folded_towel.glb": {
-    "sha256": "86bd98e9bc6192857aec39b43839088ba77c8e5a83cbcd34949b417e4b23d624",
+    "sha256": "806c2531f7129dda4d7f5acfb48d203f5c3b2487bf1561f26fad76745a5887d6",
     "triangles": 112,
     "texture_edge": 1024,
     "identities": [
@@ -6985,7 +6985,7 @@
     ]
   },
   "environments/janitor_closet/models/janitor_cart.glb": {
-    "sha256": "81d5e3bdd5f20933a1f62088821e5add7f15623c92f7353c40985edacdd22d34",
+    "sha256": "9ceb2926b8b3d81bf5507080e9f563f8064083232256550c53778a632d67804f",
     "triangles": 1616,
     "texture_edge": 1024,
     "identities": [
@@ -7003,7 +7003,7 @@
     ]
   },
   "environments/janitor_closet/models/lidded_storage_bin.glb": {
-    "sha256": "f8f6253523c85510ce28d906f03b54b16e28d8b57bacb0f5ecedf070536711a3",
+    "sha256": "420f4e3bdbe2d7b13536ce69b15f7b11a4ea72b08b3048a9985e46487cd306a5",
     "triangles": 304,
     "texture_edge": 1024,
     "identities": [
@@ -7021,7 +7021,7 @@
     ]
   },
   "environments/janitor_closet/models/metal_storage_rack.glb": {
-    "sha256": "c9a7faeb6a30ed7e5a4f47008ba7eed685bc466a50cc59c4526cc823b6f3d267",
+    "sha256": "828a9c3ef49f3ad4db95b416235f23e2066197e7fdd7377064192e8be5aae3a4",
     "triangles": 5336,
     "texture_edge": 512,
     "identities": [
@@ -7039,7 +7039,7 @@
     ]
   },
   "environments/janitor_closet/models/mop_wringer_bucket.glb": {
-    "sha256": "c3509e06139a035aa6730f573b577b91a1cf957c974efe4beaaa573afc808a69",
+    "sha256": "a45951094e1edb0b157567e39ebc3d20993394ffc2fe38bbb9ea18be24495692",
     "triangles": 2578,
     "texture_edge": 1024,
     "identities": [
@@ -7057,7 +7057,7 @@
     ]
   },
   "environments/janitor_closet/models/paper_towel_roll.glb": {
-    "sha256": "9e4f26bb556bf3bd5dd4750e4d0cb6d018ea159d1328d1485d2b89a454d993b4",
+    "sha256": "4a7f275b9e37535bec2dfaac70267a3e26d2d9e75b1b5390100f3982d6dab69e",
     "triangles": 524,
     "texture_edge": 1024,
     "identities": [
@@ -7075,7 +7075,7 @@
     ]
   },
   "environments/janitor_closet/models/perforated_supply_crate.glb": {
-    "sha256": "6dec6657ff84543c9a20ff46e9de04c0d1aa7d72a859c8083dcd9f51e9b4e297",
+    "sha256": "70df75bcdef74f3ed00a2e37316995bfc321a8555afd9b3fd82ee7bc8b359cd6",
     "triangles": 2508,
     "texture_edge": 1024,
     "identities": [
@@ -7093,7 +7093,7 @@
     ]
   },
   "environments/janitor_closet/models/spray_cleaner_bottle.glb": {
-    "sha256": "d5ef9b2a29a498eb3dcc0881debd092c865cdaf4ac81354bd29e30a96efb1159",
+    "sha256": "9e133f3b00dcf8e450c536650e84e9eb1d4c3a5412828f7eb2cbd993b0f7e17a",
     "triangles": 242,
     "texture_edge": 1024,
     "identities": [
@@ -7111,7 +7111,7 @@
     ]
   },
   "environments/janitor_closet/models/string_mop.glb": {
-    "sha256": "0a95047faf0f070fd9f285010ca6f38e0a383616b6fb57f257acc1ddf4d8a2c4",
+    "sha256": "1f9ebe752f1aa7ea4af538b461c2e907ebee00acc4aea54e2c4f7cb376f2ea6b",
     "triangles": 1060,
     "texture_edge": 1024,
     "identities": [
@@ -7129,7 +7129,7 @@
     ]
   },
   "environments/janitor_closet/models/toilet_paper_roll.glb": {
-    "sha256": "58077c83fba7ffff4fb8897f83a0bf27664153ad7d8040bfdded3866e177ef97",
+    "sha256": "96891b6e653245e9bfeb31af41b4656ada6c8b6b200b3eb09dab94a4789a7caa",
     "triangles": 524,
     "texture_edge": 1024,
     "identities": [
@@ -7147,7 +7147,7 @@
     ]
   },
   "environments/janitor_closet/models/utility_sink.glb": {
-    "sha256": "adca3c9d023a9e120637ccb87cf756430cfbcbe869b3bf54f6c7fd21b487fc47",
+    "sha256": "309867a92a1f32cf5bf8128fc223cc1ace75ffb7e034a99ab867ed386544c521",
     "triangles": 964,
     "texture_edge": 1024,
     "identities": [
@@ -7165,7 +7165,7 @@
     ]
   },
   "environments/janitor_closet/models/wet_floor_sign.glb": {
-    "sha256": "da8408671e5497120a23b8e7ab417ef9b968292f70b33f776c2c550e22428ede",
+    "sha256": "e6b9b2ed603d1301ee5c1f91279b42ccc64a43f76b07af5317e6b8c27693c014",
     "triangles": 288,
     "texture_edge": 512,
     "identities": [
@@ -7183,7 +7183,7 @@
     ]
   },
   "shared/props/armchair.glb": {
-    "sha256": "957fa9cb1f4dad245b63b1f0f872162cfdc5400e31ea71374b549ec84f98606d",
+    "sha256": "47c4e34021ea25323710ed9e52e37311113cce5de6379bc33d57dcafb7c53256",
     "triangles": 454,
     "texture_edge": 256,
     "identities": [
@@ -7201,7 +7201,7 @@
     ]
   },
   "shared/props/bed.glb": {
-    "sha256": "8229ccd767ec341a4b44d4acce0fbfe3f0d4a7295466734410a5fcd16855d7ec",
+    "sha256": "ee5c18949d26172256dfe311dd883ba03263a91de0db6e0d3f329aa00a130c29",
     "triangles": 780,
     "texture_edge": 256,
     "identities": [
@@ -7219,7 +7219,7 @@
     ]
   },
   "shared/props/bookshelf.glb": {
-    "sha256": "2ab1b2c07553a96f1a36a285a2894b86bc52937171853efd730b8e32a38666f6",
+    "sha256": "58e6210d4e268e1fba32ca31e5f4fc0166f4e17fe2ab7eabe5f1e247f8b0383c",
     "triangles": 5061,
     "texture_edge": 512,
     "identities": [
@@ -7237,7 +7237,7 @@
     ]
   },
   "shared/props/cardboard_box.glb": {
-    "sha256": "9b93af2e76cab780046a6e1dd02f7fb233be31e26e81592bf374b58f3280680e",
+    "sha256": "c2b54dea35d73331464d4576cd07ef9da0c6b1fd2110eb0cef05cd0736b84d7c",
     "triangles": 44,
     "texture_edge": 512,
     "identities": [
@@ -7255,7 +7255,7 @@
     ]
   },
   "shared/props/ceiling_diffuser_01.glb": {
-    "sha256": "550ab68f9ceca2651647fd49bd43cb744cd136404422aee959b7d31567fc5f63",
+    "sha256": "738d4a493fe784f4088513148f02c27a14abfa40372510af4fa8087041f473aa",
     "triangles": 352,
     "texture_edge": 256,
     "identities": [
@@ -7273,7 +7273,7 @@
     ]
   },
   "shared/props/couch.glb": {
-    "sha256": "e11ef19a923d0ef5ae0372112799b411049f72fa60af99b7fd6775123c086b3b",
+    "sha256": "daf26882deb93985415fb566b8a57e145689272d1b5ecfa5f12a24bd2e7b3058",
     "triangles": 580,
     "texture_edge": 256,
     "identities": [
@@ -7291,7 +7291,7 @@
     ]
   },
   "shared/props/crate.glb": {
-    "sha256": "427436fb69054f8fd58ad7352ce89c1ea45b0fd83eb75b50d3fdff6d2f4411ac",
+    "sha256": "066ec966663fca411416749a946bdb8aae3818a719e00c5d23a1d8da50cc5c4a",
     "triangles": 616,
     "texture_edge": 256,
     "identities": [
@@ -7309,7 +7309,7 @@
     ]
   },
   "shared/props/exit_sign.glb": {
-    "sha256": "988abb7c8aaa1034c4c0543a91a8d9ab081f5b307a08f72c158b1ca294276f24",
+    "sha256": "c0207a1056313199be1db654844fe407553c53dd897b5a795ae8af6130fda727",
     "triangles": 310,
     "texture_edge": 256,
     "identities": [
@@ -7327,7 +7327,7 @@
     ]
   },
   "shared/props/fridge.glb": {
-    "sha256": "95adfd7b52d9d920508b53a02ad5c5108f15065b19bc96b300d68ef2a5fb1264",
+    "sha256": "0f6e24f6bd648deaeb1c5f0c63db042a1ea4f060581f2d6807b0b6fe8b013846",
     "triangles": 596,
     "texture_edge": 256,
     "identities": [
@@ -7345,7 +7345,7 @@
     ]
   },
   "shared/props/lamp.glb": {
-    "sha256": "af28478ff1eab79cc85574ade5ea1b8d0bc791f73e9633e4fc91de74445fe8e6",
+    "sha256": "1d038fd126c1e1f78808412231e7ae4aaa8b3d0cf65a144c10533dec57435f74",
     "triangles": 700,
     "texture_edge": 256,
     "identities": [
@@ -7363,7 +7363,7 @@
     ]
   },
   "shared/props/painting_frame_landscape_01.glb": {
-    "sha256": "85469ac4b2811779473280e60a75e65fbdcac936d3532df7787d1fefcb967d49",
+    "sha256": "81ca7a09f2435a7ee14f3ed8b8b7e7746b53a9b59657598896d64c49df9d99ac",
     "triangles": 48,
     "texture_edge": 256,
     "identities": [
@@ -7381,7 +7381,7 @@
     ]
   },
   "shared/props/plant.glb": {
-    "sha256": "37ad0d0b56561bd1ccb6e7db99253484e167467a84aafd47eafb0c381a2b069f",
+    "sha256": "e09149070d8dfb17736f74949647cd24ccfb2d9bcf7bdd6c07a2144b7faec243",
     "triangles": 868,
     "texture_edge": 256,
     "identities": [
@@ -7399,7 +7399,7 @@
     ]
   },
   "shared/props/rug.glb": {
-    "sha256": "db4f28e44f123c67357ba966eb89fc96fea121e230e71f56757c610d82fa015a",
+    "sha256": "f3e123c0539166e22b0f2d5d3ad678832749965b63aeea6a30fb890365e7a195",
     "triangles": 60,
     "texture_edge": 256,
     "identities": [
@@ -7417,7 +7417,7 @@
     ]
   },
   "shared/props/sink.glb": {
-    "sha256": "ff81be96768a072288d43132a250c00b5723895c30056f32ebc25567424afc6e",
+    "sha256": "e708d03ca822cc12b2b22e125d4512ad73dfb61f1bb0cf90a3c6c968b9493d92",
     "triangles": 684,
     "texture_edge": 256,
     "identities": [
@@ -7435,7 +7435,7 @@
     ]
   },
   "shared/props/stop_sign.glb": {
-    "sha256": "3c9cd7f504c7c9243c3f30f438a385f52ae4c40e2ddaaae9dfbf65124473bd0e",
+    "sha256": "466b55c6bd71ac42feb28d8d37948ce60ba5235501ac244c0a2e31d631857fe6",
     "triangles": 184,
     "texture_edge": 256,
     "identities": [
@@ -7453,7 +7453,7 @@
     ]
   },
   "shared/props/stove.glb": {
-    "sha256": "bd64864b9c4273428e0fd1629f62608fad36d5afb1e775e730926e465553ec9e",
+    "sha256": "4010d359bd3ba7e92aa6fb0e86b4f183ae326c7c05a7e76da077ec5e72d71790",
     "triangles": 552,
     "texture_edge": 256,
     "identities": [
@@ -7471,7 +7471,7 @@
     ]
   },
   "shared/props/table.glb": {
-    "sha256": "324d6868bd3f142a06216f0f9e366688e463b06dec234162e787edb92720d071",
+    "sha256": "b8f9a4bce8c903d5e9bbf6d882032efa7f07d0a9bdb1a03272db48fe2bff8b85",
     "triangles": 300,
     "texture_edge": 256,
     "identities": [
@@ -7489,7 +7489,7 @@
     ]
   },
   "shared/props/table_sideways.glb": {
-    "sha256": "1bfda1496ebdbed0bc2ec4e3273038f804b853c6178cc45b86499b43d806584b",
+    "sha256": "b9dbc25374107dbcbd22bf019ae044153ccc2f918a1e78ed23432aca11f25575",
     "triangles": 428,
     "texture_edge": 256,
     "identities": [
@@ -7507,7 +7507,7 @@
     ]
   },
   "shared/props/tv.glb": {
-    "sha256": "004d03205324003aacf7d4dd7dec2a173b449d4df30a908fc9a3d8c6e7ec9f4d",
+    "sha256": "7c1b0420f77bfd1bb1ffd3d54d940cf216a114449ba944dfe53428cabe91b2af",
     "triangles": 280,
     "texture_edge": 256,
     "identities": [
@@ -7525,7 +7525,7 @@
     ]
   },
   "shared/props/washer_drum.glb": {
-    "sha256": "51288d5497e30aa8b77260b3da4c1cc818875c8773896f378a3821d7ab380e37",
+    "sha256": "7f18038238ed9ecb9a573417b6a67942815c9222505fdaac2ea8140edb01a82a",
     "triangles": 352,
     "texture_edge": 256,
     "identities": [
@@ -7543,7 +7543,7 @@
     ]
   },
   "shared/props/washing_machine.glb": {
-    "sha256": "51d2efcbe80315281ab20d51a967f8812a56e20ec510b235de97183bd5e3ac0f",
+    "sha256": "0afca565a6df92d8b7cc87e2fde07c3fb182479f6b48ed940c566b53d69511ab",
     "triangles": 552,
     "texture_edge": 256,
     "identities": [
@@ -7561,7 +7561,7 @@
     ]
   },
   "entities/skeleton/model/collection_skeleton.glb": {
-    "sha256": "57158e52bc6444cc7fde0c7087b51c0a9da34d7e09b5d2971192fdc8fa9529fe",
+    "sha256": "85bd1ed46df5c2771a5d78ff2da3a2bc6b2a71563bc13c8f11d80c976dbedd34",
     "triangles": 4650,
     "texture_edge": 256,
     "identities": [
@@ -7579,7 +7579,7 @@
     ]
   },
   "environments/backrooms/props/ladder_chair.glb": {
-    "sha256": "a59f2c0b955af7098b3597507c51cb1465e221b940c65d1dedbf49a5ae654547",
+    "sha256": "c366f844fd8dc2e600c50cad0af239629352f955a918accb36550de3a5a16721",
     "triangles": 120,
     "texture_edge": 64,
     "identities": [
@@ -7597,7 +7597,7 @@
     ]
   },
   "environments/backrooms/props/round_stool.glb": {
-    "sha256": "b9d8c796a98597993b28a70c5835647e139e724e1e1044b0ca65ae528afb894b",
+    "sha256": "72aadc7ab9825d2c51e6396abed82b67cf779324b59fb3a8c0d490a1f9399e11",
     "triangles": 96,
     "texture_edge": 64,
     "identities": [
@@ -7633,7 +7633,7 @@
     ]
   },
   "environments/backrooms/props/breaker_panel_closed.glb": {
-    "sha256": "6c5c306321e8bf1fb5b2c76d6a16c8698f2c1c1204f93fbde407738f88ff1456",
+    "sha256": "ed972e1ef642c0243a1f8cdd6b14d9db83ac095290e4b731c5bded44406868ed",
     "triangles": 512,
     "texture_edge": 256,
     "identities": [
@@ -7651,7 +7651,7 @@
     ]
   },
   "environments/backrooms/props/breaker_panel_open.glb": {
-    "sha256": "9b69770debf62b6b6284e329b5ee5d503faa7d4675c7f5d85888ba9a7dfe63e5",
+    "sha256": "459c756a967cd632275c919e7b601ded4b4c3e77e92ebcc49ed33052fa4a92c9",
     "triangles": 816,
     "texture_edge": 256,
     "identities": [
@@ -7669,7 +7669,7 @@
     ]
   },
   "environments/backrooms/props/electrical_cabinet_closed.glb": {
-    "sha256": "4214b55cb90b3232b3902adce9358f86467f3c9de039b79ab5457962b5cc4310",
+    "sha256": "b1a9c73dc8bdad4bd352295275cc25b89a1e2f61faefb13778b864d552d9a6de",
     "triangles": 608,
     "texture_edge": 256,
     "identities": [
@@ -7687,7 +7687,7 @@
     ]
   },
   "environments/backrooms/props/electrical_cabinet_open.glb": {
-    "sha256": "daa9a81be184e7baafe9e86005777c80faa7b8818e9ac2f7aabeb27dd72c8578",
+    "sha256": "5218273d312addb2b2557d016ab81db919672122e87ee083a0dc047d75d8a26c",
     "triangles": 1032,
     "texture_edge": 256,
     "identities": [
@@ -7705,7 +7705,7 @@
     ]
   },
   "environments/backrooms/props/fluorescent_damaged.glb": {
-    "sha256": "07ffa8e1d3044feccb7cb0e7075b05cfae29bcaa1927045fd1f02fa7036b0dd1",
+    "sha256": "a83abd360678a9c6bb81c662a7e0a2b4ed4beb744710a634205df4edd176c495",
     "triangles": 428,
     "texture_edge": 256,
     "identities": [
@@ -7723,7 +7723,7 @@
     ]
   },
   "environments/backrooms/props/fluorescent_hanging.glb": {
-    "sha256": "44d286901c43dd031de5e105220b645da2a3e9c4b2a52f76c24821b2d5314402",
+    "sha256": "600595f45f96ca0155a0ad0399f681537b68f12bc5b608228c0bd186e8c75e16",
     "triangles": 492,
     "texture_edge": 256,
     "identities": [
@@ -7741,7 +7741,7 @@
     ]
   },
   "environments/backrooms/props/fluorescent_missing_diffuser.glb": {
-    "sha256": "569e9d53c392adbbbd1c9e9dbad486f9b0eba49b786a5d0a5a1e2af4ec324517",
+    "sha256": "ad227cb8ae4a49520eae48b32d576fd5dc92ffc9e7c64667b1353ad0687dd4cf",
     "triangles": 404,
     "texture_edge": 256,
     "identities": [
@@ -7759,7 +7759,7 @@
     ]
   },
   "environments/backrooms/props/fluorescent_recessed.glb": {
-    "sha256": "6d9447a2ab3723bcf3a4ac2e2c4a7f4888278b8db499de6a5d27e8402e7feb26",
+    "sha256": "764aec4d9b86326ebd826eeee2b9ffe64e342c365c4f42e4f2d030878205f49c",
     "triangles": 344,
     "texture_edge": 256,
     "identities": [
@@ -7777,7 +7777,7 @@
     ]
   },
   "environments/backrooms/props/fluorescent_surface.glb": {
-    "sha256": "863ca4fa10432da47f3d2a88ab9af3d33ccd128187eb79db13c1265b7018d322",
+    "sha256": "8643e0caef511aaae26dacdfd2c6a4f8e7a9c8d3eb15c79c941e682bbd622e37",
     "triangles": 344,
     "texture_edge": 256,
     "identities": [
@@ -7795,7 +7795,7 @@
     ]
   },
   "environments/backrooms/props/fluorescent_surface_passive.glb": {
-    "sha256": "81beaf2379da1b7536f9df2282ed32f52f50e9cc28f425a7d010f29d986e662b",
+    "sha256": "6aa2cee9fbf571330694b4ec3de96b1fd0fc484bb897de74392ccdb323ff9694",
     "triangles": 164,
     "texture_edge": 512,
     "identities": [
@@ -7813,7 +7813,7 @@
     ]
   },
   "environments/backrooms/props/folding_table_institutional.glb": {
-    "sha256": "e63cb58dd4318ff9044f82e36ad58efb5c60cdeb88e3b848eb556eb9817eb472",
+    "sha256": "0aecb0f7797792499562d631c47fedf1f5cffa0ba25bb20ef178b456f4207e0e",
     "triangles": 4148,
     "texture_edge": 256,
     "identities": [
@@ -7831,7 +7831,7 @@
     ]
   },
   "environments/backrooms/props/hvac_duct_short.glb": {
-    "sha256": "40f70c7bfb6e8b78a3900ac9a469bf7a389f30e1a621fccddacf13f3dfc168fe",
+    "sha256": "6bc5a26dd14387048ead627a80c0da91c668aeb9a96177f11c67e370d050b613",
     "triangles": 228,
     "texture_edge": 256,
     "identities": [
@@ -7849,7 +7849,7 @@
     ]
   },
   "environments/backrooms/props/hvac_duct_straight.glb": {
-    "sha256": "eea788d4ecf50f59810f0106346226ccbfb41ef2aa3fa4c77939b0b650e8ac44",
+    "sha256": "7c2d9da59ca70b05a3945eb1e4f67d7a012b9fbea57e437c69b3ebf379a949fa",
     "triangles": 228,
     "texture_edge": 256,
     "identities": [
@@ -7867,7 +7867,7 @@
     ]
   },
   "environments/backrooms/props/hvac_duct_vertical.glb": {
-    "sha256": "9128c4b4dbf43f9ec75df787d5fd36a2e53831ea3591a316e1b49129ae10afd0",
+    "sha256": "3ac6bc31db0274d0fe6c7f90778119a4cc406a9bedc2964c860877d10176774e",
     "triangles": 156,
     "texture_edge": 256,
     "identities": [
@@ -7885,7 +7885,7 @@
     ]
   },
   "environments/backrooms/props/hvac_elbow_down.glb": {
-    "sha256": "417c43f198d0d29c5798f6c41a436db7697434e0950b009362584e1ff977ebaa",
+    "sha256": "045d70b2e3b8098f40fc754f19602a5030e4e70ffa95e2c5c4cc34af3f212a8f",
     "triangles": 296,
     "texture_edge": 256,
     "identities": [
@@ -7903,7 +7903,7 @@
     ]
   },
   "environments/backrooms/props/hvac_elbow_horizontal.glb": {
-    "sha256": "1e754d7256918077b90697a5f7c1ec0be0723d14bcf8cc66f7ef533b75ad41ff",
+    "sha256": "75f1b970d0ec1538b295265e40d48c6a5647ad2743fe99343ac1d19696a27da1",
     "triangles": 296,
     "texture_edge": 256,
     "identities": [
@@ -7921,7 +7921,7 @@
     ]
   },
   "environments/backrooms/props/hvac_elbow_up.glb": {
-    "sha256": "13f9b080a29ad4ce95dba2df5f083532386d4dab2e65a1128501e8122e403202",
+    "sha256": "47d285c2ff29c36c561a2d206c3dac5870de847d60c29926ef7860738bb42144",
     "triangles": 296,
     "texture_edge": 256,
     "identities": [
@@ -7939,7 +7939,7 @@
     ]
   },
   "environments/backrooms/props/stackable_chair_institutional.glb": {
-    "sha256": "07c40a2a285a6da76de263edd67ab7ef7e354e54fa55d0197b66d7711f4cd491",
+    "sha256": "e0243dc0add10b0e02aa77b0df4d5c1b83dbc4cd1823150c8c877060a9d5c09a",
     "triangles": 580,
     "texture_edge": 256,
     "identities": [
@@ -7957,7 +7957,7 @@
     ]
   },
   "environments/backrooms/props/suspended_ceiling_crooked_tile.glb": {
-    "sha256": "8eb0b69f3b736b7a2dfc6a2282a990d82ee5994c76c156f13809eb104cc66253",
+    "sha256": "6310054026cc9a2b066b653df78dce2e0f8208baa83c71102436b5b496a75e41",
     "triangles": 368,
     "texture_edge": 256,
     "identities": [
@@ -7975,7 +7975,7 @@
     ]
   },
   "environments/backrooms/props/suspended_ceiling_exposed_grid.glb": {
-    "sha256": "645ded1396389bd32f1f7d746eaf648b10333326d5182f6b7c942c2bbfb4b77f",
+    "sha256": "bb45dc5731e24e35ee6786c8fa689ff8b8f1724e86fe6d6270e18e9a3bf40848",
     "triangles": 192,
     "texture_edge": 256,
     "identities": [
@@ -7993,7 +7993,7 @@
     ]
   },
   "environments/backrooms/props/suspended_ceiling_missing_tile.glb": {
-    "sha256": "22f42b92497d9435f9955221e461eb82a86c3848ed337796b11e916a13a7907b",
+    "sha256": "5372c29b86865304332e5206881b812591eee74160e60431226389c621ed2551",
     "triangles": 324,
     "texture_edge": 256,
     "identities": [
@@ -8011,7 +8011,7 @@
     ]
   },
   "environments/backrooms/props/suspended_ceiling_stained_tiles.glb": {
-    "sha256": "d1b3f53c9cba398881b66311d44bd8af8ce8ad15c7a9b218891ecbd82ee62b55",
+    "sha256": "7591107ed2adfeb82361662f790c496267b52a06cc17fcca5930095273260166",
     "triangles": 368,
     "texture_edge": 256,
     "identities": [
@@ -8029,7 +8029,7 @@
     ]
   },
   "environments/backrooms/props/utility_door.glb": {
-    "sha256": "08dc0e4fd674f95bd5d963536d7dee61c1a6a08514788e41a0d5b8308bd869bf",
+    "sha256": "d256505fd3d0c9a2d15ccd8bdf6ed7369d459a57874742fabd81e36ab6694c64",
     "triangles": 828,
     "texture_edge": 256,
     "identities": [
@@ -8047,7 +8047,7 @@
     ]
   },
   "environments/backrooms/props/utility_double_door_wired.glb": {
-    "sha256": "19beab79ff0719a9878afc743ad346ae430b532ab1ad768cf9c8544bcd701292",
+    "sha256": "c68b33f749426266b11959b70a6e59d8056ff683fbb30d29268721b37faa2ee9",
     "triangles": 1464,
     "texture_edge": 256,
     "identities": [
@@ -8065,7 +8065,7 @@
     ]
   },
   "environments/backrooms/props/wall_clock_institutional.glb": {
-    "sha256": "3b421b4662eb0f7d29144efa5ed3a2a9c3429b6b13ca81a39a09457910914f71",
+    "sha256": "38a69ac924328737767375a165bf920885f5c06af03b5e9fd617a216814fc34d",
     "triangles": 3658,
     "texture_edge": 512,
     "identities": [
@@ -8083,7 +8083,7 @@
     ]
   },
   "environments/backrooms/props/wall_speaker_institutional.glb": {
-    "sha256": "41f467013ca8ca7b873b568381a40fb42cd0a8dc6a3068e2afd3af4b7a802232",
+    "sha256": "8f35628e8de735ff751644ed93f7b4aa920e9370031d2854c2618738a69c62a1",
     "triangles": 160,
     "texture_edge": 512,
     "identities": [
@@ -8101,7 +8101,7 @@
     ]
   },
   "environments/winter/props/railing_snow_straight.glb": {
-    "sha256": "4a82626e2cf6d450a784b90c31c0678d2ca0ebfa4b41c8bac13fc0e94370e51b",
+    "sha256": "c58689fa872bfbff9083053a613e8971209434e6e2276fc784abdad4607a479f",
     "triangles": 336,
     "texture_edge": 128,
     "identities": [
@@ -8119,7 +8119,7 @@
     ]
   },
   "environments/winter/props/railing_snow_corner.glb": {
-    "sha256": "16726b4bf53e2579bd86210716a00143da5701e36fb411209a6997cba556c548",
+    "sha256": "a205a7f6695ca648167a989d8dcb7074dab87979f705bf38eff52a2905cfab15",
     "triangles": 456,
     "texture_edge": 128,
     "identities": [
@@ -8137,7 +8137,7 @@
     ]
   },
   "environments/winter/props/fence_two_rail_section_snow.glb": {
-    "sha256": "a454dc7b8630d79a3bc555a1cab3fa36f02cc1dff99b6f4e2d7d086ef4c18c1c",
+    "sha256": "c66b365e03bfabe060b00b0ea3b096fd3e9b78ef6c8cbcc06448532a1700de01",
     "triangles": 156,
     "texture_edge": 256,
     "identities": [
@@ -8155,7 +8155,7 @@
     ]
   },
   "environments/winter/props/fence_two_rail_post_snow.glb": {
-    "sha256": "37e12bbbc8bce872d2e6a39d4703b874028354f87c3a66b516d8ea8cf69711e5",
+    "sha256": "c235a7fc4c94093df0ad6e9a01592124e26abdc61d0fe1b6702efd1790ded0ce",
     "triangles": 102,
     "texture_edge": 256,
     "identities": [
@@ -8173,7 +8173,7 @@
     ]
   },
   "environments/outdoor/props/fence_two_rail_section.glb": {
-    "sha256": "eb284863891a481b6c122c377c45403f006a03525de23ac11b9ab662cc17c4a5",
+    "sha256": "f2ef1da7d7b595fff45bee41eb2a504ce8aa4bbd59d333111578af28f21e38dd",
     "triangles": 24,
     "texture_edge": 256,
     "identities": [
@@ -8191,7 +8191,7 @@
     ]
   },
   "environments/outdoor/props/fence_two_rail_post.glb": {
-    "sha256": "dfb2f76a45c3d4809624bb40be74dcbadf36bb5f53d9a49dc203830cb3ef7383",
+    "sha256": "4fc93d25f2f00915851bd884b9da841bb787b354fb15b6714b699e149cfb4daf",
     "triangles": 36,
     "texture_edge": 256,
     "identities": [
@@ -8209,7 +8209,7 @@
     ]
   },
   "entities/tall_guest/model/tall_guest.glb": {
-    "sha256": "c1391f93a44c8f19e58f5595bb92b2a23e5bcae4328661542bbafbf06351b4a3",
+    "sha256": "d2b3f2cfc9698905e5467ff7ea617038d350fd9a771d8a0b70fa42eb6646a5f6",
     "triangles": 5970,
     "texture_edge": 1024,
     "identities": [
@@ -8218,7 +8218,7 @@
     "justification": "Retain the approved frozen three-legged hunter: continuous hood/throat, ridged pink inner roll, seam-free ivory stalk and pressed palms. Exact export exception to3000triangle/256texture art defaults; unchanged6000triangle/1024edge engine limits. Native material/deformation/contact/audio review and bounded final0/1/8instance release-cost gate documented in docs/reports/tall-guest-integration.md. No authoring master or global budget increase."
   },
   "entities/feltling/model/feltling.glb": {
-    "sha256": "f89602b39812c5112007e324ee358bdef523a8ba9bc697d2636824aea4ee1d7b",
+    "sha256": "8fbbf1b23c02fed33ab3f3c1b36ff7b1fa685900c6e70f216435e727cb67a1f4",
     "triangles": 2990,
     "texture_edge": 1024,
     "identities": [
@@ -8236,7 +8236,7 @@
     ]
   },
   "shared/doors/hollow_metal_exit_door_single.glb": {
-    "sha256": "1982688f4cfc7e688f27c506c00411134a0993fa7d5a99d25532bae472f2ab48",
+    "sha256": "bdda5602852549e68861d9475f4a4f69b14affa126909854efdd25abfb8fb3aa",
     "triangles": 728,
     "texture_edge": 256,
     "identities": [
@@ -8244,7 +8244,7 @@
     ]
   },
   "shared/doors/hollow_metal_exit_door_double.glb": {
-    "sha256": "d61ac7660d1059ee9f21ac89fdb8106830c8145e4646c7ae2ef311ea831a9c0a",
+    "sha256": "1500de2c9ed49defbf64577132aa561c60a2e870633236a708eae71613c15ebc",
     "triangles": 1268,
     "texture_edge": 256,
     "identities": [
@@ -8252,7 +8252,7 @@
     ]
   },
   "shared/props/pocketchip/pocketchip_upright.glb": {
-    "sha256": "451d3891f365c1ce8e52fd43c273b8f31a5d81a710fc3efa01e4f014e119146e",
+    "sha256": "0800cce65ea4e5079f1623b664e8fc2493db569605732ad04e96f5ccb5301601",
     "triangles": 788,
     "texture_edge": 256,
     "identities": [
@@ -8270,7 +8270,7 @@
     ]
   },
   "shared/props/pocketchip/pocketchip.glb": {
-    "sha256": "f1bb394d845abd3bdda4933f7dec6a18348b091880cea39aa4b342319b94feb8",
+    "sha256": "099e1f6986c7b2f8a801daefecdf93342703eb85f0001199fce6eccd35c2d0f4",
     "triangles": 788,
     "texture_edge": 256,
     "identities": [
@@ -8288,7 +8288,7 @@
     ]
   },
   "environments/mall/props/takeaway_coffee_cup.glb": {
-    "sha256": "aed7755ed61e908fc6a3ecc328a34c10b59e0399f3ec4030e37281a5851e92fd",
+    "sha256": "9444d5734ce0f5affe0223336ff3537e45d65c48859227ed87af93bb55467451",
     "triangles": 472,
     "texture_edge": 256,
     "identities": [
@@ -8306,17 +8306,17 @@
     ]
   },
   "environments/office/props/office_wastebasket.glb": {
-    "sha256": "f4a633b9a8086705a2b0d63a487ecfb0ccdbcf3ae3b6efed266abca4003eb07d",
+    "sha256": "94fd681f581418ae8cd2beec564a673fec2d78c1ae9f8a952fff937443e0aa1d",
     "triangles": 260,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:office_wastebasket"
     ]
   },
   "environments/office/props/office_photocopier.glb": {
-    "sha256": "e2faf9f4ef8e911235dde2e7cc8e6f965b80cf9dccdfa82e28095764e7d70661",
+    "sha256": "f2b4edb64298107e6bb25e65bd434bb30afbb83c75432e5e8cbc547f5d0497b8",
     "triangles": 788,
-    "texture_edge": 4096,
+    "texture_edge": 2048,
     "identities": [
       "core:office_photocopier"
     ]
