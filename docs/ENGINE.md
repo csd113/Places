@@ -48,8 +48,9 @@ Shared GLB atlases reuse decoded pixels by encoded SHA-256. The loader applies
 results in model order and the renderer retains ownership of GPU uploads.
 
 Prop and character colour sheets use WebP quality 95 with lossless alpha.
-This also applies to colour artwork used exclusively by Beach, Frutiger Aero,
-Christmas and Winter. Other surfaces, light fixtures, normal maps, masks
+Exclusive surface and decal artwork for Beach, Frutiger Aero, Christmas and
+Winter uses that encoding when it reduces file size. Other surfaces, lights,
+normal maps, masks
 and data textures stay lossless. An embedded prop sheet can use the colour
 encoding independently of a shared lossless surface.
 
