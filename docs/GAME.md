@@ -137,6 +137,11 @@ well as reads when output remains after a bounded step. A new pose can pass
 a queue of host world records at a message boundary. The records keep their
 order, and travel, waves and aimed actions preserve their pose dependencies.
 
+Press Wave (default **K**) to raise the mannequin's right arm while standing
+or walking. Press again to restart from the visible arm pose. The local and
+remote mannequins use the same 2.4-second gesture. A fresh peer wave can
+finish while the receiving game is in the background.
+
 The package carries the authored level, including map locks. A guest does not
 need a separate "map settings" message: it reads the same validated member from
 the transferred package and resolves it against the guest's own saved settings.

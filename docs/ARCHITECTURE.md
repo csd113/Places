@@ -133,7 +133,8 @@ mode from the renderer to show a VSync fallback.
 The [renderer](ENGINE.md#runtime-systems) selects the window's color format
 and keeps the scene and HUD on the same output path.
 For [LAN play](GAME.md#lan-play), the game samples the host world and the
-session worker schedules framed messages on the socket.
+session worker schedules framed messages on the socket. The game sends wave
+requests for both player mannequins to the same [character animator](ENGINE.md#runtime-systems).
 
 The Map Compiler prepares source and publishes packages outside the player. It
 selects and requires the native GPU backend by default for

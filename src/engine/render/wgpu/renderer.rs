@@ -97,7 +97,7 @@ use crate::engine::render::common::reflections::{
 };
 use crate::engine::render::common::stats::{GpuTiming, LevelBuildStats, RenderStats};
 use crate::engine::render::common::view::DrawableSize;
-use crate::engine::scene::LocomotionSnapshot;
+use crate::engine::scene::{LocomotionSnapshot, PlayerWave};
 
 /// Static transport and synchronized movable geometry for one synchronous
 /// group of rays. No readiness flag outlives the exclusive renderer borrow.
@@ -4088,13 +4088,8 @@ impl WgpuRenderer {
             .set_runtime_character_locomotion(instance_id, locomotion)
     }
 
-    pub(crate) fn set_runtime_character_one_shot(
-        &mut self,
-        instance_id: &str,
-        clip: Option<&str>,
-    ) -> bool {
-        self.characters
-            .set_runtime_character_one_shot(instance_id, clip)
+    pub(crate) fn set_player_wave(&mut self, instance_id: &str, request: PlayerWave) -> bool {
+        self.characters.set_player_wave(instance_id, request)
     }
 
     /// Supplies one actor's next pose delta independently of scaled world time.

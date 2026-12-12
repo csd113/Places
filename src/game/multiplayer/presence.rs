@@ -7,8 +7,8 @@ use crate::engine::collision::{PLAYER_HEIGHT, ray_aabb_entry};
 use crate::engine::interact::clear_line_of_sight_indexed;
 use crate::engine::package::world::PackageRevision;
 use crate::engine::physics::ItemWorld;
-use crate::engine::props::TWO_ARM_WAVE;
 use crate::engine::render::{DrawableSize, RenderCamera, Renderer, Vertex};
+use crate::engine::scene::PlayerWave;
 use crate::game::player_colour::PlayerColour;
 use crate::game::player_model::MannequinFit;
 use crate::game::tools::EquippedTool;
@@ -317,6 +317,14 @@ impl Presence {
             self.remote_flashlight = None;
             return;
         };
+        // A pause or reset must retire the wave even while the peer pose is stale.
+        let reset_changed = self
+            .wave_view_reset
+            .replace(reset)
+            .is_some_and(|old| old != reset);
+        if self.avatar.is_some() && (reset_changed || !waves_active) {
+            let _cancelled = renderer.set_player_wave(MODEL, PlayerWave::Cancel);
+        }
         // A hitch is not a departure. Hold only an existing same-visit avatar
         // until a fresh sample, travel or session teardown.
         if current.received.elapsed() >= STALE_POSE {
@@ -344,10 +352,6 @@ impl Presence {
             .avatar_frame_at
             .replace(now)
             .map_or(Duration::ZERO, |previous| now.duration_since(previous));
-        let reset_changed = self
-            .wave_view_reset
-            .replace(reset)
-            .is_some_and(|old| old != reset);
         if !self
             .avatar
             .as_mut()
@@ -366,25 +370,14 @@ impl Presence {
         }
         if let Some(avatar) = &mut self.avatar {
             avatar.tool = tool;
-        }
-        if self.avatar.is_some() {
-            if reset_changed || !waves_active {
-                let _cancelled = renderer.set_runtime_character_one_shot(MODEL, None);
-            }
             if waves_active {
                 let started = wave.is_some_and(|cue| cue.matches(&current))
                     && MannequinFit::wave(renderer, MODEL);
                 // A background Playing window still presents a live peer.
                 // Keep only the wave clock moving while its game clock is stopped.
-                if delta <= 0.0
-                    && (started || renderer.character_clip_time(MODEL, TWO_ARM_WAVE).is_some())
-                {
-                    let elapsed = if started {
-                        0.0
-                    } else {
-                        frame_time.as_secs_f32()
-                    };
-                    let _clock = renderer.set_runtime_character_frame_delta(MODEL, elapsed);
+                if delta <= 0.0 && !started {
+                    let _clock =
+                        renderer.set_player_wave(MODEL, PlayerWave::Background(frame_time));
                 }
             }
         }
@@ -498,7 +491,7 @@ impl Avatar {
     fn update(&mut self, renderer: &mut Renderer, current: &PeerPose, delta: f32) -> bool {
         if self.actor != current.actor {
             self.actor = current.actor;
-            let _cancelled = renderer.set_runtime_character_one_shot(MODEL, None);
+            let _cancelled = renderer.set_player_wave(MODEL, PlayerWave::Cancel);
         }
         let target = current.pose.feet();
         let weight = if self.feet.distance_squared(target) > 9.0 {
