@@ -1,6 +1,6 @@
 {
   "entities/beach_crab/model/beach_crab.glb": {
-    "sha256": "39d899acd88a42a07d48bf6207b718fad3da763f960e802ce148ab49c501cd3f",
+    "sha256": "2dc131e291844b28dd0fdd68dfe2a8eba85e6a8bfe9f0039211ba3acdd6dd9c3",
     "triangles": 900,
     "texture_edge": 256,
     "identities": [
@@ -18,7 +18,7 @@
     ]
   },
   "entities/beach_fish/model/beach_fish.glb": {
-    "sha256": "dcef89b7a958b96e5633bfdfdb784ae48d710e0e78c53163a9ecd7f88ef4f33d",
+    "sha256": "9ca6cab085d6502e7349a9db02a21af36c65f339baaf29893003f4413278eff2",
     "triangles": 472,
     "texture_edge": 256,
     "identities": [
@@ -36,7 +36,7 @@
     ]
   },
   "entities/beach_seagull/model/beach_seagull.glb": {
-    "sha256": "b8f12e04ac79197da2b5c7bafc59686b7b3d54ced76f981e374239f98e600340",
+    "sha256": "81d1c2e5726cf66132b8dbec6fc332c33bda508320d719bbb604b8245723605a",
     "triangles": 556,
     "texture_edge": 256,
     "identities": [
@@ -72,7 +72,7 @@
     ]
   },
   "entities/cockroach/model/cockroach.glb": {
-    "sha256": "11694c660d2845b8af4871a67d970374d49317b2781fd8c62be38233fd2e204f",
+    "sha256": "2450ca9893392b1617d6aad59f74d2dbf2c4890509109ebcfad321c376a5282b",
     "triangles": 792,
     "texture_edge": 128,
     "identities": [
@@ -127,7 +127,7 @@
     ]
   },
   "entities/rat/model/rat.glb": {
-    "sha256": "c7c4e18c4f9ec16dbf9555b9edb9949291603c0fab92a096f35dbdbeb81ccfa9",
+    "sha256": "b263101ceaba5d6f4aa1ebff0fe12a27575760c0af4a08f8e40600a7bca763c3",
     "triangles": 1718,
     "texture_edge": 256,
     "identities": [
@@ -145,7 +145,7 @@
     ]
   },
   "entities/santa_claus/model/santa_claus.glb": {
-    "sha256": "53410da5fcc4ceb907093314de373c61f78d9eef624c815b28101cfc23430d5b",
+    "sha256": "539fe638d46f6431a62048e6fe39f9dd4806aba49493c0dad0b4227b58c825b6",
     "triangles": 2920,
     "texture_edge": 256,
     "identities": [
@@ -181,7 +181,7 @@
     ]
   },
   "entities/skeleton/model/skeleton.glb": {
-    "sha256": "02975ecfd997dffb09bb98f714e792723a9a58366c226714772b5e0beada1074",
+    "sha256": "5d3cc726936aad87ee00726d73ecd12310902ff1c8a5260c302c42589595b7dd",
     "triangles": 4650,
     "texture_edge": 256,
     "identities": [
@@ -199,7 +199,7 @@
     ]
   },
   "entities/spooner-man/model/spooner-man.glb": {
-    "sha256": "be50ce0d7c11ed249d4085cb64f94aa64ed0b5fc1b8c584e8bf9625f45e9114a",
+    "sha256": "01c64df0e1dd2f3d24432f4c839366a355f2026d2ddefc54f55d5d73648baeaa",
     "triangles": 5688,
     "texture_edge": 512,
     "identities": [
@@ -253,7 +253,7 @@
     ]
   },
   "environments/arcade/party/models/party_cake_lit.glb": {
-    "sha256": "0f54fec7a7ba4cc521158a0bbafc5158b92dee9d962e9f4aae6abacab7d14baa",
+    "sha256": "fa9f2d00a49f5f1095fd855423aea973e56ef4bf814dd8f6a6fe170b0bc60162",
     "triangles": 1164,
     "texture_edge": 1024,
     "identities": [
@@ -3288,7 +3288,7 @@
     ]
   },
   "environments/home/props/closet_folding_door.glb": {
-    "sha256": "eeec8bd1bebfc4a12b6ec241cf1d787fd82cf325b1726186280755a57a573379",
+    "sha256": "78eddac54cd4d203f2176b5b5eea70e73c688e94fd83319ebf2a5913304c9d8a",
     "triangles": 792,
     "texture_edge": 2048,
     "identities": [
@@ -3847,7 +3847,7 @@
     ]
   },
   "environments/home/props/wall_switch.glb": {
-    "sha256": "fc8c9e63152a9a7943bf265b33d5f756fca3da3984198696b63a1126453d56fd",
+    "sha256": "ab80fcf3bf85490b8937364bc7b705957e3311a8611721f36451e6da146738b3",
     "triangles": 304,
     "texture_edge": 2048,
     "identities": [
@@ -3867,7 +3867,7 @@
     ]
   },
   "environments/home/props/wall_switch_house.glb": {
-    "sha256": "3f77e3de58d1461dfe4b43cbd88a385e86b0a440f1bd85c7e2e9ce2ca3ad52b2",
+    "sha256": "3d675d17574f00d7b732aac03f69af7abba669c36be150bd591aa2d4c85789ee",
     "triangles": 526,
     "texture_edge": 2048,
     "identities": [
@@ -5524,7 +5524,7 @@
     ]
   },
   "environments/outdoor/props/showcase_campfire.glb": {
-    "sha256": "d3721398a89bad7164a86fb6713beebb6c9ef8c39e242394aa57f3d3aa3457c5",
+    "sha256": "ca9b2f1092cbc0c2aebd9a81f6c884eca5868e6a7e293c554de1e2b021fa4f98",
     "triangles": 954,
     "texture_edge": 128,
     "identities": [
@@ -7599,7 +7599,7 @@
     ]
   },
   "entities/skeleton/model/collection_skeleton.glb": {
-    "sha256": "78d4acf4b59fc2183732378bdfa9976825207daa653db4f672df5dd37f12469f",
+    "sha256": "4ecc26a01a01a0df5aa620126a0ba369530a85395fe661005a022abda66251ca",
     "triangles": 4650,
     "texture_edge": 256,
     "identities": [
@@ -8274,7 +8274,7 @@
     ]
   },
   "shared/doors/hollow_metal_exit_door_single.glb": {
-    "sha256": "5b5f85a517241b6188e5d6186a56b937e78d74c75b0da39e6384e42d36be6898",
+    "sha256": "2befd6a955fa9ef445174c0a4fe808b988d7ed105b89d5fa93024cefb99067a8",
     "triangles": 728,
     "texture_edge": 256,
     "identities": [
@@ -8282,7 +8282,7 @@
     ]
   },
   "shared/doors/hollow_metal_exit_door_double.glb": {
-    "sha256": "789837d2f9a3bee6f4cee50e3acbae82ac03a5af24a7c0604d2871cf773bdd6e",
+    "sha256": "b553c6406f2d00abd7473901e74450acdba9e1a4922bb01dc27268796232793a",
     "triangles": 1268,
     "texture_edge": 256,
     "identities": [
