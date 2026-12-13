@@ -87,21 +87,22 @@
       "asset_sha256": "836a92499dd65d3f9099f01664fdc26da2d0a29d73372b31925c6c95abe46254",
       "reference_prey_geometry_sha256": "d13ccb3fa1c86e132914e9ee549c228e1ff9b055ded6b824bf2886197d4bbb0a",
       "integrated_lossless_consolidation_sha256": "51581a9cbcf2168e747a5b629fef08badee3c73a0c3eec34817927fcbc8dc540",
-      "reference_triangles": 2990,
-      "reference_vertices": 2204,
+      "runtime_prey_sha256": "29899d966c8fa1b1d793ecd342964300fd5a6cb483b65a22f301ea56404b7042",
+      "reference_triangles": 11780,
+      "reference_vertices": 7214,
       "prey_scale": [
         1,
         1,
         1
       ],
-      "prey_pose": "Unmodified bind pose; no compact pose variant. Preserve all five existing clips.",
+      "prey_pose": "Full-size bind pose with locomotion suspended during capture.",
       "bounds_min_m": [
-        -0.1653217077255249,
+        -0.16546398401260376,
         0.0010000000474974513,
         -0.108833447098732
       ],
       "bounds_max_m": [
-        0.16554144024848938,
+        0.1647019237279892,
         0.6098197102546692,
         0.21965087950229645
       ],
