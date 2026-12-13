@@ -165,6 +165,27 @@ prepares renderer-neutral geometry, material state, camera data and atmosphere.
 [`src/engine/render/wgpu/`](../src/engine/render/wgpu/) owns the GPU backend.
 Game code talks to the facade, never to wgpu directly.
 
+### Arched passage shading
+
+The [architecture emitter](../src/engine/render/common/architecture.rs)
+uses one elliptical profile for the inner walls and vault. The wall tint
+continues through the spring line and blends into the underside tint at the
+crown. Static uses the profile normal for global light. The [mesh builder](../src/engine/render/common/mesh.rs)
+shares shading normals across coincident lining vertices even when the
+lightmap charts differ. Mouths and outer faces keep their hard edges.
+The planar facets still define visibility and lightmap sampling.
+
+### Lighting under overhangs
+
+The [lighting bake](../src/engine/lighting/bake.rs) groups a room's air
+cells near the ceiling to keep the ambient fill on opposite sides of a
+partition separate. A sample under a vault or header can land inside solid
+geometry at that height. The lookup then checks below the underside for a
+clear path to a nearby air cell and back up to its grid height. It keeps
+the original assignment when there is no clear route. The lookup supplies
+the fill colour for both surfaces and probes. Direct and bounced light
+still use the scene's physical visibility.
+
 ### Pool reflections
 
 With Full reflections and water optics enabled, the renderer can spend its
