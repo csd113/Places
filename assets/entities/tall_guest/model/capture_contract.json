@@ -1,15 +1,15 @@
 {
   "asset": {
-    "filename": "Tall_Guest_Head_Repair_v0_4_2.glb",
-    "sha256": "836a92499dd65d3f9099f01664fdc26da2d0a29d73372b31925c6c95abe46254",
-    "bytes": 4857600,
-    "version": "0.4.2-approach-blend-repair"
+    "filename": "tall_guest.glb",
+    "sha256": "b4cc0a09caa77132c580d743f7766eebd5b5901853f0f3196d019667b83e44c7",
+    "bytes": 5150100,
+    "version": "0.14.0-motion-v2"
   },
   "contract": {
-    "asset": "Tall_Guest_Head_Repair_v0_4_2.glb",
-    "asset_sha256": "836a92499dd65d3f9099f01664fdc26da2d0a29d73372b31925c6c95abe46254",
-    "version": "0.4.2-approach-blend-repair",
-    "status": "Accepted in current-source Mac native game; multi-angle approach, capture, swallow, recovery, default and realtime comparison.",
+    "asset": "tall_guest.glb",
+    "asset_sha256": "b4cc0a09caa77132c580d743f7766eebd5b5901853f0f3196d019667b83e44c7",
+    "version": "0.14.0-motion-v2",
+    "status": "Motion v2 uses the existing full-size Feltling profile. Earlier geometry QA and visual acceptance apply to the previous hash.",
     "units": "metres, seconds; right-handed +Y up, +Z forward; scale unchanged",
     "clips": {
       "capture_prey": {
@@ -84,7 +84,7 @@
   "prey_profiles": [
     {
       "id": "feltling_reference_v1",
-      "asset_sha256": "836a92499dd65d3f9099f01664fdc26da2d0a29d73372b31925c6c95abe46254",
+      "asset_sha256": "b4cc0a09caa77132c580d743f7766eebd5b5901853f0f3196d019667b83e44c7",
       "reference_prey_geometry_sha256": "d13ccb3fa1c86e132914e9ee549c228e1ff9b055ded6b824bf2886197d4bbb0a",
       "integrated_lossless_consolidation_sha256": "51581a9cbcf2168e747a5b629fef08badee3c73a0c3eec34817927fcbc8dc540",
       "runtime_prey_sha256": "29899d966c8fa1b1d793ecd342964300fd5a6cb483b65a22f301ea56404b7042",
@@ -240,7 +240,7 @@
     "entry_replay": "30/60/120Hz actual full-pose handoffs, zero lining/shell crossings; head rises at most13.15mm at30Hz and never rises at60/120Hz; no root-yaw jump.",
     "socket": "945 visible attached replay poses, maximum matrix component error1.111e-6."
   },
-  "native_acceptance": "Accepted: docs/reports/tall-guest-head-repair.md; source/build/media identity receipts retained outside reproducible target.",
+  "previous_native_acceptance": "Accepted: docs/reports/tall-guest-head-repair.md; source/build/media identity receipts retained outside reproducible target.",
   "source_contract_provenance": {
     "library_file_id": "libfile_fde3_f-9ae8df2c77548191991fb8b93dea0f44_2e37728cdad08191acacf8a0401feb09",
     "version": 1,

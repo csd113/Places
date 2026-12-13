@@ -277,12 +277,67 @@ impl Guest {
     }
 }
 impl Guest {
+    /// Shorten only a new downhill step when the ankle is still out of
+    /// reach after posture correction. Keep the foot on the sampled surface
+    /// and leave established plants locked through the rest of stance.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "Finite metre-space lengths project the ankle into the two-bone reach sphere."
+    )]
+    pub(super) fn fit_descending_steps(
+        &mut self,
+        ctx: &WorldContext<'_>,
+        planted_before: [bool; 3],
+    ) {
+        let root = self.state.position.y;
+        for (index, suffix) in ["front", "left", "right"].into_iter().enumerate() {
+            let Some(plant) = self.state.plants.get(index).and_then(Option::as_ref) else {
+                continue;
+            };
+            if planted_before.get(index) != Some(&false) || plant.position.y >= root {
+                continue;
+            }
+            let Some((hip, reach)) = self.leg_reach(suffix) else {
+                continue;
+            };
+            let offset = plant.position - hip;
+            if offset.length_squared() <= reach * reach || offset.y.abs() >= reach {
+                continue;
+            }
+            let horizontal = reach.mul_add(reach, -offset.y * offset.y).sqrt();
+            let mut target = hip + offset.with_y(0.0).normalize_or_zero() * horizontal;
+            let floor = height(ctx, target, root);
+            target.y = floor + 0.055;
+            if hip.distance(target) <= reach + 0.001
+                && let Some(Some(contact)) = self.state.plants.get_mut(index)
+            {
+                contact.position = target;
+                if let Some(support) = self.support_heights.get_mut(index) {
+                    *support = floor;
+                }
+            }
+        }
+    }
+
+    fn leg_reach(&self, suffix: &str) -> Option<(Vec3, f32)> {
+        let world = self.transform();
+        let position = |name: &str| {
+            self.animator
+                .node_global(name)
+                .map(|node| world.transform_point3(node.w_axis.truncate()))
+        };
+        let hip = position(&format!("leg_{suffix}_upper"))?;
+        let knee = position(&format!("leg_{suffix}_lower"))?;
+        let ankle = position(&format!("foot_{suffix}"))?;
+        let reach = (hip.distance(knee) + knee.distance(ankle) - 0.003).max(0.01);
+        Some((hip, reach))
+    }
+
     #[expect(
         clippy::arithmetic_side_effects,
         reason = "Finite authored limb lengths and world planted positions define a bounded vertical support correction; no scale changes."
     )]
     fn required_support_lowering(&self) -> f32 {
-        let world = self.transform();
         let mut required = 0.0_f32;
         for (suffix, contact) in ["front", "left", "right"]
             .into_iter()
@@ -291,19 +346,9 @@ impl Guest {
             let Some(plant) = contact.as_ref() else {
                 continue;
             };
-            let Some(upper) = self.animator.node_global(&format!("leg_{suffix}_upper")) else {
+            let Some((hip, reach)) = self.leg_reach(suffix) else {
                 continue;
             };
-            let Some(lower) = self.animator.node_global(&format!("leg_{suffix}_lower")) else {
-                continue;
-            };
-            let Some(foot) = self.animator.node_global(&format!("foot_{suffix}")) else {
-                continue;
-            };
-            let hip = world.transform_point3(upper.transform_point3(Vec3::ZERO));
-            let knee = world.transform_point3(lower.transform_point3(Vec3::ZERO));
-            let ankle = world.transform_point3(foot.transform_point3(Vec3::ZERO));
-            let reach = (hip.distance(knee) + knee.distance(ankle) - 0.003).max(0.01);
             let offset = hip - plant.position;
             let horizontal = offset.x.mul_add(offset.x, offset.z * offset.z);
             let vertical = reach.mul_add(reach, -horizontal).max(0.0).sqrt();

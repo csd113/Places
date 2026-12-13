@@ -38,6 +38,7 @@ const SQUEEZE_REFERENCE: f32 = 0.413_793_1;
 const SQUEEZE: f32 = 1.2;
 const POSTURE_RATE: f32 = 1.5;
 const POSTURE_SECONDS: f32 = 1.2 / POSTURE_RATE;
+const AIM_RATE: f32 = 1.6;
 const TURN_RATE: f32 = 60.0;
 const BLEND: f32 = 0.18;
 const MARGIN: f32 = 0.05;
@@ -753,6 +754,7 @@ impl Guest {
             self.door_steps();
             self.capture_authored_lifts();
             self.support_posture();
+            self.fit_descending_steps(ctx, planted_before);
             self.plant_feet();
         }
         self.seat_terrain_soles(ctx);
@@ -1982,7 +1984,23 @@ impl Guest {
         };
         let stationary = self.stationary_step(&saved, sub);
         self.advance_pose_clocks(sub);
-        if self.clear(ctx, leaves, solids) {
+        // A downward inspection can put the head proxy in the player's
+        // path. Retry this step with the ordinary aim release before rolling
+        // back speed, otherwise re-aiming can stall every acceleration.
+        let released = AIM_RATE.mul_add(-sub, saved.aim_weight).max(0.0);
+        let retry = (self.state.aim_weight > released)
+            .then(|| (self.state.plants.clone(), self.state.support_lowering));
+        let mut clear = self.clear(ctx, leaves, solids);
+        if !clear
+            && let Some((plants, lowering)) = retry
+            && !self.player_proxy_clear(ctx)
+        {
+            self.state.plants = plants;
+            self.state.support_lowering = lowering;
+            self.state.aim_weight = released;
+            clear = self.clear(ctx, leaves, solids);
+        }
+        if clear {
             self.posing_candidate = false;
             while let Some(event) = self.candidate_events.pop_front() {
                 self.store_event(event);
@@ -2036,7 +2054,7 @@ impl Guest {
         }
         let old = self.state.clone();
         let physical = self.animator.joint_pose();
-        self.state.aim_weight = 1.6_f32.mul_add(-sub, self.state.aim_weight).max(0.0);
+        self.state.aim_weight = AIM_RATE.mul_add(-sub, self.state.aim_weight).max(0.0);
         if self.clear(ctx, leaves, solids) {
             return true;
         }
@@ -2332,7 +2350,8 @@ impl Guest {
                 },
             );
         }
-        self.state.aim_weight += (desired - self.state.aim_weight).clamp(-1.6 * sub, 1.6 * sub);
+        self.state.aim_weight +=
+            (desired - self.state.aim_weight).clamp(-AIM_RATE * sub, AIM_RATE * sub);
     }
 
     #[expect(
@@ -2707,6 +2726,18 @@ impl Guest {
         self.pose_clear(ctx, leaves, solids)
     }
 
+    fn player_proxy_clear(&self, ctx: &WorldContext<'_>) -> bool {
+        // The player sweeps against the conservative published joint proxies,
+        // not only the exact skin. A triangle-free corner of a foot proxy can
+        // otherwise enter the player and make every subsequent sweep refuse its
+        // initial overlap. Admit the same physical envelope that we publish.
+        let player = glam::Vec2::new(ctx.feet.x, ctx.feet.z);
+        self.posed_colliders().iter().all(|body| {
+            !body.overlaps_body_y(ctx.feet.y, ctx.body_height)
+                || !crate::engine::collision::square_overlaps_door(player, ctx.body_half, body)
+        })
+    }
+
     fn pose_clear(
         &mut self,
         ctx: &WorldContext<'_>,
@@ -2721,17 +2752,8 @@ impl Guest {
             ground_reach: 0.45,
         }
         .is_clear(ctx.floor, &self.ceiling, &self.vertices, feet);
-        // The player sweeps against the conservative published joint proxies,
-        // not only the exact skin. A triangle-free corner of a foot proxy can
-        // otherwise enter the player and make every subsequent sweep refuse its
-        // initial overlap. Admit the same physical envelope that we publish.
-        let player = glam::Vec2::new(ctx.feet.x, ctx.feet.z);
-        let player_proxy_clear = self.posed_colliders().iter().all(|body| {
-            !body.overlaps_body_y(ctx.feet.y, ctx.body_height)
-                || !crate::engine::collision::square_overlaps_door(player, ctx.body_half, body)
-        });
         let accepted = surface_clear
-            && player_proxy_clear
+            && self.player_proxy_clear(ctx)
             && self.contacts_fit()
             && !self
                 .definition

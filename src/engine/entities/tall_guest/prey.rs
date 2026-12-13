@@ -3,7 +3,7 @@
 use crate::engine::collision::DoorCollider;
 use glam::{Mat4, Quat, Vec3};
 
-pub const HUNTER_SHA256: &str = "836a92499dd65d3f9099f01664fdc26da2d0a29d73372b31925c6c95abe46254";
+pub const HUNTER_SHA256: &str = "b4cc0a09caa77132c580d743f7766eebd5b5901853f0f3196d019667b83e44c7";
 
 pub const SETUP: Vec3 = Vec3::new(0.000_048_861_653, 0.0, 1.702_853_8);
 pub const SOCKET: &str = "mouth_capture_socket";
