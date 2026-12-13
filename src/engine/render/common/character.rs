@@ -752,6 +752,9 @@ struct ClipPlayer {
     previous: Option<usize>,
     /// Seconds since the active clip was selected.
     elapsed: f32,
+    /// Only rigs with the explicit jump and landing pair opt into one-shot playback.
+    jump_land: Option<(usize, usize)>,
+    previous_elapsed: f32,
 }
 
 /// A neutral standing interface takes precedence over task-specific idles.
@@ -849,6 +852,16 @@ impl ClipPlayer {
         // A state with no named clip falls back to the idle clip, then to the
         // first clip, so a partial clip set still plays something.
         let fallback = state_clip.get(IDLE).copied().flatten().unwrap_or(0);
+        // Match the explicit pair before the loose "air" match in "stairs_up".
+        let jump_land = animations
+            .iter()
+            .position(|clip| clip.name == "jump")
+            .zip(animations.iter().position(|clip| clip.name == "land"));
+        if let Some((jump, _)) = jump_land
+            && let Some(entry) = state_clip.get_mut(AIRBORNE)
+        {
+            *entry = Some(jump);
+        }
         let mut resolved = [0usize; STATE_COUNT];
         for (slot, entry) in resolved.iter_mut().enumerate() {
             *entry = state_clip.get(slot).copied().flatten().unwrap_or(fallback);
@@ -856,25 +869,67 @@ impl ClipPlayer {
         Some(Self {
             clips: Arc::new(clips),
             state_clip: resolved,
+            jump_land,
+            previous_elapsed: 0.0,
             active: resolved.get(IDLE).copied().unwrap_or(0),
             previous: None,
             elapsed: BLEND_TIME_CONSTANT_S,
         })
     }
 
+    /// Airborne motion follows stance, independent of the looping gait clock.
+    /// A long fall holds the final pose until the grounded sample arrives.
+    fn sample_clock(&self, index: usize, elapsed: f32, clock: f32) -> (f32, bool) {
+        if self
+            .jump_land
+            .is_some_and(|(jump, land)| index == jump || index == land)
+        {
+            (elapsed, false)
+        } else {
+            (clock, true)
+        }
+    }
+
     /// Advances the crossfade and returns the blend factor from the previous
     /// clip's pose (0) to the active clip's pose (1).
     fn advance(&mut self, delta_seconds: f32, state: usize) -> f32 {
-        let wanted = self.state_clip.get(state).copied().unwrap_or(self.active);
+        let wanted = if let Some((jump, land)) = self.jump_land
+            // Crouch can take over in midair. Only upright ground states
+            // confirm a landing in the shared locomotion snapshot.
+            && matches!(state, IDLE | WALKING)
+            && (self.active == jump
+                || (self.active == land
+                    && self
+                        .clips
+                        .get(land)
+                        .is_some_and(|clip| self.elapsed < clip.duration * 0.42)))
+        {
+            land
+        } else {
+            self.state_clip.get(state).copied().unwrap_or(self.active)
+        };
         if wanted != self.active {
             self.previous = Some(self.active);
+            self.previous_elapsed = self.elapsed;
             self.active = wanted;
             self.elapsed = 0.0;
         }
-        if self.previous.is_some() {
-            self.elapsed = (self.elapsed + delta_seconds).max(0.0);
-        }
-        let fade = 1.0 - (-self.elapsed / BLEND_TIME_CONSTANT_S).exp();
+        self.elapsed += delta_seconds;
+        self.previous_elapsed += delta_seconds;
+        let fade = if let Some((jump, land)) = self.jump_land
+            && (wanted == jump || wanted == land || self.previous == Some(land))
+        {
+            // Release the legs early enough to resume a moving ground stride.
+            let duration = if wanted == jump || wanted == land {
+                0.075
+            } else {
+                0.18
+            };
+            let t = (self.elapsed / duration).clamp(0.0, 1.0);
+            t * t * 2.0_f32.mul_add(-t, 3.0)
+        } else {
+            1.0 - (-self.elapsed / BLEND_TIME_CONSTANT_S).exp()
+        };
         if fade >= 0.999 {
             self.previous = None;
         }
@@ -4077,9 +4132,46 @@ impl CharacterAnimator {
             return false;
         }
         self.compose_globals();
+        // Interpolating two planted leg rotations can push a sole through the
+        // ground. Limit the correction to the visual pelvis during ground fades.
+        if matches!(state, IDLE | WALKING | CROUCHING | CROUCH_WALKING)
+            && self
+                .clips
+                .as_ref()
+                .is_some_and(|player| player.jump_land.is_some() && player.previous.is_some())
+        {
+            self.align_blended_feet();
+        }
         self.compute_deltas();
         self.revision = self.revision.wrapping_add(1);
         true
+    }
+
+    fn align_blended_feet(&mut self) {
+        let mut lift = 0.0_f32;
+        let mut pelvis = None;
+        for (index, node) in self.rig.nodes.iter().enumerate() {
+            match node.name.as_str() {
+                "pelvis" => pelvis = Some(index),
+                "foot.L" | "foot.R" => {
+                    if let Some((rest, posed)) = self
+                        .rig
+                        .rest_global
+                        .get(index)
+                        .zip(self.node_globals.get(index))
+                    {
+                        lift = lift.max(rest.w_axis.y - posed.w_axis.y);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if lift > 0.000_01
+            && let Some(local) = pelvis.and_then(|index| self.pose.get_mut(index))
+        {
+            local.translation.y += lift;
+            self.compose_globals();
+        }
     }
 
     /// Samples the locomotion state's clip pair into the pose buffers.
@@ -4101,29 +4193,35 @@ impl CharacterAnimator {
         if self.rig.nodes.is_empty() {
             return false;
         }
+        let (active_time, active_loop) =
+            clips.sample_clock(active_index, clips.elapsed, self.clock);
         active.sample(
             &self.rig,
             &MorphRig {
                 defaults: &self.morph_defaults,
                 ranges: &self.morph_ranges,
             },
-            self.clock,
-            true,
+            active_time,
+            active_loop,
             &mut SampleTargets {
                 pose: &mut self.clip_a,
                 morphs: &mut self.morph_a,
             },
         );
-        let blend_weight = match previous_index.and_then(|index| clips.clips.get(index)) {
-            Some(previous) => {
+        let blend_weight = match previous_index
+            .and_then(|index| clips.clips.get(index).map(|clip| (index, clip)))
+        {
+            Some((index, previous)) => {
+                let (previous_time, previous_loop) =
+                    clips.sample_clock(index, clips.previous_elapsed, self.clock);
                 previous.sample(
                     &self.rig,
                     &MorphRig {
                         defaults: &self.morph_defaults,
                         ranges: &self.morph_ranges,
                     },
-                    self.clock,
-                    true,
+                    previous_time,
+                    previous_loop,
                     &mut SampleTargets {
                         pose: &mut self.clip_b,
                         morphs: &mut self.morph_b,

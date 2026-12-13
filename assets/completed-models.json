@@ -90,7 +90,7 @@
     ]
   },
   "entities/mannequin/model/mannequin.glb": {
-    "sha256": "d0eba1ea1d6e868e4793d26a7b01729f963af8b5bfa63d389721ca21d1f60365",
+    "sha256": "02d29dfb022de4c907c03244f1fb5c47a520121d424fc4a074dc0548668006cd",
     "triangles": 2986,
     "texture_edge": 1024,
     "identities": [
