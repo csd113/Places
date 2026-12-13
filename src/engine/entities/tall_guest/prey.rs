@@ -72,7 +72,7 @@ pub struct CaptureProfile {
 
 pub static FELTLING: CaptureProfile = CaptureProfile {
     id: "feltling-full-size-v03",
-    prey_sha256: "51581a9cbcf2168e747a5b629fef08badee3c73a0c3eec34817927fcbc8dc540",
+    prey_sha256: "29899d966c8fa1b1d793ecd342964300fd5a6cb483b65a22f301ea56404b7042",
     setup: SETUP,
     socket: SOCKET,
     capture_clip: CAPTURE_CLIP,
