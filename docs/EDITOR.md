@@ -717,8 +717,15 @@ Configure policy before adding actions if preferred; an empty trigger keeps a
 validated editor draft and produces no runtime action until an action is added.
 
 Entity spawn points are visible movable markers, separate from live placements.
-Choose a built-in model/behavior and bounded lifetime in their reusable template,
-or select an existing template. Duplicated points share the template and receive
+Choose a built-in prop or character, set **Model scale** and **Lifetime s**
+(zero keeps the spawn alive until removal or reset), or select an existing
+template. Set scale before choosing a behavior because the navigation body
+uses the current model dimensions and scale. **Scripted character / animation**
+adds an idle AI body and an animation component for Luau `navigate` and
+`animate`. It uses the installed mannequin and Feltling walk clips or the
+Tall Guest run clip. Reapplying the preset updates a clip-only animation
+to the model's idle pose and preserves animations with playback settings.
+Duplicated points share the template and receive
 independent one-active-spawn groups. Editing a shared template affects its points.
 A trigger's spawn action names the point; the ordinary shared entity runtime
 creates and expires the instance. This wiring is reused by Luau and future game-mode work.

@@ -26,7 +26,7 @@ pub(super) enum GameplayChoice {
     HealthKitAction,
 }
 
-const NUMBER_SETTINGS: [(GameplaySetting, &str); 20] = [
+const NUMBER_SETTINGS: [(GameplaySetting, &str); 21] = [
     (GameplaySetting::Brightness, "Power"),
     (GameplaySetting::Range, "Range m"),
     (GameplaySetting::Red, "Red"),
@@ -47,6 +47,7 @@ const NUMBER_SETTINGS: [(GameplaySetting, &str); 20] = [
     (GameplaySetting::ZoneCount, "Count"),
     (GameplaySetting::ZoneWidth, "Width m"),
     (GameplaySetting::ZoneDepth, "Depth m"),
+    (GameplaySetting::SpawnScale, "Model scale"),
 ];
 
 pub(super) fn number_setting(field: usize) -> Option<(GameplaySetting, &'static str)> {
@@ -216,6 +217,22 @@ impl App {
         Ok(())
     }
 
+    fn behavior_choices(&self) -> Vec<String> {
+        let mut choices = [
+            "Decorative / no AI",
+            "Idle and observe",
+            "Wander",
+            "Follow player",
+            "Flee player",
+        ]
+        .map(str::to_string)
+        .to_vec();
+        if matches!(self.selected, Some(ObjectId::SpawnPoint(_))) {
+            choices.push("Scripted character / animation".into());
+        }
+        choices
+    }
+
     pub(super) fn gameplay_choices(&self, choice: GameplayChoice) -> std::rc::Rc<[String]> {
         let Some(doc) = self.document.as_ref() else {
             return Vec::new().into();
@@ -225,7 +242,14 @@ impl App {
                 return self.browser.choices(super::browser::ChoiceKind::Fixtures);
             }
             GameplayChoice::EntityModel => {
-                return self.browser.choices(super::browser::ChoiceKind::Entities);
+                use super::browser::ChoiceKind;
+                return self.browser.choices(
+                    if matches!(self.selected, Some(ObjectId::SpawnPoint(_))) {
+                        ChoiceKind::Models
+                    } else {
+                        ChoiceKind::Entities
+                    },
+                );
             }
             GameplayChoice::Sound => self.sound_cues.clone(),
             GameplayChoice::CharacterAppearance => [
@@ -239,15 +263,7 @@ impl App {
             ]
             .map(str::to_string)
             .to_vec(),
-            GameplayChoice::EntityBehavior => [
-                "Decorative / no AI",
-                "Idle and observe",
-                "Wander",
-                "Follow player",
-                "Flee player",
-            ]
-            .map(str::to_string)
-            .to_vec(),
+            GameplayChoice::EntityBehavior => self.behavior_choices(),
             GameplayChoice::SpawnTemplate => doc
                 .level()
                 .spawn_templates

@@ -1,4 +1,4 @@
-//! A single CPU-only check for the production copy planner. Glass needs a larger
+//! CPU-only checks for the production region planners. Glass needs a larger
 //! sampling margin than water, and both consumers must share one containing
 //! rectangle. No graphics device or map.
 use super::{GlassBounds, GlassOptics, glass_scene_scale, scene_copy_region};
@@ -8,6 +8,25 @@ use crate::engine::render::{
 };
 use crate::engine::{render::DrawableSize, spatial::Aabb};
 use glam::Mat4;
+
+#[test]
+fn pool_capture_includes_displaced_samples_and_falls_back_at_the_eye() {
+    let size = DrawableSize::new(1000, 500);
+    let bounds = Aabb {
+        min: [-0.25, 0.5, 0.5],
+        max: [0.25, 0.75, 0.5],
+    };
+    // Projected footprint [375, 625] x [62.5, 125], with a 12-texel
+    // ripple allowance on the longer axis plus two for filtering and rounding.
+    assert_eq!(
+        super::pool_capture_region(Mat4::IDENTITY, size, bounds),
+        ([361, 48], DrawableSize::new(278, 91)),
+    );
+    assert_eq!(
+        super::pool_capture_region(Mat4::ZERO, size, bounds),
+        ([0, 0], size),
+    );
+}
 
 #[test]
 fn mixed_snapshot_contains_glass_filter_footprint_and_water_crop() {

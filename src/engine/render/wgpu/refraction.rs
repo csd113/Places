@@ -196,6 +196,14 @@ fn copy_region(matrix: Mat4, size: DrawableSize, bounds: Aabb, padding: f32) -> 
     }
 }
 
+/// Limit the mirrored draw to the pool's footprint in the capture. The shader
+/// in `world_reflection_capture.wgsl` clamps ripple offsets to 0.012 UV per
+/// axis. Include two more texels for bilinear taps and projection rounding.
+pub(super) fn pool_capture_region(matrix: Mat4, size: DrawableSize, bounds: Aabb) -> CopyRegion {
+    let edge = UVec2::new(size.width, size.height).as_vec2().max_element();
+    copy_region(matrix, size, bounds, edge.mul_add(0.012, 2.0))
+}
+
 fn union_regions(([ax, ay], left): CopyRegion, ([bx, by], right): CopyRegion) -> CopyRegion {
     let x = ax.min(bx);
     let y = ay.min(by);

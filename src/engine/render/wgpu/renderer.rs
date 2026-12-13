@@ -93,7 +93,7 @@ use crate::engine::render::common::level_build::{GraphicsTransition, LevelBuild}
 use crate::engine::render::common::materials::MaterialRenderState;
 use crate::engine::render::common::postprocess::PostSettings;
 use crate::engine::render::common::reflections::{
-    Reflections, nearest_visible_reflection_plane, routing_from_mesh,
+    Reflections, nearest_visible_reflection_plane, routing_for_world,
 };
 use crate::engine::render::common::stats::{GpuTiming, LevelBuildStats, RenderStats};
 use crate::engine::render::common::view::DrawableSize;
@@ -5250,15 +5250,11 @@ impl WgpuRenderer {
             UploadPhase::Materials => {
                 let animations =
                     Self::resolve_animations(&pending.loaded.level, &pending.loaded.materials);
-                let reflections: Vec<_> = pending
-                    .loaded
-                    .materials
-                    .entries()
-                    .iter()
-                    .map(|entry| entry.reflection)
-                    .collect();
-                let routing =
-                    routing_from_mesh(&pending.build.mesh, &reflections, reflections.len());
+                let routing = routing_for_world(
+                    &pending.build.mesh,
+                    &pending.loaded.level,
+                    &pending.loaded.materials,
+                );
                 if let Some(world) = &pending.world {
                     pending.world_materials = Some(WorldMaterials::resolve(
                         &self.device,
@@ -6035,13 +6031,7 @@ impl WgpuRenderer {
         let animations = Self::resolve_animations(&loaded.level, &loaded.materials);
         // The level's reflection routing comes from the emitted geometry and
         // the material table.
-        let reflections_vec: Vec<crate::engine::materials::MaterialReflection> = loaded
-            .materials
-            .entries()
-            .iter()
-            .map(|entry| entry.reflection)
-            .collect();
-        let routing = routing_from_mesh(&build.mesh, &reflections_vec, reflections_vec.len());
+        let routing = routing_for_world(&build.mesh, &loaded.level, &loaded.materials);
         self.reflections.routing = routing;
         // The reflection sources follow the Reflections setting, never the
         // overall quality level: a lightmap-only rebuild keeps the probe
@@ -7364,11 +7354,16 @@ impl WgpuRenderer {
         if let Some(props) = self.world_props.as_mut() {
             props.update_animations(&self.queue, emission_seconds);
         }
-        // A mirror needs a target only when its plane is visible.
+        // Use the same clipped water triangles for reflection and refraction.
+        // A merged plane's bounds alone can include gaps between separate pools.
+        let water_bounds = self.water_interactions.visible_bounds(&frame);
         let mut plane_index = if self.reflections.planar_wanted() {
             nearest_visible_reflection_plane(
                 &self.reflections.routing,
                 frame.eye.into(),
+                self.reflections.planar_pool_enabled()
+                    && self.water_optics_enabled()
+                    && water_bounds.is_some(),
                 &frame.frustum,
                 &frame.occlusion,
             )
@@ -7538,7 +7533,7 @@ impl WgpuRenderer {
                 &self.dynamic,
             );
         }
-        self.prepare_refraction_frame(&frame, offscreen);
+        self.prepare_refraction_frame(&frame, offscreen, water_bounds);
         self.last_frame = Some(frame);
         // A frame whose present was skipped (`PLACES_BENCH_NOSWAP`) must not
         // hold the swapchain: discard it before acquiring the next one.
@@ -7669,18 +7664,24 @@ impl WgpuRenderer {
         })
     }
 
-    fn prepare_refraction_frame(&mut self, frame: &super::world::WorldFrame, offscreen: bool) {
-        use super::refraction;
+    fn water_optics_enabled(&self) -> bool {
         static WATER_OPTICS: OnceLock<bool> = OnceLock::new();
         let optics = *WATER_OPTICS.get_or_init(|| {
             !(std::env::var("PLACES_BENCH").as_deref() == Ok("1")
                 && std::env::var("PLACES_BENCH_WATER_OPTICS").as_deref() == Ok("off"))
         });
-        let water_allowed = self.quality != QualityLevel::Low && optics;
-        let water_bounds = self
-            .water_interactions
-            .visible_bounds(frame)
-            .filter(|_| water_allowed);
+        self.quality != QualityLevel::Low && optics
+    }
+
+    fn prepare_refraction_frame(
+        &mut self,
+        frame: &super::world::WorldFrame,
+        offscreen: bool,
+        visible_water: Option<crate::engine::spatial::Aabb>,
+    ) {
+        use super::refraction;
+        let water_allowed = self.water_optics_enabled();
+        let water_bounds = visible_water.filter(|_| water_allowed);
         let glass_bounds = refraction::visible_glass(&self.glass_surfaces, frame);
         let visible = water_bounds.is_some() || glass_bounds.is_some();
         let targets = self
@@ -9332,6 +9333,14 @@ impl WgpuRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            if let Some(plane) = self.reflections.routing.planes.get(plane_index)
+                && plane.pool
+            {
+                let matrix = capture_frame.view_projection;
+                let ([x, y], extent) =
+                    super::refraction::pool_capture_region(matrix, planar.size, plane.bounds);
+                pass.set_scissor_rect(x, y, extent.width, extent.height);
+            }
             if let (Some(sky), Some(sky_pipeline)) = (self.sky.as_ref(), self.sky_pipeline.as_ref())
             {
                 sky_pipeline.encode_scene(&mut pass, sky, self.filtering);
@@ -10792,14 +10801,11 @@ impl WgpuRenderer {
 
     fn upload_static_materials_step(&self, pending: &mut PreparedInstall) {
         let animations = Self::resolve_animations(&pending.loaded.level, &pending.loaded.materials);
-        let reflections: Vec<_> = pending
-            .loaded
-            .materials
-            .entries()
-            .iter()
-            .map(|entry| entry.reflection)
-            .collect();
-        let routing = routing_from_mesh(&pending.build.mesh, &reflections, reflections.len());
+        let routing = routing_for_world(
+            &pending.build.mesh,
+            &pending.loaded.level,
+            &pending.loaded.materials,
+        );
         if let Some(bank) = &mut pending.static_upload
             && let Some(world) = &bank.world
         {

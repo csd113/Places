@@ -111,6 +111,7 @@ impl Document {
             2 => Some("wanderer"),
             3 => Some("follower"),
             4 => Some("prey"),
+            5 if matches!(id, ObjectId::SpawnPoint(_)) => Some("idler"),
             _ => return Err("Choose a built-in entity behavior".into()),
         };
         let mut raw = self.raw().clone();
@@ -141,6 +142,20 @@ impl Document {
             .get("model")
             .and_then(Value::as_str)
             .ok_or("Entity model is missing")?;
+        let scripted_clips = if preset == 5 {
+            Some(match model {
+                "tall-guest" => ("idle_listen", "run_pursuit"),
+                "mannequin" | "core:mannequin_black" => ("pose_stand", "walk"),
+                "feltling" => ("idle", "walk"),
+                _ => {
+                    return Err(
+                        "Select a mannequin, Feltling or Tall Guest for scripted motion".into(),
+                    );
+                }
+            })
+        } else {
+            None
+        };
         let size = catalog
             .placeable(model)
             .and_then(|entry| entry.size)
@@ -165,7 +180,25 @@ impl Document {
         });
         if let Some(kind) = behavior {
             components.push(json!({"component":"nav_agent","radius":radius,"height":height,"speed_mps":1.2_f32}));
-            components.push(json!({"component":"ai","behavior":kind,"reacts_to":["player"]}));
+            let ai = if let Some((idle, travel)) = scripted_clips {
+                if let Some(animation) = components.iter_mut().find(|entry| {
+                    entry.get("component").and_then(Value::as_str) == Some("animation")
+                }) {
+                    // Refresh the preset's placeholder, preserving authored playback settings.
+                    if animation
+                        .as_object()
+                        .is_some_and(|fields| fields.len() == 2)
+                    {
+                        animation["clip"] = json!(idle);
+                    }
+                } else {
+                    components.push(json!({"component":"animation","clip":idle}));
+                }
+                json!({"component":"ai","behavior":kind,"reacts_to":["player"],"idle_clip":idle,"move_clip":travel})
+            } else {
+                json!({"component":"ai","behavior":kind,"reacts_to":["player"]})
+            };
+            components.push(ai);
         }
         self.accept_edit(raw)
     }

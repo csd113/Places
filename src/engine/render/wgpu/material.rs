@@ -284,7 +284,7 @@ impl EmissionRecord {
 ///
 /// * zero while a capture runs (a mirror must not sample the image being
 ///   written) or when reflections are disabled;
-/// * a probe material is mode 1 only while a probe is resident;
+/// * pool water uses its active plane, otherwise the ordinary probe route;
 /// * a planar material is mode 2 only while its own plane is the one this
 ///   frame reflects;
 /// * every other combination is mode 0.
@@ -301,8 +301,8 @@ pub fn reflection_mode_for(
         return 0;
     }
     match authored {
+        1 | 2 if active_plane.is_some() && active_plane == material_plane => 2,
         1 if probes_resident => 1,
-        2 if active_plane.is_some() && active_plane == material_plane => 2,
         _ => 0,
     }
 }
@@ -821,7 +821,7 @@ impl WorldMaterials {
     /// * a capture zeroes every mode (a mirror must not sample the image being
     ///   written, and a probe bake must not sample an incomplete cube);
     /// * with reflections disabled every mode stays zero for the session;
-    /// * a probe material is mode 1 while a probe is resident, else 0;
+    /// * probe materials use mode 1 when resident, except an active pool plane;
     /// * a planar material is mode 2 only while its own plane is the one this
     ///   frame reflects.
     pub fn update_reflection_modes(

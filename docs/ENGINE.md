@@ -165,6 +165,27 @@ prepares renderer-neutral geometry, material state, camera data and atmosphere.
 [`src/engine/render/wgpu/`](../src/engine/render/wgpu/) owns the GPU backend.
 Game code talks to the facade, never to wgpu directly.
 
+### Pool reflections
+
+With Full reflections and water optics enabled, the renderer can spend its
+single half-resolution planar capture on a visible pool below the camera.
+[Reflection routing](../src/engine/render/common/reflections.rs) matches
+upward-facing ranges of the default pool material to authored water volumes.
+The reflected camera clips geometry below the waterline and omits the
+reflecting surface. The renderer limits drawing to the projected pool bounds
+plus a margin for ripples and filtering. It draws the full capture if a
+corner reaches or crosses the camera plane.
+The water shader perturbs the projected image with the
+existing wave and interaction normals. Refraction still reads the direct
+view's opaque colour and depth.
+
+Visible mirrors have priority. A pool without the active capture uses its
+existing baked probe when available, including at Medium reflections.
+Other water materials keep their authored reflection source. Off disables
+both paths. The live capture requires no additional package records.
+
+### Prepared world installation
+
 The player and editor preview use `Renderer::admit_prepared` to check whether a
 prepared world can overlap the displayed one. The returned `AdmittedWorld` owns
 the incoming build, assets, geometry and texture plan and borrows the renderer
