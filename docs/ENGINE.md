@@ -131,6 +131,14 @@ current stimulus queue at their existing tick phase. Character animation and
 attached lights share the first matching frame, with sockets sampled after
 that character's pose advances.
 
+The [mannequin travel pack](../src/engine/props/humanoid_motion.rs) supplies
+`jump` and `land`. The animator plays `jump` once on entering airborne stance,
+holds its final pose during longer falls and blends through `land` on ground
+contact when returning to standing or walking. Crouch can take over in
+midair, so it blends directly without triggering a landing. During ground
+transitions the visual pelvis can rise to keep the
+feet clear. This leaves the physical player position and gait clock intact.
+
 For a player wave, the [character animator](../src/engine/render/common/character.rs)
 samples locomotion first, then blends in just the right upper arm, forearm and
 hand rotations from `Waving_Both_Arms`. Ordinary one-shots still sample the

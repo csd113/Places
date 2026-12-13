@@ -17,6 +17,8 @@ and linked reports retain historical implementation and validation details.
 
 ### Character animation
 
+- Refine the mannequin’s shoulders and posture, rework its movements and
+  gestures, and add takeoff and landing for standing and moving jumps.
 - Refine the Feltling model and rebuild its 64 animations, including walking,
   carrying and picking up objects.
 - Rework skeleton movement, creature and Santa animations, and Spoonerman’s

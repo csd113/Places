@@ -176,11 +176,8 @@ impl Pose {
 
     pub(in crate::game) fn locomotion(self) -> LocomotionSnapshot {
         LocomotionSnapshot {
-            state: if self.stance == Stance::Airborne && self.speed < 0.05 {
-                LocomotionState::Idle
-            } else {
-                self.stance.into()
-            },
+            // A standing jump has no horizontal speed. Keep its transmitted stance.
+            state: self.stance.into(),
             speed: self.speed,
         }
     }
