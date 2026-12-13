@@ -138,6 +138,10 @@ The [game's Graphics menu](GAME.md#the-play-loop) reads the selected present
 mode from the renderer to show a VSync fallback.
 The [renderer](ENGINE.md#runtime-systems) selects the window's color format
 and keeps the scene and HUD on the same output path.
+[Arched passage shading](ENGINE.md#arched-passage-shading) joins the inner
+surface across mesh and lightmap boundaries during geometry preparation.
+The [lighting lookup under overhangs](ENGINE.md#lighting-under-overhangs)
+checks which area can supply ambient fill beneath a solid ceiling feature.
 [Pool reflections](ENGINE.md#pool-reflections) share the renderer's planar
 capture with mirrors and retain the packaged probes as a fallback.
 The engine's [door renderer](../src/engine/render/common/doors.rs) places the moving leaf's
