@@ -19,6 +19,10 @@ and linked reports retain historical implementation and validation details.
 
 - Refine the Feltling model and rebuild its 64 animations, including walking,
   carrying and picking up objects.
+- Rework skeleton movement, creature and Santa animations, and Spoonerman’s
+  movement and pounce. Keep his existing seated sequence.
+- Smooth animated doors, switches, shutter panels, escalator treads, candle
+  flames and campfires.
 
 ### Desktop downloads
 
