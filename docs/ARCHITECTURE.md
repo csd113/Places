@@ -142,7 +142,8 @@ The engine's [door renderer](../src/engine/render/common/doors.rs) places the mo
 lighting samples relative to the fixed frame.
 For [LAN play](GAME.md#lan-play), the game samples the host world and the
 session worker schedules framed messages on the socket. The game sends wave
-requests for both player mannequins to the same [character animator](ENGINE.md#runtime-systems).
+requests and airborne stance to the [character animator](ENGINE.md#runtime-systems)
+for both player mannequins.
 
 The Map Compiler prepares source and publishes packages outside the player. It
 selects and requires the native GPU backend by default for

@@ -137,6 +137,10 @@ well as reads when output remains after a bounded step. A new pose can pass
 a queue of host world records at a message boundary. The records keep their
 order, and travel, waves and aimed actions preserve their pose dependencies.
 
+The [peer pose](../src/game/multiplayer/play.rs) carries airborne stance even
+at zero horizontal speed. Standing jumps and running jumps use the same
+takeoff and landing clips. The game still controls height and ground contact.
+
 Press Wave (default **K**) to raise the mannequin's right arm while standing
 or walking. Press again to restart from the visible arm pose. The local and
 remote mannequins use the same 2.4-second gesture. A fresh peer wave can

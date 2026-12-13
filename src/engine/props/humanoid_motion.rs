@@ -238,7 +238,7 @@ impl Supplement {
                     &["crouch_idle", "crouch_walk"]
                 },
                 if feltling || mannequin { &[] } else { &["run"] },
-                &[],
+                if mannequin { &["jump"] } else { &[] },
                 &[],
             ],
             Group::Interaction => [
