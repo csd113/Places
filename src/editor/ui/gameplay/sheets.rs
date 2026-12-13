@@ -156,6 +156,15 @@ pub(super) fn spawn_sheet(
         S::Lifetime,
     );
     property(app, vertices, hits, 6, false, "Shadow only", S::ShadowOnly);
+    property(
+        app,
+        vertices,
+        hits,
+        5,
+        false,
+        number_label(S::SpawnScale),
+        S::SpawnScale,
+    );
     button(
         vertices,
         hits,

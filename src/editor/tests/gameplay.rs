@@ -624,6 +624,54 @@ fn escalator_native_authoring_fits_floor_picks_and_persists_free_length() -> Res
 }
 
 #[test]
+fn spawn_template_scale_and_scripted_motion_survive_reopen() -> Result<(), String> {
+    let fixture = Fixture::new()?;
+    let mut doc = Document::open(&fixture.0)?;
+    let catalog = AssetCatalog::from_json_str(
+        r#"{"format_version":2,"assets":[{"id":"mannequin","display_name":"Mannequin","asset_class":"entity","asset_type":"entity","source":"file","model":"shared/mannequin.glb","size":[0.6,1.8,0.4]}]}"#,
+    )?;
+    let point = doc.add(ObjectKind::SpawnPoint, [4.0, 0.0, 4.0], None)?;
+    doc.set_gameplay_value(point, S::Lifetime, json!(0_f32), &catalog)?;
+    doc.set_gameplay_value(point, S::SpawnScale, json!(0.75_f32), &catalog)?;
+    assert!(
+        doc.set_gameplay_value(point, S::SpawnScale, json!(0_f32), &catalog)
+            .is_err()
+    );
+    doc.set_entity_behavior(point, 5, &catalog)?;
+    doc.set_entity_behavior(point, 5, &catalog)?;
+    doc.save()?;
+    let reopened = Document::open(&fixture.0)?;
+    assert_eq!(
+        reopened.gameplay_value(point, S::SpawnScale),
+        json!(0.75_f32)
+    );
+    let template = reopened
+        .level()
+        .spawn_templates
+        .first()
+        .ok_or("Missing template")?;
+    assert!(template.lifetime_seconds.is_none());
+    assert_eq!(
+        template
+            .components
+            .iter()
+            .filter(
+                |c| matches!(c, crate::engine::level::ComponentDef::Animation {
+                clip, speed: _, looped: _, playing: false
+            } if clip == "pose_stand")
+            )
+            .count(),
+        1
+    );
+    assert!(template.components.iter().any(|c| matches!(c,
+        crate::engine::level::ComponentDef::NavAgent {
+            height, radius: _, speed_mps: _, step_height: _, max_slope: _
+        } if (*height - 1.35).abs() < 0.001
+    )));
+    Ok(())
+}
+
+#[test]
 fn gameplay_wiring_roundtrip_duplicate_and_invalid_edit_are_atomic() -> Result<(), String> {
     let fixture = Fixture::new()?;
     let mut doc = Document::open(&fixture.0)?;

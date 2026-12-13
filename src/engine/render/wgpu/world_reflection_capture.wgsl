@@ -22,10 +22,17 @@ fn surface_reflection(in: VsOut, normal: vec3<f32>, view: vec3<f32>, water_refle
         // framebuffer and texture rows both put NDC +Y last, so the vertical
         // axis of the sampled image is flipped relative to the reference.
         let gl_uv = clip.xy / max(clip.w, 1.0e-4) * 0.5 + 0.5;
-        let uv = vec2<f32>(gl_uv.x, 1.0 - gl_uv.y);
+        var uv = vec2<f32>(gl_uv.x, 1.0 - gl_uv.y);
+        if (water) {
+            // Project the change in reflected direction into this camera. Keep
+            // the mean waterline fixed and bound distortion from local splashes.
+            let delta = reflect(-view, normal) - reflect(-view, vec3<f32>(0.0, 1.0, 0.0));
+            let shift = (camera.view_projection * vec4<f32>(delta, 0.0)).xy * vec2<f32>(0.085, -0.025);
+            uv += clamp(shift, vec2<f32>(-0.012), vec2<f32>(0.012));
+        }
         // A rough surface reads a small disc around the projected point; a
         // polished one reads the single texel the plane projects to.
-        let blur = planar_blur_radius(material.roughness);
+        let blur = select(planar_blur_radius(material.roughness), 0.0, water);
         if (planar_uses_blur(blur)) {
             let offsets = planar_blur_offsets(blur);
             sample_color += textureSample(planar_map, reflection_sampler, uv + offsets[0]).rgb;

@@ -24,6 +24,8 @@ const PLANE_MERGE_EPS: f32 = 1.0e-3;
 /// One mirror plane the level's materials marked.
 #[derive(Clone, Copy, Debug)]
 pub struct ReflectionPlane {
+    /// A pool can fall back to its probe when a mirror needs the shared target.
+    pub pool: bool,
     /// Unit normal, pointing out of the surface.
     pub normal: [f32; 3],
     /// Offset such that a point on the plane satisfies `dot(normal, p) + offset == 0`.
@@ -77,6 +79,7 @@ impl ReflectionRouting {
 }
 
 pub struct ReflectionSurface<I> {
+    pub pool: bool,
     pub material: u32,
     pub bounds: Aabb,
     pub normal: Option<[f32; 3]>,
@@ -137,7 +140,9 @@ pub fn route_surfaces<I: Iterator<Item = [f32; 3]>>(
                     *entry = true;
                 }
             }
-            continue;
+            if !range.pool {
+                continue;
+            }
         }
         let Some((normal, offset)) = range_plane(range.normal, range.positions) else {
             crate::engine::logging::warn_once(
@@ -149,7 +154,13 @@ pub fn route_surfaces<I: Iterator<Item = [f32; 3]>>(
             );
             continue;
         };
-        let Some(index) = merge_plane(&mut routing.planes, normal, offset, range.bounds) else {
+        let Some(index) = merge_plane(
+            &mut routing.planes,
+            normal,
+            offset,
+            range.bounds,
+            range.pool,
+        ) else {
             crate::engine::logging::warn_once(
                 "planar-route-capacity",
                 "[reflections] too many distinct mirror planes for u16 routes; skipping that range"
@@ -307,6 +318,7 @@ fn merge_plane(
     normal: [f32; 3],
     offset: f32,
     bounds: Aabb,
+    pool: bool,
 ) -> Option<u16> {
     for (index, plane) in planes.iter_mut().enumerate() {
         let same_normal = plane
@@ -314,7 +326,7 @@ fn merge_plane(
             .iter()
             .zip(normal)
             .all(|(left, right)| (left - right).abs() <= PLANE_MERGE_EPS);
-        if same_normal && (plane.offset - offset).abs() <= PLANE_MERGE_EPS {
+        if pool == plane.pool && same_normal && (plane.offset - offset).abs() <= PLANE_MERGE_EPS {
             let route = u16::try_from(index).ok()?;
             plane.bounds = union_bounds(plane.bounds, bounds);
             return Some(route);
@@ -322,6 +334,7 @@ fn merge_plane(
     }
     let route = u16::try_from(planes.len()).ok()?;
     planes.push(ReflectionPlane {
+        pool,
         normal,
         offset,
         bounds,
@@ -348,19 +361,23 @@ const fn union_bounds(left: Aabb, right: Aabb) -> Aabb {
 
 /// The nearest mirror plane whose reflective geometry is on screen.
 ///
-/// At most one plane is reflected per frame: the nearest one whose reflective
-/// geometry survived the frustum test. Distance is measured to the geometry's
+/// Mirrors take precedence over pools. Within each class choose the nearest
+/// visible geometry. Distance is measured to the geometry's
 /// finite bounds: a distant floor must not displace a nearby wall mirror just
 /// because the floor's infinite plane extends beneath the camera.
 #[must_use]
 pub fn nearest_visible_plane(
     routing: &ReflectionRouting,
     camera: [f32; 3],
+    allow_pool: bool,
     is_visible: impl Fn(&Aabb) -> bool,
 ) -> Option<usize> {
     let eye = glam::Vec3::from_array(camera);
-    let mut best: Option<(f32, usize)> = None;
+    let mut best: Option<(bool, f32, usize)> = None;
     for (index, plane) in routing.planes.iter().enumerate() {
+        if plane.pool && (!allow_pool || plane.distance(camera) <= 0.0) {
+            continue;
+        }
         if !is_visible(&plane.bounds) {
             continue;
         }
@@ -372,11 +389,11 @@ pub fn nearest_visible_plane(
         if !distance.is_finite() {
             continue;
         }
-        if best.is_none_or(|(nearest, _)| distance < nearest) {
-            best = Some((distance, index));
+        if best.is_none_or(|(pool, nearest, _)| (plane.pool, distance) < (pool, nearest)) {
+            best = Some((plane.pool, distance, index));
         }
     }
-    best.map(|(_, index)| index)
+    best.map(|(_, _, index)| index)
 }
 
 /// The nearest baked probe to the camera, by squared distance.
