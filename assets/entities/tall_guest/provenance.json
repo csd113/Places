@@ -1,7 +1,7 @@
 {
   "library_file_id": "libfile_d908a1076348819198b001257034611f",
   "zip_sha256": "ab0f6d8abf4336d15cfc64486935b257aad14ba62379ac55017ccaa808013390",
-  "runtime_glb_sha256": "836a92499dd65d3f9099f01664fdc26da2d0a29d73372b31925c6c95abe46254",
+  "runtime_glb_sha256": "b4cc0a09caa77132c580d743f7766eebd5b5901853f0f3196d019667b83e44c7",
   "runtime_audio_cues": [
     "tg_click_single_01",
     "tg_click_single_02",
@@ -21,7 +21,7 @@
   ],
   "other_audio": "Reference composites, gait loops, patterns and optional attack/release stay in the original pack; never layered with runtime stems.",
   "decoded_catalog_bytes": 66863584,
-  "art_budget_review": "5,970triangles/127skin joints/130nodes/11clips/2,764channels; mesh/skin/images/indices/inverse binds exact. See docs/reports/tall-guest-head-repair.md.",
+  "art_budget_review": "Motion v2 updates exterior deformation, skinning and all 11 clips. The 5970 triangles, 127 joints, UVs, images, inverse binds and mouth primitive are preserved.",
   "original_runtime_glb_sha256": "a2d5f54c79bc9842428b1948c04175101d69d60adb51111d5f389b51d266ad92",
   "capture_swallow_extension": {
     "revision": "v0.3",
