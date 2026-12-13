@@ -1,0 +1,14 @@
+{
+  "entry_level": "room_1797116192741",
+  "id": "room_1797116192741",
+  "levels": [
+    {
+      "id": "room_1797116192741",
+      "source": "levels/room_1797116192741.json"
+    }
+  ],
+  "name": "The Long View",
+  "package_version": "1.0.0",
+  "project_format": 1,
+  "schema": "places-project"
+}

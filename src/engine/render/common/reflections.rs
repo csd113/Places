@@ -1,6 +1,6 @@
 //! Geometry-derived reflection routing and capture integration.
 
-use super::mesh::LevelMesh;
+use super::mesh::{LevelMesh, LevelMeshRange, SurfaceKind};
 use super::view::{DrawableSize, PLANAR_REFLECTION_SCALE_DIVISOR};
 use crate::engine::materials::MaterialReflection;
 use crate::engine::quality::ReflectionQuality;
@@ -16,8 +16,51 @@ pub fn routing_from_mesh(
     reflections: &[MaterialReflection],
     material_count: usize,
 ) -> ReflectionRouting {
+    route_mesh(mesh, reflections, material_count, |_| false)
+}
+
+/// Add a live route for the installed pool water without changing baked probe
+/// clustering. A material reused on dry geometry must retain its probe route.
+pub fn routing_for_world(
+    mesh: &LevelMesh,
+    level: &crate::engine::level::LevelDef,
+    materials: &crate::engine::materials::MaterialTable,
+) -> ReflectionRouting {
+    use crate::engine::level::DEFAULT_WATER_MATERIAL;
+    let reflections: Vec<_> = materials
+        .entries()
+        .iter()
+        .map(|entry| entry.reflection)
+        .collect();
+    let pool = materials.index_of(DEFAULT_WATER_MATERIAL);
+    route_mesh(mesh, &reflections, reflections.len(), |range| {
+        range.key.kind == SurfaceKind::Floor
+            && Some(range.key.material) == pool
+            && range.vertices.first().is_some_and(|v| v.normal[1] > 0.99)
+            && level.water.iter().any(|water| {
+                let (x0, x1, z0, z1) = water.bounds();
+                let [x, y, z] = range.bounds.min;
+                let [right, top, far] = range.bounds.max;
+                water.material_id() == DEFAULT_WATER_MATERIAL
+                    && (y - water.surface_y).abs() < 0.0001
+                    && (top - water.surface_y).abs() < 0.0001
+                    && x >= x0 - 0.0001
+                    && right <= x1 + 0.0001
+                    && z >= z0 - 0.0001
+                    && far <= z1 + 0.0001
+            })
+    })
+}
+
+fn route_mesh(
+    mesh: &LevelMesh,
+    reflections: &[MaterialReflection],
+    material_count: usize,
+    is_pool: impl Fn(&LevelMeshRange) -> bool,
+) -> ReflectionRouting {
     route_surfaces(
         mesh.ranges.iter().map(|range| ReflectionSurface {
+            pool: is_pool(range),
             material: range.key.material,
             bounds: range.bounds,
             normal: range.vertices.first().map(|vertex| vertex.normal),
@@ -33,12 +76,16 @@ pub fn routing_from_mesh(
 pub fn nearest_visible_reflection_plane(
     routing: &ReflectionRouting,
     camera: [f32; 3],
+    allow_pool: bool,
     frustum: &Frustum,
     occlusion: &super::occlusion::OcclusionView,
 ) -> Option<usize> {
-    crate::engine::lighting::reflections::nearest_visible_plane(routing, camera, |bounds| {
-        frustum.intersects_aabb(bounds) && !occlusion.hides(bounds)
-    })
+    crate::engine::lighting::reflections::nearest_visible_plane(
+        routing,
+        camera,
+        allow_pool,
+        |bounds| frustum.intersects_aabb(bounds) && !occlusion.hides(bounds),
+    )
 }
 
 /// The matrix that mirrors a world point through a plane.
@@ -112,28 +159,12 @@ pub fn planar_target_size(scene_size: DrawableSize) -> DrawableSize {
 /// Everything the renderer keeps between frames for reflections that is not a
 /// GPU resource: where each reflective material reads from and whether the
 /// reflection passes may run at all.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Reflections {
     /// Where each reflective material reads from.
     pub routing: ReflectionRouting,
-    /// Whether the level allows the planar pass at all.
-    planar_enabled: bool,
-    /// Whether any reflection may run this session (`PLACES_NO_REFLECTIONS`).
-    enabled: bool,
-}
-
-impl Default for Reflections {
-    /// Reflections start fully enabled: the settings and the quality level
-    /// apply their own switches before the first frame, and starting disabled
-    /// would silently drop a pass that nothing re-enabled
-    /// (`apply_graphics` early-returns on an unchanged configuration).
-    fn default() -> Self {
-        Self {
-            routing: ReflectionRouting::default(),
-            planar_enabled: true,
-            enabled: true,
-        }
-    }
+    /// Effective setting including the session override. Defaults to Full.
+    quality: ReflectionQuality,
 }
 
 impl Reflections {
@@ -144,14 +175,24 @@ impl Reflections {
     /// created there. Off disables both sources so no capture work can run;
     /// Medium and Full allow the planar pass.
     pub const fn set_quality(&mut self, quality: ReflectionQuality) {
-        self.planar_enabled = quality.draws_planar();
-        self.enabled = quality.draws_probes();
+        self.quality = quality;
+    }
+
+    /// Only Full may replace a pool's probe with the live planar capture.
+    #[must_use]
+    pub const fn planar_pool_enabled(&self) -> bool {
+        matches!(self.quality, ReflectionQuality::Full)
     }
 
     /// Whether the planar pass should run: enabled, profile-permitted and the
     /// level actually produced a mirror plane.
     #[must_use]
-    pub const fn planar_wanted(&self) -> bool {
-        self.enabled && self.planar_enabled && !self.routing.planes.is_empty()
+    pub fn planar_wanted(&self) -> bool {
+        self.quality.draws_planar()
+            && self
+                .routing
+                .planes
+                .iter()
+                .any(|plane| !plane.pool || self.planar_pool_enabled())
     }
 }

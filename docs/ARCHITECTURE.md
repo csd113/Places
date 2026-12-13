@@ -138,6 +138,8 @@ The [game's Graphics menu](GAME.md#the-play-loop) reads the selected present
 mode from the renderer to show a VSync fallback.
 The [renderer](ENGINE.md#runtime-systems) selects the window's color format
 and keeps the scene and HUD on the same output path.
+[Pool reflections](ENGINE.md#pool-reflections) share the renderer's planar
+capture with mirrors and retain the packaged probes as a fallback.
 The engine's [door renderer](../src/engine/render/common/doors.rs) places the moving leaf's
 lighting samples relative to the fixed frame.
 For [LAN play](GAME.md#lan-play), the game samples the host world and the
@@ -215,7 +217,7 @@ extra network field is needed.
 
 Useful existing references:
 
-- [Editor controls and workflow](EDITOR.md)
+- [Editor controls and workflow, including spawn templates](EDITOR.md#basic-authoring)
 - [Installation, paths and source verification](INSTALLATION.md)
 - [Map distribution](../maps/levels/README.md)
 - [0.14.0 release notes](0.14.0/README.md)

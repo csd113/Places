@@ -49,13 +49,12 @@ impl Document {
     /// Reads the contextual property without replacing unsupported source data.
     #[must_use]
     pub fn gameplay_value(&self, id: ObjectId, setting: GameplaySetting) -> Value {
-        if let Some(value) = self.escalator_setting_value(id, setting) {
-            return value;
-        }
-        if let Some(value) = self.spawn_zone_value(id, setting) {
-            return value;
-        }
-        if let Some(value) = self.audio_setting(id, setting) {
+        if let Some(value) = self
+            .escalator_setting_value(id, setting)
+            .or_else(|| self.spawn_zone_value(id, setting))
+            .or_else(|| self.audio_setting(id, setting))
+            .or_else(|| self.template_setting(id, setting))
+        {
             return value;
         }
         if let Some(number) = resolved_light_value(self.level(), id, setting) {
@@ -65,9 +64,6 @@ impl Document {
         let Some(object) = self.raw().get(collection).and_then(|v| v.get(index)) else {
             return Value::Null;
         };
-        if let Some(value) = self.template_setting(id, setting) {
-            return value;
-        }
         let source = if matches!(
             setting,
             GameplaySetting::Once | GameplaySetting::Cooldown | GameplaySetting::ExitEvent
@@ -143,6 +139,7 @@ impl Document {
                 | GameplaySetting::Locked
                 | GameplaySetting::Once
                 | GameplaySetting::Lifetime
+                | GameplaySetting::SpawnScale
                 | GameplaySetting::SpawnZone
                 | GameplaySetting::ZoneCooldown
                 | GameplaySetting::ZoneCount
@@ -204,6 +201,9 @@ impl Document {
             });
             if setting == GameplaySetting::ShadowOnly {
                 return Some(json!(template.is_some_and(|t| t.shadow_only)));
+            }
+            if setting == GameplaySetting::SpawnScale {
+                return template.map(|t| json!(t.scale));
             }
             if setting == GameplaySetting::Lifetime {
                 return Some(json!(
@@ -281,9 +281,12 @@ impl Document {
         if setting == GameplaySetting::ShadowOnly {
             return self.set_shadow_only(id, value);
         }
-        if setting == GameplaySetting::Lifetime {
+        if matches!(
+            setting,
+            GameplaySetting::Lifetime | GameplaySetting::SpawnScale
+        ) {
             let ObjectId::SpawnPoint(i) = id else {
-                return Err("Lifetime belongs to a spawn point template".into());
+                return Err("Select a spawn point template".into());
             };
             let point = self
                 .level()
@@ -300,10 +303,10 @@ impl Document {
                 .get_mut(template)
                 .and_then(Value::as_object_mut)
                 .ok_or("Invalid template")?;
-            if value.as_f64() == Some(0.0_f64) {
+            if setting == GameplaySetting::Lifetime && value.as_f64() == Some(0.0_f64) {
                 drop(definition.remove("lifetime_seconds"));
             } else {
-                drop(definition.insert("lifetime_seconds".into(), value));
+                drop(definition.insert(setting.key().into(), value));
             }
         } else if setting == GameplaySetting::Physics {
             set_physics_enabled(
@@ -637,6 +640,7 @@ fn resolved_light_value(
             | GameplaySetting::FogDensity
             | GameplaySetting::FogFalloff
             | GameplaySetting::Lifetime
+            | GameplaySetting::SpawnScale
             | GameplaySetting::SpawnZone
             | GameplaySetting::ZoneCooldown
             | GameplaySetting::ZoneCount
