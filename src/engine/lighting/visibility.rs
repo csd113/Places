@@ -1240,16 +1240,26 @@ impl Occluders {
     /// True when a point lies inside a solid wall, including its boundary.
     /// Floor and ceiling interfaces are excluded so their samples stay in place.
     pub(super) fn wall_contains_at(&self, point: [f32; 3]) -> bool {
-        let mut contains = false;
+        self.wall_bottom_at(point).is_some()
+    }
+
+    /// Lowest underside among the wall solids containing this point. A roof
+    /// sample inside a soffit can still have accessible air below it.
+    pub(super) fn wall_bottom_at(&self, point: [f32; 3]) -> Option<f32> {
+        let mut bottom: Option<f32> = None;
         self.wall_grid.for_each_in_rect(
             &self.walls,
             point[0],
             point[0],
             point[2],
             point[2],
-            |wall| contains |= wall.contains(point),
+            |wall| {
+                if wall.contains(point) {
+                    bottom = Some(bottom.map_or(wall.min[1], |y| y.min(wall.min[1])));
+                }
+            },
         );
-        contains
+        bottom
     }
 
     /// True when any wall reaches into the room's interior.

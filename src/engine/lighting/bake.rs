@@ -395,20 +395,34 @@ impl RoomZones {
         let rows = self.edges_z.len().saturating_sub(1);
         let own_cell = iz.saturating_mul(columns).saturating_add(ix);
         let original = self.zone_of_cell.get(own_cell).copied();
-        // Buried samples have no unambiguous side; retain their existing
-        // deterministic inheritance. Surface callers supply an owning-side
-        // air origin at exact architecture boundaries.
-        let probe_y = (room.ceiling_y_at(x, z) - ZONE_PROBE_DROP_M)
-            .max(room.floor_y + ZONE_PROBE_MIN_ABOVE_FLOOR_M);
-        if occluders.wall_contains_at([x, probe_y, z]) {
-            return original;
-        }
+        let minimum = room.floor_y + ZONE_PROBE_MIN_ABOVE_FLOOR_M;
+        let roof_y = (room.ceiling_y_at(x, z) - ZONE_PROBE_DROP_M).max(minimum);
+        // The roof grid can land inside an overhang even for a sample in
+        // open air. Its inherited cell may belong to a sealed neighbouring
+        // area. Look just under the solid without changing the flood fill.
+        let probe_y = if let Some(bottom) = occluders.wall_bottom_at([x, roof_y, z]) {
+            let below = (bottom - ZONE_PROBE_DROP_M).max(minimum);
+            if bottom <= minimum || occluders.wall_contains_at([x, below, z]) {
+                return original;
+            }
+            below
+        } else {
+            roof_y
+        };
         let visible = |cell: usize| {
             let (cx, cz) = cell_centre(&self.edges_x, &self.edges_z, columns, cell);
-            let ceiling = room.ceiling_y_at(x, z).min(room.ceiling_y_at(cx, cz));
-            let y = (ceiling - ZONE_PROBE_DROP_M).max(room.floor_y + ZONE_PROBE_MIN_ABOVE_FLOOR_M);
-            !occluders.wall_contains_at([cx, y, cz])
-                && !occluders.walls_block([x, y, z], [cx, y, cz])
+            let centre_y = (room.ceiling_y_at(cx, cz) - ZONE_PROBE_DROP_M).max(minimum);
+            let y = probe_y.min(centre_y);
+            let centre = [cx, y, cz];
+            // Only a real air cell can supply a zone under an overhang.
+            // Require a clear path back up to its flood-fill height too.
+            if probe_y < roof_y
+                && (occluders.wall_contains_at([cx, centre_y, cz])
+                    || occluders.walls_block(centre, [cx, centre_y, cz]))
+            {
+                return false;
+            }
+            !occluders.wall_contains_at(centre) && !occluders.walls_block([x, y, z], centre)
         };
         if visible(own_cell) {
             return original;

@@ -186,6 +186,37 @@ struct PassageFrame {
     top: f32,
     key: SurfaceKey,
     tile: f32,
+    shading: FaceShading,
+}
+
+#[derive(Clone, Copy)]
+enum FaceShading {
+    Flat,
+    Smooth,
+    Lining(VaultProfile),
+}
+
+/// Cross section of the continuous inner surface, including the straight legs.
+/// The mesh still uses planar facets for winding, charts and occlusion.
+#[derive(Clone, Copy)]
+struct VaultProfile {
+    axis: WallAxis,
+    centre: f32,
+    half_width: f32,
+    spring: f32,
+    rise: f32,
+}
+
+impl VaultProfile {
+    fn normal(self, point: [f32; 3]) -> [f32; 3] {
+        // Inward ellipse gradient. Below the spring it is exactly horizontal.
+        let across = (self.centre - world_across(self.axis, point)) / self.half_width.powi(2);
+        let down = -(point[1] - self.spring).max(0.0) / self.rise.powi(2);
+        normalized3(match self.axis {
+            WallAxis::X => [0.0, down, across],
+            WallAxis::Z => [across, down, 0.0],
+        })
+    }
 }
 
 impl PassageFrame {
@@ -307,7 +338,7 @@ impl PassageFrame {
             ];
             let mut top = [y0 > y1, y0 > y1, y1 > y0, y1 > y0];
             orient(&mut points, &mut uv, &mut top, normal);
-            emit_face(
+            emit_face_inner(
                 context,
                 buckets,
                 scratch,
@@ -321,6 +352,7 @@ impl PassageFrame {
                     key: self.key,
                     kind: PatchKind::Wall,
                 },
+                self.shading,
             );
         }
     }
@@ -351,6 +383,7 @@ fn emit_arched_passage(
         top,
         key,
         tile: context.materials.tile_metres(key),
+        shading: FaceShading::Flat,
     };
     let outer = [
         across_origin - tunnel.thickness,
@@ -384,8 +417,20 @@ fn emit_arched_passage(
     );
     let left_spring = first.height[0];
     let right_spring = last.height[1];
+    // Only the lining is tangent across sheet boundaries. Mouths, outside
+    // walls and the roof must retain their separate hard edges.
+    let lining = PassageFrame {
+        shading: FaceShading::Lining(VaultProfile {
+            axis,
+            centre: tunnel.width.mul_add(0.5, across_origin),
+            half_width: tunnel.width * 0.5,
+            spring: floor + left_spring,
+            rise: tunnel.clearance - left_spring,
+        }),
+        ..frame
+    };
     if left_spring > 0.0 {
-        frame.sheet(
+        lining.sheet(
             context,
             buckets,
             scratch,
@@ -401,7 +446,7 @@ fn emit_arched_passage(
         let length = (across[1] - across[0]).hypot(heights[1] - heights[0]);
         let uv_end = uv_start + length;
         frame.mouth(context, buckets, scratch, across, heights);
-        frame.sheet(
+        lining.sheet(
             context,
             buckets,
             scratch,
@@ -412,7 +457,7 @@ fn emit_arched_passage(
         uv_start = uv_end;
     }
     if right_spring > 0.0 {
-        frame.sheet(
+        lining.sheet(
             context,
             buckets,
             scratch,
@@ -530,7 +575,7 @@ pub(super) fn emit_face(
     scratch: &mut Vec<Vertex>,
     face: ArchitectureFace,
 ) {
-    emit_face_inner(context, buckets, scratch, face, false);
+    emit_face_inner(context, buckets, scratch, face, FaceShading::Flat);
 }
 
 /// Emits one face of a smooth round body.
@@ -547,7 +592,7 @@ fn emit_smooth_face(
     scratch: &mut Vec<Vertex>,
     face: ArchitectureFace,
 ) {
-    emit_face_inner(context, buckets, scratch, face, true);
+    emit_face_inner(context, buckets, scratch, face, FaceShading::Smooth);
 }
 
 /// The shared body of [`emit_face`] and [`emit_smooth_face`].
@@ -556,7 +601,7 @@ fn emit_face_inner(
     buckets: &mut SpatialBuckets<SurfaceKey>,
     scratch: &mut Vec<Vertex>,
     face: ArchitectureFace,
-    smooth: bool,
+    shading: FaceShading,
 ) {
     let mult = if face.vertical {
         face_mult(face.normal)
@@ -566,25 +611,31 @@ fn emit_face_inner(
         FACE_DOWN_MULT
     };
     let tint = context.materials.tint(face.key);
-    let scaled = |factor: f32| {
-        [
-            (tint[0] * mult * factor).min(1.0),
-            (tint[1] * mult * factor).min(1.0),
-            (tint[2] * mult * factor).min(1.0),
-        ]
+    let normals = match shading {
+        FaceShading::Lining(profile) => face.points.map(|point| profile.normal(point)),
+        FaceShading::Flat | FaceShading::Smooth => [face.normal; 4],
     };
-    let bottom_shade = scaled(WALL_BOTTOM_GRADIENT);
-    let top_shade = scaled(WALL_TOP_GRADIENT);
-    let flat_shade = scaled(1.0);
-    let base: [[f32; 3]; 4] = std::array::from_fn(|index| {
-        if !face.vertical {
-            return flat_shade;
-        }
-        if *face.top.get(index).unwrap_or(&false) {
-            top_shade
+    let base = std::array::from_fn(|index| {
+        let top = face.top.get(index).copied().unwrap_or(false);
+        let gradient = if top {
+            WALL_TOP_GRADIENT
         } else {
-            bottom_shade
+            WALL_BOTTOM_GRADIENT
+        };
+        if matches!(shading, FaceShading::Lining(_)) && !face.vertical {
+            // Blend from the exact wall-top tint at either spring to the
+            // underside tint at the crown. Never restart a gradient per facet.
+            let normal = normals.get(index).copied().unwrap_or(face.normal);
+            return tint.map(|channel| {
+                let wall = channel * face_mult(normal) * WALL_TOP_GRADIENT;
+                channel
+                    .mul_add(FACE_DOWN_MULT, -wall)
+                    .mul_add(normal[1].powi(2), wall)
+                    .min(1.0)
+            });
         }
+        let factor = if face.vertical { gradient } else { 1.0 };
+        tint.map(|channel| (channel * mult * factor).min(1.0))
     });
     let lightmapped = context.vertex_colors_are_material_only();
     let colors: [[f32; 3]; 4] = if lightmapped {
@@ -595,10 +646,12 @@ fn emit_face_inner(
             let corner_base = base.get(index).copied().unwrap_or_default();
             shade(
                 corner_base,
-                context
-                    .lighting
-                    .sample(point[0], point[1], point[2])
-                    .plus(context.lighting.global_surface_light(point, face.normal)),
+                context.lighting.sample(point[0], point[1], point[2]).plus(
+                    context.lighting.global_surface_light(
+                        point,
+                        normals.get(index).copied().unwrap_or(face.normal),
+                    ),
+                ),
             )
         })
     };
@@ -624,7 +677,7 @@ fn emit_face_inner(
     for (vertex, albedo) in scratch.iter_mut().zip([a, b, c, a, c, d]) {
         vertex.caustics_albedo = albedo;
     }
-    if smooth {
+    if !matches!(shading, FaceShading::Flat) {
         // `scratch` was cleared above, so these are exactly this quad's six
         // vertices: mark the whole quad for ring-averaged normals.
         for vertex in scratch.iter_mut() {
