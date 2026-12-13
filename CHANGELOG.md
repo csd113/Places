@@ -15,6 +15,11 @@ and linked reports retain historical implementation and validation details.
 
 [Version summary](docs/0.14.0/README.md).
 
+### Character animation
+
+- Refine the Feltling model and rebuild its 64 animations, including walking,
+  carrying and picking up objects.
+
 ### Desktop downloads
 
 - Use Vulkan for the Windows game, editor viewport and compiler reflection
