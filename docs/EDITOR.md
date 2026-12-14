@@ -230,11 +230,27 @@ next to the active value so you can correct it and retry.
 Build Map saves all dirty levels and compiles the selected source to its sibling
 `.placesmap`. One job runs at a time. Save is unavailable during compilation;
 further edits remain in memory. The footer shows a real **current-pass** progress
-bar, current source, lighting variant and stage. The exact completed/total count
-and unit belong to that pass; a full pass bar does not mean the whole bake or
-export is complete. Uncounted stages use an animated track explicitly labelled
-indeterminate. No whole-job percentage or ETA is estimated. Success appears only
-after the compiler confirms publication and exits successfully.
+bar with the source, variant, stage and elapsed job time. For counted work,
+the percentage and completed/total units refer only to the named pass. Check
+the bounce number, probe layer or package stage when the unit changes. At a
+pass boundary the footer shows the finished count. While the compiler has no
+reliable total, the named step stays visible with a moving indicator and elapsed
+time. The editor shows success only after the compiler confirms publication
+and exits successfully.
+
+During a Full GPU bake, the line below the bar identifies the current work
+and area. Amber outlines mark the rooms in submitted batches. Dots show a
+sample of the actual surface or probe positions. Multiple rooms can appear
+together, and the CPU can prepare the next tile while the previous one finishes.
+The guides leave the selection and camera alone. Editing the source, changing
+levels, cancelling or ending the build clears them.
+
+The editor uses a printable room name when the saved room has one. Otherwise
+it shows the room number and, for a single room, its dimensions. Shared edges
+and exterior surfaces can appear as mixed geometry. A sample label means
+that additional areas may be active. **Whole map** is reserved for global
+steps such as packing. **Location unavailable** means there is no reliable
+current region. Short batches can finish between updates.
 
 The scope line distinguishes the selected level (including a stale-row build,
 which keeps other level outputs) from complete-project export, validation and

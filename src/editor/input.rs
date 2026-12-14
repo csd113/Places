@@ -349,8 +349,8 @@ impl App {
                 self.ui_focus = None;
             }
         }
-        if (self.compile.is_some() || self.viewport.local_progress().is_some())
-            && feedback_pointer(event, window, self.viewport.layout(), hits)
+        if let Some(height) = super::ui::feedback_height(self)
+            && feedback_pointer(event, window, self.viewport.layout(), hits, height)
             && !self.owns_frosting_release(event)
         {
             return;
@@ -603,6 +603,7 @@ fn feedback_pointer(
     window: &Window,
     layout: super::layout::Layout,
     hits: &[Hit],
+    height: f32,
 ) -> bool {
     let window_position = match event {
         Event::MouseButtonDown { x, y, .. }
@@ -617,7 +618,7 @@ fn feedback_pointer(
         let [left, _, right, bottom] = layout.bounds;
         point[0] >= left
             && point[0] < right
-            && point[1] >= 30.0_f32.mul_add(-layout.scale, bottom)
+            && point[1] >= height.mul_add(-layout.scale, bottom)
             && point[1] < bottom
             && !hits.iter().any(|hit| hit.contains(point))
     })

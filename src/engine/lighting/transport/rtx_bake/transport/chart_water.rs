@@ -212,6 +212,10 @@ impl ChartWater {
             return Err(error.to_string());
         }
         let _submission = submission.ok_or("GPU water chart classification submission failed")?;
+        let ticket = crate::engine::progress::submitted(
+            crate::engine::progress::BakeStep::Water,
+            tile.iter().map(|receiver| (receiver.position, None)),
+        );
         let data_bytes = bytes::<[f32; 4]>(tile.len());
         let result = map_copies(
             &self.device,
@@ -220,7 +224,10 @@ impl ChartWater {
                 (&self.output, data_bytes),
                 (&self.counters, self.counters.size()),
             ],
-            |mapped| decode(mapped, data_bytes, tile),
+            |mapped| {
+                drop(ticket);
+                decode(mapped, data_bytes, tile)
+            },
         )?;
         if self.failed.load(Ordering::Relaxed) {
             return Err("GPU device failed during chart receiver water preparation".into());

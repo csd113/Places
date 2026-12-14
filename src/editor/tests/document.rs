@@ -124,11 +124,15 @@ fn edits_history_and_reopen_preserve_unknown_data() -> Result<(), String> {
         fs::read(fixture.0.join("places.project.json")).map_err(|error| error.to_string())?;
     let mut document = Document::open(&fixture.0)?;
     let initial = document.raw().clone();
+    let baked = crate::engine::package::hash::sha256_file(&fixture.source("entry"))?;
+    assert!(document.matches_bake("entry", &baked));
+    assert!(!document.matches_bake("second", &baked));
     let mut moved = document.transform(ObjectId::Prop(0))?;
     moved.position = [1.5_f32, 0.0_f32, 1.25_f32];
     moved.yaw_degrees = 90.0_f32;
     moved.size = [1.25_f32; 3];
     document.set_transform(ObjectId::Prop(0), moved)?;
+    assert!(!document.matches_bake("entry", &baked));
     assert!(
         document.is_dirty(),
         "a transform must mark the document dirty"
@@ -139,6 +143,17 @@ fn edits_history_and_reopen_preserve_unknown_data() -> Result<(), String> {
     assert!(document.redo(), "the transform is redoable");
     let changed = document.raw().clone();
     document.save_all()?;
+    assert!(
+        !document.matches_bake("entry", &baked),
+        "saving invalidates the old bake digest"
+    );
+    assert!(
+        document.matches_bake(
+            "entry",
+            &crate::engine::package::hash::sha256_file(&fixture.source("entry"))?
+        ),
+        "a fresh bake can match the new save"
+    );
     assert!(
         !document.is_dirty(),
         "save marks the exact current revision clean"

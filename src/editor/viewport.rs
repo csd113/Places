@@ -1,5 +1,11 @@
 //! The editor's shared-engine viewport and its camera/input policy.
 
+pub(super) struct BakeOverlay<'a> {
+    pub live: &'a crate::map_compiler::activity::Activity,
+    pub level: &'a LevelDef,
+    pub focus: &'a super::focus::Focus,
+}
+
 mod camera;
 mod overlay;
 mod picking;
@@ -743,6 +749,7 @@ impl Viewport {
         audio: &mut crate::engine::audio::AudioSystem,
         workspace: Option<[f32; 4]>,
         grid_floor: Option<f32>,
+        activity: Option<BakeOverlay<'_>>,
     ) -> bool {
         let (width, height) = window.size_in_pixels();
         self.size = DrawableSize::new(width, height);
@@ -789,6 +796,9 @@ impl Viewport {
         }
         for guide in &self.horde_guides {
             guides.horde_spawn(guide);
+        }
+        if let Some(active) = activity.filter(|_| self.document_scene_ready()) {
+            guides.baking(&active);
         }
         if let Some(bounds) = self.selected_bounds() {
             guides.selection(bounds);
