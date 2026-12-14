@@ -6,13 +6,47 @@
 <p align="center"><strong>Take a walk. Stay a while.</strong></p>
 
 Places is an open-source sandbox game engine written in Rust. Build a space in
-the native level editor, walk through it in first person, and invite a friend
+the native level editor, walk through it in first person, and invite friends
 over your local network. Rapier handles physical objects, AI navigation guides
 characters through the world, and sandboxed Luau scripts let you decide what
 happens when someone opens a door or flips a switch.
 
-**0.14.0 is in development.** [Download the 0.13.1 prerelease](https://github.com/csd113/Places/releases/tag/v0.13.1)
-or [build 0.14.0 from source](#build-0140-from-source).
+[Download the 0.14.0 prerelease](https://github.com/csd113/Places/releases/tag/v0.14.0) · [Build from source](#build-0140-from-source)
+
+## Play Places 0.14.0
+
+Download **one** ZIP for your computer. Each includes the player, editor and
+map compiler. Extract it and keep the files together.
+
+| Platform | Download | Launch |
+| --- | --- | --- |
+| Windows x64 | [Windows ZIP](https://github.com/csd113/Places/releases/download/v0.14.0/Places-0.14.0-Windows.zip) | `Places/places.exe` |
+| Apple silicon, macOS 15 or later | [Mac app](https://github.com/csd113/Places/releases/download/v0.14.0/Places-0.14.0-macOS-arm64.zip) | `Places.app` |
+| Apple silicon, macOS 15 or later | [Mac portable ZIP](https://github.com/csd113/Places/releases/download/v0.14.0/Places-0.14.0-macOS-arm64-Portable.zip) | `Places/places` |
+
+The Windows build is unsigned. Both Mac builds are ad-hoc signed and aren’t
+notarized. Your system may block the first launch. The [release page](https://github.com/csd113/Places/releases/tag/v0.14.0)
+includes SHA-256 checksums for the applications and demos.
+
+### Try a demo
+
+Download [both demos in one ZIP](https://github.com/csd113/Places/releases/download/v0.14.0/Places-0.14.0-Demos.zip)
+or choose one map.
+
+- [Dead Shift](https://github.com/csd113/Places/releases/download/v0.14.0/Dead-Shift.placesmap) — Survive waves of zombies with up to four players.
+- [The Long View](https://github.com/csd113/Places/releases/download/v0.14.0/The-Long-View.placesmap) — Explore alone or with one other player.
+
+In Places, choose **Explore → Import file**. Select the unopened demos ZIP or
+a single `.placesmap`, then choose the map in **Explore**. These demos require
+Places 0.14.0.
+
+### Play together on a local network
+
+Windows and Mac players can join the same game. Use 0.14.0 on every computer.
+
+1. The host starts a map, presses **Esc** and chooses **Open Map to Local Multiplayer**.
+2. Guests choose **Explore → Search for Local Games** and select the host.
+3. If the map is missing, choose **Download and join**. Places saves it for the next visit.
 
 ## Videos
 
@@ -49,22 +83,7 @@ https://github.com/user-attachments/assets/9f4c8d0a-1064-4158-bf8e-8af633bfee12
   fit escalators between landings. Wire lights to a wall panel or furnish a
   concourse with signs, benches and kiosks.
 
-See the [0.14.0 overview](docs/0.14.0/README.md) and [full changelog](CHANGELOG.md).
-
-## Install and play 0.13.1
-
-1. On the [0.13.1 downloads page](https://github.com/csd113/Places/releases/tag/v0.13.1),
-   choose Windows x64 or macOS arm64 (Apple silicon, macOS 27.2 or newer).
-   The Mac build is ad-hoc signed and isn’t notarized.
-2. Extract the application ZIP and keep its files together. It includes the
-   player, editor and offline map compiler. The menu works with no maps installed.
-3. Download and extract `Places-0.13.1-Levels.zip` separately. In the player,
-   choose **Explore → Import folder**. Copy the `.placesmap` files you want
-   from the extracted `Maps` folder into the folder that opens. Return to
-   **Explore** and choose **Import levels**. Leave each `.placesmap` intact.
-
-The [illustrated beginner’s guide for 0.13.1](https://github.com/csd113/Places/releases/download/v0.13.1/Beginners_Guide_to_Your_First_Places_Space.pdf)
-walks you through building and playing your first three-room space.
+See the [full changelog](CHANGELOG.md).
 
 ## Build 0.14.0 from source
 
@@ -81,7 +100,7 @@ dependencies for your platform.
   [Windows dependency setup](release/windows-deps.ps1) used in CI.
 
 ```sh
-git clone --branch 0.14.0-dev https://github.com/csd113/Places.git
+git clone --branch v0.14.0 https://github.com/csd113/Places.git
 cd Places
 cargo build --locked --release --workspace --all-features
 ```
@@ -91,7 +110,7 @@ By default, Cargo puts `places`, `places-editor` and `places-map-compiler` in
 in the checkout. If you build outside the checkout, set `PLACES_ASSET_ROOT` to
 the absolute path of that directory.
 
-### Make a map and play together
+## Make a map
 
 1. In `places-editor`, choose **New Map**, enter a name and pick a folder.
    The room starts with a floor, a ceiling and a light. Choose **Wall** and
@@ -101,8 +120,6 @@ the absolute path of that directory.
    **Open Map Folder** to find the `.placesmap` beside the level source.
 3. In `places`, choose **Explore → Import file**, select the `.placesmap`,
    then open the map in **Explore**.
-4. To host, press **Esc** and choose **Open Map to Local Multiplayer**.
-   Guests on the same build choose **Explore → Search for Local Games**.
 
 To share all levels and their editable sources, use **Project/Export →
 Export complete project**. See [saving and building](docs/EDITOR.md#saving-and-building)
