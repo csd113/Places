@@ -9,7 +9,7 @@ on:
         default: false
   # Exercise changes to the release machinery without creating a release/tag.
   push:
-    branches: [0.14.0-dev, main]
+    branches: [0.15.0-dev, main]
     paths:
       - '.github/workflows/release.yml'
       - 'release/**'

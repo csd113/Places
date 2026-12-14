@@ -1403,7 +1403,7 @@ separate from crouch tunnels.
 Five operational fluorescent variants appear in Add Light and use the existing
 Mount/Circuits/Full lighting workflow. Passive prop versions and static utility
 doors are labeled explicitly. The editor viewport is silent; Play owns local
-HVAC playback. See the [kit guide in the source repository](https://github.com/csd113/Places/blob/0.14.0-dev/assets/references/backrooms/phase6/INTEGRATION.md)
+HVAC playback. See the [kit guide in the source repository](https://github.com/csd113/Places/blob/v0.14.0/assets/references/backrooms/phase6/INTEGRATION.md)
 and its non-release showcase for placement, collision and source conventions.
 
 ### Reuse tools: room prefabs, room styles and prop variation (0.13.1)

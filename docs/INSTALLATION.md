@@ -47,18 +47,20 @@ applications do not read the new packed asset storage.
 The local packager still stages both Mac layouts for development and supports
 `--bin-dir` for release binaries built into a separate Cargo target directory.
 
-Extract the levels ZIP separately. Import any `Maps/*.placesmap` through Explore,
-`places --import <package>`, or the writable `levels/` directory shown by
-`places --paths`. Do not extract individual `.placesmap` files. These are complete
+For [0.14.0](https://github.com/csd113/Places/releases/tag/v0.14.0), choose
+**Explore → Import file** and select `Places-0.14.0-Demos.zip` or either
+individual demo, Dead Shift or The Long View. The same files work with
+`places --import <package>`. Leave the ZIP and `.placesmap` files intact.
+The individual maps are complete
 editable project packages: compiler `import-project <package> --out <new-folder>`
 recovers their authoring sources. Shared textures, models and audio stay with
 the app and are not duplicated in the levels download.
 
-The current 0.14.0 gameplay inventory in `release/release-projects.json` contains
+The separate collection inventory in `release/release-projects.json` contains
 three packages, 16 member maps and 32 Static/Full variants. It includes the
 nine-member Quiet Collection, all four Beam chapters and the three-member Long
 Way Home. Backrooms and five other retired projects retain their complete
-editable content in the [tracked archive](https://github.com/csd113/Places/blob/0.14.0-dev/maps/archive/projects/README.md).
+editable content in the [tracked archive](https://github.com/csd113/Places/blob/v0.14.0/maps/archive/projects/README.md).
 The inventory excludes archived projects, development gyms, labs and fixtures.
 Existing user imports and published 0.13.0 downloads remain available.
 The application-owned menu is separate from this gameplay inventory.
@@ -328,7 +330,7 @@ destination has a physical return door. The former eight standalone environment
 packages are retired; [the retirement inventory](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/reports/release-0.12.0.md#environment-collection-0120-retirement)
 records their exact IDs. It Only Exists in the Beam and The Long Way Home remain
 separate active optional project packages. The Backrooms and the other retired
-projects are preserved in the [project archive](https://github.com/csd113/Places/blob/0.14.0-dev/maps/archive/projects/README.md).
+projects are preserved in the [project archive](https://github.com/csd113/Places/blob/v0.14.0/maps/archive/projects/README.md).
 
 Import an existing collection package using the matching player and resources:
 

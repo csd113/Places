@@ -11,8 +11,8 @@ over your local network. Rapier handles physical objects, AI navigation guides
 characters through the world, and sandboxed Luau scripts let you decide what
 happens when someone opens a door or flips a switch.
 
-**0.14.0 is in development.** [Download the 0.13.1 prerelease](https://github.com/csd113/Places/releases/tag/v0.13.1)
-or [build 0.14.0 from source](#build-0140-from-source).
+[Download Places 0.14.0 and both demos](https://github.com/csd113/Places/releases/tag/v0.14.0)
+or [build the 0.15.0 development version](#build-0150-from-source).
 
 ## Videos
 
@@ -51,24 +51,22 @@ https://github.com/user-attachments/assets/9f4c8d0a-1064-4158-bf8e-8af633bfee12
 
 See the [0.14.0 overview](docs/0.14.0/README.md) and [full changelog](CHANGELOG.md).
 
-## Install and play 0.13.1
+## Install and play 0.14.0
 
-1. On the [0.13.1 downloads page](https://github.com/csd113/Places/releases/tag/v0.13.1),
-   choose Windows x64 or macOS arm64 (Apple silicon, macOS 27.2 or newer).
-   The Mac build is ad-hoc signed and isn’t notarized.
-2. Extract the application ZIP and keep its files together. It includes the
-   player, editor and offline map compiler. The menu works with no maps installed.
-3. Download and extract `Places-0.13.1-Levels.zip` separately. In the player,
-   choose **Explore → Import folder**. Copy the `.placesmap` files you want
-   from the extracted `Maps` folder into the folder that opens. Return to
-   **Explore** and choose **Import levels**. Leave each `.placesmap` intact.
+1. On the [prerelease page](https://github.com/csd113/Places/releases/tag/v0.14.0),
+   download the Windows x64 ZIP or one Apple silicon ZIP (app or portable).
+   Windows builds are unsigned. Mac builds are ad-hoc signed and aren’t notarized.
+2. Extract the application ZIP and keep its files together.
+3. Download [both demos](https://github.com/csd113/Places/releases/download/v0.14.0/Places-0.14.0-Demos.zip).
+   In Places, choose **Explore → Import file** and select the ZIP as is.
+   Choose **Dead Shift** for up to four players or **The Long View** for two.
 
 The [illustrated beginner’s guide for 0.13.1](https://github.com/csd113/Places/releases/download/v0.13.1/Beginners_Guide_to_Your_First_Places_Space.pdf)
 walks you through building and playing your first three-room space.
 
-## Build 0.14.0 from source
+## Build 0.15.0 from source
 
-The 0.14.0 desktop builds target macOS arm64 (Metal) and Windows x64 (Vulkan).
+Desktop builds target macOS arm64 (Metal) and Windows x64 (Vulkan).
 Ordinary play on Windows does not require ray queries. The repository pins
 [Rust 1.100.1](rust-toolchain.toml). Install Git, rustup and the native
 dependencies for your platform.
@@ -81,7 +79,7 @@ dependencies for your platform.
   [Windows dependency setup](release/windows-deps.ps1) used in CI.
 
 ```sh
-git clone --branch 0.14.0-dev https://github.com/csd113/Places.git
+git clone --branch 0.15.0-dev https://github.com/csd113/Places.git
 cd Places
 cargo build --locked --release --workspace --all-features
 ```
@@ -110,7 +108,7 @@ for lighting options and [installation](docs/INSTALLATION.md) for import paths.
 
 ## Controls
 
-These are the 0.14.0 defaults. Change gameplay bindings in **Settings → Controls**.
+Change the default gameplay bindings in **Settings → Controls**.
 
 | Action | Default |
 | --- | --- |
