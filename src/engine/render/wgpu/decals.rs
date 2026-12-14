@@ -1,24 +1,13 @@
-//! Decals: the reference's local surface markings.
+//! GPU upload and drawing for local surface markings.
 //!
-//! The OpenGL reference draws decals as the last scene pass: static
-//! `SurfaceKind::Decal` ranges through a second program
-//! (`DECAL_FRAGMENT_SHADER_SRC`) that is the shared world vertex stage plus an
-//! alpha-tested texture multiply, with `glPolygonOffset(-1.0, -4.0)` pulling
-//! each marking towards the camera, depth writes on and no blending. This
-//! module owns the wgpu half of that contract:
+//! [`MeshPacker`] splits decal ranges into 16-bit-indexable chunks. Sheet zero
+//! holds the built-in atlas, followed by the [`decal_external_sheet_ids`] in
+//! first-use order. Each sheet has a CPU mip chain and shares the repeating
+//! world samplers so the player can change filtering at draw time.
 //!
-//! * the level's decal ranges packed into 16-bit-indexable buffer pairs, one
-//!   draw record per packed range (the neutral [`MeshPacker`] may split a range
-//!   across chunks, exactly like the world upload);
-//! * one GPU texture per decal sheet: the generated 256x256 atlas from
-//!   [`generate_decal_atlas`], then one texture per external PNG sheet in
-//!   [`decal_external_sheet_ids`] order, each with a CPU mip chain and the
-//!   reference's REPEAT world-sheet policy, and one bind group per filtering
-//!   level so the player's setting chooses the sampler at encode time;
-//! * the [`DecalPipeline`]: the reference's decal program, `LessEqual` depth
-//!   with writes on, [`DECAL_DEPTH_BIAS`], no culling and no blending;
-//! * [`WgpuDecals::encode`], one draw per range surviving the frame's frustum
-//!   test, submitted between opaque geometry and transparency, never in emission.
+//! [`WgpuDecals::encode`] draws cutouts with depth writes enabled, then
+//! blended decals back to front without depth writes. Both passes use
+//! [`DECAL_DEPTH_BIAS`] between opaque geometry and shared transparency.
 //!
 //! Authored colour uploads as sRGB [`DECAL_SHEET_FORMAT`], so sampling decodes
 //! it before linear shading. Quality reduction and the CPU mip chain both
@@ -33,17 +22,16 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::surface::DEPTH_FORMAT;
-use super::texture::{TextureCache, TextureFiltering};
+use super::texture::{TextureCache, TextureFiltering, mip_level_count, row_bytes};
 use super::world::{
     CameraUniform, WORLD_VERTEX_STRIDE, WorldFrame, WorldVertex, world_vertex_layout,
 };
 use crate::engine::assets::AssetCatalog;
 use crate::engine::level::LevelDef;
-use crate::engine::materials::RawImage;
+use crate::engine::materials::{BuiltinImage, RawImage};
 use crate::engine::quality::{QualityLevel, TextureClass, fit_image};
 use crate::engine::render::common::decals::{
-    DECAL_ATLAS_SIZE, DECAL_EXTERNAL_BASE, decal_blend_sheets, decal_external_sheet_ids,
-    decal_sheet_is_blend, generate_decal_atlas,
+    DECAL_EXTERNAL_BASE, decal_blend_sheets, decal_external_sheet_ids, decal_sheet_is_blend,
 };
 use crate::engine::render::common::mesh::{LevelMesh, MaterialIndex, SurfaceKind, Vertex};
 use crate::engine::render::common::{MeshChunk, MeshPacker};
@@ -152,8 +140,7 @@ struct DecalChunk {
 ///
 /// Holds the chunk plus the index range, the range's cull bounds and its sheet.
 /// The sheet is the neutral key's material, which for a decal is the sheet index
-/// ([`crate::engine::render::common::decal_sheet_index`]): the generated atlas or one
-/// external PNG.
+/// ([`crate::engine::render::common::decal_sheet_index`]) for the atlas or an external sheet.
 struct DecalDraw {
     /// Which [`DecalChunk`] the range lives in.
     chunk: usize,
@@ -187,9 +174,9 @@ pub struct DecalGpuStats {
     pub vertex_bytes: usize,
     /// Bytes resident in decal index buffers.
     pub index_bytes: usize,
-    /// Decal sheets uploaded (the generated atlas included).
+    /// Decal sheets uploaded, including the built-in atlas.
     pub sheets: usize,
-    /// External PNG sheets among them.
+    /// External sheets among them.
     pub external_sheets: usize,
     /// Sheets uploaded as the magenta/black diagnostic.
     pub diagnostic_sheets: usize,
@@ -733,9 +720,9 @@ pub struct DecalUploadInputs<'a> {
     pub mesh: &'a LevelMesh,
     /// The loaded level, for its decal ids and first-use order.
     pub level: &'a LevelDef,
-    /// The catalog that resolves an external decal id to its PNG.
+    /// The catalog that resolves an external decal id to its image.
     pub catalog: &'a AssetCatalog,
-    /// The asset root the external PNGs are read from.
+    /// The asset root for external sheets.
     pub asset_root: Option<&'a Path>,
 }
 
@@ -749,7 +736,7 @@ pub struct WgpuDecals {
     cutout_order: Vec<usize>,
     blend_order: std::cell::RefCell<Vec<usize>>,
     sheets: Vec<DecalSheet>,
-    /// How many external sheets follow the generated atlas.
+    /// How many external sheets follow the built-in atlas.
     external_sheets: usize,
     stats: DecalGpuStats,
 }
@@ -757,13 +744,7 @@ pub struct WgpuDecals {
 impl WgpuDecals {
     /// Packs the level's decal ranges and uploads every sheet they sample.
     ///
-    /// Sheet 0 is the generated atlas ([`generate_decal_atlas`], always
-    /// resident); each external id the level places follows in
-    /// [`decal_external_sheet_ids`] order and is decoded through the same
-    /// catalog lookup the texture pipeline uses. A sheet that cannot resolve
-    /// draws the same magenta/black diagnostic the reference draws and reports
-    /// the same one-line warning; the mapping keeps its place either way, so a
-    /// later sheet's index never shifts.
+    /// A missing sheet keeps its index and displays the diagnostic texture.
     #[must_use]
     pub fn upload(
         device: &wgpu::Device,
@@ -1010,13 +991,13 @@ fn upload_chunk(device: &wgpu::Device, queue: &wgpu::Queue, chunk: &MeshChunk) -
 /// What one sheet upload produced.
 struct UploadedSheets {
     sheets: Vec<DecalSheet>,
-    /// External sheets that follow the generated atlas.
+    /// External sheets that follow the built-in atlas.
     external: usize,
     /// Sheets that fell back to the diagnostic image.
     diagnostics: usize,
 }
 
-/// Uploads the generated atlas plus every external sheet the level places.
+/// Uploads the built-in atlas plus every external sheet the level places.
 ///
 /// The whole lookup mirrors the reference's `load_decal_sheets`: the same
 /// [`decal_external_sheet_ids`] order, the same `resolve_decal_sheet` catalog
@@ -1032,11 +1013,7 @@ fn upload_sheets(
     level: QualityLevel,
 ) -> UploadedSheets {
     let mut sheets: Vec<DecalSheet> = Vec::new();
-    // The generated atlas is a fixed 256x256 sheet and always resident, exactly
-    // as the reference creates it at startup; it is under every level's
-    // `DecalSheet` budget by contract.
-    let atlas_size = u32::try_from(DECAL_ATLAS_SIZE).unwrap_or(0);
-    let atlas = RawImage::new(atlas_size, atlas_size, generate_decal_atlas());
+    let atlas = BuiltinImage::DecalAtlas.decode();
     sheets.push(upload_sheet(device, queue, sheet_layout, textures, &atlas));
 
     let ids = decal_external_sheet_ids(inputs.level, inputs.catalog);
@@ -1082,7 +1059,7 @@ fn upload_sheets(
     }
 }
 
-/// Uploads one sheet with a CPU mip chain and both filtering bind groups.
+/// Uploads one sheet with a CPU mip chain and a bind group per filtering level.
 ///
 /// The mip chain uses the same coverage-weighted linear-light colour filter as
 /// the texture cache, stopping at 1x1.
@@ -1095,7 +1072,7 @@ fn upload_sheet(
 ) -> DecalSheet {
     let width = image.width.max(1);
     let height = image.height.max(1);
-    let mip_levels = mip_levels(width, height);
+    let mip_levels = mip_level_count(width, height);
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("places-wgpu-decal-sheet"),
         size: wgpu::Extent3d {
@@ -1180,7 +1157,7 @@ fn create_sheet_bind_group(
 ///
 /// The reference's `decal_sheet_texture` mapping: an index below
 /// [`DECAL_EXTERNAL_BASE`] (and any stale index the level no longer has a sheet
-/// for, including the empty-material sentinel) addresses the generated atlas at
+/// for, including the empty-material sentinel) addresses the built-in atlas at
 /// slot 0; otherwise the index addresses the external sheet at that offset.
 fn sheet_slot_for(material: MaterialIndex, external: usize) -> usize {
     let index = material;
@@ -1193,15 +1170,6 @@ fn sheet_slot_for(material: MaterialIndex, external: usize) -> usize {
     } else {
         0
     }
-}
-
-/// Mip levels a full chain of this image holds; the same rule as `texture.rs`.
-const fn mip_levels(width: u32, height: u32) -> u32 {
-    let longest = if width > height { width } else { height };
-    if longest == 0 {
-        return 1;
-    }
-    u32::BITS.saturating_sub(longest.leading_zeros())
 }
 
 /// Bytes one RGBA8 level of these dimensions occupies.
@@ -1218,8 +1186,7 @@ fn level_bytes(width: u32, height: u32) -> usize {
 ///
 /// `Queue::write_texture` accepts tightly packed rows, so no 256-byte row
 /// padding is applied. An image with a zero edge cannot describe a copy and is
-/// skipped (no caller produces one; every sheet is a generated, decoded or
-/// diagnostic image with both edges non-zero).
+/// skipped.
 fn write_mip(queue: &wgpu::Queue, texture: &wgpu::Texture, level: u32, image: &RawImage) {
     if image.width == 0 || image.height == 0 {
         return;
@@ -1234,7 +1201,7 @@ fn write_mip(queue: &wgpu::Queue, texture: &wgpu::Texture, level: u32, image: &R
         &image.rgba,
         wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(image.width.saturating_mul(4)),
+            bytes_per_row: Some(row_bytes(image.width)),
             rows_per_image: Some(image.height),
         },
         wgpu::Extent3d {

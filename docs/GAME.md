@@ -113,18 +113,74 @@ performance preferences.
 
 ## LAN play
 
-A local session is a host and one guest on the same network. The host opens a
-map for discovery, and the guest either matches an installed package or receives
-an exact download. The host owns the shared world state; each client owns its
-local player, input, audio and renderer settings.
+A Horde host can accept up to three guests on the same network. Other local
+maps support one guest. Each guest matches an installed package or accepts
+an exact download. The host owns the shared world and every Horde player's
+gameplay state. Clients own input, audio and renderer settings.
+
+Each connection has its own session worker, visit, input sequence, pose
+history and reliable response queue. The host assigns connection identities.
+A guest can only move or abandon props leased to that connection. Other
+observers receive host-driven replicas. A departure reclaims that guest's
+leases and leaves the other visits and the shared run intact.
+
+All computers need matching LAN builds. Discovery revision 8 advertises
+available Horde seats. Session revision 10 adds other guest poses and robot
+ammunition and ragdoll poses to the recipient's Horde scene. A connected player who quits sends Leave
+after any partially written frame. Cancelling an unfinished join stops it
+without entering gameplay.
+
+The guest checks the offered member, length and SHA-256 before reusing a
+local package. A download requires consent. The host sends bounded 64 KiB
+data frames and a finish marker. Each positive data read or write renews
+the ten-second idle limit within a 600-second stream deadline. Socket
+readiness alone cannot extend it. Control frames retain fixed deadlines.
+
+Download progress counts bytes written to staging. Verification checks the
+stream digest, the staged file and the selected map before publication.
+An existing destination is never overwritten. If a conflicting saved copy
+blocks installation, turn off **Keep downloaded maps** and rejoin to use a
+session copy. After download the host allows up to 180 seconds to receive
+`Preparing`, then up to 180 seconds for `Ready` with the agreed digest and
+member. Reuse skips the download and proceeds directly to preparation.
+
+For linked travel, each side checks the settled member and its links against
+the agreed package revision in the background. A pending request gets one
+fresh check after 15 seconds without a completed archive operation. A second
+stall, a verification error or 60 seconds total ends the session with an
+error. Leaving cancels outstanding checks. Results belong to one visit only.
 
 Guest interaction prompts acknowledge a queued request. Only the host can
 grant a pickup or change the shared state. A failed pickup leaves the guest's
 hands free. On release, the game samples the prop without waiting for the next
 100 ms motion update. The host publishes ownership changes ahead of ordinary
 motion and reserves space for changed lights in each batch.
+When a group resets, the host takes back only its affected props and advances
+their versions. Old pickup and movement requests can no longer move them.
+
+A host-approved guest interaction can display an authored message on that
+guest's screen. Pending messages expire with the visit. The interaction
+cannot change the host's player, checkpoint, level or run outcome. Linked
+elevators and regrouping use their own travel checks.
 
 The game samples level scenes every 50 ms and Horde scenes every 67 ms.
+On Horde maps, the guest submits an aimed purchase request. The host checks
+the current target and the buyer's balance. Maps with paid doors include
+door motion and lock state in each Horde scene, including the first one
+after joining. The guest verifies the quota for the host's round against
+the [map's rules](ENGINE.md#zombie-horde-progression). During a configured
+break, the host publishes the completed quota until the next round begins.
+All HUDs show **INTERMISSION** from that same state. Guests never run
+a separate wave timer. While guests are connected, purchasing a door
+continues its motion even if the host is down or has opened the pause
+menu. A living host continues to recover health during that menu.
+
+Each client samples the window climb at the host's phase. A fallen actor
+keeps its identity and receives a physical pose from the host. If joint
+data exceeds the 96 KiB Horde frame budget, the host first sends rigid
+downed poses for zombie bodies, then for robot bodies if needed. Neither
+fallback changes the host's simulation or the recipient's inventory.
+
 An interaction can bring the next snapshot forward at most once per 200 ms.
 The [session worker](../src/game/multiplayer/active.rs) forwards the newest
 complete scene and accounts for the 33 ms pose interval when waiting for

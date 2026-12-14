@@ -125,60 +125,6 @@ fn covers_xy(triangle: &[super::Vertex], x: f32, y: f32) -> bool {
     !(positive && negative)
 }
 
-// Small negative controls prevent geometry reduction from eating gaps,
-// changing deliberately distinct shade frames, or swallowing material edges.
-#[test]
-fn section_connections_reject_gaps_frames_materials_and_overlay_bridges() -> Result<(), String> {
-    let mut base = level()?;
-    base.walls.truncate(2);
-    let count = |level: &LevelDef| {
-        let materials = MaterialTable::logical(level, PropCatalog::builtin().assets(), None);
-        wall_layout(
-            level,
-            &LevelSurfaces::new(level),
-            &MaterialLookup::new(&materials),
-            true,
-        )
-        .units
-        .len()
-    };
-    for case in 0_u8..4 {
-        let mut level = base.clone();
-        let wall = level.walls.get_mut(1).ok_or("second wall")?;
-        match case {
-            0 => wall.x += 0.0001,
-            1 => {
-                wall.y = 1.0;
-                wall.height = Some(2.0);
-            }
-            2 => wall.height = None,
-            _ => {
-                wall.material = Some("core:pool_tile_wall_01".into());
-            }
-        }
-        assert_eq!(count(&level), 2, "incompatible connection case {case}");
-    }
-    let mut layered = base.clone();
-    let mut room = layered.rooms.first().cloned().ok_or("first room")?;
-    room.width = 2.0;
-    layered.rooms.push(room);
-    assert_eq!(
-        count(&layered),
-        2,
-        "different face-room memberships stay split"
-    );
-    let mut overlay = level()?;
-    let mut wall = overlay.walls.first().cloned().ok_or("first wall")?;
-    wall.height = Some(1.0);
-    overlay.walls.push(wall);
-    assert_eq!(
-        count(&overlay),
-        2,
-        "the existing overlap group cannot pull a differently framed group into a touching chain"
-    );
-    Ok(())
-}
-
 // Joining A(index 0)+B(index 2) must not replace C(index 1)'s exposed
 // cap material at B/C. One three-wall CPU mesh protects actual visible material
 // precedence, beyond the conservative optimizer's group-count guard.

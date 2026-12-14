@@ -129,7 +129,16 @@ pub(in super::super::super) fn solve(
         applied.active_probes,
         cancel,
         layer,
-    )?;
+    )
+    .map_err(|(error, mismatch)| {
+        if mismatch {
+            match missing_probes(&compute, activation, scene, lattice, schedule, layer) {
+                Ok(missing) => report.coverage_failure = Some(Box::new(missing)),
+                Err(detail) => return format!("{error}; location data unavailable ({detail})"),
+            }
+        }
+        format!("{layer} probes: {error}")
+    })?;
     crate::engine::progress::stage(format!("Checking {layer} probe coverage"));
     stats.dispatch_ms = elapsed_ms(start_dispatch);
     if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
@@ -185,6 +194,45 @@ fn probe_inputs(
     Ok((receivers, lights))
 }
 
+// Probe output is normally compressed on device. Only a failed counter
+// check needs uncompressed write markers, never the full receiver field.
+fn missing_probes(
+    compute: &Compute,
+    activation: &wgpu::Buffer,
+    scene: &TransportScene,
+    lattice: ProbeLattice,
+    schedule: ProbeSchedule,
+    layer: &str,
+) -> Result<super::super::CoverageFailure, String> {
+    let flags = compute.download::<[f32; 4]>(activation)?;
+    let lights = compute.download::<GpuLight>(&compute.total)?;
+    let mut missing = super::super::CoverageFailure::default();
+    let span = usize::try_from(schedule.batch_size).map_err(|e| e.to_string())?;
+    for (index, (flag, light)) in flags.iter().zip(&lights).enumerate() {
+        if flag[3] > 0.0 && light.surface[3].to_bits() == 0 {
+            let batch = index.checked_div(span).unwrap_or_default();
+            let first = batch.saturating_mul(span);
+            let room = scene
+                .probe_phase_rooms()
+                .and_then(|rows| rows.get(index))
+                .and_then(|r| r.checked_sub(1))
+                .and_then(|i| usize::try_from(i).ok());
+            missing.missing(super::super::MissingSample {
+                pass: format!("{layer} probe"),
+                index,
+                batch,
+                first,
+                end: first.saturating_add(span).min(lattice.count()),
+                position: lattice.position(index),
+                room,
+                surface: None,
+                triangle: None,
+            });
+        }
+    }
+    Ok(missing)
+}
+
 impl<'a> ProbeSchedule<'a> {
     fn new(
         scene: &'a TransportScene,
@@ -229,13 +277,23 @@ fn trace_probes(
     active: usize,
     cancel: Option<&AtomicBool>,
     layer: &str,
-) -> Result<[u32; 9], String> {
+) -> Result<[u32; 9], (String, bool)> {
+    let mut mismatch = false;
     let work = crate::engine::progress::Work::start(
         &format!("Tracing {layer} irradiance probes"),
         usize::try_from(schedule.count.div_ceil(schedule.batch_size)).unwrap_or(usize::MAX),
         "batches",
     );
-    let counters = dispatch_probes(compute, params, schedule, active, cancel, &work)?;
+    let counters = dispatch_probes(
+        compute,
+        params,
+        schedule,
+        active,
+        cancel,
+        &work,
+        &mut mismatch,
+    )
+    .map_err(|error| (error, mismatch))?;
     work.finish();
     Ok(counters)
 }
@@ -247,6 +305,7 @@ fn dispatch_probes(
     active_probes: usize,
     cancel: Option<&AtomicBool>,
     work: &crate::engine::progress::Work,
+    mismatch: &mut bool,
 ) -> Result<[u32; 9], String> {
     let expected_rays = u64::try_from(active_probes)
         .unwrap_or(u64::MAX)
@@ -301,6 +360,7 @@ fn dispatch_probes(
             traced.saturating_sub(completed_rays),
         ));
         if traced < completed_rays || traced > expected_rays {
+            *mismatch = true;
             return Err(format!(
                 "RTX probe batch coverage mismatch: batch={batch} first={start} rows={rows} traced={traced} completed={completed_rays} expected={expected_rays}"
             ));
@@ -310,9 +370,10 @@ fn dispatch_probes(
         last_batch = Some((batch, start, rows));
     }
     if completed_rays != expected_rays {
+        *mismatch = true;
         let (batch, first, rows) = last_batch.unwrap_or((0, 0, 0));
         return Err(format!(
-            "RTX probe coverage incomplete after dispatch: batch={batch} first={first} rows={rows} traced={completed_rays} expected={expected_rays}"
+            "probe coverage incomplete: traced={completed_rays} expected={expected_rays}; last submitted batch={batch} first={first} rows={rows} (not necessarily missing)"
         ));
     }
     Ok(counters)

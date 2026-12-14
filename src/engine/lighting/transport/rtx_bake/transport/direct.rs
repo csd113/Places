@@ -190,6 +190,7 @@ impl DirectTransport {
         stride: usize,
         stats: &mut DirectReport,
         on_submit: impl FnOnce() -> Option<Arc<crate::engine::progress::Batch>>,
+        missing: impl FnOnce(usize),
     ) -> Result<Vec<DirectReceiver>, String> {
         if std::env::var("PLACES_BAKE_RTX_TEST_FAILURE").as_deref() == Ok("dispatch") {
             return Err("injected RTX direct dispatch failure".into());
@@ -264,7 +265,7 @@ impl DirectTransport {
             light_bytes.saturating_add(metric_bytes),
             |mapped| {
                 drop(ticket);
-                unpack_rows(mapped, light_bytes, rows)
+                unpack_rows(mapped, light_bytes, rows, missing)
             },
         )?;
         stats.wait_decode_ms += super::elapsed_ms(readback);
@@ -283,6 +284,7 @@ fn unpack_rows(
     mapped: &[u8],
     light_bytes: u64,
     rows: &[Vec<FootprintGeometry>],
+    missing: impl FnOnce(usize),
 ) -> Result<Vec<DirectReceiver>, String> {
     let split = usize::try_from(light_bytes).map_err(|error| error.to_string())?;
     let (light_bytes_mapped, metric_bytes_mapped) = mapped
@@ -295,6 +297,7 @@ fn unpack_rows(
     if light.len() != rows.len() || metrics.len() != rows.len() {
         return Err("RTX direct result has incomplete rows".into());
     }
+    let mut record = Some(missing);
     light
         .iter()
         .zip(metrics)
@@ -303,11 +306,14 @@ fn unpack_rows(
         .map(
             |(row_index, ((packed_light, [edge, rays, fine_rect_rays, water_taps]), row))| {
                 if water_taps & COMPLETED_ROW == 0 {
-                    return Err(format!("GPU direct stencil did not complete row {row_index} of {}", rows.len()));
+                    if let Some(callback) = record.take() { callback(row_index); }
+                    let completed = metrics.iter().filter(|entry| entry[3] & COMPLETED_ROW != 0).count();
+                    return Err(format!("GPU direct stencil missing local row {row_index}: completed={completed} expected={}", rows.len()));
                 }
                 let actual_water_taps = usize::try_from(water_taps & !COMPLETED_ROW)
                     .map_err(|error| error.to_string())?;
                 if actual_water_taps != row.len() {
+                    if let Some(callback) = record.take() { callback(row_index); }
                     return Err(format!("GPU direct stencil row {row_index} used {actual_water_taps} taps, expected {}", row.len()));
                 }
                 Ok(DirectReceiver {

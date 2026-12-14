@@ -93,7 +93,7 @@ impl Command {
                 member: _,
                 epoch: _,
                 frame,
-            } if frame.is_snapshot_or_delta()
+            } if frame.is_bulk()
         )
     }
 }
@@ -652,6 +652,7 @@ impl Worker {
         };
         offer.validate()?;
         connection.set_phase("lookup");
+        let started = Instant::now();
         let Some(package) = self.guest_package(&mut connection, &offer, levels)? else {
             return Ok(EndReason::LocalLeave);
         };
@@ -660,6 +661,12 @@ impl Worker {
         let _archive = map.revision.hold(&map.entry.path, &map.entry.id)?;
         connection.set_phase("preparation");
         connection.send(&Control::Preparing)?;
+        let preparing = Instant::now();
+        crate::engine::logging::info(format!(
+            "[multiplayer] role=Guest phase=preparation package_ready_ms={} bytes={}",
+            started.elapsed().as_millis(),
+            offer.bytes
+        ));
         self.emit(SessionEvent::Package(Box::new(package)))?;
         match self.wait_command(&mut connection, PREPARE_TIMEOUT)? {
             Some(Command::Ready) => {}
@@ -670,6 +677,10 @@ impl Worker {
             digest: offer.digest,
             member: offer.member,
         })?;
+        crate::engine::logging::info(format!(
+            "[multiplayer] role=Guest phase=preparation ready_ms={}",
+            preparing.elapsed().as_millis()
+        ));
         connection.set_phase("handshake");
         self.emit(SessionEvent::Connected(read_host_profile(
             &mut connection,
@@ -687,6 +698,11 @@ impl Worker {
     ) -> Result<Option<ReadyPackage>, String> {
         let local = package::find_local(offer, levels)?;
         if let Some(package) = local.ready {
+            crate::engine::logging::info(format!(
+                "[multiplayer] role=Guest phase=lookup reused={} sha256={}",
+                offer.bytes,
+                crate::engine::package::hash::digest_hex(&offer.digest)
+            ));
             return Ok(Some(package));
         }
         self.emit(SessionEvent::Consent(offer.clone()))?;
@@ -699,7 +715,9 @@ impl Worker {
         if retention == DownloadRetention::Keep
             && let Some(error) = local.retained_error
         {
-            return Err(format!("Could not keep the multiplayer map. {error}"));
+            return Err(format!(
+                "Could not keep the multiplayer map. {error} Turn off Keep downloaded maps in Multiplayer settings and rejoin for a session-only copy."
+            ));
         }
         resources::checkpoint()?;
         connection.set_phase("transfer");

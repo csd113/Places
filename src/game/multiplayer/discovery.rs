@@ -170,7 +170,7 @@ impl Host {
         self.game.availability = availability;
         self.game.here = here;
         self.poll_probes(now)?;
-        self.poll_incoming(now, availability == Availability::Open)
+        self.poll_incoming(now, availability.accepts_guest())
     }
 
     fn poll_probes(&self, now: Instant) -> io::Result<()> {
@@ -179,7 +179,7 @@ impl Host {
             match self.probes.recv_from(&mut packet) {
                 Ok((PACKET_BYTES, SocketAddr::V4(source))) if is_lan(*source.ip()) => {
                     if let Some(probe) = packet.get(..PACKET_BYTES).and_then(decode_probe) {
-                        let invitation = if self.game.availability == Availability::Open {
+                        let invitation = if self.game.availability.accepts_guest() {
                             Some(
                                 self.tickets
                                     .lock()

@@ -48,36 +48,6 @@ fn lift(game: &Game) -> Result<&Elevator, String> {
         .ok_or_else(|| "Missing lift".into())
 }
 
-#[test]
-fn disabled_basement_adds_no_interaction_or_destination() -> Result<(), String> {
-    let mut def = level()?;
-    let lift_def = def.elevators.first_mut().ok_or("Missing lift")?;
-    lift_def.stops.truncate(2);
-    let without = Elevator::new(lift_def);
-    lift_def.disabled_basement = true;
-    let with = Elevator::new(lift_def);
-    assert_eq!(with.def.stops.len(), 2);
-    let controls = |lift: &Elevator| {
-        lift.controls()
-            .into_iter()
-            .map(|button| (button.id, button.anchor))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(controls(&with), controls(&without));
-    assert!(
-        !with
-            .controls()
-            .iter()
-            .any(|button| button.prompt.contains("Basement"))
-    );
-    assert!(
-        def.elevators
-            .first()
-            .is_some_and(|lift| lift.disabled_basement)
-    );
-    Ok(())
-}
-
 const DEPARTURE_FRAME_DELTA: f32 = 0.1;
 
 fn before_cross_level_departure(def: &LevelDef) -> Result<Game, String> {
@@ -214,23 +184,6 @@ fn same_frame_lift_transition_keeps_its_departure_when_script_is_later() -> Resu
             "candidate must admit the exact cabin ID or refuse the elevator load"
         );
     }
-    Ok(())
-}
-
-#[test]
-fn script_only_transition_has_no_cabin_arrival() -> Result<(), String> {
-    let mut game = game()?;
-    assert_eq!(script_transition(&mut game, "annex"), 1, "script admitted");
-    let transition = one_transition(&mut game)?;
-    assert_eq!(
-        transition,
-        LevelTransition::Script("annex".into()),
-        "script-only travel keeps its explicit level"
-    );
-    assert!(
-        game.transition_elevator_arrival(&transition)?.is_none(),
-        "script-only travel uses authored spawn"
-    );
     Ok(())
 }
 

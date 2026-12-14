@@ -276,8 +276,19 @@ level's current validity while the same project is open. The last successful bui
 last failed build are recorded separately under the Places user-data
 `diagnostics/` folder in `editor-build-success.json` and
 `editor-build-failure.json`. They include the launch selection and last
-observed progress. The compiler's failure message identifies the cause and
-available device details. The receipts are local and do not go into the map.
+observed progress, the reported failure and available device details. The
+receipts stay local.
+
+For a GPU coverage failure, open **Error details**. When individual writes
+can be checked, up to six **Focus** rows show world coordinates in metres,
+the pass and sample number, and any known room or transport triangle. Select
+a row to frame the point and highlight its surface. A unique matching pick
+surface selects the object. An active probe can select its room. With no
+reliable match the marker alone identifies the location. A highlighted light
+housing is an affected surface. It does not establish the cause of the failure.
+A batch without per-row evidence has no focus action. For a project export,
+open the indicated level and wait for its saved scene to load. A changed
+level invalidates these references. Rebuild to check the new revision.
 
 A selected-level output with project transitions is a prepared member, not a
 standalone runnable distribution. Validate/play it in the complete project through
@@ -499,17 +510,50 @@ switch** to select an existing unassigned Wall Light Switch. Select **Ammo**,
 under **Game Modes > Tools**. Disabling Horde clears its reward assignments.
 Undo restores the assignments and mode settings.
 
-Aim at a switch to see its price and press **Interact** to buy. Ammo refills
-the reserve to one spare magazine. Healing restores missing health. A friendly
+Aim at a switch to see its price and press **Interact** to buy. Each ammo
+purchase adds up to ten spare rounds for the buyer, leaving the loaded
+magazine unchanged. The starter load is ten loaded and ten spare. A full
+120-round reserve refuses another purchase without charging the player.
+Healing restores missing health. A friendly
 robot spawns in clear space near the buyer and helps fight zombies. The game
 charges only for rewards it can deliver, and a second robot purchase is refused
-while the current robot lives.
+while the current robot lives. It starts with 100 rounds and falls when it runs
+out, dies from damage or reaches 120 seconds. Its body stays for 60 seconds
+from ragdoll activation, including after a replacement purchase. Use the
+packaged game to check ragdoll behavior.
 
 Open **Local Multiplayer** from the pause menu to host the current Horde map
-for one other player. Both players see the same zombies, rounds, and barricades
-and earn and spend their own points. The group shares one active robot. The host
-can carry and repair barricade boards, and both players see the result. A retry
-begins a fresh run for both players and restores the original barricades.
+for up to three guests. Reserve space for four players, at least one zombie
+and the robot if enabled. Everyone sees the same doors, zombies, rounds and
+barricades. Each player has a separate balance, health and ammunition.
+The group shares one active robot. The host can carry and repair barricade
+boards. After everyone dies, a retry restores the original barricades and
+begins a fresh run for the group.
+
+### Zombie Horde progression
+
+Set **Seconds between rounds** on the Zombie Horde page. The value accepts
+fractions from 0 through 3600 and travels with the saved mode. It covers the
+entire wait from the final defeat to the next spawn attempt. Existing modes
+without a value use 1.25 seconds. Round 1 and spawns within each round
+keep their 1.25-second interval.
+
+Enable **Alternating waves** on the Zombie Horde page to use the
+[survival rules](ENGINE.md#zombie-horde-progression). Set the opening
+count, speed and HP. Turning this option off restores the linear settings.
+
+To sell an interactive door, select its closed leaf and choose **Advanced >
+Object settings > Components > Identity / interaction > Horde door price**.
+Enter a positive whole number of points. Zero removes the price. The price
+locks the door on load. Set the interaction's world label to name the
+destination in the purchase prompt. Disabling Horde removes door prices
+and reward assignments.
+
+Use distinct prices in route order and put the most expensive shortcut last.
+Each leaf must straddle a shared room boundary. Use separate, non-overlapping
+room footprints and give the starting room at least one window with a linked
+spawn. Quick Test and export check the inside landings against this sequence.
+An unlocked room adds spawn options to the current wave without adding zombies.
 
 ### Zombie Horde windows and spawns
 
@@ -1721,8 +1765,8 @@ copies. Do not edit a snapshot separately: the editor checks it against the save
 map and refuses conflicting changes. Edit the map's Game Modes fields instead.
 Personal presets live in the Places user-data `game_modes/` folder (up to 128).
 
-This first version has no dedicated mode import/export UI, mode-specific Luau
-rules, arbitrary modifiers, or zombie waves. Existing general map scripts remain
+This version has no dedicated mode import/export UI, mode-specific Luau
+rules or arbitrary modifiers. Existing general map scripts remain
 available separately; they are not included in these presets.
 
 ### Starter pistol

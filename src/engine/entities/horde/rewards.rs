@@ -18,6 +18,9 @@ use glam::Vec3;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PurchaseNotice {
+    DoorOpened,
+    EarlierDoorRequired,
+    AlreadyOpen,
     Bought(Reward),
     InsufficientPoints,
     AmmoFull,
@@ -31,7 +34,10 @@ pub enum PurchaseNotice {
 impl PurchaseNotice {
     pub(crate) const fn message(self) -> &'static str {
         match self {
-            Self::Bought(Reward::Ammo) => "Ammo reserve refilled",
+            Self::DoorOpened => "Door purchased for everyone",
+            Self::EarlierDoorRequired => "Open the cheaper doors first",
+            Self::AlreadyOpen => "Door already purchased",
+            Self::Bought(Reward::Ammo) => "Ammo added to reserve",
             Self::Bought(Reward::Healing) => "Health restored",
             Self::Bought(Reward::Robot) => "Friendly robot deployed",
             Self::InsufficientPoints => "Not enough points",
@@ -49,6 +55,14 @@ pub(super) struct Robot {
     pub(super) actor: Actor,
     pub(super) handle: EntityHandle,
     buyer: Buyer,
+    connection: u64,
+    pub(super) rounds: u8,
+    pub(super) remaining: f64,
+}
+
+pub(super) struct Corpse {
+    pub(super) robot: Robot,
+    pub(super) remaining: f64,
 }
 
 pub(super) struct PendingRobot {
@@ -76,6 +90,37 @@ impl Robot {
 }
 
 impl EntityWorld {
+    pub(crate) fn buy_horde_door(&mut self, buyer: Buyer, index: usize, feet: Vec3) {
+        let Some(price) = self.doors.get(index).and_then(|door| door.def.horde_price) else {
+            return;
+        };
+        let remaining = self
+            .horde_balance(buyer)
+            .and_then(|points| points.checked_sub(u32::from(price.get())));
+        let result =
+            if self.doors.get(index).is_none_or(|door| !door.is_locked()) {
+                PurchaseNotice::AlreadyOpen
+            } else if self.doors.iter().any(|door| {
+                door.is_locked() && door.def.horde_price.is_some_and(|other| other < price)
+            }) {
+                PurchaseNotice::EarlierDoorRequired
+            } else if remaining.is_none() {
+                PurchaseNotice::InsufficientPoints
+            } else if self
+                .horde
+                .as_ref()
+                .is_none_or(|horde| horde.pending_robot.is_some())
+            {
+                PurchaseNotice::RobotUnavailable
+            } else if self.doors.purchase(index, feet) {
+                self.finish_horde_purchase_for(buyer, PurchaseNotice::DoorOpened, remaining);
+                return;
+            } else {
+                PurchaseNotice::AlreadyOpen
+            };
+        self.finish_horde_purchase_for(buyer, result, None);
+    }
+
     pub(crate) fn horde_purchase_balance_for(
         &self,
         buyer: Buyer,
@@ -109,7 +154,7 @@ impl EntityWorld {
         }
     }
 
-    pub(crate) const fn finish_horde_purchase_for(
+    pub(crate) fn finish_horde_purchase_for(
         &mut self,
         buyer: Buyer,
         notice: PurchaseNotice,
@@ -125,7 +170,7 @@ impl EntityWorld {
                 }
             }
             Buyer::Peer => {
-                if let Some(peer) = &mut self.horde_peer {
+                if let Some(peer) = self.horde_peer.as_mut() {
                     if let Some(balance) = remaining {
                         peer.points = balance;
                     }
@@ -135,16 +180,32 @@ impl EntityWorld {
         }
     }
 
+    /// Paid wall stations stock up to twelve spare magazines. Without a
+    /// station the ordinary starter refill still restores just one.
+    pub(crate) fn horde_reserve_limit(&self) -> u16 {
+        if self.horde.as_ref().is_some_and(|horde| {
+            horde
+                .reward_switches
+                .values()
+                .any(|switch| switch.reward == Reward::Ammo)
+        }) {
+            crate::engine::rules::pistol::HORDE_RESERVE
+        } else {
+            crate::engine::rules::pistol::MAGAZINE
+        }
+    }
+
     pub(crate) fn buy_horde_peer_ammo(&mut self) -> Result<(), PurchaseNotice> {
         if !self.tool_settings().pistol {
             return Err(PurchaseNotice::AmmoUnavailable);
         }
+        let limit = self.horde_reserve_limit();
         let peer = self
             .horde_peer
             .as_mut()
             .ok_or(PurchaseNotice::AmmoUnavailable)?;
         peer.pistol
-            .refill_starter_reserve()
+            .supply_reserve(limit)
             .then_some(())
             .ok_or(PurchaseNotice::AmmoFull)
     }
@@ -230,6 +291,9 @@ impl EntityWorld {
                     actor: Actor::new(id, false),
                     handle,
                     buyer,
+                    connection: self.horde_peer.selected,
+                    rounds: 100,
+                    remaining: 120.0,
                 },
                 price,
                 buyer,
@@ -249,15 +313,22 @@ impl EntityWorld {
         self.handle_for_dynamic_key(entity) == Some(pending.robot.handle)
     }
 
-    /// Remove the previous corpse when the renderer receives the replacement
-    /// command, after any earlier transition in that command batch.
+    /// Transfer the former companion to independent corpse ownership. Its
+    /// original lifetime continues even if the new admission fails.
     pub(crate) fn retire_horde_robot_for_replacement(&mut self) -> Option<(u64, String)> {
         let horde = self.horde.as_mut()?;
         let _pending = horde.pending_robot.as_ref()?;
         let previous = horde.robot.take()?;
-        let render_key = self.dynamic_key(previous.handle);
-        let _removed = self.despawn_handle(previous.handle);
-        render_key.map(|key| (key, previous.actor.id))
+        let handle = previous.handle;
+        let id = previous.actor.id.clone();
+        if !previous.actor.dead {
+            let _queued = self.request_ragdoll(&id, true, [0.0; 3]);
+        }
+        self.horde.as_mut()?.corpses.push(Corpse {
+            robot: previous,
+            remaining: 60.0,
+        });
+        self.dynamic_key(handle).map(|key| (key, id))
     }
 
     pub(crate) fn finish_horde_robot_spawn(&mut self, entity: u64, admitted: bool) -> bool {
@@ -271,6 +342,8 @@ impl EntityWorld {
             return false;
         };
         let clear = horde.robot.is_none();
+        let previous = self.horde_peer.selected;
+        self.horde_peer.selected = pending.robot.connection;
         let remaining = self
             .horde_balance(pending.buyer)
             .and_then(|balance| balance.checked_sub(u32::from(pending.price)));
@@ -287,6 +360,7 @@ impl EntityWorld {
             let _removed = self.despawn_handle(pending.robot.handle);
             self.finish_horde_purchase_for(pending.buyer, PurchaseNotice::RobotUnavailable, None);
         }
+        self.horde_peer.selected = previous;
         true
     }
 
@@ -298,6 +372,17 @@ impl EntityWorld {
 }
 
 impl Horde {
+    pub(in crate::engine::entities) fn owns_robot(&self, handle: EntityHandle) -> bool {
+        self.robot
+            .as_ref()
+            .is_some_and(|robot| robot.handle == handle)
+            || self.corpses.iter().any(|body| body.robot.handle == handle)
+            || self
+                .pending_robot
+                .as_ref()
+                .is_some_and(|pending| pending.robot.handle == handle)
+    }
+
     pub(super) fn cancel_unconfirmed_robot(&mut self, world: &mut EntityWorld) {
         let Some(pending) = self.pending_robot.take() else {
             return;
@@ -313,11 +398,14 @@ impl Horde {
         match pending.buyer {
             Buyer::Player => self.purchase_notice = Some((PurchaseNotice::RobotUnavailable, 2.5)),
             Buyer::Peer => {
+                let previous = world.horde_peer.selected;
+                world.horde_peer.selected = pending.robot.connection;
                 world.finish_horde_purchase_for(
                     Buyer::Peer,
                     PurchaseNotice::RobotUnavailable,
                     None,
                 );
+                world.horde_peer.selected = previous;
             }
         }
     }
@@ -327,25 +415,69 @@ impl Horde {
     }
 
     pub(super) fn advance_robot(&mut self, world: &mut EntityWorld, ctx: &WorldContext<'_>) {
-        let Some(robot) = &mut self.robot else {
+        self.corpses.retain_mut(|body| {
+            if world.physics_actors.contains_key(&body.robot.actor.id) {
+                body.remaining -= f64::from(ctx.delta_seconds);
+            }
+            if body.remaining > 0.0_f64 {
+                return true;
+            }
+            let _removed = world.despawn_handle(body.robot.handle);
+            false
+        });
+        let Some(robot) = &mut self.robot else { return };
+        if robot.actor.dead {
+            if world.physics_actors.contains_key(&robot.actor.id)
+                && let Some(deceased) = self.robot.take()
+            {
+                self.corpses.push(Corpse {
+                    robot: deceased,
+                    remaining: 60.0_f64 - f64::from(ctx.delta_seconds),
+                });
+            }
             return;
-        };
-        if world.combat_alive(&mut robot.actor, ctx.delta_seconds) {
+        }
+        robot.remaining -= f64::from(ctx.delta_seconds);
+        if robot.remaining > 0.0_f64 && world.combat_has_hp(&robot.actor.id) {
             let inside = self
                 .zombies
                 .iter()
-                .filter(|zombie| matches!(zombie.phase, Phase::Pursuit))
-                .map(|zombie| &zombie.actor);
+                .filter(|zombie| matches!(zombie.phase, Phase::Pursuit));
             let follow = match robot.buyer {
                 Buyer::Player => ctx.feet,
                 Buyer::Peer => world
                     .horde_peer
-                    .as_ref()
+                    .joined
+                    .get(&robot.connection)
                     .and_then(|peer| peer.feet)
                     .unwrap_or(ctx.feet),
             };
-            world.advance_companion(&mut robot.actor, inside, ctx, follow);
+            world.advance_companion(
+                &mut robot.actor,
+                inside.clone().map(|zombie| &zombie.actor),
+                ctx,
+                follow,
+            );
+            if world.companion_shot(
+                robot.handle,
+                &robot.actor.id,
+                ctx,
+                inside.map(|zombie| zombie.handle),
+            ) {
+                robot.rounds = robot.rounds.saturating_sub(1);
+            }
+            if robot.rounds > 0 {
+                return;
+            }
         }
+        if world.combat_has_hp(&robot.actor.id) {
+            let _expired = world.apply_entity_health_with_timing(
+                robot.handle,
+                HealthAction::Damage { hp: u16::MAX },
+                crate::engine::health::DamageTiming::Immediate,
+            );
+        }
+        let _alive = world.combat_alive(&mut robot.actor, ctx.delta_seconds);
     }
 }
 
@@ -370,6 +502,7 @@ fn robot_template() -> SpawnTemplateDef {
         shadow_only: false,
         lifetime_seconds: None,
         components: vec![
+            ComponentDef::NpcPistol(crate::engine::entities::npc_pistol::Definition::default()),
             ComponentDef::Ai(Box::new(AiDef {
                 sight_range: 0.0,
                 hearing_range: 0.0,

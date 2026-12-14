@@ -799,6 +799,7 @@ pub(crate) fn write_archive_with_level_guarded(
     if let Err(error) = result {
         return Err(cleanup_failed_write(&temporary, error));
     }
+    crate::engine::progress::stage("Checking source and installing finished package");
     publish_package(&temporary, path, publish_check)
         .map_err(|error| cleanup_failed_write(&temporary, error))
 }
@@ -856,6 +857,7 @@ fn write_archive_files(
     let result = write_project_archive_to(file, &entries, &check, compression)
         .and_then(|()| check())
         .and_then(|()| {
+            crate::engine::progress::stage("Validating written package and index");
             let mut reader =
                 PackageReader::new(open_file(&temporary)?).map_err(|error| error.to_string())?;
             if is_project {
@@ -867,6 +869,7 @@ fn write_archive_files(
     if let Err(error) = result {
         return Err(cleanup_failed_write(&temporary, error));
     }
+    crate::engine::progress::stage("Checking source and installing finished package");
     publish_package(&temporary, path, publish_check)
         .map_err(|error| cleanup_failed_write(&temporary, error))
 }
@@ -966,10 +969,16 @@ fn write_project_archive_to(
     compression: i64,
 ) -> Result<(), String> {
     let mut writer = zip::ZipWriter::new(file);
+    let progress = crate::engine::progress::Work::start(
+        "Compressing and writing package",
+        entries.len(),
+        "records",
+    );
     for entry in entries {
         check()?;
         if let Some(record) = &entry.compressed {
             compressed::write(&mut writer, entry, record, check)?;
+            progress.advance(1);
             continue;
         }
         let mut input = open_spool_file(entry)?;
@@ -986,7 +995,9 @@ fn write_project_archive_to(
                 entry.path.display()
             ));
         }
+        progress.advance(1);
     }
+    progress.finish();
     finish_archive(writer)
 }
 
@@ -1150,6 +1161,11 @@ fn write_archive_to(
     compression: i64,
 ) -> Result<(), String> {
     let mut writer = zip::ZipWriter::new(file);
+    let progress = crate::engine::progress::Work::start(
+        "Compressing and writing package",
+        entries.len(),
+        "records",
+    );
     for entry in entries {
         check()?;
         writer
@@ -1161,7 +1177,9 @@ fn write_archive_to(
                 .write_all(block)
                 .map_err(|error| format!("could not write entry '{}': {error}", entry.name))?;
         }
+        progress.advance(1);
     }
+    progress.finish();
     finish_archive(writer)
 }
 
@@ -1185,6 +1203,7 @@ pub(crate) fn file_options(name: &str, compression: i64) -> zip::write::SimpleFi
 }
 
 fn finish_archive(writer: zip::ZipWriter<std::fs::File>) -> Result<(), String> {
+    crate::engine::progress::stage("Finishing archive and syncing to disk");
     let mut finished_file = writer
         .finish()
         .map_err(|error| format!("could not finish package: {error}"))?;

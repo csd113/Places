@@ -364,7 +364,7 @@ impl Glow {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct SceneActor {
+pub(super) struct SceneActor {
     id: String,
     dynamic: bool,
     model: String,
@@ -390,6 +390,31 @@ struct DownedFallback {
 }
 
 impl SceneActor {
+    pub(super) fn body(world: &EntityWorld, id: &str, pose: PhysicalCharacterPose<'_>) -> Self {
+        let mut actor = Self::new(world, id);
+        actor.set_physical_pose(pose, false);
+        actor
+    }
+
+    pub(super) fn valid_body(&self, id: &str) -> bool {
+        self.id == id
+            && self.valid()
+            && self.rigid_transform.is_some()
+            && self.glow.is_none()
+            && self.balloon.is_none()
+            && match &self.cue {
+                Some(Cue::Idle) => true,
+                Some(Cue::Sample { name, progress }) => {
+                    matches!(name.as_str(), "pose_stand" | "idle") && *progress == 0.0
+                }
+                Some(Cue::Articulated {
+                    name,
+                    progress,
+                    joints: _,
+                }) => name == "ragdoll" && *progress == 0.0,
+                _ => false,
+            }
+    }
     fn new(world: &EntityWorld, id: &str) -> Self {
         let identity = world.render_identity(id);
         let (model, texture, scale, dynamic) = identity.map_or_else(
@@ -492,7 +517,7 @@ impl SceneActor {
         self.rigid_transform = Some((position.to_array(), rotation.to_array()));
     }
 
-    fn use_downed_fallback(&mut self) -> bool {
+    pub(super) fn use_downed_fallback(&mut self) -> bool {
         let Some(fallback) = self.downed_fallback.take() else {
             return false;
         };
@@ -542,7 +567,7 @@ impl SceneActor {
             && (!self.dynamic || !self.model.is_empty())
     }
 
-    fn to_frame(&self) -> EntityFrame {
+    pub(super) fn to_frame(&self) -> EntityFrame {
         EntityFrame {
             instance_id: self.id.clone(),
             transform: self

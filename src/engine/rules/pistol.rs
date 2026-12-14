@@ -13,6 +13,7 @@ pub const MAGAZINE_PROP: &str = "core:starter_pistol_magazine";
 pub const IMPACT_TEXTURE: &str = "shared/tools/starter_pistol_impact.webp";
 pub const DAMAGE_HP: u16 = 2;
 pub const MAGAZINE: u16 = 10;
+pub const HORDE_RESERVE: u16 = 120;
 pub const SHOT_RANGE: f32 = 40.0;
 pub const MAX_PICKUPS: usize = 24;
 pub const PLAYER_MODELS: [&str; 4] = [MODEL, ARM_MODEL, SLIDE_MODEL, INSERT_MODEL];
@@ -114,11 +115,11 @@ impl MagazineState {
         changed
     }
 
-    pub(crate) fn refill_starter_reserve(&mut self) -> bool {
-        if self.mode != AmmoMode::Off || self.reserve >= MAGAZINE {
+    pub(crate) fn supply_reserve(&mut self, limit: u16) -> bool {
+        if !matches!(self.mode, AmmoMode::Off) || self.reserve >= limit {
             return false;
         }
-        self.reserve = MAGAZINE;
+        self.reserve = self.reserve.saturating_add(MAGAZINE).min(limit);
         true
     }
 

@@ -6,14 +6,6 @@ from pathlib import Path
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-LEGACY_IDS = {'home': 'home_showcase', 'pool': 'pool_showcase', 'office': 'office_demo',
-              'beach': 'beach_demo', 'aero': 'frutiger_aero_demo', 'arcade': 'retro_arcade_demo'}
-
-
-def environment_source(identity: str, root: Path = ROOT) -> Path:
-    """Use the editable collection source; support pre-migration checkouts too."""
-    source = root / 'maps/projects/environments/levels' / (identity + '.json')
-    return source if source.is_file() else root / 'maps/levels' / (LEGACY_IDS.get(identity, identity) + '.json')
 
 
 def project_manifest(source: Path) -> dict | None:

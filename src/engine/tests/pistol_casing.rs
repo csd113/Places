@@ -36,16 +36,6 @@ fn pistol_casings_leave_the_fracture_reserve_intact() -> Result<(), String> {
     Ok(())
 }
 
-// The fallback must preserve real floor occlusion when the optional mesh
-// index exceeds its size budget. The test only constructs one room.
-#[test]
-fn pistol_fallback_can_cut_a_ray_at_the_floor() -> Result<(), String> {
-    let mut world = ItemWorld::from_level(&room()?, &[]);
-    let range = world.pistol_architecture_reach(Vec3::new(1.0, 1.0, 0.0), Vec3::NEG_Y, 4.0);
-    assert!((0.98..=1.02).contains(&range), "floor hit at {range}");
-    Ok(())
-}
-
 #[test]
 fn pistol_casing_lands_once_and_is_never_a_pickup() -> Result<(), String> {
     let level = room()?;

@@ -31,8 +31,8 @@ impl EntryBoards for Boards {
     }
 }
 
-fn fixture() -> Result<(EntityWorld, Passage, NavMesh), String> {
-    let level = LevelDef::from_json(
+fn fixture_level() -> Result<LevelDef, String> {
+    LevelDef::from_json(
         r#"{
         "schema":"places-level","format_version":1,"id":"horde","name":"Horde",
         "spawn":{"x":0,"z":6},"health":{"enabled":true},
@@ -49,7 +49,11 @@ fn fixture() -> Result<(EntityWorld, Passage, NavMesh), String> {
         ]
     }"#,
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| error.to_string())
+}
+
+fn fixture() -> Result<(EntityWorld, Passage, NavMesh), String> {
+    let level = fixture_level()?;
     let passage = Passage {
         approach: Vec3::new(0.0, 0.0, -0.5),
         crossing_y: 1.0,
@@ -63,6 +67,7 @@ fn fixture() -> Result<(EntityWorld, Passage, NavMesh), String> {
             (
                 spawn.id.as_str(),
                 SpawnRoute {
+                    required_door: None,
                     passage,
                     exterior: vec![feet, passage.approach],
                     interior_anchor: Vec3::new(0.0, 0.0, 1.1),
@@ -557,6 +562,125 @@ fn robot_purchase_charges_only_after_render_admission() -> Result<(), String> {
     assert!(world.horde_robot_id().is_none());
     assert!(world.handle_for_dynamic_key(second).is_none());
     assert!(world.handle_for_dynamic_key(admitted_replacement).is_none());
+    Ok(())
+}
+
+#[test]
+fn paid_doors_charge_one_buyer_and_keep_the_round_quota() -> Result<(), String> {
+    use crate::engine::{door::Doors, level::DoorDef};
+    let (mut world, _, navigation) = fixture()?;
+    let mut level = fixture_level()?;
+    for (id, price) in [("storage", 200_u16), ("shortcut", 400)] {
+        level.doors.push(DoorDef {
+            id: id.into(),
+            x: 1.0,
+            z: 3.0,
+            horde_price: std::num::NonZeroU16::new(price),
+            ..DoorDef::default()
+        });
+    }
+    world.doors = Doors::from_level(&level);
+    let feet = Vec3::new(0.0, 0.0, 4.0);
+    world.set_horde_peer(true, Some(feet), true);
+    world.horde_peer.as_mut().ok_or("Missing peer")?.points = 500;
+    let horde = world.horde.as_mut().ok_or("Missing Horde")?;
+    horde
+        .routes
+        .first_mut()
+        .ok_or("Missing route")?
+        .required_door = Some(0);
+    let floor = world.floor.clone();
+    let index = CollisionIndex::empty();
+    let ctx = round_context(&floor, &index, &navigation);
+    let mut boards = Boards::default();
+    let (first, _) = wait_for_spawn(&mut world, &ctx, &mut boards)?;
+    let lead = world
+        .horde
+        .as_ref()
+        .and_then(|run| run.zombies.first())
+        .ok_or("Missing first zombie")?;
+    assert_eq!(lead.route, 1);
+    world.buy_horde_door(Buyer::Player, 0, feet);
+    assert_eq!(
+        world.horde_purchase_notice(),
+        Some(PurchaseNotice::InsufficientPoints)
+    );
+    world.buy_horde_door(Buyer::Peer, 1, feet);
+    assert_eq!(world.doors.is_locked("shortcut"), Some(true));
+    assert_eq!(world.doors.is_locked("storage"), Some(true));
+    assert!(!world.doors.set_locked("storage", false));
+    world.horde.as_mut().ok_or("Missing Horde")?.player_points = 300;
+    world.buy_horde_door(Buyer::Peer, 0, feet);
+    world.buy_horde_door(Buyer::Player, 0, feet);
+    assert_eq!(world.horde_player_points(), Some(300));
+    assert_eq!(world.horde_peer_status().map(|peer| peer.points), Some(300));
+    let _moved = world.doors.advance(2.0, |_, _| false);
+    assert!(!world.doors.toggle("storage"));
+    assert!(!world.doors.request_close("storage"));
+    let mut replica = EntityWorld::from_level(&level);
+    replica.restore_horde_doors(&world.doors.checkpoint())?;
+    assert_eq!(replica.doors.is_locked("storage"), Some(false));
+    assert!(!replica.doors.request_close("storage"));
+    let _kill = world
+        .apply_entity_health(first, HealthAction::Damage { hp: 7 })
+        .map_err(|error| error.to_string())?;
+    let _tick = world.tick_simulation(&ctx, true, None, Some(&mut boards));
+    let _second = wait_for_spawn(&mut world, &ctx, &mut boards)?;
+    let run = world.horde.as_ref().ok_or("Missing Horde")?;
+    assert_eq!(run.zombies.first().map(|zombie| zombie.route), Some(0));
+    assert_eq!(
+        world
+            .horde_round()
+            .map(|round| (round.total, round.defeated)),
+        Some((2, 1))
+    );
+    world.reset_runtime();
+    assert_eq!(world.doors.is_locked("storage"), Some(true));
+    Ok(())
+}
+
+#[test]
+fn alternating_waves_keep_quarters_and_only_players_recover() -> Result<(), String> {
+    let (mut world, _, navigation) = fixture()?;
+    let horde = world.horde.as_mut().ok_or("Missing Horde")?;
+    horde.rules.alternating_waves = true;
+    let rules = horde.rules;
+    for (round, count, quarters, speed) in [
+        (1, 2, 14, 2.0_f32),
+        (2, 2, 15, 2.08),
+        (3, 3, 15, 2.08),
+        (4, 3, 16, 2.16),
+        (49, 26, 38, 3.92),
+        (50, 26, 39, 4.0),
+        (51, 27, 39, 4.0),
+        (510, 256, 269, 4.0),
+        (511, 256, 270, 4.0),
+    ] {
+        assert_eq!(rules.wave_count(round), count);
+        assert_eq!(rules.wave_quarter_hearts(round), quarters);
+        assert!((rules.wave_speed(round) - speed).abs() < 0.0001);
+    }
+    horde.round = 2;
+    world.health_settings.regeneration = true;
+    world.health_settings.regeneration_delay_seconds = 0.0;
+    let floor = world.floor.clone();
+    let index = CollisionIndex::empty();
+    let ctx = round_context(&floor, &index, &navigation);
+    let (handle, _) = wait_for_spawn(&mut world, &ctx, &mut Boards::default())?;
+    let _hit = world
+        .apply_player_hit(handle, 7, DamageTiming::Immediate)
+        .map_err(|error| error.to_string())?;
+    world.tick_health(10.0);
+    assert_eq!(
+        world
+            .health_for_handle(handle)
+            .map(HealthState::quarter_hearts),
+        Some(1)
+    );
+    let _kill = world
+        .apply_player_hit(handle, 1, DamageTiming::Immediate)
+        .map_err(|error| error.to_string())?;
+    assert_eq!(world.horde_player_points(), Some(100));
     Ok(())
 }
 

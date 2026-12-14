@@ -109,11 +109,16 @@ both queued and suspended work.
 
 Each press and its synchronous children share the selected target's position.
 The interaction report counts only work from that press during the call.
-A reset from any source still ends the frame. The first light change queues
+A permitted player reset ends the frame. The first light change queues
 one click per press, even if another input or a simulation tick runs the action.
 The player and editor drain these positions with `take_switch_clicks`.
 Resetting to spawn preserves clicks from completed actions until that drain.
 Replacing the world or restoring a checkpoint discards them.
+
+Remote presses carry a bounded, visit-specific reply channel through their
+child events. Only validated message text goes to that channel. Player-only
+actions and run transitions are suppressed for those presses. Other events
+processed in the same tick keep their own context.
 
 The **collision** and **navigation** modules turn authored shapes and compiled
 records into movement queries. The game owns the player controller and feeds it
@@ -149,6 +154,8 @@ unchanged poses and remembers the last safe recovery sample. It still validates
 motion and publishes current trigger paths, held state and sleeping state.
 Rapier continues stepping activated bodies so contacts and moving geometry
 can wake them. Authored dormancy remains a separate state.
+After a successful group reset, the game can retrieve the sorted body keys
+committed by physics to update [LAN ownership](GAME.md#lan-play).
 
 Fitted furniture stock uses model-local boxes instead of a full placement
 envelope. The player and navigation records retain one conservative world-axis
@@ -233,6 +240,16 @@ dispatches and retires them at the existing wait. A submission identifies
 work sent to the device, without proving which row is executing or caused an
 error. This feedback adds no GPU commands, waits or readbacks.
 
+GPU coverage errors retain the submission context. Direct stencils have
+per-row completion bits. Each diffuse bounce stamps its order in the unused
+fourth component of the surface-light output, checked during the existing
+tiled readback. The ping-pong fields can therefore distinguish an old row
+from a completed black texel. Probe output uses the same padding lane.
+On a probe count mismatch the solver compares active positions with the
+uncompressed output markers before discarding the buffers. Only the RGB
+channels contribute to lighting. Counts and finite-light checks remain
+authoritative. Missing writes identify affected samples, not their cause.
+
 The game and HUD supply display-ready colors. On Windows the renderer prefers
 an 8-bit BGRA or RGBA surface that copies those values directly. If only an
 sRGB surface is available, the final shader decodes the colors once before
@@ -263,9 +280,19 @@ samples far enough inward that neither face sweeps through the fixed jamb.
 It limits the samples' depth in unusually deep frames. The frame still casts
 shadows and the physical leaf uses the original hinge and dimensions.
 
+The [map GPU budget](../src/engine/runtime/resources.rs) covers the displayed
+world and staged uploads together. Every platform defaults to 4 GiB. This
+admission limit reserves no memory up front and leaves hardware limits in
+effect. `PLACES_MAP_GPU_MIB` overrides the default
+within 128–8192 MiB. A refused graphics change keeps the current world and
+its applied quality active.
+
 The world device requests up to the adapter's supported count of lightmap
 array layers, bounded by 40 pages × 5 groups × 2 planes. Upload admission
-uses the deduplicated physical plane count and page edge. Texture preparation
+uses the deduplicated physical plane count and page edge. The
+[compiler's plane budget](MAP_COMPILER.md#lightmap-capacity) bounds each
+atlas before upload. Metal and Vulkan allocate the actual unique layers.
+Texture preparation
 uses the shared CPU pool within each memory-bounded batch. Transparent draws
 share bindings only across consecutive compatible entries in sorted order.
 GPU skinning indexes active pose candidates by mesh and palette checksum
@@ -276,6 +303,62 @@ Visual style and texture filtering are presentation inputs to the renderer.
 The authored side is [`PresentationLocks`](../src/engine/level/mod.rs); the
 player-facing setting is owned by the game. The engine does not choose between
 them; that resolution belongs to the game's settings layer.
+
+### Zombie Horde progression
+
+The [Horde route resolver](../src/engine/level/zombie_horde/routing.rs)
+associates the **inside landing** of each entry with a room. On maps with
+paid doors it starts at the player spawn and visits closed leaves in ascending
+price order. The two sides of a leaf must resolve to distinct, unambiguous
+room footprints. A room's first access door enables its routes once fully
+open. A shortcut between two reached rooms leaves their routes unchanged.
+
+The mannequin's `zombie_window_clamber` supplement uses a 1.36-second
+timeline. Windup, rise, crossing and landing take 0.28, 0.34, 0.42 and 0.32
+seconds. The controller owns root movement and pauses clip progress at a
+blocked landing. Host and guest frames share the same correction for sill
+height. Changing the approach speed does not change contact timing.
+
+The native player releases the window and credits the defeat before handing
+the original zombie to physics. Up to eight zombie bodies remain for ten
+simulation seconds each, including during breaks. The oldest can retire
+early to make room for another actor. Quick Test has no solver ownership
+for these bodies and retires the defeated actor immediately.
+
+The [Horde economy](../src/engine/entities/horde/rewards.rs) checks the buyer's
+balance and the earlier doors before changing the leaf from locked to opening.
+Only the successful transition spends points. The leaf opens away from the
+buyer when bidirectional, waits for obstructions and stays open until reset.
+NPC hit protection still advances when player regeneration is enabled.
+Horde zombies and the reward robot receive no automatic healing.
+
+The host advances each living player's health and each guest's personal
+inventory separately. Zombie pursuit considers living guests with recent
+positions, the host and the active robot. Render admission commits the robot
+purchase and starts a 120-second simulation lifetime with 100 rounds.
+The [NPC targeting code](../src/engine/entities/npc_pistol.rs) restricts
+the companion to visible pursuing zombies. Only a shot spends a round.
+Zero rounds, lethal damage or expiration requests physical ownership on
+that tick. The host keeps each robot ragdoll for 60 seconds of simulation from
+ownership transfer, independently of the next purchase.
+
+The optional `game_mode.zombie_horde.round_delay_seconds` sets the entire
+wait from the final defeat to the next spawn attempt. The host keeps the
+completed round visible during that interval. Zero permits an attempt on
+the defeat tick. An occupied route or a full character budget can delay
+admission. Without this field the round advances immediately and the
+first attempt follows the usual 1.25-second interval. Round 1 and later
+spawns within each round always use that ordinary interval.
+
+With `game_mode.zombie_horde.alternating_waves`, round 1 uses the authored
+count, initial HP and base speed. Each subsequent round spends one increase
+on health or count. Even rounds add one quarter-heart and odd rounds add one
+zombie. At 256 zombies all further increases go to health. Speed independently
+uses `base × (1 + min(floor(round / 2), 25) / 25)`. The first double-speed
+round is 50. One HP is two quarter-hearts. Whole-HP damage preserves a
+half-HP remainder until death. The Horde diagnostic reports remaining
+`quarter_hearts` alongside the whole-HP hit threshold. Without this option,
+the existing fixed count and authored linear gains and caps apply.
 
 ## Validation boundaries
 

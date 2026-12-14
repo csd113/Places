@@ -157,6 +157,46 @@ fn play_profile_is_stable_per_project_package_and_selected_level() {
 }
 
 #[test]
+fn location_feedback_does_not_imply_success() -> Result<(), String> {
+    use crate::engine::lighting::transport::rtx_bake::{CoverageFailure, MissingSample};
+    use crate::map_compiler::events::{LOCATION_PREFIX, Locations};
+    let sample = MissingSample {
+        index: 0,
+        first: 0,
+        end: 256,
+        batch: 0,
+        position: [0.0, 1.5, 3.0],
+        triangle: None,
+        room: Some(0),
+        surface: None,
+        pass: "base probe".into(),
+    };
+    let coverage = CoverageFailure {
+        samples: vec![sample],
+        bounds: None,
+    };
+    let locations = Locations {
+        level: "entry".into(),
+        level_hash: "a".repeat(64),
+        coverage,
+    };
+    let encoded = serde_json::to_string(&locations).map_err(|e| e.to_string())?;
+    let stream = format!("{LOCATION_PREFIX}{encoded}\n");
+    let state = Mutex::new(Capture::default());
+    read_stream(stream.as_bytes(), false, &state);
+    let capture = state.into_inner().map_err(|e| e.to_string())?;
+    assert_eq!(
+        capture
+            .locations
+            .as_ref()
+            .map(|data| data.coverage.samples.len()),
+        Some(1)
+    );
+    assert!(capture.terminal.is_none());
+    Ok(())
+}
+
+#[test]
 fn malformed_feedback_is_bounded_and_invalidates_success() -> Result<(), String> {
     let state = Mutex::new(Capture::default());
     let noisy = vec![b'x'; 80 * 1024];

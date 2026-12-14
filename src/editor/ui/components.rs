@@ -51,7 +51,7 @@ pub(in crate::editor) fn draw(
                 5 => fields::lighting(matches!(id, ObjectId::Light(_))),
                 6 => fields::physics(),
                 7 => fields::ai(),
-                8 => fields::identity(),
+                8 => identity_fields(doc, id),
                 9 => fields::audio(),
                 10 => fields::map(),
                 13 => fields::carry(),
@@ -171,6 +171,97 @@ fn section_back(vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>, section: usize)
     }
 }
 
+fn identity_fields(doc: &Document, id: ObjectId) -> Vec<Field> {
+    let mut fields = fields::identity();
+    if matches!(id, ObjectId::Door(_)) && crate::engine::level::zombie_horde::enabled(doc.level()) {
+        fields.insert(
+            1,
+            Field::new(
+                Target::Object,
+                "horde_price",
+                "Horde door price (0 disables)",
+                Kind::WholeNumber,
+                "0",
+            ),
+        );
+    }
+    fields
+}
+
+fn wave_fields(app: &App, doc: &Document, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+    let rules = doc
+        .level()
+        .game_mode
+        .as_ref()
+        .and_then(|mode| mode.zombie_horde);
+    let alternating = rules.is_some_and(|mode| mode.alternating_waves);
+    let delay = rules
+        .and_then(|mode| mode.round_delay_seconds)
+        .unwrap_or(1.25);
+    let delay_field = Field::new(
+        Target::ZombieHorde,
+        "round_delay_seconds",
+        "Seconds between rounds",
+        Kind::Number,
+        "1.25",
+    );
+    button(
+        vertices,
+        hits,
+        [252.0, 97.0, 128.0, 11.0],
+        &format!("{}: {delay}", delay_field.label),
+        Action::ComponentField(delay_field),
+        true,
+    );
+    for (row, field) in fields::horde()
+        .into_iter()
+        .filter(|field| {
+            !alternating
+                || matches!(
+                    field.key,
+                    "zombies_per_round" | "initial_speed_mps" | "initial_health_hp"
+                )
+        })
+        .enumerate()
+    {
+        let width = if row == 0 { 110.0 } else { 240.0 };
+        field_row(app, vertices, hits, field, row, 97.0, width);
+    }
+    if alternating {
+        text(
+            vertices,
+            "Even rounds add 1/4 heart. Odd rounds after 1 add one zombie.",
+            140.0,
+            142.0,
+            MUTED,
+            68,
+        );
+        text(
+            vertices,
+            "Speed gains 4% of base every two rounds up to double.",
+            140.0,
+            155.0,
+            MUTED,
+            68,
+        );
+    }
+    field_row(
+        app,
+        vertices,
+        hits,
+        Field::new(
+            Target::ZombieHorde,
+            "alternating_waves",
+            "Alternating waves",
+            Kind::Bool,
+            "false",
+        ),
+        0,
+        186.0,
+        93.0,
+    );
+}
+
 fn horde(app: &App, doc: &Document, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     let enabled = crate::engine::level::zombie_horde::enabled(doc.level());
     button(
@@ -202,9 +293,7 @@ fn horde(app: &App, doc: &Document, vertices: &mut Vec<Vertex>, hits: &mut Vec<H
         true,
     );
     if enabled {
-        for (row, field) in fields::horde().into_iter().enumerate() {
-            field_row(app, vertices, hits, field, row, 97.0, 240.0);
-        }
+        wave_fields(app, doc, vertices, hits);
         button(
             vertices,
             hits,

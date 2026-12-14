@@ -3,7 +3,7 @@
 use super::{AppState, FrameLoop, Instant};
 use crate::engine::{health::DamageTiming, rules::pistol};
 use crate::game::multiplayer::{
-    Command, PEER_CHARACTER, PeerPose, Role,
+    Command, PeerPose, Role,
     horde::{Action, Intent, Scene},
     shared_world::Aim,
 };
@@ -55,7 +55,7 @@ impl FrameLoop<'_> {
             Role::Guest => Some(Role::Guest),
             Role::Host
                 if self.shared_live_member().is_some_and(|member| {
-                    self.multiplayer.world.guest.as_deref() == Some(member)
+                    self.multiplayer.world.delivery.guest.as_deref() == Some(member)
                 }) =>
             {
                 Some(Role::Host)
@@ -75,21 +75,21 @@ impl FrameLoop<'_> {
             )
     }
 
-    pub(super) const fn reserves_horde_peer_slot(&self) -> bool {
-        self.multiplayer.host.is_some()
-            && self.game.entities().has_horde()
-            && !self.multiplayer.presence.has_avatar()
+    pub(super) fn reserved_horde_slots(&self) -> usize {
+        if self.multiplayer.host.is_none() || !self.game.entities().has_horde() {
+            return 0;
+        }
+        std::iter::once(&self.multiplayer.presence)
+            .chain(self.multiplayer.others.iter().map(|link| &link.presence))
+            .filter(|presence| !presence.has_avatar())
+            .count()
     }
 
-    pub(super) const fn local_horde_has_headroom(&self) -> bool {
+    pub(super) fn local_horde_has_headroom(&self) -> bool {
         !self.game.entities().has_horde()
             || crate::game::zombie_horde::admits_horde_character(
                 self.renderer,
-                if self.console_runtime.player_model.is_spawned() {
-                    0
-                } else {
-                    1
-                },
+                usize::from(!self.console_runtime.player_model.is_spawned()),
             )
     }
 
@@ -97,37 +97,50 @@ impl FrameLoop<'_> {
         let role = self.local_horde_role();
         self.game.set_local_horde_role(role);
         if self.game.entities().has_horde() {
-            let hosting = role == Some(Role::Host);
-            let feet = self
-                .multiplayer
-                .session
-                .as_ref()
-                .zip(self.shared_live_member())
-                .filter(|_| hosting)
-                .and_then(|(session, member)| session.peer_pose(member))
-                .filter(|pose| pose.received.elapsed() < std::time::Duration::from_secs(1))
-                .map(|pose| pose.pose.feet());
-            let host_alive = !self.game.player_is_dead();
-            self.game
-                .entities_mut()
-                .set_horde_peer(hosting, feet, host_alive);
+            self.for_each_link(Self::update_link_role);
         }
+    }
+
+    fn update_link_role(&mut self) {
+        let hosting = self.local_horde_role() == Some(Role::Host);
+        let feet = self
+            .multiplayer
+            .session
+            .as_ref()
+            .zip(self.shared_live_member())
+            .filter(|_| hosting)
+            .and_then(|(session, member)| session.peer_pose(member))
+            .filter(|pose| pose.received.elapsed() < std::time::Duration::from_secs(1))
+            .map(|pose| pose.pose.feet());
+        let host_alive = !self.game.player_is_dead();
+        self.game
+            .entities_mut()
+            .set_horde_peer(hosting, feet, host_alive);
     }
 
     pub(super) fn publish_local_horde(&mut self) {
-        if let Err(error) = self.share_local_horde() {
-            self.local_gameplay_error(error);
+        if self.shared_role() != Some(Role::Host) {
+            return;
+        }
+        let now = Instant::now();
+        let mut sent = false;
+        self.for_each_link(|app| match app.share_local_horde(now) {
+            Ok(shared) => sent |= shared,
+            Err(error) => app.local_gameplay_error(error),
+        });
+        if sent {
+            self.multiplayer.world.horde_state_sent(now);
         }
     }
 
-    fn share_local_horde(&mut self) -> Result<(), String> {
+    fn share_local_horde(&mut self, now: Instant) -> Result<bool, String> {
         let Some(session) = self
             .multiplayer
             .session
             .as_ref()
             .filter(|session| session.role() == Role::Host && !session.stopping())
         else {
-            return Ok(());
+            return Ok(false);
         };
         let Some((round, peer)) = self
             .game
@@ -135,25 +148,33 @@ impl FrameLoop<'_> {
             .horde_round()
             .zip(self.game.entities().horde_peer_status())
         else {
-            return Ok(());
+            return Ok(false);
         };
         let Some(member) = self.shared_live_member().map(str::to_owned) else {
-            return Ok(());
+            return Ok(false);
         };
-        let now = Instant::now();
+
         if let Some((epoch, state)) = self.multiplayer.world.outgoing_horde(
             &member,
             self.game.world_reset_count(),
             round,
             now,
         )? && session.share_horde(
-            member,
+            member.clone(),
             epoch,
-            Scene::sample(state, peer, self.game, &self.items.world),
+            Scene::sample(
+                state,
+                peer,
+                self.game,
+                &self.items.world,
+                self.renderer,
+                &self.multiplayer.others,
+                &member,
+            ),
         ) {
-            self.multiplayer.world.horde_state_sent(now);
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     pub(super) fn poll_local_horde(&mut self) {
@@ -177,12 +198,7 @@ impl FrameLoop<'_> {
     }
 
     fn apply_local_horde_scene(&mut self, scene: Scene) -> Result<(), String> {
-        if self
-            .game
-            .entities()
-            .horde_round()
-            .is_none_or(|round| round.total != scene.state.total)
-        {
+        if self.game.entities().horde_wave_count(scene.state.round) != Some(scene.state.total) {
             return Err("The host sent Zombie Horde state for a different map".into());
         }
         if scene.peer.health.max_hp() != self.game.health_settings().player_max_hp {
@@ -273,6 +289,10 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn dispatch_remote_horde_actions(&mut self) {
+        self.for_each_link(Self::dispatch_link_actions);
+    }
+
+    fn dispatch_link_actions(&mut self) {
         // Stage purchases after the simulation has rolled back any earlier
         // unconfirmed spawn. The renderer can then admit this frame's robot.
         while let Some((member, epoch, intent)) = self.multiplayer.horde_actions.pop_front() {
@@ -302,7 +322,10 @@ impl FrameLoop<'_> {
             return;
         };
         if health.is_dead() {
-            if intent.action == Action::Retry {
+            if intent.action == Action::Retry
+                && self.game.player_is_dead()
+                && !self.game.entities().living_horde_guests()
+            {
                 self.game.reset_to_spawn();
                 self.reconcile_gameplay_reset_with_layout(true);
                 self.trace_world("horde_peer_retried");
@@ -339,7 +362,7 @@ impl FrameLoop<'_> {
                     self.renderer,
                     eye,
                     direction,
-                    PEER_CHARACTER,
+                    self.multiplayer.presence.model(),
                 );
                 self.pistol_sound(crate::game::pistol::Cue::Fire, Some(eye));
                 let target = shot.and_then(|hit| {

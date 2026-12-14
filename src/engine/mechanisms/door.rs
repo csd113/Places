@@ -178,6 +178,23 @@ impl Doors {
             if phase(&record.phase).is_none() {
                 return Err("Invalid checkpoint door phase".into());
             }
+            if door.def.horde_price.is_some() {
+                let valid = match record.phase.as_str() {
+                    "closed" => record.locked && record.angle == 0.0,
+                    "opening" | "open" => {
+                        !record.locked
+                            && record.open_angle.abs().to_bits()
+                                == door.def.signed_swing().abs().to_bits()
+                            && record.angle * record.open_angle >= 0.0
+                            && (record.phase == "opening"
+                                || record.angle.to_bits() == record.open_angle.to_bits())
+                    }
+                    _ => false,
+                };
+                if !valid {
+                    return Err("Invalid purchased door motion".into());
+                }
+            }
         }
         for (door, record) in self.runtimes.iter_mut().zip(records) {
             door.phase = phase(&record.phase).unwrap_or(DoorPhase::Closed);
@@ -211,7 +228,7 @@ impl DoorRuntime {
             open_angle: def.signed_swing(),
             phase,
             obstructed: false,
-            locked: def.locked,
+            locked: def.locked || def.horde_price.is_some(),
             reverse_guard: 0.0,
         }
     }
@@ -293,7 +310,7 @@ impl DoorRuntime {
 
     /// Locks or unlocks the leaf. Returns whether the state changed.
     pub const fn set_locked(&mut self, locked: bool) -> bool {
-        if self.locked == locked {
+        if self.def.horde_price.is_some() || self.locked == locked {
             return false;
         }
         self.locked = locked;
@@ -340,7 +357,9 @@ impl DoorRuntime {
 
     /// Requests the closed end.
     pub const fn request_close(&mut self) -> bool {
-        if matches!(self.phase, DoorPhase::Closing | DoorPhase::Closed) {
+        if self.def.horde_price.is_some()
+            || matches!(self.phase, DoorPhase::Closing | DoorPhase::Closed)
+        {
             return false;
         }
         self.phase = DoorPhase::Closing;
@@ -352,6 +371,9 @@ impl DoorRuntime {
     /// A locked leaf refuses a toggle that would open it; closing an open
     /// locked leaf is allowed, so a lock can never wedge a leaf mid-opening.
     pub const fn toggle(&mut self) -> bool {
+        if self.def.horde_price.is_some() {
+            return false;
+        }
         if self.locked && matches!(self.phase, DoorPhase::Closed | DoorPhase::Closing) {
             return false;
         }
@@ -378,7 +400,7 @@ impl DoorRuntime {
         self.open_angle = self.def.signed_swing();
         self.phase = phase;
         self.obstructed = false;
-        self.locked = self.def.locked;
+        self.locked = self.def.locked || self.def.horde_price.is_some();
         self.reverse_guard = 0.0;
     }
 
@@ -427,7 +449,10 @@ impl DoorRuntime {
             if blocked(&self.collider_at(candidate)) {
                 self.obstructed = true;
                 step.obstructed = true;
-                if self.def.obstruction == DoorObstruction::Reverse && self.reverse_guard <= 0.0 {
+                if self.def.horde_price.is_none()
+                    && self.def.obstruction == DoorObstruction::Reverse
+                    && self.reverse_guard <= 0.0
+                {
                     self.phase = self.phase.toggled();
                     self.reverse_guard = REVERSE_GUARD_SECONDS;
                 }
@@ -559,6 +584,24 @@ impl Doors {
     /// distinction use [`Self::index_of`].
     pub fn request_open(&mut self, id: &str) -> bool {
         self.request_open_from(id, None)
+    }
+
+    pub(crate) fn purchase(&mut self, index: usize, feet: glam::Vec3) -> bool {
+        let Some(door) = self.runtimes.get_mut(index) else {
+            return false;
+        };
+        if !feet.is_finite()
+            || door.def.horde_price.is_none()
+            || !door.locked
+            || door.phase != DoorPhase::Closed
+        {
+            return false;
+        }
+        door.choose_open_side(Some(feet));
+        door.locked = false;
+        door.phase = DoorPhase::Opening;
+        self.bump();
+        true
     }
 
     /// Opens a named leaf away from an eligible occupant, when configured.

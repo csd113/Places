@@ -167,6 +167,10 @@ pub struct HealthEvent {
 pub struct HealthState {
     current_hp: u16,
     max_hp: u16,
+    // Whole-HP events and damage preserve a half-HP deficit at every
+    // positive value. Zero always means dead, regardless of precision.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    half_hp_deficit: bool,
     since_damage: f64,
     regeneration_fraction: f64,
     damage_cooldown_remaining: f64,
@@ -176,6 +180,8 @@ pub struct HealthState {
 struct HealthRecord {
     current_hp: u16,
     max_hp: u16,
+    #[serde(default)]
+    half_hp_deficit: bool,
     since_damage: f64,
     regeneration_fraction: f64,
     #[serde(default)]
@@ -198,6 +204,7 @@ impl TryFrom<HealthRecord> for HealthState {
         Ok(Self {
             current_hp: value.current_hp,
             max_hp: value.max_hp,
+            half_hp_deficit: value.half_hp_deficit,
             since_damage: value.since_damage,
             regeneration_fraction: value.regeneration_fraction,
             damage_cooldown_remaining: value.damage_cooldown_remaining,
@@ -209,6 +216,7 @@ impl Default for HealthState {
         Self {
             current_hp: NORMAL_MAX_HP,
             max_hp: NORMAL_MAX_HP,
+            half_hp_deficit: false,
             since_damage: 0.0,
             regeneration_fraction: 0.0,
             damage_cooldown_remaining: 0.0,
@@ -222,12 +230,28 @@ impl HealthState {
         HealthRecord {
             current_hp,
             max_hp,
+            half_hp_deficit: false,
             since_damage: 0.0,
             regeneration_fraction: 0.0,
             damage_cooldown_remaining: 0.0,
         }
         .try_into()
     }
+    pub(crate) fn from_quarter_hearts(quarters: u32) -> Result<Self, HealthError> {
+        let hp =
+            u16::try_from(quarters.div_ceil(2)).map_err(|_overflow| HealthError::InvalidState)?;
+        let mut state = Self::new(hp, hp)?;
+        state.half_hp_deficit = !quarters.is_multiple_of(2);
+        Ok(state)
+    }
+
+    pub(crate) fn quarter_hearts(self) -> u32 {
+        u32::from(self.current_hp)
+            .saturating_mul(2)
+            .saturating_sub(u32::from(self.half_hp_deficit))
+    }
+
+    /// Whole HP needed to defeat this actor, rounded up for fractional health.
     #[must_use]
     pub const fn current_hp(self) -> u16 {
         self.current_hp

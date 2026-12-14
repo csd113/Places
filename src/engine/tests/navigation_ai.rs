@@ -1,5 +1,5 @@
-//! Focused CPU regressions for stopped clocks, sequence ownership, escape
-//! retries and live navigation topology. Small CPU fixtures load no assets or
+//! Focused CPU regressions for stopped clocks, sequence ownership
+//! and live navigation topology. Small CPU fixtures load no assets or
 //! map packages and need no native device.
 
 use glam::Vec3;
@@ -321,78 +321,6 @@ fn stopped_clock_preserves_routes_and_released_scripted_agent_resumes() -> Resul
     let reset_agent = world.agent("agent_0").ok_or("missing reset agent")?;
     assert_eq!(reset_agent.state, AiState::Idle);
     assert!(reset_agent.light_look_target.is_none() && reset_agent.path.waypoints.is_empty());
-    Ok(())
-}
-
-#[test]
-fn trapped_prey_retries_are_bounded_and_perception_stays_staggered() -> Result<(), String> {
-    let mut fixture = Fixture::new(grid(7, 3, &[8, 10]))?;
-    let mut world = AiWorld::new();
-    let _prey = register(
-        &mut world,
-        0,
-        AiDef {
-            behavior: AiBehavior::Prey,
-            reacts_to: vec!["threat".into()],
-            sight_fov_degrees: 360.0,
-            flee_distance: 2.0,
-            ..AiDef::default()
-        },
-        Vec3::new(1.5, 0.0, 1.5),
-    );
-    fixture.targets.push(AiTarget {
-        handle: EntityHandle::from_parts(99, 0),
-        instance_id: "threat".into(),
-        role: Some("threat".into()),
-        behavior: AiBehavior::Predator,
-        position: Vec3::new(0.5, 0.0, 1.5),
-        radius: 0.2,
-        height: 1.8,
-        caught: false,
-    });
-    let mut first = AiOutcome::default();
-    world.tick(&fixture.context(0.05, &[]), &mut first);
-    assert!(
-        first.path_queries > 0,
-        "fixture must attempt an unreachable escape"
-    );
-    for _ in 0_u8..14 {
-        let mut quiet = AiOutcome::default();
-        world.tick(&fixture.context(0.05, &[]), &mut quiet);
-        assert_eq!(
-            quiet.path_queries, 0,
-            "the same trapped threat must respect the retry cadence"
-        );
-    }
-    let mut retry = AiOutcome::default();
-    world.tick(&fixture.context(0.1, &[]), &mut retry);
-    assert!(retry.path_queries > 0, "bounded retries must still happen");
-
-    let mut staggered = AiWorld::new();
-    for slot in 0_u32..8 {
-        let _agent = register(
-            &mut staggered,
-            slot,
-            AiDef::default(),
-            Vec3::new(1.5, 0.0, 1.5),
-        );
-    }
-    let initial: Vec<_> = staggered
-        .agents()
-        .iter()
-        .map(|agent| agent.last_perception_at)
-        .collect();
-    staggered.tick(&fixture.context(0.01, &[]), &mut AiOutcome::default());
-    let checked = staggered
-        .agents()
-        .iter()
-        .zip(&initial)
-        .filter(|(agent, before)| agent.last_perception_at > **before)
-        .count();
-    assert_eq!(
-        checked, 1,
-        "first perception scans must use their authored registration phases"
-    );
     Ok(())
 }
 

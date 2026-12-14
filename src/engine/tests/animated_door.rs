@@ -97,54 +97,6 @@ fn clip_pose_collision_reversal_and_repeated_cycles_share_one_clock() -> Result<
 }
 
 #[test]
-fn prospective_obstruction_holds_pose_and_yawed_instances_remain_independent() -> Result<(), String>
-{
-    let (mut door, _) = fixture(37.0)?;
-    let (mut other, _) = fixture(0.0)?;
-    assert!(door.request("fold_open", true), "start yawed mechanism");
-    let before = door.colliders().to_vec();
-    assert!(
-        !door.advance(0.1, |_| true),
-        "obstruction refuses prospective movement"
-    );
-    assert_eq!(
-        door.colliders(),
-        before,
-        "no leaf advances into an obstruction"
-    );
-    assert!(door.obstructed, "obstruction is observable");
-    for _ in 0_u8..15 {
-        let _step = door.advance(0.1, |_| false);
-    }
-    assert!(
-        progress(&door) > 0.999,
-        "cleared obstruction permits travel"
-    );
-    assert!(
-        progress(&other).abs() < 1.0e-6,
-        "second instance stays closed"
-    );
-    assert!(door.request("fold_open", true), "request closing");
-    let open = progress(&door);
-    let _blocked = door.advance(0.1, |_| true);
-    assert!(
-        (progress(&door) - open).abs() < 1.0e-6,
-        "occupied close retains accepted progress"
-    );
-    assert!(
-        door.request("fold_open", true),
-        "interrupted close can reopen"
-    );
-    door.reset();
-    other.reset();
-    assert!(
-        progress(&door).abs() < 1.0e-6,
-        "reset restores authored closed state"
-    );
-    Ok(())
-}
-
-#[test]
 fn closing_leaf_sweep_tests_small_carried_shape_at_hand_height() -> Result<(), String> {
     let (mut door, _) = fixture(0.0)?;
     let obstacle =

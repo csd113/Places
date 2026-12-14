@@ -1668,6 +1668,10 @@ fn required_level_capabilities(level: &LevelDef) -> impl Iterator<Item = &'stati
             zombie_horde::ECONOMY_CAPABILITY,
         ),
         (
+            zombie_horde::requires_progression(level),
+            zombie_horde::PROGRESSION_CAPABILITY,
+        ),
+        (
             level
                 .encounter
                 .as_ref()

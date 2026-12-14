@@ -1399,6 +1399,7 @@ impl Game {
         if self.app_state != AppState::Playing {
             self.last_command_velocity = Vec3::ZERO;
             if self.local_horde_role == Some(multiplayer::Role::Host) {
+                self.tick_player_health();
                 self.tick_stationary_horde(contacts.items_mut());
             }
             return;
@@ -1478,6 +1479,8 @@ impl Game {
     }
 
     fn tick_stationary_horde(&mut self, items: Option<&mut ItemWorld>) {
+        // A guest can purchase a door while the host is in a menu or down.
+        self.update_doors(self.sim_delta_seconds());
         let feet = Vec3::new(
             self.player_position.x,
             self.feet_y(),
@@ -2174,6 +2177,13 @@ impl Game {
 
     pub(crate) fn interaction_prompt(&self, index: usize) -> Option<&str> {
         let item = self.interactables().get(index)?;
+        if let Some(slot) = item.door_index
+            && let Some(door) = self.doors().get(slot)
+            && door.def.horde_price.is_some()
+            && !door.is_locked()
+        {
+            return Some("Purchased");
+        }
         (item.id.starts_with("@elevator:") || self.world.horde_reward_at(index).is_some())
             .then_some(item.prompt.as_str())
     }

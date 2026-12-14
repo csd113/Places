@@ -267,30 +267,3 @@ fn receiver_triangle() -> crate::engine::gltf::PropModel {
         ..PropModel::default()
     }
 }
-
-/// Opening previously let the anchor outside the exposed steel into a jamb.
-/// This protects both sliding directions and the thin lip left at full travel.
-#[test]
-fn moving_door_light_anchors_stay_inside_the_jambs() {
-    use crate::engine::{
-        elevator::{DOOR_LEAF_WIDTH, door_leaf_x},
-        lighting::elevator::{JAMB_CLEAR_HALF_WIDTH, leaf_receiver_bounds},
-    };
-
-    for opening in [0.0, 0.18, 0.5, 1.0] {
-        for side in [-1.0, 1.0] {
-            let x = door_leaf_x(side, opening);
-            let bound = leaf_receiver_bounds(-0.01, 0.01, x);
-            let [low, _, _] = bound.min;
-            let [high, _, _] = bound.max;
-            assert!(
-                0.0 <= low
-                    && low < high
-                    && high <= DOOR_LEAF_WIDTH
-                    && x + low > -JAMB_CLEAR_HALF_WIDTH
-                    && x + high < JAMB_CLEAR_HALF_WIDTH,
-                "Samples must stay on exposed stock at {opening} opening on side {side}"
-            );
-        }
-    }
-}

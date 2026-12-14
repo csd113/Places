@@ -55,6 +55,20 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn sync_local_avatar(&mut self, delta: f32) {
+        self.for_each_link(|app| app.sync_link_avatar(delta));
+        if let Some(scene) = &self.multiplayer.horde_scene
+            && let Some(host) = self.multiplayer.presence.peer.as_ref()
+        {
+            scene.sync_guests(
+                host,
+                &mut self.multiplayer.others,
+                self.renderer,
+                self.game.reset_count(),
+                delta,
+            );
+        }
+    }
+    fn sync_link_avatar(&mut self, delta: f32) {
         let waves_active =
             self.multiplayer.presence.peer.is_some() && self.local_play_overlay_available();
         if let Some(session) = &self.multiplayer.session {
@@ -104,14 +118,21 @@ impl FrameLoop<'_> {
         let presence = &mut self.multiplayer.presence;
         presence.draw_chat(self.ui_scratch);
         if presence.draft.is_none() && !self.game.cinematic_owns_controls() {
-            presence.draw_name(
-                self.ui_scratch,
-                camera,
-                drawable,
-                self.game,
-                self.renderer,
-                &self.items.world,
-            );
+            for visitor in std::iter::once(presence).chain(
+                self.multiplayer
+                    .others
+                    .iter_mut()
+                    .map(|link| &mut link.presence),
+            ) {
+                visitor.draw_name(
+                    self.ui_scratch,
+                    camera,
+                    drawable,
+                    self.game,
+                    self.renderer,
+                    &self.items.world,
+                );
+            }
         }
     }
 
@@ -126,9 +147,12 @@ impl FrameLoop<'_> {
             self.multiplayer.presence.draw_roster(
                 self.ui_scratch,
                 self.settings.multiplayer_name.as_str(),
-                loaded.display_name(),
-                &loaded.level.id,
+                (loaded.display_name(), &loaded.level.id),
                 role,
+                self.game
+                    .entities()
+                    .has_horde()
+                    .then_some(&self.multiplayer.others),
                 visit.as_ref(),
             );
         }

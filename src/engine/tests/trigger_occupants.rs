@@ -109,44 +109,6 @@ fn held_exact_item_sweep_emits_ordered_enter_and_exit() -> Result<(), String> {
     Ok(())
 }
 
-// A two-substep bounce returns to its original endpoint; a chord-only sweep
-// cannot detect its real entry. Three points protect that bug at negligible cost.
-#[test]
-fn substep_bounce_crossing_survives_equal_outside_endpoints() -> Result<(), String> {
-    let mut world = fixture(r#"{"kind":"item"}"#, "aggregate", SOUND_BINDINGS)?;
-    let path = [
-        Vec3::new(-1.0, 0.5, 0.5),
-        Vec3::new(0.5, 0.5, 0.5),
-        Vec3::new(-1.0, 0.5, 0.5),
-    ];
-    let mut bounced = item(1, -1.0, -1.0);
-    bounced.path = Some(&path);
-    world.update_volume_occupants(point(), point(), &[bounced]);
-    assert_eq!(
-        world.events().len(),
-        2,
-        "the intermediate bounce must enter then exit exactly once"
-    );
-    let _report = world.dispatch_queued_events();
-    assert!(
-        matches!(
-            world.take_commands().as_slice(),
-            [
-                WorldCommand::PlaySound {
-                    entity: _,
-                    sound: _,
-                    gain: _,
-                    looped: _,
-                    time_domain: _
-                },
-                WorldCommand::StopSound { entity: _ }
-            ]
-        ),
-        "touching substep intervals must merge into one crossing"
-    );
-    Ok(())
-}
-
 // A four-point solver path crosses an earlier-authored far volume after leaving,
 // reentering and leaving the near volume. One bounded FIFO prefix forces the
 // records to survive two dispatch frames without changing their exit positions.

@@ -46,7 +46,7 @@ pub(crate) fn preparation_page_limit(page_edge: u32, switchable: usize) -> usize
     let record_payload =
         super::MAX_LIGHTMAP_ATLAS_BYTES.saturating_sub(ktx2::single_level_header_bytes());
     let byte_limit = record_payload
-        .min(ktx2::MAX_PAYLOAD_BYTES)
+        .min(super::MAX_LIGHTMAP_PLANE_BYTES)
         .checked_div(bytes_per_page)
         .unwrap_or(0);
     let layer_limit = u64::from(ktx2::MAX_LAYERS)
@@ -399,7 +399,7 @@ fn encode_lightmap_pages(
         for page in pages {
             encode_page(page, &mut layers)?;
         }
-        ktx2::write_rgba16f_2d_array(edge, &layers)?
+        ktx2::write_lightmap_array(edge, &layers)?
     })
 }
 
@@ -614,7 +614,7 @@ fn read_ktx2_groups(
     meta: &LightmapsMeta,
     mut image_bytes: Vec<u8>,
 ) -> Result<Vec<Vec<LightmapPage>>, String> {
-    let image = ktx2::read_rgba16f_ranges(&image_bytes)?;
+    let image = ktx2::read_lightmap_ranges(&image_bytes)?;
     meta.validate_dimensions(image.edge, image.layers, image.faces, image.levels.len())?;
     let range = image
         .levels

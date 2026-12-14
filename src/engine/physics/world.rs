@@ -1205,6 +1205,14 @@ impl ItemWorld {
     /// original static-world placement; explicit runtime spawns also check
     /// world geometry. Group scattering is ignored.
     pub fn reset_group(&mut self, group: &str) -> Result<ResetReport, String> {
+        self.reset_group_with_keys(group).map(|(report, _)| report)
+    }
+
+    /// Return the exact sorted body keys committed by this reset for replication.
+    pub(crate) fn reset_group_with_keys(
+        &mut self,
+        group: &str,
+    ) -> Result<(ResetReport, Vec<u64>), String> {
         validate_reset_group(group)?;
         let runtime = self
             .runtime
@@ -1235,6 +1243,7 @@ impl ItemWorld {
             .map(|held| held.key)
             .filter(|key| keys.binary_search(key).is_ok());
         for &key in &keys {
+            let _released = runtime.shared_releases.remove(&key);
             runtime.restore_authored_body(key);
         }
         if released_held.is_some() {
@@ -1262,10 +1271,11 @@ impl ItemWorld {
         if let Some(active) = self.runtime.as_mut() {
             active.populate_counts(&mut self.stats);
         }
-        Ok(ResetReport {
+        let report = ResetReport {
             reset_count: keys.len(),
             released_held,
-        })
+        };
+        Ok((report, keys))
     }
 
     /// Restore the complete admitted item layout in one run reset. Current

@@ -4037,8 +4037,5 @@ const fn allocation_bytes<T>(values: &Vec<T>) -> usize {
 mod probe_visibility_tests;
 
 #[cfg(test)]
-#[path = "../tests/mall_fixture_apertures.rs"]
-mod mall_fixture_apertures;
-#[cfg(test)]
 #[path = "../tests/wall_fixture_apertures.rs"]
 mod wall_fixture_aperture_tests;

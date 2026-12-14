@@ -37,6 +37,8 @@ fn zombie_horde_source_and_sidecar_round_trip() -> Result<(), String> {
     );
 
     let authored = ZombieHordeSettings {
+        alternating_waves: true,
+        round_delay_seconds: Some(7.5),
         zombies_per_round: 24,
         initial_speed_mps: 2.0,
         speed_increase_per_round_mps: 0.25,

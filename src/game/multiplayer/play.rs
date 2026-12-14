@@ -7,7 +7,7 @@ use crate::game::{Game, player_colour::PlayerColour};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub(in crate::game) const CHAT_BYTES: usize = 120;
 
@@ -288,6 +288,46 @@ impl PeerVisit {
             } => title,
             Self::Travelling => "Changing maps",
         }
+    }
+}
+
+/// Only completed archive operations renew this wait. A stalled read gets
+/// one fresh attempt within the original travel budget.
+pub(super) struct LinkWait {
+    started: Instant,
+    advanced: Instant,
+    completed: usize,
+    retried: bool,
+}
+
+impl LinkWait {
+    pub(super) const fn new(now: Instant) -> Self {
+        Self {
+            started: now,
+            advanced: now,
+            completed: 0,
+            retried: false,
+        }
+    }
+
+    pub(super) fn retry_due(&mut self, now: Instant, completed: usize) -> Result<bool, String> {
+        if now.saturating_duration_since(self.started) >= Duration::from_secs(60) {
+            return Err("Shared map link preparation exceeded the travel deadline".into());
+        }
+        if completed > self.completed {
+            self.completed = completed;
+            self.advanced = now;
+        }
+        if now.saturating_duration_since(self.advanced) < Duration::from_secs(15) {
+            return Ok(false);
+        }
+        if self.retried {
+            return Err("Shared map link preparation stopped making progress".into());
+        }
+        self.retried = true;
+        self.completed = 0;
+        self.advanced = now;
+        Ok(true)
     }
 }
 

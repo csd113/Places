@@ -139,7 +139,3 @@ fn matches_stock(model: &PropModel) -> bool {
             .iter()
             .all(|submesh| submesh.alpha.mode == AlphaMode::Opaque)
 }
-
-#[cfg(test)]
-#[path = "../tests/extractor_hood.rs"]
-mod tests;

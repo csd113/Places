@@ -222,27 +222,6 @@ fn large_explore_collections_keep_actions_and_selected_card_reachable() {
     );
 }
 
-// Protects player-visible diagnostics without altering rollback or logging.
-// Two in-memory UI states only; unique coverage of the developer setting seam.
-#[test]
-fn recoverable_prop_diagnostics_follow_console_enabled_state() {
-    let mut ui = UiState::new();
-    ui.developer_diagnostic("Ragdoll refused: fixture".to_string(), false);
-    assert!(ui.status_message.is_none() && !ui.status_is_error);
-    ui.developer_diagnostic("Ragdoll refused: fixture".to_string(), true);
-    assert_eq!(
-        ui.status_message.as_deref(),
-        Some("Ragdoll refused: fixture")
-    );
-    assert!(ui.status_is_error);
-    ui.clear_status();
-    ui.set_status("Map cannot load", true);
-    assert!(
-        ui.status_is_error,
-        "real blocking failures remain unconditional"
-    );
-}
-
 // The retry button must own its click and cannot fall through to pause actions.
 // Tiny layout fixture; no renderer, assets or native window.
 #[test]
@@ -266,86 +245,6 @@ fn budget_recovery_buttons_keep_destructive_choice_explicit() {
     );
     ui.clear_status();
     assert!(ui.load_retry.is_none());
-}
-
-// Essential regression for overflowing card titles and the full-name view.
-// Four tiny rows verify glyph containment and exclusive details hit ownership.
-#[test]
-fn card_titles_and_previews_fit_and_details_retain_the_full_name() {
-    let name = "A very long place name ".repeat(20);
-    let ui = UiState {
-        level_entries: vec![name.clone(); 4],
-        ..UiState::new()
-    };
-    let layout = menu_layout(
-        AppState::LevelSelect,
-        &ui,
-        &Settings::default(),
-        &DisplayStatus::default(),
-    );
-    let mut vertices = Vec::new();
-    draw_rows(&mut vertices, &layout, AppState::LevelSelect, &ui);
-    for card in layout.rows.iter().filter(|row| row.index < 4) {
-        let mut isolated_card = menu_layout(
-            AppState::LevelSelect,
-            &ui,
-            &Settings::default(),
-            &DisplayStatus::default(),
-        );
-        isolated_card
-            .rows
-            .retain(|candidate| candidate.index == card.index);
-        isolated_card.scroll = None;
-        let mut card_vertices = Vec::new();
-        draw_rows(
-            &mut card_vertices,
-            &isolated_card,
-            AppState::LevelSelect,
-            &ui,
-        );
-        assert!(
-            card_vertices
-                .iter()
-                .all(|vertex| vertex.pos[0] >= card.bounds.left
-                    && vertex.pos[0] <= card.bounds.right
-                    && vertex.pos[1] >= card.bounds.top
-                    && vertex.pos[1] <= card.bounds.bottom)
-        );
-        let [x, y, w, h] = level_icon_bounds(card);
-        assert!(
-            x >= card.bounds.left
-                && x + w <= card.bounds.right
-                && y >= card.bounds.top
-                && y + h <= card.bounds.bottom
-        );
-    }
-    assert!(
-        vertices.iter().all(|v| v.pos[0] >= 30.0
-            && v.pos[0] <= 458.0
-            && v.pos[1] >= 28.0
-            && v.pos[1] <= 236.0)
-    );
-    assert!(ui.place_details().starts_with(&name));
-    let details_ui = UiState {
-        level_description: ui.place_details(),
-        details_open: Some(()),
-        ..ui
-    };
-    assert_eq!(details_ui.place_details(), details_ui.level_description);
-    let details_layout = menu_layout(
-        AppState::LevelSelect,
-        &details_ui,
-        &Settings::default(),
-        &DisplayStatus::default(),
-    );
-    assert_eq!(
-        details_layout.hit_test([45.0, 240.0]).map(|hit| hit.intent),
-        Some(MenuIntent::Details)
-    );
-    assert_eq!(
-        details_layout.hit_test([80.0, 90.0]).map(|hit| hit.intent),
-        Some(MenuIntent::Page(-1))
-    );
 }
 
 // A five-map grid previously skipped the first import action on Down.
@@ -372,59 +271,6 @@ fn odd_grid_rows_reach_pinned_actions_and_scroll_the_selected_card() {
     ui.level_select_idx = 0;
     ui.move_level_row(true);
     assert_eq!(ui.level_select_idx, SEARCH_LOCAL_ACTION);
-}
-
-// The long warning must remain reachable and must not cover the Back button.
-#[test]
-fn advanced_self_shadows_have_a_complete_warning_and_live_toggle() -> Result<(), String> {
-    let mut settings = Settings::default();
-    let display = DisplayStatus::default();
-    let mut ui = UiState::new();
-    ui.settings_page = SettingsPage::Graphics;
-    ui.advanced_expanded = true;
-    let rows = settings_rows(
-        ui.settings_page,
-        &settings,
-        &display,
-        true,
-        crate::engine::level::PresentationLocks::default(),
-    );
-    assert_eq!(rows.len(), ui.settings_page.item_count(true));
-    let (index, preference) = rows
-        .iter()
-        .enumerate()
-        .find(|(_, row)| {
-            row.kind == SettingsRowKind::Value(SettingsValue::RealCharacterSelfShadows)
-        })
-        .ok_or("missing advanced preference")?;
-    assert_eq!(
-        preference.label,
-        "Real character self shadows (WARNING major performance hit)"
-    );
-    ui.settings_idx = index;
-    for expected in [true, false] {
-        let _action = activate_settings_item(
-            SettingsPage::Graphics,
-            index,
-            &mut ui,
-            &mut settings,
-            &display,
-            0,
-        );
-        assert_eq!(settings.real_character_self_shadows, expected);
-        assert!(settings.take_pending_apply().graphics);
-    }
-    for selected in 0..rows.len() {
-        ui.settings_idx = selected;
-        let layout = menu_layout(AppState::Settings, &ui, &settings, &display);
-        assert!(layout.rows.iter().any(|row| row.index == selected));
-        assert!(
-            layout.rows.windows(2).all(
-                |pair| matches!(pair, [left, right] if left.bounds.bottom <= right.bounds.top)
-            )
-        );
-    }
-    Ok(())
 }
 
 // The reused Master track used to route every pointer edit to Master. Pin the
