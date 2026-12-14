@@ -570,6 +570,8 @@ Use **Add empty window** if needed, then designate the face on the outdoor
 side. **Fit 1 board**, **Fit 2 boards**, and **Fit 3 boards** space boards
 across the inside face and show their positions as amber guides. **Clear
 boards** opens the aperture again. Each change is one Undo step.
+All fitted boards must be within striking distance. A zombie knocks them
+down one at a time, starting at the sill. An empty window needs no strikes.
 
 Use **Place exterior spawn** and hover over a visible walkable floor on
 that side. The viewport shows a purple marker with an arrow to the window.

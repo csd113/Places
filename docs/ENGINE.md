@@ -322,6 +322,13 @@ price order. The two sides of a leaf must resolve to distinct, unambiguous
 room footprints. A room's first access door enables its routes once fully
 open. A shortcut between two reached rooms leaves their routes unchanged.
 
+The route validator checks strike reach for every authored barricade slot.
+At the window, the host checks installed boards in sill-to-head order and
+releases at most one per swing. The last installed plank must come off before
+windup, including a plank above the crouched path. During windup a repair
+returns the zombie to attacking. A committed crossing reserves the entire
+entry against repairs until landing.
+
 The mannequin's `zombie_window_clamber` supplement uses a 1.36-second
 timeline. Windup, rise, crossing and landing take 0.28, 0.34, 0.42 and 0.32
 seconds. The controller owns root movement and pauses clip progress at a
