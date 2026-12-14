@@ -64,7 +64,7 @@ pub enum Clearance {
 
 /// The game adapter keeps mounted-board ownership in the physical item world.
 pub trait EntryBoards {
-    fn clearance(&self, entry: &str, passage: Passage) -> Clearance;
+    fn clearance(&self, entry: &str) -> Clearance;
     fn release(&mut self, entry: &str, slot: usize) -> Option<u64>;
 }
 
@@ -644,14 +644,17 @@ impl EntityWorld {
 
     /// A committed crossing retains its complete approved path until landing.
     /// Windup can still recheck the boards and return to attacking.
-    pub(crate) fn committed_horde_clamber_conflicts(&self, mount: Aabb) -> bool {
+    pub(crate) fn committed_horde_clamber_conflicts(&self, entry: &str, mount: Aabb) -> bool {
         self.horde.as_ref().is_some_and(|horde| {
             horde.zombies.iter().any(|zombie| {
                 matches!(zombie.phase, Phase::Clamber { elapsed: _ })
-                    && horde
-                        .routes
-                        .get(zombie.route)
-                        .is_some_and(|route| route.passage.hits_board(mount))
+                    && horde.routes.get(zombie.route).is_some_and(|route| {
+                        horde
+                            .windows
+                            .get(route.window)
+                            .is_some_and(|window| window.id == entry)
+                            || route.passage.hits_board(mount)
+                    })
             })
         })
     }
@@ -1528,7 +1531,7 @@ impl Zombie {
             return None;
         }
         window.occupant = Some(self.handle);
-        let clearance = boards.clearance(&window.id, passage);
+        let clearance = boards.clearance(&window.id);
         self.wait_for_route(ctx.delta_seconds, clearance == Clearance::UnknownEntry);
         if let Phase::Swing {
             elapsed: previous,

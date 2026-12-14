@@ -15,7 +15,7 @@ struct Boards {
 }
 
 impl EntryBoards for Boards {
-    fn clearance(&self, _entry: &str, _passage: Passage) -> Clearance {
+    fn clearance(&self, _entry: &str) -> Clearance {
         self.slot
             .map_or(Clearance::Clear, |slot| Clearance::Blocked { slot })
     }
@@ -138,7 +138,7 @@ impl Witness {
         for zombie in &horde.zombies {
             match zombie.phase {
                 Phase::Windup { elapsed: _ } if boards.releases == [0] => {
-                    assert!(!world.committed_horde_clamber_conflicts(mount));
+                    assert!(!world.committed_horde_clamber_conflicts("entry", mount));
                     assert_eq!(
                         boards.releases,
                         [0],
@@ -158,7 +158,7 @@ impl Witness {
                     self.attacked_repair = true;
                 }
                 Phase::Clamber { elapsed: _ } => {
-                    assert!(world.committed_horde_clamber_conflicts(mount));
+                    assert!(world.committed_horde_clamber_conflicts("entry", mount));
                     if self.block_until_tick.is_none() {
                         self.block_until_tick = Some(tick.saturating_add(300));
                     }

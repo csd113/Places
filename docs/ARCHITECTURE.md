@@ -66,8 +66,9 @@ For Zombie Horde, the [editor](EDITOR.md#zombie-horde-progression) authors
 door prices, round rules and intermission length. The [compiler](MAP_COMPILER.md#what-a-package-contains)
 checks room access and declares the package capability. The
 [engine](ENGINE.md#zombie-horde-progression) owns the run, player balances
-and the lifetimes of robots and defeated actors. The engine samples the
-window clip from the same traversal clock used for collision. The [game](GAME.md#lan-play) projects the same host
+and the lifetimes of robots and defeated actors. The game reports installed
+boards by entry. The engine waits for the last board to come off and samples
+the window clip from the traversal clock used for collision. The [game](GAME.md#lan-play) projects the same host
 world and individual player state to up to three guest connections.
 
 The crate root exposes the four modules as siblings

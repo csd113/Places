@@ -148,10 +148,7 @@ fn resolve_passage(
                 ),
             };
             if clear {
-                if boards
-                    .iter()
-                    .any(|&board| passage.hits_board(board) && !passage.reaches_board(board))
-                {
+                if boards.iter().any(|&board| !passage.reaches_board(board)) {
                     boards_out_of_reach = true;
                     continue;
                 }
