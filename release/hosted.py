@@ -158,12 +158,10 @@ def package() -> None:
         runtime = Path(os.environ['PLACES_WINDOWS_RUNTIME'])
         # windows-deps.ps1 adds the staged SDL runtime to PATH.
     run(sys.executable, ROOT / 'tests/release_luau.py', '--compiler', compiler)
-    menu = OUTPUT / 'menu.placesmap'
-    # Preparation identity includes target/compiler inputs. Never reuse an old
-    # platform's baked menu or bypass the packager's current-source check.
-    run(compiler, 'export-project', ROOT / 'maps/projects/menu', '--out', menu,
-        '--variants', 'static,full', '--asset-root', ROOT / 'assets',
-        '--workers', '3', '--progress', 'off')
+    # Hosted runners lack the hardware for Full lighting and reflection capture.
+    # Each native packager validates its editor export against the staged assets
+    # and requires current compiler, source and dependency fingerprints.
+    menu = ROOT / ('release/menu-Windows.bin' if os.name == 'nt' else 'assets/shared/menu/scene.bin')
     if os.name == 'nt':
         run(sys.executable, ROOT / 'release/package-windows.py', stage, '--with-editor',
             '--runtime-dir', runtime, '--sdl-license', runtime / 'SDL3-LICENSE.txt',

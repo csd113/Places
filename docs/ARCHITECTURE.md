@@ -138,7 +138,9 @@ The current format constants are:
 The player starts in [`game::run`](../src/game/mod.rs). Startup resolves the
 asset root and user paths, loads `settings.json`, creates the window and
 renderer, then asks [`LevelManager`](../src/engine/loader/manager.rs) what maps
-are installed. The menu background is itself a compiled level. Explore loads a
+are installed. The menu background is a compiled level whose
+[hosted package inputs](INSTALLATION.md#0140-hosted-downloads) are prepared
+in the native editor for each platform. Explore loads a
 selected entry through the loader, which reads and validates the package into a
 [`LoadedLevel`](../src/engine/loader/mod.rs). The [renderer facade](../src/engine/render/facade.rs)
 checks the [map GPU budget](ENGINE.md#runtime-systems) for the incoming and
