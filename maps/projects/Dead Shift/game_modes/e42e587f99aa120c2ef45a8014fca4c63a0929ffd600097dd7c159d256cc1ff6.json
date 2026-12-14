@@ -1,0 +1,37 @@
+{
+  "schema": "places-game-mode",
+  "format_version": 1,
+  "mode": {
+    "name": "Dead Shift",
+    "walk_speed": 3.75,
+    "zombie_horde": {
+      "alternating_waves": true,
+      "round_delay_seconds": 20.0,
+      "zombies_per_round": 8,
+      "initial_speed_mps": 1.0,
+      "speed_increase_per_round_mps": 0.1,
+      "speed_cap_mps": 2.0,
+      "initial_health_hp": 4,
+      "health_increase_per_round_hp": 2,
+      "health_cap_hp": 54
+    }
+  },
+  "health": {
+    "enabled": true,
+    "regeneration": true,
+    "health_kits": true,
+    "show_player_health": true,
+    "player_max_hp": 6,
+    "player_starting_hp": 6,
+    "regeneration_hp_per_second": 1.0,
+    "regeneration_delay_seconds": 5.0,
+    "damage_cooldown_seconds": 0.0
+  },
+  "tools": {
+    "crowbar": true,
+    "pistol": true,
+    "damage_hp": 2,
+    "reach_m": 1.75,
+    "swings_per_second": 1.8
+  }
+}
