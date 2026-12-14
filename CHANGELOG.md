@@ -11,7 +11,9 @@ the numbering resets, tag coverage and evidence gaps. The
 [former detailed changelog](https://github.com/csd113/Places/blob/3fee560e484d5dbc61496b34c90cdef8292dbe2b/CHANGELOG.md)
 and linked reports retain historical implementation and validation details.
 
-## 0.14.0 — Unreleased
+## 0.15.0 — Unreleased
+
+## 0.14.0 — 2026-12-14
 
 [Version summary](docs/0.14.0/README.md).
 
