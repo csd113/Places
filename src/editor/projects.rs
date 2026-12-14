@@ -149,7 +149,7 @@ pub(super) fn draw_open(v: &mut Vec<crate::engine::render::Vertex>, hits: &mut V
 }
 
 pub(super) fn draw(app: &App, v: &mut Vec<crate::engine::render::Vertex>, hits: &mut Vec<Hit>) {
-    ui::rect(v, [0.0, 0.0, 480.0, 272.0], [0.0, 0.0, 0.0, 0.7]);
+    ui::dim_window(app, v, 0.7);
     ui::rect(v, [20.0, 26.0, 440.0, 210.0], [0.075, 0.11, 0.14, 1.0]);
     if matches!(app.popup, Some(Popup::Thumbnail)) {
         draw_thumbnail(app, v, hits);
@@ -660,8 +660,8 @@ impl App {
                 doc.set_crosshair(!doc.level().crosshair)?;
             }
             Action::Project => {
-                if self.compile.is_some() || self.play.is_some() {
-                    return Err("Finish the build or play session before project operations".into());
+                if self.compile.is_some() {
+                    return Err("Finish the build before project operations".into());
                 }
                 self.popup = Some(Popup::Project);
             }

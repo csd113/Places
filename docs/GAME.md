@@ -6,7 +6,8 @@ multiplayer and the frame loop. The editor and Map Compiler can build a package
 without ever starting this application; the game's job begins when someone
 launches `places`.
 
-A concrete example: choose **Movement Gym** in Explore. The game asks the engine
+After [building and importing Ragdoll Lab](ARCHITECTURE.md#one-walk-through-the-whole-system),
+choose it in **Explore**. The game asks the engine
 loader for its `.placesmap`, waits while the world is decoded and uploaded,
 places the player at the authored spawn, and starts the ordinary simulation.
 From that point the game owns the camera, input, pause menu and session state,

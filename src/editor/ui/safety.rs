@@ -16,7 +16,7 @@ pub(in crate::editor) fn safety_popup(
         fix_preview(v, hits, explanation);
         return;
     }
-    rect(v, [0.0, 0.0, 480.0, 272.0], [0.0, 0.0, 0.0, 0.6]);
+    super::dim_window(app, v, 0.6);
     rect(v, [118.0, 44.0, 356.0, 194.0], PANEL);
     text(v, "CONSTRUCTION / SAFETY", 128.0, 54.0, ACCENT, 64);
     button(

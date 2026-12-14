@@ -118,8 +118,8 @@ impl App {
                     self.status="Behavior valid. Shared runtime enforces LOS, contact, priorities and execution budgets; Play verifies reachability.".into();
                 } else {
                     if command == Command::GenerateCopy {
-                        if self.compile.is_some() || self.play.is_some() {
-                            return Err("Finish Build/Play before creating a module".into());
+                        if self.compile.is_some() {
+                            return Err("Finish the build before creating a module".into());
                         }
                         let path = doc.generate_behavior_script(draft.id, &draft.plan)?;
                         self.status = format!(
@@ -152,17 +152,10 @@ impl App {
         let draft = self.behavior.as_mut().ok_or("Open Behaviors first")?;
         match command {
             Command::Runtime => {
-                let source = if let Some(trace) = self.viewport.runtime_trace() {
-                    trace.to_owned()
-                } else {
-                    let path = self
-                        .last_play_trace
-                        .as_ref()
-                        .ok_or("Run a first-person test, then return to inspect runtime state")?;
-                    let bytes = crate::engine::project::read_bounded_file(path, 262_144)
-                        .map_err(|error| format!("Runtime trace is not ready yet: {error}"))?;
-                    String::from_utf8(bytes).map_err(|error| error.to_string())?
-                };
+                let source = self
+                    .viewport
+                    .runtime_trace()
+                    .ok_or("Run a first-person test, then return to inspect runtime state")?;
                 let mut lines = Vec::new();
                 for raw_line in source.lines().take(1024) {
                     let line = runtime_summary(raw_line);

@@ -93,7 +93,7 @@ fn toolbar(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     );
     anchor_right(app, v.get_mut(saved_start..).unwrap_or_default(), &mut []);
     let open = app.document.is_some();
-    let busy = app.compile.is_some() || app.play.is_some();
+    let busy = app.compile.is_some();
     for (x, width, label, action, enabled) in toolbar_actions(app) {
         if busy
             && matches!(
@@ -129,7 +129,7 @@ fn toolbar(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
 
 fn toolbar_actions(app: &App) -> [(f32, f32, &'static str, Action, bool); 11] {
     let open = app.document.is_some();
-    let idle = app.compile.is_none() && app.play.is_none() && !app.dialog_open;
+    let idle = app.compile.is_none() && !app.dialog_open;
     [
         (5.0, 34.0, "New Map", Action::New, idle),
         (41.0, 38.0, "Open Map", Action::Open, idle),
@@ -164,7 +164,7 @@ fn toolbar_actions(app: &App) -> [(f32, f32, &'static str, Action, bool); 11] {
             34.0,
             "Tools >",
             Action::Workspace,
-            open && app.compile.is_none() && app.play.is_none(),
+            open && app.compile.is_none(),
         ),
         (273.0, 38.0, "Test Map", Action::Play, idle && open),
         (
@@ -196,16 +196,8 @@ fn draw_stop_button(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         v,
         hits,
         [237.0, 16.0, 126.0, 12.0],
-        if app.play.is_some() {
-            "Stop test"
-        } else {
-            "Cancel build"
-        },
-        if app.play.is_some() {
-            Action::Stop
-        } else {
-            Action::Cancel
-        },
+        "Cancel build",
+        Action::Cancel,
         true,
     );
     anchor_right(

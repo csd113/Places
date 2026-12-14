@@ -305,7 +305,7 @@ fn footer(d: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     );
     ui::text(
         v,
-        "Follow/orbit may cut; offsets are world axes. Test/Stop previews; Build + Play changes levels.",
+        "Offsets use world axes. Follow or orbit may cut. Test level changes in the exported project.",
         6.0,
         235.0,
         ui::MUTED,

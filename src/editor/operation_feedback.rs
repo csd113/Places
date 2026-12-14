@@ -220,7 +220,7 @@ pub(super) fn draw_details(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) 
     let Some(failure) = &app.operation_failure else {
         return;
     };
-    ui::rect(v, [0.0, 0.0, 480.0, 272.0], [0.0, 0.0, 0.0, 0.65]);
+    ui::dim_window(app, v, 0.65);
     ui::rect(v, [22.0, 36.0, 436.0, 200.0], ui::PANEL);
     ui::text(
         v,

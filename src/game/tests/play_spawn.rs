@@ -29,11 +29,7 @@ fn play_here_pose_rejects_invalid_tuples_and_clamps_pitch() -> Result<(), String
         (pose.pitch - MAX_PITCH).abs() < 0.00001,
         "pitch stays in the normal player range"
     );
-    let roundtrip = Pose::parse(&pose.encode()).ok_or("roundtrip rejected")?;
-    assert!(
-        roundtrip.eye.distance(pose.eye) < 0.00001,
-        "explicit camera eye survives encoding"
-    );
+    assert!(pose.eye.distance(Vec3::new(1.0, 6.6, 2.0)) < 0.00001);
     Ok(())
 }
 

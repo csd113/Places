@@ -25,7 +25,7 @@ Six retired projects retain complete editable content in
 [`maps/archive/projects/`](../archive/projects/README.md). Development controls stay
 outside release discovery; their retained purposes are documented there too.
 
-In the editor, open the project and use **Project > Export all levels + sources**
+In the editor, open the project and use **Project/Export → Export complete project**
 to prepare an updated distribution. The export retains every sub-map, declared
 script, thumbnail and exact editable source. To check an existing export without
 rebaking, validate it against the current assets and verify every project member:
