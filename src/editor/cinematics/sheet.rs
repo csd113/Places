@@ -237,26 +237,24 @@ fn fields(d: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
             Command::Field(index),
         );
     }
-    for (slot, (label, command)) in [
-        ("< Fields", Command::Page(false)),
-        ("Fields >", Command::Page(true)),
-        ("Aim", Command::Aim),
-        ("Target", Command::Target),
-        ("Easing", Command::Easing),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (x, width, label, command) in [
+        (248.0, 38.0, "< Fields", Command::Page(false)),
+        (290.0, 38.0, "Fields >", Command::Page(true)),
+        (332.0, 54.0, "Aim", Command::Aim),
+        (390.0, 40.0, "Target", Command::Target),
+        (434.0, 40.0, "Easing", Command::Easing),
+    ] {
         button(
             v,
             hits,
-            [248.0 + field_column(slot), 195.0, 42.0, 12.0],
+            [x, 195.0, width, 12.0],
             &if command == Command::Aim {
                 format!(
                     "Aim: {}",
                     value_at(&d.sequence, &format!("/steps/{}/aim/kind", d.row))
                         .as_str()
                         .unwrap_or("-")
+                        .replace('_', " ")
                 )
             } else if command == Command::Easing {
                 value_at(&d.sequence, &format!("/steps/{}/motion/easing", d.row))
@@ -323,9 +321,6 @@ fn line(index: usize) -> f32 {
 }
 fn column(index: usize) -> f32 {
     f32::from(u16::try_from(index).unwrap_or(0)) * 40.0
-}
-fn field_column(index: usize) -> f32 {
-    f32::from(u16::try_from(index).unwrap_or(0)) * 46.0
 }
 
 fn field_label(path: &str, row: usize) -> String {

@@ -31,6 +31,7 @@ mod tests;
 
 /// Exact exterior waypoints and the validated connector back onto interior navigation.
 pub struct SpawnRoute {
+    pub(crate) required_door: Option<usize>,
     pub passage: Passage,
     pub exterior: Vec<Vec3>,
     pub interior_anchor: Vec3,
@@ -125,7 +126,72 @@ pub fn resolve_routes<'a>(
             .map_err(|error| format!("Zombie Horde spawn '{}', entry '{id}': {error}", spawn.id))?;
         drop(routes.insert(spawn.id.as_str(), route));
     }
+    assign_room_access(level, &mut routes)?;
     Ok(routes)
+}
+
+/// Walk the authored price order once. Each door must touch an accessible room.
+/// A shortcut connects two already accessible rooms and never gates an entry again.
+fn assign_room_access(
+    level: &LevelDef,
+    routes: &mut BTreeMap<&str, SpawnRoute>,
+) -> Result<(), String> {
+    let mut doors = level
+        .doors
+        .iter()
+        .enumerate()
+        .filter_map(|(index, door)| Some((door.horde_price?, index, door)))
+        .collect::<Vec<_>>();
+    if doors.is_empty() {
+        return Ok(());
+    }
+    doors.sort_unstable_by_key(|&(price, _, _)| price);
+    let room = |x: f32, z: f32| {
+        let mut rooms = level
+            .rooms
+            .iter()
+            .enumerate()
+            .filter(|(_, candidate)| candidate.contains(x, z));
+        let (index, _) = rooms
+            .next()
+            .ok_or("Horde progression needs a room on both sides of each paid door")?;
+        if rooms.next().is_some() {
+            return Err("Horde progression requires unambiguous room footprints");
+        }
+        Ok(index)
+    };
+    let mut access = BTreeMap::from([(room(level.spawn.x, level.spawn.z)?, None)]);
+    let mut last = None;
+    for (price, index, door) in doors {
+        if last == Some(price) {
+            return Err("Give each Horde door a different price".into());
+        }
+        last = Some(price);
+        let (dx, dz) = door.closed_direction();
+        let x = dx.mul_add(door.width * 0.5, door.x);
+        let z = dz.mul_add(door.width * 0.5, door.z);
+        let side = |distance: f32| room((-dz).mul_add(distance, x), dx.mul_add(distance, z));
+        let radius = reference_class().radius;
+        let (first, second) = (side(-radius)?, side(radius)?);
+        if first == second || !(access.contains_key(&first) || access.contains_key(&second)) {
+            return Err(format!(
+                "Horde door '{}' must connect two different rooms in price order",
+                door.id
+            ));
+        }
+        let _first = access.entry(first).or_insert(Some(index));
+        let _second = access.entry(second).or_insert(Some(index));
+    }
+    for route in routes.values_mut() {
+        let landing = route.passage.landing;
+        route.required_door = *access
+            .get(&room(landing.x, landing.z)?)
+            .ok_or("Horde window landing has no paid route from the starting room")?;
+    }
+    if routes.values().all(|route| route.required_door.is_some()) {
+        return Err("Add a Horde spawn with a landing in the starting room".into());
+    }
+    Ok(())
 }
 
 struct Search<'a> {
@@ -201,6 +267,7 @@ impl Search<'_> {
             waypoints.push(passage.approach);
             waypoints.dedup();
             return Ok(SpawnRoute {
+                required_door: None,
                 passage,
                 exterior: waypoints,
                 interior_anchor,

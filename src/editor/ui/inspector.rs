@@ -284,6 +284,17 @@ fn advanced_controls(
     }
 }
 
+// Keep the action and disclosure mark intact even for long catalog names.
+// The full identity stays available via focus and in the asset picker.
+fn asset_action(kind: &str, name: &str) -> String {
+    let label = format!("{kind}: {name} >");
+    if super::button_inset(&label, WIDTH).is_some() {
+        label
+    } else {
+        format!("{kind} >")
+    }
+}
+
 fn object_essentials(
     app: &App,
     vertices: &mut Vec<Vertex>,
@@ -312,7 +323,7 @@ fn object_essentials(
             vertices,
             hits,
             top,
-            &format!("Material: {name} >"),
+            &asset_action("Material", name),
             Action::Materials,
             editable,
         );
@@ -414,7 +425,7 @@ fn wall_side_controls(
                 vertices,
                 hits,
                 top,
-                &format!("{} side: {name} >", side.label()),
+                &asset_action(&format!("{} face", side.label()), name),
                 Action::WallSideMaterials(side),
                 editable,
             );
@@ -494,7 +505,7 @@ fn light_essentials(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>, 
         vertices,
         hits,
         top,
-        &format!("Fixture: {name} >"),
+        &asset_action("Fixture", name),
         Action::GamePick(GameplayChoice::Fixture),
         editable,
     );

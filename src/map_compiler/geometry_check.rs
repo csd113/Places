@@ -4,10 +4,9 @@
 //! Run it from the game binary:
 //!
 //! ```text
-//! places --check-geometry --level levels/home_showcase.json
 //! places --check-geometry --level tests/fixtures/levels/level0_pit.json --json report.json
-//! places --check-geometry --level home_showcase --markers-obj markers.obj
-//! places --repair-geometry --level places_demo --plan plan.json
+//! places --check-geometry --level tests/fixtures/levels/geometry_broken.json --markers-obj markers.obj
+//! places --repair-geometry --level tests/fixtures/levels/repair/wall_step_x.json --plan plan.json
 //! ```
 //!
 //! The repair planner is read-only: it shares the exact [`wall_joints`]
@@ -64,6 +63,7 @@ use crate::engine::level::{
     WallAxis, WallDef, wall_solid_slices_profiled,
 };
 use crate::engine::materials::MaterialTable;
+use crate::engine::package::hash::sha256_hex;
 use crate::engine::render::{LevelMesh, SurfaceKey, SurfaceKind, Vertex};
 
 #[cfg(test)]
@@ -366,11 +366,6 @@ fn plane_kind(d_low: f32, d_high: f32) -> Option<&'static str> {
     }
 }
 
-/// True when the two walls' plane pair counts as coplanar.
-fn is_coplanar(kind: &str) -> bool {
-    kind == "coplanar"
-}
-
 /// Builds a joint candidate's world anchor from the two slice spans.
 const fn joint_position(axis: WallAxis, along: f32, across: f32, y: f32) -> [f32; 3] {
     match axis {
@@ -443,7 +438,7 @@ fn slice_pairs(first: &WallSlices, second: &WallSlices, coplanar: bool) -> Vec<S
 /// This is the single classification the checker and the repair planner share:
 /// [`wall_joints`] strips the internal slice detail, the checker keeps it for
 /// the emitted-mesh verification and the planner for its coupled edits.
-#[expect(clippy::too_many_lines, reason = "one joint pass over every wall pair")] // one joint pass over every wall pair
+#[expect(clippy::too_many_lines, reason = "one joint pass over every wall pair")]
 fn compute_wall_joints(level: &LevelDef, surfaces: &LevelSurfaces<'_>) -> Vec<WallJointCandidate> {
     let walls = level_wall_slices(level, surfaces);
     let mut out: Vec<WallJointCandidate> = Vec::new();
@@ -457,17 +452,16 @@ fn compute_wall_joints(level: &LevelDef, surfaces: &LevelSurfaces<'_>) -> Vec<Wa
             let Some(kind) = plane_kind(d_low, d_high) else {
                 continue;
             };
-            let coplanar = is_coplanar(kind);
+            let coplanar = kind == "coplanar";
             let pairs = slice_pairs(first, second, coplanar);
-            let touching = pairs.iter().any(|pair| pair.gap <= JOINT_ADJACENCY_M);
-            if coplanar && touching {
+            if coplanar && pairs.iter().any(|pair| pair.gap <= JOINT_ADJACENCY_M) {
                 // The walls share a plane and touch somewhere: a correct shared
                 // edge. A gapped lintel pair between the same walls is an
                 // internal slice boundary, not a doorway.
                 continue;
             }
-            let mut eligible: Vec<&SlicePair> = pairs
-                .iter()
+            let Some(best) = pairs
+                .into_iter()
                 .filter(|pair| {
                     if coplanar {
                         pair.gap > JOINT_ADJACENCY_M
@@ -485,14 +479,13 @@ fn compute_wall_joints(level: &LevelDef, surfaces: &LevelSurfaces<'_>) -> Vec<Wa
                         true
                     }
                 })
-                .collect();
-            eligible.sort_by(|a, b| {
-                a.y_overlap
-                    .total_cmp(&b.y_overlap)
-                    .then_with(|| a.first_span.0.total_cmp(&b.first_span.0))
-                    .then_with(|| a.second_span.0.total_cmp(&b.second_span.0))
-            });
-            let Some(best) = eligible.last().copied().copied() else {
+                .max_by(|a, b| {
+                    a.y_overlap
+                        .total_cmp(&b.y_overlap)
+                        .then_with(|| a.first_span.0.total_cmp(&b.first_span.0))
+                        .then_with(|| a.second_span.0.total_cmp(&b.second_span.0))
+                })
+            else {
                 continue;
             };
             let (span_first, span_second) = (best.first_span, best.second_span);
@@ -510,7 +503,7 @@ fn compute_wall_joints(level: &LevelDef, surfaces: &LevelSurfaces<'_>) -> Vec<Wa
                 second_support,
                 shift,
                 ambiguous,
-            ) = if coplanar || is_thickness_step(kind) {
+            ) = if coplanar || kind == "thickness-step" {
                 // No mover: report in authored index order, no rigid delta.
                 (
                     first.index,
@@ -636,11 +629,6 @@ fn compute_wall_joints(level: &LevelDef, surfaces: &LevelSurfaces<'_>) -> Vec<Wa
         )
     });
     out
-}
-
-/// True for the review-only thickness transition class.
-fn is_thickness_step(kind: &str) -> bool {
-    kind == "thickness-step"
 }
 
 /// Relative difference of two positive spans, 0 when both are 0.
@@ -1043,24 +1031,20 @@ pub fn options_from_args(args: &[String]) -> Result<Option<CliOptions>, String> 
     Ok(Some(options))
 }
 
-/// Resolves a level argument to a readable source: an explicit path, a
-/// shipped level id, or a drop-in level id under `levels/`.
+/// Reads an explicit JSON path or resolves a level id under `levels/`.
 fn resolve_source(level: &str) -> Result<(PathBuf, String), String> {
-    let candidates: Vec<PathBuf> = if level.to_ascii_lowercase().ends_with(".json") {
-        vec![PathBuf::from(level)]
+    let path = if level.to_ascii_lowercase().ends_with(".json") {
+        PathBuf::from(level)
     } else {
-        vec![PathBuf::from(format!("levels/{level}.json"))]
+        PathBuf::from(format!("levels/{level}.json"))
     };
-    for candidate in candidates {
-        match std::fs::read_to_string(&candidate) {
-            Ok(text) => return Ok((candidate, text)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(format!("cannot read {}: {error}", candidate.display()));
-            }
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok((path, text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(format!("no level matched `{level}`"))
         }
+        Err(error) => Err(format!("cannot read {}: {error}", path.display())),
     }
-    Err(format!("no level matched `{level}`"))
 }
 
 /// Runs the checker for one already-parsed level.
@@ -3934,14 +3918,6 @@ pub fn main(options: &CliOptions) -> Result<(), Box<dyn std::error::Error>> {
 // ---------------------------------------------------------------------------
 // Repair planner (`--repair-geometry`)
 // ---------------------------------------------------------------------------
-
-/// Hex SHA-256 of the source bytes, the plan's concurrent-change guard.
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    crate::engine::package::hash::digest_hex(&hasher.finalize())
-}
 
 mod repair;
 

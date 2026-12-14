@@ -801,7 +801,11 @@ fn bounce(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_ind
     }
     reduce(value, lane);
     if lane == 0u {
-        output[index] = gathered[0];
+        // The unused w lane is read back with the RGB data. A per-order
+        // stamp distinguishes stale ping-pong rows from completed black ones.
+        var result = gathered[0];
+        result.surface.w = f32(params.dispatch.w + 1u);
+        output[index] = result;
         publish_counts(gathered_counts[0]);
         atomicAdd(&counters[8], 1u);
     }
@@ -810,7 +814,9 @@ fn bounce(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_ind
         workgroupBarrier();
         reduce(switched, lane);
         if lane == 0u {
-            output[params.window.y + index] = gathered[0];
+            var result = gathered[0];
+            result.surface.w = f32(params.dispatch.w + 1u);
+            output[params.window.y + index] = result;
             atomicAdd(&counters[8], 1u);
         }
     }
@@ -1255,6 +1261,8 @@ fn probe(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_inde
             let goal = r.rotation_01.xyz * r.attenuation.xyz * support;
             combined.irradiance += vec4(recover_color(combined.irradiance.xyz, goal), 0.0);
         }
+        // A zero value in this padding lane means no probe output was written.
+        combined.surface.w = 1.0;
         total[index - params.window.x] = combined;
         output[index - params.window.x] = selected;
         publish_counts(counts);

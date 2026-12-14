@@ -14,6 +14,63 @@ use super::{BuildReport, BuildRequest};
 
 pub const PROTOCOL: u32 = 1;
 
+// An optional, versioned stderr record keeps protocol 1 stdout compatible
+// with existing tools (including clients denying unknown fields).
+pub(crate) const LOCATION_PREFIX: &str = "[places-bake-locations-v1] ";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Locations {
+    pub level: String,
+    pub level_hash: String,
+    pub coverage: crate::engine::lighting::transport::rtx_bake::CoverageFailure,
+}
+
+pub(super) fn describe_failure(
+    (level, level_hash): (&crate::engine::level::LevelDef, &str),
+    message: &mut String,
+    mut coverage: crate::engine::lighting::transport::rtx_bake::CoverageFailure,
+) {
+    use std::fmt::Write as _;
+    message.push_str("\nGPU coverage incomplete. Cause unknown. No individual light implicated.");
+    if let Some([lo, hi]) = coverage.bounds {
+        let _written = write!(message, "\nAffected bounds {lo:.2?} to {hi:.2?} m");
+    }
+    if coverage.samples.is_empty() {
+        message.push_str("\nNo individual missing writes could be localized.");
+        return;
+    }
+    for point in &mut coverage.samples {
+        let [x, y, z] = point.position;
+        if point.room.is_none() {
+            // Only attach an unambiguous containing room. This is context,
+            // not an assertion that a surface belongs to that room's shell.
+            point.room = super::activity::unique_room(&level.rooms, point.position);
+        }
+        let _written = write!(
+            message,
+            "\n{} #{} at [{x:.3}, {y:.3}, {z:.3}] m, batch {} [{}..{})",
+            point.pass, point.index, point.batch, point.first, point.end
+        );
+        if let Some(i) = point.room {
+            let _room = write!(message, ", Room{}", i.saturating_add(1));
+        }
+        if let Some(i) = point.surface {
+            let _triangle = write!(message, ", triangle {i}");
+        }
+    }
+    if super::progress::observed() {
+        let report = Locations {
+            level: level.id.clone(),
+            level_hash: level_hash.into(),
+            coverage,
+        };
+        if let Ok(record) = serde_json::to_string(&report) {
+            let _written = writeln!(io::stderr().lock(), "{LOCATION_PREFIX}{record}");
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Event {

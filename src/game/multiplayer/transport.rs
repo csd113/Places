@@ -15,7 +15,7 @@ use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-pub(super) const VERSION: u16 = 8;
+pub(super) const VERSION: u16 = 10;
 pub(super) const CHUNK_BYTES: usize = 64 * 1024;
 const CONTROL_BYTES: usize = 4096;
 // A full scene can contain both the maximum rendered actor count and every
@@ -37,6 +37,35 @@ const CONTROL: u8 = 1;
 const DATA: u8 = 2;
 const BULK: u8 = 3;
 const LEVEL_SCENE: u8 = 4;
+
+// Control frames keep their fixed deadline. Only positive package I/O can
+// move the idle deadline, never past the cap shared by the entire stream.
+#[derive(Clone, Copy)]
+pub(super) struct FrameWait {
+    pub(super) until: Instant,
+    cap: Instant,
+}
+
+impl FrameWait {
+    const fn fixed(until: Instant) -> Self {
+        Self { until, cap: until }
+    }
+
+    pub(super) fn transfer(now: Instant, cap: Instant) -> Self {
+        Self {
+            until: now
+                .checked_add(FRAME_TIMEOUT)
+                .map_or(cap, |idle| idle.min(cap)),
+            cap,
+        }
+    }
+
+    pub(super) fn progress(&mut self, now: Instant) {
+        if self.until < self.cap && now < self.until {
+            *self = Self::transfer(now, self.cap);
+        }
+    }
+}
 
 #[derive(Clone, Debug, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -254,8 +283,18 @@ impl<'a> Connection<'a> {
     }
 
     pub(super) fn send(&mut self, control: &Control) -> Result<(), String> {
+        self.send_until(control, deadline_after(FRAME_TIMEOUT)?)
+    }
+
+    pub(super) fn send_until(&mut self, control: &Control, cap: Instant) -> Result<(), String> {
         let bytes = serde_json::to_vec(control).map_err(|error| error.to_string())?;
-        self.send_frame(CONTROL, &bytes)
+        let mut frame = Vec::new();
+        encode_frame(&mut frame, CONTROL, &bytes)?;
+        self.write_exact(
+            &frame,
+            FrameWait::fixed(cap.min(deadline_after(FRAME_TIMEOUT)?)),
+            FrameInfo::frame(CONTROL, 0, frame.len()),
+        )
     }
 
     pub(super) const fn use_gameplay_poll(&mut self) {
@@ -515,35 +554,25 @@ impl<'a> Connection<'a> {
         Ok(Some(message))
     }
 
-    pub(super) fn send_data(&mut self, bytes: &[u8]) -> Result<(), String> {
-        self.send_frame(DATA, bytes)
-    }
-
-    fn send_frame(&mut self, kind: u8, bytes: &[u8]) -> Result<(), String> {
-        let size = u32::try_from(bytes.len()).map_err(|error| error.to_string())?;
-        if !is_frame_length_valid(kind, size) {
-            return Err("Invalid outgoing multiplayer frame length".into());
-        }
-        let started = Instant::now();
-        let total = bytes.len().saturating_add(5);
-        self.write_exact(&[kind], started, FrameInfo::frame(kind, 0, total))?;
+    pub(super) fn send_data(
+        &mut self,
+        bytes: &[u8],
+        frame: &mut Vec<u8>,
+        cap: Instant,
+    ) -> Result<(), String> {
+        // TCP_NODELAY is important during play. Avoid two tiny writes and
+        // readiness polls before every payload on the same socket.
+        encode_frame(frame, DATA, bytes)?;
         self.write_exact(
-            &size.to_be_bytes(),
-            started,
-            FrameInfo::frame(kind, 1, total),
-        )?;
-        self.write_exact(bytes, started, FrameInfo::frame(kind, 5, total))
+            frame,
+            FrameWait::transfer(Instant::now(), cap),
+            FrameInfo::frame(DATA, 0, frame.len()),
+        )
     }
 
     fn queue_frame(&mut self, class: QueueClass, kind: u8, bytes: &[u8]) -> Result<(), String> {
-        let size = u32::try_from(bytes.len()).map_err(|error| error.to_string())?;
-        if !is_frame_length_valid(kind, size) {
-            return Err("Invalid outgoing multiplayer frame length".into());
-        }
-        let mut frame = Vec::with_capacity(bytes.len().saturating_add(5));
-        frame.push(kind);
-        frame.extend_from_slice(&size.to_be_bytes());
-        frame.extend_from_slice(bytes);
+        let mut frame = Vec::new();
+        encode_frame(&mut frame, kind, bytes)?;
         let queued_frame = OutboundFrame {
             class,
             kind,
@@ -836,14 +865,14 @@ impl<'a> Connection<'a> {
         active: bool,
         deadline: Option<Instant>,
     ) -> Result<Option<Control>, String> {
-        let Some((kind, len, frame_deadline)) = self.read_header(deadline)? else {
+        let Some((kind, len, frame_deadline)) = self.read_header(deadline, None)? else {
             return Ok(None);
         };
         if kind != CONTROL && !(active && matches!(kind, BULK | LEVEL_SCENE)) {
             return Err("Unexpected data in the multiplayer conversation".into());
         }
         let mut bytes = vec![0; len];
-        self.read_exact(
+        let _complete = self.read_exact(
             &mut bytes,
             frame_deadline,
             FrameInfo::frame(kind, 5, len.saturating_add(5)),
@@ -886,10 +915,12 @@ impl<'a> Connection<'a> {
         &mut self,
         buffer: &'b mut [u8],
         remaining: u64,
+        cap: Instant,
     ) -> Result<&'b [u8], String> {
-        let deadline = deadline_after(FRAME_TIMEOUT)?;
+        let deadline = deadline_after(FRAME_TIMEOUT)?.min(cap);
         while Instant::now() < deadline {
-            let Some((kind, len, frame_deadline)) = self.read_header(Some(deadline))? else {
+            let Some((kind, len, frame_deadline)) = self.read_header(Some(deadline), Some(cap))?
+            else {
                 continue;
             };
             if kind != DATA || u64::try_from(len).map_or(true, |size| size > remaining) {
@@ -898,20 +929,22 @@ impl<'a> Connection<'a> {
             let portion = buffer
                 .get_mut(..len)
                 .ok_or("Map data exceeds the receive buffer")?;
-            self.read_exact(
+            let _complete = self.read_exact(
                 portion,
                 frame_deadline,
                 FrameInfo::frame(kind, 5, len.saturating_add(5)),
             )?;
             return Ok(portion);
         }
+        self.report_timeout("read", FrameInfo::header(0));
         Err("The map download stopped responding".into())
     }
 
     fn read_header(
         &mut self,
         phase: Option<Instant>,
-    ) -> Result<Option<(u8, usize, Instant)>, String> {
+        transfer_cap: Option<Instant>,
+    ) -> Result<Option<(u8, usize, FrameWait)>, String> {
         check_cancelled(self.cancelled)?;
         let mut kind = [0];
         let poll = deadline_after(self.poll)?;
@@ -940,13 +973,16 @@ impl<'a> Connection<'a> {
         }
         let [frame_kind] = kind;
         let frame = deadline_after(FRAME_TIMEOUT)?;
-        let frame_deadline = phase.map_or(frame, |deadline| deadline.min(frame));
+        let header_wait = if let Some(cap) = transfer_cap
+            && frame_kind == DATA
+        {
+            FrameWait::transfer(Instant::now(), cap)
+        } else {
+            FrameWait::fixed(phase.map_or(frame, |deadline| deadline.min(frame)))
+        };
         let mut length = [0; 4];
-        self.read_exact(
-            &mut length,
-            frame_deadline,
-            FrameInfo::frame(frame_kind, 1, 5),
-        )?;
+        let frame_deadline =
+            self.read_exact(&mut length, header_wait, FrameInfo::frame(frame_kind, 1, 5))?;
         let size = u32::from_be_bytes(length);
         if !is_frame_length_valid(frame_kind, size) {
             return Err("Invalid multiplayer frame type or size".into());
@@ -961,13 +997,13 @@ impl<'a> Connection<'a> {
     fn read_exact(
         &mut self,
         mut buffer: &mut [u8],
-        deadline: Instant,
+        mut wait: FrameWait,
         frame: FrameInfo,
-    ) -> Result<(), String> {
+    ) -> Result<FrameWait, String> {
         let mut done = frame.done;
         while !buffer.is_empty() {
             check_cancelled(self.cancelled)?;
-            if !self.ready(false, deadline, FrameInfo { done, ..frame })? {
+            if !self.ready(false, wait.until, FrameInfo { done, ..frame })? {
                 self.report_timeout("read", FrameInfo { done, ..frame });
                 return Err("The multiplayer connection stopped responding".into());
             }
@@ -981,6 +1017,7 @@ impl<'a> Connection<'a> {
                     return Err("The other player closed the connection".into());
                 }
                 Ok(read) => {
+                    wait.progress(Instant::now());
                     done = done.saturating_add(read);
                     buffer = buffer
                         .get_mut(read..)
@@ -994,22 +1031,19 @@ impl<'a> Connection<'a> {
                 }
             }
         }
-        Ok(())
+        Ok(wait)
     }
 
     fn write_exact(
         &mut self,
         mut buffer: &[u8],
-        started: Instant,
+        mut wait: FrameWait,
         frame: FrameInfo,
     ) -> Result<(), String> {
         let mut done = frame.done;
         while !buffer.is_empty() {
             check_cancelled(self.cancelled)?;
-            let deadline = started
-                .checked_add(FRAME_TIMEOUT)
-                .ok_or("The multiplayer frame deadline overflowed")?;
-            if !self.ready(true, deadline, FrameInfo { done, ..frame })? {
+            if !self.ready(true, wait.until, FrameInfo { done, ..frame })? {
                 self.report_timeout("write", FrameInfo { done, ..frame });
                 return Err("The multiplayer connection stopped responding".into());
             }
@@ -1023,6 +1057,7 @@ impl<'a> Connection<'a> {
                     return Err("The other player closed the connection".into());
                 }
                 Ok(written) => {
+                    wait.progress(Instant::now());
                     done = done.saturating_add(written);
                     buffer = buffer
                         .get(written..)
@@ -1103,6 +1138,19 @@ impl<'a> Connection<'a> {
     }
 }
 
+fn encode_frame(frame: &mut Vec<u8>, kind: u8, bytes: &[u8]) -> Result<(), String> {
+    let size = u32::try_from(bytes.len()).map_err(|error| error.to_string())?;
+    if !is_frame_length_valid(kind, size) {
+        return Err("Invalid outgoing multiplayer frame length".into());
+    }
+    frame.clear();
+    frame.reserve(bytes.len().saturating_add(5));
+    frame.push(kind);
+    frame.extend_from_slice(&size.to_be_bytes());
+    frame.extend_from_slice(bytes);
+    Ok(())
+}
+
 fn encode_play(event: PlayMessage) -> Result<(u8, Vec<u8>), String> {
     if matches!(
         event,
@@ -1138,8 +1186,24 @@ fn encode_play(event: PlayMessage) -> Result<(u8, Vec<u8>), String> {
         }
         Ok((LEVEL_SCENE, bytes))
     } else if matches!(event, PlayMessage::Horde { scene: _, epoch: _ }) {
-        let bytes =
-            serde_json::to_vec(&Control::Play { event }).map_err(|error| error.to_string())?;
+        let mut control = Control::Play { event };
+        let mut bytes = serde_json::to_vec(&control).map_err(|error| error.to_string())?;
+        // Keep all identities and the downed transforms under frame pressure.
+        for include_robots in [false, true] {
+            if bytes.len() <= BULK_BYTES {
+                break;
+            }
+            if let Control::Play {
+                event: PlayMessage::Horde { scene, epoch: _ },
+            } = &mut control
+            {
+                scene.simplify_bodies(include_robots);
+                bytes = serde_json::to_vec(&control).map_err(|error| error.to_string())?;
+            }
+        }
+        if bytes.len() > BULK_BYTES {
+            return Err("The Horde scene exceeds the frame limit without joint data".into());
+        }
         Ok((BULK, bytes))
     } else {
         let bytes =

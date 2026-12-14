@@ -138,6 +138,15 @@ current package format is `2`; see
 the same records the engine reader validates, so there is no second package
 writer to drift.
 
+Maps with `doors[].horde_price`, alternating Horde waves or a configured
+`game_mode.zombie_horde.round_delay_seconds` require
+`zombie-horde-progression-v1`. The compiler and loader resolve the
+[room access order](ENGINE.md#zombie-horde-progression) from the same
+door geometry and validated window landings. Project recovery checks
+door identities and prices against the editable source. A Horde build also
+requires the mannequin's `mannequin_window_motion.glb` supplement, which
+must match the installed rig and supply the non-looping window clip.
+
 A complete project export adds `project.json`, shared records and exact editable
 sources. [`ProjectPackage`](../src/engine/package/project.rs) describes that
 form. Member packages still carry ordinary `manifest.json` records, so the game
@@ -219,12 +228,42 @@ Useful options:
   and 128 sample positions travel per update. An incomplete room survey is
   flagged. The editor discards mismatched and stale updates. Protocol 1 stdout
   and map packages carry no live area data.
+  GPU coverage errors include measured counts and, when available, affected
+  bounds and up to six examples from distinct batches or layers. Indices and
+  batches start at zero. Ranges exclude the end index. A final cumulative
+  mismatch does not identify the last dispatch as the faulty one. When
+  observed by the editor, a failure with locations also writes one
+  `[places-bake-locations-v1]` JSON record to stderr. It includes the level
+  ID, SHA-256 of its saved level bytes, world positions and available surface
+  or room references. The version 1 stdout event stream is unchanged.
 
 The compiler's developer fingerprint is a rebuild identity, not a promise that
 an old package is invalid. A stale package can still load if its records are
 valid, but `verify --require-current` reports the difference. The runtime
 refuses unsupported package formats, capabilities and hashes regardless of a
 matching fingerprint.
+
+## Lightmap capacity
+
+Full builds add 1024 × 1024 pages as charts fill them. Each page uses
+16 MiB for two RGBA16F planes in the base group and another 16 MiB for
+each independent switchable group. The planner divides the 960 MiB plane
+budget by that cost, up to the renderer's 40-page limit.
+
+| Switchable groups | Total groups | Maximum Full pages |
+| --- | --- | --- |
+| 0 | 1 | 40 |
+| 1 | 2 | 30 |
+| 2 | 3 | 20 |
+| 3 | 4 | 15 |
+| 4 | 5 | 12 |
+
+The page count is a ceiling. A small room pays for its actual pages.
+Compact storage and exact KTX2 use the same expanded limit. The encoded
+atlas has 64 KiB of additional container allowance, and the complete
+ordinary map must still fit the 1 GiB archive limit. Oversized layouts
+fail before the transport solve. A successful bake still needs to fit
+the player device's texture and memory limits.
 
 ## Limits and deliberate boundaries
 

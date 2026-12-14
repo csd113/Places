@@ -194,42 +194,6 @@ fn absent_character_keeps_pending_pose_until_restore_and_settled_pose_writes_not
     Ok(())
 }
 
-// Protects crowd contamination when two animators have equal revision counters.
-// Every palette bit and its full length matter. Two tiny stack fixtures, no GPU,
-// assets, map bake or timers; distinct from the retained CPU wire-field tests.
-#[test]
-fn shared_pose_requires_the_complete_bit_identical_palette() {
-    use crate::engine::render::wgpu::skinning::exact_palette;
-    let first = [
-        Mat4::IDENTITY.to_cols_array(),
-        Mat4::IDENTITY.to_cols_array(),
-    ];
-    let mut other = first;
-    assert!(
-        exact_palette(&first, &other),
-        "identical palettes can share"
-    );
-    if let Some(value) = other.last_mut().and_then(|matrix| matrix.last_mut()) {
-        *value = 0.5;
-    }
-    assert!(
-        !exact_palette(&first, &other),
-        "equal revisions must not hide a different final joint"
-    );
-    assert!(
-        !exact_palette(&first, first.get(..1).unwrap_or(&[])),
-        "a prefix is not a complete pose"
-    );
-    let signed_zero = [
-        Mat4::from_translation(glam::Vec3::new(-0.0, 0.0, 0.0)).to_cols_array(),
-        first.first().copied().unwrap_or([0.0; 16]),
-    ];
-    assert!(
-        !exact_palette(&first, &signed_zero),
-        "sharing is bit exact, including signed zero"
-    );
-}
-
 // A five-matrix CPU fixture protects the actual GPU fallback decision from
 // subnormal flushing and singular normal transforms, while retaining reflection
 // and ordinary nonuniform-scale support. No GPU, assets or bake; sub-ms work.

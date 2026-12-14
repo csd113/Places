@@ -670,6 +670,7 @@ impl App {
                     | Action::Help
                     | Action::OperationDetails
                     | Action::OperationPage(_)
+                    | Action::OperationFocus(_)
                     | Action::OperationDismiss
                     | Action::SceneSearch
                     | Action::ScenePage(_)
@@ -738,6 +739,7 @@ impl App {
             Action::Help => self.popup = Some(Popup::Help),
             Action::OperationDetails => self.open_operation_details(),
             Action::OperationPage(forward) => self.operation_page(forward),
+            Action::OperationFocus(index) => self.focus_bake_sample(index),
             Action::OperationDismiss => self.dismiss_operation_details(),
             Action::Undo | Action::Redo => self.history_action(action == Action::Redo),
             Action::Add(kind) => self.add_safely(kind)?,
@@ -1612,8 +1614,16 @@ impl App {
             }
             if let Some(outcome) = job.poll() {
                 let output = job.output().to_path_buf();
+                let samples = matches!(outcome, BuildOutcome::Failed(_))
+                    .then(|| job.locations())
+                    .flatten();
                 self.compile = None;
                 self.finish_build(outcome, &output);
+                if let Some(locations) = samples
+                    && let Some(failure) = &mut self.operation_failure
+                {
+                    failure.locations = Some(locations);
+                }
             }
         }
         self.poll_player();

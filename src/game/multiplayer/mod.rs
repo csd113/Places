@@ -17,7 +17,7 @@ mod wave;
 pub(super) use discovery::{Discovery, Host};
 pub(super) use package::{DownloadRetention, ReadyPackage};
 pub(super) use play::{ChatText, PeerPose, Pose};
-pub(super) use presence::{MODEL as PEER_CHARACTER, Presence, RegroupRequest, roster_key};
+pub(super) use presence::{Presence, RegroupRequest, roster_key};
 pub(super) use protocol::{Availability, LocalGame};
 pub(super) use session::{Command, EndReason, Role, Session, SessionEvent};
 pub(super) use sight::MemberSight;
@@ -130,7 +130,21 @@ impl MemberPreparation {
     }
 }
 
+/// Extra visitors use the same transport and visit machinery as the first.
+/// Only the connection-specific state changes while dispatching a visitor.
+#[derive(Default)]
+pub(super) struct GuestLink {
+    pub(super) session: Option<Session>,
+    pub(super) presence: Presence,
+    pub(super) delivery: shared_world::Delivery,
+    member_preparation: Option<MemberPreparation>,
+    pending_member: Option<(String, u32)>,
+    horde_actions: VecDeque<(String, u32, horde::Intent)>,
+}
+
 pub(super) struct LocalMultiplayer {
+    pub(super) others: [GuestLink; 2],
+    next_connection: u64,
     install_location: Result<crate::engine::package::archive::InstallLocation, String>,
     pub(super) lifecycle: LanLifecycle,
     pub(super) join: Option<LocalJoin>,
@@ -164,7 +178,48 @@ pub(super) struct JoinedArchive {
     pub(super) temporary: Option<std::sync::Arc<crate::engine::package::archive::SessionArchive>>,
 }
 
+impl GuestLink {
+    fn new(index: u8) -> Self {
+        Self {
+            presence: Presence::with_index(index),
+            ..Self::default()
+        }
+    }
+}
+
 impl LocalMultiplayer {
+    pub(super) fn switch_link(&mut self, index: usize) {
+        use std::mem::swap;
+        if let Some(link) = self.others.get_mut(index) {
+            swap(&mut self.session, &mut link.session);
+            swap(&mut self.presence, &mut link.presence);
+            swap(&mut self.world.delivery, &mut link.delivery);
+            swap(&mut self.member_preparation, &mut link.member_preparation);
+            swap(&mut self.pending_member, &mut link.pending_member);
+            swap(&mut self.horde_actions, &mut link.horde_actions);
+        }
+    }
+
+    pub(super) fn prefer_resident(&mut self) {
+        if self.host.is_none() {
+            return;
+        }
+        if let Some(index) = self.others.iter().position(|link| {
+            (self.world.delivery.guest.is_none() && link.delivery.guest.is_some())
+                || (self.presence.peer.is_none() && link.presence.peer.is_some())
+                || (self.session.is_none() && link.session.is_some())
+        }) {
+            self.switch_link(index);
+        }
+        self.lifecycle = self
+            .presence
+            .peer
+            .as_ref()
+            .map_or(LanLifecycle::HostOpen, |peer| {
+                LanLifecycle::Hosting(peer.name.clone())
+            });
+    }
+
     pub(super) fn publish_action(&mut self) {
         if self.world.expedite_action() {
             self.last_scene = None;
@@ -197,6 +252,8 @@ impl LocalMultiplayer {
         });
         Self {
             install_location,
+            others: [GuestLink::new(1), GuestLink::new(2)],
+            next_connection: 0,
             lifecycle: LanLifecycle::Closed,
             join: None,
             host: None,
@@ -251,6 +308,7 @@ impl LocalMultiplayer {
     pub(super) fn poll_host(
         &mut self,
         now: std::time::Instant,
+        horde: bool,
         source: Option<(
             &crate::engine::loader::LevelEntry,
             &crate::engine::package::world::PackageRevision,
@@ -259,7 +317,23 @@ impl LocalMultiplayer {
         name: &PlayerName,
         colour: PlayerColour,
     ) -> Result<(), String> {
-        let (availability, here) = if self.presence.peer.is_some() {
+        let occupied = usize::from(self.session.is_some()).saturating_add(
+            self.others
+                .iter()
+                .filter(|link| link.session.is_some())
+                .count(),
+        );
+        let (availability, here) = if horde && source.is_some() {
+            (
+                match occupied {
+                    0 => Availability::HordeOne,
+                    1 => Availability::HordeTwo,
+                    2 => Availability::HordeThree,
+                    _ => Availability::HordeFull,
+                },
+                None,
+            )
+        } else if self.presence.peer.is_some() {
             let guest_elsewhere = source
                 .as_ref()
                 .zip(self.session.as_ref().and_then(Session::peer_visit))
@@ -284,7 +358,23 @@ impl LocalMultiplayer {
                 entry: offered,
                 revision: revision.clone(),
             };
-            self.session = Some(Session::host(incoming, name.clone(), colour, map)?);
+            self.next_connection = self
+                .next_connection
+                .checked_add(1)
+                .ok_or("Connection identity exhausted")?;
+            let (slot, delivery) = if self.session.is_none() {
+                (&mut self.session, &mut self.world.delivery)
+            } else if let Some(link) = self
+                .others
+                .iter_mut()
+                .find(|link| link.session.is_none() && horde)
+            {
+                (&mut link.session, &mut link.delivery)
+            } else {
+                return Ok(());
+            };
+            *slot = Some(Session::host(incoming, name.clone(), colour, map)?);
+            delivery.connection = self.next_connection;
         }
         Ok(())
     }

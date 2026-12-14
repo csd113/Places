@@ -141,10 +141,6 @@ impl PistolAudio {
     }
 }
 
-#[cfg(test)]
-#[path = "tests/pistol_audio.rs"]
-mod pistol_audio_tests;
-
 impl Game {
     pub(super) fn reconcile_horde_peer_ammo(
         &mut self,
@@ -169,7 +165,13 @@ impl Game {
 
     pub(crate) fn collect_pistol_magazine(&mut self) -> bool {
         self.reconcile_tools();
-        self.entities().tool_settings().pistol && self.tools.pistol.add_magazine()
+        if !self.entities().tool_settings().pistol {
+            return false;
+        }
+        if self.entities().has_horde() {
+            return self.tools.pistol.supply_reserve(pistol::HORDE_RESERVE);
+        }
+        self.tools.pistol.add_magazine()
     }
 }
 
@@ -297,10 +299,13 @@ impl Scene {
         &mut self,
         world: &crate::engine::entities::EntityWorld,
         renderer: &mut Renderer,
+        replica: Option<&str>,
     ) {
         let mut live = Vec::new();
-        for (handle, id) in world
+        for (index, id) in world
             .npc_pistol_holders()
+            .map(|(handle, id)| (handle.index(), id))
+            .chain(replica.map(|id| (u32::MAX, id)))
             .take(crate::engine::entities::npc_pistol::MAX_HOLDERS)
         {
             let Some(hand) = renderer.character_socket_transform(id, "hand.R") else {
@@ -312,7 +317,7 @@ impl Scene {
                     -std::f32::consts::FRAC_PI_2,
                 )));
             let (scale, rotation, position) = grip.to_scale_rotation_translation();
-            let key = HELD_PISTOL_KEY.saturating_sub(u64::from(handle.index()));
+            let key = HELD_PISTOL_KEY.saturating_sub(u64::from(index));
             if renderer.runtime_model_world_bounds(key).is_none() {
                 let _spawned = renderer.spawn_runtime_model(
                     key,

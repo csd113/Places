@@ -510,7 +510,7 @@ impl Session {
         if let Err(error) = crate::game::companion_tool::sync(self.game.entities(), renderer) {
             self.warning = error;
         }
-        self.pistol.sync_npcs(self.game.entities(), renderer);
+        self.pistol.sync_npcs(self.game.entities(), renderer, None);
         self.physics
             .carry
             .update(&mut self.game, &mut self.physics.world, renderer, delta);

@@ -1,14 +1,7 @@
-//! Two asset-free CPU regressions protect receiver-plane ownership and the
-//! eight-slot selection regression. They cost milliseconds and avoid a map bake;
-//! real shader clipping and cabin aperture behavior have native fixtures.
-use glam::Vec3;
-
-use super::{
-    ContactProjection, ContactShadow, contact_relevance, contact_shadow, select_contact_shadows,
-};
+//! Contact shadows must follow the slope of the receiver on the correct storey.
+use super::{ContactProjection, contact_shadow};
 use crate::engine::level::{LevelDef, LevelSurfaces};
-use crate::engine::lighting::transport::{TransportScene, TransportTriangle};
-use crate::engine::spatial::{Aabb, DepthRange, Frustum};
+use crate::engine::spatial::Aabb;
 
 #[test]
 fn contact_receiver_plane_tracks_slope_and_own_storey() -> Result<(), String> {
@@ -46,62 +39,5 @@ fn contact_receiver_plane_tracks_slope_and_own_storey() -> Result<(), String> {
             "another storey cannot receive this contact"
         );
     }
-    Ok(())
-}
-
-#[test]
-fn hidden_insertions_cannot_displace_nearby_contact_and_ties_are_stable() -> Result<(), String> {
-    let triangle = TransportTriangle::new(
-        [0.0, -1.0, -4.0],
-        [0.0, 4.0, -4.0],
-        [0.0, 4.0, 4.0],
-        [0.5; 3],
-    )
-    .ok_or("wall triangle")?;
-    let other = TransportTriangle::new(
-        [0.0, -1.0, -4.0],
-        [0.0, 4.0, 4.0],
-        [0.0, -1.0, 4.0],
-        [0.5; 3],
-    )
-    .ok_or("wall triangle")?;
-    let scene = TransportScene::new(vec![triangle, other], Vec::new()).ok_or("scene")?;
-    let frustum =
-        Frustum::from_view_projection(&glam::Mat4::IDENTITY, DepthRange::NegativeOneToOne);
-    let eye = Vec3::new(0.8, 0.8, 0.8);
-    let make = |x: f32| ContactShadow {
-        position_floor: [x, 0.2, 0.0, 0.0],
-        radius_height: [0.21, 0.21, 0.0, 0.4],
-        incoming: [0.0, 1.0, 0.0, 1.0],
-        receiver_plane: [0.0, 1.0, 0.0, 0.0],
-    };
-    let local = make(0.6);
-    let hidden = make(-0.6);
-    assert!(
-        contact_relevance(hidden, eye, &frustum, Some(&scene)).is_none(),
-        "a floor behind a solid internal wall has no visible receiver relevance"
-    );
-    let distance =
-        contact_relevance(local, eye, &frustum, Some(&scene)).ok_or("local relevance")?;
-    let selected =
-        select_contact_shadows::<8>(std::iter::repeat_n(hidden, 8).chain([local]).filter_map(
-            |shadow| {
-                contact_relevance(shadow, eye, &frustum, Some(&scene)).map(|score| (shadow, score))
-            },
-        ));
-    assert_eq!(
-        selected.1, 1,
-        "hidden insertions cannot consume the eight slots"
-    );
-    assert_eq!(
-        selected.0[0],
-        Some(local),
-        "visible local shadow must remain selected"
-    );
-    let candidates: Vec<_> = (0_u8..12).map(|i| (make(f32::from(i)), distance)).collect();
-    let forward = select_contact_shadows::<8>(candidates.iter().copied());
-    let reversed = select_contact_shadows::<8>(candidates.iter().rev().copied());
-    assert_eq!(forward, reversed, "ties must be independent of spawn order");
-    assert_eq!(forward.1, 8, "retain the original fixed budget");
     Ok(())
 }

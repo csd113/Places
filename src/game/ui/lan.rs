@@ -199,16 +199,14 @@ pub(super) fn draw_session_status(
 ) {
     let key = crate::game::multiplayer::roster_key(bindings).1;
     match status {
-        LocalHostStatus::Open => draw_status(
-            vertices,
-            &format!("1/2 players   Hold {key}: roster"),
-            false,
-        ),
+        LocalHostStatus::Open => {
+            draw_status(vertices, &format!("Open   Hold {key}: roster"), false);
+        }
         LocalHostStatus::Hosting(name) | LocalHostStatus::Guest(name) => {
             let player = fit_middle(name.as_str(), 14);
             draw_status(
                 vertices,
-                &format!("2/2   {player}   Hold {key}: roster   T: chat"),
+                &format!("Connected   {player}   Hold {key}: roster   T: chat"),
                 false,
             );
         }

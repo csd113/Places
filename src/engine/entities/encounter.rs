@@ -66,7 +66,7 @@ struct Zone {
 }
 pub(super) struct Actor {
     pub(super) id: String,
-    dead: bool,
+    pub(super) dead: bool,
     cooldown: f32,
     fast: bool,
     target_robot: Option<String>,
@@ -92,7 +92,7 @@ struct AttackIntent {
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum CombatTarget {
     Authored(HealthTarget),
-    HordePeer,
+    HordePeer(u64),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -694,7 +694,7 @@ impl EntityWorld {
                 CombatTarget::Authored(target) => {
                     let _hit = self.dispatch_health(target, action);
                 }
-                CombatTarget::HordePeer => self.hit_horde_peer(action),
+                CombatTarget::HordePeer(id) => self.hit_horde_peer(*id, action),
             }
         }
     }
@@ -776,7 +776,7 @@ impl EntityWorld {
     #[must_use]
     pub fn companion_tool_id(&self, index: u8) -> Option<&str> {
         if index == MAX_COMPANIONS {
-            return self.horde_robot_id();
+            return self.horde_robot_id().filter(|id| !self.npc_has_pistol(id));
         }
         self.encounter
             .as_ref()?
@@ -827,7 +827,7 @@ impl Actor {
 
     pub(super) fn set_robot_target(&mut self, target: &CombatTarget) {
         self.target_robot = match target {
-            CombatTarget::Authored(HealthTarget::Player) | CombatTarget::HordePeer => None,
+            CombatTarget::Authored(HealthTarget::Player) | CombatTarget::HordePeer(_) => None,
             CombatTarget::Authored(HealthTarget::Entity { id }) => Some(id.clone()),
         };
     }

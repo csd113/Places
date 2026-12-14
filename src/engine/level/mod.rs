@@ -2575,6 +2575,9 @@ pub struct DoorDef {
     /// once) until an `unlock` action runs.
     #[serde(default)]
     pub locked: bool,
+    /// A paid Horde leaf is purchased once, in ascending price order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub horde_price: Option<std::num::NonZeroU16>,
     /// Typed components this leaf carries. A manually interactable door authors
     /// an `interactable` component and its own `on: "interact"` binding; an
     /// externally controlled door carries neither.
@@ -2805,6 +2808,7 @@ impl Default for DoorDef {
             close_speed_degrees: None,
             initial_state: DoorStartState::default(),
             locked: false,
+            horde_price: None,
             components: Vec::new(),
             bindings: Vec::new(),
             obstruction: DoorObstruction::default(),

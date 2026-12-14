@@ -626,8 +626,8 @@ pub(super) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
 fn draw_main(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     for (y, label, command) in [
         (70.0, "Place another elevator", Command::Place),
-        (92.0, "Link selected elevator...", Command::Link),
-        (114.0, "Load another level...", Command::Level),
+        (92.0, "Link selected elevator >", Command::Link),
+        (114.0, "Load another level >", Command::Level),
     ] {
         ui::popup_button(
             v,
@@ -698,7 +698,7 @@ fn draw_main(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         v,
         hits,
         [126.0, 218.0, 157.0, 13.0],
-        "Advanced settings...",
+        "Advanced settings >",
         Action::Elevator(Command::Advanced),
     );
     ui::text(

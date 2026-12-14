@@ -32,6 +32,8 @@ const CROWBAR_MODEL: &str = "shared/tools/crowbar.glb";
 
 #[derive(Default)]
 pub(in crate::game) struct Presence {
+    index: u8,
+    pub(super) relay_id: Option<u64>,
     pub(in crate::game) peer: Option<Peer>,
     pub(in crate::game) draft: Option<String>,
     pub(in crate::game) travel: Option<u64>,
@@ -73,6 +75,19 @@ struct Avatar {
 }
 
 impl Presence {
+    pub(super) fn with_index(index: u8) -> Self {
+        Self {
+            index,
+            ..Self::default()
+        }
+    }
+    pub(in crate::game) const fn model(&self) -> &'static str {
+        match self.index {
+            1 => "@multiplayer-peer-2",
+            2 => "@multiplayer-peer-3",
+            _ => MODEL,
+        }
+    }
     pub(in crate::game) const fn has_avatar(&self) -> bool {
         self.avatar.is_some()
     }
@@ -90,7 +105,7 @@ impl Presence {
     pub(in crate::game) fn clear(&mut self, renderer: &mut Renderer) {
         self.remove_avatar(renderer);
         self.remove_tool(renderer);
-        *self = Self::default();
+        *self = Self::with_index(self.index);
     }
 
     #[must_use]
@@ -130,13 +145,15 @@ impl Presence {
                 return;
             }
         };
-        let Some(hand) = renderer.character_socket_transform(MODEL, "hand.R") else {
+        let Some(hand) = renderer.character_socket_transform(self.model(), "hand.R") else {
             self.remove_tool(renderer);
             return;
         };
         let world_grip = hand.mul_mat4(&grip);
         let (scale, rotation, position) = world_grip.to_scale_rotation_translation();
-        let key = self.tool_key.unwrap_or(REMOTE_TOOL_KEY);
+        let key = self
+            .tool_key
+            .unwrap_or_else(|| REMOTE_TOOL_KEY.saturating_sub(u64::from(self.index)));
         if self.tool_model != Some(model) {
             if !renderer.spawn_runtime_model(key, model, position.to_array(), 0.0, scale.x) {
                 crate::engine::logging::warn_once(
@@ -226,22 +243,35 @@ impl Presence {
         &self,
         vertices: &mut Vec<Vertex>,
         local_name: &str,
-        title: &str,
-        member: &str,
+        map: (&str, &str),
         role: Role,
+        squad: Option<&[super::GuestLink]>,
         visit: Option<&PeerVisit>,
     ) {
         const LEFT: f32 = 230.0;
         const RIGHT: f32 = 468.0;
         const TEXT: [f32; 3] = [1.0, 0.95, 0.84];
         const MUTED: [f32; 3] = [0.72, 0.71, 0.65];
-        let count = 1_u8.saturating_add(u8::from(self.peer.is_some()));
+        let (title, member) = map;
+        let mut companions = squad
+            .into_iter()
+            .flatten()
+            .filter_map(|link| link.presence.peer.as_ref());
+        let count = 1_usize
+            .saturating_add(usize::from(self.peer.is_some()))
+            .saturating_add(companions.clone().count());
+        let capacity = if squad.is_some() { 4_u8 } else { 2_u8 };
         let here = if visit.is_some_and(|peer| !peer.is_here(member)) {
             "   1 here"
         } else {
             ""
         };
-        let bottom = if count == 2 { 95.0 } else { 73.0 };
+        let bottom = match count {
+            4 => 139.0,
+            3 => 117.0,
+            2 => 95.0,
+            _ => 73.0,
+        };
         ui::add_rect_rgba(
             vertices,
             LEFT,
@@ -260,7 +290,7 @@ impl Presence {
         );
         ui::draw_text(
             vertices,
-            &format!("{count}/2 players{here}"),
+            &format!("{count}/{capacity} players{here}"),
             240.0,
             31.0,
             0.75,
@@ -300,6 +330,9 @@ impl Presence {
                 MUTED,
             );
         }
+        for (peer, y) in companions.by_ref().zip([92.0, 114.0]) {
+            roster_row(vertices, peer.name.as_str(), "", title, y, TEXT, MUTED);
+        }
     }
 
     pub(in crate::game) fn sync_avatar(
@@ -311,6 +344,7 @@ impl Presence {
         waves_active: bool,
         delta: f32,
     ) {
+        let model = self.model();
         self.name_visible = false;
         let Some((peer, current)) = self.peer.as_ref().zip(pose) else {
             self.remove_avatar(renderer);
@@ -323,7 +357,7 @@ impl Presence {
             .replace(reset)
             .is_some_and(|old| old != reset);
         if self.avatar.is_some() && (reset_changed || !waves_active) {
-            let _cancelled = renderer.set_player_wave(MODEL, PlayerWave::Cancel);
+            let _cancelled = renderer.set_player_wave(self.model(), PlayerWave::Cancel);
         }
         // A hitch is not a departure. Hold only an existing same-visit avatar
         // until a fresh sample, travel or session teardown.
@@ -333,7 +367,7 @@ impl Presence {
                 .as_ref()
                 .is_some_and(|avatar| avatar.actor == current.actor)
             {
-                let _paused = renderer.set_runtime_character_frame_delta(MODEL, 0.0);
+                let _paused = renderer.set_runtime_character_frame_delta(self.model(), 0.0);
             } else {
                 self.remove_avatar(renderer);
             }
@@ -355,11 +389,11 @@ impl Presence {
         if !self
             .avatar
             .as_mut()
-            .is_some_and(|avatar| avatar.update(renderer, &current, delta))
+            .is_some_and(|avatar| avatar.update(renderer, &current, delta, model))
         {
             self.avatar = None;
             if !self.spawn_failed {
-                match Avatar::spawn(renderer, &current, colour) {
+                match Avatar::spawn(renderer, &current, colour, model) {
                     Ok(avatar) => self.avatar = Some(avatar),
                     Err(error) => {
                         self.spawn_failed = true;
@@ -372,12 +406,12 @@ impl Presence {
             avatar.tool = tool;
             if waves_active {
                 let started = wave.is_some_and(|cue| cue.matches(&current))
-                    && MannequinFit::wave(renderer, MODEL);
+                    && MannequinFit::wave(renderer, model);
                 // A background Playing window still presents a live peer.
                 // Keep only the wave clock moving while its game clock is stopped.
                 if delta <= 0.0 && !started {
                     let _clock =
-                        renderer.set_player_wave(MODEL, PlayerWave::Background(frame_time));
+                        renderer.set_player_wave(self.model(), PlayerWave::Background(frame_time));
                 }
             }
         }
@@ -385,7 +419,7 @@ impl Presence {
 
     fn remove_avatar(&mut self, renderer: &mut Renderer) {
         if self.avatar.take().is_some() {
-            let _removed = renderer.despawn_runtime_character(MODEL);
+            let _removed = renderer.despawn_runtime_character(self.model());
         }
         self.remove_tool(renderer);
         self.remote_flashlight = None;
@@ -407,7 +441,7 @@ impl Presence {
             return;
         };
         let Some(head) = renderer
-            .character_socket_transform(MODEL, "head")
+            .character_socket_transform(self.model(), "head")
             .map(|socket| socket.w_axis.truncate())
         else {
             return;
@@ -471,12 +505,13 @@ impl Avatar {
         renderer: &mut Renderer,
         current: &PeerPose,
         colour: PlayerColour,
+        model: &str,
     ) -> Result<Self, String> {
         let feet = current.pose.feet();
         let yaw = current.pose.yaw();
-        let fit = MannequinFit::spawn(renderer, MODEL, feet, yaw)?;
-        if !renderer.set_runtime_character_tint(MODEL, colour.linear_rgb()) {
-            let _removed = renderer.despawn_runtime_character(MODEL);
+        let fit = MannequinFit::spawn(renderer, model, feet, yaw)?;
+        if !renderer.set_runtime_character_tint(model, colour.linear_rgb()) {
+            let _removed = renderer.despawn_runtime_character(model);
             return Err("The multiplayer mannequin colour could not be applied".into());
         }
         Ok(Self {
@@ -488,10 +523,16 @@ impl Avatar {
         })
     }
 
-    fn update(&mut self, renderer: &mut Renderer, current: &PeerPose, delta: f32) -> bool {
+    fn update(
+        &mut self,
+        renderer: &mut Renderer,
+        current: &PeerPose,
+        delta: f32,
+        model: &str,
+    ) -> bool {
         if self.actor != current.actor {
             self.actor = current.actor;
-            let _cancelled = renderer.set_player_wave(MODEL, PlayerWave::Cancel);
+            let _cancelled = renderer.set_player_wave(model, PlayerWave::Cancel);
         }
         let target = current.pose.feet();
         let weight = if self.feet.distance_squared(target) > 9.0 {
@@ -503,9 +544,9 @@ impl Avatar {
         self.yaw = current.pose.yaw();
         let (position, facing) = self.fit.world_pose(self.feet, self.yaw);
         let rotation = Quat::from_rotation_y(facing);
-        let _posed = renderer.set_runtime_character_locomotion(MODEL, current.pose.locomotion());
-        let _clock = renderer.set_runtime_character_frame_delta(MODEL, delta);
-        renderer.set_runtime_character_pose(MODEL, position.to_array(), rotation.to_array())
+        let _posed = renderer.set_runtime_character_locomotion(model, current.pose.locomotion());
+        let _clock = renderer.set_runtime_character_frame_delta(model, delta);
+        renderer.set_runtime_character_pose(model, position.to_array(), rotation.to_array())
     }
 }
 

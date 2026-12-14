@@ -22,6 +22,9 @@ impl FrameLoop<'_> {
             return true;
         }
         let horde = self.game.entities().has_horde();
+        if horde && self.game.entities().living_horde_guests() {
+            return true;
+        }
         match self.game.retry_after_death() {
             Err(problem) => self.console.write(problem),
             Ok(true) if horde => {

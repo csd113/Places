@@ -106,16 +106,12 @@ pub const MAX_LIGHTMAP_METADATA_BYTES: u64 = 64 * 1024 * 1024;
 /// Largest accepted archive entry, in bytes (decompressed).
 pub const MAX_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
 
-/// Largest encoded HDR atlas record, including its bounded KTX2 container.
-///
-/// The completed Arcade catalog needs up to eight Full pages with two switch
-/// contributions: 384 MiB at 1024px, two RGBA16F planes and three groups.
-/// Backrooms raises the typed record allowance to 640 MiB plus 64 KiB for
-/// bounded storage/container overhead, with a 40-page Full planning cap.
-/// This typed record budget is
-/// independent of the ordinary 256 MiB entry cap; exact codec shape checks,
-/// the 640 MiB KTX2 payload limit and the 1 GiB ordinary-map aggregate cap remain.
-pub const MAX_LIGHTMAP_ATLAS_BYTES: u64 = 640 * 1024 * 1024 + 64 * 1024;
+/// Expanded lightmap planes. Leave 64 MiB of the ordinary map envelope for
+/// container overhead and other records. Actual entry totals are checked too.
+pub(crate) const MAX_LIGHTMAP_PLANE_BYTES: u64 = MAX_TOTAL_BYTES - 64 * 1024 * 1024;
+
+/// Largest encoded HDR atlas, including up to 64 KiB of container overhead.
+pub const MAX_LIGHTMAP_ATLAS_BYTES: u64 = MAX_LIGHTMAP_PLANE_BYTES + 64 * 1024;
 
 /// Largest accepted sum of decompressed ordinary-map entry bytes.
 pub const MAX_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;

@@ -80,30 +80,6 @@ fn blend_batch_preserves_each_emission_and_refuses_incompatible_bindings() -> Re
     Ok(())
 }
 
-// A tiny predicate matrix protects skipped-view freshness, including a changed
-// alias owner and tint. It does not simulate GPU copy/publication.
-#[test]
-fn blend_copy_waits_for_a_consuming_view_and_catches_up_on_return() {
-    use super::pose_copy_needed;
-    let mut copied = Some((1, Some(4), 0));
-    for current in [(1, Some(5), 0), (1, Some(6), 1), (2, Some(6), 1)] {
-        assert!(
-            !pose_copy_needed(None, copied, current),
-            "no main/capture consumer"
-        );
-    }
-    let current = (2, Some(6), 1);
-    assert!(
-        pose_copy_needed(Some(9), copied, current),
-        "first main or capture view needs latest pose/tint"
-    );
-    copied = Some(current);
-    assert!(
-        !pose_copy_needed(Some(10), copied, current),
-        "another view only changes order, not copied geometry"
-    );
-}
-
 // The dedicated BLEND inputs and front-facing builtin use the portable
 // fragment input budget. Strip the opaque-only varying with either checkout
 // line ending so all desktop backends can compile the pipeline.

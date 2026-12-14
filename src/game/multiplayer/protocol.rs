@@ -7,13 +7,17 @@ use std::num::NonZeroU16;
 pub(super) const PACKET_BYTES: usize = 192;
 const MAP_BYTES: usize = 93;
 pub(super) const COMPUTER_BYTES: usize = 24;
-const PROBE: &[u8] = b"PLACES-LAN\x06Q";
-const OFFER: &[u8] = b"PLACES-LAN\x06A";
+const PROBE: &[u8] = b"PLACES-LAN\x08Q";
+const OFFER: &[u8] = b"PLACES-LAN\x08A";
 pub(super) type Invitation = [u8; 16];
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(in crate::game) enum Availability {
     Open,
+    HordeOne,
+    HordeTwo,
+    HordeThree,
+    HordeFull,
     Joining,
     Full,
     Unavailable,
@@ -21,9 +25,20 @@ pub(in crate::game) enum Availability {
 }
 
 impl Availability {
+    pub(super) const fn accepts_guest(self) -> bool {
+        matches!(
+            self,
+            Self::Open | Self::HordeOne | Self::HordeTwo | Self::HordeThree
+        )
+    }
+
     pub(in crate::game) const fn label(self) -> &'static str {
         match self {
             Self::Open => "1/2 Open",
+            Self::HordeOne => "1/4 Open",
+            Self::HordeTwo => "2/4 Open",
+            Self::HordeThree => "3/4 Open",
+            Self::HordeFull => "4/4 Full",
             Self::Joining => "1/2 Joining",
             Self::Full => "2/2 Full",
             Self::Unavailable => "1/2 Unavailable",
@@ -38,6 +53,10 @@ impl Availability {
             Self::Full => 3,
             Self::Unavailable => 4,
             Self::Stale => 5,
+            Self::HordeOne => 6,
+            Self::HordeTwo => 7,
+            Self::HordeThree => 8,
+            Self::HordeFull => 9,
         }
     }
 
@@ -47,6 +66,10 @@ impl Availability {
             2 => Some(Self::Joining),
             3 => Some(Self::Full),
             4 => Some(Self::Unavailable),
+            6 => Some(Self::HordeOne),
+            7 => Some(Self::HordeTwo),
+            8 => Some(Self::HordeThree),
+            9 => Some(Self::HordeFull),
             _ => None,
         }
     }
@@ -84,7 +107,7 @@ impl LocalGame {
     }
 
     pub(in crate::game) const fn joinable(&self) -> bool {
-        matches!(self.availability, Availability::Open) && self.invitation.is_some()
+        self.availability.accepts_guest() && self.invitation.is_some()
     }
 }
 
@@ -163,7 +186,7 @@ pub(super) fn decode_offer(
     let availability = Availability::decode(*state)?;
     let here = *map_count;
     let invitation = (*ticket != [0; 16]).then_some(*ticket);
-    if invitation.is_some() != (availability == Availability::Open)
+    if invitation.is_some() != availability.accepts_guest()
         || (here != 0 && (availability != Availability::Full || here != 1))
     {
         return None;

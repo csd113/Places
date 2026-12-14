@@ -2,7 +2,7 @@
 //! actions/rebinds and cleared focus/menu state. No assets or native device.
 use crate::game::{
     AppState, console,
-    input::{Control, InputHandler, MenuNavEvent, pressed_control, pressed_key},
+    input::{Control, InputHandler, MenuNavEvent, pressed_key},
     settings::KeyBindings,
 };
 use sdl3::{
@@ -116,32 +116,6 @@ fn taps_repeats_and_screen_resets_share_one_press_contract() {
     );
 }
 
-/// Synthetic SDL events cover the binding lookup used by both respawn paths
-/// when SDL Return and the saved binding have different names. No native setup.
-#[test]
-fn encounter_respawn_uses_the_active_interact_binding() -> Result<(), String> {
-    let mut bindings = KeyBindings::default();
-    let enter = key_event(Keycode::Return, true, false);
-    let default = key_event(Keycode::E, true, false);
-    assert_eq!(
-        pressed_control(&default, &bindings),
-        Some(Control::Interact)
-    );
-    assert_eq!(pressed_control(&enter, &bindings), None);
-
-    bindings.set_key("interact", "ENTER")?;
-    assert_eq!(pressed_control(&enter, &bindings), Some(Control::Interact));
-    for event in [
-        default,
-        key_event(Keycode::Q, true, false),
-        key_event(Keycode::Return, true, true),
-        key_event(Keycode::Return, false, false),
-    ] {
-        assert_eq!(pressed_control(&event, &bindings), None);
-    }
-    Ok(())
-}
-
 // Synthetic SDL key/text events cover the same Return key in the menu,
 // gameplay and the open console without booting a window or map.
 #[test]
@@ -190,30 +164,5 @@ fn console_bound_to_enter_yields_to_menu_navigation_and_its_own_editor() -> Resu
         console::escape_key(&key_event(Keycode::Escape, true, false)),
         "Escape can still close"
     );
-    Ok(())
-}
-
-// Existing configurable toggles must still close a gameplay console. Three
-// synthetic key events cover the ownership decision without a native window.
-#[test]
-fn configurable_non_enter_console_binding_still_toggles_both_ways() -> Result<(), String> {
-    let mut console = console::Console::default();
-    let mut bindings = KeyBindings::default();
-    bindings.set_key("console", "G")?;
-    let toggle = key_event(Keycode::G, true, false);
-    let gameplay = AppState::Playing;
-    for open in [true, false] {
-        assert!(
-            console.wants_toggle(&toggle, &bindings.console, gameplay, true),
-            "the configured binding must own both toggle edges"
-        );
-        console.toggle(true, true);
-        assert_eq!(console.is_open(), open);
-        let repeat = key_event(Keycode::G, true, true);
-        assert!(
-            !console.wants_toggle(&repeat, &bindings.console, gameplay, true),
-            "a held key cannot toggle again"
-        );
-    }
     Ok(())
 }

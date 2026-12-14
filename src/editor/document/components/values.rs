@@ -71,6 +71,13 @@ pub(super) fn parse(field: Field, text: &str) -> Result<Value, String> {
             Err("Level name cannot be blank".into())
         }
         Kind::Text => Ok(text.into()),
+        Kind::WholeNumber if field.target == Target::Object && field.key == "horde_price" => {
+            match text.parse::<u16>() {
+                Ok(0) => Ok(Value::Null),
+                Ok(price) => Ok(Value::from(price)),
+                Err(_) => Err("Enter 1 to 65535 points or 0 to remove the price".into()),
+            }
+        }
         Kind::InstanceIds => {
             let ids: Vec<String> = serde_json::from_str(text)
                 .map_err(|_error| "Enter a list of quoted NPC IDs in brackets")?;

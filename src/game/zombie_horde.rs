@@ -10,11 +10,11 @@ use crate::engine::{
     collision::{WallAabb, ray_aabb_entry},
     entities::{
         EntityWorld,
-        horde::{Buyer, Clearance, EntryBoards, PurchaseNotice},
+        horde::{Buyer, Clearance, EntryBoards, Offer, PurchaseNotice, RoundStatus},
     },
     level::{
         LevelDef,
-        zombie_horde::{self, BOARD_MODEL, MountedBoard, Passage, Reward, RewardSwitch},
+        zombie_horde::{self, BOARD_MODEL, MountedBoard, Passage, Reward},
     },
     physics::{ItemWorld, PICKUP_REACH, PlayerContext},
     props::PropAssets,
@@ -27,17 +27,29 @@ use crate::engine::{
 mod tests;
 
 pub(crate) fn validate_character_capacity(level: &LevelDef, placed: usize) -> Result<(), String> {
-    validate_character_slots(level, placed, false)
+    validate_character_slots(level, placed, 0)
 }
 
 pub(super) fn validate_lan_character_capacity(
     level: &LevelDef,
     placed: usize,
 ) -> Result<(), String> {
-    validate_character_slots(level, placed, true)
+    if level.doors.len() > super::multiplayer::scene::MAX_SCENE_DOORS
+        && level.doors.iter().any(|door| door.horde_price.is_some())
+    {
+        return Err("Too many doors to share this Horde level on LAN".into());
+    }
+    validate_character_slots(level, placed, 1)
 }
 
-fn validate_character_slots(level: &LevelDef, placed: usize, lan: bool) -> Result<(), String> {
+/// LAN admission checks the minimum viable pair. A four-player host also
+/// needs room for both later arrivals before advertising an open lobby.
+pub(super) fn validate_horde_host(level: &LevelDef, placed: usize) -> Result<(), String> {
+    validate_lan_character_capacity(level, placed)?;
+    validate_character_slots(level, placed, 3)
+}
+
+fn validate_character_slots(level: &LevelDef, placed: usize, guests: usize) -> Result<(), String> {
     if !zombie_horde::enabled(level) {
         return Ok(());
     }
@@ -45,13 +57,13 @@ fn validate_character_slots(level: &LevelDef, placed: usize, lan: bool) -> Resul
     let robot = zombie_horde::robot_rewards(level);
     let reserved = 2_usize
         .saturating_add(usize::from(robot))
-        .saturating_add(usize::from(lan));
+        .saturating_add(guests);
     let max_placed = MAX_CHARACTERS.saturating_sub(reserved);
     if placed > max_placed {
-        let players = if lan {
-            "both LAN players"
-        } else {
-            "the player"
+        let players = match guests {
+            0 => "the player",
+            1 => "both LAN players",
+            _ => "four LAN players",
         };
         let additional = if robot { " and one friendly robot" } else { "" };
         return Err(format!(
@@ -286,6 +298,20 @@ impl RepairTarget {
     }
 }
 
+pub(super) fn round_label(round: RoundStatus, points: u32) -> String {
+    if round.defeated == round.total && !round.stalled {
+        return format!(
+            "ROUND {} CLEAR | INTERMISSION | {points} POINTS",
+            round.number
+        );
+    }
+    let state = if round.stalled { " | STALLED" } else { "" };
+    format!(
+        "ROUND {} | {}/{} DEFEATED{state} | {points} POINTS",
+        round.number, round.defeated, round.total
+    )
+}
+
 impl Game {
     pub(crate) const fn sync_horde_character_slot(&mut self, renderer: &Renderer, reserved: usize) {
         self.world
@@ -295,11 +321,7 @@ impl Game {
     pub(crate) fn horde_status_label(&self) -> Option<String> {
         let round = self.world.horde_round()?;
         let points = self.world.horde_player_points()?;
-        let state = if round.stalled { " | STALLED" } else { "" };
-        Some(format!(
-            "ROUND {} | {}/{} DEFEATED{state} | {points} POINTS",
-            round.number, round.defeated, round.total
-        ))
+        Some(round_label(round, points))
     }
 
     pub(crate) fn horde_purchase_message(&self) -> Option<&'static str> {
@@ -308,20 +330,11 @@ impl Game {
             .map(PurchaseNotice::message)
     }
 
-    pub(crate) fn prepare_horde_robot_render(
-        &mut self,
-        entity: u64,
-        renderer: &mut Renderer,
-        items: &mut ItemWorld,
-    ) -> bool {
+    pub(crate) fn prepare_horde_robot_render(&mut self, entity: u64) -> bool {
         if !self.world.is_horde_reward_robot(entity) {
             return false;
         }
-        if let Some((key, id)) = self.world.retire_horde_robot_for_replacement() {
-            let _model = renderer.despawn_runtime_model(key);
-            let _ragdoll = items.remove_ragdoll(&id);
-            let _character = renderer.despawn_runtime_character(&id);
-        }
+        let _retired = self.world.retire_horde_robot_for_replacement();
         true
     }
 
@@ -348,11 +361,15 @@ impl Game {
         true
     }
 
-    pub(super) fn try_horde_peer_purchase(&mut self, switch: RewardSwitch, feet: Vec3, yaw: f32) {
+    pub(super) fn try_horde_peer_purchase(&mut self, switch: Offer, feet: Vec3, yaw: f32) {
         self.buy_horde_reward(Buyer::Peer, switch, feet, yaw);
     }
 
-    fn buy_horde_reward(&mut self, buyer: Buyer, switch: RewardSwitch, feet: Vec3, yaw: f32) {
+    fn buy_horde_reward(&mut self, buyer: Buyer, offer: Offer, feet: Vec3, yaw: f32) {
+        let switch = match offer {
+            Offer::Door(index) => return self.world.buy_horde_door(buyer, index, feet),
+            Offer::Switch(switch) => switch,
+        };
         let purchase = self
             .world
             .horde_purchase_balance_for(buyer, switch)
@@ -392,7 +409,7 @@ impl Game {
         }
         self.tools
             .pistol
-            .refill_starter_reserve()
+            .supply_reserve(self.world.horde_reserve_limit())
             .then_some(())
             .ok_or(PurchaseNotice::AmmoFull)
     }

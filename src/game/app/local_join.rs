@@ -136,6 +136,13 @@ impl FrameLoop<'_> {
         self.multiplayer.join = None;
         self.cancel_member_preparation();
         self.clear_remote_scene();
+        if self.multiplayer.host.is_none() {
+            for link in &mut self.multiplayer.others {
+                if link.session.is_none() {
+                    link.presence.clear(self.renderer);
+                }
+            }
+        }
         self.retire_player_wave();
         self.multiplayer.presence.clear(self.renderer);
     }
@@ -157,6 +164,11 @@ impl FrameLoop<'_> {
             .session
             .as_ref()
             .is_none_or(Session::has_finished)
+            && self
+                .multiplayer
+                .others
+                .iter()
+                .all(|link| link.session.as_ref().is_none_or(Session::has_finished))
     }
 
     pub(super) fn poll_join_session(&mut self) {
@@ -386,6 +398,11 @@ impl FrameLoop<'_> {
         result: Result<EndReason, String>,
     ) {
         self.multiplayer.session = None;
+        if role == Role::Guest {
+            for link in &mut self.multiplayer.others {
+                link.presence.clear(self.renderer);
+            }
+        }
         self.multiplayer.join = None;
         self.cancel_member_preparation();
         self.retire_player_wave();
@@ -404,8 +421,16 @@ impl FrameLoop<'_> {
                 } else {
                     LanLifecycle::Closed
                 };
-                if !stopping && let Err(error) = result {
-                    logging::warn(format!("[multiplayer] guest connection ended: {error}"));
+                if !stopping {
+                    match result {
+                        Ok(EndReason::PeerLeft) => {
+                            logging::info("[multiplayer] guest left the game");
+                        }
+                        Ok(EndReason::LocalLeave) => {}
+                        Err(error) => {
+                            logging::warn(format!("[multiplayer] guest connection ended: {error}"));
+                        }
+                    }
                 }
             }
             Role::Guest => {
@@ -417,19 +442,20 @@ impl FrameLoop<'_> {
                     self.multiplayer.lifecycle = LanLifecycle::Closed;
                     return;
                 }
-                let (notice, host_left) = match result {
-                    Ok(EndReason::PeerLeft) => ("The host left the game".into(), true),
-                    Ok(EndReason::LocalLeave) => ("Local multiplayer ended".into(), false),
-                    Err(error) => (format!("Lost connection to the host: {error}"), false),
+                let failed = result.is_err();
+                let notice = match result {
+                    Ok(EndReason::PeerLeft) => {
+                        logging::info("[multiplayer] host left; returning to the main menu");
+                        "The host left the game".into()
+                    }
+                    Ok(EndReason::LocalLeave) => "Local multiplayer ended".into(),
+                    Err(error) => format!("Lost connection to the host: {error}"),
                 };
-                if host_left {
-                    logging::info("[multiplayer] host left; returning to the main menu");
-                }
                 self.multiplayer.lifecycle = LanLifecycle::Closed;
                 if self.game.app_state() == AppState::LocalGames {
-                    self.ui_state.set_status(notice, false);
+                    self.ui_state.set_status(notice, failed);
                 } else {
-                    self.local_guest_offline(notice, true);
+                    self.local_guest_offline(notice, failed);
                 }
             }
         }

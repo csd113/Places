@@ -640,6 +640,34 @@ impl Compute {
     }
 }
 
+struct BounceReceipt<'a> {
+    input: &'a DiffuseInput<'a>,
+    layer: usize,
+    stamp: u32,
+    batch: usize,
+    pass: &'a str,
+    missing: &'a mut super::CoverageFailure,
+}
+
+impl BounceReceipt<'_> {
+    fn record(&mut self, index: usize) {
+        let batch = index.checked_div(self.batch).unwrap_or_default();
+        let first = batch.saturating_mul(self.batch);
+        let receivers = self.input.receivers;
+        if let Some(receiver) = receivers.get(index) {
+            self.missing.missing(super::MissingSample::receiver(
+                self.input.scene,
+                receiver,
+                index,
+                first,
+                first.saturating_add(self.batch).min(receivers.len()),
+                batch,
+                self.pass.into(),
+            ));
+        }
+    }
+}
+
 /// Windowed diffuse bounce transport.
 ///
 /// The receiver rows are uploaded in bounded windows, but the previous/next
@@ -818,7 +846,7 @@ impl Bounce {
     fn readback_accumulate(
         &self,
         source: &wgpu::Buffer,
-        layer: usize,
+        receipt: &mut BounceReceipt<'_>,
         result: &mut [Accumulator],
         cancel: Option<&AtomicBool>,
     ) -> Result<f64, String> {
@@ -838,7 +866,7 @@ impl Bounce {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
             encoder.copy_buffer_to_buffer(
                 source,
-                bytes::<GpuLight>(layer.saturating_mul(count).saturating_add(done)),
+                bytes::<GpuLight>(receipt.layer.saturating_mul(count).saturating_add(done)),
                 readback,
                 0,
                 copy_bytes,
@@ -862,12 +890,16 @@ impl Bounce {
                 .map_err(|error| error.to_string())?;
             let values = bytemuck::try_cast_slice::<u8, GpuLight>(&mapped)
                 .map_err(|error| error.to_string())?;
-            for (slot, packed) in result
+            for (local, (slot, packed)) in result
                 .get_mut(done..done.saturating_add(rows))
                 .ok_or("bounce readback destination is short")?
                 .iter_mut()
                 .zip(values)
+                .enumerate()
             {
+                if packed.surface[3].to_bits() != receipt.stamp {
+                    receipt.record(done.saturating_add(local));
+                }
                 add_scaled(slot, &Accumulator::from(*packed), 1.0);
             }
             drop(mapped);
@@ -1042,6 +1074,7 @@ pub(in super::super) fn diffuse(
     };
     let mut last_submission = None;
     let mut readback_ms = 0.0_f64;
+    let mut missing = super::CoverageFailure::default();
     for order in 0..input.options.bounces {
         let pass = format!(
             "Diffuse bounce {}/{}",
@@ -1132,7 +1165,17 @@ pub(in super::super) fn diffuse(
             &bounce.first
         };
         for (layer, result) in layers.iter_mut().enumerate() {
-            readback_ms += bounce.readback_accumulate(output, layer, result, input.cancel)?;
+            let label = format!("{pass} / layer {}", layer.saturating_add(1));
+            let mut receipt = BounceReceipt {
+                input,
+                layer,
+                stamp: f32::from(order.saturating_add(1)).to_bits(),
+                batch: usize::try_from(batch).unwrap_or(1024),
+                pass: &label,
+                missing: &mut missing,
+            };
+            readback_ms +=
+                bounce.readback_accumulate(output, &mut receipt, result, input.cancel)?;
         }
         stats.dispatch_ms += elapsed_ms(started);
     }
@@ -1147,8 +1190,11 @@ pub(in super::super) fn diffuse(
         .saturating_mul(u64::from(input.options.bounces))
         .saturating_mul(u64::from(index(layers.len())?));
     if counters.get(8).copied().map(u64::from) != Some(expected_rows) {
+        report.coverage_failure = Some(Box::new(missing));
         return Err(format!(
-            "RTX diffuse receiver coverage mismatch: completed={} expected={expected_rows}",
+            "diffuse receiver coverage mismatch over {} bounces, {} layers: completed={} expected={expected_rows}",
+            input.options.bounces,
+            layers.len(),
             counters.get(8).copied().unwrap_or(0)
         ));
     }

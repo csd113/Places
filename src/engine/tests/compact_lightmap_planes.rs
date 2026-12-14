@@ -173,6 +173,55 @@ fn runtime_shared_pairs_preserve_payload_order_and_edit_isolation() -> Result<()
     Ok(())
 }
 
+// Check the Full-size boundary arithmetically. Exercise both storage paths
+// with the same group layout on tiny pages instead of allocating 960 MiB.
+#[test]
+fn lightmap_capacity_tracks_switchable_groups_and_round_trips() -> Result<(), String> {
+    use crate::engine::lighting::lightmap::{LevelLightmaps, LightmapStats, SwitchableLightmaps};
+    use crate::engine::package::lightmaps::{
+        preparation_page_limit, read_lightmaps_owned, write_lightmaps, write_lightmaps_precise,
+    };
+    assert_eq!(preparation_page_limit(1024, 3), 15);
+    assert_eq!(preparation_page_limit(1024, 4), 12);
+    assert_eq!(preparation_page_limit(1024, 5), 0);
+    assert_eq!(preparation_page_limit(2048, 3), 3);
+    assert!(
+        compact_lightmaps::encode(1024, 16, 4, &[])
+            .is_err_and(|error| error.contains("expanded payload exceeds"))
+    );
+
+    let maps = LevelLightmaps {
+        pages: vec![shared_pair_fixture_page(0.25); 15],
+        charts: Vec::new(),
+        stats: LightmapStats::default(),
+        cache_key: "layered-atlas".into(),
+        padding: 1,
+        switchable: (1_u8..=3)
+            .map(|index| SwitchableLightmaps {
+                light_index: usize::from(index),
+                pages: vec![shared_pair_fixture_page(f32::from(index)); 15],
+            })
+            .collect(),
+    };
+    for encode in [write_lightmaps, write_lightmaps_precise] {
+        let (meta, encoded) = encode(&maps)?;
+        let decoded = read_lightmaps_owned(&meta, encoded)?;
+        assert_eq!(decoded.pages.len(), 15);
+        assert_eq!(decoded.switchable.len(), 3);
+        for (index, group) in (1_usize..=3).zip(&decoded.switchable) {
+            assert_eq!(group.light_index, index);
+            assert_eq!(group.pages.len(), 15);
+            assert!(
+                group
+                    .pages
+                    .iter()
+                    .all(|page| !page.texels.is_materialized())
+            );
+        }
+    }
+    Ok(())
+}
+
 fn shared_pair_fixture_page(energy: f32) -> LightmapPage {
     LightmapPage {
         width: 17,

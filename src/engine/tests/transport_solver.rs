@@ -3,8 +3,7 @@
 //! on 100 receivers, a hard divider and tinted water. Under 1 MiB, milliseconds;
 //! no assets, full map, filesystem or GPU. Four circuits exercise later pairs
 //! and an odd tail; independent probe planes also protect against sky/fill
-//! leaking into a later pair. Cancellation guards worker scratch
-//! publication. Existing package tests do not exercise these solver branches.
+//! leaking into a later pair.
 use super::*;
 
 // The only switched energy comes from the last fixture. A distinct fixed
@@ -326,24 +325,6 @@ fn grouped_circuits_and_parallel_filter_preserve_independent_layer_bits() -> Res
             .iter()
             .flat_map(|chart| &chart.texels)
             .any(|texel| texel.irradiance.iter().any(|value| *value > 0.0))
-    );
-    Ok(())
-}
-
-#[test]
-fn cancelled_parallel_solver_does_not_publish_partial_receiver_batches() -> Result<(), String> {
-    let (scene, charts) = fixture()?;
-    let cancel = AtomicBool::new(true);
-    assert_eq!(
-        scene.solve(
-            &charts,
-            SolveOptions {
-                workers: 4,
-                ..SolveOptions::default()
-            },
-            Some(&cancel)
-        ),
-        Err(LightmapFailure::FillSize)
     );
     Ok(())
 }

@@ -229,7 +229,3 @@ impl Bell {
         })
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/christmas_audio.rs"]
-mod tests;

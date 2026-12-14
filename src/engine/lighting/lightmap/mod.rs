@@ -272,9 +272,8 @@ pub(crate) fn check_fill_cancelled(cancel: Option<&AtomicBool>) -> Result<(), Li
 /// The current Model Zoo plan reserves 13,773,305 texels including inclusive
 /// endpoints and gutters: more than thirteen 1024px pages can hold. Its
 /// deterministic plan fits the minimum fourteen pages (224 MiB for one group).
-/// The Backrooms admits at most forty base pages (640 MiB), within the
-/// 640 MiB typed record bound, retaining 16 texels/metre and every receiver.
-/// The package byte bound still caps multiple contribution groups; lower profiles
+/// Forty base pages occupy 640 MiB at 1024px. The package plane budget
+/// also bounds the combined base and switchable groups. Lower profiles
 /// retain their established budget. Model charts reuse the architecture's
 /// free area before allocating further pages; all receiver samples and gutters
 /// retain their physical dimensions.

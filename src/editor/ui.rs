@@ -89,6 +89,7 @@ pub(super) enum Action {
     ProjectMigrate,
     OperationDetails,
     OperationPage(bool),
+    OperationFocus(usize),
     OperationDismiss,
     Scripts,
     Behavior(super::behavior::Command),
@@ -365,6 +366,14 @@ fn bitmap_glyph(vertices: &mut Vec<Vertex>, character: char, x: f32, y: f32, col
     }
 }
 
+const MIN_BUTTON_INSET: f32 = 1.5;
+
+fn button_inset(label: &str, width: f32) -> Option<f32> {
+    let spare = width - crate::game::ui::text_width(label, 0.5);
+    let inset = spare * 0.5;
+    (inset >= MIN_BUTTON_INSET).then_some(inset.min(3.0))
+}
+
 /// Rounded slate controls share a visible baseline; the primary test is emphasized.
 /// The entire supplied rectangle remains a keyboard/pointer target.
 pub(super) fn button(
@@ -387,19 +396,23 @@ pub(super) fn button(
             LINE,
         );
     }
-    let inset = if matches!(action, Action::DockTab(_)) {
-        2.0
+    // Measure in the same logical coordinates as the hit rectangle. Keep
+    // normal rows left aligned, sharing spare pixels on tight controls.
+    let top = (height - 7.0).mul_add(0.5, y);
+    let color = if active { INK } else { MUTED };
+    if let Some(inset) = button_inset(label, width) {
+        exact_text(vertices, label, [x + inset, top], color);
     } else {
-        3.0
-    };
-    text_px(
-        vertices,
-        label,
-        x + inset,
-        (height - 7.0).mul_add(0.5, y),
-        if active { INK } else { MUTED },
-        2.0_f32.mul_add(-inset, width),
-    );
+        // Free-form names and field contents can exceed the available space.
+        text_px(
+            vertices,
+            label,
+            x + MIN_BUTTON_INSET,
+            top,
+            color,
+            (-2.0_f32).mul_add(MIN_BUTTON_INSET, width),
+        );
+    }
     if active {
         hits.push(Hit {
             id: ControlId {

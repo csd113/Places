@@ -226,6 +226,10 @@ impl Drop for Session {
     }
 }
 
+pub(super) fn observed() -> bool {
+    active().is_some_and(|state| state.observed)
+}
+
 fn active() -> Option<Arc<State>> {
     ACTIVE.lock().ok()?.as_ref().map(Arc::clone)
 }

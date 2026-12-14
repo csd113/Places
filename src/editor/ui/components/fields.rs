@@ -635,6 +635,7 @@ pub(super) const fn horde() -> [F; 7] {
 pub(super) fn horde_hint(key: &str) -> &'static str {
     match key {
         "zombies_per_round" => "Whole number from 1 to 256.",
+        "round_delay_seconds" => "0-3600 seconds after the last defeat. Default 1.25.",
         "initial_speed_mps" | "speed_cap_mps" => {
             "0.1-10 m/s. Starting speed cannot exceed the cap."
         }

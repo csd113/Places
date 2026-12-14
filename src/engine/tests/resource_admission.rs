@@ -56,6 +56,16 @@ fn cancelled_binary_decode_does_not_consume_the_next_block() {
     );
 }
 
+// Respect an explicit test-runner limit without mutating process-wide settings.
+#[test]
+fn map_gpu_budget_defaults_to_four_gib_and_respects_overrides() {
+    let expected = std::env::var("PLACES_MAP_GPU_MIB")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .map_or(4_294_967_296, |mib| mib.clamp(128, 8192) << 20_u32);
+    assert_eq!(super::gpu_budget(), expected);
+}
+
 // Protects the recovery choice from offering a futile unload for a map that
 // cannot fit alone. Pure integer boundary fixture; no map/device/OS pressure.
 #[test]

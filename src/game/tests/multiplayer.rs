@@ -56,6 +56,30 @@ fn discovery_rejects_incompatible_and_malformed_datagrams() -> Result<(), String
     Ok(())
 }
 
+#[test]
+fn link_wait_renews_on_archive_progress_and_bounds_the_retry() -> Result<(), String> {
+    use super::play::LinkWait;
+    use std::time::{Duration, Instant};
+
+    let start = Instant::now();
+    let at = |seconds| {
+        start
+            .checked_add(Duration::from_secs(seconds))
+            .ok_or("Clock overflow")
+    };
+    let mut slow = LinkWait::new(start);
+    for step in 1_u8..=5 {
+        assert!(!slow.retry_due(at(u64::from(step).saturating_mul(10))?, usize::from(step))?);
+    }
+    assert!(slow.retry_due(at(60)?, 6).is_err());
+    let mut stalled = LinkWait::new(start);
+    assert!(!stalled.retry_due(at(3)?, 0)?);
+    assert!(stalled.retry_due(at(15)?, 0)?);
+    assert!(!stalled.retry_due(at(25)?, 1)?);
+    assert!(stalled.retry_due(at(40)?, 1).is_err());
+    Ok(())
+}
+
 // A saved Tab assignment must keep its gameplay action and provide a usable
 // roster fallback, including when the first alternate is already occupied.
 #[test]
@@ -95,6 +119,85 @@ fn session_frame_sizes_are_bounded_before_reading() {
         "empty data could stall the transfer"
     );
     assert!(!is_frame_length_valid(0, 1), "unknown frame kind accepted");
+}
+
+// Simulate slow progress across the original deadline without a long sleep.
+#[test]
+fn package_progress_extends_only_the_idle_window() -> Result<(), String> {
+    use super::transport::FrameWait;
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let at = |secs| {
+        start
+            .checked_add(Duration::from_secs(secs))
+            .ok_or("test time overflow")
+    };
+    let mut wait = FrameWait::transfer(start, at(24)?);
+    assert_eq!(wait.until, at(10)?);
+    wait.progress(at(9)?);
+    assert_eq!(wait.until, at(19)?);
+    wait.progress(at(18)?);
+    assert_eq!(wait.until, at(24)?);
+    let mut stalled = FrameWait::transfer(start, at(24)?);
+    stalled.progress(at(11)?);
+    assert_eq!(stalled.until, at(10)?);
+    Ok(())
+}
+
+// Hold the peer open partway through a tiny frame on a private socket.
+#[test]
+fn partial_package_frame_obeys_stream_cap_and_cancellation()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::transport::Connection;
+    use std::io::Write as _;
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let mut sender = TcpStream::connect(listener.local_addr()?)?;
+    let (stream, _) = listener.accept()?;
+    let cancelled = AtomicBool::new(false);
+    let mut guest = Connection::new(stream, &cancelled, super::Role::Guest, "transfer")?;
+    sender.write_all(&[2, 0, 0, 0, 4, 1, 2])?;
+    let mut body = [0; 4];
+    let cap = Instant::now()
+        .checked_add(Duration::from_millis(150))
+        .ok_or("test time overflow")?;
+    assert!(guest.receive_data(&mut body, 4, cap).is_err());
+    assert_eq!(body, [1, 2, 0, 0]);
+    assert!(Instant::now() >= cap);
+    cancelled.store(true, Ordering::Release);
+    assert!(
+        guest
+            .poll_control()
+            .is_err_and(|error| error.contains("cancelled"))
+    );
+    Ok(())
+}
+
+#[test]
+fn active_quit_discards_unsent_updates_and_delivers_leave() -> Result<(), Box<dyn std::error::Error>>
+{
+    use super::Role;
+    use super::transport::{Connection, Control};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let cancelled = AtomicBool::new(false);
+    for (leaving, staying) in [(Role::Guest, Role::Host), (Role::Host, Role::Guest)] {
+        let stream = TcpStream::connect(listener.local_addr()?)?;
+        let (peer, _) = listener.accept()?;
+        let mut sender = Connection::new(stream, &cancelled, leaving, "active")?;
+        let mut receiver = Connection::new(peer, &cancelled, staying, "active")?;
+        sender.queue_control(&Control::Ping)?;
+        sender.leave_active()?;
+        assert!(matches!(
+            receiver.wait_control(Duration::from_secs(1))?,
+            Control::Leave
+        ));
+    }
+    Ok(())
 }
 
 // A maximum-sized message must keep the complete sender while its body

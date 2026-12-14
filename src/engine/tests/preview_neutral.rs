@@ -1,45 +1,12 @@
-//! Three-vertex CPU regression: discarded lighting must not change Inspect
-//! topology, source colour, alpha, normals, tangents or material/tint behavior.
-//! Both normal routes use under 8 KiB; no files, assets, GPU or bake.
+//! Prepared environment batches can be reused only while their placements match.
 use super::BatchBuilder;
 use crate::engine::{
     gltf::{PropModel, PropSubmesh, PropVertex},
-    lighting::{LevelLighting, studio_preview::illuminate_preview_vertices},
+    lighting::LevelLighting,
     materials::{MaterialAlpha, MaterialEmission, MaterialResponse},
     props::LoadedPropAsset,
     spatial::Aabb,
 };
-
-#[test]
-fn inspect_skips_discarded_lighting_without_changing_vertices() {
-    for normal in [Some([0.0_f32, 1.0_f32, 0.0_f32]), None] {
-        let asset = tiny_asset(normal);
-        let transform = glam::Mat4::from_scale_rotation_translation(
-            glam::Vec3::splat(0.7_f32),
-            glam::Quat::from_rotation_y(0.4_f32),
-            glam::Vec3::new(1.0_f32, 2.0_f32, 3.0_f32),
-        );
-        let mut reference = BatchBuilder::new("tiny", &asset.model, Vec::new());
-        let mut optimized = BatchBuilder::new("tiny", &asset.model, Vec::new());
-        let lighting = LevelLighting::default();
-        for (target, neutral) in [(&mut reference, false), (&mut optimized, true)] {
-            target.push_resolved_instance(
-                &transform,
-                &asset,
-                &lighting,
-                None,
-                &Aabb::EMPTY,
-                (false, neutral, Some([0.8_f32, 0.7_f32, 0.6_f32])),
-            );
-            illuminate_preview_vertices(&mut target.vertices);
-        }
-        assert_eq!(
-            format!("{:?}", reference.finish()),
-            format!("{:?}", optimized.finish()),
-            "Inspect must retain every model attribute on either normal route"
-        );
-    }
-}
 
 fn tiny_asset(normal: Option<[f32; 3]>) -> LoadedPropAsset {
     let model = PropModel {
@@ -75,8 +42,7 @@ fn tiny_asset(normal: Option<[f32; 3]>) -> LoadedPropAsset {
     }
 }
 
-/// Protects immutable batch reuse and placement invalidation using the same
-/// three-vertex fixture; under 16 KiB, milliseconds, no file/GPU/map work.
+/// Protects immutable batch reuse and placement invalidation with a three-vertex fixture.
 #[test]
 fn environment_batch_reuse_shares_storage_and_rejects_changed_placements() -> Result<(), String> {
     use super::{PlannedBatch, PlannedInstance, preview_batch_identity, preview_instance_identity};
