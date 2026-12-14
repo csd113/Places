@@ -44,7 +44,7 @@ pub(in crate::editor) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit
         return;
     }
 
-    ui::rect(v, [0.0, 0.0, 480.0, 272.0], [0.0, 0.0, 0.0, 0.65]);
+    ui::dim_window(app, v, 0.65);
     ui::rect(v, [116.0, 40.0, 354.0, 197.0], [0.075, 0.11, 0.14, 1.0]);
     let Some(Popup::AuthoringForm(draft)) = &app.popup else {
         draw_hub(v, hits);
@@ -60,7 +60,7 @@ pub(in crate::editor) fn draw_trim_finish(
     v: &mut Vec<Vertex>,
     hits: &mut Vec<Hit>,
 ) {
-    ui::rect(v, [0.0, 0.0, 480.0, 272.0], [0.0, 0.0, 0.0, 0.65]);
+    ui::dim_window(app, v, 0.65);
     ui::rect(v, [116.0, 40.0, 354.0, 197.0], [0.075, 0.11, 0.14, 1.0]);
     ui::text(v, "PREMADE WALL TRIM FINISH", 126.0, 49.0, ui::INK, 80);
     let current = trim_material(draft);

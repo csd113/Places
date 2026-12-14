@@ -135,7 +135,7 @@ fn project_tools(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
             212.0,
             "Project / export >",
             Action::Project,
-            app.compile.is_none() && app.play.is_none() && !app.dialog_open,
+            app.compile.is_none() && !app.dialog_open,
         ),
     ] {
         button(v, hits, [x, y, 116.0, 14.0], label, action, enabled);

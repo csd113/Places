@@ -157,6 +157,15 @@ can wake them. Authored dormancy remains a separate state.
 After a successful group reset, the game can retrieve the sorted body keys
 committed by physics to update [LAN ownership](GAME.md#lan-play).
 
+[Character profiles](../src/engine/physics/ragdoll_profile.rs) describe which
+bones move and which follow them. For shapes fitted to the mesh, the engine
+limits how easily a thin limb can spin by setting a minimum radius of gyration
+of 4% of the model span. Mass and contact geometry stay the same. The
+[joints](../src/engine/physics/ragdoll.rs) resist relative rotation without
+pulling the character toward a preset pose. The hand-built mannequin keeps
+its original mass distribution and free joint rotation. Rapier decides when
+connected bodies can sleep and wakes them on contact.
+
 Fitted furniture stock uses model-local boxes instead of a full placement
 envelope. The player and navigation records retain one conservative world-axis
 box per part. Dynamic and carried items use the same parts as an oriented rigid

@@ -1,7 +1,6 @@
 # How Places fits together
 
-Places is a first-person walking game, but the repository is also the toolchain
-that makes its places. Four parts share one Rust crate:
+Places is a first-person sandbox engine. Four parts share one Rust crate.
 
 - the **engine**, which owns the shared scene, assets, simulation and
   [renderer](ENGINE.md#runtime-systems);
@@ -23,35 +22,43 @@ will stay in the world when the renderer switches quality.
 
 ## One walk through the whole system
 
-The smallest complete example starts from the maintained Movement Gym project:
+Try this in a source checkout. In [Ragdoll Lab](../maps/projects/ragdoll-lab/README.md),
+you can check one interaction all the way from the editor to the player.
 
 ```sh
-./target/release/places-editor maps/projects/movement-gym \
-  --compiler ./target/release/places-map-compiler \
-  --game ./target/release/places
+./target/release/places-editor maps/projects/ragdoll-lab
 ```
 
-1. In the editor, select the map and change a room, a light or its Map settings.
-   **Save** writes the editable JSON under `maps/projects/movement-gym/levels/`
-   after validating it.
+1. **Test Map** runs a private snapshot of the current level and script buffers
+   inside the editor. **Play Here** changes only the starting pose. Press
+   **Esc** to return to editing. Save the mannequin interaction for the player.
 2. **Build Map** saves the project and starts
-   `places-map-compiler build maps/projects/movement-gym --level movement_gym`.
-   The compiler writes `levels/movement_gym.placesmap` beside the source.
+   `places-map-compiler build maps/projects/ragdoll-lab --level ragdoll_lab`.
+   The compiler writes `levels/ragdoll_lab.placesmap` beside the source.
 3. The package contains a manifest, the prepared world and the validated
    `semantics.json` level record. The original JSON is not needed to play.
-4. Import that package with the player and launch the level:
+4. In the player choose **Explore → Import file** and select the package.
+   Open Ragdoll Lab. The equivalent terminal commands are below.
 
    ```sh
    PLACES_ASSET_ROOT="$PWD/assets" \
      ./target/release/places --import \
-     maps/projects/movement-gym/levels/movement_gym.placesmap
-   PLACES_ASSET_ROOT="$PWD/assets" PLACES_LEVEL=movement_gym \
+     maps/projects/ragdoll-lab/levels/ragdoll_lab.placesmap
+   PLACES_ASSET_ROOT="$PWD/assets" PLACES_LEVEL=ragdoll_lab \
      ./target/release/places
    ```
 
-The editor's **Play** command is a quicker path to the same package. It imports
-the built package into an isolated player profile, launches the game, and leaves
-the normal user's installed maps and settings alone.
+5. Walk toward the mannequin straight ahead. When the hand appears, press
+   **E**. The mannequin falls onto the mat. This checks the built lighting,
+   the authored interaction and the transition from animation to physics.
+
+The [editor preview worker](../src/editor/viewport/preview.rs) accepts one
+kind of work per request. An edit shows the current selection of visible objects,
+a local lighting preview uses the full scene around a region, and a test runs
+the unsaved map without writing a package. Only the last two report progress.
+The script checker and the test use the same [snapshot routine](../src/editor/document/scripts.rs).
+Once the renderer finishes reading the snapshot, the editor hands it to the
+test session. The editable document and undo history stay in the editor.
 
 ## Dependency direction
 
@@ -198,7 +205,8 @@ with the 3D grid. The editor document derives portable IDs from new level names
 and validates destinations before publishing sources and project membership.
 
 The [item physics world](ENGINE.md#runtime-systems) owns the cached shape
-bounds and pose recovery state. Game and editor consumers still receive live
+bounds, pose recovery and [character joint behavior](../src/engine/physics/ragdoll.rs).
+Game and editor consumers receive live
 physical observations and trigger occupancy through the normal frame flow.
 
 The [game loop](GAME.md#the-play-loop) owns the display confirmation timer.

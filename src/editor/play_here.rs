@@ -1,31 +1,13 @@
-//! Ephemeral Play intent; document bytes and history are never used to store a pose.
+//! Test the unsaved scene in the editor. Temporary poses never enter the document.
 use super::{
-    App, Document,
+    App,
     ui::{self, Action, Hit},
 };
 use crate::engine::render::Vertex;
 use crate::game::{CollisionWorld, Game, play_spawn::Pose};
-use std::path::PathBuf;
 
 pub(super) const TEST_STOPPED_PREFIX: &str = "Test stopped: ";
 
-pub(super) struct Intent {
-    pub root: PathBuf,
-    pub level: String,
-    pub pose: Option<Pose>,
-}
-impl Intent {
-    pub fn capture(doc: &Document, pose: Option<Pose>) -> Self {
-        Self {
-            root: doc.root().into(),
-            level: doc.level_id().into(),
-            pose,
-        }
-    }
-    pub fn matches(&self, doc: &Document) -> bool {
-        self.root == doc.root() && self.level == doc.level_id()
-    }
-}
 impl App {
     fn play_world(&self) -> Result<Game, String> {
         let mut level = self
@@ -65,95 +47,69 @@ impl App {
         self.start_play(Some(pose))
     }
     pub(super) fn start_play(&mut self, pose: Option<Pose>) -> Result<(), String> {
-        if self.compile.is_some()
-            || self.play.is_some()
-            || self.runtime_active()
-            || self.runtime_preparing()
-        {
+        if self.compile.is_some() || self.runtime_active() || self.runtime_preparing() {
             return Err("A build or test is already running".into());
         }
         if self.navigation.is_baking() || self.safety_job.is_some() {
             return Err("Finish the current navigation or safety check before testing.".into());
         }
         let document = self.document.as_ref().ok_or("Open a project first")?;
-        let intent = Intent::capture(document, pose);
-        let mut level = document.level().clone();
-        document.project().attach_scripts(&mut level)?;
-        for source in &mut level.script_sources {
-            if let Some(text) = document.script_text(source.path.as_str()) {
-                text.clone_into(&mut source.source);
-            }
-        }
+        let level = document.level_with_scripts()?;
         self.retire_construction();
         self.translation = None;
-        self.pending_play = None;
         self.play_floor_pick = false;
         self.preview_audio.clear_world();
         self.sound_preview_until = None;
-        self.viewport.start_test(&level, intent.pose);
+        self.viewport.start_test(level, pose);
         self.popup = None;
         self.ui_focus = None;
         self.status = "Preparing first-person test in this editor / no lighting bake".into();
         Ok(())
     }
 }
+pub(super) const PANEL: [f32; 4] = [120.0, 71.0, 240.0, 130.0];
+
 pub(super) fn draw(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
-    ui::text(v, "Test the unsaved scene", 140.0, 76.0, ui::INK, 60);
-    ui::text(
+    let [left, top, width, _] = PANEL;
+    let x = left + 10.0;
+    let inner = width - 20.0;
+    ui::text_px(v, "Play Here", x, top + 10.0, ui::ACCENT, inner);
+    ui::text_px(
         v,
-        "Start at a temporary pose. The authored spawn stays put.",
-        140.0,
-        92.0,
+        "This test won't change your map's start point.",
+        x,
+        top + 25.0,
         ui::INK,
-        65,
+        inner,
     );
-    ui::button(
+    ui::popup_button(
         v,
         hits,
-        [140.0, 108.0, 235.0, 15.0],
-        "From camera / Ctrl Shift P",
+        [x, top + 41.0, inner, 15.0],
+        "From camera    Cmd/Ctrl Shift P",
         Action::PlayCamera,
-        true,
     );
-    ui::button(
+    ui::popup_button(
         v,
         hits,
-        [140.0, 130.0, 235.0, 15.0],
+        [x, top + 62.0, inner, 15.0],
         "Choose a floor in the scene",
         Action::PlayFloor,
-        true,
     );
-    ui::text(
+    ui::text_px(
         v,
-        "Camera: standing height, clear body space.",
-        140.0,
-        153.0,
-        ui::INK,
-        65,
+        "The camera needs standing height and room to move.",
+        x,
+        top + 85.0,
+        ui::MUTED,
+        inner,
     );
-    ui::text(
-        v,
-        "Floor: click visible surface; Esc cancels.",
-        140.0,
-        166.0,
-        ui::INK,
-        65,
-    );
-    for (y, line) in [
-        (181.0, "Quick test: approximate light; no lightmap bake."),
-        (194.0, "Final package: travel, checkpoints, player forms,"),
-        (207.0, "ragdolls, mannequin games and actor carry/use."),
-        (220.0, "Includes ambience, footsteps and door audio."),
-    ] {
-        ui::text(v, line, 140.0, y, ui::MUTED, 60);
-    }
-    ui::button(
+    ui::popup_button(
         v,
         hits,
-        [140.0, 237.0, 80.0, 13.0],
-        "Cancel",
+        [x, top + 107.0, 80.0, 13.0],
+        "Cancel / Esc",
         Action::ClosePopup,
-        true,
     );
 }
 

@@ -1,6 +1,6 @@
 //! Reviewed physical bones and local collision envelopes for character models.
 use glam::{Mat4, Quat, Vec3};
-use rapier3d::prelude::{ColliderBuilder, SpringCoefficients};
+use rapier3d::prelude::{ColliderBuilder, Vector};
 use std::ops::Mul;
 
 use super::super::collision::{scaled, subtract, vector};
@@ -13,27 +13,50 @@ pub(super) struct Profile {
     pub order: Vec<usize>,
     pub parents: Vec<Option<usize>>,
     pub contact_scale: f32,
-    pub joint_response: SpringCoefficients<f32>,
     pub mannequin: bool,
 }
 
 pub(super) struct Segment {
     pub node: usize,
     pub parent: Option<usize>,
-    pub shape: Shape,
-    pub mass: f32,
+    shape: Shape,
+    mass: f32,
     pub limits: [[f32; 2]; 3],
     pub rest_rotation: Quat,
 }
 
-pub(super) enum Shape {
+impl Profile {
+    pub(super) fn collider(
+        &self,
+        segment: &Segment,
+        bone_scale: Vec3,
+        scale: f32,
+    ) -> ColliderBuilder {
+        let mass = segment.mass * scale.powi(3);
+        if self.mannequin {
+            return segment.shape.collider(Vec3::splat(scale)).mass(mass);
+        }
+        let collider = segment.shape.collider(bone_scale);
+        // Thin fitted parts can spin from tiny contact corrections. Bound the
+        // radius of gyration to 4% of the rig span without enlarging the shape.
+        let mut props = collider.shape.mass_properties(1.0);
+        props.set_mass(mass, true);
+        let min_inertia = mass * (self.contact_scale * scale * 0.04).powi(2);
+        props.inv_principal_inertia = props
+            .inv_principal_inertia
+            .min(Vector::splat(min_inertia.recip()));
+        collider.mass_properties(props)
+    }
+}
+
+enum Shape {
     Box { half: Vec3, center: Vec3 },
     Capsule { half: Vec3, center: Vec3 },
     MannequinCapsule { radius: f32, length: f32 },
 }
 
 impl Shape {
-    pub(super) fn collider(&self, scale: Vec3) -> ColliderBuilder {
+    fn collider(&self, scale: Vec3) -> ColliderBuilder {
         match *self {
             Self::Box { half, center } => {
                 let dimensions = half.mul(scale);
@@ -399,7 +422,6 @@ struct Fitted {
     bones: &'static [Bone],
     followers: &'static [(&'static str, &'static str)],
     density: f32,
-    joint_response: SpringCoefficients<f32>,
 }
 
 enum CharacterProfile {
@@ -409,48 +431,32 @@ enum CharacterProfile {
 
 fn character_profile(path: &str) -> Option<CharacterProfile> {
     let source = path.split('#').next()?;
-    let (bones, density) = match source {
+    let fitted = match source {
         "entities/mannequin/model/mannequin.glb" => return Some(CharacterProfile::Mannequin),
         "entities/feltling/model/feltling.glb" | "entities/feltling/model/feltling_carry.glb" => {
-            (FELTLING, 115.0)
+            Fitted::new(FELTLING, 115.0)
         }
         "entities/skeleton/model/skeleton.glb"
         | "entities/skeleton/model/collection_skeleton.glb"
-        | "entities/pumpkin-skeleton/model/pumpkin-skeleton.glb" => (SKELETON, 380.0),
-        "entities/spooner-man/model/spooner-man.glb" => (QUADRUPED, 470.0),
-        "entities/rat/model/rat.glb" => (RAT, 470.0),
-        "entities/tall_guest/model/tall_guest.glb" => (GUEST, 310.0),
-        "entities/sheet-ghost/model/sheet-ghost.glb" => (GHOST, 34.0),
-        "entities/sheet-ghost-cat/model/sheet-ghost-cat.glb" => (GHOST_CAT, 34.0),
-        "entities/carved-pumpkin/model/carved-pumpkin.glb" => (PUMPKIN, 110.0),
-        "entities/beach_fish/model/beach_fish.glb" => (FISH, 250.0),
-        "entities/beach_seagull/model/beach_seagull.glb" => (GULL, 160.0),
-        "entities/beach_crab/model/beach_crab.glb" => (CRAB, 300.0),
-        "entities/cockroach/model/cockroach.glb" => (ROACH, 300.0),
-        "entities/santa_claus/model/santa_claus.glb" => (SANTA, 340.0),
+        | "entities/pumpkin-skeleton/model/pumpkin-skeleton.glb" => Fitted::new(SKELETON, 380.0),
+        "entities/spooner-man/model/spooner-man.glb" => Fitted::new(QUADRUPED, 470.0),
+        "entities/rat/model/rat.glb" => Fitted::new(RAT, 470.0),
+        "entities/tall_guest/model/tall_guest.glb" => Fitted {
+            bones: GUEST,
+            followers: GUEST_FEET,
+            density: 310.0,
+        },
+        "entities/sheet-ghost/model/sheet-ghost.glb" => Fitted::new(GHOST, 34.0),
+        "entities/sheet-ghost-cat/model/sheet-ghost-cat.glb" => Fitted::new(GHOST_CAT, 34.0),
+        "entities/carved-pumpkin/model/carved-pumpkin.glb" => Fitted::new(PUMPKIN, 110.0),
+        "entities/beach_fish/model/beach_fish.glb" => Fitted::new(FISH, 250.0),
+        "entities/beach_seagull/model/beach_seagull.glb" => Fitted::new(GULL, 160.0),
+        "entities/beach_crab/model/beach_crab.glb" => Fitted::new(CRAB, 300.0),
+        "entities/cockroach/model/cockroach.glb" => Fitted::new(ROACH, 300.0),
+        "entities/santa_claus/model/santa_claus.glb" => Fitted::new(SANTA, 340.0),
         _ => return None,
     };
-    let (followers, joint_response) = match source {
-        // Three long limbs loading the hip together need a firmer anchor.
-        "entities/tall_guest/model/tall_guest.glb" => {
-            (GUEST_FEET, SpringCoefficients::new(200.0, 1.5))
-        }
-        // Stiffer links keep low-inertia wings and cloth tails from oscillating
-        // against the floor while the body carries their weight.
-        "entities/beach_seagull/model/beach_seagull.glb" => {
-            (&[][..], SpringCoefficients::new(160.0, 2.0))
-        }
-        "entities/sheet-ghost-cat/model/sheet-ghost-cat.glb" => {
-            (&[][..], SpringCoefficients::new(500.0, 1.0))
-        }
-        _ => (&[][..], SpringCoefficients::new(120.0, 4.0)),
-    };
-    Some(CharacterProfile::Fitted(Fitted {
-        bones,
-        followers,
-        density,
-        joint_response,
-    }))
+    Some(CharacterProfile::Fitted(fitted))
 }
 
 pub fn has_character_profile(path: &str) -> bool {
@@ -626,7 +632,6 @@ impl Profile {
             parents,
             order: follower_order,
             contact_scale: 1.0,
-            joint_response: SpringCoefficients::new(120.0, 4.0),
             mannequin: true,
         })
     }
@@ -638,6 +643,14 @@ struct PoseNode {
 }
 
 impl Fitted {
+    const fn new(bones: &'static [Bone], density: f32) -> Self {
+        Self {
+            bones,
+            density,
+            followers: &[],
+        }
+    }
+
     fn pose_nodes(
         &self,
         skin: &PropSkin,
@@ -775,7 +788,6 @@ impl Fitted {
             order: follower_order,
             parents,
             contact_scale,
-            joint_response: self.joint_response,
             mannequin: false,
         })
     }

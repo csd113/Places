@@ -23,7 +23,7 @@ use sdl3::video::Window;
 use camera::Camera;
 use picking::PickObject;
 pub(super) use picking::WallPicking;
-use preview::PreviewWorker;
+use preview::{Preview, PreviewWorker};
 pub(super) use test_runtime::TestReturn;
 
 use super::document::ObjectId;
@@ -245,6 +245,16 @@ impl Viewport {
     }
 
     fn request_editor_preview(&mut self, level: &LevelDef, kind: EditorPreview) {
+        let preview = self.editor_snapshot(level, kind);
+        self.worker.request(
+            preview,
+            Preview::Edit {
+                environment: self.environment_preview(),
+            },
+        );
+    }
+
+    fn editor_snapshot(&mut self, level: &LevelDef, kind: EditorPreview) -> LevelDef {
         clear_admission_error(&mut self.preview_metrics);
         self.editor_preview = kind;
         if self.local_preview != LocalPreview::Inactive {
@@ -280,7 +290,7 @@ impl Viewport {
             .filter(|guide| self.focus.included(level, guide.id))
             .collect();
         self.identity_map = identities;
-        self.worker.request(preview, self.environment_preview());
+        preview
     }
 
     pub fn update_horde_guides(&mut self, level: &LevelDef) {
@@ -294,9 +304,9 @@ impl Viewport {
     pub fn start_local_preview(&mut self, level: &LevelDef, scope: [f32; 4]) {
         // Scope never inherits isolation: outside lights and blockers remain visible to transport.
         self.set_environment_preview(true);
-        self.rebuild(level);
+        let preview = self.editor_snapshot(level, EditorPreview::Document);
         self.local_preview = LocalPreview::Pending;
-        self.worker.request_scoped(level, true, Some(scope));
+        self.worker.request(preview, Preview::LocalLighting(scope));
     }
 
     pub fn local_progress(&self) -> Option<String> {
@@ -656,7 +666,7 @@ impl Viewport {
         &self.preview_metrics
     }
 
-    fn start_preview(&mut self, mut preview: preview::PreparedPreview) -> bool {
+    fn start_preview(&mut self, preview: preview::PreparedPreview) -> bool {
         let is_test = preview.test.is_some();
         let admission_started = Instant::now();
         if let Err(error) = self.renderer.check_prepared_atlas(&preview.build) {
@@ -682,7 +692,6 @@ impl Viewport {
                 return false;
             }
         };
-        self.testing.pending = preview.test.take().map(Box::new);
         let local_preview = if preview
             .metrics
             .get("local_preview")
@@ -722,6 +731,10 @@ impl Viewport {
             false,
             crate::engine::package::world::ProbeCaptures::default(),
         );
+        // Renderer admission and picking are done borrowing this snapshot.
+        self.testing.pending = preview
+            .test
+            .map(|test| Box::new((test, preview.loaded.level)));
         self.renderer.set_prepared_caustics(preview.caustics);
         if let Some(metrics) = self.preview_metrics.as_object_mut() {
             drop(metrics.insert("admission_ms".into(), serde_json::json!(admission_ms)));

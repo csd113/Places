@@ -235,7 +235,7 @@ fn blocks(draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         v,
         hits,
         [104.0, 222.0, 160.0, 10.0],
-        "Inspect last Play >",
+        "Inspect last test >",
         Action::Behavior(Command::Runtime),
     );
 }
