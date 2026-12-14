@@ -52,9 +52,6 @@ jobs:
       - name: Check Rust formatting
         working-directory: ${{ runner.temp }}/places-engine
         run: cargo fmt --all --check
-      # Authored quest regressions compile the maintained Luau source scripts.
-      # Run test-aware gates in the full source checkout; no map is baked.
-      # Production binaries below still build in the engine-only checkout.
       - name: Check Rust targets and features
         run: cargo check --locked --workspace --all-targets --all-features
       - name: Clippy debug
@@ -71,8 +68,6 @@ jobs:
       - name: Verify the shipped audio bank without importing or rendering
         run: python3 assets/inspection/audio.py --check
       - name: Test release and retained Python contracts
-        env:
-          PLACES_BIN: ${{ runner.temp }}/places-engine/target/release/places
         run: python3 -m unittest discover -s release/tests -v
       - name: Check patch whitespace
         run: git diff --check

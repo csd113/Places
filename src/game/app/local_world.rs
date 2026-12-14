@@ -41,7 +41,7 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn shared_host_layout(&self, level: &LevelDef) -> Result<MemberWorld, String> {
-        crate::game::zombie_horde::validate_lan_character_capacity(
+        crate::game::zombie_horde::validate_horde_host(
             level,
             self.renderer.placed_character_count(),
         )?;
@@ -161,7 +161,7 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn shared_departed_guest(&mut self) {
-        let Some(member) = self.multiplayer.world.guest.clone() else {
+        let Some(member) = self.multiplayer.world.delivery.guest.clone() else {
             self.clear_remote_scene();
             return;
         };
@@ -173,13 +173,14 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn shared_departed_guest_visit(&mut self, member: &str, epoch: u32) {
-        if self.multiplayer.world.guest.as_deref() != Some(member)
+        if self.multiplayer.world.delivery.guest.as_deref() != Some(member)
             || self.multiplayer.world.guest_epoch() != Some(epoch)
         {
             return;
         }
         self.clear_remote_scene();
         self.multiplayer.horde_actions.clear();
+        self.game.entities_mut().set_horde_peer(false, None, true);
         let was_resident = self.shared_member() == Some(member);
         let restored = self.multiplayer.world.departed(member, epoch);
         if was_resident {
@@ -309,7 +310,7 @@ impl FrameLoop<'_> {
     ) -> Result<(), String> {
         let new_layout = layout.filter(|_| !self.multiplayer.world.members.contains_key(&member));
         self.multiplayer.world.arrival(member, epoch, new_layout)?;
-        self.multiplayer.world.guest_sight = Some(sight);
+        self.multiplayer.world.delivery.guest_sight = Some(sight);
         Ok(())
     }
 
@@ -329,6 +330,24 @@ impl FrameLoop<'_> {
             }
         }
         self.multiplayer.world.reset_baseline();
+    }
+
+    pub(super) fn reset_physical_group(
+        &mut self,
+        group: &str,
+    ) -> Result<crate::engine::physics::ResetReport, String> {
+        let (report, keys) = self.items.world.reset_group_with_keys(group)?;
+        if self.multiplayer.host.is_some()
+            && let Some(loaded) = &self.current_level
+            && let Some(member) = self.multiplayer.world.members.get_mut(&loaded.entry.id)
+            && let Err(error) =
+                member.reset_items(&keys, |key| self.items.world.sample_shared_body(key))
+        {
+            // Physics already committed. Never keep serving the old leases.
+            self.stop_local_host();
+            self.ui_state.set_status(error, true);
+        }
+        Ok(report)
     }
 
     pub(super) fn shared_pickup(&mut self, body_key: u64) -> bool {
@@ -561,10 +580,13 @@ impl FrameLoop<'_> {
         {
             return;
         }
-        let Some(report) = self
-            .game
-            .entities_mut()
-            .dispatch_peer_interaction(index, aim.eye())
+        let Some(sender) = self.multiplayer.world.guidance_sender() else {
+            return;
+        };
+        let Some(report) =
+            self.game
+                .entities_mut()
+                .dispatch_peer_interaction(index, aim.eye(), sender)
         else {
             return;
         };
@@ -593,7 +615,7 @@ impl FrameLoop<'_> {
         let Some(epoch) = self.multiplayer.world.guest_epoch() else {
             return;
         };
-        if self.multiplayer.world.guest.as_deref() != Some(member.as_str()) {
+        if self.multiplayer.world.delivery.guest.as_deref() != Some(member.as_str()) {
             return;
         }
         if self.multiplayer.last_scene.is_none()
@@ -893,7 +915,7 @@ impl FrameLoop<'_> {
     }
 
     pub(super) fn apply_shared_intent(&mut self, member: &str, epoch: u32, intent: Intent) {
-        if self.multiplayer.world.guest.as_deref() != Some(member)
+        if self.multiplayer.world.delivery.guest.as_deref() != Some(member)
             || self.multiplayer.world.guest_epoch() != Some(epoch)
         {
             return;
@@ -930,6 +952,9 @@ impl FrameLoop<'_> {
                     .world
                     .members
                     .get_mut(member)
+                    .filter(|world| {
+                        world.owned_by(slot, self.multiplayer.world.delivery.connection)
+                    })
                     .and_then(|world| world.reclaimed(Role::Guest, slot, version));
                 if self.shared_member() == Some(member)
                     && let Some(record) = item
@@ -977,17 +1002,17 @@ impl FrameLoop<'_> {
             }
         } else {
             let layout = self.multiplayer.world.members.get(member)?;
-            let sight = self.multiplayer.world.guest_sight.as_ref()?;
+            let sight = self.multiplayer.world.delivery.guest_sight.as_ref()?;
             if !sight.pickup_visible(aim, slot, layout.items.values().copied()) {
                 return None;
             }
         }
-        let record =
-            self.multiplayer
-                .world
-                .members
-                .get_mut(member)?
-                .claim(Role::Guest, slot, version)?;
+        let record = self.multiplayer.world.members.get_mut(member)?.claim_for(
+            Role::Guest,
+            slot,
+            version,
+            self.multiplayer.world.delivery.connection,
+        )?;
         if resident {
             self.put_shared_body(record, Role::Host);
         }
@@ -1016,6 +1041,7 @@ impl FrameLoop<'_> {
             return self
                 .multiplayer
                 .world
+                .delivery
                 .guest_sight
                 .as_ref()
                 .is_some_and(|sight| {
@@ -1080,6 +1106,9 @@ impl FrameLoop<'_> {
             return;
         };
         let position = Vec3::from_array(body.position);
+        if !layout.owned_by(slot, self.multiplayer.world.delivery.connection) {
+            return;
+        }
         let in_range = layout.motion_allowed(slot, version, body)
             && (current.holder.is_none()
                 || self
@@ -1100,6 +1129,7 @@ impl FrameLoop<'_> {
             } else {
                 self.multiplayer
                     .world
+                    .delivery
                     .guest_sight
                     .as_ref()
                     .is_some_and(|sight| {
@@ -1176,6 +1206,7 @@ impl FrameLoop<'_> {
                 }
             }
             WorldFrame::Pickup { ticket, item } => self.accept_pickup_reply(ticket, item, member),
+            WorldFrame::Guidance { title, lines } => self.show_authored_message(title, lines),
         }
     }
 
@@ -1260,7 +1291,7 @@ impl FrameLoop<'_> {
                 .remove(&(item.slot, previous.version));
         }
         item.native_key = previous.native_key;
-        let revoked = previous.holder == Some(Role::Guest) && item.holder.is_none();
+        let revoked = previous.holder == Some(Role::Guest) && item.holder != Some(Role::Guest);
         *previous = item;
         if revoked && self.items.world.held() == Some(item.native_key) {
             let _released = self.items.world.release_held_for_reset();
@@ -1301,6 +1332,13 @@ impl FrameLoop<'_> {
             return;
         }
         self.sync_local_level_scene();
+        self.multiplayer
+            .world
+            .distribute_changes(&mut self.multiplayer.others);
+        self.for_each_link(Self::send_world_update);
+    }
+
+    fn send_world_update(&mut self) {
         if let Some((member, epoch, frame)) = self.multiplayer.world.outgoing()
             && self
                 .session_request(Command::WorldState {
@@ -1315,7 +1353,7 @@ impl FrameLoop<'_> {
     }
 
     fn finish_expired_remote_drops(&mut self) {
-        let Some(member) = self.multiplayer.world.guest.clone() else {
+        let Some(member) = self.multiplayer.world.delivery.guest.clone() else {
             return;
         };
         let resident = self.shared_live_member() == Some(&member);

@@ -318,10 +318,87 @@ impl LightingBakeBackend {
     }
 }
 
+/// Evidence collected from missing GPU writes, never inferred from proximity.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct MissingSample {
+    pub index: usize,
+    pub batch: usize,
+    pub first: usize,
+    pub end: usize,
+    pub position: [f32; 3],
+    pub surface: Option<u32>,
+    pub triangle: Option<[[f32; 3]; 3]>,
+    pub room: Option<usize>,
+    pub pass: String,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct CoverageFailure {
+    pub samples: Vec<MissingSample>,
+    pub bounds: Option<[[f32; 3]; 2]>,
+}
+
+pub const SAMPLE_LIMIT: usize = 6;
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl CoverageFailure {
+    pub(super) fn missing(&mut self, sample: MissingSample) {
+        let point = sample.position;
+        if !point.into_iter().all(f32::is_finite) {
+            return;
+        }
+        let [lo, hi] = self.bounds.get_or_insert([point, point]);
+        for ((min, max), v) in lo.iter_mut().zip(hi).zip(point) {
+            *min = min.min(v);
+            *max = max.max(v);
+        }
+        // Spread examples across distinct dispatches, not adjacent texels.
+        if self.samples.len() < SAMPLE_LIMIT
+            && !self
+                .samples
+                .iter()
+                .any(|p| p.pass == sample.pass && p.batch == sample.batch)
+        {
+            self.samples.push(sample);
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl MissingSample {
+    pub(super) fn receiver(
+        scene: &TransportScene,
+        receiver: &TransportReceiver,
+        index: usize,
+        first: usize,
+        end: usize,
+        batch: usize,
+        pass: String,
+    ) -> Self {
+        let triangle = usize::try_from(receiver.surface)
+            .ok()
+            .and_then(|i| scene.triangles.get(i))
+            .map(|t| [t.p0, t.p1, t.p2]);
+        Self {
+            index,
+            first,
+            end,
+            batch,
+            pass,
+            position: receiver.position,
+            triangle,
+            surface: triangle.map(|_| receiver.surface),
+            room: None,
+        }
+    }
+}
+
 /// Hardware attempt and its fallback diagnostics for a fresh Full build.
 #[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct RtxBakeReport {
+    #[serde(skip)]
+    pub(crate) coverage_failure: Option<Box<CoverageFailure>>,
     backend_used: LightingBakeBackend,
     hardware: HardwareBackend,
     pub(super) unchecked: bool,

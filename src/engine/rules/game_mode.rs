@@ -61,6 +61,13 @@ impl ModeInfo {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ZombieHordeSettings {
+    /// Replace linear gains with alternating quarter-heart and count increases.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub alternating_waves: bool,
+    /// Time from the final defeat to the next spawn attempt. Omitted modes
+    /// retain the ordinary spawn interval and immediate round transition.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round_delay_seconds: Option<f32>,
     /// Total spawned during one round, independent of the number alive at once.
     pub zombies_per_round: u16,
     pub initial_speed_mps: f32,
@@ -84,6 +91,8 @@ const fn default_kill_points(points: &u16) -> bool {
 impl Default for ZombieHordeSettings {
     fn default() -> Self {
         Self {
+            alternating_waves: false,
+            round_delay_seconds: None,
             zombies_per_round: 20,
             initial_speed_mps: 1.0,
             speed_increase_per_round_mps: 0.1,
@@ -99,7 +108,54 @@ impl Default for ZombieHordeSettings {
 impl ZombieHordeSettings {
     pub(crate) const MAX_ZOMBIES_PER_ROUND: u16 = 256;
 
+    pub(crate) fn wave_count(self, round: u16) -> u16 {
+        if !self.alternating_waves {
+            return self.zombies_per_round;
+        }
+        self.zombies_per_round
+            .saturating_add(round.saturating_sub(1) / 2)
+            .min(Self::MAX_ZOMBIES_PER_ROUND)
+    }
+
+    pub(crate) fn wave_quarter_hearts(self, round: u16) -> u32 {
+        let gains = round.saturating_sub(1);
+        if self.alternating_waves {
+            // Once the count reaches the admission limit, every gain goes to health.
+            let added = self
+                .wave_count(round)
+                .saturating_sub(self.zombies_per_round);
+            return u32::from(self.initial_health_hp)
+                .saturating_mul(2)
+                .saturating_add(u32::from(gains.saturating_sub(added)));
+        }
+        let growth = gains.saturating_mul(self.health_increase_per_round_hp);
+        u32::from(
+            self.initial_health_hp
+                .saturating_add(growth)
+                .min(self.health_cap_hp),
+        )
+        .saturating_mul(2)
+    }
+
+    pub(crate) fn wave_speed(self, round: u16) -> f32 {
+        if self.alternating_waves {
+            let steps = (round / 2).min(25);
+            return self.initial_speed_mps * (1.0 + f32::from(steps) / 25.0);
+        }
+        self.speed_increase_per_round_mps
+            .mul_add(f32::from(round.saturating_sub(1)), self.initial_speed_mps)
+            .min(self.speed_cap_mps)
+    }
+
     fn validate(&self) -> Result<(), String> {
+        if self
+            .round_delay_seconds
+            .is_some_and(|delay| !(0.0..=3600.0).contains(&delay))
+        {
+            return Err(
+                "Zombie Horde time between rounds must be between 0 and 3600 seconds".into(),
+            );
+        }
         if !(1..=Self::MAX_ZOMBIES_PER_ROUND).contains(&self.zombies_per_round) {
             return Err(format!(
                 "Zombie Horde zombies per round must be between 1 and {}",

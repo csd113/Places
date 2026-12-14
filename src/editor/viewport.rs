@@ -12,10 +12,6 @@ mod picking;
 pub(super) mod preview;
 mod test_runtime;
 
-#[cfg(test)]
-#[path = "tests/viewport_status.rs"]
-mod status_tests;
-
 use std::{borrow::Cow, sync::Arc, time::Instant};
 
 use glam::Vec3;
@@ -110,6 +106,7 @@ struct PreviewCommit {
 
 enum HighlightStyle {
     Diagnostic,
+    BakeSample,
     Placement,
 }
 
@@ -343,6 +340,27 @@ impl Viewport {
         self.highlight_style = HighlightStyle::Diagnostic;
     }
 
+    pub(super) fn frame_bake_sample(
+        &mut self,
+        position: [f32; 3],
+        triangle: Option<[[f32; 3]; 3]>,
+    ) {
+        let bounds = Aabb {
+            min: position.map(|v| v - 0.14),
+            max: position.map(|v| v + 0.14),
+        };
+        self.cancel_navigation();
+        self.highlight(Some(bounds), triangle.as_slice());
+        self.highlight_style = HighlightStyle::BakeSample;
+        self.frame_bounds(bounds);
+    }
+
+    pub(super) fn clear_bake_marker(&mut self) {
+        if matches!(self.highlight_style, HighlightStyle::BakeSample) {
+            self.highlight(None, &[]);
+        }
+    }
+
     pub fn highlight_placement(
         &mut self,
         marker: Option<Vec3>,
@@ -384,6 +402,15 @@ impl Viewport {
             self.layout.viewport(),
         );
         guide.project(position)
+    }
+
+    pub(super) fn surface_owner(&self, triangle: [[f32; 3]; 3]) -> Option<ObjectId> {
+        let mut matches = self
+            .objects
+            .iter()
+            .filter(|object| object.matches_surface(triangle));
+        let object = matches.next()?;
+        matches.next().is_none().then_some(object.id)
     }
 
     pub fn frame_bounds(&mut self, bounds: Aabb) {

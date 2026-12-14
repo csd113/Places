@@ -264,6 +264,11 @@ impl CompileJob {
     }
 
     #[must_use]
+    pub(super) fn locations(&self) -> Option<Box<crate::map_compiler::events::Locations>> {
+        self.process.capture().locations
+    }
+
+    #[must_use]
     pub fn scope(&self) -> &str {
         &self.scope
     }

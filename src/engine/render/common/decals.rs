@@ -1,21 +1,10 @@
-//! Decals: the fixed atlas, external PNG sheets and the emitted quads.
+//! Decal sheets and the quads that sample them.
 //!
-//! Decals are small local surface markings. They all share one committed RGBA
-//! sheet so the whole level draws them with a single texture bind, and they are
-//! authored without a plate: the background is alpha 0 and the decal pass
-//! discards it, which is what lets a cut-out silhouette (a sign, a floor arrow)
-//! sit on a surface instead of a floating rectangle. A decal whose asset is an
-//! external PNG binds its own sheet instead.
+//! The built-in marking uses the fixed WebP atlas. File-backed decals bind
+//! their own sheets in first-use order. The mesh and uploader must agree on
+//! that order even when an image fails to decode.
 
 use super::LevelDef;
-
-// ------------------------------------------------------------- decal sheets
-//
-// Decals are small local surface markings. They all share one committed RGBA
-// sheet so the whole level draws them with a single texture bind, and they are
-// authored without a plate: the background is alpha 0 and the decal pass
-// discards it, which is what lets a future NO DIVING sign or floor arrow have
-// a cut-out silhouette instead of a floating rectangle.
 
 /// Physical distance a decal is displaced along its surface normal, in metres.
 ///
@@ -66,11 +55,7 @@ pub const DECAL_POLYGON_OFFSET: (f32, f32) = (-1.0, -4.0);
 /// Alpha below which the decal pass discards a decal texel.
 pub const DECAL_ALPHA_CUTOFF: f32 = 0.5;
 
-/// Validation decal sheet id for the internal validation marking.
-///
-/// This fixed PNG sheet exercises the atlas machinery with a filled frame,
-/// font text and unused spare cells. The floor arrow, hazard stripes and Pool
-/// safety sign use separate PNG sheets under `assets/`.
+/// Material id of the validation marking in slot zero of the built-in atlas.
 pub const DECAL_TEST_MATERIAL: &str = "core:decal_test_01";
 
 /// Edge length of the validation decal sheet.
@@ -80,12 +65,7 @@ pub const DECAL_SLOT_SIZE: i32 = 128;
 /// Transparent gutter between cells, so mip-mapping never bleeds one pattern
 /// into its neighbour.
 const DECAL_SLOT_GUTTER: i32 = 8;
-/// Every fixed decal sheet id the renderer can draw, in slot order.
-///
-/// The floor arrow, the hazard stripes and the Pool safety sign are not among
-/// these: they are external PNG artwork (`source: "file"` catalog decals)
-/// drawn from their own sheets. Three of the atlas cells are therefore unused
-/// and stay transparent.
+/// Built-in materials in slot order. The other three atlas cells are transparent.
 pub const DECAL_MATERIALS: [&str; 1] = [DECAL_TEST_MATERIAL];
 
 /// Resolves a decal material id to its slot in the fixed sheet.
@@ -101,7 +81,7 @@ pub fn decal_material_slot(material: &str) -> Option<u32> {
         .and_then(|slot| u32::try_from(slot).ok())
 }
 
-/// Sheet index of the first external (PNG-backed) decal sheet.
+/// Sheet index of the first external decal sheet.
 ///
 /// `DECAL_MATERIALS` is a fixed one-element table, so its length is 1 and the
 /// `u32` conversion is exact; `as` is used because `TryFrom` is not const.
@@ -112,10 +92,7 @@ pub fn decal_material_slot(material: &str) -> Option<u32> {
 )]
 pub const DECAL_EXTERNAL_BASE: u32 = DECAL_MATERIALS.len() as u32;
 
-/// True when the catalog declares `material` as a file-backed decal sheet.
-///
-/// Only these resolve to external PNG artwork; the fixed patterns and
-/// unknown ids are handled by [`decal_material_slot`].
+/// Returns the catalog image path for a file-backed decal.
 fn catalog_decal_sheet<'a>(
     catalog: &'a crate::engine::assets::AssetCatalog,
     material: &str,
@@ -135,17 +112,8 @@ fn catalog_decal_sheet<'a>(
 
 /// External decal sheets a level places, in first-use order.
 ///
-/// A decal asset that is not one of the fixed patterns and is declared in
-/// the catalog as a file-backed PNG resolves as external artwork, exactly like
-/// a surface texture. Both the mesh builder and the GPU uploader derive the
-/// mapping from the level and the catalog alone, so a decal's sheet index never
-/// needs extra renderer state: `0..DECAL_EXTERNAL_BASE` are the fixed atlas slots, then
-/// one index per external sheet in the order the level first places it. The
-/// mapping is stable and independent of whether a sheet's PNG could actually be
-/// decoded; the renderer draws the diagnostic sheet for a broken file.
-///
-/// An id that is neither a fixed atlas slot nor a catalogued file sheet is skipped, the
-/// same graceful degradation unknown materials use.
+/// Indices start at [`DECAL_EXTERNAL_BASE`]. Unknown ids are skipped, while
+/// catalogued sheets that fail to decode keep their slot for the diagnostic image.
 #[must_use]
 pub fn decal_external_sheet_ids(
     level: &LevelDef,
@@ -195,11 +163,6 @@ pub fn decal_sheet_index(
 /// out-of-plane axis, but the correction is the same. A marking then reads
 /// upright and unmirrored in the world exactly as it does in an image viewer,
 /// with the authored `rotation_degrees` applied as a real in-plane rotation.
-///
-/// Verified by scoring ink masks of the Pool showcase's external sign on the
-/// deck and on a wall against the PNG under all four square symmetries (both
-/// matched `identity`), and pinned by
-/// `external_decal_sheets_pin_their_world_orientation`.
 #[must_use]
 pub const fn decal_uv_rect_full() -> [[f32; 2]; 4] {
     [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]
@@ -322,16 +285,6 @@ pub fn relight_blend_decal_ranges(
             ];
         }
     }
-}
-
-/// Loads the committed validation atlas, retaining its bottom-up row order,
-/// existing slot-zero marking and three transparent cells.
-///
-/// The historical accessor name remains for renderer callers.
-pub fn generate_decal_atlas() -> Vec<u8> {
-    crate::engine::materials::BuiltinImage::DecalAtlas
-        .decode()
-        .rgba
 }
 
 /// Texture-coordinate rectangle of one decal slot, as

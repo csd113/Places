@@ -28,8 +28,7 @@ use crate::engine::{
     level::{
         ComponentDef, LevelDef,
         zombie_horde::{
-            CLAMBER_CLIP, LAND_CLIP, Passage, RewardSwitch, SpawnRoute, ZOMBIE_MODEL,
-            ZOMBIE_TEXTURE,
+            CLAMBER_CLIP, Passage, RewardSwitch, SpawnRoute, ZOMBIE_MODEL, ZOMBIE_TEXTURE,
         },
     },
     nav::NavAgentProfile,
@@ -47,6 +46,14 @@ const CROSS_S: f32 = 0.42;
 const LAND_S: f32 = 0.32;
 const CROSS_END_S: f32 = RISE_S + CROSS_S;
 const CLAMBER_END_S: f32 = CROSS_END_S + LAND_S;
+const WINDOW_MOTION_S: f32 = WINDUP_S + CLAMBER_END_S;
+const MAX_ZOMBIE_BODIES: usize = 8;
+
+struct DefeatedZombie {
+    handle: EntityHandle,
+    id: String,
+    remaining: f64,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Clearance {
@@ -79,10 +86,13 @@ pub(super) struct Horde {
     routes: Vec<Route>,
     windows: Vec<Window>,
     zombies: Vec<Zombie>,
+    zombie_bodies: std::collections::VecDeque<DefeatedZombie>,
+    native_ragdolls: bool,
     rules: ZombieHordeSettings,
     round: u16,
     character_slot: bool,
     spawn_clock: f32,
+    round_break_remaining: Option<f64>,
     next_spawn: usize,
     next_entity: u64,
     spawned: u16,
@@ -90,6 +100,7 @@ pub(super) struct Horde {
     player_points: u32,
     reward_switches: BTreeMap<String, RewardSwitch>,
     robot: Option<rewards::Robot>,
+    corpses: Vec<rewards::Corpse>,
     pending_robot: Option<rewards::PendingRobot>,
     purchase_notice: Option<(PurchaseNotice, f32)>,
     blocked: u16,
@@ -99,6 +110,7 @@ pub(super) struct Horde {
 }
 
 struct Route {
+    required_door: Option<usize>,
     spawn: String,
     window: usize,
     passage: Passage,
@@ -119,6 +131,23 @@ struct Zombie {
     outside_speed: f32,
     stalled: f32,
     invalid_route_seconds: f32,
+}
+
+/// The host assigns the connection identity. Selection only scopes input
+/// dispatch and private replies. Simulation always advances every participant.
+#[derive(Default)]
+pub(super) struct Peers {
+    selected: u64,
+    joined: BTreeMap<u64, Peer>,
+}
+
+impl Peers {
+    fn as_ref(&self) -> Option<&Peer> {
+        self.joined.get(&self.selected)
+    }
+    pub(super) fn as_mut(&mut self) -> Option<&mut Peer> {
+        self.joined.get_mut(&self.selected)
+    }
 }
 
 pub(super) struct Peer {
@@ -212,6 +241,7 @@ impl EntityWorld {
                     index
                 });
             routes.push(Route {
+                required_door: approved_route.required_door,
                 spawn: spawn.id.clone(),
                 window,
                 passage: approved_route.passage,
@@ -224,9 +254,12 @@ impl EntityWorld {
             routes,
             windows,
             zombies: Vec::new(),
+            zombie_bodies: std::collections::VecDeque::new(),
+            native_ragdolls: false,
             round: 1,
             character_slot: true,
             spawn_clock: 0.0,
+            round_break_remaining: None,
             next_spawn: 0,
             next_entity: 0,
             spawned: 0,
@@ -239,6 +272,7 @@ impl EntityWorld {
                 .filter_map(|(id, prop)| Some((id, prop.horde_reward?)))
                 .collect(),
             robot: None,
+            corpses: Vec::new(),
             pending_robot: None,
             purchase_notice: None,
             blocked: 0,
@@ -250,9 +284,10 @@ impl EntityWorld {
     }
 
     pub(super) fn reset_horde(&mut self) {
-        if let Some(peer) = &mut self.horde_peer
-            && let Ok(health) = self.health_settings.initial_player_health()
-        {
+        for peer in self.horde_peer.joined.values_mut() {
+            let Ok(health) = self.health_settings.initial_player_health() else {
+                continue;
+            };
             peer.health = health;
             peer.feet = None;
             peer.points = 0;
@@ -264,17 +299,24 @@ impl EntityWorld {
             for zombie in horde.zombies.drain(..) {
                 let _removed = self.despawn_handle(zombie.handle);
             }
+            for body in horde.zombie_bodies.drain(..) {
+                let _removed = self.despawn_handle(body.handle);
+            }
             for window in &mut horde.windows {
                 window.occupant = None;
             }
             horde.round = 1;
             horde.spawn_clock = 0.0;
+            horde.round_break_remaining = None;
             horde.next_spawn = 0;
             horde.spawned = 0;
             horde.killed = 0;
             horde.player_points = 0;
             if let Some(robot) = horde.robot.take() {
                 let _removed = self.despawn_handle(robot.handle);
+            }
+            for corpse in horde.corpses.drain(..) {
+                let _removed = self.despawn_handle(corpse.robot.handle);
             }
             horde.cancel_unconfirmed_robot(self);
             horde.purchase_notice = None;
@@ -290,25 +332,39 @@ impl EntityWorld {
         self.horde.is_some()
     }
 
+    pub(crate) const fn select_horde_peer(&mut self, id: u64) {
+        self.horde_peer.selected = id;
+    }
+
+    pub(crate) fn living_horde_guests(&self) -> bool {
+        self.horde_peer
+            .joined
+            .values()
+            .any(|peer| !peer.health.is_dead())
+    }
+
     pub(crate) fn set_horde_peer(&mut self, joined: bool, feet: Option<Vec3>, host_alive: bool) {
         if !joined {
-            self.horde_peer = None;
+            let _left = self.horde_peer.joined.remove(&self.horde_peer.selected);
             return;
         }
-        if let Some(peer) = &mut self.horde_peer {
+        if let Some(peer) = self.horde_peer.as_mut() {
             peer.feet = feet;
             peer.host_alive = host_alive;
         } else if let Ok(health) = self.health_settings.initial_player_health() {
-            self.horde_peer = Some(Peer {
-                feet,
-                host_alive,
-                health,
-                points: 0,
-                pistol: MagazineState::default(),
-                last_strike: None,
-                notice: None,
-                request: 0,
-            });
+            let _new = self.horde_peer.joined.insert(
+                self.horde_peer.selected,
+                Peer {
+                    feet,
+                    host_alive,
+                    health,
+                    points: 0,
+                    pistol: MagazineState::default(),
+                    last_strike: None,
+                    notice: None,
+                    request: 0,
+                },
+            );
         }
     }
 
@@ -327,8 +383,8 @@ impl EntityWorld {
         })
     }
 
-    pub(crate) const fn acknowledge_horde_request(&mut self, request: u64) -> bool {
-        let Some(peer) = &mut self.horde_peer else {
+    pub(crate) fn acknowledge_horde_request(&mut self, request: u64) -> bool {
+        let Some(peer) = self.horde_peer.as_mut() else {
             return false;
         };
         if request <= peer.request {
@@ -345,17 +401,17 @@ impl EntityWorld {
             })
     }
 
-    pub(crate) const fn horde_peer_reload(&mut self) {
+    pub(crate) fn horde_peer_reload(&mut self) {
         if self.tool_settings().pistol
-            && let Some(peer) = &mut self.horde_peer
+            && let Some(peer) = self.horde_peer.as_mut()
             && !peer.health.is_dead()
         {
             let _started = peer.pistol.begin_reload();
         }
     }
 
-    pub(crate) const fn horde_peer_cancel_reload(&mut self) {
-        if let Some(peer) = &mut self.horde_peer {
+    pub(crate) fn horde_peer_cancel_reload(&mut self) {
+        if let Some(peer) = self.horde_peer.as_mut() {
             peer.pistol.cancel_reload();
         }
     }
@@ -381,19 +437,47 @@ impl EntityWorld {
         true
     }
 
-    pub(super) fn hit_horde_peer(&mut self, action: HealthAction) {
-        if let Some(peer) = &mut self.horde_peer {
+    pub(super) fn hit_horde_peer(&mut self, id: u64, action: HealthAction) {
+        if let Some(peer) = self.horde_peer.joined.get_mut(&id) {
             let _damage = peer.health.apply(action, &self.health_settings);
         }
+    }
+
+    pub(crate) fn horde_wave_count(&self, round: u16) -> Option<u16> {
+        Some(self.horde.as_ref()?.rules.wave_count(round))
+    }
+
+    pub(crate) fn restore_horde_doors(
+        &mut self,
+        records: &[crate::engine::door::Checkpoint],
+    ) -> Result<(), String> {
+        if !self.doors.iter().any(|door| door.def.horde_price.is_some()) {
+            return if records.is_empty() {
+                Ok(())
+            } else {
+                Err("Unexpected Horde doors".into())
+            };
+        }
+        if !self.doors.matches_checkpoint(records) {
+            self.doors.restore_checkpoint(records)?;
+            self.rebuild_door_colliders();
+            self.sync_door_interactables();
+        }
+        Ok(())
     }
 
     pub(crate) fn horde_round(&self) -> Option<RoundStatus> {
         self.horde.as_ref().map(|horde| RoundStatus {
             number: horde.round,
-            total: horde.rules.zombies_per_round,
+            total: horde.rules.wave_count(horde.round),
             defeated: horde.killed,
             stalled: horde.failure.is_some(),
         })
+    }
+
+    pub(crate) fn live_robot_rounds(&self, id: &str) -> Option<u8> {
+        let robot = self.horde.as_ref()?.robot.as_ref()?;
+        (robot.actor.id == id && self.combat_has_hp(id)).then_some(robot.rounds)
     }
 
     pub(crate) fn horde_actors(
@@ -408,8 +492,15 @@ impl EntityWorld {
                     .map(|zombie| (zombie.actor.id.as_str(), zombie.handle, false))
                     .chain(
                         horde
+                            .zombie_bodies
+                            .iter()
+                            .map(|body| (body.id.as_str(), body.handle, false)),
+                    )
+                    .chain(
+                        horde
                             .robot
                             .iter()
+                            .chain(horde.corpses.iter().map(|corpse| &corpse.robot))
                             .map(|robot| (robot.actor.id.as_str(), robot.handle, true)),
                     )
             })
@@ -419,7 +510,7 @@ impl EntityWorld {
                 Some((
                     id,
                     robot,
-                    transform.position,
+                    self.horde_render_position(handle, transform.position),
                     transform.yaw_degrees,
                     self.horde_pose(handle, speed),
                 ))
@@ -430,9 +521,22 @@ impl EntityWorld {
         self.horde.as_ref().map(|horde| horde.player_points)
     }
 
-    pub(crate) fn horde_reward_at(&self, index: usize) -> Option<RewardSwitch> {
+    pub(crate) fn horde_reward_at(&self, index: usize) -> Option<Offer> {
         let item = self.interactables().get(index)?;
-        self.horde.as_ref()?.reward_switches.get(&item.id).copied()
+        let horde = self.horde.as_ref()?;
+        if let Some(slot) = item.door_index {
+            return self
+                .doors
+                .get(slot)?
+                .def
+                .horde_price
+                .map(|_| Offer::Door(slot));
+        }
+        horde
+            .reward_switches
+            .get(&item.id)
+            .copied()
+            .map(Offer::Switch)
     }
 
     pub(super) fn install_horde_reward_interaction(
@@ -463,7 +567,7 @@ impl EntityWorld {
     }
 
     pub(super) fn credit_horde_peer_kill(&mut self, handle: EntityHandle) {
-        if let (Some(horde), Some(peer)) = (&self.horde, &mut self.horde_peer)
+        if let (Some(horde), Some(peer)) = (&self.horde, self.horde_peer.as_mut())
             && horde.zombies.iter().any(|zombie| zombie.handle == handle)
         {
             peer.points = peer
@@ -479,6 +583,14 @@ impl EntityWorld {
             .iter()
             .find(|zombie| zombie.actor.id == id)
             .map(|zombie| zombie.handle)
+    }
+
+    /// Only the native player has a solver and a dynamic character renderer
+    /// that can transfer these actors into articulated physics.
+    pub(crate) const fn enable_horde_ragdolls(&mut self) {
+        if let Some(horde) = &mut self.horde {
+            horde.native_ragdolls = true;
+        }
     }
 
     pub(crate) const fn set_horde_character_slot(&mut self, available: bool) {
@@ -560,7 +672,7 @@ impl EntityWorld {
         let Some(mut horde) = self.horde.take() else {
             return false;
         };
-        if let Some(peer) = &mut self.horde_peer {
+        for peer in self.horde_peer.joined.values_mut() {
             let _regeneration = peer
                 .health
                 .tick_regeneration(ctx.delta_seconds, &self.health_settings);
@@ -582,9 +694,11 @@ impl EntityWorld {
         id: String,
         route: usize,
         position: Vec3,
-        hp: u16,
+        quarters: u32,
         speed: f32,
     ) -> Result<Zombie, String> {
+        let health =
+            HealthState::from_quarter_hearts(quarters).map_err(|error| error.to_string())?;
         let profile = NavAgentProfile::reference();
         let template = SpawnTemplateDef {
             id: String::new(),
@@ -607,11 +721,6 @@ impl EntityWorld {
                     step_height: profile.step_height,
                     speed_mps: speed,
                 },
-                ComponentDef::Health {
-                    max_hp: hp,
-                    starting_hp: hp,
-                    immortal: false,
-                },
             ],
             bindings: Vec::new(),
         };
@@ -629,6 +738,7 @@ impl EntityWorld {
         let handle = self
             .spawn_from_template(&point, &template, None, Some(&id), 0)
             .map_err(|error| format!("Zombie Horde spawn {id}: {error:?}"))?;
+        self.install_finite_health(handle, health);
         let _previous_reaction = self
             .components
             .zombie_reactions
@@ -662,11 +772,63 @@ impl EntityWorld {
         }
     }
 
+    /// The clip is local to a 0.85 m rise. Keep its support hand at the
+    /// approved sill while the simulation owns the full collision sweep.
+    pub(super) fn horde_render_position(&self, handle: EntityHandle, position: Vec3) -> Vec3 {
+        let Some(horde) = self.horde.as_ref() else {
+            return position;
+        };
+        let Some(zombie) = horde.zombies.iter().find(|z| z.handle == handle) else {
+            return position;
+        };
+        let Some(route) = horde.routes.get(zombie.route) else {
+            return position;
+        };
+        let passage = route.passage;
+        let rise = passage.crossing_y - passage.approach.y;
+        let extra = rise - 0.85;
+        let shift = match zombie.phase {
+            Phase::Windup { elapsed } => extra.max(0.0) * (elapsed / WINDUP_S).clamp(0.0, 1.0),
+            Phase::Clamber { elapsed } if elapsed < RISE_S => {
+                let t = elapsed / RISE_S;
+                // On low ledges the trailing foot remains grounded until push-off.
+                let support = if extra < 0.0 {
+                    ((t - 0.22) / 0.55).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                extra * (1.0 - t) * support
+            }
+            Phase::Clamber { elapsed } if elapsed > CROSS_END_S => {
+                let t = (elapsed - CROSS_END_S) / LAND_S;
+                (passage.crossing_y - passage.landing.y - 0.85) * t * (1.0 - t)
+            }
+            Phase::Approach { next: _ }
+            | Phase::AtWindow
+            | Phase::Swing {
+                elapsed: _,
+                pending: _,
+            }
+            | Phase::Clamber { elapsed: _ }
+            | Phase::InsideConnector
+            | Phase::Pursuit => 0.0,
+        };
+        position.with_y(position.y + shift)
+    }
+
     pub(super) fn horde_pose(&self, handle: EntityHandle, speed_mps: f32) -> Option<PoseCue> {
         if let Some(robot) = self.horde.as_ref()?.robot.as_ref()
             && robot.handle == handle
         {
-            return self.companion_pose(&robot.actor, speed_mps);
+            return Some(PoseCue::Gait {
+                name: if speed_mps > 0.01 {
+                    "pistol_walk"
+                } else {
+                    "pistol_idle"
+                }
+                .into(),
+                speed_mps,
+            });
         }
         let zombie = self
             .horde
@@ -680,11 +842,8 @@ impl EntityWorld {
             flinch_progress: self.zombie_flinch_progress(&zombie.actor.id),
         };
         let (name, progress) = match zombie.phase {
-            Phase::Windup { elapsed } => (CLAMBER_CLIP, 0.18 * elapsed / WINDUP_S),
-            Phase::Clamber { elapsed } if elapsed < CROSS_END_S => {
-                (CLAMBER_CLIP, 0.82f32.mul_add(elapsed / CROSS_END_S, 0.18))
-            }
-            Phase::Clamber { elapsed } => (LAND_CLIP, (elapsed - CROSS_END_S) / LAND_S),
+            Phase::Windup { elapsed } => (CLAMBER_CLIP, elapsed / WINDOW_MOTION_S),
+            Phase::Clamber { elapsed } => (CLAMBER_CLIP, (WINDUP_S + elapsed) / WINDOW_MOTION_S),
             Phase::Approach { next: _ } | Phase::InsideConnector => {
                 return Some(gait(zombie.outside_speed, None));
             }
@@ -704,17 +863,26 @@ impl EntityWorld {
     pub(crate) fn horde_snapshot(&self) -> serde_json::Value {
         self.horde.as_ref().map_or(serde_json::Value::Null, |horde| serde_json::json!({
             "round": horde.round,
+            "round_break_remaining_seconds": horde.round_break_remaining,
             "spawned": horde.spawned,
-            "spawn_total": horde.rules.zombies_per_round,
-            "speed_mps": horde.speed(),
-            "health_hp": horde.health(),
+            "spawn_total": horde.rules.wave_count(horde.round),
+            "speed_mps": horde.rules.wave_speed(horde.round),
+            "health_hp": f64::from(horde.rules.wave_quarter_hearts(horde.round)) / 2.0_f64,
             "killed": horde.killed,
             "player_points": horde.player_points,
             "purchase": horde.purchase_notice.map(|(notice, _)| notice.message()),
             "robot": horde.robot.as_ref().map(|robot| serde_json::json!({
                 "id": robot.actor.id, "admitted": true,
                 "health": self.health_for_handle(robot.handle),
+                "rounds": robot.rounds, "remaining_seconds": robot.remaining.max(0.0),
             })),
+            "guests": self.horde_peer.joined.iter().map(|(id,peer)| serde_json::json!({"id": id,"feet":peer.feet,"points":peer.points,"health":peer.health,"ammo":peer.pistol.readout(),"request":peer.request})).collect::<Vec<_>>(),
+            "robot_bodies": horde.corpses.iter().map(|body| serde_json::json!({
+                "id": body.robot.actor.id, "remaining_seconds":body.remaining,
+            })).collect::<Vec<_>>(),
+            "zombie_bodies": horde.zombie_bodies.iter().map(|body| serde_json::json!({
+                "id":body.id, "remaining_seconds":body.remaining,
+            })).collect::<Vec<_>>(),
             "blocked": horde.blocked,
             "boards_released": horde.boards_released,
             "last_board": horde.last_board.map(|key| key.to_string()),
@@ -740,6 +908,7 @@ impl EntityWorld {
                         Some(zombie.outside_speed)
                     },
                     "health": self.entity_health(&zombie.actor.id),
+                    "quarter_hearts": self.health_for_handle(zombie.handle).map(HealthState::quarter_hearts),
                 }))
             }).collect::<Vec<_>>(),
         }))
@@ -747,38 +916,62 @@ impl EntityWorld {
 }
 
 impl Horde {
-    fn speed(&self) -> f32 {
-        self.rules
-            .speed_increase_per_round_mps
-            .mul_add(
-                f32::from(self.round.saturating_sub(1)),
-                self.rules.initial_speed_mps,
-            )
-            .min(self.rules.speed_cap_mps)
-    }
-
-    fn health(&self) -> u16 {
-        let growth = self
-            .round
-            .saturating_sub(1)
-            .saturating_mul(self.rules.health_increase_per_round_hp);
-        self.rules
-            .initial_health_hp
-            .saturating_add(growth)
-            .min(self.rules.health_cap_hp)
+    fn retire_bodies(&mut self, entities: &mut EntityWorld, delta: f32) {
+        self.zombie_bodies.retain_mut(|body| {
+            if entities.physics_actors.contains_key(&body.id) {
+                body.remaining -= f64::from(delta);
+                if body.remaining > 0.0_f64 {
+                    return true;
+                }
+            } else if entities.commands.iter().any(|cmd| {
+                matches!(cmd,
+                    WorldCommand::Ragdoll {target, enabled: true, velocity: _} if target == &body.id
+                )
+            }) {
+                return true;
+            }
+            let _removed = entities.despawn_handle(body.handle);
+            false
+        });
+        if (!self.character_slot || entities.live_spawns.len() >= super::spawn::MAX_LIVE_SPAWNS)
+            && let Some(oldest) = self.zombie_bodies.pop_front()
+        {
+            let _removed = entities.despawn_handle(oldest.handle);
+        }
     }
 
     fn reap_defeats(&mut self, entities: &mut EntityWorld) {
-        self.zombies.retain(|zombie| {
+        let mut slots = crate::engine::physics::ragdoll::MAX_RAGDOLLS
+            .saturating_sub(entities.physics_actors.len())
+            .saturating_sub(1);
+        self.zombies.retain_mut(|zombie| {
             let health = entities.health_for_handle(zombie.handle);
             if health.is_some_and(|state| !state.is_dead())
                 && entities.components.transforms.contains(zombie.handle)
             {
                 return true;
             }
-            let _removed = entities.despawn_handle(zombie.handle);
+            zombie.release_window(&self.routes, &mut self.windows);
             if health.is_some_and(HealthState::is_dead) {
                 self.killed = self.killed.saturating_add(1);
+                if self.native_ragdolls
+                    && slots > 0
+                    && entities.components.transforms.contains(zombie.handle)
+                {
+                    if self.zombie_bodies.len() >= MAX_ZOMBIE_BODIES
+                        && let Some(oldest) = self.zombie_bodies.pop_front()
+                    {
+                        let _removed = entities.despawn_handle(oldest.handle);
+                    }
+                    let _alive = entities.combat_alive(&mut zombie.actor, 0.0);
+                    self.zombie_bodies.push_back(DefeatedZombie {
+                        handle: zombie.handle,
+                        id: std::mem::take(&mut zombie.actor.id),
+                        remaining: 10.0,
+                    });
+                    slots = slots.saturating_sub(1);
+                    return false;
+                }
             } else {
                 self.blocked = self.blocked.saturating_add(1);
                 let _failure = self.failure.get_or_insert_with(|| {
@@ -788,9 +981,20 @@ impl Horde {
                     )
                 });
             }
-            zombie.release_window(&self.routes, &mut self.windows);
+            let _removed = entities.despawn_handle(zombie.handle);
             false
         });
+    }
+
+    /// The defeat tick starts the break. Only subsequent simulation steps
+    /// count toward it. Keep the completed quota visible to peers meanwhile.
+    fn waiting_for_round(&mut self, seconds: f32, delta: f32) -> bool {
+        let left = self.round_break_remaining.map_or_else(
+            || f64::from(seconds),
+            |remaining| remaining - f64::from(delta),
+        );
+        self.round_break_remaining = (left > 0.0_f64).then_some(left);
+        self.round_break_remaining.is_some()
     }
 
     fn tick(
@@ -800,20 +1004,31 @@ impl Horde {
         boards: &mut dyn EntryBoards,
     ) {
         self.tick_purchase_notice(ctx.delta_seconds);
+        self.retire_bodies(entities, ctx.delta_seconds);
         self.reap_defeats(entities);
-        let robot = self.robot.as_ref().and_then(|robot| robot.target(entities));
         if self.failure.is_none()
-            && self.spawned == self.rules.zombies_per_round
+            && self.spawned == self.rules.wave_count(self.round)
             && self.killed == self.spawned
             && self.zombies.is_empty()
         {
+            if let Some(seconds) = self.rules.round_delay_seconds {
+                if self.waiting_for_round(seconds, ctx.delta_seconds) {
+                    self.advance_robot(entities, ctx);
+                    return;
+                }
+                // The authored wait replaces the first interval of the wave.
+                self.spawn_clock = SPAWN_INTERVAL_S;
+            }
             self.round = self.round.saturating_add(1);
             self.spawned = 0;
             self.killed = 0;
-            self.spawn_clock = 0.0;
-            return;
+            if self.rules.round_delay_seconds.is_none() {
+                self.spawn_clock = 0.0;
+                return;
+            }
         }
-        let speed = self.speed();
+        let robot = self.robot.as_ref().and_then(|robot| robot.target(entities));
+        let speed = self.rules.wave_speed(self.round);
         let mut bodies = entities.ai.target_snapshot();
         bodies.push(ai_player_target(ctx));
         let mut clambers = self
@@ -886,7 +1101,7 @@ impl Horde {
 
     fn try_spawn(&mut self, entities: &mut EntityWorld, bodies: &[AiTarget], delta: f32) {
         if !self.character_slot
-            || self.spawned >= self.rules.zombies_per_round
+            || self.spawned >= self.rules.wave_count(self.round)
             || self.failure.is_some()
             || entities.live_spawns.len() >= super::spawn::MAX_LIVE_SPAWNS
             || entities.spawns_this_tick >= super::spawn::MAX_SPAWNS_PER_TICK
@@ -905,6 +1120,14 @@ impl Horde {
             .skip(self.next_spawn)
             .chain(self.routes.iter().enumerate().take(self.next_spawn))
         {
+            if route.required_door.is_some_and(|slot| {
+                entities
+                    .doors
+                    .get(slot)
+                    .is_none_or(|door| door.phase() != crate::engine::door::DoorPhase::Open)
+            }) {
+                continue;
+            }
             let Some(&position) = route.points.first() else {
                 continue;
             };
@@ -938,8 +1161,8 @@ impl Horde {
                 runtime_id,
                 index,
                 position,
-                self.health(),
-                self.speed(),
+                self.rules.wave_quarter_hearts(self.round),
+                self.rules.wave_speed(self.round),
             ) {
                 Ok(zombie) => {
                     self.zombies.push(zombie);
@@ -959,6 +1182,12 @@ impl Horde {
             break;
         }
     }
+}
+
+#[derive(Clone, Copy)]
+pub enum Offer {
+    Door(usize),
+    Switch(RewardSwitch),
 }
 
 impl Zombie {
@@ -1071,35 +1300,30 @@ impl Zombie {
         robot: Option<(&str, Vec3)>,
     ) {
         self.actor.advance_cooldown(ctx.delta_seconds);
-        let host_distance = if entities
-            .horde_peer
-            .as_ref()
-            .is_none_or(|peer| peer.host_alive)
-        {
+        let guests = &entities.horde_peer.joined;
+        let host_distance = if guests.values().all(|peer| peer.host_alive) {
             position.distance_squared(ctx.feet)
         } else {
             f32::INFINITY
         };
-        let peer = entities
-            .horde_peer
-            .as_ref()
-            .filter(|peer| !peer.health.is_dead())
-            .and_then(|peer| peer.feet)
-            .filter(|feet| position.distance_squared(*feet) < host_distance);
-        let player = peer.map_or(
-            (
-                CombatTarget::Authored(HealthTarget::Player),
-                ctx.feet,
-                host_distance,
-            ),
-            |feet| {
+        let player = guests
+            .iter()
+            .filter(|(_, peer)| !peer.health.is_dead())
+            .filter_map(|(&id, peer)| Some((id, peer.feet?)))
+            .map(|(id, feet)| {
                 (
-                    CombatTarget::HordePeer,
+                    CombatTarget::HordePeer(id),
                     feet,
                     position.distance_squared(feet),
                 )
-            },
-        );
+            })
+            .filter(|(_, _, distance)| *distance < host_distance)
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+            .unwrap_or((
+                CombatTarget::Authored(HealthTarget::Player),
+                ctx.feet,
+                host_distance,
+            ));
         let (target, goal) = robot
             .filter(|(id, feet)| {
                 entities.combat_has_hp(id) && position.distance_squared(*feet) < player.2

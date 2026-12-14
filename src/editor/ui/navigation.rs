@@ -20,7 +20,7 @@ pub(super) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         hits,
         [5.0, 52.0, 102.0, 11.0],
         if nav.is_baking() {
-            "Baking current source..."
+            "Baking current source"
         } else {
             "Bake current source"
         },
@@ -119,7 +119,7 @@ fn coverage(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     for (x, width, label, action) in [
         (
             5.0,
-            49.0,
+            53.0,
             if nav.coverage {
                 "Coverage on"
             } else {
@@ -128,8 +128,8 @@ fn coverage(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
             Action::NavCoverage,
         ),
         (
-            57.0,
-            50.0,
+            61.0,
+            46.0,
             if nav.all_floors {
                 "All floors"
             } else {

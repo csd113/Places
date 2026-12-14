@@ -41,7 +41,7 @@ pub(in crate::editor) fn draw_grid(
         v,
         hits,
         [123.0, 46.0, 170.0, 12.0],
-        &search_label(app, "Search assets..."),
+        &search_label(app, "Search assets"),
         Action::BrowserSearch,
     );
     draw_material_target(app, v, hits);
@@ -193,19 +193,15 @@ fn draw_tiles<'a>(
 fn draw_tile(app: &App, v: &mut Vec<Vertex>, tile: &Tile, id: &str) {
     let [x, y, width, height] = tile.image;
     if app.browser.image(id).is_none() {
-        let label = if app.browser.feedback(id) == "Preview unavailable" {
-            "No image"
-        } else {
-            "Loading"
+        let missing = app.browser.feedback(id) == "Preview unavailable";
+        let label = match (missing, width < 32.0) {
+            (true, true) => "N/A",
+            (false, true) => "Wait",
+            (true, false) => "No image",
+            (false, false) => "Loading",
         };
-        text_px(
-            v,
-            label,
-            tile.caption[0],
-            (height - 7.0).mul_add(0.5, y),
-            MUTED,
-            tile.caption[2],
-        );
+        let left = (width - crate::game::ui::text_width(label, 0.5)).mul_add(0.5, x);
+        text_px(v, label, left, (height - 7.0).mul_add(0.5, y), MUTED, width);
     }
     let chosen = app.chosen_asset() == Some(id);
     let assigned = app.asset_catalog().is_some() && app.asset_assigned(id);
@@ -226,25 +222,36 @@ fn draw_tile(app: &App, v: &mut Vec<Vertex>, tile: &Tile, id: &str) {
             rect(v, edge, color);
         }
     }
-    let [left, top, available, _] = tile.caption;
     let name = asset_name(app, id);
-    text_px(
-        v,
-        &format!("{}{name}", if assigned { "* " } else { "" }),
-        left,
-        top,
-        color,
-        available,
-    );
+    let caption = format!("{}{name}", if assigned { "* " } else { "" });
+    tile_caption(v, &caption, tile.caption, color);
+}
+
+fn tile_caption(v: &mut Vec<Vertex>, name: &str, [x, y, width, height]: [f32; 4], color: [f32; 4]) {
+    if height >= 15.0 && crate::game::ui::text_width(name, 0.5) > width {
+        // Break between words. If even the first word is too wide, keep
+        // the second line for the variant instead of a stray final letter.
+        let mut breaks = name.match_indices(' ').map(|(i, _)| name.split_at(i));
+        if let Some(first) = breaks.next() {
+            let (head, tail) = breaks
+                .take_while(|(head, _)| crate::game::ui::text_width(head, 0.5) <= width)
+                .last()
+                .unwrap_or(first);
+            text_px(v, head, x, y, color, width);
+            text_px(v, tail.trim_start(), x, y + 8.0, color, width);
+            return;
+        }
+    }
+    text_px(v, name, x, (height - 7.0).mul_add(0.5, y), color, width);
 }
 
 pub(in crate::editor) fn draw_dock(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     let layout = app.dock_layout();
     let placeholder = match app.dock.catalog {
-        Catalog::Materials => "Search materials...",
-        Catalog::Models => "Search props...",
-        Catalog::Fixtures => "Search fixtures...",
-        Catalog::Doors => "Search doors...",
+        Catalog::Materials => "Search materials",
+        Catalog::Models => "Search props",
+        Catalog::Fixtures => "Search fixtures",
+        Catalog::Doors => "Search doors",
     };
     button(
         v,
@@ -269,7 +276,10 @@ pub(in crate::editor) fn draw_dock(app: &App, v: &mut Vec<Vertex>, hits: &mut Ve
             v,
             hits,
             filter,
-            app.browser_theme_label(),
+            match app.browser_theme_label() {
+                "Retro Bowling & Arcade" if layout.compact => "Bowling/Arcade",
+                theme => theme,
+            },
             Action::BrowserTheme,
             true,
         );

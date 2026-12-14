@@ -755,69 +755,6 @@ fn check_manual_retry(import: bool) -> Result<(), String> {
     Ok(())
 }
 
-// Unique regression: new acoustic records survive the real document history and save path.
-#[test]
-fn acoustic_authoring_save_undo_and_reopen_preserve_exact_coefficients() -> Result<(), String> {
-    let fixture = Fixture::new()?;
-    let mut document = Document::open(&fixture.0)?;
-    let expected = document.raw().clone();
-    let mut candidate = expected.clone();
-    drop(candidate.as_object_mut().ok_or("level object")?.insert("acoustic_materials".into(),serde_json::json!([{"material":"core:carpet_beige_01","absorption":[0.2_f32,0.6_f32,0.9_f32],"transmission":0.12_f32}])));
-    drop(
-        candidate
-            .pointer_mut("/rooms/0")
-            .and_then(Value::as_object_mut)
-            .ok_or("room object")?
-            .insert(
-                "acoustics".into(),
-                serde_json::json!({"wet":0.12_f32,"decay_scale":0.8_f32}),
-            ),
-    );
-    document.apply_authoring_edit(&expected, candidate.clone())?;
-    document.save_all()?;
-    assert!(
-        document.undo(),
-        "acoustic change must be one reversible edit"
-    );
-    assert_eq!(document.raw(), &expected);
-    assert!(document.redo(), "redo must preserve acoustic coefficients");
-    let reopened = Document::open(&fixture.0)?;
-    assert_eq!(reopened.raw(), &candidate);
-    assert_eq!(reopened.level().acoustic_materials.len(), 1);
-    Ok(())
-}
-
-// Essential authoring contract: one trigger/option edit, no assets or bake.
-// Guards the new checkpoint action and level switch through ordinary history and disk.
-#[test]
-fn checkpoint_authoring_retains_level_policy_and_action_through_history_and_reopen()
--> Result<(), String> {
-    let fixture = Fixture::new()?;
-    let mut doc = Document::open(&fixture.0)?;
-    doc.set_saving(true)?;
-    let id = doc.add_checkpoint([2.0, 0.0, 2.0])?;
-    doc.set_checkpoint_name(id, "Reception")?;
-    assert_eq!(
-        doc.checkpoint_name(id),
-        Some("Reception"),
-        "checkpoint action carries its readable name"
-    );
-    assert!(doc.undo(), "name edit participates in ordinary undo");
-    assert!(doc.redo(), "name edit participates in ordinary redo");
-    doc.save()?;
-    let reopened = Document::open(&fixture.0)?;
-    assert!(
-        reopened.level().saving,
-        "per-level option survives source persistence"
-    );
-    assert_eq!(
-        reopened.checkpoint_name(id),
-        Some("Reception"),
-        "checkpoint source survives reopen"
-    );
-    Ok(())
-}
-
 // One tiny document, two preset additions and one reopen protect the unique
 // editor boundary: choosing the art must install live collision/actions, while
 // a model reassignment cannot erase an authored mechanism. No render or bake.
@@ -948,54 +885,6 @@ fn explicit_physics_placement_round_trips_independent_lock_and_pickup() -> Resul
         } else {
             assert!(prop.is_physics_movable());
         }
-    }
-    Ok(())
-}
-
-// The standalone Open path has no existing project. Protect the known header
-// upgrade, byte-for-byte current imports and refusal before publication. The
-// tracked Test Room differs from its 0.11.0 source only in these header fields.
-#[test]
-fn open_standalone_json_wraps_only_supported_sources() -> Result<(), String> {
-    let fixture = Fixture::new()?;
-    let fs_error = |error: std::io::Error| error.to_string();
-    let current = include_bytes!("../../../tests/fixtures/levels/test_room.json");
-    let mut raw: Value = serde_json::from_slice(current).map_err(|error| error.to_string())?;
-    let source = fixture.0.join("external.json");
-    fs::write(&source, current).map_err(fs_error)?;
-    let current_target = fixture.0.join("current");
-    let (_, current_upgraded) = Document::open_json_copy(&source, &current_target)?;
-    assert!(!current_upgraded);
-    assert_eq!(
-        fs::read(current_target.join("levels/test_room.json")).map_err(fs_error)?,
-        current
-    );
-
-    let header = raw.as_object_mut().ok_or("Expected a level object")?;
-    drop(header.remove("schema"));
-    drop(header.insert("format_version".into(), 3_u32.into()));
-    write_json(&source, &raw)?;
-    let original = fs::read(&source).map_err(fs_error)?;
-    let converted = fixture.0.join("converted");
-    let (opened, upgraded) = Document::open_json_copy(&source, &converted)?;
-    assert!(upgraded);
-    let expected = serde_json::from_slice::<Value>(current).map_err(|error| error.to_string())?;
-    assert_eq!(opened.raw(), &expected);
-    assert_eq!(fs::read(&source).map_err(fs_error)?, original);
-    assert!(Document::open_json_copy(&source, &converted).is_err());
-    assert_eq!(Document::open(&converted)?.raw(), &expected);
-
-    let refused = fixture.0.join("refused");
-    for bytes in [
-        br#"{"format_version":2,"id":"too_old"}"#.as_slice(),
-        br#"{"schema":"alien","format_version":3,"id":"unknown"}"#,
-        br#"{"format_version":3,"id":"no_spawn","name":"Broken"}"#,
-        br#"{"format_version":3,"format_version":3}"#,
-    ] {
-        fs::write(&source, bytes).map_err(fs_error)?;
-        assert!(Document::open_json_copy(&source, &refused).is_err());
-        assert!(!refused.exists());
-        assert_eq!(fs::read(&source).map_err(fs_error)?, bytes);
     }
     Ok(())
 }

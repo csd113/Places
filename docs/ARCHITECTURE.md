@@ -55,6 +55,14 @@ the normal user's installed maps and settings alone.
 
 ## Dependency direction
 
+For Zombie Horde, the [editor](EDITOR.md#zombie-horde-progression) authors
+door prices, round rules and intermission length. The [compiler](MAP_COMPILER.md#what-a-package-contains)
+checks room access and declares the package capability. The
+[engine](ENGINE.md#zombie-horde-progression) owns the run, player balances
+and the lifetimes of robots and defeated actors. The engine samples the
+window clip from the same traversal clock used for collision. The [game](GAME.md#lan-play) projects the same host
+world and individual player state to up to three guest connections.
+
 The crate root exposes the four modules as siblings
 ([`src/lib.rs`](../src/lib.rs)):
 
@@ -125,9 +133,10 @@ renderer, then asks [`LevelManager`](../src/engine/loader/manager.rs) what maps
 are installed. The menu background is itself a compiled level. Explore loads a
 selected entry through the loader, which reads and validates the package into a
 [`LoadedLevel`](../src/engine/loader/mod.rs). The [renderer facade](../src/engine/render/facade.rs)
-checks the GPU budget for the incoming and displayed worlds together. The game
-stages the admitted world across frames and resets the player and entities
-when installation succeeds.
+checks the [map GPU budget](ENGINE.md#runtime-systems) for the incoming and
+displayed worlds together, including during live graphics changes. The game
+stages the admitted world across frames. Installing a new level resets the
+player and entities. A graphics-only change preserves their state.
 
 The game owns input, menus, player movement, checkpoints, local LAN sessions and
 the application state machine. The engine owns scene validation, collision,
@@ -140,6 +149,9 @@ The [renderer](ENGINE.md#runtime-systems) selects the window's color format
 and keeps the scene and HUD on the same output path.
 [Arched passage shading](ENGINE.md#arched-passage-shading) joins the inner
 surface across mesh and lightmap boundaries during geometry preparation.
+[Lightmap capacity](MAP_COMPILER.md#lightmap-capacity) depends on the page
+area and switchable group count. The renderer checks unique layers against
+the device before uploading them.
 The [lighting lookup under overhangs](ENGINE.md#lighting-under-overhangs)
 checks which area can supply ambient fill beneath a solid ceiling feature.
 [Pool reflections](ENGINE.md#pool-reflections) share the renderer's planar
@@ -147,9 +159,15 @@ capture with mirrors and retain the packaged probes as a fallback.
 The engine's [door renderer](../src/engine/render/common/doors.rs) places the moving leaf's
 lighting samples relative to the fixed frame.
 For [LAN play](GAME.md#lan-play), the game samples the host world and the
-session worker schedules framed messages on the socket. The game sends wave
+session worker schedules framed messages on the socket. The
+[engine](ENGINE.md#runtime-systems) identifies reset bodies and routes
+interaction messages to the initiator. The game owns visit lifetimes,
+prop versions and linked travel deadlines. During package
+transfer the [transport](../src/game/multiplayer/transport.rs) bounds idle
+waits within the [package worker's](../src/game/multiplayer/package.rs)
+stream deadline. The game sends wave
 requests and airborne stance to the [character animator](ENGINE.md#runtime-systems)
-for both player mannequins.
+for the player mannequins.
 
 The Map Compiler prepares source and publishes packages outside the player. It
 selects and requires the native GPU backend by default for
@@ -165,7 +183,11 @@ draws temporary guides for the matching document.
 
 A failed GPU submission stops a GPU-required build. The
 editor consumes the compiler's result events, including
-stage receipts, without adding diagnostic logs to map packages.
+stage receipts, without adding diagnostic logs to map packages. The
+[transport solver](ENGINE.md#runtime-systems) collects evidence of missing
+writes. The [compiler](MAP_COMPILER.md#what-a-build-does) binds affected
+locations to the saved source digest. The [editor](EDITOR.md#day-to-day-reference)
+checks that digest before framing a sample or selecting an object.
 
 The [engine renderer](ENGINE.md#runtime-systems) retains level-owned contact
 shadow floor samples and reuses visibility only for unchanged footprints,

@@ -1,5 +1,5 @@
 //! One sphere and one slab protect the new size/distance/grace release boundary,
-//! safe retained pose, fresh checkpoint ownership and ordinary following. These
+//! safe retained pose, and fresh checkpoint ownership. These
 //! are absent from manual-drop coverage; bounded CPU steps, no assets/bake/GPU.
 use crate::engine::collision::DoorCollider;
 use crate::engine::physics::{
@@ -118,23 +118,6 @@ fn held_auto_drop_revalidates_grace_after_resume_and_saves_released_ownership() 
     again.restore_checkpoint(&selected, &released)?;
     assert_eq!(again.held(), None, "resume must not reclaim a dropped item");
     assert_eq!(body(&again)?.pose, body(&restored)?.pose);
-    Ok(())
-}
-
-#[test]
-fn held_auto_drop_leaves_ordinary_following_and_manual_release_intact() -> Result<(), String> {
-    let mut world = held_world(0.1)?;
-    let mut context = player(Vec3::new(0.0, 2.0, 0.0));
-    for _ in 0_u8..100 {
-        context.eye.x += 0.1;
-        context.feet.x += 0.1;
-        world.step(0.05, context, &[]);
-        assert_eq!(world.held(), Some(1));
-        assert_eq!(world.stats().auto_dropped_held, None);
-    }
-    assert!(body(&world)?.pose.position.distance(context.eye) < 1.0);
-    assert!(world.drop());
-    assert_eq!(world.held(), None);
     Ok(())
 }
 

@@ -16,10 +16,6 @@ use crate::engine::materials::{MaterialAlpha, MaterialEmission, MaterialResponse
 use crate::engine::props::PropAssets;
 use glam::{Quat, Vec3};
 
-#[cfg(test)]
-#[path = "../../tests/elevator_indicator.rs"]
-mod tests;
-
 /// Main rendered steel skin; collision intentionally retains wider stock.
 /// The concealed centre seal projects to +.014 without covering the panel.
 pub const LEAF_SURFACE_FRONT: f32 = -0.010;

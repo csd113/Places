@@ -139,12 +139,11 @@ git diff --check
 ```
 
 The release suite covers hosted publishing gates, native Windows packaging,
-macOS bundle/export safety, map archive integrity and comparison, and the
-retained geometry-repair verifier. Native repair-planner cases use
-`target/release/places` or `PLACES_BIN`. On Windows, use `python` and a native
-compiler; the Windows staging fixture runs there. The POSIX packaging and
-rollback fixture runs on a POSIX host with `sh`. The native geometry regressions
-are in the Cargo run. For an explicit read-only check of a selected source, run
+macOS bundle/export safety, map archive integrity and package comparison.
+On Windows, use `python` and a native compiler for the staging fixture.
+The POSIX packaging and rollback fixture runs on a POSIX host with `sh`.
+The native geometry regressions are in the Cargo run. For an explicit
+read-only check of a selected source, run
 `places --check-geometry --level <level.json>` with `PLACES_ASSET_ROOT` pointing
 to the checkout's assets.
 

@@ -84,7 +84,7 @@ impl FrameLoop<'_> {
         let enabled = requested.unwrap_or_else(|| self.items.miniatures.is_none());
         self.clear_mannequin_pins();
         self.synchronize_physical_player();
-        let _reset = self.items.world.reset_group(group)?;
+        let _reset = self.reset_physical_group(group)?;
         self.items.input.invalidate();
         self.items.target = None;
         if !enabled {

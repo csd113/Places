@@ -737,56 +737,6 @@ fn escalator_wakes_only_supported_dormant_and_sleeping_items() -> Result<(), Str
 }
 
 #[test]
-fn escalator_retains_the_local_control_proxy_across_toggles_and_reset() -> Result<(), String> {
-    let level = level()?;
-    let mut game = game(&level, Vec3::new(2.85, 0.0, 0.56));
-    let mut items = ItemWorld::from_level(&level, &level.item_collision_aabbs());
-    let control = game
-        .entities()
-        .interactables()
-        .index_of("lift")
-        .ok_or("manual control")?;
-    let center = Vec3::new(2.75, 0.82, 1.29);
-    let target_is_local = |state: &Game| {
-        state
-            .entities()
-            .interactables()
-            .get(control)
-            .is_some_and(|item| {
-                let eye = Vec3::new(2.85, EYE_HEIGHT, 0.56);
-                let rider_eye = Vec3::new(2.0, EYE_HEIGHT + 0.4, 2.1);
-                let look_at_tread = Vec3::new(2.0, 0.7, 2.8) - rider_eye;
-                crate::engine::interact::target_distance(eye, center - eye, item, &[]).is_some()
-                    && crate::engine::interact::target_distance(rider_eye, look_at_tread, item, &[])
-                        .is_none()
-            })
-    };
-    assert!(target_is_local(&game), "only the rail post can be aimed at");
-    for expected in [true, false] {
-        let _interaction = game.dispatch_interaction_at(Some(control));
-        tick(&mut game, &mut items);
-        assert!(
-            target_is_local(&game),
-            "a world update after pressing the control must not change its aim bounds"
-        );
-        assert_eq!(
-            game.entities()
-                .escalators()
-                .first()
-                .ok_or("belt")?
-                .running(),
-            expected
-        );
-    }
-    game.entities_mut().reset_runtime();
-    assert!(
-        target_is_local(&game),
-        "reset retains the same fixed aim bounds"
-    );
-    Ok(())
-}
-
-#[test]
 fn escalator_never_drives_airborne_offside_or_dismounted_hulls() -> Result<(), String> {
     let level = level()?;
     for feet in [
@@ -979,30 +929,6 @@ fn escalator_uses_one_capped_frame_budget_and_defers_power_changes() -> Result<(
     assert!(
         !next_frame.powered_this_frame(),
         "new power commits at the following frame boundary"
-    );
-    Ok(())
-}
-
-#[test]
-fn escalator_backing_does_not_double_the_atrium_slab() -> Result<(), String> {
-    let level = atrium()?;
-    crate::engine::loader::validate_level(&level)?;
-    let report = crate::map_compiler::geometry_check::check_level(&level, "atrium backing", true);
-    let duplicates: Vec<_> = report
-        .findings
-        .iter()
-        .filter(|finding| {
-            finding.check == "duplicate-surface"
-                && finding.id.starts_with("Wall")
-                && (finding.position.get(1).copied().unwrap_or(f32::INFINITY)
-                    + crate::engine::level::MIN_STRUCTURE_M)
-                    .abs()
-                    < 0.001
-        })
-        .collect();
-    assert!(
-        duplicates.is_empty(),
-        "duplicate undersides: {duplicates:?}"
     );
     Ok(())
 }

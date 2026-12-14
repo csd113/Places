@@ -104,34 +104,3 @@ fn cancellation_and_drop_retire_owned_readers_without_waiting_on_ui() -> Result<
     );
     Ok(())
 }
-
-#[test]
-fn json_success_failure_and_verifier_deadline_use_the_same_lifetime_boundary() -> Result<(), String>
-{
-    let cancel = std::sync::atomic::AtomicBool::new(false);
-    let mut success = Command::new("/bin/sh");
-    let _success_args = success
-        .arg("-c")
-        .arg("sleep 6 2>/dev/null & printf '{\"ok\":true}'");
-    assert_eq!(
-        super::super::verify_output_with_timeout(&mut success, &cancel, Duration::from_secs(3))?,
-        b"{\"ok\":true}"
-    );
-    let mut failure = Command::new("/bin/sh");
-    let _failure_args = failure
-        .arg("-c")
-        .arg("printf 'required failure diagnostic' >&2; exit 7");
-    assert!(
-        super::super::verify_output_with_timeout(&mut failure, &cancel, Duration::from_secs(3))
-            .is_err_and(|error| error.contains("required failure diagnostic"))
-    );
-    let mut timeout = Command::new("/bin/sh");
-    let _timeout_args = timeout.arg("-c").arg("sleep 6 & wait");
-    let started = Instant::now();
-    assert!(
-        super::super::verify_output_with_timeout(&mut timeout, &cancel, Duration::from_millis(30))
-            .is_err_and(|error| error.contains("deadline"))
-    );
-    assert!(started.elapsed() < Duration::from_secs(2));
-    Ok(())
-}

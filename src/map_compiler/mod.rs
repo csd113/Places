@@ -818,6 +818,7 @@ fn build_inner(
             );
             let (mut variant, mut stats, build) = build_variant(
                 &level,
+                &snapshot.level_hash,
                 catalog,
                 &mut assets,
                 &materials,
@@ -993,6 +994,9 @@ fn build_inner(
     }
     if crate::engine::level::zombie_horde::requires_economy(&level) {
         required.push(crate::engine::level::zombie_horde::ECONOMY_CAPABILITY.into());
+    }
+    if crate::engine::level::zombie_horde::requires_progression(&level) {
+        required.push(crate::engine::level::zombie_horde::PROGRESSION_CAPABILITY.into());
     }
     if level.tools.crowbar {
         required.push("player-tools-v1".into());
@@ -2138,6 +2142,7 @@ struct CompilerLightmapBuild {
 }
 
 fn prepare_compiler_lightmaps(
+    source: (&LevelDef, &str),
     prepare: impl FnOnce() -> Result<PreparedLightmapBuild, String>,
     quality: LightmapQuality,
     backend: BakeBackend,
@@ -2187,7 +2192,11 @@ fn prepare_compiler_lightmaps(
             && let Some(reason) = failed_stage.map(str::to_owned)
         {
             progress::check_cancelled()?;
-            return Err(report.required_failure(quality.name(), &reason));
+            let mut message = report.required_failure(quality.name(), &reason);
+            if let Some(missing) = report.coverage_failure.take() {
+                events::describe_failure(source, &mut message, *missing);
+            }
+            return Err(message);
         }
     }
     let (prepared, outcome) = result?;
@@ -2232,6 +2241,7 @@ fn hardware_fill_failure<'a>(
 #[expect(clippy::too_many_lines, reason = "one cohesive variant build")] // one cohesive variant build
 fn build_variant(
     level: &LevelDef,
+    level_hash: &str,
     catalog: &crate::engine::loader::PropCatalog,
     assets: &mut crate::engine::props::PropAssets,
     materials: &MaterialTable,
@@ -2256,6 +2266,7 @@ fn build_variant(
         receipt: rtx_bake,
         backend: cpu_or_metal,
     } = prepare_compiler_lightmaps(
+        (level, level_hash),
         || {
             prepare_compiled_level_geometry(level, catalog, assets, materials, options, cache)
                 .map_err(|error| format!("{} {error}", quality.name()))
@@ -2865,6 +2876,8 @@ fn collect_fixed_runtime_dependencies(
         for (kind, path) in zombie_horde::zombie_dependencies(level) {
             add(kind, path)?;
         }
+        // New exports pin the clip. Older packages use the installed supplement.
+        add(DependencyKind::Model, zombie_horde::CLAMBER_MOTION)?;
         if root.join(pistol::NPC_MOTION).is_file() {
             add(DependencyKind::Model, pistol::NPC_MOTION)?;
         }

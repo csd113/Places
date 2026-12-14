@@ -101,6 +101,11 @@ impl Document {
 }
 
 fn clear_horde_rewards(raw: &mut Value) {
+    if let Some(doors) = raw.get_mut("doors").and_then(Value::as_array_mut) {
+        for door in doors.iter_mut().filter_map(Value::as_object_mut) {
+            drop(door.remove("horde_price"));
+        }
+    }
     for prop in raw
         .get_mut("props")
         .and_then(Value::as_array_mut)

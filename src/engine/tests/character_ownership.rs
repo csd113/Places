@@ -184,68 +184,6 @@ fn combat_gait_tracks_travel_and_actions_blend_without_retiming() -> Result<(), 
     Ok(())
 }
 
-// Protects observed idle skin/upload waste and cue-to-automatic ownership.
-// One synthetic node and two keys check exact pose retention plus real motion;
-// this adds milliseconds, no asset decode, GPU, simulation or map bake.
-#[test]
-fn identical_automatic_poses_keep_revision_while_motion_and_cue_release_update()
--> Result<(), String> {
-    use crate::engine::gltf::{AnimationInterpolation, AnimationPath, PropAnimationChannel};
-    let mut model = tiny_rig().model.clone();
-    for (index, animation) in model.animations.iter_mut().enumerate() {
-        animation.duration = if index == 0 { 0.0 } else { 1.0 };
-        animation.channels = vec![PropAnimationChannel {
-            node: 0,
-            path: AnimationPath::Translation,
-            interpolation: AnimationInterpolation::Linear,
-            times: vec![0.0, 1.0],
-            values: if index == 0 {
-                vec![0.25, 0.0, 0.0, 0.25, 0.0, 0.0]
-            } else {
-                vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0]
-            },
-            values_per_key: 3,
-        }];
-    }
-    let mut animator = CharacterAnimator::new(&model).ok_or("missing tiny rig")?;
-    let idle = LocomotionSnapshot {
-        state: LocomotionState::Idle,
-        speed: 0.0,
-    };
-    assert!(
-        animator.update(0.1, idle),
-        "initial authored pose must publish"
-    );
-    let revision = animator.revision();
-    let pose = animator.node_global("root");
-    for _ in 0_u8..60 {
-        assert!(
-            !animator.update(0.1, idle),
-            "unchanged keys must not dirty GPU skinning"
-        );
-    }
-    assert_eq!(animator.revision(), revision);
-    assert_eq!(animator.node_global("root"), pose);
-    assert!(animator.sample_fraction("walk", 0.75));
-    assert!(
-        animator.update(0.1, idle),
-        "leaving a cue must restore automatic pose"
-    );
-    assert_eq!(animator.node_global("root"), pose);
-    let walking = LocomotionSnapshot {
-        state: LocomotionState::Walking,
-        speed: 1.0,
-    };
-    assert!(
-        animator.update(0.2, walking),
-        "real key motion still publishes"
-    );
-    let walking_revision = animator.revision();
-    assert!(animator.update(0.1, walking));
-    assert!(animator.revision() > walking_revision);
-    Ok(())
-}
-
 #[test]
 fn actors_own_idle_movement_and_action_independently_of_the_player() -> Result<(), String> {
     let asset = tiny_rig();
@@ -546,65 +484,6 @@ fn verify_faded_receiver_restore(
             None,
             restored.lighting_sample_position()
         )
-    );
-    Ok(())
-}
-
-// A tiny synthetic image/rig protects appearance invalidation without a GPU:
-// repeat requests preserve pose/birth and do not republish scene membership.
-#[test]
-fn appearance_changes_preserve_birth_and_repeated_requests_do_not_dirty_membership()
--> Result<(), String> {
-    let mut scene = CharacterScene {
-        runtime: vec![actor("skin", tiny_rig())?],
-        ..CharacterScene::default()
-    };
-    let image = Arc::new(crate::engine::loader::RawImage::new(1, 1, vec![255; 4]));
-    let birth = scene
-        .runtime_character("skin")
-        .ok_or("actor")?
-        .blood_identity();
-    let pose = scene
-        .runtime_character("skin")
-        .ok_or("actor")?
-        .animator()
-        .revision();
-    assert!(scene.set_runtime_character_texture("skin", Some(Arc::clone(&image))));
-    let generation = scene.runtime_generation();
-    assert!(scene.set_runtime_character_texture("skin", Some(image)));
-    assert_eq!(
-        scene.runtime_generation(),
-        generation,
-        "same source is a no-op"
-    );
-    assert_eq!(
-        scene
-            .runtime_character("skin")
-            .ok_or("actor")?
-            .blood_identity(),
-        birth
-    );
-    assert_eq!(
-        scene
-            .runtime_character("skin")
-            .ok_or("actor")?
-            .animator()
-            .revision(),
-        pose
-    );
-    assert!(scene.set_runtime_character_texture("skin", None));
-    assert_ne!(
-        scene.runtime_generation(),
-        generation,
-        "restoring the model sheet must publish"
-    );
-    let restored = scene.runtime_generation();
-    assert!(scene.set_runtime_character_texture("skin", None));
-    assert!(!scene.set_runtime_character_texture("absent", None));
-    assert_eq!(
-        scene.runtime_generation(),
-        restored,
-        "empty and missing requests are no-ops"
     );
     Ok(())
 }

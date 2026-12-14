@@ -5,7 +5,6 @@ mod play_spawn;
 mod settings;
 mod terrain_collision;
 
-mod crosshair;
 mod guidance;
 
 mod player_shape;

@@ -20,7 +20,7 @@ const SCENE_INTERVAL: Duration = Duration::from_millis(67);
 pub(in crate::game) struct State {
     version: u8,
     run: NonZeroU64,
-    round: u16,
+    pub(in crate::game) round: u16,
     pub(in crate::game) total: u16,
     defeated: u16,
     stalled: bool,
@@ -40,10 +40,14 @@ impl State {
     }
 
     pub(in crate::game) fn status_label(self, points: u32) -> String {
-        let state = if self.stalled { " | STALLED" } else { "" };
-        format!(
-            "ROUND {} | {}/{} DEFEATED{state} | {points} POINTS",
-            self.round, self.defeated, self.total
+        crate::game::zombie_horde::round_label(
+            RoundStatus {
+                number: self.round,
+                total: self.total,
+                defeated: self.defeated,
+                stalled: self.stalled,
+            },
+            points,
         )
     }
 }
@@ -196,9 +200,9 @@ impl Cue {
             },
             Self::Robot { speed } => PoseCue::Gait {
                 name: if speed > 0.01 {
-                    "crowbar_run"
+                    "pistol_walk"
                 } else {
-                    "crowbar_idle"
+                    "pistol_idle"
                 }
                 .into(),
                 speed_mps: speed,
@@ -219,6 +223,10 @@ struct Actor {
     position: [f32; 3],
     yaw: f32,
     cue: Cue,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    body: Option<Box<super::scene::SceneActor>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rounds: Option<u8>,
 }
 
 impl Actor {
@@ -236,10 +244,23 @@ impl Actor {
                 },
             )
         });
-        id_valid && finite_position(self.position) && self.yaw.abs() <= 360.0 && self.cue.valid()
+        id_valid
+            && self
+                .body
+                .as_ref()
+                .is_none_or(|body| self.rounds.is_none() && body.valid_body(&self.id))
+            && self
+                .rounds
+                .is_none_or(|rounds| self.robot && (1..=100).contains(&rounds))
+            && finite_position(self.position)
+            && self.yaw.abs() <= 360.0
+            && self.cue.valid()
     }
 
     fn frame(&self) -> EntityFrame {
+        if let Some(body) = &self.body {
+            return body.to_frame();
+        }
         EntityFrame {
             instance_id: self.id.clone(),
             transform: Some((Vec3::from_array(self.position), self.yaw.to_radians())),
@@ -293,6 +314,15 @@ struct Board {
     loose: Option<LooseMount>,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Teammate {
+    connection: u64,
+    name: super::PlayerName,
+    colour: crate::game::player_colour::PlayerColour,
+    pose: Option<super::Pose>,
+}
+
 /// One complete projection of the lived-in Horde map, independent of the
 /// reliable object and fixture baselines. A newer snapshot can replace it whole.
 #[derive(Debug, Serialize, Deserialize)]
@@ -301,7 +331,11 @@ pub(in crate::game) struct Scene {
     pub(in crate::game) state: State,
     pub(in crate::game) peer: PeerStatus,
     actors: Vec<Actor>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    teammates: Vec<Teammate>,
     boards: Vec<Board>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    doors: Vec<crate::engine::door::Checkpoint>,
 }
 
 impl Scene {
@@ -310,6 +344,9 @@ impl Scene {
         peer: PeerStatus,
         game: &Game,
         items: &ItemWorld,
+        renderer: &Renderer,
+        others: &[super::GuestLink],
+        member: &str,
     ) -> Self {
         let mut actors: Vec<_> = game
             .entities()
@@ -320,6 +357,14 @@ impl Scene {
                 position: position.to_array(),
                 yaw: yaw.rem_euclid(360.0),
                 cue: Cue::from_pose(pose),
+                rounds: game.entities().live_robot_rounds(id),
+                body: renderer.character_physical_pose(id).map(|physical| {
+                    Box::new(super::scene::SceneActor::body(
+                        game.entities(),
+                        id,
+                        physical,
+                    ))
+                }),
             })
             .collect();
         actors.sort_unstable_by(|a, b| a.id.cmp(&b.id));
@@ -338,15 +383,66 @@ impl Scene {
             state,
             peer,
             actors,
+            teammates: others
+                .iter()
+                .filter(|link| link.delivery.guest.as_deref() == Some(member))
+                .filter_map(|link| {
+                    let teammate = link.presence.peer.as_ref()?;
+                    Some(Teammate {
+                        connection: link.delivery.connection,
+                        name: teammate.name.clone(),
+                        colour: teammate.remote_colour,
+                        pose: link
+                            .session
+                            .as_ref()?
+                            .peer_pose(member)
+                            .filter(|current| {
+                                current.received.elapsed() < Duration::from_millis(750)
+                            })
+                            .map(|p| p.pose),
+                    })
+                })
+                .collect(),
             boards,
+            doors: if game
+                .doors()
+                .iter()
+                .any(|door| door.def.horde_price.is_some())
+            {
+                game.doors().checkpoint()
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
+    pub(super) fn simplify_bodies(&mut self, include_robots: bool) {
+        for actor in &mut self.actors {
+            if (include_robots || !actor.robot)
+                && let Some(body) = &mut actor.body
+            {
+                let _simplified = body.use_downed_fallback();
+            }
         }
     }
 
     pub(super) fn valid(&self) -> bool {
         self.state.valid()
+            && self.doors.len() <= super::scene::MAX_SCENE_DOORS
             && self.peer.ammo.mode == crate::engine::rules::pistol::AmmoMode::Off
             && self.peer.ammo.loaded <= crate::engine::rules::pistol::MAGAZINE
-            && self.actors.len() <= MAX_CHARACTERS.saturating_sub(2)
+            && self.peer.ammo.reserve <= crate::engine::rules::pistol::HORDE_RESERVE
+            && self.teammates.len() <= 2
+            && self
+                .teammates
+                .iter()
+                .all(|peer| peer.connection != 0 && peer.pose.is_none_or(super::Pose::valid))
+            && self
+                .teammates
+                .windows(2)
+                .all(|pair| pair.first().map(|p| p.connection) != pair.last().map(|p| p.connection))
+            && self.actors.len().saturating_add(self.teammates.len())
+                <= MAX_CHARACTERS.saturating_sub(2)
             && self.boards.len() <= MAX_LEVEL_PHYSICS_PROPS
             && self.actors.iter().all(Actor::valid)
             && self
@@ -358,6 +454,52 @@ impl Scene {
                 .boards
                 .iter()
                 .all(|board| board.loose.as_ref().is_none_or(LooseMount::valid))
+    }
+
+    pub(in crate::game) fn sync_guests(
+        &self,
+        host: &super::play::Peer,
+        links: &mut [super::GuestLink],
+        renderer: &mut Renderer,
+        reset: u64,
+        delta: f32,
+    ) {
+        for (index, link) in links.iter_mut().enumerate() {
+            let Some(guest) = self.teammates.get(index) else {
+                if link.presence.peer.is_some() {
+                    link.presence.clear(renderer);
+                }
+                continue;
+            };
+            if link.presence.relay_id != Some(guest.connection) {
+                link.presence.clear(renderer);
+                link.presence.relay_id = Some(guest.connection);
+                link.presence.peer = Some(super::play::Peer {
+                    name: guest.name.clone(),
+                    remote_colour: guest.colour,
+                    local_colour: host.local_colour,
+                    source: host.source.clone(),
+                });
+            }
+            let pose = guest.pose.map(|pose| super::PeerPose {
+                member: String::new(),
+                pose,
+                received: Instant::now(),
+                actor: super::wave::Actor {
+                    visit: 0,
+                    reset: guest.connection,
+                },
+            });
+            link.presence
+                .sync_avatar(renderer, pose, None, reset, false, delta);
+        }
+    }
+
+    pub(in crate::game) fn active_robot(&self) -> Option<&str> {
+        self.actors
+            .iter()
+            .find(|actor| actor.rounds.is_some())
+            .map(|actor| actor.id.as_str())
     }
 
     pub(in crate::game) fn append_frames(&self, frames: &mut Vec<EntityFrame>) {
@@ -379,7 +521,7 @@ impl Scene {
     pub(in crate::game) fn apply(
         &self,
         previous: Option<&Self>,
-        game: &Game,
+        game: &mut Game,
         items: &mut ItemWorld,
         renderer: &mut Renderer,
     ) -> Result<(), String> {
@@ -390,6 +532,7 @@ impl Scene {
         {
             return Err("The host sent a different Zombie Horde barricade layout".into());
         }
+        game.entities_mut().restore_horde_doors(&self.doors)?;
         if let Some(prior) = previous {
             let replaced = prior.state.run() != self.state.run();
             for old in &prior.actors {
@@ -441,8 +584,11 @@ impl Scene {
             "spawn_total": self.state.total, "killed": self.state.defeated,
             "player_points": self.peer.points, "purchase": self.peer.notice.map(crate::engine::entities::horde::PurchaseNotice::message),
             "peer_ammo": self.peer.ammo, "peer_health": self.peer.health, "request": self.peer.request,
-            "zombies": self.actors.iter().filter(|actor| !actor.robot).collect::<Vec<_>>(),
-            "robot": self.actors.iter().find(|actor| actor.robot),
+            "zombies": self.actors.iter().filter(|actor| !actor.robot && actor.body.is_none()).collect::<Vec<_>>(),
+            "robot": self.actors.iter().find(|actor| actor.rounds.is_some()),
+            "zombie_bodies":self.actors.iter().filter(|actor|!actor.robot && actor.body.is_some()).map(|actor|&actor.id).collect::<Vec<_>>(),
+            "robot_bodies":self.actors.iter().filter(|actor|actor.robot && actor.body.is_some()).map(|actor|&actor.id).collect::<Vec<_>>(),
+            "other_guests": self.teammates,
             "boards": self.boards,
         })
     }

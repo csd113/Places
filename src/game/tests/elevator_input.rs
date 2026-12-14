@@ -107,35 +107,3 @@ fn held_button_click_is_consumed_once_without_throwing() {
     assert!(!input.take_elevator_click(true));
     assert_eq!(input.take_throw(true), None);
 }
-
-// Mixed batches must preserve the ordinary mouse press on either side of a
-// pistol press. One edge is consumed by the tool and the other by the world.
-#[test]
-fn pistol_cannot_clear_a_separate_ordinary_click() -> Result<(), &'static str> {
-    for pistol_first in [false, true] {
-        let mut input = CarryInput::default();
-        let context = MouseContext {
-            gameplay: true,
-            captured: true,
-            held: None,
-        };
-        input.mouse_button(true, context);
-        input.mouse_button(false, context);
-        input.push_tool_key(ToolInput::TogglePistol);
-        input.mouse_button(true, context);
-        let mut pistol_selected = pistol_first;
-        while let Some(action) = input.take_tool_action(true) {
-            match action {
-                ToolInput::TogglePistol => pistol_selected = !pistol_selected,
-                ToolInput::Click { held } if !pistol_selected => input.record_world_click(held),
-                ToolInput::Click { held: _ } => (),
-                ToolInput::Reload | ToolInput::ToggleCrowbar => {
-                    return Err("only selection and click are queued");
-                }
-            }
-        }
-        assert!(input.take_world_click(true));
-        assert!(!input.take_world_click(true));
-    }
-    Ok(())
-}

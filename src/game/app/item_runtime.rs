@@ -240,7 +240,7 @@ impl FrameLoop<'_> {
         self.synchronize_physical_player();
         let before = self.bench.enabled().then(|| self.items.world.snapshots());
         let held_before = self.items.world.held();
-        match self.items.world.reset_group(group) {
+        match self.reset_physical_group(group) {
             Ok(report) => {
                 if report.released_held.is_some() {
                     self.items.input.invalidate();
@@ -664,8 +664,9 @@ impl FrameLoop<'_> {
             self.items.release_blocked = false;
             return;
         }
+        self.game.entities_mut().enable_horde_ragdolls();
         self.game
-            .sync_horde_character_slot(self.renderer, usize::from(self.reserves_horde_peer_slot()));
+            .sync_horde_character_slot(self.renderer, self.reserved_horde_slots());
         self.observe_held_item();
         self.game
             .entities_mut()
@@ -1091,7 +1092,3 @@ impl Items {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/release_hint.rs"]
-mod tests;

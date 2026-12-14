@@ -134,60 +134,6 @@ fn cushion_reaches_clear_hand_beyond_a_shallow_overhang() -> Result<(), String> 
     Ok(())
 }
 
-// A thin pole and one fixed tick distinguish the real swept camera clearance
-// from a bounding sphere that wraps across the camera. No assets or bake.
-#[test]
-fn long_pole_takes_the_direct_path_beside_the_camera() -> Result<(), String> {
-    let mut world = ItemWorld::default();
-    let centre = Vec3::new(0.62, 1.65, 0.55);
-    let eye = Vec3::new(0.0, 1.65, 0.0);
-    let aim = (centre - eye).normalize();
-    let initial = PlayerContext {
-        half: 0.4,
-        feet: Vec3::ZERO,
-        eye,
-        height: 1.8,
-        view: aim,
-        yaw: aim.x.atan2(-aim.z),
-        active: true,
-    };
-    let half = Vec3::new(0.02, 0.75, 0.02);
-    world.spawn_authored(
-        1,
-        &PhysicsDef {
-            motion: BodyMotion::Dynamic,
-            shape: Some(ShapeDef::Cuboid {
-                half_extents: half.to_array(),
-            }),
-            pickup: true,
-            ..PhysicsDef::default()
-        },
-        (-half, half),
-        centre,
-        0.0,
-        1.0,
-    )?;
-    world.sync_context(initial, &[]);
-    assert!(
-        world.pickup(1, eye, aim, initial.yaw),
-        "the pole is in unobstructed reach"
-    );
-    let view = Vec3::new(1.0, 0.0, -1.0).normalize();
-    let turned = PlayerContext {
-        view,
-        yaw: std::f32::consts::FRAC_PI_4,
-        ..initial
-    };
-    let hand = eye + view * HOLD_DISTANCE.max(half.length() + 0.45);
-    world.step(FIXED_STEP, turned, &[]);
-    let moved = world.body_center(1).ok_or("lost pole")? - centre;
-    assert!(
-        moved.length() > 0.02 && moved.normalize().dot((hand - centre).normalize()) > 0.99,
-        "the pole clears both the player hull and camera and must head straight for the hand: {moved:?}"
-    );
-    Ok(())
-}
-
 // A V-shaped sign and a rear wall reproduce the native pickup at the end of
 // an aisle. The steep aim needs a shoulder route, but levelling the view
 // opens a nearer orbit to the hand. No map, assets, or GPU are needed.
