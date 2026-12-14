@@ -47,6 +47,26 @@ fn cancelled(cancel: Option<&AtomicBool>) -> bool {
     cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
 }
 
+fn submitted(
+    footprints: &[Option<Footprint<'_>>],
+) -> Option<std::sync::Arc<crate::engine::progress::Batch>> {
+    use crate::engine::progress::{self, BakeStep};
+    progress::submitted(
+        BakeStep::Direct,
+        footprints.iter().flatten().map(|footprint| {
+            let receiver = match footprint {
+                Footprint::Point(receiver)
+                | Footprint::Area {
+                    receiver,
+                    domain: _,
+                    point: _,
+                } => receiver,
+            };
+            (receiver.position, None)
+        }),
+    )
+}
+
 fn run(
     pass: &FootprintPass<'_>,
     workers: usize,
@@ -88,10 +108,12 @@ fn run(
         let (footprints, rows, prepare_ms) = next.take().unwrap_or_else(|| prepare_base(first));
         stats.prepare_ms += prepare_ms;
         let mut base = gpu.run(&rows, usize::from(base_axis.pow(2)), &mut stats, || {
+            let ticket = submitted(&footprints);
             let start = first.saturating_add(BATCH);
             if start < pass.receivers.len() && !cancelled(cancel) {
                 next = Some(prepare_base(start));
             }
+            ticket
         })?;
         drop(rows);
         if cancelled(cancel) {
@@ -169,7 +191,7 @@ fn refine_rows(
         .mul_add(1_000.0, stats.prepare_ms);
     for ((index, _), fine) in refine
         .into_iter()
-        .zip(gpu.run(&fine_rows, 64, stats, || {})?)
+        .zip(gpu.run(&fine_rows, 64, stats, || submitted(&fine_footprints))?)
     {
         let sample = base.get_mut(index).ok_or("missing RTX base stencil")?;
         let base_light = std::mem::take(&mut sample.light);

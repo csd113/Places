@@ -29,6 +29,7 @@ pub enum Mode {
 }
 
 struct Current {
+    level: Option<Arc<super::activity::Source>>,
     source: String,
     variant: String,
     stage: String,
@@ -182,6 +183,17 @@ impl Session {
             .map(Current::snapshot)
     }
 
+    pub(super) fn event_snapshot(
+        &self,
+    ) -> Option<(Snapshot, Option<Arc<super::activity::Source>>)> {
+        self.state
+            .current
+            .lock()
+            .ok()?
+            .as_ref()
+            .map(|build| (build.snapshot(), build.level.clone()))
+    }
+
     /// Requests cooperative cancellation at the compiler's safe boundaries.
     pub fn cancel(&self) {
         self.state.cancelled.store(true, Ordering::Relaxed);
@@ -232,6 +244,7 @@ impl BuildScope {
             if let Ok(mut current) = shared.current.lock() {
                 let now = Instant::now();
                 *current = Some(Current {
+                    level: None,
                     source: ascii(
                         &source
                             .file_name()
@@ -294,6 +307,17 @@ impl Drop for BuildScope {
     }
 }
 
+pub(super) fn bind_level(level: &crate::engine::level::LevelDef, hash: &str) {
+    if let Some(state) = active()
+        && state.observed
+        && std::env::var(super::activity::ENV).as_deref() == Ok("1")
+        && let Ok(mut current) = state.current.lock()
+        && let Some(build) = current.as_mut()
+    {
+        build.level = Some(Arc::new(super::activity::Source::new(level, hash)));
+    }
+}
+
 pub(crate) fn variant(name: &str) {
     if let Some(state) = active()
         && let Ok(mut current) = state.current.lock()
@@ -305,6 +329,12 @@ pub(crate) fn variant(name: &str) {
 
 /// Adapts neutral worker feedback to this compiler session's display policy.
 impl Reporter for State {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn submissions(&self) -> Option<Arc<crate::engine::progress::Submissions>> {
+        let current = self.current.lock().ok()?;
+        Some(Arc::clone(&current.as_ref()?.level.as_ref()?.submissions))
+    }
+
     fn stage(&self, label: &str, unit: &'static str) {
         self.update(label, unit, None);
     }

@@ -281,8 +281,8 @@ fn responsive_layout_keeps_hits_in_sync_with_logical_and_retina_coordinates() ->
                 for modal in [false, true] {
                     // A Cancel control formerly crossed a piecewise bottom anchor.
                     // Rendering its far corner and scaling its hit must stay affine.
-                    let cancel = layout.rect([421.0, 243.0, 53.0, 8.0], modal);
-                    let far_corner = layout.point([474.0, 251.0], modal);
+                    let cancel = layout.rect([421.0, 234.0, 53.0, 8.0], modal);
+                    let far_corner = layout.point([474.0, 242.0], modal);
                     assert!(
                         close(cancel[0] + cancel[2], far_corner[0])
                             && close(cancel[1] + cancel[3], far_corner[1])

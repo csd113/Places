@@ -104,6 +104,10 @@ pub struct CompileJob {
     process: CapturedChild,
     output: PathBuf,
     progress: Option<Progress>,
+    activity: Option<(
+        std::time::Instant,
+        std::sync::Arc<crate::map_compiler::activity::Activity>,
+    )>,
     diagnostics: String,
     finished: bool,
     retain_receipt: bool,
@@ -162,7 +166,10 @@ impl CompileJob {
             .arg("--progress")
             .arg("off");
         if operation == "export-project" {
-            let _variants = command.arg("--variants").arg("static,full");
+            let _variants = command
+                .env(crate::map_compiler::activity::ENV, "1")
+                .arg("--variants")
+                .arg("static,full");
             if let Some(selected) = preferences {
                 selected.configure(&mut command);
             }
@@ -173,6 +180,7 @@ impl CompileJob {
         Ok(Self {
             process: CapturedChild::spawn(&mut command, StopPolicy::Cooperative, true)?,
             output: output.into(),
+            activity: None,
             progress: None,
             diagnostics: String::new(),
             finished: false,
@@ -224,6 +232,7 @@ impl CompileJob {
         }
         let mut command = tool_command(&tools.compiler)?;
         let _configured = command
+            .env(crate::map_compiler::activity::ENV, "1")
             .arg("build")
             .arg(folder.root())
             .arg("--level")
@@ -243,6 +252,7 @@ impl CompileJob {
         Ok(Self {
             process: CapturedChild::spawn(&mut command, StopPolicy::Cooperative, true)?,
             output,
+            activity: None,
             progress: None,
             diagnostics: String::new(),
             finished: false,
@@ -266,6 +276,16 @@ impl CompileJob {
     #[must_use]
     pub fn output(&self) -> &Path {
         &self.output
+    }
+
+    #[must_use]
+    pub(super) fn activity(&self) -> Option<&crate::map_compiler::activity::Activity> {
+        let (received, activity) = self.activity.as_ref()?;
+        (!self.cancelling()
+            && !self.finished
+            && received.elapsed() < std::time::Duration::from_millis(500)
+            && activity.matches(self.progress()?))
+        .then_some(activity)
     }
 
     #[must_use]
@@ -295,6 +315,11 @@ impl CompileJob {
         let polled = self.process.poll();
         let capture = self.process.capture();
         self.progress.clone_from(&capture.progress);
+        self.activity = if capture.terminal.is_none() && capture.protocol_error.is_none() {
+            capture.activity.clone()
+        } else {
+            None
+        };
         self.diagnostics.clone_from(&capture.diagnostics);
         let cancelling = self.cancelling();
         let mut result = match polled {

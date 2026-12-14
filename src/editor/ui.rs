@@ -473,6 +473,14 @@ fn rounded_rect(
     }
 }
 
+pub(super) fn feedback_height(app: &App) -> Option<f32> {
+    if app.compile.is_some() {
+        Some(bake_progress::HEIGHT)
+    } else {
+        app.viewport.local_progress().map(|_| 30.0)
+    }
+}
+
 pub(super) fn build(app: &App) -> (Vec<Vertex>, Vec<Hit>) {
     let mut v = Vec::new();
     let mut hits = Vec::new();
@@ -524,8 +532,8 @@ fn fit_layout(
     }
     let [left, top, right, bottom] = layout.bounds;
     let [view_left, view_top, view_right, view_bottom] = layout.viewport();
-    if app.compile.is_some() || app.viewport.local_progress().is_some() {
-        let feedback_top = 30.0_f32.mul_add(-layout.scale, bottom);
+    if let Some(height) = feedback_height(app) {
+        let feedback_top = height.mul_add(-layout.scale, bottom);
         hits = hits
             .into_iter()
             .enumerate()

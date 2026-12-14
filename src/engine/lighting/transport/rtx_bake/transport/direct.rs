@@ -189,7 +189,7 @@ impl DirectTransport {
         rows: &[Vec<FootprintGeometry>],
         stride: usize,
         stats: &mut DirectReport,
-        prepare_next: impl FnOnce(),
+        on_submit: impl FnOnce() -> Option<Arc<crate::engine::progress::Batch>>,
     ) -> Result<Vec<DirectReceiver>, String> {
         if std::env::var("PLACES_BAKE_RTX_TEST_FAILURE").as_deref() == Ok("dispatch") {
             return Err("injected RTX direct dispatch failure".into());
@@ -255,14 +255,17 @@ impl DirectTransport {
         }
         let submitted = submission.ok_or("GPU direct light transport submission failed")?;
         drop(data);
-        prepare_next();
+        let ticket = on_submit();
         let readback = std::time::Instant::now();
         let field = read_mapped(
             &self.device,
             submitted,
             &self.readback,
             light_bytes.saturating_add(metric_bytes),
-            |mapped| unpack_rows(mapped, light_bytes, rows),
+            |mapped| {
+                drop(ticket);
+                unpack_rows(mapped, light_bytes, rows)
+            },
         )?;
         stats.wait_decode_ms += super::elapsed_ms(readback);
         stats.dispatches = stats.dispatches.saturating_add(1);

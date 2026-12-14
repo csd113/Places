@@ -1043,7 +1043,12 @@ pub(in super::super) fn diffuse(
     let mut last_submission = None;
     let mut readback_ms = 0.0_f64;
     for order in 0..input.options.bounces {
-        crate::engine::progress::stage(format!("RTX diffuse bounce {}", order.saturating_add(1)));
+        let pass = format!(
+            "Diffuse bounce {}/{}",
+            order.saturating_add(1),
+            input.options.bounces
+        );
+        let work = crate::engine::progress::Work::start(&pass, receiver_count, "receivers");
         let started = Instant::now();
         let directions = hemisphere_sequence(samples, order)
             .into_iter()
@@ -1058,6 +1063,7 @@ pub(in super::super) fn diffuse(
             .get(usize::from(order % 2))
             .ok_or("missing bounce bind group")?;
         let mut queued_receivers = 0_usize;
+        let mut tickets = Vec::new();
         // Bound logical work per dispatch and wait even for two active layers.
         let batch = RECEIVERS_PER_DISPATCH
             .checked_div(index(layers.len())?)
@@ -1075,6 +1081,16 @@ pub(in super::super) fn diffuse(
             let rows = count.saturating_sub(start).min(batch);
             params.dispatch = [start, rows, index(samples)?, u32::from(order)];
             last_submission = Some(bounce.dispatch(&params, group)?);
+            let range = usize::try_from(start).unwrap_or_default()
+                ..usize::try_from(start.saturating_add(rows)).unwrap_or_default();
+            if let Some(tile) = input.receivers.get(range)
+                && let Some(ticket) = crate::engine::progress::submitted(
+                    crate::engine::progress::BakeStep::Reflected,
+                    tile.iter().map(|receiver| (receiver.position, None)),
+                )
+            {
+                tickets.push(ticket);
+            }
             queued_receivers = queued_receivers.saturating_add(
                 usize::try_from(rows)
                     .unwrap_or(usize::MAX)
@@ -1084,6 +1100,12 @@ pub(in super::super) fn diffuse(
                 && let Some(submission) = last_submission.take()
             {
                 device::wait(&bounce.device, submission)?;
+                tickets.clear();
+                work.advance(
+                    queued_receivers
+                        .checked_div(layers.len())
+                        .unwrap_or_default(),
+                );
                 queued_receivers = 0;
                 if bounce.failed.load(Ordering::Relaxed) {
                     return Err("GPU device failed during diffuse transport".into());
@@ -1096,6 +1118,14 @@ pub(in super::super) fn diffuse(
                 return Err("GPU device failed during diffuse transport".into());
             }
         }
+        drop(tickets);
+        work.advance(
+            queued_receivers
+                .checked_div(layers.len())
+                .unwrap_or_default(),
+        );
+        work.finish();
+        crate::engine::progress::stage(format!("{pass} / reading and checking lighting"));
         let output = if order % 2 == 0 {
             &bounce.auxiliary
         } else {

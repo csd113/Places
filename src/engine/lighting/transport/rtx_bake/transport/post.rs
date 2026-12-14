@@ -219,8 +219,9 @@ fn execute(
             GpuTap::from_tap,
         );
         stats.planning_ms += elapsed_ms(plan_started);
-        if let Some(submission) = pending.take() {
+        if let Some((submission, ticket)) = pending.take() {
             PostBuffers::wait(&device, &failed, submission, &mut stats)?;
+            drop(ticket);
         }
         check_cancel(input.cancel)?;
         let taps = plan.map_err(|error| error.name().to_owned())?;
@@ -235,17 +236,19 @@ fn execute(
         dispatch.dispatch = [index(first)?, tile_count, 0, 0];
         queue.write_buffer(&buffers.parameters, 0, bytemuck::bytes_of(&dispatch));
         stats.packing_ms += elapsed_ms(packing);
-        pending = Some(PostBuffers::run(
+        let submission = PostBuffers::run(
             &device,
             &queue,
             (&denoise, &denoise_group),
             recovery.as_ref().zip(recovery_group.as_ref()),
             tile_count,
             &mut stats,
-        )?);
+        )?;
+        pending = Some((submission, filter_ticket(receiver_tile)));
     }
-    if let Some(submission) = pending {
+    if let Some((submission, ticket)) = pending {
         PostBuffers::wait(&device, &failed, submission, &mut stats)?;
+        drop(ticket);
     }
     check_cancel(input.cancel)?;
     let readback = Instant::now();
@@ -265,6 +268,15 @@ fn execute(
         },
         stats,
     ))
+}
+
+fn filter_ticket(
+    tile: &[crate::engine::lighting::transport::TransportReceiver],
+) -> Option<std::sync::Arc<crate::engine::progress::Batch>> {
+    crate::engine::progress::submitted(
+        crate::engine::progress::BakeStep::Filter,
+        tile.iter().map(|receiver| (receiver.position, None)),
+    )
 }
 
 fn check_mode() -> Result<(), String> {
