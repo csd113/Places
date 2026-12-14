@@ -1,7 +1,8 @@
 -- The Long View
 local shortcut, streetSwitch = "editor_6", "editor_prop_141"
 local settled, returned, visited, lit = false, false, false, false
-local rang, answered, bellTime = false, false, 0
+local rang, answered, bellTime, insideTime = false, false, 0, 0
+local settling = 0
 local step, echo = 0, 0
 local chair, guest, scream = "small", "waiting", 0
 local street = "bright"
@@ -47,12 +48,17 @@ local function visit(api, p, h, dt)
             h.time = 0
         end
     elseif h.phase == "waving" then
-        if h.time > 2.6 then
+        if h.time > 2.85 then
             api.navigate(h.id, h.x, 0, h.outside, 1.35)
             h.phase = "turn"
         end
     elseif h.phase == "facing" then
         if near(a, h.fx, h.fz, 0.32) then
+            h.phase, h.time = "arriving", 0
+        end
+    elseif h.phase == "arriving" then
+        -- Finish the step toward the player before raising the arm.
+        if h.time >= 0.28 then
             api.animate(h.id, "wave", false)
             h.phase, h.time = "waving", 0
         end
@@ -91,14 +97,22 @@ local function service(api, p, dt)
         chair = "changed"
     end
 
-    if guest == "waiting" and p.x > 33.6 and p.x < 37 and p.z > 2.1 and p.z < 5.5 then
+    -- Stage the silhouette while the partition still hides the pane.
+    if guest == "waiting" and p.x > 28 and p.x < 37 and p.z < 5.95 then
         api.spawn("editor_15", "visitor")
+        guest = "ready"
+    elseif guest == "ready" and p.x < 27.3 and api.door_status("editor_13").phase == "closed"
+        and api.exists("visitor") and not api.actor("visitor").player_visible then
+        api.despawn("visitor")
+        guest = "waiting"
+    end
+    if guest == "ready" and p.x > 33.6 and p.x < 37 and p.z > 2.1 and p.z < 5.5 then
         api.sound("editor_18", true)
         guest = "cry"
     elseif guest == "cry" or guest == "running" then
         scream += dt
         if scream >= 1.55 and scream - dt < 1.55 then api.sound("editor_18", false) end
-        if guest == "cry" and scream > 0.55 and api.exists("visitor") then
+        if guest == "cry" and scream > 0.72 and api.exists("visitor") then
             api.navigate("visitor", 40.85, 0, 1.1, 4.6)
             guest = "running"
         elseif guest == "running" and scream > 1.6 then
@@ -129,13 +143,16 @@ return {
     end,
     across = function(api)
         api.light("editor_light_23", true)
+        api.enable("editor_prop_5", false)
     end,
     ring = function(api, event)
         if event.subject == streetSwitch then
+            if street ~= "bright" then return end
             street = "dark"
             api.enable(streetSwitch, false)
-        elseif not rang then
+        elseif event.subject == "editor_prop_4" and not rang then
             rang = true
+            api.enable("editor_prop_4", false)
             api.sound("editor_11", true)
         end
     end,
@@ -153,9 +170,14 @@ return {
             end
             if finished then street = "quiet" end
         end
-        if not settled and p.x > 28.2 and p.x < 42 and p.z > 6.2 and p.z < 9.85 then
-            settled = true
-            api.physics("editor_physics_1", true)
+        if not settled then
+            -- Leave time to turn through the door and see the chair settle.
+            local inside = p.x > 28.2 and p.x < 42 and p.z > 6.2 and p.z < 9.85
+            settling = inside and settling + dt or 0
+            if settling >= 0.67 then
+                settled = true
+                api.physics("editor_physics_1", true)
+            end
         end
         if not lit and p.x < 6 and p.z > 11 and p.z < 18 then
             if visited == "away" then
@@ -174,7 +196,10 @@ return {
         end
         if rang and not answered then
             bellTime += dt
-            if bellTime > 2 and p.x > 20.2 and p.x < 40 and p.z > 18.2 and p.z < 26.4 then
+            -- A long wait on the porch must not spend the pause inside.
+            local inside = p.x > 20.2 and p.x < 40 and p.z > 18.2 and p.z < 26.4
+            insideTime = inside and insideTime + dt or 0
+            if bellTime > 2 and insideTime >= 0.72 then
                 answered = true
                 api.sound("editor_11", true)
             end
@@ -187,7 +212,7 @@ return {
             if step == 1 and echo >= 0.55 then
                 api.sound("editor_9", true)
                 step = 2
-            elseif step == 2 and echo >= 1.15 then
+            elseif step == 2 and echo >= 1.34 then
                 api.sound("editor_10", true)
                 step = 3
             end
