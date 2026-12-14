@@ -17,6 +17,7 @@ pub(super) struct SourceSnapshot {
     pub package_version: crate::engine::package::release::ReleaseVersion,
     pub level: LevelDef,
     pub source_hash: String,
+    pub level_hash: String,
 }
 
 /// Reads either a standalone map or an explicitly selected project level.
@@ -47,6 +48,7 @@ pub(super) fn standalone(input: &Path, bytes: &[u8]) -> Result<SourceSnapshot, S
         package_version: level.package_version,
         level,
         source_hash: hash::sha256_hex(bytes),
+        level_hash: hash::sha256_hex(bytes),
     })
 }
 
@@ -83,6 +85,7 @@ pub(super) fn captured_member(
         package_id: project.manifest().id.clone(),
         package_version: project.manifest().package_version,
         level,
+        level_hash: hash::sha256_hex(bytes),
         source_hash: hash::digest_hex(&identity.finalize()),
     })
 }

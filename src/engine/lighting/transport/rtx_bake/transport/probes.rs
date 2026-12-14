@@ -33,7 +33,9 @@ fn receivers_per_dispatch(report: &RtxBakeReport) -> u32 {
 }
 
 #[derive(Clone, Copy)]
-struct ProbeSchedule {
+struct ProbeSchedule<'a> {
+    lattice: ProbeLattice,
+    rooms: Option<&'a [u32]>,
     first: u32,
     count: u32,
     batch_size: u32,
@@ -82,29 +84,18 @@ pub(in super::super::super) fn solve(
     // Chart lookups only need surface identity, position and visibility origin.
     // Probe eligibility and authored recovery belong to the appended rows.
     let rows = first.saturating_add(lattice.count());
-    let mut receivers = Vec::with_capacity(rows);
-    receivers.extend(lighting.receivers.iter().map(|receiver| GpuReceiver {
-        position_surface: vector(receiver.position, f32::from_bits(receiver.surface)),
-        origin: vector(receiver.ray_origin, 0.0),
-        ..GpuReceiver::zeroed()
-    }));
-    let mut lights = Vec::with_capacity(rows);
-    if let Some(indirect) = lighting.indirect {
-        if indirect.len() != first {
-            return Err("GPU probe chart lighting does not match receiver count".into());
-        }
-        lights.extend(indirect.iter().map(GpuLight::from));
-    }
-    lights.resize(rows, GpuLight::zeroed());
-    let candidates = append_probe_receivers(scene, lighting.base, lattice, cancel, &mut receivers)?;
-    let compute = Compute::new(&receivers, &lights, lattice.count(), &packed, plan)?;
-    drop((receivers, lights, packed));
-    let batch_size = receivers_per_dispatch(report);
-    let schedule = ProbeSchedule {
-        first: first_index,
-        count,
-        batch_size,
+    let (compute, candidates) = {
+        let (mut receivers, lights) = probe_inputs(lighting, rows)?;
+        let candidates =
+            append_probe_receivers(scene, lighting.base, lattice, cancel, &mut receivers)?;
+        (
+            Compute::new(&receivers, &lights, lattice.count(), &packed, plan)?,
+            candidates,
+        )
     };
+    drop(packed);
+    let batch_size = receivers_per_dispatch(report);
+    let schedule = ProbeSchedule::new(scene, lattice, first_index, count, batch_size);
     let activation = compute
         .probe_activation
         .as_ref()
@@ -113,6 +104,8 @@ pub(in super::super::super) fn solve(
         setup_ms: elapsed_ms(started),
         ..DiffuseReport::default()
     };
+    let layer = if lighting.base { "base" } else { "switched" };
+    crate::engine::progress::stage(format!("Preparing {layer} probe activation"));
     let coverage = prepare_activation(&compute, activation, &params, scene, schedule, cancel)?;
     let applied = activation_report(
         &coverage,
@@ -121,7 +114,6 @@ pub(in super::super::super) fn solve(
         scene.probe_phase_rooms().is_some(),
     )?;
     let start_dispatch = Instant::now();
-    let [group, _] = &compute.groups;
     crate::engine::logging::info(format_args!(
         "[bake-probe-dispatch] layer={} rows={count} active={} expected_rays={} batch_size={batch_size}",
         if lighting.base { "base" } else { "switched" },
@@ -130,14 +122,15 @@ pub(in super::super::super) fn solve(
             .unwrap_or(u64::MAX)
             .saturating_mul(u64::try_from(PROBE_BAKE_RAYS).unwrap_or(u64::MAX)),
     ));
-    let counters = dispatch_probes(
+    let counters = trace_probes(
         &compute,
         &mut params,
-        group,
         schedule,
         applied.active_probes,
         cancel,
+        layer,
     )?;
+    crate::engine::progress::stage(format!("Checking {layer} probe coverage"));
     stats.dispatch_ms = elapsed_ms(start_dispatch);
     if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
         return Err("GPU probe compression cancelled".into());
@@ -154,6 +147,7 @@ pub(in super::super::super) fn solve(
     if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
         return Err("GPU probe compression cancelled".into());
     }
+    crate::engine::progress::stage(format!("Compressing {layer} irradiance probes"));
     let (baked, compression) = compress_fields(compute, count)?;
     stats.probe_compression = Some(compression);
     stats.readback_ms = elapsed_ms(readback);
@@ -170,13 +164,89 @@ pub(in super::super::super) fn solve(
     Ok((output, stats))
 }
 
+fn probe_inputs(
+    lighting: &ProbeLighting<'_>,
+    rows: usize,
+) -> Result<(Vec<GpuReceiver>, Vec<GpuLight>), String> {
+    let mut receivers = Vec::with_capacity(rows);
+    receivers.extend(lighting.receivers.iter().map(|receiver| GpuReceiver {
+        position_surface: vector(receiver.position, f32::from_bits(receiver.surface)),
+        origin: vector(receiver.ray_origin, 0.0),
+        ..GpuReceiver::zeroed()
+    }));
+    let mut lights = Vec::with_capacity(rows);
+    if let Some(indirect) = lighting.indirect {
+        if indirect.len() != lighting.receivers.len() {
+            return Err("GPU probe chart lighting does not match receiver count".into());
+        }
+        lights.extend(indirect.iter().map(GpuLight::from));
+    }
+    lights.resize(rows, GpuLight::zeroed());
+    Ok((receivers, lights))
+}
+
+impl<'a> ProbeSchedule<'a> {
+    fn new(
+        scene: &'a TransportScene,
+        lattice: ProbeLattice,
+        first: u32,
+        count: u32,
+        batch_size: u32,
+    ) -> Self {
+        Self {
+            lattice,
+            rooms: scene.probe_phase_rooms(),
+            first,
+            count,
+            batch_size,
+        }
+    }
+    fn submitted(
+        self,
+        start: u32,
+        rows: u32,
+        step: crate::engine::progress::BakeStep,
+    ) -> Option<std::sync::Arc<crate::engine::progress::Batch>> {
+        // These are lattice indices, without the surface prefix in dispatch.x.
+        // A zero phase key is inactive. Without validated keys, activation is
+        // known only on the GPU and must not be inferred from room proximity.
+        let rooms = self.rooms?;
+        crate::engine::progress::submitted(
+            step,
+            (start..start.saturating_add(rows)).filter_map(|row| {
+                let i = usize::try_from(row).ok()?;
+                let room = usize::try_from(rooms.get(i)?.checked_sub(1)?).ok()?;
+                Some((self.lattice.position(i), Some(room)))
+            }),
+        )
+    }
+}
+
+fn trace_probes(
+    compute: &Compute,
+    params: &mut Parameters,
+    schedule: ProbeSchedule,
+    active: usize,
+    cancel: Option<&AtomicBool>,
+    layer: &str,
+) -> Result<[u32; 9], String> {
+    let work = crate::engine::progress::Work::start(
+        &format!("Tracing {layer} irradiance probes"),
+        usize::try_from(schedule.count.div_ceil(schedule.batch_size)).unwrap_or(usize::MAX),
+        "batches",
+    );
+    let counters = dispatch_probes(compute, params, schedule, active, cancel, &work)?;
+    work.finish();
+    Ok(counters)
+}
+
 fn dispatch_probes(
     compute: &Compute,
     params: &mut Parameters,
-    group: &wgpu::BindGroup,
     schedule: ProbeSchedule,
     active_probes: usize,
     cancel: Option<&AtomicBool>,
+    work: &crate::engine::progress::Work,
 ) -> Result<[u32; 9], String> {
     let expected_rays = u64::try_from(active_probes)
         .unwrap_or(u64::MAX)
@@ -205,7 +275,8 @@ fn dispatch_probes(
         ];
         params.window = [schedule.first, 0, 0, 0];
         let started = Instant::now();
-        let submission = compute.dispatch(params, group)?;
+        let submission = compute.dispatch(params, &compute.groups[0])?;
+        let ticket = schedule.submitted(start, rows, crate::engine::progress::BakeStep::ProbeTrace);
         // Each dispatch already copies all nine cumulative counters. Keep the
         // final receipt for validation instead of submitting a second copy.
         counters = super::read_mapped(
@@ -214,6 +285,7 @@ fn dispatch_probes(
             &compute.counter_readback,
             compute.counters.size(),
             |mapped| {
+                drop(ticket);
                 bytemuck::try_from_bytes::<[u32; 9]>(mapped)
                     .copied()
                     .map_err(|error| error.to_string())
@@ -234,6 +306,7 @@ fn dispatch_probes(
             ));
         }
         completed_rays = traced;
+        work.advance(1);
         last_batch = Some((batch, start, rows));
     }
     if completed_rays != expected_rays {
@@ -375,7 +448,13 @@ fn prepare_activation(
         let submission = queue
             .submit([encoder.finish()])
             .ok_or("GPU probe validation submission failed")?;
+        let ticket = schedule.submitted(
+            offset,
+            batch_count,
+            crate::engine::progress::BakeStep::ProbeActivation,
+        );
         device::wait(gpu, submission)?;
+        drop(ticket);
     }
     let validation_error = pollster::block_on(validation.pop());
     let memory_error = pollster::block_on(memory.pop());

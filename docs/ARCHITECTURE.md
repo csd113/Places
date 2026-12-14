@@ -158,6 +158,11 @@ transport stages. Each attempt shares immutable transport geometry on one device
 The engine checks geometry and phase capacity before building the acceleration
 structures for that scene. Phase budgets include completed texel layers
 until the atlas writer consumes them.
+The [transport solver](ENGINE.md#runtime-systems) tracks submitted batches until
+their existing waits. The [compiler](MAP_COMPILER.md#what-a-build-does) matches
+these positions to saved rooms and the [editor](EDITOR.md#day-to-day-reference)
+draws temporary guides for the matching document.
+
 A failed GPU submission stops a GPU-required build. The
 editor consumes the compiler's result events, including
 stage receipts, without adding diagnostic logs to map packages.

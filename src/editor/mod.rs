@@ -445,12 +445,24 @@ impl App {
         let workspace = (!self.runtime_active() && !self.runtime_preparing())
             .then(|| self.viewport.layout().viewport());
         let grid_floor = (workspace.is_some() && self.view.grid).then(|| self.placement_floor());
+        let activity = self
+            .compile
+            .as_ref()
+            .and_then(process::CompileJob::activity)
+            .zip(self.document.as_ref())
+            .filter(|(live, doc)| doc.matches_bake(&live.level, &live.hash))
+            .map(|(live, doc)| viewport::BakeOverlay {
+                live,
+                level: doc.level(),
+                focus: &self.focus,
+            });
         let presented = self.viewport.draw(
             window,
             &mut vertices,
             &mut self.preview_audio,
             workspace,
             grid_floor,
+            activity,
         );
         if let Some(capture) = &mut self.audio_capture {
             capture.drain(&mut self.preview_audio);

@@ -33,6 +33,7 @@
 //! package with the captured cubemaps. A package without captures is refused by
 //! the player rather than silently rendered without reflections.
 
+pub(crate) mod activity;
 mod application;
 mod asset_inputs;
 pub mod diagnostics;
@@ -510,6 +511,7 @@ fn build_inner(
     let mut level = snapshot.level;
     let catalog = asset_inputs.catalog();
     admit_build_level(&mut level, &request.variants, catalog)?;
+    progress::bind_level(&level, &snapshot.level_hash);
     let source_hash = snapshot.source_hash;
     let asset_root = asset_inputs.root();
     let mut assets = crate::engine::props::PropAssets::with_root(asset_root);
