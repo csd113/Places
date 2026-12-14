@@ -13,24 +13,19 @@ pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) -
         text(vertices, &prompt, 150.0, 205.0, INK, 100);
     }
     horde_overlay(app, vertices);
-    text(
-        vertices,
-        "PLACES / TESTING UNSAVED SNAPSHOT",
-        7.0,
-        7.0,
-        ACCENT,
-        86,
-    );
+    text(vertices, "TEST MAP", 7.0, 7.0, ACCENT, 86);
+    let preparing = app.runtime_preparing();
+    let right = app.viewport.layout().right_offset();
     button(
         vertices,
         hits,
-        [371.0, 5.0, 103.0, 13.0],
-        if app.runtime_preparing() {
+        [371.0 + right, 5.0, 103.0, 13.0],
+        if preparing {
             "Cancel test / Esc"
         } else {
-            "Stop test"
+            "Stop test / Esc"
         },
-        if app.runtime_preparing() {
+        if preparing {
             Action::Cancel
         } else {
             Action::Stop
@@ -40,55 +35,37 @@ pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) -
     text(
         vertices,
         app.runtime_warning()
-            .unwrap_or("Preparing an isolated test / no final lighting bake"),
+            .unwrap_or("Preparing a test with your unsaved edits."),
         7.0,
         21.0,
         [0.97, 0.80, 0.48, 1.0],
         132,
     );
-    let footer_start = vertices.len();
+    let dead = app
+        .viewport
+        .runtime_health()
+        .is_some_and(|(health, settings)| settings.enabled && health.is_dead());
+    let cinematic = app.viewport.runtime_cinematic();
+    let footer = if dead {
+        "Health depleted. Press Esc to return to editing."
+    } else if cinematic {
+        "Cinematic playing. Movement paused."
+    } else {
+        app.runtime_status()
+            .filter(|status| !status.is_empty())
+            .unwrap_or("F1 for a hint")
+    };
     text(
         vertices,
-        app.runtime_status()
-            .unwrap_or("Preparing isolated simulation..."),
+        footer,
         7.0,
-        247.0,
+        258.0 + app.viewport.layout().bottom_offset(),
         INK,
         128,
     );
-    text(
-        vertices,
-        if app
-            .viewport
-            .runtime_health()
-            .is_some_and(|(health, settings)| settings.enabled && health.is_dead())
-        {
-            "Health depleted | Esc or Stop test returns to editing"
-        } else if app.viewport.runtime_cinematic() {
-            "Cinematic camera | Player controls suspended | Stop test returns to editing"
-        } else {
-            "Use your game bindings | F1 hint | Stop test returns"
-        },
-        7.0,
-        258.0,
-        MUTED,
-        132,
-    );
-    super::dock::anchor_bottom(
-        app,
-        vertices.get_mut(footer_start..).unwrap_or_default(),
-        &mut [],
-    );
     let modal_start = vertices.len();
     let message = app.runtime_message();
-    if app.runtime_active()
-        && message.is_none()
-        && !app.viewport.runtime_cinematic()
-        && !app
-            .viewport
-            .runtime_health()
-            .is_some_and(|(health, settings)| settings.enabled && health.is_dead())
-    {
+    if app.runtime_active() && message.is_none() && !cinematic && !dead {
         crosshair(vertices);
     }
     if let Some(view) = message {

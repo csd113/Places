@@ -6,7 +6,6 @@ use crate::engine::{
 use crate::game::CollisionWorld;
 
 pub(super) struct PreparedTest {
-    pub level: LevelDef,
     pub world: CollisionWorld,
     pub physics: super::test_session::PreparedPhysics,
     pub audio: crate::game::audio::WorldAudio,
@@ -72,10 +71,11 @@ impl PreparedTest {
         let physics = super::test_session::PreparedPhysics::prepare(loaded, &world, assets)?;
         crate::engine::resources::checkpoint()?;
         let mut warning = if loaded.level.requires_full_lighting {
-            "Full-required level / quick lighting is approximate. Build Map checks shadows and circuits."
+            "This map requires Full lighting. Build and open it in the player to check lighting."
         } else {
-            "Approximate lighting / Build Map checks shadows, indirect light, reflections and circuits."
-        }.to_string();
+            "Approximate lighting. Open the built map in the player to check lighting."
+        }
+        .to_string();
         for message in warnings.iter().take(4) {
             warning.push(' ');
             warning.push_str(message);
@@ -84,7 +84,6 @@ impl PreparedTest {
         let mut audio = crate::game::audio::WorldAudio::default();
         audio.prepare(&loaded.level, &loaded.catalog, &[]);
         Ok(Self {
-            level: loaded.level.clone(),
             world,
             physics,
             audio,

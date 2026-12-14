@@ -93,12 +93,13 @@ impl Session {
 
     pub fn new(
         mut prepared: super::test_prepare::PreparedTest,
+        level: &crate::engine::level::LevelDef,
         pose: Option<Pose>,
         renderer: &mut Renderer,
         audio: &mut AudioSystem,
     ) -> Result<Self, String> {
-        let spawn = crate::game::spawn_position(&prepared.level);
-        let yaw = prepared.level.spawn.yaw_degrees.to_radians();
+        let spawn = crate::game::spawn_position(level);
+        let yaw = level.spawn.yaw_degrees.to_radians();
         let mut game = Game::new(spawn, yaw, prepared.world);
         // Game recovery may choose a safe fallback for the player application.
         // Authoring must instead report the exact authored or temporary pose.
@@ -116,12 +117,10 @@ impl Session {
                 game.entities().script_diagnostics().join(" | "),
             ));
         }
-        prepared.physics.install(&prepared.level, renderer)?;
+        prepared.physics.install(level, renderer)?;
         game.barricades = std::mem::take(&mut prepared.physics.barricades);
         audio.clear_world();
-        audio.set_acoustic_scene(crate::engine::audio::acoustics::AcousticScene::build(
-            &prepared.level,
-        ));
+        audio.set_acoustic_scene(crate::engine::audio::acoustics::AcousticScene::build(level));
         game.set_app_state(AppState::Playing);
         game.reset_timing();
         // Read appearance and controls without repairing the player's profile.
@@ -135,8 +134,7 @@ impl Session {
             texture_filtering: profile.texture_filtering,
             ..Settings::default()
         };
-        let presentation =
-            crate::game::presentation::resolve(&settings, prepared.level.presentation);
+        let presentation = crate::game::presentation::resolve(&settings, level.presentation);
         let mut session = Self {
             game,
             player_model: crate::game::player_model::PlayerModel::default(),
@@ -146,7 +144,7 @@ impl Session {
             presentation,
             presentation_time: 0.0,
             warning: prepared.warning,
-            status: "Testing the current unsaved scene.".into(),
+            status: String::new(),
             speech: speech::Speech::default(),
             tool_actions: std::collections::VecDeque::new(),
             pistol: crate::game::pistol::Scene::default(),
@@ -162,7 +160,7 @@ impl Session {
             cinematic_token: None,
             effective_camera: None,
         };
-        session.pistol.install(&prepared.level, renderer);
+        session.pistol.install(level, renderer);
         let _ammo = session.game.pistol_ammo();
         session.audio.light_toggles(&session.game.light_states());
         session.physics.update_triggers(&mut session.game, true);

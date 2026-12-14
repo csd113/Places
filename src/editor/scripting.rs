@@ -15,8 +15,8 @@ impl App {
         match action {
             Action::Scripts => self.popup = Some(Popup::Scripts),
             Action::ScriptNew => {
-                if self.compile.is_some() || self.play.is_some() {
-                    return Err("Finish Build/Play before adding scripts".into());
+                if self.compile.is_some() {
+                    return Err("Finish the build before adding scripts".into());
                 }
                 let path = self
                     .document

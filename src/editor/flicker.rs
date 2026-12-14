@@ -190,8 +190,8 @@ impl App {
                 });
             }
             Command::Apply | Command::Replace => {
-                if self.compile.is_some() || self.play.is_some() {
-                    return Err("Finish Build/Play before changing flicker".into());
+                if self.compile.is_some() {
+                    return Err("Finish the build before changing flicker".into());
                 }
                 if draft.root != doc.root()
                     || draft.level != doc.level_id()
@@ -222,7 +222,7 @@ impl App {
                     let settings = draft.settings()?;
                     doc.apply_flicker(draft.id, &settings, command == Command::Replace)?;
                     draft.config = settings;
-                    self.status="Flicker applied as one undo step. Save/Build+Play in Full. Existing source files retained; use generated mute/pause/resume event handlers.".into();
+                    self.status="Flicker applied. Build Map and open it in the player with Full lighting. Existing scripts kept.".into();
                 }
                 draft.expected = doc.raw().clone();
                 draft.set_dirty(false);

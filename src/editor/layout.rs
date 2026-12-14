@@ -59,6 +59,17 @@ impl Layout {
     pub fn right_offset(self) -> f32 {
         (self.bounds[2] - self.bounds[0]) / self.scale - 480.0
     }
+    /// Invert the centered dialog transform for a full-window backdrop.
+    pub fn modal_backdrop(self) -> [f32; 4] {
+        let extra_x = self.right_offset();
+        let extra_y = self.bottom_offset();
+        [
+            -0.5 * extra_x,
+            -0.5 * extra_y,
+            480.0 + extra_x,
+            272.0 + extra_y,
+        ]
+    }
     pub fn viewport(self) -> [f32; 4] {
         let [left, top, right, bottom] = self.bounds;
         [

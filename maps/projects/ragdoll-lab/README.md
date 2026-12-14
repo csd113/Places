@@ -1,8 +1,10 @@
 # Mannequin Ragdoll Lab
 
-Open this folder in `places-editor`, Save+Build and Play. This is an ordinary
-editable project using installed models, routes, stairs, props, trigger bindings
-and sandboxed Luau. It does not change any other map or the menu cast.
+Open this folder in `places-editor` and choose **Build Map**. In the player,
+[import the package](../../../docs/ARCHITECTURE.md#one-walk-through-the-whole-system)
+and walk up to the mannequin on the mat. Press **E** when the hand appears.
+Use the editor’s **Test Map** for movement and layout. Ragdoll interactions
+require the standalone player.
 
 Enable Developer Console in Settings and open it with backtick. The wandering
 mannequin at the starting view is `floor_actor`:
@@ -35,15 +37,14 @@ JSON bindings use `{"action":"ragdoll","target":"floor_actor","enabled":true,
 `api.ragdoll("floor_actor", true, 1.5, 0, -0.4)` and `api.ragdoll("floor_actor", false)`.
 Unsupported rigs are refused with status/log diagnostics and retain animation.
 
-The shared world permits eight ragdolls and 128 total item/bone bodies. Each
-mannequin owns fifteen bodies and fourteen limited joints. Connected segments
+The eight mannequins in this exercise share the engine’s [ragdoll limit](../../../src/engine/physics/ragdoll.rs)
+and [body budget](../../../src/engine/physics/mod.rs). Each mannequin owns
+fifteen bodies and fourteen limited joints. Connected segments
 have no internal collision. Other mannequins, props, world geometry and doors
 use normal contacts. Player locomotion neither pushes nor stops on a ragdoll.
 Deliberate strikes still move it. Hands carry their finger descendants.
 Pause, time scale and single-step use the existing physics clock.
 
-Export this project from the editor and play it in the native player for explicit
-checks of contacts, carry, stress, lifecycle and the unsupported-body case.
 Ordinary Cargo tests and CI do not bake this map. For throughput comparisons,
 disable V-sync and every frame limiter, record actual presentation mode and
 drawable size, and treat a refresh-rate plateau as inconclusive. Record video

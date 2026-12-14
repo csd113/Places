@@ -32,11 +32,11 @@ https://github.com/user-attachments/assets/9f4c8d0a-1064-4158-bf8e-8af633bfee12
 
 ## What’s new in 0.14.0
 
-- **LAN multiplayer.** With matching builds, choose **Open Map to Local
-  Multiplayer** in the pause menu. The other player joins through **Explore →
-  Search for Local Games** and can download missing maps from the host.
+- **LAN multiplayer.** Host up to three guests in Zombie Horde or one guest
+  on other maps. Players on the same network can download missing maps
+  directly from the host.
 - **Game modes.** Give a map its own movement rules, optional health and
-  encounters. In two-player Zombie Horde, each player earns points and can
+  encounters. In Zombie Horde, each player earns points and can
   spend them at switches placed by the map author.
 - **Lighting and graphics.** Windows and doors now pick up light from
   the rooms on either side. Choose FXAA or SMAA to smooth edges.
@@ -91,19 +91,22 @@ By default, Cargo puts `places`, `places-editor` and `places-map-compiler` in
 in the checkout. If you build outside the checkout, set `PLACES_ASSET_ROOT` to
 the absolute path of that directory.
 
-### Make a map
+### Make a map and play together
 
-Launch `places-editor`, choose **New Map** and give it a name and a folder.
-Use **Test Map** to walk through your edits. For the finished lighting, choose
-**Build Map**. The offline compiler prepares geometry, collision, navigation
-and lighting before you play. Use **Project/Export** to share a complete project.
-If your GPU lacks ray-query support, turn off **Use GPU for lighting bakes**
-under **Project/Export → Bake status / reuse** to bake on the CPU.
+1. In `places-editor`, choose **New Map**, enter a name and pick a folder.
+   The room starts with a floor, a ceiling and a light. Choose **Wall** and
+   click two points along the far edge of the floor. Choose **Test Map** to
+   walk up to the wall before saving. Press **Esc** to return to editing.
+2. Choose **Build Map** for finished lighting. When it completes, click
+   **Open Map Folder** to find the `.placesmap` beside the level source.
+3. In `places`, choose **Explore → Import file**, select the `.placesmap`,
+   then open the map in **Explore**.
+4. To host, press **Esc** and choose **Open Map to Local Multiplayer**.
+   Guests on the same build choose **Explore → Search for Local Games**.
 
-In the 0.14.0 player, **Explore → Import file** accepts a compiled `.placesmap`
-or a ZIP containing several maps. Use matching assets and tools when rebuilding
-older maps. Run `places --paths` to find the folders for imports, projects and
-settings.
+To share all levels and their editable sources, use **Project/Export →
+Export complete project**. See [saving and building](docs/EDITOR.md#saving-and-building)
+for lighting options and [installation](docs/INSTALLATION.md) for import paths.
 
 ## Controls
 

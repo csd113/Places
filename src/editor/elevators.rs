@@ -607,7 +607,7 @@ fn external_target(doc: &Document, state: &State) -> Result<(String, ElevatorDef
 }
 
 pub(super) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
-    ui::rect(v, [0.0, 0.0, 480.0, 272.0], [0.0, 0.0, 0.0, 0.65]);
+    ui::dim_window(app, v, 0.65);
     ui::rect(v, [116.0, 40.0, 354.0, 197.0], [0.075, 0.11, 0.14, 1.0]);
     ui::text(v, "ELEVATORS / PLACE AND LINK", 126.0, 49.0, ui::INK, 85);
     if app.elevators.external {

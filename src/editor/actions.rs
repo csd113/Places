@@ -9,7 +9,7 @@ use sdl3::video::Window;
 use super::App;
 use super::document::{Document, ObjectId, ObjectKind, wall_edit::WallSide};
 use super::operation_feedback::{self, Issue, Kind as OperationKind};
-use super::process::{BuildOutcome, CompileJob, PlayJob, PlayOutcome};
+use super::process::{BuildOutcome, CompileJob};
 use super::ui::{self, Action, Hit};
 
 #[derive(Clone)]
@@ -187,7 +187,7 @@ impl Popup {
             return;
         }
         if let Self::Transform(draft) = self {
-            ui::transform_popup(draft, v, hits, app.focused_action());
+            ui::transform_popup(app, draft, v, hits);
             return;
         }
         if self.draw_project_content(app, v, hits) {
@@ -216,23 +216,15 @@ impl Popup {
             ui::safety_popup(app, v, hits, *index, *preview);
             return;
         }
-        ui::rect(v, [0.0, 0.0, 480.0, 272.0], [0.0, 0.0, 0.0, 0.6]);
-        ui::rect(
-            v,
-            [
-                130.0,
-                65.0,
-                260.0,
-                if matches!(self, Self::PlayOptions) {
-                    190.0
-                } else if matches!(self, Self::Create) {
-                    184.0
-                } else {
-                    146.0
-                },
-            ],
-            [0.105, 0.14, 0.185, 1.0],
-        );
+        ui::dim_window(app, v, 0.6);
+        let panel = if matches!(self, Self::PlayOptions) {
+            super::play_here::PANEL
+        } else if matches!(self, Self::Create) {
+            [130.0, 65.0, 260.0, 184.0]
+        } else {
+            [130.0, 65.0, 260.0, 146.0]
+        };
+        ui::rect(v, panel, [0.105, 0.14, 0.185, 1.0]);
         self.draw_content(app, v, hits);
     }
 
@@ -436,9 +428,8 @@ impl App {
 
     pub(super) fn request(&mut self, pending: Pending) {
         self.stop_runtime();
-        if self.compile.is_some() || self.play.is_some() {
-            self.status =
-                "Cancel the build or stop play before switching projects or closing.".into();
+        if self.compile.is_some() {
+            self.status = "Cancel the build before switching projects or closing.".into();
         } else if self.has_unsaved_changes() {
             self.popup = Some(Popup::Unsaved(pending));
         } else {
@@ -721,8 +712,8 @@ impl App {
             Action::ToggleGpuLightingBakes => self.bake_preferences.toggle()?,
             Action::New => {
                 self.stop_runtime();
-                if self.compile.is_some() || self.play.is_some() {
-                    return Err("Finish the build or play session before creating a map.".into());
+                if self.compile.is_some() {
+                    return Err("Finish the build before creating a map.".into());
                 }
                 self.open_project_field(super::projects::Field::NewMap);
             }
@@ -889,12 +880,11 @@ impl App {
     fn build_action(&mut self, action: Action) -> Result<bool, String> {
         match action {
             Action::Build => {
-                self.pending_play = None;
                 self.play_floor_pick = false;
                 if self.package_session.is_some() {
                     self.update_package(None)?;
                 } else {
-                    self.start_build(false)?;
+                    self.start_build()?;
                 }
             }
             Action::Play => {
@@ -902,16 +892,16 @@ impl App {
                 self.start_play(None)?;
             }
             Action::PlayOptions => {
-                if self.compile.is_some() || self.play.is_some() {
-                    return Err("A build or player is already running".into());
+                if self.compile.is_some() {
+                    return Err("A build is already running".into());
                 }
                 self.play_floor_pick = false;
                 self.popup = Some(Popup::PlayOptions);
             }
             Action::PlayCamera => self.play_camera()?,
             Action::PlayFloor => {
-                if self.compile.is_some() || self.play.is_some() {
-                    return Err("A build or player is already running".into());
+                if self.compile.is_some() {
+                    return Err("A build is already running".into());
                 }
                 self.popup = None;
                 self.play_floor_pick = true;
@@ -922,16 +912,10 @@ impl App {
                         .into();
             }
             Action::Cancel => {
-                self.pending_play = None;
                 self.play_floor_pick = false;
                 if let Some(job) = &mut self.compile {
                     job.cancel();
                     self.status = "Cancelling safely...".into();
-                }
-            }
-            Action::Stop => {
-                if let Some(job) = &mut self.play {
-                    job.stop();
                 }
             }
             _ => return Ok(false),
@@ -1282,38 +1266,19 @@ impl App {
         }
     }
 
-    pub(super) fn start_build(&mut self, play: bool) -> Result<(), String> {
-        if self.compile.is_some()
-            || self.play.is_some()
-            || self.runtime_active()
-            || self.runtime_preparing()
-        {
+    pub(super) fn start_build(&mut self) -> Result<(), String> {
+        if self.compile.is_some() || self.runtime_active() || self.runtime_preparing() {
             return Err("Stop the current test or build before starting Build Map".into());
         }
-        let kind = if play {
-            OperationKind::Export
-        } else {
-            OperationKind::FinalBuild
-        };
+        let kind = OperationKind::FinalBuild;
         self.save_for(kind)?;
         let doc = self.document.as_ref().ok_or("Open a project first")?;
-        let job = if play {
-            let output = doc.root().join(format!("{}.placesmap", doc.manifest().id));
-            CompileJob::export_project(
-                &self.tools,
-                doc.root(),
-                &output,
-                None,
-                self.bake_preferences,
-            )
-        } else {
-            CompileJob::start_with_preferences(
-                &self.tools,
-                doc.project(),
-                doc.level_id(),
-                Some(self.bake_preferences),
-            )
-        };
+        let job = CompileJob::start_with_preferences(
+            &self.tools,
+            doc.project(),
+            doc.level_id(),
+            Some(self.bake_preferences),
+        );
         self.compile = Some(self.track_compiler_start(kind, job)?);
 
         self.status = "Compiling saved source...".into();
@@ -1626,19 +1591,12 @@ impl App {
                 }
             }
         }
-        self.poll_player();
     }
 
     fn finish_build(&mut self, outcome: BuildOutcome, output: &Path) {
         let project_operation = self.project_operation.take();
-        let kind = project_operation.as_ref().map_or_else(
-            || {
-                if self.pending_play.is_some() {
-                    OperationKind::Export
-                } else {
-                    OperationKind::FinalBuild
-                }
-            },
+        let kind = project_operation.as_ref().map_or(
+            OperationKind::FinalBuild,
             super::projects::Operation::feedback_kind,
         );
         match outcome {
@@ -1667,28 +1625,6 @@ impl App {
                         report.bytes,
                         report.warnings.join("; ")
                     );
-                    if let Some(intent) = self.pending_play.take() {
-                        let result = self
-                            .document
-                            .as_ref()
-                            .filter(|doc| intent.matches(doc))
-                            .ok_or_else(|| {
-                                "Play cancelled: the project or level changed during export"
-                                    .to_string()
-                            })
-                            .and_then(|_| {
-                                PlayJob::start_at(&self.tools, output, &intent.level, intent.pose)
-                            });
-                        match result {
-                            Ok(player) => {
-                                self.last_play_trace = Some(player.runtime_trace_path());
-                                self.play = Some(player);
-                                self.status =
-                                    "Importing compiled level; player will open...".into();
-                            }
-                            Err(error) => self.status = error,
-                        }
-                    }
                 }
             }
             BuildOutcome::Failed(error) => {
@@ -1725,7 +1661,6 @@ impl App {
                 self.status = format!("{} cancelled.{saved}", kind.label());
             }
         }
-        self.pending_play = None;
     }
 
     fn finish_build_issue(
@@ -1748,30 +1683,6 @@ impl App {
             error
         };
         self.retain_operation_issue(kind, issue, message);
-    }
-
-    fn poll_player(&mut self) {
-        if let Some(job) = &mut self.play {
-            let polled_play = job.poll();
-            let messages: String = job
-                .diagnostics()
-                .lines()
-                .skip_while(|line| !line.contains("[luau]"))
-                .take(32)
-                .collect::<Vec<_>>()
-                .join("\n");
-            if !messages.is_empty() {
-                self.script_feedback = messages.chars().take(4096).collect();
-            }
-            if let Some(outcome) = polled_play {
-                self.status = match outcome {
-                    PlayOutcome::Returned => "Returned to editing.".into(),
-                    PlayOutcome::Stopped => "Play stopped. Editor work retained.".into(),
-                    PlayOutcome::Failed(error) => format!("Play failed: {error}"),
-                };
-                self.play = None;
-            }
-        }
     }
 }
 

@@ -236,7 +236,7 @@ impl App {
                 draft.expected = doc.raw().clone();
                 draft.original = value_at(&draft.sequence, "/id").as_str().map(str::to_owned);
                 self.changed();
-                self.status="Cinematic applied atomically. Use Test/Stop; next-level completion requires project Build + Play.".into();
+                self.status="Cinematic applied. Use Test Map to preview it. Export the complete project to test a level change in the player.".into();
             }
             Command::Remove => {
                 doc.remove_cinematic(

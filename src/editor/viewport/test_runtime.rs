@@ -16,7 +16,7 @@ pub(in crate::editor) enum TestReturn {
 pub(super) struct Testing {
     pub(super) requested: Option<Instant>,
     pub(super) pose: Option<Pose>,
-    pub(super) pending: Option<Box<PreparedTest>>,
+    pub(super) pending: Option<Box<(PreparedTest, LevelDef)>>,
     pub(super) session: Option<Box<Session>>,
     pub(super) failure: Option<String>,
     pub(super) metrics: serde_json::Value,
@@ -26,7 +26,7 @@ pub(super) struct Testing {
 }
 
 impl Viewport {
-    pub fn start_test(&mut self, level: &LevelDef, pose: Option<Pose>) {
+    pub fn start_test(&mut self, level: LevelDef, pose: Option<Pose>) {
         self.cancel_navigation();
         super::clear_admission_error(&mut self.preview_metrics);
         self.worker.cancel();
@@ -48,7 +48,7 @@ impl Viewport {
             pose,
             ..Testing::default()
         };
-        self.worker.request_test(level);
+        self.worker.request(level, super::Preview::Test);
     }
 
     pub const fn runtime_active(&self) -> bool {
@@ -146,7 +146,7 @@ impl Viewport {
                 self.testing
                     .pending
                     .as_ref()
-                    .map(|prepared| prepared.warning.as_str())
+                    .map(|pending| pending.0.warning.as_str())
             })
     }
     pub fn runtime_trace(&self) -> Option<&str> {
@@ -193,10 +193,12 @@ impl Viewport {
                 return;
             }
             if !self.uploading
-                && let Some(prepared) = self.testing.pending.take()
+                && let Some(pending) = self.testing.pending.take()
             {
+                let (prepared, level) = *pending;
                 match Session::new(
-                    *prepared,
+                    prepared,
+                    &level,
                     self.testing.pose.take(),
                     &mut self.renderer,
                     audio,

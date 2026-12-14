@@ -432,8 +432,8 @@ impl App {
             }
             Command::Preview => draft.preview = Some(draft.source(doc)?),
             Command::Create => {
-                if self.compile.is_some() || self.play.is_some() {
-                    return Err("Finish Build/Play before creating a script".into());
+                if self.compile.is_some() {
+                    return Err("Finish the build before creating a script".into());
                 }
                 let source = draft.source(doc)?;
                 let event = EVENTS.get(draft.event).ok_or("Missing event")?;
@@ -444,7 +444,8 @@ impl App {
                     scroll: 0,
                     all: false,
                 });
-                self.status="New event module created and linked. Edit source, Check, then Build+Play. Existing modules remain intact.".into();
+                self.status =
+                    "Event module linked. Edit the script, run Check, then use Test Map.".into();
                 self.changed();
             }
         }

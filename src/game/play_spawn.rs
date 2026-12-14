@@ -22,16 +22,6 @@ impl Pose {
             pitch: pitch.clamp(-MAX_PITCH, MAX_PITCH),
         })
     }
-    pub fn encode(self) -> String {
-        format!(
-            "{},{},{},{},{}",
-            self.eye.x,
-            self.eye.y,
-            self.eye.z,
-            self.yaw.to_degrees(),
-            self.pitch.to_degrees()
-        )
-    }
     pub fn parse(value: &str) -> Option<Self> {
         let values = value
             .split(',')
