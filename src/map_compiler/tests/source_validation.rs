@@ -234,3 +234,84 @@ fn linked_flicker_requires_current_members_and_a_project_luau_file() -> Result<(
     );
     project_snapshot(&project)
 }
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[test]
+fn live_bake_tracks_outstanding_batches_and_rejects_stale_locations() -> Result<(), String> {
+    use super::super::{
+        activity::{Activity, Source},
+        events::Progress,
+    };
+    use crate::engine::{
+        level::LevelDef,
+        progress::{BakeStep, Batch},
+    };
+    let level = LevelDef::from_json(include_str!(
+        "../../../tests/fixtures/levels/architecture_after.json"
+    ))
+    .map_err(|error| error.to_string())?;
+    let source = Source::new(&level, &"e".repeat(64));
+    let mut progress = Progress {
+        source: level.id.clone(),
+        stage: "Diffuse bounce 1/2".into(),
+        variant: "full".into(),
+        elapsed_millis: 100,
+        work: None,
+    };
+    assert!(
+        Activity::sample(&source, &progress).is_none(),
+        "preparation has no submitted rows"
+    );
+    let first = source.submissions.submit(Batch {
+        step: BakeStep::Reflected,
+        points: vec![([1.0, 1.0, 1.0], None); 4096],
+    });
+    let second = source.submissions.submit(Batch {
+        step: BakeStep::Reflected,
+        points: vec![([9.0, 1.0, 1.0], None), ([8.15, 1.0, 1.0], None)],
+    });
+    let live = Activity::sample(&source, &progress).ok_or("missing batch")?;
+    assert_eq!(
+        live.rooms,
+        [0, 1],
+        "each outstanding submission contributes its own room"
+    );
+    assert!(
+        live.mixed,
+        "the shared edge cannot be assigned to just one room"
+    );
+    assert!(
+        live.points.len() <= 128 && live.points.contains(&[9.0, 1.0, 1.0]),
+        "small batches survive bounded sampling"
+    );
+    drop(first);
+    assert_eq!(
+        Activity::sample(&source, &progress)
+            .ok_or("missing second submission")?
+            .rooms,
+        [1]
+    );
+    drop(second);
+    assert!(
+        Activity::sample(&source, &progress).is_none(),
+        "retired submissions must not persist"
+    );
+    let bytes = serde_json::to_vec(&live).map_err(|error| error.to_string())?;
+    let mut decoded = Activity::decode(&bytes).ok_or("invalid activity")?;
+    assert!(
+        decoded.matches(&progress),
+        "progress and locations share a tick"
+    );
+    progress.elapsed_millis = 200;
+    assert!(
+        !decoded.matches(&progress),
+        "a stale record cannot color the next tick"
+    );
+    decoded.points.push([1.0e10, 0.0, 0.0]);
+    assert!(
+        Activity::decode(&serde_json::to_vec(&decoded).map_err(|error| error.to_string())?)
+            .is_none(),
+        "out-of-bounds coordinates must be rejected"
+    );
+    Ok(())
+}

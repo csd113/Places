@@ -212,6 +212,13 @@ Useful options:
   event. Success reports identify the actual Full bake backend and fresh GPU
   stage receipts, per member for complete-project exports. Verified reuse is
   marked separately. These receipts are not embedded in distributed maps.
+  The editor sets `PLACES_EDITOR_BAKE_ACTIVITY=1` for builds and exports.
+  On the existing 100 ms progress tick the compiler can emit a
+  `[places-bake-activity-v1]` JSON record on stderr. It includes the saved
+  level ID and SHA-256, source, pass, variant and elapsed time. At most 64 rooms
+  and 128 sample positions travel per update. An incomplete room survey is
+  flagged. The editor discards mismatched and stale updates. Protocol 1 stdout
+  and map packages carry no live area data.
 
 The compiler's developer fingerprint is a rebuild identity, not a promise that
 an old package is invalid. A stale package can still load if its records are

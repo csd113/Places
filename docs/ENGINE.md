@@ -225,6 +225,14 @@ The compiler's [Full lighting transport](MAP_COMPILER.md) uses a separate
 ray-query device by default. CPU scene preparation, chart planning, result
 validation and archive work can run alongside a strict GPU solve.
 
+For observed editor builds, Metal and Vulkan Full transport expose the CPU
+positions of submitted direct stencils, diffuse batches, water and filter
+tiles, and probe batches with validated phase keys. Direct refinement follows
+only its selected rows. The observer includes all outstanding diffuse
+dispatches and retires them at the existing wait. A submission identifies
+work sent to the device, without proving which row is executing or caused an
+error. This feedback adds no GPU commands, waits or readbacks.
+
 The game and HUD supply display-ready colors. On Windows the renderer prefers
 an 8-bit BGRA or RGBA surface that copies those values directly. If only an
 sRGB surface is available, the final shader decodes the colors once before

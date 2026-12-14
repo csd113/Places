@@ -689,6 +689,11 @@ impl Document {
     }
 
     #[must_use]
+    pub(super) fn matches_bake(&self, level: &str, hash: &str) -> bool {
+        self.level_id() == level && self.selected.matches_bake(hash)
+    }
+
+    #[must_use]
     pub const fn selected_is_dirty(&self) -> bool {
         self.selected.is_dirty()
     }

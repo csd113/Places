@@ -149,12 +149,16 @@ pub(super) fn build(
         });
         let mut stream_error = None;
         while !build.is_finished() {
-            if let Some(snapshot) = session.snapshot()
-                && let Err(error) = emit(&Event::Progress(snapshot.into()))
-            {
-                session.cancel();
-                stream_error = Some(error);
-                break;
+            if let Some((snapshot, level)) = session.event_snapshot() {
+                let progress = Progress::from(snapshot);
+                if let Some(source) = level {
+                    super::activity::emit(&source, &progress);
+                }
+                if let Err(error) = emit(&Event::Progress(progress)) {
+                    session.cancel();
+                    stream_error = Some(error);
+                    break;
+                }
             }
             std::thread::sleep(Duration::from_millis(100));
         }
