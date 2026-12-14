@@ -35,9 +35,11 @@ impl std::fmt::Display for MapAdmissionError {
 pub fn cpu_budget() -> u64 {
     configured("PLACES_LOAD_MEMORY_MIB", 4096)
 }
+
 pub fn gpu_budget() -> u64 {
-    configured("PLACES_MAP_GPU_MIB", 2048)
+    configured("PLACES_MAP_GPU_MIB", 4096)
 }
+
 fn configured(name: &str, fallback: u64) -> u64 {
     std::env::var(name)
         .ok()

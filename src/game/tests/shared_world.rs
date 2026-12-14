@@ -72,6 +72,54 @@ fn shared_prop_leases_are_exclusive_and_revision_bound() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn group_reset_revokes_only_committed_props_and_supersedes_guest_motion() -> Result<(), String> {
+    let mut member = layout();
+    let guest = member
+        .claim(Role::Guest, 7, 0)
+        .ok_or("Guest claim refused")?;
+    let unrelated = SharedItem {
+        slot: 8,
+        native_key: 80,
+        holder: None,
+        driver: Role::Host,
+        ..guest
+    };
+    let _old = member.items.insert(unrelated.slot, unrelated);
+    let _claimed = member.delta();
+    let moved = SharedBody::placed(Vec3::X, Quat::IDENTITY);
+    let _motion = member.motion(Role::Guest, 7, guest.version, moved, false);
+    member.reset_items(&[70], |_| Some(guest.body))?;
+    assert!(!member.motion_allowed(7, guest.version, moved));
+    assert!(
+        member
+            .motion(Role::Guest, 7, guest.version, moved, true)
+            .is_none()
+    );
+    assert!(member.claim(Role::Guest, 7, guest.version).is_none());
+    assert_eq!(member.items.get(&8), Some(&unrelated));
+    let Some(WorldFrame::Records {
+        items,
+        lights: _,
+        light_version: _,
+        ready: false,
+    }) = member.delta()
+    else {
+        return Err("Missing reset delta".into());
+    };
+    assert_eq!(
+        items,
+        [SharedItem {
+            version: guest.version.saturating_add(1),
+            driver: Role::Host,
+            holder: None,
+            ..guest
+        }]
+    );
+    assert!(member.delta().is_none());
+    Ok(())
+}
+
 // Bounds the actual serialized scene shape, including the largest supported
 // actor and board counts, without a renderer, network or authored map fixture.
 #[test]
@@ -160,6 +208,36 @@ fn reconnect_baseline_retains_the_last_committed_prop_pose() -> Result<(), Strin
     );
     assert!(guest.validate_frame(&items, &[], false));
     assert!(guest.validate_frame(&[], &[], true));
+    Ok(())
+}
+
+#[test]
+fn peer_guidance_cannot_cross_a_rejoin() -> Result<(), String> {
+    let mut host = SharedWorld::default();
+    host.arrival("annex".into(), 1, None)?;
+    let sender = host.guidance_sender().ok_or("Missing visit")?;
+    let message = || super::PeerGuidance {
+        title: "Hint".into(),
+        lines: vec!["Marker".into()],
+    };
+    sender
+        .try_send(message())
+        .map_err(|error| error.to_string())?;
+    let (_, epoch, frame) = host.outgoing().ok_or("Missing message")?;
+    assert!(frame.valid() && frame.is_bulk());
+    assert!(matches!(frame, WorldFrame::Guidance { title: _, lines: _ }));
+    host.retry(frame);
+    let _released = host.departed("annex", epoch);
+    host.arrival("annex".into(), 2, None)?;
+    assert!(sender.try_send(message()).is_err());
+    assert!(host.outgoing().is_none());
+    assert!(
+        !WorldFrame::Guidance {
+            title: "Hint".into(),
+            lines: vec![]
+        }
+        .valid()
+    );
     Ok(())
 }
 

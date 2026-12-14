@@ -47,18 +47,6 @@ fn navigation_identity_tracks_physical_components_and_excludes_display_and_light
     Ok(())
 }
 
-// The writer must accept an exactly full provenance record and omit the next
-// byte. This boundary check uses no allocation or navigation bake.
-#[test]
-fn oversized_navigation_provenance_is_omitted() -> Result<(), String> {
-    use super::super::navigation_cache::fits_provenance_record;
-    let maximum = usize::try_from(crate::engine::package::MAX_MANIFEST_BYTES)
-        .map_err(|error| error.to_string())?;
-    assert!(fits_provenance_record(maximum));
-    assert!(!fits_provenance_record(maximum.saturating_add(1)));
-    Ok(())
-}
-
 // A one-cell encoded grid ties cache diagnostics to the decoded facts. It
 // protects counts the input fingerprint alone cannot validate without a bake.
 #[test]

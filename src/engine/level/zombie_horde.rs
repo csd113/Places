@@ -23,10 +23,21 @@ pub const ZOMBIE_TEXTURE: &str = "core:mannequin_skin_zombie";
 pub const ZOMBIE_TEXTURE_PATH: &str = "entities/mannequin/textures/zombie-skin.webp";
 pub const ROBOT_TEXTURE: &str = "core:mannequin_skin_robot";
 const ROBOT_TEXTURE_PATH: &str = "entities/mannequin/textures/robot-skin.webp";
-pub const CLAMBER_CLIP: &str = "step_over_low_obstacle";
+pub const CLAMBER_CLIP: &str = "zombie_window_clamber";
+pub const CLAMBER_MOTION: &str = "entities/mannequin/model/mannequin_window_motion.glb";
 pub const LAND_CLIP: &str = "land";
 pub const RUNTIME_CAPABILITY: &str = "zombie-horde-entry-v1";
 pub const ECONOMY_CAPABILITY: &str = "zombie-horde-economy-v1";
+pub const PROGRESSION_CAPABILITY: &str = "zombie-horde-progression-v1";
+
+pub fn requires_progression(level: &LevelDef) -> bool {
+    level.doors.iter().any(|door| door.horde_price.is_some())
+        || level
+            .game_mode
+            .as_ref()
+            .and_then(|mode| mode.zombie_horde)
+            .is_some_and(|rules| rules.alternating_waves || rules.round_delay_seconds.is_some())
+}
 pub const SWITCH_MODEL: &str = "home:wall_switch";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -160,7 +171,8 @@ pub fn validate_zombie_assets(
         })
     {
         return Err(
-            "Zombie Horde needs the canonical mannequin and its step-over and landing clips".into(),
+            "Zombie Horde needs the canonical mannequin and its window traversal and landing clips"
+                .into(),
         );
     }
     drop(assets.character_texture(catalog, ZOMBIE_TEXTURE)?);
@@ -405,6 +417,27 @@ fn on_exterior(wall: &WallDef, side: ExteriorSide, [x, _, z]: [f32; 3]) -> bool 
 
 /// Called after authoring validation, at the boundary to build or play.
 pub fn validate_playable(level: &LevelDef) -> Result<(), String> {
+    for door in level.doors.iter().filter(|door| door.horde_price.is_some()) {
+        if !enabled(level)
+            || door.initial_state != super::DoorStartState::Closed
+            || !door.components.iter().any(|component| {
+                matches!(
+                    component,
+                    super::ComponentDef::Interactable {
+                        enabled: true,
+                        prompt: _,
+                        reach: _,
+                        label: _
+                    }
+                )
+            })
+        {
+            return Err(format!(
+                "Paid door '{}' requires Zombie Horde, a closed start and an enabled interaction",
+                door.id
+            ));
+        }
+    }
     if !enabled(level) {
         return Ok(());
     }
@@ -494,4 +527,12 @@ pub fn same_authored_links(compiled: &LevelDef, editable: &LevelDef) -> bool {
         && validate_authoring(compiled).is_ok()
         && signatures(compiled) == signatures(editable)
         && rewards(compiled) == rewards(editable)
+        && priced_doors(compiled).eq(priced_doors(editable))
+}
+
+fn priced_doors(level: &LevelDef) -> impl Iterator<Item = (&str, std::num::NonZeroU16)> {
+    level
+        .doors
+        .iter()
+        .filter_map(|door| Some((door.id.as_str(), door.horde_price?)))
 }

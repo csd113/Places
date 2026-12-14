@@ -40,7 +40,7 @@ impl State {
 
 #[must_use]
 pub fn required(level: &LevelDef) -> bool {
-    level.tools.pistol || used(level)
+    level.tools.pistol || used(level) || crate::engine::level::zombie_horde::robot_rewards(level)
 }
 
 #[must_use]
@@ -194,7 +194,18 @@ impl EntityWorld {
             }
         }
         for (source, ready) in active {
-            if let Some((target, origin, aim)) = self.choose_pistol_target(source, context) {
+            let selected = self.components.pistols.get(source).and_then(|state| {
+                self.choose_pistol_target(
+                    source,
+                    context,
+                    state
+                        .definition
+                        .targets
+                        .iter()
+                        .filter_map(|id| self.handle_of(id)),
+                )
+            });
+            if let Some((target, origin, aim)) = selected {
                 let Some(source_id) = self.id_of(source).map(str::to_string) else {
                     continue;
                 };
@@ -202,21 +213,58 @@ impl EntityWorld {
                 if !ready {
                     continue;
                 }
-                let Some(target_id) = self.id_of(target).map(str::to_string) else {
-                    continue;
-                };
-                if let Some(state) = self.components.pistols.get_mut(source) {
-                    state.cooldown = SHOT_INTERVAL;
-                }
-                let _damage = self.apply_pistol_hit(target);
-                self.commands.push(WorldCommand::NpcPistolShot {
-                    source: source_id,
-                    target: target_id,
-                    origin,
-                    aim,
-                });
+                self.fire_npc_shot(source, source_id, target, origin, aim);
             }
         }
+    }
+
+    fn fire_npc_shot(
+        &mut self,
+        source: EntityHandle,
+        source_id: String,
+        target: EntityHandle,
+        origin: Vec3,
+        aim: Vec3,
+    ) {
+        let Some(target_id) = self.id_of(target).map(str::to_string) else {
+            return;
+        };
+        if let Some(state) = self.components.pistols.get_mut(source) {
+            state.cooldown = SHOT_INTERVAL;
+        }
+        let _damage = self.apply_pistol_hit(target);
+        self.commands.push(WorldCommand::NpcPistolShot {
+            source: source_id,
+            target: target_id,
+            origin,
+            aim,
+        });
+    }
+
+    /// The Horde run supplies only living, accessible opponents, independently
+    /// of static NPC target lists. Consume a round only for a committed shot.
+    pub(super) fn companion_shot(
+        &mut self,
+        source: EntityHandle,
+        id: &str,
+        context: &WorldContext<'_>,
+        opponents: impl Iterator<Item = EntityHandle>,
+    ) -> bool {
+        let Some((target, origin, aim)) = self.choose_pistol_target(source, context, opponents)
+        else {
+            return false;
+        };
+        self.ai.set_combat_facing(id, aim);
+        if self
+            .components
+            .pistols
+            .get(source)
+            .is_none_or(|state| state.cooldown > 0.0)
+        {
+            return false;
+        }
+        self.fire_npc_shot(source, id.to_owned(), target, origin, aim);
+        true
     }
 
     #[expect(
@@ -227,6 +275,7 @@ impl EntityWorld {
         &self,
         source: EntityHandle,
         context: &WorldContext<'_>,
+        targets: impl Iterator<Item = EntityHandle>,
     ) -> Option<(EntityHandle, Vec3, Vec3)> {
         if !self.eligible_pistol_npc(source) {
             return None;
@@ -238,16 +287,8 @@ impl EntityWorld {
                 .map(|transform| transform.position)
         };
         let origin = position(source)? + Vec3::Y * 1.22;
-        let target_candidates = self
-            .components
-            .pistols
-            .get(source)?
-            .definition
-            .targets
-            .iter();
-        target_candidates
-            .filter_map(|id| {
-                let target = self.handle_of(id)?;
+        targets
+            .filter_map(|target| {
                 if target == source
                     || self.health_handle_is_immortal(target)
                     || !self.eligible_pistol_npc(target)

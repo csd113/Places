@@ -791,7 +791,7 @@ fn bake_request_with_workers(
 #[expect(
     clippy::too_many_lines,
     reason = "one cohesive prepare-and-decide pass"
-)] // one cohesive prepare-and-decide pass
+)]
 fn prepare_level_geometry_scoped(
     level: &LevelDef,
     catalog: &crate::engine::loader::PropCatalog,
@@ -816,7 +816,7 @@ fn prepare_level_geometry_scoped(
     );
     let surfaces_started = std::time::Instant::now();
     let make_mesh = |layout: &mut LightmapPlan| {
-        build_mesh_for_options(
+        build_level_geometry_mesh_with_fixture_models(
             level,
             catalog,
             &fallbacks,
@@ -1017,28 +1017,6 @@ pub fn lightmap_content_key(
     options: LightmapBuildOptions,
 ) -> String {
     with_prepared_page_budget(options, level, lighting).content_key(level, lighting)
-}
-
-/// Builds the static mesh for one build: stamped with the lightmap plan when one
-/// exists, or the historical vertex-lit mesh otherwise.
-fn build_mesh_for_options(
-    level: &LevelDef,
-    catalog: &crate::engine::loader::PropCatalog,
-    fallbacks: &[&PropDef],
-    lighting: &LevelLighting,
-    materials: &MaterialTable,
-    plan: Option<&mut LightmapPlan>,
-    fixture_controls: &[u32],
-) -> LevelMesh {
-    build_level_geometry_mesh_with_fixture_models(
-        level,
-        catalog,
-        fallbacks,
-        lighting,
-        materials,
-        plan,
-        fixture_controls,
-    )
 }
 
 /// Milliseconds since `started`.

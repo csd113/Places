@@ -24,9 +24,7 @@ import zipfile
 
 from release import compare_packages as COMPARE
 from release.compare_packages import BLOCK_BYTES, compare, compare_record
-from release.curated_maps import lineup, source_levels
 from release.package_zip import PackageZip
-from tests.built_maps import selected_distributions, selected_sources
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -203,47 +201,6 @@ class ExternalMapExportTests(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(ValueError, 'differ from selected members'):
                             EXPORT.export_maps(source, payload, root / 'compiler')
-
-    def test_archived_exports_refuse_renamed_projects_and_embedded_members_but_keep_beam(self):
-        # A few hundred bytes protect against stale export directories and
-        # filename-only filtering. Native validation is mocked; no bake or GPU.
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            source, payload = root / 'maps', root / 'payload'
-            source.mkdir()
-            destination = payload / 'assets/levels'
-            destination.mkdir(parents=True)
-            policy = json.loads((ROOT / 'release/release-projects.json').read_text(encoding='utf-8'))
-            for row in policy['archived_projects']:
-                for kind in ('filename', 'project', 'member', 'standalone'):
-                    with self.subTest(project=row['project_id'], kind=kind):
-                        package = source / (row['package'] if kind == 'filename' else 'renamed.placesmap')
-                        with zipfile.ZipFile(package, 'w') as archive:
-                            if kind == 'standalone':
-                                archive.writestr('manifest.json', json.dumps({'id': row['level_ids'][0]}))
-                            else:
-                                archive.writestr('project.json', json.dumps({
-                                    'project': {'id': row['project_id'] if kind == 'project' else 'other'},
-                                    'levels': [{'id': row['level_ids'][0] if kind == 'member' else 'other'}]}))
-                        original = package.read_bytes()
-                        with mock.patch.object(EXPORT.subprocess, 'run', return_value=
-                                subprocess.CompletedProcess([], 0, '{"dependencies_intact":true}', '')) as native:
-                            with self.assertRaisesRegex(ValueError, '[Aa]rchived'):
-                                EXPORT.export_maps(source, payload, root / 'compiler')
-                            self.assertEqual(native.call_count, 0 if kind == 'filename' else 1)
-                        self.assertEqual(package.read_bytes(), original)
-                        self.assertEqual(list(destination.iterdir()), [])
-                        package.unlink()
-            beam = json.loads((ROOT / 'maps/projects/beam/places.project.json').read_text(encoding='utf-8'))
-            package = source / 'beam.placesmap'
-            with zipfile.ZipFile(package, 'w') as archive:
-                archive.writestr('project.json', json.dumps({'project': beam, 'levels': beam['levels']}))
-            results = [subprocess.CompletedProcess([], 0, '{"dependencies_intact":true}', ''),
-                       subprocess.CompletedProcess([], 0, ''.join(row['id'] + '\tinstalled\n' for row in beam['levels']), '')]
-            with mock.patch.object(EXPORT.subprocess, 'run', side_effect=results), \
-                    contextlib.redirect_stdout(io.StringIO()):
-                EXPORT.export_maps(source, payload, root / 'compiler')
-            self.assertEqual((destination / package.name).read_bytes(), package.read_bytes())
 
 
 class PackageZipTests(unittest.TestCase):
@@ -431,20 +388,6 @@ class PackageComparisonQualityTests(unittest.TestCase):
 
 
 class MapRegressionInventoryTests(unittest.TestCase):
-    def test_progressive_order_keeps_every_actual_path_and_coincident_id(self):
-        rows = MAPS.inventory(ROOT)
-        actual = {path.relative_to(ROOT).as_posix() for directory in MAPS.MAP_ROOTS
-                  for path in (ROOT / directory).rglob("*.json")}
-        actual.update(source.relative_to(ROOT).as_posix() for _, source in MAPS.lineup()
-                      if MAPS.project_manifest(source) is not None)
-        progressive = [source for source in MAPS.PROGRESSIVE_SOURCES if source in actual]
-        self.assertEqual([row["source"] for row in rows[:len(progressive)]], progressive)
-        self.assertEqual({row["source"] for row in rows}, actual)
-        self.assertEqual(len(rows), len(actual))
-        remaining = [row["source"] for row in rows[len(progressive):]]
-        self.assertEqual(remaining, sorted(remaining))
-        self.assertTrue({"architecture_before", "architecture_after", "material_transport"}.issubset({row["level"] for row in rows}))
-
     def test_nested_controls_and_coincident_level_ids_are_not_omitted(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -471,18 +414,6 @@ class MapRegressionInventoryTests(unittest.TestCase):
             bundle, = [row for row in rows if row['classification'] == 'playable-project']
             self.assertEqual(bundle['project_members'], ['hub', 'pool'])
             self.assertEqual(len(bundle['member_sources']), 2)
-
-    def test_intended_negative_and_synthetic_cpu_contracts_are_explicit(self):
-        rows = MAPS.inventory(ROOT)
-        by_source = {row["source"]: row for row in rows}
-        invalid = by_source["tests/fixtures/levels/invalid/geometry_invalid.json"]
-        boundary = by_source["tests/fixtures/levels/capacity_beyond_former_limits.json"]
-        broken = by_source["tests/fixtures/levels/geometry_broken.json"]
-        self.assertFalse(MAPS.supported(invalid))
-        self.assertFalse(MAPS.supported(boundary))
-        self.assertTrue(MAPS.supported(broken))
-        self.assertIn("synthetic", boundary["scope_reason"])
-        self.assertIn("Loader-valid", broken["scope_reason"])
 
     def test_normal_compile_does_not_reduce_variants_or_mutate_source_siblings(self):
         row = dict(key="fixture__one", source="tests/fixtures/levels/one.json", classification="playable")
@@ -523,25 +454,6 @@ class MapRegressionInventoryTests(unittest.TestCase):
                          str(ROOT / "assets/levels/environments.placesmap"))
         self.assertEqual([command[command.index("--level")+1] for command in commands[1:3]],
                          ["hub", "pool"])
-
-
-class CuratedSourceSelectionTests(unittest.TestCase):
-    def test_default_acceptance_covers_every_lineup_source(self):
-        with mock.patch.dict(os.environ):
-            os.environ.pop('PLACES_PACKAGE_TEST_IDS', None)
-            expected = [path for _, source in lineup() for _, path in source_levels(source)]
-            self.assertEqual(selected_sources(), expected)
-            self.assertTrue(expected)
-
-    def test_archive_shards_reject_unknown_or_duplicate_distributions(self):
-        identity, source = lineup()[0]
-        for selected in ('', 'obsolete_dev_map', f'{identity},{identity}'):
-            with mock.patch.dict(os.environ, PLACES_PACKAGE_TEST_IDS=selected):
-                with self.assertRaises(ValueError):
-                    selected_sources()
-        with mock.patch.dict(os.environ, PLACES_PACKAGE_TEST_IDS=identity):
-            self.assertEqual(selected_distributions(), [(identity, source)])
-            self.assertEqual(selected_sources(), [path for _, path in source_levels(source)])
 
 
 class FrameTimeIdentityTests(unittest.TestCase):

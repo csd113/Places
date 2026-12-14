@@ -508,7 +508,7 @@ pub struct EntityWorld {
     health_settings: crate::engine::health::HealthSettings,
     encounter: Option<encounter::Encounter>,
     horde: Option<horde::Horde>,
-    horde_peer: Option<horde::Peer>,
+    horde_peer: horde::Peers,
     tool_settings: crate::engine::tools::ToolSettings,
     mode_walk_speed: Option<f32>,
     health_events: Vec<crate::engine::health::HealthEvent>,
@@ -698,7 +698,7 @@ impl EntityWorld {
             health_settings: crate::engine::health::HealthSettings::default(),
             encounter: None,
             horde: None,
-            horde_peer: None,
+            horde_peer: horde::Peers::default(),
             tool_settings: crate::engine::tools::ToolSettings::default(),
             mode_walk_speed: None,
             health_events: Vec::new(),
@@ -1338,6 +1338,12 @@ impl EntityWorld {
                 },
             ));
             self.apply_component_defs(handle, id, &def.components, None);
+            if let Some(price) = def.horde_price
+                && let Some(interaction) = self.components.interactables.get_mut(handle)
+            {
+                let label = interaction.label.as_deref().unwrap_or("Door");
+                interaction.prompt = format!("{label} | {price} points");
+            }
             // A door carries its locked state on the door runtime, not on the
             // component, so a condition can read it through `Doors`.
             self.resolve_bindings_for(handle, &def.bindings);
@@ -2705,15 +2711,16 @@ impl EntityWorld {
         target: Option<usize>,
         origin: Option<Vec3>,
     ) -> Option<DispatchReport> {
-        self.dispatch_interaction_inner(target, origin, true)
+        self.dispatch_interaction_inner(target, origin, None)
     }
 
     fn dispatch_interaction_inner(
         &mut self,
         target: Option<usize>,
         origin: Option<Vec3>,
-        local: bool,
+        peer: Option<std::sync::mpsc::SyncSender<events::PeerGuidance>>,
     ) -> Option<DispatchReport> {
+        let local = peer.is_none();
         let index = target?;
         let item = self.interactables.get(index)?;
         let id = item.id.clone();
@@ -2759,7 +2766,7 @@ impl EntityWorld {
             depth: 0,
             trigger_visit: None,
         };
-        let source = std::sync::Arc::new(events::Interaction::new(centre));
+        let source = std::sync::Arc::new(events::Interaction::new(centre, peer));
         if powered {
             source.click(&mut self.switch_clicks);
         }
@@ -2776,34 +2783,9 @@ impl EntityWorld {
         &mut self,
         target: usize,
         origin: Vec3,
+        peer: std::sync::mpsc::SyncSender<events::PeerGuidance>,
     ) -> Option<DispatchReport> {
-        let queued = self.commands.len();
-        let report = self.dispatch_interaction_inner(Some(target), Some(origin), false);
-        let mut index = 0_usize;
-        self.commands.retain(|command| {
-            index = index.saturating_add(1);
-            index <= queued
-                || !matches!(
-                    command,
-                    WorldCommand::PlayerHealth { action: _ }
-                        | WorldCommand::PlayerForm { model: _, scale: _ }
-                        | WorldCommand::SaveCheckpoint { name: _ }
-                        | WorldCommand::ResumeCheckpoint
-                        | WorldCommand::ChangeLevel(_)
-                        | WorldCommand::EndRun {
-                            won: _,
-                            title: _,
-                            detail: _
-                        }
-                        | WorldCommand::ShowMessage { title: _, lines: _ }
-                        | WorldCommand::ShowConversation {
-                            actors: _,
-                            title: _,
-                            line: _
-                        }
-                )
-        });
-        report
+        self.dispatch_interaction_inner(Some(target), Some(origin), Some(peer))
     }
 
     /// Runs one ordered batch of actions programmatically.
@@ -2892,6 +2874,39 @@ impl EntityWorld {
         report: &mut DispatchReport,
         depth: u8,
     ) {
+        // Child events keep the original interaction even across a deferred
+        // dispatch. A separate local event in the same pump stays local.
+        let peer = self
+            .events
+            .active_interaction
+            .as_ref()
+            .and_then(|source| source.peer.as_ref());
+        if peer.is_some()
+            && matches!(
+                action,
+                ActionDef::Health {
+                    target: crate::engine::health::HealthTarget::Player,
+                    action: _
+                } | ActionDef::PlayerForm { model: _, scale: _ }
+                    | ActionDef::SaveCheckpoint { name: _ }
+                    | ActionDef::ResumeCheckpoint
+                    | ActionDef::ChangeLevel { level: _ }
+                    | ActionDef::EndRun {
+                        won: _,
+                        title: _,
+                        detail: _
+                    }
+                    | ActionDef::ShowConversation {
+                        actors: _,
+                        title: _,
+                        line: _
+                    }
+                    | ActionDef::ResetToStart
+            )
+        {
+            report.unsupported = report.unsupported.saturating_add(1);
+            return;
+        }
         if self.ragdoll_blocks_action(action, actor) {
             report.unsupported = report.unsupported.saturating_add(1);
             return;
@@ -2909,10 +2924,23 @@ impl EntityWorld {
             }
             ActionDef::ShowMessage { title, lines } => {
                 if crate::engine::level::validate_message(title, lines).is_ok() {
-                    self.commands.push(WorldCommand::ShowMessage {
-                        title: title.clone(),
-                        lines: lines.clone(),
-                    });
+                    if let Some(sender) = peer {
+                        if sender
+                            .try_send(events::PeerGuidance {
+                                title: title.clone(),
+                                lines: lines.clone(),
+                            })
+                            .is_err()
+                        {
+                            report.unsupported = report.unsupported.saturating_add(1);
+                            return;
+                        }
+                    } else {
+                        self.commands.push(WorldCommand::ShowMessage {
+                            title: title.clone(),
+                            lines: lines.clone(),
+                        });
+                    }
                     report.actions_run = report.actions_run.saturating_add(1);
                 } else {
                     report.unsupported = report.unsupported.saturating_add(1);
@@ -6223,7 +6251,10 @@ impl EntityWorld {
                 // The AI stores degrees, so this handoff is the one place
                 // that converts; nothing downstream may re-interpret the
                 // value as degrees.
-                transform: Some((agent.position, agent.yaw_degrees.to_radians())),
+                transform: Some((
+                    self.horde_render_position(agent.handle, agent.position),
+                    agent.yaw_degrees.to_radians(),
+                )),
                 cue: Some(carrying_cue),
                 opacity: opacity * agent.opacity(),
                 glow,
@@ -6455,7 +6486,7 @@ impl EntityWorld {
                     .get(index)
                     .copied()
                     .unwrap_or_else(|| door.collider());
-                let passable = door.phase() == DoorPhase::Open && !door.def.locked;
+                let passable = door.phase() == DoorPhase::Open && !door.is_locked();
                 (door.def.id.clone(), !passable, collider)
             })
             .collect()

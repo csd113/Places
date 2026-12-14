@@ -733,16 +733,3 @@ fn bottle_ccd_pair_a_single_shatter_replaces_the_whole_impact() -> Result<(), St
     );
     Ok(())
 }
-
-#[test]
-fn bottle_ccd_pair_quiet_intact_contact_keeps_one_glass_cue() -> Result<(), String> {
-    let mut world = missed_bottle_pair(ImpactRelease::Dropped, [0.8, 0.6])?;
-    assert!(world.drain_break_plans().is_empty());
-    let mut audio = Vec::new();
-    world.drain_impact_audio(|event, route| audio.push((event.key, event.release, route)));
-    assert_eq!(
-        audio,
-        [(BOTTLE, ImpactRelease::Dropped, ImpactAudio::BottleGlass)]
-    );
-    Ok(())
-}

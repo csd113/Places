@@ -20,7 +20,7 @@ const MODE_COMPACT: u8 = 1;
 const MODE_EXACT: u8 = 2;
 const MODE_CONSTANT: u8 = 3;
 const RESERVED_ALPHA: u16 = 0x3800;
-const MAX_EXPANDED_BYTES: u64 = super::MAX_LIGHTMAP_ATLAS_BYTES.saturating_sub(64 * 1024);
+const MAX_EXPANDED_BYTES: u64 = super::MAX_LIGHTMAP_PLANE_BYTES;
 const MAX_CODES: [u16; 6] = [2047, 2047, 2047, 1023, 1023, 1023];
 const BIT_OFFSETS: [u32; 6] = [0, 11, 22, 33, 43, 53];
 // Two binary16 relative ULPs plus four smallest binary16 subnormals. Energy

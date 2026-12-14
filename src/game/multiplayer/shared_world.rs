@@ -1,6 +1,7 @@
 //! Host-owned authored state, independent of any one TCP connection or visit.
 
 use super::{Role, horde, play::PeerPose};
+use crate::engine::entities::events::PeerGuidance;
 use crate::engine::entities::horde::RoundStatus;
 use crate::engine::entities::{EntityWorld, SharedLight, SharedLighting};
 use crate::engine::level::{LevelDef, LevelSurfaces, PropDef};
@@ -8,6 +9,7 @@ use crate::engine::physics::{SharedBody, prop_fracture};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
 const RECORDS_PER_FRAME: usize = 12;
@@ -169,19 +171,15 @@ pub(in crate::game) enum WorldFrame {
         ticket: u32,
         item: Option<SharedItem>,
     },
+    Guidance {
+        title: String,
+        lines: Vec<String>,
+    },
 }
 
 impl WorldFrame {
-    pub(super) const fn is_snapshot_or_delta(&self) -> bool {
-        matches!(
-            self,
-            Self::Records {
-                items: _,
-                lights: _,
-                light_version: _,
-                ready: _
-            }
-        )
+    pub(super) const fn is_bulk(&self) -> bool {
+        !matches!(self, Self::Pickup { ticket: _, item: _ })
     }
 
     pub(super) fn valid(&self) -> bool {
@@ -196,6 +194,9 @@ impl WorldFrame {
                     && items.iter().all(|item| item.valid())
             }
             Self::Pickup { ticket: _, item } => item.is_none_or(SharedItem::valid),
+            Self::Guidance { title, lines } => {
+                crate::engine::level::validate_message(title, lines).is_ok()
+            }
         }
     }
 }
@@ -223,6 +224,7 @@ pub(in crate::game) struct MemberWorld {
 }
 
 struct MotionLease {
+    owner: u64,
     last: Instant,
     settling: Option<(Instant, [f32; 3])>,
 }
@@ -326,7 +328,26 @@ impl MemberWorld {
         slot: u64,
         version: u32,
     ) -> Option<SharedItem> {
-        if self.items.values().any(|item| item.holder == Some(role)) {
+        self.claim_for(role, slot, version, 0)
+    }
+
+    pub(in crate::game) fn owned_by(&self, slot: u64, connection: u64) -> bool {
+        self.motion_leases
+            .get(&slot)
+            .is_some_and(|lease| lease.owner == connection)
+    }
+
+    pub(in crate::game) fn claim_for(
+        &mut self,
+        role: Role,
+        slot: u64,
+        version: u32,
+        connection: u64,
+    ) -> Option<SharedItem> {
+        if self.items.values().any(|item| {
+            item.holder == Some(role)
+                && (role == Role::Host || self.owned_by(item.slot, connection))
+        }) {
             return None;
         }
         let item = self.items.get_mut(&slot)?;
@@ -340,6 +361,7 @@ impl MemberWorld {
             let _previous = self.motion_leases.insert(
                 slot,
                 MotionLease {
+                    owner: connection,
                     last: Instant::now(),
                     settling: None,
                 },
@@ -464,11 +486,45 @@ impl MemberWorld {
         Some(record)
     }
 
-    pub(in crate::game) fn reclaim_guest(&mut self) -> Vec<SharedItem> {
-        self.motion_leases.clear();
+    /// A successful physics reset supersedes pending pickups and motion, even
+    /// for a resting prop whose position happens to be unchanged.
+    pub(in crate::game) fn reset_items(
+        &mut self,
+        keys: &[u64],
+        sample: impl Fn(u64) -> Option<SharedBody>,
+    ) -> Result<(), String> {
+        let mut changes = Vec::new();
+        for item in self.items.values_mut() {
+            if keys.binary_search(&item.native_key).is_err() {
+                continue;
+            }
+            let mut reset = *item;
+            reset.body = sample(item.native_key)
+                .filter(|body| body.valid())
+                .ok_or("Could not sample a reset multiplayer prop")?;
+            let record = reset
+                .reclaim()
+                .ok_or("Multiplayer prop version exhausted")?;
+            changes.push((item, record));
+        }
+        for (item, record) in changes {
+            *item = record;
+            let _lease = self.motion_leases.remove(&record.slot);
+            let _queued = self
+                .changed_items
+                .insert((ItemChange::Ownership, record.slot));
+        }
+        Ok(())
+    }
+
+    pub(in crate::game) fn reclaim_guest(&mut self, connection: u64) -> Vec<SharedItem> {
+        self.motion_leases
+            .retain(|_, lease| lease.owner != connection);
         self.items
             .values_mut()
-            .filter(|item| item.driver == Role::Guest)
+            .filter(|item| {
+                item.driver == Role::Guest && !self.motion_leases.contains_key(&item.slot)
+            })
             .filter_map(|item| {
                 let record = item.reclaim()?;
                 let _inserted = self
@@ -504,9 +560,27 @@ impl MemberWorld {
         }
     }
 
-    fn frames(&mut self) -> VecDeque<WorldFrame> {
-        self.changed_items.clear();
-        self.changed_lights.clear();
+    fn project(&self, mut frame: WorldFrame, recipient: u64) -> WorldFrame {
+        // The established wire roles are relative to the recipient. Observers
+        // follow the host stream even when another guest has the lease.
+        if let WorldFrame::Records {
+            items,
+            lights: _,
+            light_version: _,
+            ready: _,
+        } = &mut frame
+        {
+            for item in items {
+                if item.driver == Role::Guest && !self.owned_by(item.slot, recipient) {
+                    item.driver = Role::Host;
+                    item.holder = item.holder.map(|_| Role::Host);
+                }
+            }
+        }
+        frame
+    }
+
+    fn frames(&self) -> VecDeque<WorldFrame> {
         let mut result = VecDeque::new();
         for items in self
             .items
@@ -580,9 +654,7 @@ impl MemberWorld {
 #[derive(Default)]
 pub(in crate::game) struct SharedWorld {
     pub(in crate::game) members: BTreeMap<String, MemberWorld>,
-    pub(in crate::game) guest: Option<String>,
-    pub(in crate::game) guest_sight: Option<std::sync::Arc<super::sight::MemberSight>>,
-    guest_epoch: u32,
+    pub(in crate::game) delivery: Delivery,
     pub(in crate::game) local_epoch: u32,
     pub(in crate::game) replica: Option<MemberWorld>,
     pub(in crate::game) ready: bool,
@@ -596,8 +668,19 @@ pub(in crate::game) struct SharedWorld {
     last_motion: Option<Instant>,
     pub(in crate::game) pending_layout: Option<(u64, Role, MemberWorld)>,
     pub(in crate::game) released: BTreeSet<(u64, u32)>,
-    frames: VecDeque<WorldFrame>,
     horde_host: horde::HostRun,
+}
+
+/// Connection-scoped visit and reliable responses. Never copy the host's
+/// physical simulation or restart its match when another visitor arrives.
+#[derive(Default)]
+pub(in crate::game) struct Delivery {
+    pub(in crate::game) connection: u64,
+    pub(in crate::game) guest: Option<String>,
+    pub(in crate::game) guest_sight: Option<std::sync::Arc<super::sight::MemberSight>>,
+    guest_epoch: u32,
+    frames: VecDeque<WorldFrame>,
+    guidance: Option<(SyncSender<PeerGuidance>, Receiver<PeerGuidance>)>,
 }
 
 impl SharedWorld {
@@ -634,7 +717,7 @@ impl SharedWorld {
 
     // At most five early updates per second, within both scene budgets.
     pub(super) fn expedite_action(&mut self) -> bool {
-        if self.guest.is_none()
+        if self.delivery.guest.is_none()
             || self
                 .last_action_update
                 .is_some_and(|last| last.elapsed() < Duration::from_millis(200))
@@ -659,26 +742,38 @@ impl SharedWorld {
                 let _previous = self.members.insert(member.clone(), layout);
             }
         }
-        self.frames = self
+        self.delivery.frames = self
             .members
-            .get_mut(&member)
-            .map_or_else(VecDeque::new, MemberWorld::frames);
-        self.guest = Some(member);
-        self.guest_epoch = epoch;
+            .get(&member)
+            .map_or_else(VecDeque::new, |layout| {
+                layout
+                    .frames()
+                    .into_iter()
+                    .map(|frame| layout.project(frame, self.delivery.connection))
+                    .collect()
+            });
+        self.delivery.guest = Some(member);
+        self.delivery.guest_epoch = epoch;
+        // A deferred interaction from an earlier visit cannot reach a new guest.
+        self.delivery.guidance = Some(sync_channel(8));
         self.horde_host.request_update();
         Ok(())
     }
 
     pub(in crate::game) fn departed(&mut self, member: &str, epoch: u32) -> Vec<SharedItem> {
-        if self.guest.as_deref() != Some(member) || self.guest_epoch != epoch {
+        if self.delivery.guest.as_deref() != Some(member) || self.delivery.guest_epoch != epoch {
             return Vec::new();
         }
-        self.frames.clear();
-        self.guest_sight = None;
-        self.guest
+        self.delivery.frames.clear();
+        self.delivery.guidance = None;
+        self.delivery.guest_sight = None;
+        self.delivery
+            .guest
             .take()
             .and_then(|target| self.members.get_mut(&target))
-            .map_or_else(Vec::new, MemberWorld::reclaim_guest)
+            .map_or_else(Vec::new, |layout| {
+                layout.reclaim_guest(self.delivery.connection)
+            })
     }
 
     pub(in crate::game) fn pickup_reply(
@@ -686,24 +781,56 @@ impl SharedWorld {
         ticket: u32,
         item: Option<SharedItem>,
     ) -> Result<(), String> {
-        if self.frames.len() >= 64 {
+        if self.delivery.frames.len() >= 64 {
             return Err("Shared item requests exceeded the response buffer".into());
         }
-        self.frames.push_back(WorldFrame::Pickup { ticket, item });
+        self.delivery
+            .frames
+            .push_back(WorldFrame::Pickup { ticket, item });
         Ok(())
     }
 
+    pub(in crate::game) fn guidance_sender(&self) -> Option<SyncSender<PeerGuidance>> {
+        self.delivery
+            .guidance
+            .as_ref()
+            .map(|(sender, _)| sender.clone())
+    }
+
+    pub(in crate::game) fn distribute_changes(&mut self, others: &mut [super::GuestLink]) {
+        for (member, layout) in &mut self.members {
+            let mut recipients = std::iter::once(&self.delivery)
+                .chain(others.iter().map(|link| &link.delivery))
+                .filter(|delivery| delivery.guest.as_ref() == Some(member))
+                .peekable();
+            if recipients.peek().is_none() || recipients.any(|d| d.frames.len() >= 48) {
+                continue;
+            }
+            if let Some(delta) = layout.delta() {
+                for delivery in std::iter::once(&mut self.delivery)
+                    .chain(others.iter_mut().map(|link| &mut link.delivery))
+                    .filter(|delivery| delivery.guest.as_ref() == Some(member))
+                {
+                    delivery
+                        .frames
+                        .push_back(layout.project(delta.clone(), delivery.connection));
+                }
+            }
+        }
+    }
+
     pub(in crate::game) fn outgoing(&mut self) -> Option<(String, u32, WorldFrame)> {
-        let target = self.guest.as_ref()?;
-        let frame = self
-            .frames
-            .pop_front()
-            .or_else(|| self.members.get_mut(target)?.delta())?;
-        Some((target.clone(), self.guest_epoch, frame))
+        let target = self.delivery.guest.as_ref()?;
+        let frame = self.delivery.frames.pop_front().or_else(|| {
+            let PeerGuidance { title, lines } =
+                self.delivery.guidance.as_ref()?.1.try_recv().ok()?;
+            Some(WorldFrame::Guidance { title, lines })
+        })?;
+        Some((target.clone(), self.delivery.guest_epoch, frame))
     }
 
     pub(in crate::game) fn retry(&mut self, frame: WorldFrame) {
-        self.frames.push_front(frame);
+        self.delivery.frames.push_front(frame);
     }
 
     pub(in crate::game) fn outgoing_horde(
@@ -713,13 +840,13 @@ impl SharedWorld {
         round: RoundStatus,
         now: Instant,
     ) -> Result<Option<(u32, horde::State)>, String> {
-        if self.guest.as_deref() != Some(member) {
+        if self.delivery.guest.as_deref() != Some(member) {
             return Ok(None);
         }
         Ok(self
             .horde_host
             .outgoing(reset_count, round, now)?
-            .map(|state| (self.guest_epoch, state)))
+            .map(|state| (self.delivery.guest_epoch, state)))
     }
 
     pub(in crate::game) const fn horde_state_sent(&mut self, now: Instant) {
@@ -735,7 +862,10 @@ impl SharedWorld {
     }
 
     pub(in crate::game) fn guest_epoch(&self) -> Option<u32> {
-        self.guest.as_ref().map(|_| self.guest_epoch)
+        self.delivery
+            .guest
+            .as_ref()
+            .map(|_| self.delivery.guest_epoch)
     }
 
     pub(in crate::game) const fn replace_host_horde_world(&mut self) {

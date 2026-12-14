@@ -15,6 +15,7 @@ enum Group {
     Interaction,
     Pistol,
     TwoArmWave,
+    WindowTraversal,
 }
 
 /// Installed player and tool motion can supplement old packages without
@@ -24,6 +25,10 @@ pub(super) fn optional_supplements(model_path: &str) -> impl Iterator<Item = Sup
         .then_some([
             (crate::engine::rules::pistol::NPC_MOTION, Group::Pistol),
             (MANNEQUIN_WAVE, Group::TwoArmWave),
+            (
+                crate::engine::level::zombie_horde::CLAMBER_MOTION,
+                Group::WindowTraversal,
+            ),
         ])
         .into_iter()
         .flatten()
@@ -257,6 +262,13 @@ impl Supplement {
                 &[],
             ],
             Group::Pistol => [&["pistol_idle", "pistol_walk"], &[], &[], &[], &[]],
+            Group::WindowTraversal => [
+                &[crate::engine::level::zombie_horde::CLAMBER_CLIP],
+                &[],
+                &[],
+                &[],
+                &[],
+            ],
             Group::TwoArmWave => [&[TWO_ARM_WAVE], &[], &[], &[], &[]],
         }
     }

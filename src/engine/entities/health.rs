@@ -68,7 +68,7 @@ impl EntityWorld {
         }
     }
 
-    fn install_finite_health(&mut self, handle: EntityHandle, state: HealthState) {
+    pub(super) fn install_finite_health(&mut self, handle: EntityHandle, state: HealthState) {
         let _previous = self
             .components
             .health_initial
@@ -201,7 +201,7 @@ impl EntityWorld {
         Ok(change)
     }
 
-    fn apply_entity_health_with_timing(
+    pub(super) fn apply_entity_health_with_timing(
         &mut self,
         handle: EntityHandle,
         action: HealthAction,
@@ -273,13 +273,25 @@ impl EntityWorld {
         if !self.health_settings.enabled {
             return;
         }
+        let no_recovery = HealthSettings {
+            regeneration: false,
+            ..self.health_settings
+        };
         let changes: Vec<_> = self
             .components
             .health
             .iter_mut()
             .filter_map(|(handle, state)| {
+                // Still advance hit protection for non-regenerating actors.
+                let settings = if self.horde.as_ref().is_some_and(|horde| {
+                    self.components.zombie_reactions.contains(handle) || horde.owns_robot(handle)
+                }) {
+                    &no_recovery
+                } else {
+                    &self.health_settings
+                };
                 state
-                    .tick_regeneration(delta, &self.health_settings)
+                    .tick_regeneration(delta, settings)
                     .ok()
                     .flatten()
                     .map(|change| (handle, change))

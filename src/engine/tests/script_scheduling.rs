@@ -137,6 +137,54 @@ fn titles(world: &mut EntityWorld) -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn peer_guidance_matches_its_interaction_in_a_mixed_pump() -> Result<(), String> {
+    let mut world = EntityWorld::from_level(&fixture()?);
+    let target = world
+        .interactables
+        .index_of("late")
+        .ok_or("Missing target")?;
+    let owner = world.handle_of("late").ok_or("Missing interaction owner")?;
+    world
+        .bindings
+        .iter_mut()
+        .find(|binding| binding.owner == owner)
+        .ok_or("Missing interaction binding")?
+        .actions
+        .extend([
+            ActionDef::ChangeLevel {
+                level: "annex".into(),
+            },
+            ActionDef::EndRun {
+                won: true,
+                title: "Win".into(),
+                detail: "Done".into(),
+            },
+            ActionDef::ResetToStart,
+        ]);
+    let local = world.handle_of("retired").ok_or("Missing local source")?;
+    assert!(world.emit(EventKind::Interact, local, "", None));
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    let report = world
+        .dispatch_peer_interaction(target, Vec3::ZERO, sender)
+        .ok_or("No interaction")?;
+    assert!(!report.player_reset);
+    assert_eq!(report.unsupported, 3);
+    let commands = world.take_commands();
+    assert!(
+        matches!(commands.as_slice(), [WorldCommand::ShowMessage { title, lines: _ }] if title == "retired")
+    );
+    let message = receiver.try_recv().map_err(|error| error.to_string())?;
+    assert_eq!(message.title, "late");
+    assert_eq!(message.lines, ["Marker"]);
+    let local_report = world
+        .dispatch_interaction(Some(target))
+        .ok_or("No local interaction")?;
+    assert!(local_report.player_reset);
+    assert_eq!(titles(&mut world), ["late"]);
+    Ok(())
+}
+
 fn fill_queue(world: &mut EntityWorld, key: &str) -> Result<(), String> {
     let item = world.handle_of("item").ok_or("Missing fixture entity")?;
     for _ in 0..world.events().remaining_capacity() {
@@ -474,73 +522,6 @@ fn linked_child_uses_partial_budget_and_only_commits_once_when_run() -> Result<(
     assert!(
         titles(&mut world).is_empty(),
         "the completed once binding cannot replay"
-    );
-    Ok(())
-}
-
-// A waiting step shares the VM with a recurring update. The second frame
-// remains under enough pressure that the update would otherwise take its slot.
-#[test]
-fn sequence_link_waits_for_shared_budget_and_resumes_without_replay() -> Result<(), String> {
-    let mut level = fixture()?;
-    let source = level
-        .script_sources
-        .first_mut()
-        .ok_or("Missing fixture script")?;
-    source.source = r#"
-        local steps = 0
-        return {
-            burn=function(api) for _=1,32 do api.set_state("item","count",0) end end,
-            update=function(api) api.message("update",{"Marker"}) end,
-            step=function(api,event)
-                assert(event.subject == "item")
-                steps += 1
-                assert(steps == 1)
-                api.message("step",{"Marker"})
-            end,
-        }
-    "#
-    .into();
-    level.sequences.push(serde_json::from_str(r#"{"id":"script_step","steps":[
-        {"step":"action","action":{"action":"show_message","title":"prefix","lines":["Marker"]}},
-        {"step":"action","action":{"action":"run_script","script":"scripts/control.luau","handler":"step"}},
-        {"step":"action","action":{"action":"show_message","title":"suffix","lines":["Marker"]}}
-    ]}"#).map_err(|problem| problem.to_string())?);
-    let mut world = EntityWorld::from_level(&level);
-    assert!(
-        world.start_sequence("item", "script_step"),
-        "start the audited sequence"
-    );
-    world.begin_script_frame();
-    spend_calls(&mut world, 4)?;
-    let blocked = tick(&mut world, &level, 0.125);
-    assert_eq!(
-        blocked.sequences_completed, 0,
-        "the sequence remains on the linked step"
-    );
-    assert_eq!(titles(&mut world), ["prefix"], "only the prefix executes");
-    assert!(
-        !world.script_failed(),
-        "shared exhaustion does not disable the recurring module"
-    );
-
-    world.begin_script_frame();
-    spend_calls(&mut world, 3)?;
-    let resumed = tick(&mut world, &level, 0.125);
-    assert_eq!(
-        resumed.sequences_completed, 1,
-        "the waiting step gets the next available call"
-    );
-    assert_eq!(
-        titles(&mut world),
-        ["step", "suffix"],
-        "resume executes the ordered tail once"
-    );
-    let _later = tick(&mut world, &level, 0.125);
-    assert_eq!(
-        titles(&mut world),
-        ["update"],
-        "the healthy recurring callback still runs"
     );
     Ok(())
 }

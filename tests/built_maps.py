@@ -1,14 +1,12 @@
 """Explicit compiled-distribution acceptance; first export as described in maps/levels/README.md."""
-import hashlib
 import json
 import os
 import tomllib
 from pathlib import Path
 import unittest
-import zipfile
-from release.package_zip import PackageZip
 
 from release.curated_maps import level_views, lineup, project_manifest, source_levels
+from release.package_zip import PackageZip, hash_stream
 
 ROOT = Path(__file__).resolve().parents[1]
 PLACES_VERSION = tomllib.loads((ROOT / 'Cargo.toml').read_text())['package']['version']
@@ -27,32 +25,16 @@ def selected_distributions():
     return [(identity, by_id[identity]) for identity in requested]
 
 
-def selected_sources():
-    """Every declared playable source, including all project sub-maps."""
-    return [path for _, source in selected_distributions() for _, path in source_levels(source)]
-
-
 def package_files():
     return sorted(Path(os.environ.get('PLACES_PACKAGE_TEST_ROOT', ROOT / 'assets/levels')).glob('*.placesmap'))
-
-
-def package_documents(path):
-    """Read semantics through each project's virtual record view."""
-    with PackageZip(path) as archive:
-        for identity, records in level_views(archive):
-            yield (identity, json.loads(archive.read(records['manifest.json'])),
-                   json.loads(archive.read(records['semantics.json'])))
 
 
 def record_identity(archive, name, verified):
     """Hash shared records once, streaming large prepared atlases."""
     if name not in verified:
-        digest, size = hashlib.sha256(), 0
         with archive.open(name) as stream:
-            while block := stream.read(1024 * 1024):
-                digest.update(block)
-                size += len(block)
-        verified[name] = digest.hexdigest(), size
+            size, digest = hash_stream(stream)
+        verified[name] = digest, size
     return verified[name]
 
 
@@ -68,9 +50,10 @@ class BuiltMapTests(unittest.TestCase):
                 views = level_views(archive)
                 expected = source_levels(sources[distribution_id])
                 self.assertEqual([identity for identity, _ in views], [identity for identity, _ in expected])
-                if project_manifest(sources[distribution_id]) is not None:
+                project = project_manifest(sources[distribution_id])
+                if project is not None:
                     index = json.loads(archive.read('project.json'))
-                    self.assertEqual(index['project'], project_manifest(sources[distribution_id]))
+                    self.assertEqual(index['project'], project)
                     expected_names = {'project.json'}
                     expected_names.update(index['sources'].values())
                     for _, records in views:

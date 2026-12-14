@@ -952,7 +952,9 @@ impl FrameLoop<'_> {
             self.frame();
         }
         self.stop_local_host();
-        self.stop_local_session(false);
+        // An active guest quitting the app owes the same Leave as a menu exit.
+        // Joins still in progress need cancellation, not a gameplay frame.
+        self.stop_local_session(self.multiplayer.presence.peer.is_some());
         self.close_local_games();
         self.audio.system.clear_world();
         self.trace.record(
@@ -1442,7 +1444,6 @@ impl FrameLoop<'_> {
         let visual_delta = self.game.scale_world_delta(player_visual_delta);
         self.sync_local_avatar(player_visual_delta);
         self.sync_shared_world();
-        self.publish_local_horde();
         let _representation_synced = self.console_runtime.representation.sync(
             self.renderer,
             Vec3::new(
@@ -1465,6 +1466,7 @@ impl FrameLoop<'_> {
                 .entities_mut()
                 .publish_ragdoll(id, position, bounds);
         }
+        self.publish_local_horde();
         let remote_frames = if self.shared_role() == Some(game::multiplayer::Role::Guest)
             && !self.game.entities().has_horde()
         {
@@ -1509,9 +1511,17 @@ impl FrameLoop<'_> {
             crate::engine::logging::warn_once("companion-tool", problem);
         }
         self.multiplayer.presence.sync_tool(self.renderer);
-        self.items
-            .pistol
-            .sync_npcs(self.game.entities(), self.renderer);
+        for link in &mut self.multiplayer.others {
+            link.presence.sync_tool(self.renderer);
+        }
+        self.items.pistol.sync_npcs(
+            self.game.entities(),
+            self.renderer,
+            self.multiplayer
+                .horde_scene
+                .as_ref()
+                .and_then(crate::game::multiplayer::horde::Scene::active_robot),
+        );
         self.update_carry_contacts(visual_delta);
         self.update_carry_attachments(visual_delta);
         // Publish every final pose once. Water, props and characters observe
@@ -1630,9 +1640,9 @@ impl FrameLoop<'_> {
     fn hosting_guest_here(&self) -> bool {
         self.multiplayer.host.is_some()
             && self.multiplayer.presence.peer.is_some()
-            && self
-                .shared_live_member()
-                .is_some_and(|member| self.multiplayer.world.guest.as_deref() == Some(member))
+            && self.shared_live_member().is_some_and(|member| {
+                self.multiplayer.world.delivery.guest.as_deref() == Some(member)
+            })
     }
 
     fn gameplay_active(&self) -> bool {
@@ -1832,6 +1842,21 @@ impl FrameLoop<'_> {
         accepted
     }
 
+    fn show_authored_message(&mut self, title: String, lines: Vec<String>) {
+        if self.subtitles.guidance_requested.is_none() && self.outcome.is_none() {
+            self.subtitles.push(title, &lines);
+            self.trace_world("subtitle_queued");
+        } else if self.message.is_none() && self.outcome.is_none() {
+            self.message_page = 0;
+            self.message = Some((title, lines));
+            self.input_handler.clear_gameplay_inputs();
+            self.items.input.invalidate();
+            self.items.target = None;
+            self.game.reset_timing();
+            self.trace_world("guidance_shown");
+        }
+    }
+
     /// Applies the entity runtime's render and audio commands.
     ///
     /// The world never names a GPU object: it emits typed commands keyed by a
@@ -1866,18 +1891,7 @@ impl FrameLoop<'_> {
                     self.resume_current_checkpoint();
                 }
                 crate::engine::entities::WorldCommand::ShowMessage { title, lines } => {
-                    if self.subtitles.guidance_requested.is_none() && self.outcome.is_none() {
-                        self.subtitles.push(title, &lines);
-                        self.trace_world("subtitle_queued");
-                    } else if self.message.is_none() && self.outcome.is_none() {
-                        self.message_page = 0;
-                        self.message = Some((title, lines));
-                        self.input_handler.clear_gameplay_inputs();
-                        self.items.input.invalidate();
-                        self.items.target = None;
-                        self.game.reset_timing();
-                        self.trace_world("guidance_shown");
-                    }
+                    self.show_authored_message(title, lines);
                 }
                 crate::engine::entities::WorldCommand::ShowConversation {
                     actors,
@@ -2011,17 +2025,12 @@ impl FrameLoop<'_> {
                     // it animates; anything else stays a dynamic object. Both
                     // lanes key off the same entity lifecycle.
                     let horde_spawn = self.game.entities().is_horde_spawn(entity);
-                    let reward_robot = self.game.prepare_horde_robot_render(
-                        entity,
-                        self.renderer,
-                        &mut self.items.world,
-                    );
+                    let reward_robot = self.game.prepare_horde_robot_render(entity);
                     let horde_character = horde_spawn || reward_robot;
                     if horde_character
                         && !crate::game::zombie_horde::admits_horde_character(
                             self.renderer,
-                            usize::from(reward_robot)
-                                .saturating_add(usize::from(self.reserves_horde_peer_slot())),
+                            usize::from(reward_robot).saturating_add(self.reserved_horde_slots()),
                         )
                     {
                         let entities = self.game.entities_mut();

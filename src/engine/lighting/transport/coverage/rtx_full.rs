@@ -47,6 +47,43 @@ fn cancelled(cancel: Option<&AtomicBool>) -> bool {
     cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
 }
 
+struct DirectBatch<'a> {
+    pass: &'a FootprintPass<'a>,
+    first: usize,
+    end: usize,
+    report: &'a mut RtxBakeReport,
+}
+
+impl DirectBatch<'_> {
+    fn context(&self, stage: &str, error: &str) -> String {
+        format!(
+            "{stage} stencil batch {} within rows [{}..{}): {error}",
+            self.first / BATCH,
+            self.first,
+            self.end
+        )
+    }
+
+    fn record(&mut self, local: usize, stage: &str) {
+        let index = self.first.saturating_add(local);
+        if let Some(receiver) = self.pass.receivers.get(index) {
+            let diagnostic = self
+                .report
+                .coverage_failure
+                .get_or_insert_with(Box::default);
+            diagnostic.missing(rtx_bake::MissingSample::receiver(
+                self.pass.scene,
+                receiver,
+                index,
+                self.first,
+                self.end,
+                self.first / BATCH,
+                format!("Direct {stage} receiver"),
+            ));
+        }
+    }
+}
+
 fn submitted(
     footprints: &[Option<Footprint<'_>>],
 ) -> Option<std::sync::Arc<crate::engine::progress::Batch>> {
@@ -107,20 +144,41 @@ fn run(
         }
         let (footprints, rows, prepare_ms) = next.take().unwrap_or_else(|| prepare_base(first));
         stats.prepare_ms += prepare_ms;
-        let mut base = gpu.run(&rows, usize::from(base_axis.pow(2)), &mut stats, || {
-            let ticket = submitted(&footprints);
-            let start = first.saturating_add(BATCH);
-            if start < pass.receivers.len() && !cancelled(cancel) {
-                next = Some(prepare_base(start));
-            }
-            ticket
-        })?;
+        let mut batch = DirectBatch {
+            pass,
+            first,
+            end: first.saturating_add(rows.len()),
+            report,
+        };
+        let mut base = gpu
+            .run(
+                &rows,
+                usize::from(base_axis.pow(2)),
+                &mut stats,
+                || {
+                    let ticket = submitted(&footprints);
+                    let start = first.saturating_add(BATCH);
+                    if start < pass.receivers.len() && !cancelled(cancel) {
+                        next = Some(prepare_base(start));
+                    }
+                    ticket
+                },
+                |local| batch.record(local, "base"),
+            )
+            .map_err(|error| batch.context("base", &error))?;
         drop(rows);
         if cancelled(cancel) {
             return Err("RTX direct transport cancelled".into());
         }
         if pass.taps >= 3 {
-            refine_rows(pass, &footprints, &mut base, &gpu, &executor, &mut stats)?;
+            refine_rows(
+                &mut batch,
+                &footprints,
+                &mut base,
+                &gpu,
+                &executor,
+                &mut stats,
+            )?;
         }
         output.extend(base.into_iter().map(|value| {
             fine_rect_rays = fine_rect_rays.saturating_add(value.fine_rect_rays);
@@ -155,13 +213,14 @@ fn run(
 }
 
 fn refine_rows(
-    pass: &FootprintPass<'_>,
+    batch: &mut DirectBatch<'_>,
     footprints: &[Option<Footprint<'_>>],
     base: &mut [DirectReceiver],
     gpu: &DirectTransport,
     executor: &crate::engine::runtime_work::RuntimeWork,
     stats: &mut DirectReport,
 ) -> Result<(), String> {
+    let pass = batch.pass;
     let fine_started = Instant::now();
     let refine = footprints
         .iter()
@@ -189,10 +248,20 @@ fn refine_rows(
         .elapsed()
         .as_secs_f64()
         .mul_add(1_000.0, stats.prepare_ms);
-    for ((index, _), fine) in refine
-        .into_iter()
-        .zip(gpu.run(&fine_rows, 64, stats, || submitted(&fine_footprints))?)
-    {
+    let output = gpu
+        .run(
+            &fine_rows,
+            64,
+            stats,
+            || submitted(&fine_footprints),
+            |row| {
+                if let Some((local, _)) = refine.get(row) {
+                    batch.record(*local, "refined");
+                }
+            },
+        )
+        .map_err(|error| batch.context("refined", &error))?;
+    for ((index, _), fine) in refine.into_iter().zip(output) {
         let sample = base.get_mut(index).ok_or("missing RTX base stencil")?;
         let base_light = std::mem::take(&mut sample.light);
         add_scaled(&mut sample.light, &base_light, 0.2);

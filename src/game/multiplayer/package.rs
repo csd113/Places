@@ -180,8 +180,41 @@ pub(super) fn send_package(
     file: &mut File,
     bytes: u64,
 ) -> Result<(), String> {
-    copy_file(file, bytes, |portion| connection.send_data(portion))?;
-    connection.send(&Control::DownloadFinished)
+    let started = Instant::now();
+    let cap = transfer_end(started)?;
+    let mut sent = 0_u64;
+    let mut frame = Vec::new();
+    copy_file(file, bytes, |portion| {
+        connection.send_data(portion, &mut frame, cap)?;
+        sent = sent.saturating_add(u64::try_from(portion.len()).map_err(|e| e.to_string())?);
+        Ok(())
+    })
+    .and_then(|()| connection.send_until(&Control::DownloadFinished, cap))
+    .map_err(|error| transfer_error("send", started, sent, bytes, &error))?;
+    crate::engine::logging::info(format!(
+        "[multiplayer] role=Host phase=transfer sent={sent} elapsed_ms={}",
+        started.elapsed().as_millis()
+    ));
+    Ok(())
+}
+
+fn transfer_end(started: Instant) -> Result<Instant, String> {
+    started
+        .checked_add(TRANSFER_TIMEOUT)
+        .ok_or_else(|| "Map transfer deadline overflowed".into())
+}
+
+fn transfer_error(
+    operation: &str,
+    started: Instant,
+    completed: u64,
+    bytes: u64,
+    error: &str,
+) -> String {
+    format!(
+        "Map {operation} failed after {completed}/{bytes} bytes in {} ms. {error}",
+        started.elapsed().as_millis()
+    )
 }
 
 pub(super) fn receive_package(
@@ -202,12 +235,15 @@ pub(super) fn receive_package(
     };
     let output = temporary.file();
     let started = Instant::now();
+    let cap = transfer_end(started)?;
     let mut buffer = vec![0; CHUNK_BYTES];
     let mut hasher = Sha256::new();
     let mut total = 0_u64;
     while total < offer.bytes {
         transfer_checkpoint(started)?;
-        let portion = connection.receive_data(&mut buffer, offer.bytes.saturating_sub(total))?;
+        let portion = connection
+            .receive_data(&mut buffer, offer.bytes.saturating_sub(total), cap)
+            .map_err(|error| transfer_error("download", started, total, offer.bytes, &error))?;
         output
             .write_all(portion)
             .map_err(|error| format!("Could not save multiplayer map data: {error}"))?;
@@ -216,8 +252,11 @@ pub(super) fn receive_package(
             total.saturating_add(u64::try_from(portion.len()).map_err(|error| error.to_string())?);
         progress.store(total, Ordering::Release);
     }
+    let remaining = cap.saturating_duration_since(Instant::now());
     if !matches!(
-        connection.wait_control(Duration::from_secs(10))?,
+        connection
+            .wait_control(Duration::from_secs(10).min(remaining))
+            .map_err(|error| transfer_error("completion", started, total, offer.bytes, &error))?,
         Control::DownloadFinished
     ) {
         return Err("The host did not finish the agreed package transfer".into());
@@ -225,6 +264,11 @@ pub(super) fn receive_package(
     if <[u8; 32]>::from(hasher.finalize()) != offer.digest {
         return Err("Downloaded map failed its SHA-256 check".into());
     }
+    crate::engine::logging::info(format!(
+        "[multiplayer] role=Guest phase=transfer received={total} elapsed_ms={} sha256={}",
+        started.elapsed().as_millis(),
+        hash::digest_hex(&offer.digest)
+    ));
     verifying()?;
     output
         .sync_all()

@@ -308,9 +308,7 @@ impl Session {
         scale: f32,
         renderer: &mut Renderer,
     ) -> Result<(), String> {
-        let reward_robot =
-            self.game
-                .prepare_horde_robot_render(entity, renderer, &mut self.physics.world);
+        let reward_robot = self.game.prepare_horde_robot_render(entity);
         if (reward_robot || self.game.entities().is_horde_spawn(entity))
             && !crate::game::zombie_horde::admits_horde_character(
                 renderer,

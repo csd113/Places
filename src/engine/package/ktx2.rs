@@ -91,7 +91,7 @@ const DFD_BYTES: usize = DFD_TOTAL_SIZE as usize;
 /// Largest accepted image edge, in texels, before allocation.
 pub const MAX_EDGE: u32 = 8192;
 
-/// Largest accepted total level data, in bytes.
+/// Largest general texture payload. Typed lightmap records have a separate limit.
 pub const MAX_PAYLOAD_BYTES: u64 = 640 * 1024 * 1024;
 
 /// Largest accepted level count in one payload.
@@ -351,6 +351,18 @@ pub fn write_rgba16f_cube_with_mips(edge: u32, levels: &[[Vec<u8>; 6]]) -> Resul
 /// list, an image whose byte length does not equal `edge * edge * 8`, or a
 /// payload beyond [`MAX_PAYLOAD_BYTES`].
 pub fn write_rgba16f_2d_array(edge: u32, layers: &[Vec<u8>]) -> Result<Vec<u8>, String> {
+    write_half_array(edge, layers, &TexelFormat::RGBA16F)
+}
+
+pub(super) fn write_lightmap_array(edge: u32, layers: &[Vec<u8>]) -> Result<Vec<u8>, String> {
+    write_half_array(edge, layers, &TexelFormat::LIGHTMAP)
+}
+
+fn write_half_array(
+    edge: u32,
+    layers: &[Vec<u8>],
+    format: &TexelFormat,
+) -> Result<Vec<u8>, String> {
     if edge == 0 || edge > MAX_EDGE {
         return Err(format!("KTX2 edge {edge} is out of range"));
     }
@@ -364,11 +376,13 @@ pub fn write_rgba16f_2d_array(edge: u32, layers: &[Vec<u8>]) -> Result<Vec<u8>, 
             "KTX2 payload has {layer_count} layers (limit {MAX_LAYERS})"
         ));
     }
-    encode_levels(&TexelFormat::RGBA16F, edge, layer_count, 1, &[layers])
+    encode_levels(format, edge, layer_count, 1, &[layers])
 }
 
 /// One texel format in this module's writer/reader contract.
 struct TexelFormat {
+    /// Selected by the record owner, never by untrusted KTX2 header fields.
+    payload_limit: u64,
     /// `vkFormat` header value.
     vk_format: u32,
     /// `typeSize` header value: bytes per component.
@@ -386,6 +400,7 @@ struct TexelFormat {
 impl TexelFormat {
     /// RGBA8 UNORM: one byte per component, four per texel.
     const RGBA8: Self = Self {
+        payload_limit: MAX_PAYLOAD_BYTES,
         vk_format: VK_FORMAT_R8G8B8A8_UNORM,
         type_size: 1,
         bytes_per_texel: 4,
@@ -396,12 +411,18 @@ impl TexelFormat {
 
     /// RGBA16F: a little-endian binary16 per component, eight per texel.
     const RGBA16F: Self = Self {
+        payload_limit: MAX_PAYLOAD_BYTES,
         vk_format: VK_FORMAT_R16G16B16A16_SFLOAT,
         type_size: 2,
         bytes_per_texel: 8,
         name: "R16G16B16A16_SFLOAT",
         dfd_name: "RGBA16F",
         dfd: rgba16f_dfd,
+    };
+
+    const LIGHTMAP: Self = Self {
+        payload_limit: super::MAX_LIGHTMAP_PLANE_BYTES,
+        ..Self::RGBA16F
     };
 
     /// Bytes one `edge` x `edge` image occupies.
@@ -465,9 +486,10 @@ fn encode_levels(
             .ok_or_else(|| "KTX2 payload size overflows".to_string())?;
         level_bytes.push(bytes);
     }
-    if payload > MAX_PAYLOAD_BYTES {
+    if payload > format.payload_limit {
         return Err(format!(
-            "KTX2 payload is {payload} bytes (limit {MAX_PAYLOAD_BYTES})"
+            "KTX2 payload is {payload} bytes (limit {})",
+            format.payload_limit
         ));
     }
 
@@ -604,8 +626,8 @@ pub(crate) struct Ktx2Rgba16fRanges {
 
 /// Validates the same strict container contract as `read_rgba16f` while
 /// retaining offsets so an owned archive buffer can back every atlas page.
-pub(crate) fn read_rgba16f_ranges(bytes: &[u8]) -> Result<Ktx2Rgba16fRanges, String> {
-    let payload = read_payload(bytes, &TexelFormat::RGBA16F)?;
+pub(super) fn read_lightmap_ranges(bytes: &[u8]) -> Result<Ktx2Rgba16fRanges, String> {
+    let payload = read_payload(bytes, &TexelFormat::LIGHTMAP)?;
     Ok(Ktx2Rgba16fRanges {
         edge: payload.edge,
         layers: payload.layers,
@@ -751,9 +773,10 @@ fn read_payload(bytes: &[u8], format: &TexelFormat) -> Result<Payload, String> {
                 "KTX2 level {index} declares {length} bytes, expected {expected}"
             ));
         }
-        if *length > MAX_PAYLOAD_BYTES {
+        if *length > format.payload_limit {
             return Err(format!(
-                "KTX2 level {index} exceeds {MAX_PAYLOAD_BYTES} bytes"
+                "KTX2 level {index} exceeds {} bytes",
+                format.payload_limit
             ));
         }
         let start = usize::try_from(*offset)
@@ -772,7 +795,7 @@ fn read_payload(bytes: &[u8], format: &TexelFormat) -> Result<Payload, String> {
         aggregate = aggregate
             .checked_add(*length)
             .ok_or_else(|| "KTX2 aggregate payload size overflows".to_string())?;
-        if aggregate > MAX_PAYLOAD_BYTES {
+        if aggregate > format.payload_limit {
             return Err("KTX2 aggregate payload exceeds its byte limit".to_string());
         }
         let _ = bytes

@@ -1,7 +1,9 @@
 //! Reliable gameplay controls and replaceable poses on the active LAN link.
 
 use super::super::horde::{Intent as HordeIntent, Scene};
-use super::super::play::{ChatText, PeerPose, PeerVisit, Pose, RegroupGrant, Visit, VisitLinks};
+use super::super::play::{
+    ChatText, LinkWait, PeerPose, PeerVisit, Pose, RegroupGrant, Visit, VisitLinks,
+};
 use super::super::protocol::Invitation;
 use super::super::scene::{LevelScene, SceneUpdate};
 use super::super::shared_world::{Aim, Intent, WorldPacket};
@@ -9,7 +11,7 @@ use super::super::transport::PlayMessage;
 use super::super::wave::{Actor, Clock, Visits, Wave};
 use super::{Command, Connection, Control, EndReason, Role, SessionEvent, SourceMap, Worker};
 use std::collections::{BTreeSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -17,9 +19,6 @@ const HEARTBEAT: Duration = Duration::from_secs(2);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(12);
 const POSE_INTERVAL: Duration = Duration::from_millis(33);
 const WORLD_INTERVAL: Duration = Duration::from_millis(30);
-// Link metadata is prepared while the visit settles. A travel command waits
-// only this long for exact-revision metadata before the session fails clearly.
-const LINK_WAIT: Duration = HEARTBEAT;
 const DEFERRED_PLAY_FRAMES: usize = 32;
 
 const PEER_POSES: usize = 16;
@@ -199,13 +198,14 @@ struct LinkJob {
     member: String,
     epoch: u32,
     cancelled: Arc<AtomicBool>,
+    completed: Arc<AtomicUsize>,
     result: mpsc::Receiver<Result<VisitLinks, String>>,
 }
 
 struct DeferredPeerTravel {
     member: String,
     regroup: bool,
-    since: Instant,
+    wait: LinkWait,
     events: VecDeque<PlayMessage>,
 }
 
@@ -314,6 +314,8 @@ impl LinkJob {
     ) -> Result<Self, String> {
         let cancelled = Arc::new(AtomicBool::new(false));
         let worker_cancelled = Arc::clone(&cancelled);
+        let completed = Arc::new(AtomicUsize::new(0));
+        let progress = Arc::clone(&completed);
         let (send, result) = mpsc::sync_channel(1);
         let revision = package.revision.clone();
         let path = package.entry.path.clone();
@@ -327,6 +329,7 @@ impl LinkJob {
                 let prepared = (|| {
                     crate::engine::resources::checkpoint()?;
                     let mut links = revision.linked_members(&path, &worker_member)?;
+                    progress.store(1, Ordering::Relaxed);
                     links.sort_unstable();
                     links.dedup();
                     let mut verified = BTreeSet::new();
@@ -335,9 +338,12 @@ impl LinkJob {
                         if revision.inspect_related(&path, link).is_ok() {
                             let _inserted = verified.insert(link.clone());
                         }
+                        let _prior_links = progress.fetch_add(1, Ordering::Relaxed);
                     }
                     crate::engine::resources::checkpoint()?;
                     let members = revision.member_ids(&path)?.into_iter().collect();
+                    let _prior_steps = progress.fetch_add(1, Ordering::Relaxed);
+                    crate::engine::resources::checkpoint()?;
                     let title = revision
                         .related_title(&path, &worker_member)
                         .unwrap_or_else(|_| worker_member.clone());
@@ -359,6 +365,7 @@ impl LinkJob {
             member,
             epoch,
             cancelled,
+            completed,
             result,
         })
     }
@@ -388,7 +395,7 @@ struct ActiveGame<'a> {
     local_link_error: Option<(String, u32, String)>,
     peer_link_error: Option<(String, u32, String)>,
     link_jobs: Vec<LinkJob>,
-    pending_travel: Option<(Command, Instant)>,
+    pending_travel: Option<(Command, LinkWait)>,
     deferred_peer_travel: Option<DeferredPeerTravel>,
 }
 
@@ -571,8 +578,10 @@ impl ActiveGame<'_> {
                 if let Some(links) = self.current_links(LinkTarget::Local) {
                     self.send_travel(worker, connection, member, regroup, Some(&links))?;
                 } else {
-                    self.pending_travel =
-                        Some((Command::Travel { member, regroup }, Instant::now()));
+                    self.pending_travel = Some((
+                        Command::Travel { member, regroup },
+                        LinkWait::new(Instant::now()),
+                    ));
                 }
             } else {
                 self.send_command(worker, connection, command)?;
@@ -684,12 +693,20 @@ impl ActiveGame<'_> {
         .cloned()
     }
 
+    fn link_progress(&self, target: LinkTarget) -> Result<usize, String> {
+        self.link_jobs
+            .iter()
+            .find(|job| job.target == target)
+            .map(|job| job.completed.load(Ordering::Relaxed))
+            .ok_or_else(|| "Shared map link preparation is unavailable".into())
+    }
+
     fn advance_pending_travel(
         &mut self,
         worker: &Worker,
         connection: &mut Connection<'_>,
     ) -> Result<bool, String> {
-        let Some((command, since)) = self.pending_travel.take() else {
+        let Some((command, mut wait)) = self.pending_travel.take() else {
             return Ok(false);
         };
         let Command::Travel { member, regroup } = command else {
@@ -704,10 +721,10 @@ impl ActiveGame<'_> {
         {
             return Err(error.to_owned());
         }
-        if since.elapsed() >= LINK_WAIT {
-            return Err("The shared map links were not ready for this travel".into());
+        if wait.retry_due(Instant::now(), self.link_progress(LinkTarget::Local)?)? {
+            self.start_links(LinkTarget::Local)?;
         }
-        self.pending_travel = Some((Command::Travel { member, regroup }, since));
+        self.pending_travel = Some((Command::Travel { member, regroup }, wait));
         Ok(true)
     }
 
@@ -978,7 +995,7 @@ impl ActiveGame<'_> {
         self.deferred_peer_travel = Some(DeferredPeerTravel {
             member,
             regroup,
-            since: Instant::now(),
+            wait: LinkWait::new(Instant::now()),
             events: VecDeque::new(),
         });
         Ok(())
@@ -1033,7 +1050,6 @@ impl ActiveGame<'_> {
         };
         let member = deferred_state.member.clone();
         let regroup = deferred_state.regroup;
-        let since = deferred_state.since;
         if let Some(links) = self.current_links(LinkTarget::Peer) {
             let deferred = self
                 .deferred_peer_travel
@@ -1056,11 +1072,11 @@ impl ActiveGame<'_> {
                 ));
             }
         }
-        if since.elapsed() >= LINK_WAIT {
-            self.deferred_peer_travel = None;
-            return Err(
-                "The other player's map change timed out waiting for shared map links".into(),
-            );
+        let completed = self.link_progress(LinkTarget::Peer)?;
+        if let Some(deferred) = &mut self.deferred_peer_travel
+            && deferred.wait.retry_due(Instant::now(), completed)?
+        {
+            self.start_links(LinkTarget::Peer)?;
         }
         Ok(())
     }
@@ -1277,7 +1293,7 @@ impl ActiveGame<'_> {
             WorldPacket::State { epoch, frame }
                 if self.role == Role::Guest && epoch <= self.local.epoch() && frame.valid() =>
             {
-                if frame.is_snapshot_or_delta() {
+                if frame.is_bulk() {
                     self.world_bulk.accept()?;
                 } else {
                     self.world_controls.accept()?;

@@ -7,6 +7,34 @@ use crate::game::ui::{LocalGames, LocalHostStatus};
 use sdl3::keyboard::Mod;
 
 impl FrameLoop<'_> {
+    /// Shared simulation runs outside this traversal. Per-link callbacks are
+    /// synchronous, so no action can outlive its selected connection.
+    pub(super) fn for_each_link(&mut self, mut dispatch: impl FnMut(&mut Self)) {
+        self.game
+            .entities_mut()
+            .select_horde_peer(self.multiplayer.world.delivery.connection);
+        dispatch(self);
+        for index in 0..self.multiplayer.others.len() {
+            if self
+                .multiplayer
+                .others
+                .get(index)
+                .is_none_or(|link| link.session.is_none())
+            {
+                continue;
+            }
+            self.multiplayer.switch_link(index);
+            self.game
+                .entities_mut()
+                .select_horde_peer(self.multiplayer.world.delivery.connection);
+            dispatch(self);
+            self.multiplayer.switch_link(index);
+        }
+        self.game
+            .entities_mut()
+            .select_horde_peer(self.multiplayer.world.delivery.connection);
+    }
+
     pub(super) fn toggle_local_host(&mut self) {
         if self.is_local_guest() {
             self.stop_local_session(true);
@@ -55,15 +83,16 @@ impl FrameLoop<'_> {
 
     pub(super) fn stop_local_host(&mut self) {
         let was_hosting = self.multiplayer.host.take().is_some();
-        if self
-            .multiplayer
-            .session
-            .as_ref()
-            .is_some_and(|session| session.role() == Role::Host)
-        {
-            let graceful = self.multiplayer.presence.peer.is_some();
-            self.stop_local_session(graceful);
-        }
+        self.for_each_link(|app| {
+            if app
+                .multiplayer
+                .session
+                .as_ref()
+                .is_some_and(|session| session.role() == Role::Host)
+            {
+                app.stop_local_session(app.multiplayer.presence.peer.is_some());
+            }
+        });
         if was_hosting {
             self.shared_departed_guest();
             self.multiplayer.world.members.clear();
@@ -127,6 +156,7 @@ impl FrameLoop<'_> {
         };
         if let Err(error) = self.multiplayer.poll_host(
             now,
+            self.game.entities().has_horde(),
             source,
             &self.settings.multiplayer_name,
             self.settings.player_colour,
@@ -146,7 +176,11 @@ impl FrameLoop<'_> {
                 self.ui_state.set_status(message, true);
             }
         }
-        self.poll_join_session();
+        self.for_each_link(Self::poll_join_session);
+        self.multiplayer.prefer_resident();
+        self.game
+            .entities_mut()
+            .select_horde_peer(self.multiplayer.world.delivery.connection);
         self.refresh_local_games(now);
     }
 

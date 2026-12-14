@@ -135,17 +135,29 @@ pub struct EventRecord {
     pub(super) trigger_visit: Option<super::volumes::TriggerVisit>,
 }
 
+/// Only text can cross from an authored interaction to its remote initiator.
+#[derive(Debug)]
+pub(crate) struct PeerGuidance {
+    pub(crate) title: String,
+    pub(crate) lines: Vec<String>,
+}
+
 #[derive(Debug)]
 pub(super) struct Interaction {
     position: glam::Vec3,
     clicked: AtomicBool,
+    pub(super) peer: Option<std::sync::mpsc::SyncSender<PeerGuidance>>,
 }
 
 impl Interaction {
-    pub(super) const fn new(position: glam::Vec3) -> Self {
+    pub(super) const fn new(
+        position: glam::Vec3,
+        peer: Option<std::sync::mpsc::SyncSender<PeerGuidance>>,
+    ) -> Self {
         Self {
             position,
             clicked: AtomicBool::new(false),
+            peer,
         }
     }
 

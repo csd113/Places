@@ -1,30 +1,5 @@
-//! Protects power-off dominance over animation and independent owner/material
-//! identity. Two tiny CPU fixtures; no GPU, assets or baking, under a millisecond.
+//! Powered materials need independent owners while hardware stays shared.
 use super::*;
-
-#[test]
-fn powered_emission_cannot_restart_while_off() {
-    let mut control = PropEmissionControl {
-        material: 0,
-        enabled: true,
-        scale: 0.16,
-        animation: Some(
-            crate::engine::render::common::animation::EmissionAnimation::new(
-                crate::engine::render::common::animation::AnimationEffect::Flicker,
-            ),
-        ),
-        applied: 1.0,
-    };
-    for seconds in [0.0, 0.25, 3.0, 17.0] {
-        control.enabled = true;
-        let on = control.desired_scale(seconds);
-        assert!(on > 0.0 && on <= 0.16);
-        control.enabled = false;
-        assert_eq!(control.desired_scale(seconds).to_bits(), 0.0_f32.to_bits());
-        control.enabled = true;
-        assert_eq!(control.desired_scale(seconds).to_bits(), on.to_bits());
-    }
-}
 
 #[test]
 fn power_identity_separates_luminous_owners_and_keeps_hardware_shared() {

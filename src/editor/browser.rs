@@ -230,16 +230,20 @@ pub(super) struct Tile {
 
 impl Tile {
     fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
-        let image_width = height * (4.0 / 3.0);
+        // Keep the original target and paging geometry. Reserve a second
+        // caption line where a useful 4:3 preview still fits above it.
+        let extra = if height >= 25.0 { 8.0 } else { 0.0 };
+        let image_height = height - extra;
+        let image_width = image_height * (4.0 / 3.0);
         Self {
             bounds: [x, y, width, height + 11.0],
             image: [
                 (width - image_width).mul_add(0.5, x),
                 y + 1.0,
                 image_width,
-                height,
+                image_height,
             ],
-            caption: [x + 2.0, y + height + 3.0, width - 4.0, 7.0],
+            caption: [x + 2.0, y + image_height + 3.0, width - 4.0, 7.0 + extra],
         }
     }
 }
@@ -276,15 +280,21 @@ impl DockLayout {
     }
 
     pub fn tile(self, offset: usize) -> Tile {
-        let row = f32::from(u16::try_from(offset / 2).unwrap_or(0));
         let top = self.top + 26.0;
-        let height = if self.compact {
-            (210.0 - top).min(30.0)
-        } else {
-            27.0
-        };
-        let [x, y, width, _] = Self::pair(row.mul_add(height + 14.0, top), offset % 2 == 1);
-        Tile::new(x, y, width, height)
+        // The free escalator draft leaves space for just one paired row.
+        if self.compact && top + 38.0 > 222.0 {
+            let [x, y, width, _] = Self::pair(top, offset % 2 == 1);
+            return Tile::new(x, y, width, 210.0 - top);
+        }
+        // The same row bounds drive drawing, thumbnail placement and hits.
+        // Four rows fit above the asset details; Build keeps two rows.
+        let row = f32::from(u16::try_from(offset).unwrap_or(0));
+        let y = row.mul_add(20.0, top);
+        Tile {
+            bounds: [5.0, y, 94.0, 18.0],
+            image: [7.0, y + 1.5, 20.0, 15.0],
+            caption: [29.0, y + 1.5, 68.0, 15.0],
+        }
     }
 
     pub const fn filter(self) -> [f32; 4] {
