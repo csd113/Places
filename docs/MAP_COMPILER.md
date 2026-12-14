@@ -142,7 +142,9 @@ Maps with `doors[].horde_price`, alternating Horde waves or a configured
 `game_mode.zombie_horde.round_delay_seconds` require
 `zombie-horde-progression-v1`. The compiler and loader resolve the
 [room access order](ENGINE.md#zombie-horde-progression) from the same
-door geometry and validated window landings. Project recovery checks
+door geometry and validated window landings. Every installed plank must
+be within striking distance from the exterior approach, including planks
+above the crouched crossing path. Project recovery checks
 door identities and prices against the editable source. A Horde build also
 requires the mannequin's `mannequin_window_motion.glb` supplement, which
 must match the installed rig and supply the non-looping window clip.

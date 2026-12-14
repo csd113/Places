@@ -176,7 +176,10 @@ a separate wave timer. While guests are connected, purchasing a door
 continues its motion even if the host is down or has opened the pause
 menu. A living host continues to recover health during that menu.
 
-Each client samples the window climb at the host's phase. A fallen actor
+The host releases one installed board per successful strike. Guests receive
+each board's attachment state and loose pose. The climb can start only when
+the entry has no attached boards. Each client samples the window climb at
+the host's phase. A fallen actor
 keeps its identity and receives a physical pose from the host. If joint
 data exceeds the 96 KiB Horde frame budget, the host first sends rigid
 downed poses for zombie bodies, then for robot bodies if needed. Neither

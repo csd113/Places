@@ -5,10 +5,7 @@ use super::{
 use crate::engine::{
     entities::EntityWorld,
     health::{HealthAction, HealthTarget},
-    level::{
-        LevelDef, WallAxis,
-        zombie_horde::{BoardPose, Passage},
-    },
+    level::{LevelDef, WallAxis, zombie_horde::BoardPose},
     physics::{BodyMotion, FIXED_STEP, ItemPose, ItemWorld, PhysicsDef, PlayerContext, ShapeDef},
     render::MAX_CHARACTERS,
 };
@@ -154,12 +151,7 @@ fn release_retries_and_reset_restores_the_same_carryable_slot() -> Result<(), St
     let barricades = Barricades {
         entries: [("entry".into(), vec![lower, upper])].into(),
     };
-    let passage = Passage {
-        approach: Vec3::new(0.0, 0.0, -0.5),
-        crossing_y: 0.4,
-        landing: Vec3::new(0.0, 0.0, 0.5),
-    };
-    let clearance = |items: &ItemWorld| barricades.clearance(items, "entry", passage);
+    let clearance = |items: &ItemWorld| barricades.clearance(items, "entry");
     let eye = Vec3::new(0.0, 1.0, 1.1);
     assert_eq!(clearance(&world), Clearance::Blocked { slot: 0 });
     assert_eq!(world.nearest_pickup(eye, Vec3::NEG_Z), None);
@@ -176,7 +168,7 @@ fn release_retries_and_reset_restores_the_same_carryable_slot() -> Result<(), St
 
     assert_eq!(barricades.release(&mut world, "entry", 0), Some(lower.key));
     assert_eq!(barricades.release(&mut world, "entry", 0), None);
-    assert_eq!(clearance(&world), Clearance::Clear);
+    assert_eq!(clearance(&world), Clearance::Blocked { slot: 1 });
     assert_eq!(world.body_motion(upper.key), Some(BodyMotion::Fixed));
     let player = PlayerContext {
         half: 0.3,
@@ -201,7 +193,7 @@ fn release_retries_and_reset_restores_the_same_carryable_slot() -> Result<(), St
     obstruct(&mut world)?;
     assert!(world.reset_mounted_items().is_err());
     assert_eq!(world.held(), Some(lower.key));
-    assert_eq!(clearance(&world), Clearance::Clear);
+    assert_eq!(clearance(&world), Clearance::Blocked { slot: 1 });
     assert!(world.remove(obstruction));
     world.reset_mounted_items()?;
     assert_eq!(world.held(), None);

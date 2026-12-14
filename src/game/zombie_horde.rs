@@ -14,7 +14,7 @@ use crate::engine::{
     },
     level::{
         LevelDef,
-        zombie_horde::{self, BOARD_MODEL, MountedBoard, Passage, Reward},
+        zombie_horde::{self, BOARD_MODEL, MountedBoard, Reward},
     },
     physics::{ItemWorld, PICKUP_REACH, PlayerContext},
     props::PropAssets,
@@ -113,17 +113,15 @@ impl Barricades {
             .map_err(|key| format!("Renderer refused Zombie Horde barricade board {key}"))
     }
 
-    /// Checks the installed slots in sill-to-head order for an approved passage
-    /// belonging to the specified window. Loose boards are ordinary live items.
+    /// Every installed slot guards its entry, even above the crouched sweep.
+    /// Loose planks remain ordinary physics items until reinstalled.
     #[must_use]
-    pub(crate) fn clearance(&self, world: &ItemWorld, entry: &str, passage: Passage) -> Clearance {
+    pub(crate) fn clearance(&self, world: &ItemWorld, entry: &str) -> Clearance {
         let Some(boards) = self.entries.get(entry) else {
             return Clearance::UnknownEntry;
         };
         for (slot, board) in boards.iter().enumerate() {
-            if world.mounted_item_installed(board.key)
-                && passage.hits_board(board.installed_pose.bounds())
-            {
+            if world.mounted_item_installed(board.key) {
                 return Clearance::Blocked { slot };
             }
         }
@@ -150,7 +148,12 @@ impl Barricades {
             return None;
         }
         let key = world.held_mounted_item()?;
-        let board = self.boards().find(|board| board.key == key)?;
+        let (entry, board) = self.entries.iter().find_map(|(entry, boards)| {
+            boards
+                .iter()
+                .find(|board| board.key == key)
+                .map(|board| (entry, board))
+        })?;
         let view = player.view.try_normalize()?;
         let bounds = board.installed_pose.bounds();
         let distance = ray_aabb_entry(player.eye, view, bounds.min, bounds.max)
@@ -160,7 +163,7 @@ impl Barricades {
         }
         let state = if !board.on_interior_side(player.eye) || !board.on_interior_side(player.feet) {
             RepairState::Outside
-        } else if entities.committed_horde_clamber_conflicts(bounds) {
+        } else if entities.committed_horde_clamber_conflicts(entry, bounds) {
             RepairState::Clamber
         } else if humanoid_overlaps_mount(entities, bounds)
             || !world.held_mount_clear(key, player.eye, view, distance)
@@ -494,8 +497,8 @@ pub(super) struct LiveEntryBoards<'a> {
 }
 
 impl EntryBoards for LiveEntryBoards<'_> {
-    fn clearance(&self, entry: &str, passage: Passage) -> Clearance {
-        self.barricades.clearance(self.items, entry, passage)
+    fn clearance(&self, entry: &str) -> Clearance {
+        self.barricades.clearance(self.items, entry)
     }
 
     fn release(&mut self, entry: &str, slot: usize) -> Option<u64> {
