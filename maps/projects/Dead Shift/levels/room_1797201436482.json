@@ -3091,7 +3091,7 @@
     "zombie_horde": {
       "alternating_waves": true,
       "initial_health_hp": 4,
-      "round_delay_seconds": 20,
+      "round_delay_seconds": 15,
       "speed_cap_mps": 2,
       "zombies_per_round": 8
     }
