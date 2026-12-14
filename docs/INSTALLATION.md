@@ -37,6 +37,11 @@ For 0.14.0 hosted builds, `Places-0.14.0-macOS-arm64.zip` contains only
 want the executable folder. Neither download needs the other. Both include the
 editor, compiler, runtime, and menu. Windows keeps the same portable layout.
 Use the hosted build manifest and its checksums for the archive you downloaded.
+Hosted runners use native editor exports of `maps/projects/menu`.
+The Mac build takes `assets/shared/menu/scene.bin` and Windows takes
+`release/menu-Windows.bin`. Refresh both with matching all-feature release
+tools and unmodified Git line endings when preparation inputs change. Each
+packager checks the staged menu with `validate` and `verify --require-current`.
 Keep the assets and executables from the same download together. Older
 applications do not read the new packed asset storage.
 The local packager still stages both Mac layouts for development and supports
