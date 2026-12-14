@@ -99,7 +99,6 @@ enum Action {
         name: String,
     },
     WaitIdle,
-    WaitPlay,
     /// Waits for private nonfinal preparation, then requires an embedded session.
     WaitTest,
     /// Sends the same loss-of-focus event the native window receives.
@@ -154,10 +153,7 @@ impl Verification {
             if let Some(job) = &mut app.compile {
                 job.cancel();
             }
-            if let Some(job) = &mut app.play {
-                job.stop();
-            }
-            if app.compile.is_none() && app.play.is_none() {
+            if app.compile.is_none() {
                 return Err(self
                     .failure
                     .take()
@@ -172,7 +168,6 @@ impl Verification {
             return Ok(());
         }
         if (matches!(step.action, Action::WaitIdle) && busy(app))
-            || (matches!(step.action, Action::WaitPlay) && app.compile.is_some())
             || (matches!(step.action, Action::WaitTest) && app.runtime_preparing())
         {
             let began = self.waiting.get_or_insert_with(Instant::now);
@@ -286,11 +281,6 @@ impl Verification {
                     return Err(format!("Embedded test did not start: {}", app.status));
                 }
             }
-            Action::WaitPlay => {
-                if app.play.is_none() {
-                    return Err(format!("Play did not start: {}", app.status));
-                }
-            }
             Action::WaitIdle => {
                 if let Some(error) = app.viewport.status() {
                     return Err(error.into());
@@ -338,7 +328,7 @@ impl Verification {
             "step": self.next, "document": app.document.as_ref().map(super::Document::raw),
             "dirty": app.document.as_ref().is_some_and(super::Document::is_dirty),
             "selected": app.selected.map(|selected| format!("{selected:?}")),
-            "status": app.visible_status(), "compile": app.compile.is_some(), "play": app.play.is_some(),
+            "status": app.visible_status(), "compile": app.compile.is_some(),
             "compile_feedback": app.compile.as_ref().map(|job| serde_json::json!({
                 "scope":job.scope(), "cancelling":job.cancelling(), "progress":job.progress()
             })),
@@ -389,7 +379,6 @@ impl Verification {
             ("test_player_health", serde_json::json!(app.viewport.runtime_health().map(|(health, _)| health))),
             ("camera_eye",serde_json::json!(app.viewport.play_camera().ok().map(|pose|pose.eye.to_array()))),
             ("play_floor_pick",serde_json::json!(app.play_floor_pick)),
-            ("pending_play",serde_json::json!(app.pending_play.as_ref().map(|intent|serde_json::json!({"level":intent.level,"root":intent.root,"pose":intent.pose.map(crate::game::play_spawn::Pose::encode)})))),
             ("can_undo",serde_json::json!(app.document.as_ref().is_some_and(super::Document::can_undo))),
             ("can_redo",serde_json::json!(app.document.as_ref().is_some_and(super::Document::can_redo))),
             (
@@ -473,7 +462,6 @@ fn scripted_key(
 
 const fn busy(app: &App) -> bool {
     app.compile.is_some()
-        || app.play.is_some()
         || app.viewport.is_preparing()
         || app.runtime_preparing()
         || app.bakes.busy()
@@ -536,7 +524,6 @@ fn validate(action: &Action) -> Result<(), String> {
         }
         Action::RespawnSpeech { modal: _ }
         | Action::WaitIdle
-        | Action::WaitPlay
         | Action::WaitTest
         | Action::FocusLost
         | Action::Focus

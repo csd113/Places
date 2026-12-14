@@ -302,6 +302,14 @@ pub(super) fn rect(vertices: &mut Vec<Vertex>, bounds: [f32; 4], color: [f32; 4]
     quad(vertices, bounds, color, get_white_uv());
 }
 
+pub(super) fn dim_window(app: &App, vertices: &mut Vec<Vertex>, opacity: f32) {
+    rect(
+        vertices,
+        app.viewport.layout().modal_backdrop(),
+        [0.0, 0.0, 0.0, opacity],
+    );
+}
+
 pub(super) fn text(
     vertices: &mut Vec<Vertex>,
     value: &str,

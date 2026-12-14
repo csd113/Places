@@ -15,6 +15,7 @@ use crate::engine::loader::{LevelEntry, LevelSourceType, LoadedLevel, PropCatalo
 use crate::engine::materials::{TextureCache, resolve_materials};
 use crate::engine::props::PropAssets;
 use crate::engine::render::{CharacterScene, LevelBuild};
+use crate::engine::resources::DecodeBudget;
 
 pub(super) struct PreparedPreview {
     pub test: Option<crate::editor::test_prepare::PreparedTest>,
@@ -28,14 +29,19 @@ pub(super) struct PreparedPreview {
     pub characters: CharacterScene,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Preview {
+    Edit { environment: bool },
+    LocalLighting([f32; 4]),
+    Test,
+}
+
 struct Request {
     generation: u64,
     level: LevelDef,
-    environment: bool,
-    scope: Option<[f32; 4]>,
-    test: bool,
+    preview: Preview,
     progress: Arc<Progress>,
-    budget: Arc<crate::engine::resources::DecodeBudget>,
+    budget: Arc<DecodeBudget>,
     queued: std::time::Instant,
 }
 
@@ -52,19 +58,11 @@ pub(super) struct PreviewWorker {
     generation: u64,
     accepted_responses: usize,
     stale_responses: usize,
-    pending: Option<Pending>,
+    pending: Option<Request>,
     pub progress: Arc<Progress>,
-    budget: Option<Arc<crate::engine::resources::DecodeBudget>>,
+    budget: Option<Arc<DecodeBudget>>,
     active: Option<u64>,
     error: Option<String>,
-}
-
-struct Pending {
-    level: LevelDef,
-    environment: bool,
-    scope: Option<[f32; 4]>,
-    test: bool,
-    queued: std::time::Instant,
 }
 
 impl PreviewWorker {
@@ -79,32 +77,25 @@ impl PreviewWorker {
                 let mut textures = TextureCache::default();
                 let mut reuse = reuse::Reuse::default();
                 while let Ok(Some(request)) = request_rx.recv() {
-                    let subscription = if request.scope.is_some() || request.test {
-                        let reporter: Arc<dyn crate::engine::progress::Reporter> =
-                            request.progress.clone();
-                        crate::engine::progress::subscribe(reporter).map(Some)
-                    } else {
-                        Ok(None)
-                    };
+                    let subscription =
+                        if matches!(request.preview, Preview::LocalLighting(_) | Preview::Test) {
+                            let reporter: Arc<dyn crate::engine::progress::Reporter> =
+                                request.progress.clone();
+                            crate::engine::progress::subscribe(reporter).map(Some)
+                        } else {
+                            Ok(None)
+                        };
                     let _decode_scope =
                         crate::engine::resources::enter(Some(Arc::clone(&request.budget)));
                     let queue_wait_ms = request.queued.elapsed().as_secs_f64() * 1_000.0_f64;
                     let mut result = match subscription.as_ref() {
-                        Ok(_) if request.test => prepare_test(
-                            request.level,
-                            &catalog,
-                            &mut assets,
-                            &mut textures,
-                            &mut reuse,
-                        ),
                         Ok(_) => prepare(
                             request.level,
-                            request.environment,
+                            request.preview,
                             &catalog,
                             &mut assets,
                             &mut textures,
                             &mut reuse,
-                            request.scope,
                         ),
                         Err(error) => Err(format!("Cannot start local preview feedback: {error}")),
                     };
@@ -144,38 +135,22 @@ impl PreviewWorker {
         })
     }
 
-    pub fn request(&mut self, level: LevelDef, environment: bool) {
-        self.enqueue(level, environment, None, false);
-    }
-
-    pub fn request_scoped(&mut self, level: &LevelDef, environment: bool, scope: Option<[f32; 4]>) {
-        self.enqueue(level.clone(), environment, scope, false);
-    }
-
-    /// Prepares the full private authored snapshot on the existing worker.
-    /// Quick tests never inherit editor isolation or local-lighting scope.
-    pub fn request_test(&mut self, level: &LevelDef) {
-        self.enqueue(level.clone(), true, None, true);
-    }
-
-    fn enqueue(&mut self, level: LevelDef, environment: bool, scope: Option<[f32; 4]>, test: bool) {
+    pub fn request(&mut self, level: LevelDef, preview: Preview) {
         if let Some(budget) = self.budget.take() {
             budget
                 .cancelled
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        self.budget = Some(crate::engine::resources::DecodeBudget::new(Arc::new(
-            std::sync::atomic::AtomicBool::new(false),
-        )));
+        let budget = DecodeBudget::new(Arc::default());
         self.generation = self.generation.wrapping_add(1);
-        self.progress = Arc::new(Progress::new(
-            self.budget.as_ref().map(|b| Arc::clone(&b.cancelled)),
-        ));
-        self.pending = Some(Pending {
+        self.progress = Arc::new(Progress::new(Arc::clone(&budget.cancelled)));
+        self.budget = Some(Arc::clone(&budget));
+        self.pending = Some(Request {
+            generation: self.generation,
             level,
-            environment,
-            scope,
-            test,
+            preview,
+            progress: Arc::clone(&self.progress),
+            budget,
             queued: std::time::Instant::now(),
         });
         self.error = None;
@@ -231,27 +206,7 @@ impl PreviewWorker {
         if self.active.is_none()
             && let Some(pending) = self.pending.take()
         {
-            if self
-                .request
-                .send(Some(Request {
-                    generation: self.generation,
-                    level: pending.level,
-                    environment: pending.environment,
-                    scope: pending.scope,
-                    test: pending.test,
-                    progress: Arc::clone(&self.progress),
-                    queued: pending.queued,
-                    budget: self.budget.as_ref().map_or_else(
-                        || {
-                            crate::engine::resources::DecodeBudget::new(Arc::new(
-                                std::sync::atomic::AtomicBool::new(false),
-                            ))
-                        },
-                        Arc::clone,
-                    ),
-                }))
-                .is_ok()
-            {
+            if self.request.send(Some(pending)).is_ok() {
                 self.active = Some(self.generation);
             } else {
                 self.error = Some("Scene preview worker stopped".to_string());
@@ -285,11 +240,7 @@ impl PreviewWorker {
 
 impl Drop for PreviewWorker {
     fn drop(&mut self) {
-        if let Some(budget) = &self.budget {
-            budget
-                .cancelled
-                .store(true, std::sync::atomic::Ordering::Relaxed);
-        }
+        self.cancel();
         // At most one CPU request is active. No GPU work or child process is
         // owned by this worker; joining releases its decoded asset cache.
         if self.request.send(None).is_err() {
@@ -341,13 +292,17 @@ fn prepare_test(
 
 fn prepare(
     mut level: LevelDef,
-    environment: bool,
+    preview: Preview,
     catalog: &PropCatalog,
     assets: &mut PropAssets,
     textures: &mut TextureCache,
     reuse: &mut reuse::Reuse,
-    scope: Option<[f32; 4]>,
 ) -> Result<PreparedPreview, String> {
+    let (environment, scope) = match preview {
+        Preview::Edit { environment } => (environment, None),
+        Preview::LocalLighting(scope) => (true, Some(scope)),
+        Preview::Test => return prepare_test(level, catalog, assets, textures, reuse),
+    };
     // The edit viewport has no item simulation. Draw movable props at their
     // authored pose in this private snapshot, outside local light bakes.
     level.tools.pistol = false;
@@ -553,12 +508,11 @@ pub(in crate::editor) fn profile(level: &LevelDef) -> Result<Vec<serde_json::Val
         let started = Instant::now();
         let preview = prepare(
             level.clone(),
-            environment,
+            Preview::Edit { environment },
             &catalog_props,
             &mut assets,
             &mut textures,
             &mut reuse,
-            None,
         )?;
         let ms = started.elapsed().as_secs_f64() * 1_000.0_f64;
         let mut mesh = Sha256::new();

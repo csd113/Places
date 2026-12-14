@@ -278,6 +278,14 @@ fn responsive_layout_keeps_hits_in_sync_with_logical_and_retina_coordinates() ->
             let logical = (u32::from(width), u32::from(height));
             for content_scale in [1.0_f32, 1.25, 1.5, 2.0] {
                 let layout = Layout::new(drawable, logical, content_scale);
+                let [x, y, shade_width, shade_height] = layout.rect(layout.modal_backdrop(), true);
+                assert!(
+                    [x, y, x + shade_width, y + shade_height]
+                        .into_iter()
+                        .zip(layout.bounds)
+                        .all(|(edge, bound)| close(edge, bound)),
+                    "dimming must cover the whole window even when the dialog is centered"
+                );
                 for modal in [false, true] {
                     // A Cancel control formerly crossed a piecewise bottom anchor.
                     // Rendering its far corner and scaling its hit must stay affine.

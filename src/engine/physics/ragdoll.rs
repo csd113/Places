@@ -3,7 +3,7 @@
 use glam::{Mat4, Quat, Vec3};
 use rapier3d::prelude::{
     GenericJointBuilder, Group, InteractionGroups, InteractionTestMode, JointAxesMask, JointAxis,
-    RigidBodyBuilder, RigidBodyHandle,
+    RigidBodyBuilder, RigidBodyHandle, SpringCoefficients,
 };
 use serde::Serialize;
 use std::ops::Mul;
@@ -176,12 +176,7 @@ fn install_bodies(
                 .to_scaled_axis(),
             inverse_delta,
         );
-        let shape_scale = if profile.mannequin {
-            Vec3::splat(scale.x)
-        } else {
-            bone_scale
-        };
-        let collider = segment.shape.collider(shape_scale);
+        let collider = profile.collider(segment, bone_scale, scale.x);
         let (body, _) = runtime.world.insert(
             RigidBodyBuilder::dynamic()
                 .pose(pose(position, rotation))
@@ -195,7 +190,6 @@ fn install_bodies(
                 .additional_solver_iterations(8)
                 .can_sleep(true),
             collider
-                .mass(segment.mass * scale.x.powi(3))
                 .friction(0.65)
                 .restitution(0.0)
                 .contact_skin(0.001 * contact_scale)
@@ -253,13 +247,18 @@ fn install_joints(
             .local_frame2(pose(Vec3::ZERO, Quat::IDENTITY))
             .contacts_enabled(false)
             // Damped compliance stops limit rows feeding repeated contact corrections.
-            .softness(profile.joint_response);
+            .softness(SpringCoefficients::new(120.0, 4.0));
         for ((axis, [min, max]), angle) in [JointAxis::AngX, JointAxis::AngY, JointAxis::AngZ]
             .into_iter()
             .zip(segment.limits)
             .zip(initial_angles)
         {
             joint = joint.limits(axis, [min.min(angle - 0.05), max.max(angle + 0.05)]);
+            if !profile.mannequin {
+                // Dampen relative rotation at fitted joints without pulling
+                // limbs toward a target pose or forcing the body to sleep.
+                joint = joint.motor_velocity(axis, 0.0, 32.0);
+            }
         }
         let _joint = runtime
             .world

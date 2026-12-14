@@ -1,7 +1,7 @@
 //! Script buffers share project conflict checks and atomic publication. Invalid
 //! source may be saved for later editing; Check/Build requires valid Luau.
 
-use super::{Document, SaveProgress, persistence};
+use super::{Document, LevelDef, SaveProgress, persistence};
 use crate::engine::project::{ProjectPath, read_bounded_file};
 use crate::engine::scripting::{MAX_SOURCE_BYTES, ScriptSource};
 use std::fs;
@@ -214,9 +214,8 @@ impl Document {
         true
     }
 
-    /// # Errors
-    /// Checks all selected source buffers and named action exports in a bounded VM.
-    pub fn check_scripts(&self) -> Result<(), String> {
+    /// Script checks and Test Map must see the same unsaved scene and buffers.
+    pub(in crate::editor) fn level_with_scripts(&self) -> Result<LevelDef, String> {
         let mut level = self.level().clone();
         self.project.attach_scripts(&mut level)?;
         for source in &mut level.script_sources {
@@ -224,7 +223,13 @@ impl Document {
                 text.clone_into(&mut source.source);
             }
         }
-        crate::engine::scripting::check_level(&level)
+        Ok(level)
+    }
+
+    /// # Errors
+    /// Checks all selected source buffers and named action exports in a bounded VM.
+    pub fn check_scripts(&self) -> Result<(), String> {
+        crate::engine::scripting::check_level(&self.level_with_scripts()?)
     }
 
     /// # Errors

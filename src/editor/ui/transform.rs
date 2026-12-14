@@ -6,16 +6,16 @@ use crate::editor::transform::{Draft, Error};
 use crate::engine::render::Vertex;
 
 pub(in crate::editor) fn draw(
+    app: &crate::editor::App,
     draft: &Draft,
     v: &mut Vec<Vertex>,
     hits: &mut Vec<Hit>,
-    focused: Option<Action>,
 ) {
     if draft.preview {
         draw_preview(v, hits);
         return;
     }
-    rect(v, [0.0, 0.0, 480.0, 272.0], [0.0, 0.0, 0.0, 0.6]);
+    super::dim_window(app, v, 0.6);
     rect(v, [116.0, 49.0, 354.0, 184.0], super::PANEL);
     text(v, "COMPLETE TRANSFORM", 126.0, 58.0, ACCENT, 75);
     let mut field_detail = None;
@@ -62,7 +62,8 @@ pub(in crate::editor) fn draw(
         );
         let value = draft.fields.get(index).map_or("", String::as_str);
         if draft.active == Some(index)
-            || (draft.active.is_none() && focused == Some(Action::TransformField(index)))
+            || (draft.active.is_none()
+                && app.focused_action() == Some(Action::TransformField(index)))
         {
             field_detail = Some((field_label, value));
         }

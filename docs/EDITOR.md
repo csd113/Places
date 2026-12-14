@@ -1,21 +1,21 @@
 # Places Editor
 
-The editor is the native authoring application. It opens an editable project,
-lets you change the map and its gameplay settings, validates and saves the raw
-JSON, and can build the compiled package used by the game. It is not a level
-viewer with a separate file format: the source you edit is the same level schema
-the compiler and game understand.
+Open `maps/projects/ragdoll-lab` in a source checkout. Try **Test Map** to walk
+around, then follow the [build and play walkthrough](ARCHITECTURE.md#one-walk-through-the-whole-system)
+to try the mannequin interaction in the player.
 
-A concrete example: open `maps/projects/movement-gym`, change a room or its
-**Map settings**, press **Save**, then **Build Map**. The editor writes the
-level JSON, invokes `places-map-compiler`, and leaves a `.placesmap` beside the
-source. **Play** imports that package into an isolated player profile and starts
-the real game, so the check uses the same package a player would receive.
+| To do this | Choose |
+| --- | --- |
+| Walk through unsaved changes with approximate lighting | **Test Map** |
+| Start at the camera or a floor you select | [**Play Here**](#spawn-and-test-here) |
+| Save the editable source | **Save Map** |
+| Save and compile the selected level for the player | **Build Map** |
+| Include all levels and their editable sources | **Project/Export → Export complete project** |
 
 ## What belongs to the editor
 
 The editor owns documents, undo history, selection, panels, numeric input,
-preview jobs and the lifetimes of the compiler and player processes. It reuses
+preview jobs, the embedded test session and the compiler process. It reuses
 the engine scene, validation and renderer, and it reuses shared Map Compiler
 preparation for previews and Quick Test. Final package publication goes through
 the compiler executable, not a second writer.
@@ -32,7 +32,7 @@ the game's frame loop.
 
 ## Saving and building
 
-**Save** validates the selected raw document, checks source and manifest
+**Save Map** validates the selected raw document, checks source and manifest
 conflicts, and replaces the file atomically. `places.project.json` remains the
 project map; level files remain ordinary level JSON. A save never silently
 rewrites the manifest.
@@ -47,17 +47,16 @@ places-map-compiler build <project> --level <id> --out <sibling.placesmap> \
 The editor owns a single build job slot and shows compiler progress and results.
 A failed publication leaves the previous package intact.
 
-**Play** uses the stable import boundary:
+If your GPU lacks ray-query support, turn off **Use GPU for lighting bakes**
+under **Project/Export → Bake status / reuse** to bake on the CPU.
+After a successful build, choose **Open Map Folder**. In the standalone player,
+select **Explore → Import file** and open the resulting `.placesmap`.
+Check final lighting and [LAN play](GAME.md#lan-play) there.
 
-```sh
-places --import <package>
-PLACES_LEVEL=<id> places
-```
-
-It runs in a cache profile isolated from the user's normal installed maps and
-settings. Quick Test is different: it prepares a private, unbaked snapshot in
-the editor window, uses engine preparation and the shared renderer, and never
-writes a package or the user's profile.
+**Test Map** and **Play Here** use the same snapshot as the script checker,
+including unsaved script buffers. The [preview worker](../src/editor/viewport/preview.rs)
+prepares this snapshot without a package or a player profile. Press **Esc**
+to discard the simulation and return to your edits.
 
 ## Map presentation locks
 
@@ -128,12 +127,15 @@ inside the editor. Keep `places-map-compiler` beside it for final builds and use
 /path/to/places-editor /path/to/project
 /path/to/places-editor --new /existing/parent/my-room
 /path/to/places-editor /path/to/project --level entry \
-  --compiler /path/to/places-map-compiler --game /path/to/places
+  --compiler /path/to/places-map-compiler
 ```
 
 All tools share installation/user-path resolution and preserve the launch
-directory. `--asset-root`, `PLACES_ASSET_ROOT`, `PLACES_COMPILER`, and
-`PLACES_GAME` support explicit installations. Compiler/game paths are independent.
+directory. Use `--asset-root` or `PLACES_ASSET_ROOT` for assets and
+`--compiler` or `PLACES_COMPILER` for the compiler. The standalone
+`PlayJob` API supports a separate player path (`--game` or `PLACES_GAME`).
+The embedded test does not launch that executable.
+
 **New Map** (Cmd/Ctrl N) asks for a name, then a parent folder. The editor
 shows the stable ID before you choose the folder. For example, **North Hall**
 creates a new `north_hall` folder with `levels/north_hall.json` and keeps
@@ -377,7 +379,7 @@ native creature's movement, routes or behavior.
 and current unsaved script buffers. It stays in the same native editor window,
 uses the shared player movement, collision, doors, item physics, triggers,
 navigation and script VM, and never runs the game executable, saves source,
-exports a package or solves a lightmap. Here offers the current camera
+exports a package or solves a lightmap. **Play Here** offers the current camera
 (Cmd/Ctrl Shift P) or a visible floor pick; both validate standing height and
 body clearance without changing the authored spawn. Authored spawn testing
 also refuses an obstructed spawn instead of silently moving it.
@@ -389,9 +391,9 @@ Preparation uses the existing single cancellable preview worker and reports its
 stage; Cancel returns safely while obsolete responses are rejected. The scene,
 selection, editor camera and undo history remain authoring state.
 
-Quick lighting is explicitly approximate, including on Full-required levels:
-use Build Map to check final indirect light, shadows, reflections and circuit
-illumination. Local lighting preview is a separate optional visual tool and does
+Quick lighting is approximate, including on levels that require Full lighting.
+Use **Build Map** and open the result in the player to check indirect light,
+shadows, reflections and circuit illumination. Local lighting preview is a separate optional visual tool and does
 not run gameplay. Build Map and complete export explicitly prepare Static and Full variants
 and keep all production validation and output-currency requirements.
 
@@ -427,7 +429,10 @@ never map assets.
 `--verify-script /absolute/script.json` runs an explicit bounded native acceptance
 sequence through the ordinary editor event handlers, with actual framebuffer
 captures and document/state checkpoints. This permits repeatable native checks
-and is inactive during normal editing.
+and is inactive during normal editing. Use `wait_test` to require a running
+embedded test. Checkpoints expose `runtime.active` and `runtime.preparing`.
+Scripts written for the retired external launch must replace `wait_play`,
+`play` and `pending_play` with these embedded test checks.
 
 For an explicit CPU authoring comparison, run
 `places-editor --debug document-session /absolute/isolated-project LEVEL_ID`.
@@ -454,8 +459,9 @@ viewport. Choose a fixture in Lighting and use **Place**. New Room reuses the ad
 accept its room-height defaults, then the gold edge handles stretch it in place.
 Build Map stays in the top bar. Tools opens scripts and navigation; Exact transform opens precise property sheets.
 
-**Add Wall**: click the start on a room floor, move the pointer to preview, then
-click the end. The segment follows X or Z and defaults to 0.20m thickness and the
+New maps start with an open floor, ceiling and light. Choose **Wall**, click
+the start on the floor, move the pointer to preview, then click the end.
+The segment follows X or Z and defaults to 0.20m thickness and the
 room's ceiling profile. Snap uses the toolbar step and nearby wall endpoints.
 When the segment follows a room floor edge, the intended wall face is placed
 flush with that edge and the authored thickness stays inside the room; a line
@@ -757,8 +763,8 @@ system. Pickup, mass and solidity remain contextual controls. Movable items load
 frozen and wake when interacted with or activated by a trigger; enabling physics
 assigns a reusable activation group when needed. Entity `Behavior >` configures
 the existing shared idle/wander/follow/flee components and navigation agent.
-Movement uses the compiler's navigation bake; choose Play to check paths and
-collisions. No behavior is embedded in the editor or tied to a specific model.
+Use **Test Map** to check paths and collisions. Check the compiled navigation
+in the standalone player after building.
 
 Doors use hinge coordinates, width/height/thickness and closed-leaf yaw. Place a
 leaf in an existing wall opening; creation defaults closed with an E interaction
@@ -794,8 +800,8 @@ Regional fog fills a bounding box; ground fog independently fades upward from
 its authored base. Transform sets their footprint and height. Configure sets
 extinction density, colour and horizontal edge softness. `Preview: Lighting`
 uses authored vertex illumination and atmosphere in the editor cutaway;
-`Preview: Inspect` uses neutral inspection lighting. Play shows the compiled
-lighting and full ceiling. Fog and trigger guides never enter runtime geometry.
+`Preview: Inspect` uses neutral inspection lighting. Open the built map
+in the player to see the compiled lighting and full ceiling. Fog and trigger guides never enter runtime geometry.
 
 Explicit mounting supports flat ceilings, axis-aligned solid wall faces and
 continuous floors/ramps. A gabled/open ceiling, incompatible fixture family or
@@ -812,8 +818,8 @@ retains conservative transformed envelopes.
 Check and inspect bounded Diagnostics in one focused sheet. Select a trigger,
 choose Actions / Script handler, open a module and Link handler. Enter/exit,
 once, cooldown, actor filters and ordinary action removal remain the trigger
-controls. Build+Play snapshots each map’s scripts into the complete project; replay/reset recreates
-VM state. No external editor is required. See [the API, limits and lifecycle](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/SCRIPTING.md)
+controls. **Test Map** includes unsaved scripts. Each new test starts with fresh
+script state. **Export complete project** includes scripts for every map. See [the API, limits and lifecycle](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/SCRIPTING.md)
 and [the native stage 6 evidence](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/reports/release-0.12.0.md#editor-0120-task6).
 
 ## Complete projects and source recovery (stage 7)
@@ -1120,11 +1126,9 @@ unlinked. Pending visual drafts survive closing the panel and mode switches;
 a scene revision mismatch requires explicit Reload before applying. Save/close
 pending form edits by applying them, or explicitly Reload to discard them.
 
-`Inspect last Play` displays the real player's latest AI/navigation snapshot,
-including active/paused task keys, phase/step and last result. Refresh is explicit;
-this is a snapshot of the last editor Play session, not a simulation in the form.
-Stop Play keeps the snapshot available. Run the authored behavior to establish
-physical reachability and inspect failure or cancellation in context.
+Run the behavior in **Test Map** or **Play Here**, then press **Esc**.
+**Inspect last test** shows the active and paused tasks, phase, step and
+last result when you stopped. Run another test to refresh the snapshot.
 
 Visual ownership metadata is stored beside the NPC as `editor_behavior` and
 preserves the ordinary serialized AI component and Luau contracts. This phase
@@ -1139,7 +1143,7 @@ In either mode, select a ceiling or wall fixture and choose **Light flicker**
 (also available in **Configure**). The effect button switches between two
 independent forms; Apply changes only the displayed effect. Closing keeps pending
 fields. Reload explicitly discards them. Applied changes use ordinary undo/redo,
-Save, project export/import and Build + Play.
+Save, project export/import and Build Map.
 
 **Actual illumination** controls the selected fixture, or every fixture already
 assigned to its shared circuit. Set a circuit in **Configure > Components > Light
@@ -1156,8 +1160,8 @@ controls do not provide an analogue room-light dimmer. **Full lighting** selects
 the engine's existing prepared illumination layers, including the switched bounce
 and live receiver contribution. The form holds authored light/face state in
 Static unless the circuit already opts into prepared Static switching. Lightmaps
-Off cannot animate baked vertex illumination. Preview the resulting lighting in
-Build + Play, with the intended lighting mode.
+Off cannot animate baked vertex illumination. Build the map and check the
+result in the player with the intended lighting mode.
 
 **Glow only** animates the face/material emission with frequency, drop depth and
 phase, using the existing `animated_emissions` flicker effect. It does not change
@@ -1345,7 +1349,7 @@ Assigning defaults members to enabled, switchable fixtures and requires Full
 lighting. The existing eight switched-source limit applies to the whole level;
 some fixture families contain two sources. Full uses actual prepared direct and
 indirect contribution layers, including moving-object probes and fixture emission.
-The Simple Play/export path prepares the normal final package. Static holds the
+Use **Build Map** and check the result in the player. Static holds the
 authored state; it cannot silently substitute face-only toggling for these circuits.
 Advanced authored exact Static preparation retains its existing single-circuit limits.
 
@@ -1544,13 +1548,8 @@ within one walking step of standing height above a real floor. Choose
 direction. Esc cancels the picker. Walls, doors, fixtures and props block floor
 picks; points in voids or without standing clearance report a reason.
 
-Play Here uses the same private embedded session as Test Map, without saving,
-exporting, launching another player or baking lightmaps. It never writes the
-temporary pose into the level's player spawn, selection or undo history.
-Stop/Escape, focus loss, close, cancellation and failure discard temporary state.
-Each entry creates a fresh simulation; persistent checkpoints and cross-level
-travel require testing the final exported project in the player. The Here sheet
-lists the remaining scope limits, and the runtime HUD labels approximate lighting.
+The temporary pose lasts for one [Quick Test](#quick-test). Press **Esc**
+to return to your edits. **Test Map** still starts at the authored spawn.
 
 The **Build > Elevator** placement tool fits a doorway to the actual wall face
 and automatically chooses its facing direction. The preview and click share
@@ -1568,8 +1567,8 @@ exact authored pose and needs a clear shaft and matching hall opening; it does
 not perform pointer host fitting. **Build > Elevator** retains that fitting tool.
 Preview/Apply/Undo operate on complete `elevators[]` records;
 `<`/`>` select existing records. The second page edits the stop list. Embedded
-Test supports local rides, doors and positional cues; cross-level destinations
-use Build+Play's complete project export. See [Elevators](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/ELEVATORS.md).
+testing supports local rides, doors and positional cues. To check cross-level
+destinations, **Export complete project** and import it in the player. See [Elevators](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/ELEVATORS.md).
 
 
 ### Elevators embedded in pillars
@@ -1590,7 +1589,8 @@ rows on ordinary sequences, using a normal player Trigger or selected interactab
 prop as controller. Prop interaction retries after close and spends Once only on
 success. Preview validates without mutation; Cancel discards the draft. Capture
 start/end views, choose a completion destination and Apply as one undoable edit.
-Test runs camera/NPC behavior; Build+Play proves complete-project transitions.
+Use **Test Map** for camera and NPC behavior. To check a level change, use
+**Export complete project** and import it in the player.
 See [Live in-engine cinematics](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/CINEMATICS.md) for camera fields, busy/once policy,
 interruption behavior and the source contract.
 

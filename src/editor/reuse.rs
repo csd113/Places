@@ -427,8 +427,8 @@ impl App {
         Ok(())
     }
     fn preview_reuse(&mut self, draft: &mut Draft, operation: Command) -> Result<(), String> {
-        if self.compile.is_some() || self.play.is_some() {
-            return Err("Finish Build/Play before using Reuse tools".into());
+        if self.compile.is_some() {
+            return Err("Finish the build before using Reuse tools".into());
         }
         if self.focus.hidden.iter().any(|v| *v) || self.focus.isolated.is_some() {
             return Err("Show all layers and leave isolation before a room-wide preview".into());
@@ -560,7 +560,7 @@ pub(super) fn draw(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec
         }
         return;
     }
-    ui::rect(v, [0.0, 0.0, 480.0, 272.0], [0.0, 0.0, 0.0, 0.6]);
+    ui::dim_window(app, v, 0.6);
     ui::rect(v, [116.0, 40.0, 354.0, 198.0], [0.075, 0.11, 0.14, 1.0]);
     ui::text(v, "REUSE / selected scope", 126.0, 46.0, ui::INK, 75);
     for (i, label) in [

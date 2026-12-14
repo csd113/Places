@@ -16,10 +16,10 @@ pub(in crate::editor) struct Progress {
     cancel: Arc<AtomicBool>,
 }
 impl Progress {
-    pub fn new(cancel: Option<Arc<AtomicBool>>) -> Self {
+    pub fn new(cancel: Arc<AtomicBool>) -> Self {
         Self {
             state: Mutex::new(("Preparing full scene geometry".into(), None)),
-            cancel: cancel.unwrap_or_default(),
+            cancel,
         }
     }
     pub fn label(&self) -> String {

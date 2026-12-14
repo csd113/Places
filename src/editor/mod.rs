@@ -59,7 +59,7 @@ use std::time::Duration;
 
 use crate::engine::{assets, logging, paths};
 use document::{Document, ObjectId};
-use process::{CompileJob, PlayJob, ToolPaths};
+use process::{CompileJob, ToolPaths};
 use sdl3::dialog::DialogError;
 use viewport::Viewport;
 
@@ -104,9 +104,6 @@ struct App {
     tools: ToolPaths,
     catalog: assets::AssetCatalog,
     compile: Option<CompileJob>,
-    play: Option<PlayJob>,
-    last_play_trace: Option<PathBuf>,
-    pending_play: Option<play_here::Intent>,
     play_floor_pick: bool,
     escalator: Option<escalators::Draft>,
     project_operation: Option<projects::Operation>,
@@ -178,14 +175,6 @@ impl App {
         self.package_session = None;
         self.operation_failure = None;
         self.export_retry = None;
-        if let Some(player) = self
-            .play
-            .as_mut()
-            .filter(|job| job.phase() == process::PlayPhase::Importing)
-        {
-            player.stop();
-        }
-        self.pending_play = None;
         self.play_floor_pick = false;
         self.escalator = None;
         self.lighting = lighting::Draft::default();
@@ -247,14 +236,6 @@ impl App {
     }
 
     fn changed(&mut self) {
-        if let Some(player) = self
-            .play
-            .as_mut()
-            .filter(|job| job.phase() == process::PlayPhase::Importing)
-        {
-            player.stop();
-        }
-        self.pending_play = None;
         self.play_floor_pick = false;
         self.escalator = None;
         self.lighting.preview_off = false;
@@ -641,10 +622,7 @@ fn create_app(
         bakes: bakes::Planner::default(),
         bake_preferences: bakes::Preferences::load(),
         compile: None,
-        play: None,
-        last_play_trace: None,
         mode_presets: Vec::new(),
-        pending_play: None,
         play_floor_pick: false,
         escalator: None,
         project_operation: None,

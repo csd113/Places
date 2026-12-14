@@ -327,7 +327,7 @@ impl App {
         self.reset_map_selection();
         self.changed();
         self.popup = None;
-        self.start_build(false)
+        self.start_build()
     }
 }
 fn verify(
