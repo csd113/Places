@@ -11,6 +11,8 @@ settings.json
 settings.json.invalid
 *.placesmap
 *.zip
+!/maps/archive/levels/*.zip
+!/maps/archive/projects/*.zip
 __pycache__/
 *.pyc
 .pytest_cache/
