@@ -153,8 +153,6 @@ pub(super) struct LocalMultiplayer {
     pub(super) session: Option<Session>,
     pub(super) pending_join: Option<(u64, ReadyPackage)>,
     pub(super) joined_archive: Option<JoinedArchive>,
-    pub(super) end_notice: Option<(u64, String, bool)>,
-    pub(super) end_notice_pending: Option<(String, bool)>,
     pub(super) presence: Presence,
     pub(super) member_sights: VecDeque<(
         String,
@@ -261,8 +259,6 @@ impl LocalMultiplayer {
             session: None,
             pending_join: None,
             joined_archive: None,
-            end_notice: None,
-            end_notice_pending: None,
             presence: Presence::default(),
             member_sights: VecDeque::new(),
             member_preparation: None,

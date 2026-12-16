@@ -541,63 +541,9 @@ impl FrameLoop<'_> {
         // exist locally. Always return to a fully usable menu rather than a
         // paused world whose authority has gone away.
         self.goto(AppState::MainMenu);
-        if self.load_intent.is_some() {
-            // The menu world is being installed under a generation this call
-            // cannot know yet. Keep the notice until that background commit,
-            // and show it now in case the destination is already resident.
-            self.multiplayer.end_notice_pending = Some((notice.clone(), error));
-        }
-        if let Some(background_error) = self.ui_state.status_message.as_deref() {
-            logging::warn(background_error);
-        }
         self.ui_state.set_status(notice, error);
         self.multiplayer.lifecycle = LanLifecycle::Closed;
         self.ui_state.local_host_status = LocalHostStatus::from(&self.multiplayer.lifecycle);
-    }
-
-    pub(super) fn world_loaded_status(&mut self, intent: LoadIntent, generation: u64) {
-        let expected = if matches!(intent, LoadIntent::Background) {
-            self.multiplayer
-                .end_notice
-                .take()
-                .filter(|(expected, _, _)| *expected == generation)
-        } else {
-            None
-        };
-        let pending = if matches!(intent, LoadIntent::Background) {
-            self.multiplayer.end_notice_pending.take()
-        } else {
-            None
-        };
-        if expected.is_none() && pending.is_none() {
-            self.ui_state.clear_status();
-        }
-        if let Some((_, notice, error)) = expected {
-            self.ui_state.set_status(notice, error);
-        } else if let Some((notice, error)) = pending {
-            self.ui_state.set_status(notice, error);
-        }
-    }
-
-    pub(super) fn discard_local_end_notice(&mut self, generation: u64) {
-        drop(self.take_local_end_notice(generation));
-        self.multiplayer.end_notice_pending = None;
-    }
-
-    pub(super) fn take_local_end_notice(&mut self, generation: u64) -> Option<String> {
-        if self
-            .multiplayer
-            .end_notice
-            .as_ref()
-            .is_some_and(|(expected, _, _)| *expected == generation)
-        {
-            self.multiplayer
-                .end_notice
-                .take()
-                .map(|(_, notice, _)| notice)
-        } else {
-            None
-        }
     }
 
     pub(super) fn release_local_download_owners(&mut self) {

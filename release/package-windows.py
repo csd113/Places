@@ -74,9 +74,6 @@ def main() -> int:
     parser.add_argument('--with-compiler', action='store_true')
     parser.add_argument('--with-editor', action='store_true')
     parser.add_argument('--maps', type=Path)
-    parser.add_argument('--pinned-menu', action='store_true', help='Validate the tagged shared menu bake')
-    parser.add_argument('--menu-package', type=Path,
-                        help='Current menu project export to bundle without changing the checkout')
     parser.add_argument('--build-receipt', type=Path,
                         help='Optional exact build/source identity receipt, copied into payload')
     parser.add_argument('--check-destination', action='store_true')
@@ -97,18 +94,14 @@ def main() -> int:
         binaries.append('places-map-compiler.exe')
     if args.with_editor:
         binaries.append('places-editor.exe')
-    if not (args.bin_dir/'places-map-compiler.exe').is_file():
-        raise ValueError('Bundled menu validation requires the matching compiler in --bin-dir')
-    if args.pinned_menu and args.menu_package:
-        parser.error('--pinned-menu cannot be combined with --menu-package')
-    if args.menu_package and not args.menu_package.is_file():
-        raise ValueError('--menu-package must be an existing project export')
     inputs = [(name, args.bin_dir/name) for name in binaries]
     inputs.extend((name, args.runtime_dir/name) for name in DLLS)
     for _, source in inputs:
         x64_pe(source)
     if not args.sdl_license.is_file():
         raise ValueError('SDL license is missing')
+    if args.maps and not (args.bin_dir/'places-map-compiler.exe').is_file():
+        raise ValueError('--maps validation needs the matching compiler in --bin-dir')
     if args.maps and not args.maps.is_dir():
         raise ValueError('--maps must be an existing directory')
     version = re.search(r'^version = "([^"]+)"', (ROOT/'Cargo.toml').read_text(), re.M).group(1)
@@ -142,34 +135,7 @@ def main() -> int:
         if branding.is_dir():
             shutil.rmtree(branding)
         prepare_desktop_assets(assets, ROOT / 'release/desktop-assets.json')
-        if args.menu_package:
-            shutil.copyfile(args.menu_package, assets/'shared/menu/scene.bin')
         compiler = (args.bin_dir/'places-map-compiler.exe').resolve()
-        menu_file = assets/'shared/menu/scene.bin'
-        environment = {key: value for key, value in os.environ.items() if not key.startswith('PLACES_')}
-        with tempfile.TemporaryDirectory(prefix='places-menu-validation-') as state:
-            environment.update(PLACES_STATE_ROOT=state, PLACES_CONFIG_ROOT=state,
-                               PLACES_CACHE_ROOT=str(Path(state)/'cache'))
-            flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS
-            try:
-                report = subprocess.run([compiler, 'validate', menu_file, '--asset-root', assets, '--json'],
-                                        env=environment, text=True, capture_output=True, check=True, creationflags=flags)
-                if json.loads(report.stdout)['dependencies_intact'] is not True:
-                    raise ValueError('Bundled menu dependencies are not intact')
-                check = [compiler, 'verify', ROOT/'maps/projects/menu', '--level', 'places_menu',
-                         '--package', menu_file, '--asset-root', assets, '--json']
-                if not args.pinned_menu:
-                    check.append('--require-current')
-                verified = subprocess.run(check, env=environment, text=True, capture_output=True,
-                                          check=True, creationflags=flags)
-                if args.pinned_menu:
-                    from hosted import verify_pinned_menu
-                    verify_pinned_menu(menu_file, verified.stdout)
-            except subprocess.CalledProcessError as error:
-                raise ValueError(f'Bundled menu validation failed: {error.stderr.strip()}') from error
-        print('Bundled menu validated against final payload and current source', flush=True)
-        menu = dict(source='maps/projects/menu', package=str(args.menu_package.resolve()) if args.menu_package else 'assets/shared/menu/scene.bin',
-                    sha256=digest(assets/'shared/menu/scene.bin'), current=True)
         if args.with_editor:
             (stage / 'Start Here.txt').write_text(
                 'Run places.exe to play. Choose Build/Edit Levels in the menu or run places-editor.exe.\n'
@@ -186,8 +152,6 @@ def main() -> int:
                                            for p in sorted(notices.rglob('*')) if p.is_file()},
                           inputs={name:dict(bytes=source.stat().st_size,sha256=digest(source))
                                   for name,source in inputs})
-        if menu is not None:
-            provenance['menu'] = menu
         if args.build_receipt:
             shutil.copyfile(args.build_receipt, stage/'BUILD_RECEIPT.json')
             provenance['build_receipt_sha256'] = digest(args.build_receipt)

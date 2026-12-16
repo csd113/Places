@@ -81,7 +81,7 @@ class PackageDestinationGuardTests(unittest.TestCase):
                 self.skipTest('Windows directory-symlink privilege is unavailable; no host policy is changed')
             raise
 
-    def test_map_free_export_validates_menu_without_baking_gameplay_maps(self):
+    def test_map_free_export_needs_no_compiler_or_map(self):
         # A tiny fake release player protects script dependency boundaries on
         # every CI run, without Rust compilation, SDL or a production-map bake.
         with tempfile.TemporaryDirectory() as directory:
@@ -136,14 +136,6 @@ class PackageDestinationGuardTests(unittest.TestCase):
             player.parent.mkdir(parents=True)
             player.write_text('#!/bin/sh\nexit 0\n')
             player.chmod(0o755)
-            # LSR-01: script-level admission/rollback gate, not a fake claim of
-            # native package validity. The real compiler is exercised explicitly.
-            menu = source / 'assets/shared/menu/scene.bin'
-            menu.parent.mkdir(parents=True)
-            menu.write_bytes(b'menu fixture')
-            compiler = source / 'target/release/places-map-compiler'
-            compiler.write_text('#!/bin/sh\nprintf \'%s\\n\' \'{"dependencies_intact":true}\'\n')
-            compiler.chmod(0o755)
             output = root / 'export'
             output.mkdir()
             (output / 'keep.txt').write_text('unique sibling')
@@ -173,31 +165,6 @@ class PackageDestinationGuardTests(unittest.TestCase):
                 self.assertEqual((payload / 'README.md').read_text(), '[Installation](docs/INSTALLATION.md)\n')
                 self.assertEqual(list(payload.rglob('*.placesmap')), [])
             compiler = source / 'target/release/places-map-compiler'
-            previous_menu = (output / 'Places/assets/shared/menu/scene.bin').read_bytes()
-            # The optional host export is only copied into the stage. A stale
-            # selection must still fail the verify gate before either layout is published.
-            prepared = root / 'prepared menu.placesmap'
-            prepared.write_bytes(b'host menu fixture')
-            for failure in ('dependencies', 'stale'):
-                with self.subTest(failure=failure):
-                    compiler.write_text('#!/bin/sh\n'
-                                        'case "$1" in\n'
-                                        'validate) case "$2" in */.places-package-stage.*/Places/assets/shared/menu/scene.bin) ;; *) exit 8;; esac;;\n'
-                                        'verify) [ "$9" = --require-current ] || exit 8;;\n'
-                                        '*) exit 8;;\n'
-                                        'esac\n'
-                                        + ('printf \'%s\\n\' \'{"dependencies_intact":false}\'\n' if failure == 'dependencies' else
-                                           'if [ "$1" = verify ]; then echo "fixture stale" >&2; exit 9; fi\n'
-                                           'printf \'%s\\n\' \'{"dependencies_intact":true}\'\n'), newline='\n')
-                    rejected = subprocess.run(['sh', str(source / 'release/package.sh'),
-                                               '--menu-package', str(prepared), str(output)],
-                                              text=True, capture_output=True, timeout=30, check=False)
-                    self.assertNotEqual(rejected.returncode, 0)
-                    self.assertIn('Bundled menu dependencies are not intact' if failure == 'dependencies' else 'fixture stale',
-                                  rejected.stderr)
-            for payload in (output / 'Places', output / 'Places.app/Contents/Resources'):
-                self.assertEqual((payload / 'assets/shared/menu/scene.bin').read_bytes(), previous_menu)
-            self.assertEqual((output / 'keep.txt').read_text(), 'unique sibling')
             compiler.write_text('#!/bin/sh\nprintf \'%s\\n\' \'{"dependencies_intact":true}\'\n')
             compiler.chmod(0o755)
             with_compiler = subprocess.run(['sh', str(source / 'release/package.sh'), '--with-compiler', str(output)],
@@ -209,16 +176,14 @@ class PackageDestinationGuardTests(unittest.TestCase):
             editor.write_text('#!/bin/sh\nexit 0\n')
             editor.chmod(0o755)
             with_editor = subprocess.run(['sh', str(source / 'release/package.sh'), '--with-editor',
-                                          '--menu-package', str(prepared), str(output)],
+                                          str(output)],
                                          text=True, capture_output=True, timeout=30, check=False)
             self.assertEqual(with_editor.returncode, 0, with_editor.stdout + with_editor.stderr)
-            self.assertEqual(menu.read_bytes(), previous_menu)
             for binary in (output / 'Places/places-editor', output / 'Places.app/Contents/MacOS/places-editor'):
                 self.assertEqual(binary.read_bytes(), editor.read_bytes())
             for payload in (output / 'Places', output / 'Places.app/Contents/Resources'):
                 self.assertEqual((payload / 'docs/EDITOR.md').read_text(), 'editor fixture')
                 self.assertEqual((payload / 'assets/editor/fixture.png').read_bytes(), b'editor preview fixture')
-                self.assertEqual((payload / 'assets/shared/menu/scene.bin').read_bytes(), prepared.read_bytes())
             # Force the second publication rename to fail. Both previous
             # products must survive, not just unrelated export-root siblings.
             for product in ('Places', 'Places.app'):
@@ -305,7 +270,7 @@ class PackageDestinationGuardTests(unittest.TestCase):
     def test_unrelated_siblings_survive_a_real_packaging_run(self):
         if os.environ.get("PLACES_TEST_EXPORT") != "1":
             self.skipTest("explicit native export acceptance: set PLACES_TEST_EXPORT=1 after building; "
-                          "set PLACES_TEST_MENU when the checkout menu predates the host compiler")
+                          "set PLACES_TEST_BIN_DIR to the native release binary directory")
         if not RELEASE_BINARY.is_file():
             self.skipTest(
                 "no release binary at target/release/places; "
@@ -321,9 +286,6 @@ class PackageDestinationGuardTests(unittest.TestCase):
             (unrelated_dir / "holiday.txt").write_text("also unrelated")
 
             command = ["sh", str(PACKAGE_SH)]
-            menu_package = os.environ.get("PLACES_TEST_MENU")
-            if menu_package:
-                command.extend(["--menu-package", menu_package])
             command.append(str(root))
             result = subprocess.run(
                 command,

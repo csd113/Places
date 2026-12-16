@@ -2,7 +2,6 @@
 """GitHub-hosted application packaging and additive uploads to an existing draft.
 
 Never create tags/releases, publish a draft, replace assets, or bake gameplay maps.
-The release tag supplies one checked-in, platform-independent menu package.
 """
 from __future__ import annotations
 
@@ -43,60 +42,6 @@ def run(*args: str | Path, **kwargs) -> str:
 def digest(path: Path) -> str:
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
-
-
-def menu_inputs_digest() -> str:
-    """Hash compiler preparation inputs without the host-dependent build identity."""
-    paths = [ROOT / name for name in (
-        'rust-toolchain.toml', 'assets/completed-models.json',
-        'assets/shared/decals/validation_atlas_01.webp', 'assets/shared/textures/missing_01.webp',
-        'assets/shared/textures/white_fallback_01.webp', 'assets/shared/textures/white_01.webp',
-    )]
-    excluded = {'application.rs', 'gui.rs', 'events.rs', 'progress.rs'}
-    for name in ('engine', 'map_compiler'):
-        scope = ROOT / 'src' / name
-        paths.extend(p for p in scope.rglob('*')
-                     if p.is_file() and p.name != '.DS_Store'
-                     and not {'tests', '__pycache__'}.intersection(p.relative_to(scope).parts)
-                     and not (p.parent == scope and name == 'map_compiler' and p.name in excluded))
-    fingerprint = hashlib.sha256()
-    # A release version bump alone does not alter the prepared map format.
-    cargo = tomllib.loads((ROOT / 'Cargo.toml').read_text(encoding='utf8'))
-    cargo['package'].pop('version')
-    lock = tomllib.loads((ROOT / 'Cargo.lock').read_text(encoding='utf8'))
-    for package in lock['package']:
-        if package['name'] == 'places':
-            package.pop('version')
-    for config in (cargo, lock):
-        fingerprint.update(json.dumps(config, sort_keys=True).encode("utf8") + bytes(1))
-
-    for path in sorted(paths, key=lambda p: p.relative_to(ROOT).as_posix()):
-        fingerprint.update(path.relative_to(ROOT).as_posix().encode('utf8') + b'\0')
-        fingerprint.update(path.read_bytes() + b'\0')
-    return fingerprint.hexdigest()
-
-
-def pinned_menu(path: Path) -> str:
-    expected = json.loads((ROOT / 'release/menu-provenance.json').read_text(encoding='utf8'))
-    if digest(path) != expected['sha256']:
-        raise ValueError('Bundled menu bytes differ from the checked-in bake receipt')
-    with zipfile.ZipFile(path) as archive:
-        authored_version = json.loads(archive.read('project.json'))['places_version']
-    if authored_version != version():
-        raise ValueError(f'Checked-in menu was baked for Places {authored_version}; refresh it for Places {version()}')
-    if menu_inputs_digest() != expected['preparation_sha256']:
-        raise ValueError('Compiler preparation inputs changed; refresh the checked-in GPU menu bake')
-    return expected['sha256']
-
-
-def verify_pinned_menu(path: Path, report: str) -> None:
-    pinned_menu(path)
-    details = json.loads(report)
-    # The ordinary developer identity includes TARGET and host CPU features.
-    # Everything else, including source, catalog and dependency drift, fails.
-    if (details['integrity_valid'] is not True
-            or set(details['differences']) - {'compiler preparation code changed'}):
-        raise ValueError(f'Checked-in menu is stale or invalid: {details["differences"]}')
 
 
 def write_json(path: Path, value: object) -> None:
@@ -162,7 +107,6 @@ def destination(info: dict) -> dict:
 
 def preflight() -> None:
     info = identity()
-    pinned_menu(ROOT / 'assets/shared/menu/scene.bin')
     if os.environ.get('UPLOAD_TO_DRAFT') == 'true':
         verify_tag(info)
     with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf8') as stream:
@@ -279,20 +223,15 @@ def package() -> None:
         runtime = Path(os.environ['PLACES_WINDOWS_RUNTIME'])
         # windows-deps.ps1 adds the staged SDL runtime to PATH.
     run(sys.executable, ROOT / 'tests/release_luau.py', '--compiler', compiler)
-    # Only validate and copy the release tag's checked-in menu; never bake on CI.
-    menu = ROOT / 'assets/shared/menu/scene.bin'
-    pinned_menu(menu)
     signing = 'unsigned'
     if os.name == 'nt':
         run(sys.executable, ROOT / 'release/package-windows.py', stage, '--with-editor',
-            '--runtime-dir', runtime, '--sdl-license', runtime / 'SDL3-LICENSE.txt',
-            '--pinned-menu')
+            '--runtime-dir', runtime, '--sdl-license', runtime / 'SDL3-LICENSE.txt')
     else:
-        run('sh', ROOT / 'release/package.sh', '--with-editor', '--pinned-menu', stage)
+        run('sh', ROOT / 'release/package.sh', '--with-editor', stage)
         signing = macos_sign(stage / 'Places.app')
         run('codesign', '--verify', '--deep', '--strict', stage / 'Places.app')
     rust = run('rustc', '-Vv')
-    menu_sha256 = digest(menu)
     for product, (target, directory, _, layout) in PRODUCTS.items():
         if target != platform:
             continue
@@ -312,7 +251,7 @@ def package() -> None:
             archive_payload(stage, archive, platform=platform, product=product)
         record = dict(**info, platform=platform, layout=layout, archive=archive.name,
                       bytes=archive.stat().st_size, sha256=digest(archive), rust=rust,
-                      menu_sha256=menu_sha256, gameplay_maps_included=False,
+                      gameplay_maps_included=False,
                       signing=signing,
                       native_gui_tested=False, runner_image=os.environ.get('ImageVersion'),
                       rustflags=os.environ.get('RUSTFLAGS', ''))
@@ -387,8 +326,6 @@ def upload() -> None:
     release = destination(info)
     folder = OUTPUT / 'uploads'
     records = verify_artifacts(folder, info)
-    if {r['menu_sha256'] for r in records} != {pinned_menu(ROOT / 'assets/shared/menu/scene.bin')}:
-        raise ValueError('Both build receipts must match the tagged menu digest')
     # Receipts stay in the workflow artifacts, not on the public release page.
     names = [r['archive'] for r in records]
     checks = [dict(name=n, sha256=digest(folder / n), bytes=(folder / n).stat().st_size) for n in names]

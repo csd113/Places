@@ -51,8 +51,11 @@ def verify(installation: Path, project: Path, package: Path, output: Path) -> No
             # Use wall-clock actions after the actual world is ready. A fast
             # menu can render several frames before an import keypress runs.
             steps = json.loads(Path(environment['PLACES_BENCH_ACTIONS']).read_text()) if environment.get('PLACES_BENCH_ACTIONS') else []
-            expected_level = expected_level or environment.get('PLACES_LEVEL', 'places_menu')
-            anchor = 'ready:' + expected_level
+            if expected_level is None:
+                expected_level = environment.get('PLACES_LEVEL')
+            if expected_level == '':
+                expected_level = None
+            anchor = 'ready:' + expected_level if expected_level else 'checkpoint:main_menu'
             steps.extend([
                 {'after': anchor, 'delay_ms': 1400, 'action': {'kind': 'checkpoint', 'name': label}},
                 {'after': anchor, 'delay_ms': 1500, 'action': {'kind': 'capture', 'name': label}},
@@ -76,7 +79,10 @@ def verify(installation: Path, project: Path, package: Path, output: Path) -> No
             ready = [json.loads(row['detail']) for row in rows if row['event'] == 'checkpoint:' + label]
             assert ready and ready[-1]['current_level_id'] == expected_level, (label, 'world did not commit')
             assert ready[-1]['renderer_level_id'] == expected_level, (label, 'renderer has wrong world')
-            assert any(row['event'] == 'present' and row['detail'] == 'ready' for row in rows), (label, 'world was not presented')
+            if expected_level:
+                assert any(row['event'] == 'present' and row['detail'] == 'ready' for row in rows), (label, 'world was not presented')
+            else:
+                assert any(row['event'] == 'menu_ready' for row in rows), (label, 'static menu was not presented')
         checks.append({'check': label, 'exit_code': result.returncode})
         return result
 
@@ -114,8 +120,8 @@ def verify(installation: Path, project: Path, package: Path, output: Path) -> No
         shutil.copyfile(original, state / 'import' / original.name)
         actions = work / 'import-actions.json'
         actions.write_text(json.dumps([
-            {'after': 'ready:places_menu', 'delay_ms': 250, 'action': {'kind': 'key', 'key': 'Return', 'pressed': True}},
-            {'after': 'ready:places_menu', 'delay_ms': 300, 'action': {'kind': 'key', 'key': 'Return', 'pressed': False}},
+            {'after': 'checkpoint:main_menu', 'delay_ms': 250, 'action': {'kind': 'key', 'key': 'Return', 'pressed': True}},
+            {'after': 'checkpoint:main_menu', 'delay_ms': 300, 'action': {'kind': 'key', 'key': 'Return', 'pressed': False}},
         ]))
         run('native-inbox-import', [player], changes={'PLACES_SCREEN': 'explore', 'PLACES_BENCH_ACTIONS': str(actions)}, native=True)
         assert (state / 'levels' / original.name).is_file()
@@ -145,7 +151,7 @@ def verify(installation: Path, project: Path, package: Path, output: Path) -> No
         ]))
         # Ready anchor changes to the menu after the authored return commits.
         run('native-return-menu', [player], changes={'PLACES_LEVEL': level_id,
-            'PLACES_BENCH_ACTIONS': str(return_actions)}, native=True, expected_level='places_menu')
+            'PLACES_BENCH_ACTIONS': str(return_actions)}, native=True, expected_level='')
         run('native-play-after-return', [player], changes={'PLACES_LEVEL': level_id}, native=True)
         assert settings.read_bytes() == saved_settings
         assert save_file.read_bytes() == saved_data

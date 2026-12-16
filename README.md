@@ -145,9 +145,8 @@ and Homebrew's `sdl3` and `pkg-config`. Run this from a writable directory where
 no folder named `Places` exists:
 
 ```sh
-git clone --depth 1 --branch main https://github.com/csd113/Places.git Places && (cd Places && cargo build --locked --release --workspace --all-features && sh release/package.sh --with-editor --pinned-menu target/local-app)
+git clone --depth 1 --branch main https://github.com/csd113/Places.git Places && (cd Places && cargo build --locked --release --workspace --all-features && sh release/package.sh --with-editor target/local-app)
 ```
 
 Open `Places/target/local-app/Places.app`. The local build is not the notarized
-GitHub release. It bundles the game, editor and map compiler along with the
-checked-in menu; it does not bake anything.
+GitHub release. It bundles the game, editor and map compiler and does not bake or bundle a menu level.

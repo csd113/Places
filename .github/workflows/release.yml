@@ -14,8 +14,6 @@ on:
     paths:
       - '.github/workflows/release.yml'
       - 'release/**'
-      - 'maps/projects/menu/**'
-      - 'assets/shared/menu/**'
       - 'docs/EDITOR.md'
       - 'docs/INSTALLATION.md'
       - 'tests/release_luau.py'
@@ -26,8 +24,6 @@ on:
     paths:
       - '.github/workflows/release.yml'
       - 'release/**'
-      - 'maps/projects/menu/**'
-      - 'assets/shared/menu/**'
       - 'docs/EDITOR.md'
       - 'docs/INSTALLATION.md'
       - 'tests/release_luau.py'

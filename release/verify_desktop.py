@@ -37,7 +37,6 @@ def check_sources(compiler: Path, assets: Path) -> None:
     projects = [(ROOT / row['source']).resolve(strict=True) for row in inventory['projects']]
     if not projects or any(not project.is_relative_to(project_root) for project in projects):
         raise ValueError('Release inventory must name projects inside the checkout')
-    projects.append(project_root / 'menu')
     with tempfile.TemporaryDirectory(prefix='places-desktop-source-') as temporary:
         scratch = Path(temporary)
         command = [sys.executable, ROOT / 'tests/release_luau.py', '--compiler', compiler,

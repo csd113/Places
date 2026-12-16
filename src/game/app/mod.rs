@@ -746,7 +746,6 @@ fn write_capture(renderer: &mut Renderer, path: &Path) {
 /// frame be reviewed (and unit-tested) on its own.
 #[derive(Clone, Copy, Debug)]
 enum LoadIntent {
-    Background,
     Play,
     Graphics,
 }
@@ -927,23 +926,25 @@ struct FrameLoop<'a> {
 }
 
 impl FrameLoop<'_> {
-    /// Requests the first world and runs the frame loop to completion.
+    /// Starts at the static main menu unless a map was explicitly requested.
     fn start(&mut self) {
-        let (initial_entry, direct) = initial_level(self.level_manager);
-        if let Some(entry) = initial_entry {
-            self.request_load(
-                loading::Source::entry(entry),
-                if direct {
-                    LoadIntent::Play
-                } else {
-                    LoadIntent::Background
-                },
-            );
+        if let Some(entry) = initial_level(self.level_manager) {
+            self.request_load(loading::Source::entry(entry), LoadIntent::Play);
         } else {
-            self.startup = StartupPhase::Ready;
-            self.trace.record("menu_ready", 0, "no initial map");
+            self.mark_main_menu_ready();
         }
         self.run();
+    }
+
+    fn mark_main_menu_ready(&mut self) {
+        self.startup = StartupPhase::Ready;
+        self.trace.record("menu_ready", 0, "static menu");
+        if let Some(actions) = &self.actions
+            && let Err(error) = actions.notify("checkpoint:main_menu")
+        {
+            self.fatal_error = Some(error);
+            self.game.stop();
+        }
     }
 
     /// Runs frames until the game stops.
@@ -3153,10 +3154,7 @@ impl FrameLoop<'_> {
 
     fn sync_menu_pointer(&mut self) {
         self.ui_state.loading_map = self.startup == StartupPhase::Ready
-            && matches!(
-                self.load_intent,
-                Some(LoadIntent::Play | LoadIntent::Background)
-            );
+            && matches!(self.load_intent, Some(LoadIntent::Play));
         self.ui_state.keep_selection_visible(self.game.app_state());
         self.ui_state.sync_pointer_context(
             self.game.app_state(),
@@ -3762,10 +3760,7 @@ impl FrameLoop<'_> {
             return true;
         }
 
-        // Until the first world is committed, preparation is the only thing
-        // that can produce the menu background, so no menu or cancel input is
-        // accepted: window events, Quit and scripted actions were handled
-        // above and still work.
+        // During an explicit startup load, the preparation screen owns input.
         if self.startup != StartupPhase::Ready {
             return true;
         }
@@ -4445,12 +4440,7 @@ impl FrameLoop<'_> {
             )
         {
             self.unload_world_for_menu();
-            match menu_entry() {
-                Ok(entry) => {
-                    self.request_load(loading::Source::entry(entry), LoadIntent::Background);
-                }
-                Err(error) => self.ui_state.set_status(error, true),
-            }
+            self.mark_main_menu_ready();
         }
         self.game.set_app_state(state);
         self.reconcile_local_regroup();
@@ -4712,11 +4702,7 @@ impl FrameLoop<'_> {
                 }
                 self.renderer.set_lightmap_quality(lightmaps);
                 if self.load_intent.is_none() {
-                    self.load_return_state = if matches!(intent, LoadIntent::Background) {
-                        AppState::MainMenu
-                    } else {
-                        self.game.app_state()
-                    };
+                    self.load_return_state = self.game.app_state();
                 }
                 self.renderer.cancel_prepared_install();
                 self.pending_commit = None;
@@ -4750,7 +4736,6 @@ impl FrameLoop<'_> {
     }
 
     fn recover_from_load_submission_failure(&mut self, error: String) {
-        self.discard_local_end_notice(self.load_generation);
         self.checkpoints.resume = None;
         self.renderer.end_transition();
         self.elevator_arrival = None;
@@ -4811,7 +4796,6 @@ impl FrameLoop<'_> {
         }
         let promoted = match (active_intent, intent) {
             (LoadIntent::Play, _) | (_, LoadIntent::Play) => LoadIntent::Play,
-            (LoadIntent::Background, _) | (_, LoadIntent::Background) => LoadIntent::Background,
             // Only Graphics intents remain.
             (LoadIntent::Graphics, LoadIntent::Graphics) => LoadIntent::Graphics,
         };
@@ -4887,7 +4871,6 @@ impl FrameLoop<'_> {
             return;
         }
         self.multiplayer.world.pending_layout = None;
-        self.discard_local_end_notice(self.load_generation);
         self.renderer.end_transition();
         self.elevator_arrival = None;
         self.game.entities_mut().recover_elevators();
@@ -5176,7 +5159,6 @@ impl FrameLoop<'_> {
     /// failed *level* preparation still reveals the previous screen.
     fn recover_from_preparation_failure(&mut self, id: u64, error: &str) {
         self.multiplayer.world.pending_layout = None;
-        let disconnect = self.take_local_end_notice(id);
         self.checkpoints.resume = None;
         let interrupted_play = self.renderer.transition_frozen();
         self.renderer.end_transition();
@@ -5211,11 +5193,6 @@ impl FrameLoop<'_> {
                     "Could not apply {}: {error}",
                     self.settings.graphics_spec().quality.label()
                 ),
-                true,
-            );
-        } else if let Some(notice) = disconnect {
-            self.ui_state.set_status(
-                format!("{notice}. Could not load the menu background: {error}"),
                 true,
             );
         } else {
@@ -5835,13 +5812,11 @@ impl FrameLoop<'_> {
             .as_ref()
             .map(|world| world.display_name().to_owned());
         self.update_local_game_description();
-        // The first committed world is the menu background; the normal menu
-        // may be revealed from now on. It is also the fallback a later
-        // replacement can be cancelled back to.
+        // The requested world has committed, so gameplay can leave the startup screen.
         self.startup = StartupPhase::Ready;
         self.load_source = None;
         self.load_phase = None;
-        self.world_loaded_status(intent, id);
+        self.ui_state.clear_status();
         self.clear_loading_inputs(matches!(intent, LoadIntent::Graphics));
         self.game.reset_timing();
         if !matches!(intent, LoadIntent::Graphics) {
@@ -6162,9 +6137,7 @@ impl FrameLoop<'_> {
             return;
         }
         if self.startup != StartupPhase::Ready {
-            // The ordinary menu is not drawn until the requested level backs
-            // it. Until then the preparation screen is the visible state; it
-            // carries the live status and the window stays responsive.
+            // The preparation screen shows progress for an explicit startup load.
             let vertices = ui::loading_geometry(self.ui_state, APP_VERSION);
             self.renderer.render_ui(&vertices);
             return;
@@ -6721,67 +6694,25 @@ fn bootstrap() -> Result<(Sdl, VideoSubsystem, Window, Settings, Bench), String>
     Ok((sdl_context, video_subsystem, window, settings, bench))
 }
 
-/// Selection depends only on installed entries, never a particular map id.
-fn select_initial_level(
-    entries: &[loader::LevelEntry],
-    requested: Option<&str>,
-) -> (Option<loader::LevelEntry>, bool) {
-    let normalized = requested.map(str::trim).filter(|value| !value.is_empty());
-    normalized.map_or_else(
-        || (None, false),
-        |value| {
-            let entry = entries
-                .iter()
-                .find(|entry| entry.id == value)
-                .or_else(|| {
-                    entries
-                        .iter()
-                        .find(|entry| entry.name.eq_ignore_ascii_case(value))
-                })
-                .cloned();
-            let direct = entry.is_some();
-            (entry, direct)
-        },
-    )
-}
-
-fn initial_level(level_manager: &loader::LevelManager) -> (Option<loader::LevelEntry>, bool) {
-    let requested = std::env::var("PLACES_LEVEL").ok();
-    let entries = if requested
-        .as_deref()
-        .is_some_and(|value| !value.trim().is_empty())
-    {
-        level_manager.entries()
-    } else {
-        level_manager.menu_entries()
-    };
-    let selection = select_initial_level(entries, requested.as_deref());
-    if requested
-        .as_deref()
-        .is_some_and(|value| !value.trim().is_empty())
-        && !selection.1
-    {
+/// An installed map only bypasses the menu when explicitly requested.
+fn initial_level(level_manager: &loader::LevelManager) -> Option<loader::LevelEntry> {
+    let requested = std::env::var("PLACES_LEVEL").ok()?;
+    let name = requested.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let entries = level_manager.entries();
+    let entry = entries.iter().find(|entry| entry.id == name).or_else(|| {
+        entries
+            .iter()
+            .find(|entry| entry.name.eq_ignore_ascii_case(name))
+    });
+    if entry.is_none() {
         logging::warn(
             "Requested map is not installed. Open Explore to choose or import a .placesmap.",
         );
     }
-    if selection.0.is_none() {
-        (menu_entry().ok(), false)
-    } else {
-        selection
-    }
-}
-
-/// The small non-playable scene is an application resource, outside gameplay discovery.
-fn menu_entry() -> Result<loader::LevelEntry, String> {
-    Ok(loader::LevelEntry {
-        id: "places_menu".to_string(),
-        name: "A few places, all at once".to_string(),
-        retained_file: None,
-        author: "Places".to_string(),
-        source_type: loader::LevelSourceType::Bundled,
-        path: crate::engine::paths::assets()?.join("shared/menu/scene.bin"),
-    })
+    entry.cloned()
 }
 
 /// Opens only the resolved import directory, without a shell or arbitrary command.
