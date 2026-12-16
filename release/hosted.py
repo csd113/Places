@@ -80,6 +80,10 @@ def pinned_menu(path: Path) -> str:
     expected = json.loads((ROOT / 'release/menu-provenance.json').read_text(encoding='utf8'))
     if digest(path) != expected['sha256']:
         raise ValueError('Bundled menu bytes differ from the checked-in bake receipt')
+    with zipfile.ZipFile(path) as archive:
+        authored_version = json.loads(archive.read('project.json'))['places_version']
+    if authored_version != version():
+        raise ValueError(f'Checked-in menu was baked for Places {authored_version}; refresh it for Places {version()}')
     if menu_inputs_digest() != expected['preparation_sha256']:
         raise ValueError('Compiler preparation inputs changed; refresh the checked-in GPU menu bake')
     return expected['sha256']
@@ -158,6 +162,7 @@ def destination(info: dict) -> dict:
 
 def preflight() -> None:
     info = identity()
+    pinned_menu(ROOT / 'assets/shared/menu/scene.bin')
     if os.environ.get('UPLOAD_TO_DRAFT') == 'true':
         verify_tag(info)
     with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf8') as stream:
