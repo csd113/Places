@@ -60,7 +60,7 @@ const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// How often `PLACES_STATE_LOG` records the player state, in frames.
 const STATE_LOG_INTERVAL: u64 = 5;
 
-/// Items in the fixed main menu: Explore, Settings, Credits, Exit.
+/// Items in the fixed main menu: Explore, Settings, Build/Edit Levels, Exit.
 const MAIN_MENU_ITEM_COUNT: usize = 4;
 static MENU_SHUFFLE_COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 static LAST_MENU_VIGNETTE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
@@ -3103,7 +3103,9 @@ impl FrameLoop<'_> {
 
     /// Pumps the SDL event queue for this frame.
     fn pump_events(&mut self) {
-        while let Some(event) = self.event_pump.poll_event() {
+        while self.game.is_running()
+            && let Some(event) = self.event_pump.poll_event()
+        {
             if !self.handle_event(&event) {
                 break;
             }
@@ -4094,6 +4096,17 @@ impl FrameLoop<'_> {
         }
     }
 
+    const fn handle_credits_nav(&mut self, nav: MenuNavEvent) -> bool {
+        if self.ui_state.credits.is_none() {
+            return false;
+        }
+        if matches!(nav, MenuNavEvent::Activate | MenuNavEvent::Back) {
+            self.ui_state.credits = None;
+            self.ui_state.pointer.invalidate();
+        }
+        true
+    }
+
     /// Dispatches one menu navigation event for the current screen.
     fn handle_menu_nav(&mut self, nav: MenuNavEvent) {
         if let Some(confirm) = self.ui_state.restore_confirmation {
@@ -4142,8 +4155,7 @@ impl FrameLoop<'_> {
             }
             return;
         }
-        if self.ui_state.credits.is_some() {
-            self.ui_state.credits = None;
+        if self.handle_credits_nav(nav) {
             return;
         }
         if self.ui_state.details_open.is_some() {
@@ -4521,7 +4533,7 @@ impl FrameLoop<'_> {
         self.trace_world("world_unloaded");
     }
 
-    /// Main menu: open the level list, open settings, or quit.
+    /// Main menu actions.
     fn activate_main_menu(&mut self) {
         match self.ui_state.main_menu_idx {
             0 => {
@@ -4538,10 +4550,45 @@ impl FrameLoop<'_> {
                 self.ui_state.advanced_expanded = false;
                 self.goto(AppState::Settings);
             }
-            2 => self.ui_state.credits = Some(()),
+            2 => self.open_level_editor(),
             3 => self.game.stop(),
             _ => {}
         }
+    }
+
+    fn open_level_editor(&mut self) {
+        if let Err(error) = self.handoff_to_level_editor() {
+            self.ui_state
+                .set_status(format!("Could not open the level editor: {error}"), true);
+            self.ui_state.pointer.invalidate();
+        }
+    }
+
+    fn handoff_to_level_editor(&mut self) -> Result<(), String> {
+        let game = std::env::current_exe()
+            .map_err(|error| format!("Cannot locate the Places executable: {error}"))?;
+        let editor = game.with_file_name(if cfg!(windows) {
+            "places-editor.exe"
+        } else {
+            "places-editor"
+        });
+        if !editor.is_file() {
+            return Err("The editor is missing from this installation. Reinstall Places.".into());
+        }
+        let assets = crate::engine::paths::assets()?;
+        self.unload_world_for_menu();
+        // If process creation fails, the main menu remains usable without a live background.
+        self.startup = StartupPhase::Ready;
+        let _editor = std::process::Command::new(editor)
+            .arg("--game")
+            .arg(game)
+            .arg("--asset-root")
+            .arg(assets)
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .map_err(|error| format!("Could not launch the bundled executable: {error}"))?;
+        self.game.stop();
+        Ok(())
     }
 
     /// Refreshes the cached level names from the manager.

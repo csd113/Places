@@ -19,6 +19,19 @@ fn collect(path: &Path, paths: &mut Vec<std::path::PathBuf>) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+    {
+        // This checked-in resource comes from assets/shared/branding/places.png.
+        // Linking it directly keeps Windows builds independent of rc.exe discovery.
+        let root = std::env::var_os("CARGO_MANIFEST_DIR")
+            .ok_or_else(|| io::Error::other("missing Cargo manifest directory"))?;
+        let resource = Path::new(&root).join("release/places-windows-icon.res");
+        println!("cargo:rerun-if-changed=release/places-windows-icon.res");
+        for binary in ["places", "places-editor"] {
+            println!("cargo:rustc-link-arg-bin={binary}={}", resource.display());
+        }
+    }
     let mut paths = Vec::new();
     for directory in ["src/engine", "src/map_compiler"] {
         println!("cargo:rerun-if-changed={directory}");

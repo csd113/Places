@@ -137,3 +137,17 @@ In a LAN session the world keeps running while the pause menu is open.
 
 Places is available under the [MIT license](LICENSE).
 See the [third-party notices](THIRD_PARTY_LICENSES.txt).
+
+## Build Places.app yourself (Mac)
+
+On Apple silicon, install Git, rustup, Xcode Command Line Tools, Python 3.11+
+and Homebrew's `sdl3` and `pkg-config`. Run this from a writable directory where
+no folder named `Places` exists:
+
+```sh
+git clone --depth 1 --branch main https://github.com/csd113/Places.git Places && (cd Places && cargo build --locked --release --workspace --all-features && sh release/package.sh --with-editor --pinned-menu target/local-app)
+```
+
+Open `Places/target/local-app/Places.app`. The local build is not the notarized
+GitHub release. It bundles the game, editor and map compiler along with the
+checked-in menu; it does not bake anything.

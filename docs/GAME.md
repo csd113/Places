@@ -19,12 +19,18 @@ while the engine owns the scene, collision, entities and drawing.
 `settings.json`, creates the window and renderer, and starts the application
 loop in [`src/game/app/`](../src/game/app/). The menu background is itself a
 compiled level. Until a world is ready, startup is preparing that background;
-the normal Explore, Settings and Credits screens appear once it can be shown.
+the main menu appears once it can be shown.
 
 The game does not compile level JSON. It discovers packages through the engine
 [`LevelManager`](../src/engine/loader/manager.rs), imports a package when asked,
 and loads an already prepared world. A missing map is an empty Explore screen,
 not a reason to bake one at startup.
+
+**Build/Edit Levels** opens the bundled native editor next to the game executable.
+The game releases the live menu scene and audio before starting the editor, then
+exits. If the editor cannot be launched, the game keeps a usable menu and explains
+the problem. **Credits** is at the bottom of **Settings**; it returns there when
+dismissed. License notices remain available in the installed package.
 
 ## Choosing and loading a place
 

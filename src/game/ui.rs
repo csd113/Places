@@ -76,7 +76,7 @@ impl SettingsPage {
     #[must_use]
     pub const fn item_count(self, advanced_expanded: bool) -> usize {
         match self {
-            Self::Root => SETTINGS_SECTIONS.len().saturating_add(2),
+            Self::Root => SETTINGS_SECTIONS.len().saturating_add(3),
             Self::Audio => 7,
             Self::Display | Self::Multiplayer => 4,
             Self::Graphics => {
@@ -123,6 +123,8 @@ pub enum SettingsRowKind {
     Open(SettingsPage),
     /// Restore every persisted preference to its default.
     RestoreDefaults,
+    /// Open the credits panel without leaving Settings.
+    Credits,
     /// Leave the screen (or return to the root page).
     Back,
 }
@@ -1031,7 +1033,7 @@ fn multiplayer_rows(settings: &Settings) -> Vec<SettingsRow> {
     ]
 }
 
-/// The Settings root: one entry per section, Restore Defaults and Back.
+/// The Settings root: sections, Restore Defaults, Credits and Back.
 fn root_rows() -> Vec<SettingsRow> {
     let mut rows = Vec::with_capacity(SettingsPage::Root.item_count(false));
     for section in SETTINGS_SECTIONS {
@@ -1047,6 +1049,12 @@ fn root_rows() -> Vec<SettingsRow> {
         "Restore Defaults",
         String::new(),
         SettingsRowKind::RestoreDefaults,
+    );
+    push_row(
+        &mut rows,
+        "Credits",
+        String::new(),
+        SettingsRowKind::Credits,
     );
     push_row(&mut rows, "Back", String::new(), SettingsRowKind::Back);
     rows
@@ -1331,6 +1339,12 @@ pub fn activate_settings_item(
         SettingsRowKind::RestoreDefaults => {
             ui_state.clear_status();
             ui_state.restore_confirmation = Some(false);
+            ui_state.pointer.invalidate();
+            SettingsAction::None
+        }
+        SettingsRowKind::Credits => {
+            ui_state.clear_status();
+            ui_state.credits = Some(());
             ui_state.pointer.invalidate();
             SettingsAction::None
         }

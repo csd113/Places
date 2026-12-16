@@ -1,10 +1,11 @@
 #!/bin/sh
-# package.sh [--check-destination] [--with-compiler | --with-editor] [--bin-dir directory] [--menu-package file] [--maps directory] [output-root]
+# package.sh [--check-destination] [--with-compiler | --with-editor] [--bin-dir directory] [--pinned-menu | --menu-package file] [--maps directory] [output-root]
 #
 # Stages a clean Places resource payload from a host release binary.
 #
 # Default exports contain no maps. --maps explicitly includes external compiled
 # packages from one directory; it never fetches or compiles map sources.
+# --pinned-menu uses the checked-in cross-platform release bake and its receipt.
 # --menu-package supplies a current host-built menu export without changing the checkout.
 # Resource layout (writable state is created in platform user storage):
 #
@@ -43,12 +44,14 @@ OUT="$REPO/target/package"
 CHECK_ONLY=0
 MAPS=""
 MENU_PACKAGE=""
+PINNED_MENU=0
 WITH_COMPILER=0
 WITH_EDITOR=0
 BIN_DIR=""
 while [ $# -gt 0 ]; do
     case "$1" in
     --check-destination) CHECK_ONLY=1 ;;
+    --pinned-menu) PINNED_MENU=1 ;;
     --with-compiler) WITH_COMPILER=1 ;;
     --with-editor) WITH_EDITOR=1; WITH_COMPILER=1 ;;
     --bin-dir)
@@ -219,6 +222,8 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 STAGE=$(mktemp -d "$OUT_ABS/.places-package-stage.XXXXXX")
 
+[ "$PINNED_MENU" = 0 ] || [ -z "$MENU_PACKAGE" ] || fail "--pinned-menu cannot be combined with --menu-package"
+
 # Validate the final resource tree. The CLI reports dependency changes as
 # data (not as an error), so require a true dependency result explicitly.
 verify_staged_menu() (
@@ -230,8 +235,15 @@ verify_staged_menu() (
     compiler="$BIN_DIR/places-map-compiler"
     report=$("$compiler" validate "$menu" --asset-root "$assets" --json)
     printf '%s\n' "$report" | python3 -c 'import json, sys; sys.exit(None if json.load(sys.stdin)["dependencies_intact"] is True else "Bundled menu dependencies are not intact")'
-    "$compiler" verify "$REPO/maps/projects/menu" --level places_menu --package "$menu" \
-        --asset-root "$assets" --require-current --json > /dev/null
+    if [ "$PINNED_MENU" = 1 ]; then
+        details=$("$compiler" verify "$REPO/maps/projects/menu" --level places_menu --package "$menu" \
+            --asset-root "$assets" --json)
+        printf '%s\n' "$details" | PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$REPO/release" python3 -c \
+            'import sys; from pathlib import Path; from hosted import verify_pinned_menu; verify_pinned_menu(Path(sys.argv[1]), sys.stdin.read())' "$menu"
+    else
+        "$compiler" verify "$REPO/maps/projects/menu" --level places_menu --package "$menu" \
+            --asset-root "$assets" --require-current --json > /dev/null
+    fi
     echo "Bundled menu validated against final payload and current source"
 )
 

@@ -14,13 +14,12 @@ use crate::engine::quality::LightmapQuality;
 use crate::map_compiler::{self as compiler, BuildRequest};
 use compiler::progress::{Mode, Session};
 
-use super::{gui, package_debug};
+use super::package_debug;
 
 const USAGE: &str = "\
 places-map-compiler: build and inspect Places map packages (.placesmap)
 
 USAGE:
-  places-map-compiler gui [source.json] [--out <package>] [--asset-root <dir>]
                        [--workers N]
   places-map-compiler build <source.json|project> [--level <id>] [--out <package>] [--variants static,full]
                        [--asset-root <dir>] [--workers N] [--force] [--json]
@@ -424,36 +423,6 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
         ));
     }
     match command {
-        "gui" => {
-            if positional.len() > 1
-                || option_args.iter().any(|arg| {
-                    matches!(
-                        arg.as_str(),
-                        "--json"
-                            | "--progress"
-                            | "--force"
-                            | "--variants"
-                            | "--package"
-                            | "--require-current"
-                    )
-                })
-            {
-                return Err(CliError::Usage(
-                    "gui accepts one source and only --out, --asset-root and --workers".into(),
-                ));
-            }
-            let asset_root = compiler::resolve_asset_root(options.asset_root.as_deref())?;
-            crate::engine::paths::configure_assets(&asset_root)?;
-            gui::run(
-                positional
-                    .first()
-                    .map(|source| PathBuf::from(source.as_str())),
-                option_value(&option_args, "--out").map(PathBuf::from),
-                asset_root,
-                options.workers,
-            )?;
-            Ok(())
-        }
         "build"
         | "export-project"
         | "import-project"
