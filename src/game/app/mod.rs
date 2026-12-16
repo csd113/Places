@@ -3103,9 +3103,7 @@ impl FrameLoop<'_> {
 
     /// Pumps the SDL event queue for this frame.
     fn pump_events(&mut self) {
-        while self.game.is_running()
-            && let Some(event) = self.event_pump.poll_event()
-        {
+        while let Some(event) = self.event_pump.poll_event() {
             if !self.handle_event(&event) {
                 break;
             }
@@ -4557,6 +4555,9 @@ impl FrameLoop<'_> {
     }
 
     fn open_level_editor(&mut self) {
+        if !self.game.is_running() {
+            return;
+        }
         if let Err(error) = self.handoff_to_level_editor() {
             self.ui_state
                 .set_status(format!("Could not open the level editor: {error}"), true);
