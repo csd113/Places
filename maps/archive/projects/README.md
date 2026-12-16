@@ -1,88 +1,47 @@
-# Archived Places projects
+# Archived Places maps and projects
 
-The first five projects left the active rotation during 0.13.1 development. Every
-file was moved unchanged from source commit
-`68136b44f14f3abca83a0699e18f3e9032f9672f`: five project manifests, seven level
-JSON files, seven Luau modules, three thumbnails and three original READMEs.
-The original READMEs describe their delivery stage and may name their former
-`projects/` paths or local evidence that is absent from a fresh checkout.
-From the repository root, `shasum -a 256 -c maps/archive/projects/SHA256SUMS` checks
-pre-archive hashes. The Closing Time, One Guest Too Many and Relay Annex README
-files changed after archival.
+The [historical levels ZIP](../levels/historical-levels.zip) contains retired
+standalone JSON maps and recovered historical revisions. It preserves the original
+level-family directories and filenames, including version and commit identifiers.
 
-| Project | Preserved folder | Former folder |
-| --- | --- | --- |
-| Closing Time | [closing-time/](closing-time/) | `projects/closing-time` |
-| One Guest Too Many | [one-guest-too-many/](one-guest-too-many/) | `projects/one-guest-too-many` |
-| The Shape of an Exit | [shape-of-an-exit/](shape-of-an-exit/) | `projects/shape-of-an-exit` |
-| After Hours - Rooms Beyond | [untitled-1792640069720/](untitled-1792640069720/) | `projects/untitled-1792640069720` |
-| Relay Annex | [relay-annex/](relay-annex/) | `projects/relay-annex` |
-| The Backrooms | [backrooms/](backrooms/) | `projects/backrooms` |
-| Utility and HVAC Kit Showcase | [hvac-utility-showcase/](hvac-utility-showcase/) | `tools/props/backrooms_phase6/showcase` |
+Each project ZIP preserves the complete editable folder, including its manifest,
+levels, and any Luau files, thumbnails or original documentation.
 
-The Backrooms moved into the archive during 0.14.0 development. Its shared
-environment assets remain available. Beam, The Long Way Home, the nine-map Quiet
-Collection, the bundled menu and development controls remain in `projects/`.
+| Project | Archive |
+| --- | --- |
+| Closing Time | [closing-time.zip](closing-time.zip) |
+| One Guest Too Many | [one-guest-too-many.zip](one-guest-too-many.zip) |
+| The Shape of an Exit | [shape-of-an-exit.zip](shape-of-an-exit.zip) |
+| After Hours: Rooms Beyond | [untitled-1792640069720.zip](untitled-1792640069720.zip) |
+| Relay Annex | [relay-annex.zip](relay-annex.zip) |
+| The Backrooms | [backrooms.zip](backrooms.zip) |
+| Utility and HVAC Kit Showcase | [hvac-utility-showcase.zip](hvac-utility-showcase.zip) |
+| Editor guide example | [editor-guide-example.zip](editor-guide-example.zip) |
+| Places menu scene | [menu.zip](menu.zip) |
 
-The Utility and HVAC Kit Showcase preserves the two source files introduced at
-`978c25fdc7ef2e5d9db67d4e9363db2589a1d926`. Its level remains beside the project
-manifest. The old authoring tools are not archived with it.
-
-## Dependencies and discovery
-
-Keep the repository's `assets/` library with these sources: catalog, gameplay
-profiles, models, textures and audio are shared with active projects. No shared
-asset, unique project file, compiled map or existing user import was deleted.
-All local Luau modules and Relay Annex's three thumbnails remain beside their
-manifests. Relay Annex's internal links remain intact. Active project transitions
-do not target any archived member.
-
-The archive is tracked source, outside `maps/levels/lineup.txt` and the active
-[`release/release-projects.json`](../../../release/release-projects.json) allowlist.
-The current release inventory has three packages, 16 maps and 32 Static/Full
-variants.
-The levels ZIP requires exactly that inventory. Desktop packagers also reject
-the archived package names, project IDs and level IDs, including renamed bundles
-and standalone exports of archived members. The ordinary player still discovers
-installed `.placesmap` packages and supports existing imports; it does not scan
-these JSON folders. CI's engine-only checkout excludes `archive/`. Source
-downloads retain these tracked folders for recovery. Cargo metadata is unchanged
-because it participates in the compiler preparation fingerprint; this archive
-operation does not make prepared active maps stale. No automatic job builds
-these maps.
-
-The archived editable projects are the preserved source. Prior authoring and
-benchmark scripts are available in history, not needed to reopen these projects.
-
-The Backrooms README preserves historical bootstrap instructions. To edit the
-project, recover a working copy and use the native editor as described below.
+These are editable source archives, not playable packages or release inputs.
+The active [release inventory](../../../release/release-projects.json) and
+shared `assets/` library are unchanged. A project may need shared models,
+textures, audio, or a compatible editor version to reopen.
 
 ## Recover an editable working copy
 
-From the repository root, copy a project to a new destination. `copytree` refuses
-an existing destination, avoiding a merge into unrelated work:
+From the repository root, check the archives with
+`shasum -a 256 -c maps/archive/projects/SHA256SUMS`. Extract the relevant ZIP
+to a new folder. For example:
 
 ```sh
-python3 -c 'import shutil,sys; shutil.copytree(sys.argv[1], sys.argv[2])' \
-  maps/archive/projects/closing-time /tmp/places-closing-time-restored
-target/release/places-map-compiler check-project /tmp/places-closing-time-restored \
+restore=$(mktemp -d)
+unzip maps/archive/projects/closing-time.zip -d "$restore"
+target/release/places-map-compiler check-project "$restore/closing-time" \
   --asset-root "$PWD/assets"
-PLACES_ASSET_ROOT="$PWD/assets" target/release/places-editor \
-  /tmp/places-closing-time-restored
+PLACES_ASSET_ROOT="$PWD/assets" target/release/places-editor "$restore/closing-time"
 ```
 
-Use the same commands with any folder in the table. Keep level IDs, relative
-script paths and thumbnail paths unchanged. An explicit `export-project` can
-produce a playable/recoverable package for manual use; no export is needed to
-open or edit the source. Baking is an opt-in native operation, never part of
-archive verification. Existing source-bearing packages can also be recovered
-with `places-map-compiler import-project PACKAGE --out NEW_FOLDER`.
-
-To return a project to the release rotation, move its complete folder back to
-its former location, remove its `archived_projects` record/exclusion from
-`release/release-projects.json`, and add an active inventory row. Check the project,
-then explicitly prepare and verify its package with the matching compiler before
-release staging. Changing only a filename does not reactivate archived content.
+Keep the extracted project folder together so level IDs and relative paths
+continue to work. No bake is needed just to edit the source. To restore a
+project to release rotation, first extract it into the maintained project
+location and explicitly update the release inventory and archive exclusions.
 
 ## Development/review spaces retained
 

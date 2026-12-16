@@ -497,8 +497,8 @@ outside that inventory.
 - Keep three executables, `places`, `places-editor` and `places-map-compiler`
   (formerly `places-compile`). Move supported diagnostics to their owning
   executable and keep HVAC duct joins in the editor as legacy tooling is retired.
-- Archive [The Backrooms](maps/archive/projects/backrooms) and the
-  [Utility and HVAC kit showcase](maps/archive/projects/hvac-utility-showcase) outside
+- Archive [The Backrooms](maps/archive/projects/backrooms.zip) and the
+  [Utility and HVAC kit showcase](maps/archive/projects/hvac-utility-showcase.zip) outside
   the default map downloads. Their editable sources are preserved, and Backrooms
   environment assets remain available to authors.
 - Raise the minimum Rust version to 1.100.0, narrow Clippy exceptions across the

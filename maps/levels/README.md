@@ -19,9 +19,9 @@ connect all eight environments and each environment has a return door.
 
 The project manifest, level JSON and Luau modules are maintained editor sources.
 Edit them through the native editor and preserve per-placement diagnostic
-intent. The retired environment generators do not own the collection. Places Demo and Model Zoo remain frozen historical JSON
-under [`maps/archive/levels/`](../archive/levels/). Beam remains active in the broader release inventory.
-Six retired projects retain complete editable content in
+intent. The retired environment generators do not own the collection. Places Demo, Model Zoo, and older standalone level revisions are stored in the
+[historical levels ZIP](../archive/levels/historical-levels.zip). Beam remains active
+in the broader release inventory. Complete editable project ZIPs live in
 [`maps/archive/projects/`](../archive/projects/README.md). Development controls stay
 outside release discovery; their retained purposes are documented there too.
 
