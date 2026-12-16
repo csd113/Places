@@ -138,10 +138,10 @@ The current format constants are:
 The player starts in [`game::run`](../src/game/mod.rs). Startup resolves the
 asset root and user paths, loads `settings.json`, creates the window and
 renderer, then asks [`LevelManager`](../src/engine/loader/manager.rs) what maps
-are installed. The menu background is a compiled level whose
-[hosted package inputs](INSTALLATION.md#0140-hosted-downloads) are prepared
-in the native editor for each platform. A package version bump changes the
-compiler’s input fingerprint, so both menu exports need a refresh. Explore loads a
+are installed. The menu background is a compiled level checked into the repo.
+Both release packages use the same prebaked map; CI does not bake it. The game’s
+**Build/Edit Levels** action releases the menu world before handing off to the
+native editor. Explore loads a
 selected entry through the loader, which reads and validates the package into a
 [`LoadedLevel`](../src/engine/loader/mod.rs). The [renderer facade](../src/engine/render/facade.rs)
 checks the [map GPU budget](ENGINE.md#runtime-systems) for the incoming and

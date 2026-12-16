@@ -187,6 +187,10 @@ Recovery and inspection:
 
 ## Command-line contract
 
+The level editor is the visual build interface and shows live bake progress.
+The bundled map compiler is a command-line tool; it does not open a separate
+compiler window.
+
 Run `places-map-compiler --help` for the authoritative list. The commands used
 most often are:
 

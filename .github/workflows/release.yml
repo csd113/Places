@@ -10,6 +10,7 @@ on:
   # Exercise changes to the release machinery without creating a release/tag.
   push:
     branches: [0.15.0-dev, main]
+    tags: ['v*.*.*']
     paths:
       - '.github/workflows/release.yml'
       - 'release/**'
@@ -68,7 +69,7 @@ jobs:
 
   build:
     needs: preflight
-    # Match the Git source bytes used by both native menu compilers.
+    # Keep the Git source bytes identical on both native packagers.
     env:
       GIT_CONFIG_COUNT: '1'
       GIT_CONFIG_KEY_0: core.autocrlf
@@ -125,6 +126,12 @@ jobs:
         shell: bash
         env:
           RELEASE_PLATFORM: ${{ matrix.platform }}
+          PLACES_MACOS_P12: ${{ runner.os == 'macOS' && github.ref_type == 'tag' && secrets.PLACES_MACOS_P12 || '' }}
+          PLACES_MACOS_P12_PASSWORD: ${{ runner.os == 'macOS' && github.ref_type == 'tag' && secrets.PLACES_MACOS_P12_PASSWORD || '' }}
+          PLACES_MACOS_IDENTITY: ${{ runner.os == 'macOS' && github.ref_type == 'tag' && secrets.PLACES_MACOS_IDENTITY || '' }}
+          PLACES_NOTARY_APPLE_ID: ${{ runner.os == 'macOS' && github.ref_type == 'tag' && secrets.PLACES_NOTARY_APPLE_ID || '' }}
+          PLACES_NOTARY_PASSWORD: ${{ runner.os == 'macOS' && github.ref_type == 'tag' && secrets.PLACES_NOTARY_PASSWORD || '' }}
+          PLACES_NOTARY_TEAM_ID: ${{ runner.os == 'macOS' && github.ref_type == 'tag' && secrets.PLACES_NOTARY_TEAM_ID || '' }}
         run: python release/hosted.py package
       - name: Preserve downloadable packages
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

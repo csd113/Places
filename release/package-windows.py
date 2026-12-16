@@ -74,6 +74,7 @@ def main() -> int:
     parser.add_argument('--with-compiler', action='store_true')
     parser.add_argument('--with-editor', action='store_true')
     parser.add_argument('--maps', type=Path)
+    parser.add_argument('--pinned-menu', action='store_true', help='Validate the tagged shared menu bake')
     parser.add_argument('--menu-package', type=Path,
                         help='Current menu project export to bundle without changing the checkout')
     parser.add_argument('--build-receipt', type=Path,
@@ -98,6 +99,8 @@ def main() -> int:
         binaries.append('places-editor.exe')
     if not (args.bin_dir/'places-map-compiler.exe').is_file():
         raise ValueError('Bundled menu validation requires the matching compiler in --bin-dir')
+    if args.pinned_menu and args.menu_package:
+        parser.error('--pinned-menu cannot be combined with --menu-package')
     if args.menu_package and not args.menu_package.is_file():
         raise ValueError('--menu-package must be an existing project export')
     inputs = [(name, args.bin_dir/name) for name in binaries]
@@ -153,14 +156,25 @@ def main() -> int:
                                         env=environment, text=True, capture_output=True, check=True, creationflags=flags)
                 if json.loads(report.stdout)['dependencies_intact'] is not True:
                     raise ValueError('Bundled menu dependencies are not intact')
-                subprocess.run([compiler, 'verify', ROOT/'maps/projects/menu', '--level', 'places_menu',
-                                '--package', menu_file, '--asset-root', assets, '--require-current', '--json'],
-                               env=environment, text=True, capture_output=True, check=True, creationflags=flags)
+                check = [compiler, 'verify', ROOT/'maps/projects/menu', '--level', 'places_menu',
+                         '--package', menu_file, '--asset-root', assets, '--json']
+                if not args.pinned_menu:
+                    check.append('--require-current')
+                verified = subprocess.run(check, env=environment, text=True, capture_output=True,
+                                          check=True, creationflags=flags)
+                if args.pinned_menu:
+                    from hosted import verify_pinned_menu
+                    verify_pinned_menu(menu_file, verified.stdout)
             except subprocess.CalledProcessError as error:
                 raise ValueError(f'Bundled menu validation failed: {error.stderr.strip()}') from error
         print('Bundled menu validated against final payload and current source', flush=True)
         menu = dict(source='maps/projects/menu', package=str(args.menu_package.resolve()) if args.menu_package else 'assets/shared/menu/scene.bin',
                     sha256=digest(assets/'shared/menu/scene.bin'), current=True)
+        if args.with_editor:
+            (stage / 'Start Here.txt').write_text(
+                'Run places.exe to play. Choose Build/Edit Levels in the menu or run places-editor.exe.\n'
+                'For command-line builds, run places-map-compiler.exe --help.\n'
+                'Keep the executables, DLLs and assets together in the extracted folder.\n', encoding='utf8')
         if args.maps:
             export_maps(args.maps.resolve(), stage, compiler)
         git_head = subprocess.check_output(['git','rev-parse','HEAD'], cwd=ROOT, text=True).strip()

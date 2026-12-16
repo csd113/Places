@@ -317,7 +317,7 @@ pub fn menu_layout(
     match state {
         AppState::Playing => {}
         AppState::MainMenu => {
-            for (index, label) in ["Explore", "Settings", "Credits", "Exit"]
+            for (index, label) in ["Explore", "Settings", "Build/Edit Levels", "Exit"]
                 .into_iter()
                 .enumerate()
             {
@@ -527,6 +527,7 @@ fn settings_layout(
             | SettingsRowKind::KeepDownloadedMaps
             | SettingsRowKind::Open(_)
             | SettingsRowKind::RestoreDefaults
+            | SettingsRowKind::Credits
             | SettingsRowKind::Back => true,
         };
         let adjustable = row_adjustable && enabled;
@@ -1057,6 +1058,7 @@ fn description(
         AppState::MainMenu => match ui.main_menu_idx {
             0 => "Choose a place to explore at your own pace.",
             1 => "Graphics, display, audio, controls and player appearance.",
+            2 => "Open the Places level editor.",
             _ => "Close Places.",
         },
         AppState::Paused => pause_description(ui),
@@ -1087,6 +1089,7 @@ fn description(
                 }
                 Some(SettingsRowKind::MultiplayerName) => "Name shown to local players.",
                 Some(SettingsRowKind::KeepDownloadedMaps) => "Applies to future downloads.",
+                Some(SettingsRowKind::Credits) => "Project credits and license information.",
                 Some(SettingsRowKind::RestoreDefaults) => {
                     "Restore all preferences, including audio and controls."
                 }
@@ -1514,6 +1517,35 @@ fn draw_status(vertices: &mut Vec<Vertex>, message: &str, is_error: bool) {
 }
 
 fn draw_modals(vertices: &mut Vec<Vertex>, ui: &UiState) {
+    if ui.credits.is_some() {
+        add_rect_rgba(
+            vertices,
+            20.0,
+            12.0,
+            460.0,
+            260.0,
+            [0.025, 0.035, 0.04, 0.97],
+        );
+        draw_text(vertices, "PLACES", 36.0, 32.0, 3.0, TEXT);
+        for (line, text) in [
+            "Built with Rust, wgpu, SDL3, Luau and Kira.",
+            "Open source licenses accompany this installation.",
+            "",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            draw_text(vertices, text, 36.0, row_y(line, 17.0, 84.0), 0.875, TEXT);
+        }
+        draw_text(
+            vertices,
+            "Enter / Esc / click: back",
+            36.0,
+            236.0,
+            1.0,
+            ACCENT,
+        );
+    }
     if let Some(action) = ui.rebinding_action {
         add_rect_rgba(vertices, 22.0, 14.0, 458.0, 258.0, [0.06, 0.06, 0.05, 0.94]);
         draw_text(vertices, "PRESS A KEY", LEFT, 100.0, 2.0, ACCENT);
@@ -2092,44 +2124,6 @@ fn main_geometry(
         0.65,
         MUTED,
     );
-    if ui.credits.is_some() {
-        add_rect_rgba(
-            &mut vertices,
-            20.0,
-            12.0,
-            460.0,
-            260.0,
-            [0.025, 0.035, 0.04, 0.97],
-        );
-        draw_text(&mut vertices, "PLACES", 36.0, 32.0, 3.0, TEXT);
-        for (line, text) in [
-            "Created by Connor Dawkins",
-            "",
-            "Built with Rust, wgpu, SDL3, Luau and Kira.",
-            "Open source licenses accompany this installation.",
-            "",
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            draw_text(
-                &mut vertices,
-                text,
-                36.0,
-                row_y(line, 17.0, 84.0),
-                0.875,
-                TEXT,
-            );
-        }
-        draw_text(
-            &mut vertices,
-            "Enter / Esc / click: back",
-            36.0,
-            236.0,
-            1.0,
-            ACCENT,
-        );
-    }
     if ui.status_is_error {
         draw_error(&mut vertices, ui);
     }

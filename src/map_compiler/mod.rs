@@ -1,7 +1,7 @@
 //! The offline map compiler.
 //!
 //! Map Compiler owns the edit-source -> build-package pipeline, its command-line
-//! application and its native GUI. The player loads the resulting records;
+//! application. The editor is its visual build interface. The player loads the resulting records;
 //! source preparation and offline baking stay here. Shared engine APIs remain
 //! in the same crate so both applications agree on the record layouts.
 //!
@@ -40,7 +40,6 @@ pub mod diagnostics;
 pub mod distribution;
 pub mod events;
 pub mod geometry_check;
-pub mod gui;
 pub mod navigation;
 mod navigation_cache;
 mod package_debug;

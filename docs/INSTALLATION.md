@@ -37,11 +37,7 @@ For 0.14.0 hosted builds, `Places-0.14.0-macOS-arm64.zip` contains only
 want the executable folder. Neither download needs the other. Both include the
 editor, compiler, runtime, and menu. Windows keeps the same portable layout.
 Use the hosted build manifest and its checksums for the archive you downloaded.
-Hosted runners use native editor exports of `maps/projects/menu`.
-The Mac build takes `assets/shared/menu/scene.bin` and Windows takes
-`release/menu-Windows.bin`. Refresh both with matching all-feature release
-tools and unmodified Git line endings when preparation inputs change. Each
-packager checks the staged menu with `validate` and `verify --require-current`.
+For this historical release, the hosted builds used platform-specific menu exports.
 Keep the assets and executables from the same download together. Older
 applications do not read the new packed asset storage.
 The local packager still stages both Mac layouts for development and supports
@@ -236,13 +232,47 @@ by the executables and bundled SDL3; it is recorded in `MACOS_RUNTIME.json` and
 the bundle's `LSMinimumSystemVersion`. Targeting an older macOS from Rust alone
 does not make the payload compatible if the linked SDL3 needs a newer system.
 
+## 0.15.0 hosted downloads
+
+The Windows portable ZIP includes the game, editor and CLI compiler; see
+`Start Here.txt` after extraction. The Apple silicon ZIP contains one
+`Places.app` with the editor and compiler under `Contents/MacOS`. For either
+package, choose **Build/Edit Levels** in the game to open the editor. Use the
+standalone map compiler executable with `--help` for command-line builds.
+Download official demos as separate `.placesmap` files and import each from
+**Explore → Import file**. GitHub displays SHA-256 digests alongside assets.
+
+Before attaching a demo, run `python3 release/hosted.py check-map /path/to/demo.placesmap`
+with a matching release compiler (use `--compiler` if it isn't under
+`target/release`). This validates the package and requires a distinct thumbnail
+for each level. Import that exact file in the game and visually check each
+thumbnail in the level selector before attaching the map directly to the draft.
+Do not attach a duplicate demos ZIP.
+
+Both native GitHub runners package the same checked-in
+`assets/shared/menu/scene.bin`. The runtime compiler validates the menu and
+its referenced inputs for each platform, but CI never bakes or compiles the
+menu. To refresh it, make a strict GPU build of the existing menu project on
+either platform, verify it with that platform's release compiler, replace the
+checked-in artifact and update `release/menu-provenance.json` together. The
+receipt records the actual bake backend, the menu digest and the value of
+`menu_inputs_digest()` in `release/hosted.py`.
+
+Optional macOS notarization uses **only** the matching release tag and GitHub
+Actions secrets: `PLACES_MACOS_P12` (base64 of the Developer ID certificate and
+private key archive), `PLACES_MACOS_P12_PASSWORD`, `PLACES_MACOS_IDENTITY`,
+`PLACES_NOTARY_APPLE_ID`, `PLACES_NOTARY_PASSWORD` (app-specific password), and
+`PLACES_NOTARY_TEAM_ID`. Configure all six or none. No secrets means ad-hoc
+signing only; partial or invalid credentials fail the macOS job.
+
 ## Windows portable game and authoring tools
+
 
 For your first install, extract the ZIP's entire `Places` folder to a stable
 location you choose, such as `C:\Games\Places`. Open `places.exe` in that folder.
 Use `places-editor.exe` for the editor.
-`Places/places-map-compiler.exe` is the offline compiler and offers its native GUI
-with the `gui` argument. The x64 player, editor viewport and compiler reflection
+`Places/places-map-compiler.exe` is the command-line compiler. The x64 player,
+editor viewport and compiler reflection
 capture require a Vulkan-capable GPU and a working Windows Vulkan driver. If
 Places cannot open a compatible device, install or update the graphics driver
 from your GPU vendor. The ordinary renderer does not require NVIDIA hardware

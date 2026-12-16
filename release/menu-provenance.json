@@ -1,0 +1,7 @@
+{
+  "sha256": "cdb3f10878be2b86dc41b4ac554a63cd1fa8cfcc818b72027ecbf708eba31fcf",
+  "preparation_sha256": "29207d23375360142b754ebafc1768e146ed7cdb20754c32659db0a876f9bb66",
+  "source": "maps/projects/menu",
+  "bake": "strict GPU bake (Metal); shared by both release targets",
+  "baked_release": "v0.14.0"
+}

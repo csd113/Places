@@ -50,7 +50,7 @@ class PublishingTests(unittest.TestCase):
                 path.write_bytes(b'fixture')
                 hosted.write_json(folder / f'{product}.json', dict(
                     **info, platform=platform, layout=layout, archive=path.name, bytes=7, sha256=hosted.digest(path)))
-            self.assertEqual(len(hosted.verify_artifacts(folder, info)), 3)
+            self.assertEqual(len(hosted.verify_artifacts(folder, info)), 2)
             receipt = folder / 'Windows.json'
             original = json.loads(receipt.read_text())
             for key in ('source_commit', 'run_id', 'version', 'archive'):
