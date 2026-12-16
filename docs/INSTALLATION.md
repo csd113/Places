@@ -72,33 +72,20 @@ python3 release/package-levels.py /path/to/ReleaseMaps \
   /path/to/Places-0.13.1-Levels.zip --compiler /path/to/preparing/places-map-compiler
 ```
 
-Each application package needs its own native game/editor/compiler and a menu
-export prepared by that same release compiler. Open the unchanged saved
-`maps/projects/menu` in Places Editor and choose **Project/Export > Export
-complete project**. Use the resulting Static/Full `.placesmap` as the packager's
-`--menu-package` input. Keep the checkout's bundled runtime menu unchanged.
-Run the local preparation and packaging commands from the root of the matching
-source checkout.
-
-Make the matching SDL3 and Visual C++ runtime available while the Windows
-compiler prepares the menu. The runtime directory supplied to the packager
-must contain those DLLs and the Visual C++ notices.
+Run local packaging commands from the matching source checkout after building
+the requested tools. The Windows runtime directory must contain SDL3, the
+Visual C++ runtime DLLs and the required notices. No menu export is needed.
 
 ```powershell
-C:\Validated\places-editor.exe maps\projects\menu --asset-root "$PWD\assets"
-# In the editor, export to C:\Exports\menu.placesmap.
 python release/package-windows.py --with-editor --bin-dir C:\Validated `
   --runtime-dir C:\Exports\Runtime --sdl-license C:\Dev\SDL3\LICENSE.txt `
-  --menu-package C:\Exports\menu.placesmap `
   C:\Exports\Windows
 ```
 
 On macOS, after building the native release executables:
 
 ```sh
-target/release/places-editor maps/projects/menu
-# In the editor, export to the absolute path for target/menu.placesmap.
-sh release/package.sh --with-editor --menu-package target/menu.placesmap /path/to/new-export-parent
+sh release/package.sh --with-editor /path/to/new-export-parent
 ```
 
 The levels packager never bakes: it validates every archive record and dependency,
@@ -150,9 +137,7 @@ read-only check of a selected source, run
 `places --check-geometry --level <level.json>` with `PLACES_ASSET_ROOT` pointing
 to the checkout's assets.
 
-Use the packager commands above to verify the menu against the **final staged
-assets**, with the matching editor export supplied via `--menu-package`. Verify
-command discovery independently from a clean working directory with
+Verify command discovery independently from a clean working directory with
 `python3 release/verify_desktop.py install <export-parent>/Places`. On a Mac
 run the same check on `<export-parent>/Places.app` and verify its signature with
 `codesign --verify --deep --strict <export-parent>/Places.app`. Add
@@ -208,13 +193,10 @@ under `Contents/Resources/`. Unix prefix layouts may use `bin/places` alongside
 `share/places/assets/`. These paths are discovered from the executable, never
 from the process working directory. No writes are required in the installation.
 
-`sh release/package.sh [--with-compiler | --with-editor] [--menu-package <file>] [--maps <directory>] <export-parent>`
+`sh release/package.sh [--with-compiler | --with-editor] [--maps <directory>] <export-parent>`
 stages the flat layout and Mac bundle from existing release binaries. It copies
 licenses, sound credits and runtime resources, excludes source artwork/masters,
-and includes no maps unless explicitly requested. Every export needs the matching
-release compiler to validate the bundled menu against final staged assets and
-current menu source. Use `--menu-package` when the checkout's menu does not match
-the host compiler. The compiler is included in the payload only when requested.
+and includes no maps unless explicitly requested. The compiler is included in the payload only when requested.
 `--maps` validates existing
 packages against the staged assets; it does not bake maps. `--with-editor` includes
 the compiler, player and editor instructions. On macOS the exporter copies the
@@ -249,14 +231,7 @@ for each level. Import that exact file in the game and visually check each
 thumbnail in the level selector before attaching the map directly to the draft.
 Do not attach a duplicate demos ZIP.
 
-Both native GitHub runners package the same checked-in
-`assets/shared/menu/scene.bin`. The runtime compiler validates the menu and
-its referenced inputs for each platform, but CI never bakes or compiles the
-menu. To refresh it, make a strict GPU build of the existing menu project on
-either platform, verify it with that platform's release compiler, replace the
-checked-in artifact and update `release/menu-provenance.json` together. The
-receipt records the actual bake backend, the menu digest and the value of
-`menu_inputs_digest()` in `release/hosted.py`.
+GitHub Actions builds both desktop packages without baking or bundling a menu level. The game opens a static main menu; imported gameplay maps are unaffected.
 
 Optional macOS notarization uses **only** the matching release tag and GitHub
 Actions secrets: `PLACES_MACOS_P12` (base64 of the Developer ID certificate and
@@ -299,14 +274,14 @@ it at that channel's matching assets. Record the build version and commit in a
 build receipt or sidecar file.
 
 For an optional combined developer install, run the native exporter from the
-checkout root. Use the same `C:\Validated` binaries and prepared menu as above,
+checkout root. Use the same `C:\Validated` binaries as above,
 plus a directory of verified gameplay packages. Add `--with-editor` to include
 both authoring tools.
 
 ```powershell
 python release/package-windows.py --with-editor --bin-dir C:\Validated `
   --runtime-dir C:\Exports\Runtime --sdl-license C:\Dev\SDL3\LICENSE.txt `
-  --menu-package C:\Exports\menu.placesmap --maps C:\Exports\ReleaseMaps `
+  --maps C:\Exports\ReleaseMaps `
   C:\Exports\Candidate
 ```
 
@@ -326,13 +301,11 @@ receipt. The Unix shell exporter is not the Windows packaging entry point.
 ## macOS launch
 
 Build and export from the checkout root, retaining the verified collection in
-`assets/levels`. Prepare the menu with the same newly built release tools as
-in the macOS menu-export example above:
+`assets/levels`:
 
 ```sh
 cargo build --locked --release --workspace --all-features
-# Export the menu from the editor to the absolute path for target/menu.placesmap.
-sh release/package.sh --with-editor --menu-package target/menu.placesmap \
+sh release/package.sh --with-editor \
   --maps assets/levels "$HOME/Places Exports/0.13.0"
 ```
 
@@ -370,8 +343,7 @@ PLACES_ASSET_ROOT="$PWD/assets" PLACES_LEVEL=hub ./target/release/places
 ```
 
 For an installation export, use the [macOS combined-install command](#macos-launch)
-from the checkout root once the verified collection is in `assets/levels` and
-the matching prepared menu is available. This validates and copies packages
+from the checkout root once the verified collection is in `assets/levels`. This validates and copies packages
 without baking. Include the
 `environments/janitor_closet/` resources used by Pool; the exporter now carries them alongside
 the other catalog resources. Keep user-imported maps and recovery copies intact;

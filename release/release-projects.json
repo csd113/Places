@@ -24,7 +24,7 @@
     "maps/archive/projects/hvac-utility-showcase",
     "development gyms, labs and review fixtures"
   ],
-  "note": "The bundled menu is a separate runtime dependency. The nine-member Quiet Collection, all four Beam chapters and the three-member Long Way Home form the release inventory. Archived projects and development fixtures remain excluded.",
+  "note": "The nine-member Quiet Collection, all four Beam chapters and the three-member Long Way Home form the release inventory. Archived projects and development fixtures remain excluded.",
   "archived_projects": [
     {
       "source": "maps/archive/projects/backrooms",

@@ -1,12 +1,10 @@
 #!/bin/sh
-# package.sh [--check-destination] [--with-compiler | --with-editor] [--bin-dir directory] [--pinned-menu | --menu-package file] [--maps directory] [output-root]
+# package.sh [--check-destination] [--with-compiler | --with-editor] [--bin-dir directory] [--maps directory] [output-root]
 #
 # Stages a clean Places resource payload from a host release binary.
 #
 # Default exports contain no maps. --maps explicitly includes external compiled
 # packages from one directory; it never fetches or compiles map sources.
-# --pinned-menu uses the checked-in cross-platform release bake and its receipt.
-# --menu-package supplies a current host-built menu export without changing the checkout.
 # Resource layout (writable state is created in platform user storage):
 #
 #   <output-root>/Places/
@@ -43,15 +41,12 @@ REPO=$(cd "$(dirname "$0")/.." && pwd)
 OUT="$REPO/target/package"
 CHECK_ONLY=0
 MAPS=""
-MENU_PACKAGE=""
-PINNED_MENU=0
 WITH_COMPILER=0
 WITH_EDITOR=0
 BIN_DIR=""
 while [ $# -gt 0 ]; do
     case "$1" in
     --check-destination) CHECK_ONLY=1 ;;
-    --pinned-menu) PINNED_MENU=1 ;;
     --with-compiler) WITH_COMPILER=1 ;;
     --with-editor) WITH_EDITOR=1; WITH_COMPILER=1 ;;
     --bin-dir)
@@ -61,14 +56,6 @@ while [ $# -gt 0 ]; do
             exit 2
         fi
         BIN_DIR=$1
-        ;;
-    --menu-package)
-        shift
-        if [ $# -eq 0 ] || [ -z "$1" ] || [ -n "$MENU_PACKAGE" ]; then
-            echo 'package.sh: --menu-package needs one file and may be used once' >&2
-            exit 2
-        fi
-        MENU_PACKAGE=$1
         ;;
     --maps)
         shift
@@ -182,8 +169,9 @@ if [ ! -x "$BIN" ]; then
     echo "package.sh: $BIN not found; run 'cargo build --release' first" >&2
     exit 1
 fi
-# Every export validates its application-owned menu, even with zero gameplay maps.
-[ -x "$BIN_DIR/places-map-compiler" ] || fail "menu validation needs the matching release places-map-compiler binary"
+if [ "$WITH_COMPILER" = 1 ]; then
+    [ -x "$BIN_DIR/places-map-compiler" ] || fail "release places-map-compiler not found; build the workspace first"
+fi
 if [ "$WITH_EDITOR" = 1 ]; then
     [ -x "$BIN_DIR/places-editor" ] || fail "release places-editor not found; build the workspace first"
 fi
@@ -192,9 +180,6 @@ if [ -n "$MAPS" ]; then
     [ -d "$MAPS" ] || fail "map directory does not exist: $MAPS"
     [ -x "$BIN_DIR/places-map-compiler" ] || fail "--maps validation needs the release places-map-compiler binary"
     MAPS=$(cd -P "$MAPS" && pwd -P)
-fi
-if [ -n "$MENU_PACKAGE" ]; then
-    [ -f "$MENU_PACKAGE" ] || fail "--menu-package must be an existing project export"
 fi
 
 echo "packaging Places $VERSION -> $OUT_ABS"
@@ -222,30 +207,6 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 STAGE=$(mktemp -d "$OUT_ABS/.places-package-stage.XXXXXX")
 
-[ "$PINNED_MENU" = 0 ] || [ -z "$MENU_PACKAGE" ] || fail "--pinned-menu cannot be combined with --menu-package"
-
-# Validate the final resource tree. The CLI reports dependency changes as
-# data (not as an error), so require a true dependency result explicitly.
-verify_staged_menu() (
-    assets=$1
-    menu="$assets/shared/menu/scene.bin"
-    state=$(mktemp -d "$STAGE/.menu-state.XXXXXX")
-    for key in $(env | sed -n 's/^\(PLACES_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$key"; done
-    export PLACES_STATE_ROOT="$state" PLACES_CONFIG_ROOT="$state" PLACES_CACHE_ROOT="$state/cache"
-    compiler="$BIN_DIR/places-map-compiler"
-    report=$("$compiler" validate "$menu" --asset-root "$assets" --json)
-    printf '%s\n' "$report" | python3 -c 'import json, sys; sys.exit(None if json.load(sys.stdin)["dependencies_intact"] is True else "Bundled menu dependencies are not intact")'
-    if [ "$PINNED_MENU" = 1 ]; then
-        details=$("$compiler" verify "$REPO/maps/projects/menu" --level places_menu --package "$menu" \
-            --asset-root "$assets" --json)
-        printf '%s\n' "$details" | PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$REPO/release" python3 -c \
-            'import sys; from pathlib import Path; from hosted import verify_pinned_menu; verify_pinned_menu(Path(sys.argv[1]), sys.stdin.read())' "$menu"
-    else
-        "$compiler" verify "$REPO/maps/projects/menu" --level places_menu --package "$menu" \
-            --asset-root "$assets" --require-current --json > /dev/null
-    fi
-    echo "Bundled menu validated against final payload and current source"
-)
 
 # Build the whole payload in the private stage first; nothing below the root
 # is touched until both products are complete.
@@ -279,10 +240,6 @@ done
 rm -rf "$STAGE/Places/assets/shared/branding"
 find "$STAGE/Places/assets" -type f \( -name '.DS_Store' -o -name '*_master.png' -o -name '*_master.webp' -o -name '*.blend' -o -name '*.blend1' -o -name '*.xcf' -o -name 'CABINET_ARTWORK_PROMPTS.md' \) -delete
 python3 -B "$REPO/release/export_maps.py" --prepare-assets "$STAGE/Places/assets"
-if [ -n "$MENU_PACKAGE" ]; then
-    cp -- "$MENU_PACKAGE" "$STAGE/Places/assets/shared/menu/scene.bin"
-fi
-verify_staged_menu "$STAGE/Places/assets"
 if [ -n "$MAPS" ]; then
     python3 "$REPO/release/export_maps.py" "$MAPS" "$STAGE/Places" \
         "$BIN_DIR/places-map-compiler"
@@ -316,7 +273,6 @@ cp -R "$STAGE/Places/assets" "$STAGE/Places.app/Contents/Resources/assets"
 cp -R "$STAGE/Places/docs" "$STAGE/Places.app/Contents/Resources/docs"
 cp "$STAGE/Places/README.md" "$REPO/LICENSE" "$REPO/THIRD_PARTY_LICENSES.txt" "$STAGE/Places.app/Contents/Resources/"
 
-verify_staged_menu "$STAGE/Places.app/Contents/Resources/assets"
 if [ "$(uname -s)" = Darwin ]; then
     python3 "$REPO/release/bundle-macos.py" "$STAGE/Places" "$STAGE/Places.app"
 fi

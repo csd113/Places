@@ -17,9 +17,9 @@ while the engine owns the scene, collision, entities and drawing.
 
 [`game::run`](../src/game/mod.rs) resolves installation and user paths, loads
 `settings.json`, creates the window and renderer, and starts the application
-loop in [`src/game/app/`](../src/game/app/). The menu background is itself a
-compiled level. Until a world is ready, startup is preparing that background;
-the main menu appears once it can be shown.
+loop in [`src/game/app/`](../src/game/app/). The main menu is static and loads no
+world. The [previous editable menu project](../maps/archive/projects/menu.zip)
+is archived.
 
 The game does not compile level JSON. It discovers packages through the engine
 [`LevelManager`](../src/engine/loader/manager.rs), imports a package when asked,
@@ -27,8 +27,7 @@ and loads an already prepared world. A missing map is an empty Explore screen,
 not a reason to bake one at startup.
 
 **Build/Edit Levels** opens the bundled native editor next to the game executable.
-The game releases the live menu scene and audio before starting the editor, then
-exits. If the editor cannot be launched, the game keeps a usable menu and explains
+The game releases its active resources before starting the editor, then exits. If the editor cannot be launched, the game keeps a usable menu and explains
 the problem. **Credits** is at the bottom of **Settings**; it returns there when
 dismissed. License notices remain available in the installed package.
 
@@ -233,7 +232,7 @@ Relevant implementation areas:
   [`src/game/app/local_join.rs`](../src/game/app/local_join.rs).
 
 Leaving a session stops the session, unloads the map, and clears the map policy
-before the menu background returns. A transferred package is not a second
+before the static menu returns. A transferred package is not a second
 source of player preferences.
 
 ## Paths and content
