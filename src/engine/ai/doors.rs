@@ -1,10 +1,10 @@
-//! Locomotion while the current route leg waits for a swinging leaf.
+//! Locomotion at swinging leaves and narrow Horde doorways.
 
 use glam::{Vec2, Vec3};
 use std::collections::HashMap;
 
 use crate::engine::collision::{DoorCollider, door_segment_blocked};
-use crate::engine::door::{DoorPhase, DoorRuntime};
+use crate::engine::door::{DoorPhase, DoorRuntime, Doors};
 use crate::engine::entities::id::EntityHandle;
 use crate::engine::nav::{NavBounds, NavDoorState, NavMesh, Path, PathQuery};
 
@@ -205,6 +205,75 @@ const fn xz(point: Vec3) -> Vec2 {
     Vec2::new(point.x, point.z)
 }
 
+impl super::AiWorld {
+    /// Two discs turning in from opposite jambs can pin each other before
+    /// either reaches the centre line. Let a clear approach go first.
+    /// Use the same pre-move poses for everyone, independent of tick order.
+    pub(in crate::engine) fn queue_horde_crossings(
+        &mut self,
+        doors: &Doors,
+        bodies_clear: impl Fn(EntityHandle, Vec3, Vec3) -> bool,
+    ) {
+        for agent in &mut self.agents {
+            agent.queued_door = None;
+        }
+        for (index, door) in doors.iter().enumerate() {
+            if door.has_leaf() {
+                continue;
+            }
+            // The original plane identifies the opening, never a solid.
+            let frame = door.closed_collider();
+            let centre = Vec2::from(frame.point_at(0.5, 0.0));
+            let mut arrivals = self.agents.iter_mut().filter_map(|agent| {
+                let two_bodies = 4.0 * agent.profile.radius;
+                if frame.width >= two_bodies
+                    || xz(agent.position).distance_squared(centre) > two_bodies * two_bodies
+                    || agent.role.as_deref() != Some("zombie")
+                {
+                    return None;
+                }
+                let distance = crossing_distance(agent, &frame)?;
+                let waypoint = *agent.path.waypoints.get(agent.current_waypoint)?;
+                let next = agent.position.move_towards(waypoint, distance);
+                let blocked = !bodies_clear(agent.handle, agent.position, next);
+                // A nearer body can still be pinned against a jamb. Defer
+                // to an agent making progress, then prefer the shorter turn.
+                let rank = (agent.stuck_seconds, blocked, distance, agent.handle);
+                Some((rank, agent))
+            });
+            let Some(mut leader) = arrivals.next() else {
+                continue;
+            };
+            for mut other in arrivals {
+                if other.0 < leader.0 {
+                    std::mem::swap(&mut leader, &mut other);
+                }
+                other.1.queued_door = Some(index);
+            }
+        }
+    }
+}
+
+/// Follow only the nearby turns of the cached path. A zombie beside a
+/// doorway pursuing someone in the same room has no claim on the opening.
+fn crossing_distance(agent: &AiAgent, frame: &DoorCollider) -> Option<f32> {
+    let mut from = agent.position;
+    let mut walked = 0.0;
+    for &to in agent.path.waypoints.iter().skip(agent.current_waypoint) {
+        let origin = from.with_y(agent.profile.height.mul_add(0.5, from.y));
+        let leg = Vec3::new(to.x - from.x, to.y - from.y, to.z - from.z);
+        if let Some(fraction) = frame.ray_entry(origin, leg, 1.0) {
+            return Some(leg.length().mul_add(fraction, walked));
+        }
+        walked += leg.length();
+        if walked > 4.0 * agent.profile.radius {
+            break;
+        }
+        from = to;
+    }
+    None
+}
+
 fn crosses_leaf(agent: &AiAgent, waypoint: Vec3, leaf: &DoorCollider) -> bool {
     door_segment_blocked(
         xz(agent.position),
@@ -287,6 +356,15 @@ pub(super) fn advance(
     speed: f32,
     out: &mut AiOutcome,
 ) -> bool {
+    // A replan this tick may have already turned away from the queue.
+    if let Some(door) = agent.queued_door.and_then(|index| ctx.doors.get(index))
+        && !door.has_leaf()
+        && crossing_distance(agent, &door.closed_collider()).is_some()
+    {
+        // Waiting neither accumulates stall time nor erases a blocked turn.
+        agent.speed_mps = 0.0;
+        return true;
+    }
     let Some(index) = current_door(agent, ctx, &agent.path, waypoint) else {
         agent.opening_door = None;
         return false;

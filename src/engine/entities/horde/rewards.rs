@@ -113,6 +113,8 @@ impl EntityWorld {
             {
                 PurchaseNotice::RobotUnavailable
             } else if self.doors.purchase(index, feet) {
+                self.rebuild_door_colliders();
+                self.sync_door_interactables();
                 self.finish_horde_purchase_for(buyer, PurchaseNotice::DoorOpened, remaining);
                 return;
             } else {

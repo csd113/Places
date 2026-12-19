@@ -322,6 +322,8 @@ price order. The two sides of a leaf must resolve to distinct, unambiguous
 room footprints. A room's first access door enables its routes once fully
 open. A shortcut between two reached rooms leaves their routes unchanged.
 
+The player hull treats each designated entry cutout as a solid barrier,
+even when the window has no boards. Only player movement uses this barrier.
 The route validator checks strike reach for every authored barricade slot.
 At the window, the host checks installed boards in sill-to-head order and
 releases at most one per swing. The last installed plank must come off before
@@ -342,15 +344,20 @@ early to make room for another actor. Quick Test has no solver ownership
 for these bodies and retires the defeated actor immediately.
 
 The [Horde economy](../src/engine/entities/horde/rewards.rs) checks the buyer's
-balance and the earlier doors before changing the leaf from locked to opening.
-Only the successful transition spends points. The leaf opens away from the
-buyer when bidirectional, waits for obstructions and stays open until reset.
+balance and the earlier doors before marking a paid door open. Only the
+successful transition spends points. The frame stays in place while the
+leaf and its collision disappear until reset. If two zombies cannot fit
+side by side, zombies with a clear route to the opening go first. The
+others keep their paths while they wait for the opening.
 NPC hit protection still advances when player regeneration is enabled.
 Horde zombies and the reward robot receive no automatic healing.
 
 The host advances each living player's health and each guest's personal
 inventory separately. Zombie pursuit considers living guests with recent
-positions, the host and the active robot. Render admission commits the robot
+positions, the host and the active robot. For a player on a prop, the
+planner uses the walking surface below the player to find a nearby clear
+approach. Reach and sight still use the player's actual position.
+Render admission commits the robot
 purchase and starts a 120-second simulation lifetime with 100 rounds.
 The [NPC targeting code](../src/engine/entities/npc_pistol.rs) restricts
 the companion to visible pursuing zombies. Only a shot spends a round.

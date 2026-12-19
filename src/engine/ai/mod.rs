@@ -537,6 +537,8 @@ pub struct AiAgent {
     pub navigation_speed: Option<f32>,
     /// Opt-in combat facing; also enables acceleration and turn-aware travel.
     pub combat_facing: Option<Vec3>,
+    /// Authored index of a narrow Horde opening to yield at this tick.
+    queued_door: Option<usize>,
     /// The goal whose route was already walked to its end. An empty path for
     /// this goal is arrival, not a reason to plan again.
     pub path_done_goal: Option<Vec3>,
@@ -1104,6 +1106,7 @@ impl AiWorld {
             navigation_goal: None,
             navigation_speed: None,
             combat_facing: None,
+            queued_door: None,
             path_done_goal: None,
             current_waypoint: 0,
             spawned,

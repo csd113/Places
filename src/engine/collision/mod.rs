@@ -6,9 +6,11 @@ pub mod index;
 mod movement;
 
 use index::CollisionIndex;
+#[cfg(test)]
+pub(crate) use movement::sweep_player_hull;
 pub(crate) use movement::{
     HorizontalWorld, PlayerHullSweep, disc_segment_blocked, door_segment_blocked,
-    dynamic_disc_segment_blocked, square_overlaps_door, square_overlaps_wall, sweep_player_hull,
+    dynamic_disc_segment_blocked, square_overlaps_door, square_overlaps_wall,
     sweep_player_hull_path,
 };
 

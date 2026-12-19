@@ -2177,13 +2177,6 @@ impl Game {
 
     pub(crate) fn interaction_prompt(&self, index: usize) -> Option<&str> {
         let item = self.interactables().get(index)?;
-        if let Some(slot) = item.door_index
-            && let Some(door) = self.doors().get(slot)
-            && door.def.horde_price.is_some()
-            && !door.is_locked()
-        {
-            return Some("Purchased");
-        }
         (item.id.starts_with("@elevator:") || self.world.horde_reward_at(index).is_some())
             .then_some(item.prompt.as_str())
     }
@@ -2899,6 +2892,7 @@ impl Game {
             (from, to),
             (foot_y, height, self.body_half()),
             mode == HorizontalMode::Walk,
+            self.world.player_barriers(),
         )
     }
 
@@ -3041,7 +3035,15 @@ impl Game {
     }
 
     fn body_fits_for(&self, feet: Vec3, height: f32, half: f32) -> bool {
-        let mut clear = true;
+        let mut clear = !self.world.player_barriers().iter().any(|wall| {
+            wall.max_y > feet.y + CONTACT_EPS
+                && wall.min_y < feet.y + height - CONTACT_EPS
+                && crate::engine::collision::square_overlaps_wall(
+                    Vec2::new(feet.x, feet.z),
+                    half - CONTACT_EPS,
+                    wall,
+                )
+        });
         self.ceiling.for_each_hull_contact(
             Vec2::new(feet.x, feet.z),
             half - CONTACT_EPS,
@@ -3127,12 +3129,14 @@ impl Game {
             }
             return None;
         }
-        let resolved = crate::engine::collision::sweep_player_hull(
+        let resolved = crate::engine::collision::sweep_player_hull_path(
             &self.horizontal_world(),
             (from, to),
             (step_top, self.body_height(), self.body_half()),
             false,
-        );
+            self.world.player_barriers(),
+        )
+        .end();
         let accepted = resolved.distance_squared(to) <= 1e-10;
         if self.movement_debug {
             crate::engine::logging::warn(format_args!(

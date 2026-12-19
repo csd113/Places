@@ -14,7 +14,7 @@ mod mounts;
 mod routing;
 mod traversal;
 pub use boards::{BOARD_MODEL, BOARD_MODEL_PATH, BoardPose, BoardSlot, MAX_SLOTS_PER_WINDOW};
-pub use routing::{SpawnRoute, resolve_routes, validate_navigation_bytes};
+pub use routing::{SpawnRoute, player_barriers, resolve_routes, validate_navigation_bytes};
 pub use traversal::Passage;
 
 pub const ZOMBIE_MODEL: &str = "mannequin";

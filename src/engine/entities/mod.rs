@@ -2084,7 +2084,7 @@ impl EntityWorld {
         }
         self.interactables = Interactables::with_items(items);
         self.sync_elevator_controls();
-        self.sync_animated_door_interactables();
+        self.sync_leaf_ranges();
     }
 
     /// Adds, drops and refreshes aiming entries after runtime spawns,
@@ -2172,7 +2172,7 @@ impl EntityWorld {
         }
         self.interactables = Interactables::with_items(items);
         self.sync_elevator_controls();
-        self.sync_animated_door_interactables();
+        self.sync_leaf_ranges();
         self.refresh_guest_colliders();
         self.sync_panel_controls();
     }
@@ -2196,7 +2196,7 @@ impl EntityWorld {
         );
         self.guest_collider_start = self.door_colliders.len();
         self.refresh_guest_colliders();
-        self.sync_animated_door_interactables();
+        self.sync_leaf_ranges();
         self.sync_panel_controls();
     }
 
@@ -2243,8 +2243,21 @@ impl EntityWorld {
         }
     }
 
-    fn sync_animated_door_interactables(&mut self) {
-        let mut start = self.doors.len();
+    fn sync_leaf_ranges(&mut self) {
+        // Authored indices remain stable for purchases and checkpoints.
+        // Aim against the compact live list, with an empty range for a
+        // purchased leaf. Rebind subsequent doors on reset as well.
+        let mut start = 0_usize;
+        let mut priced = false;
+        for door in &self.doors {
+            priced |= door.def.horde_price.is_some();
+            let end = start.saturating_add(usize::from(door.has_leaf()));
+            if priced {
+                self.interactables
+                    .sync_leaves(&door.def.id, start, end, &self.door_colliders);
+            }
+            start = end;
+        }
         for door in &self.fixed_mechanisms.animated_doors {
             let end = start.saturating_add(door.colliders().len());
             self.interactables
@@ -2257,11 +2270,12 @@ impl EntityWorld {
         if self.doors.is_empty() {
             return;
         }
-        for index in 0..self.doors.len() {
-            let (Some(collider), Some(door)) = (
-                self.door_colliders.get(index).copied(),
-                self.doors.get(index),
-            ) else {
+        let mut leaves = self.door_colliders.iter();
+        for (index, door) in self.doors.iter().enumerate() {
+            if !door.has_leaf() {
+                continue;
+            }
+            let Some(collider) = leaves.next() else {
                 continue;
             };
             let phase = door.phase();
@@ -2276,7 +2290,7 @@ impl EntityWorld {
                 .map_or_default(|component| component.prompt.clone());
             let _sync_door_status =
                 self.interactables
-                    .sync_door(index, &collider, phase, Some(&prompt));
+                    .sync_door(index, collider, phase, Some(&prompt));
         }
     }
 
@@ -6478,7 +6492,7 @@ impl EntityWorld {
     #[must_use]
     pub fn door_blockers(&self) -> Vec<(String, bool, DoorCollider)> {
         self.doors
-            .iter()
+            .live_leaves()
             .enumerate()
             .map(|(index, door)| {
                 let collider = self

@@ -257,7 +257,14 @@ impl DoorRuntime {
         self.phase.is_moving()
     }
 
-    /// The leaf's collider at its current angle.
+    /// Paid leaves disappear on purchase. Keep the authored slot and its
+    /// lock in the ordinary door checkpoint, including for late joiners.
+    #[must_use]
+    pub const fn has_leaf(&self) -> bool {
+        self.def.horde_price.is_none() || self.locked
+    }
+
+    /// The leaf's geometry at its current angle, irrespective of presence.
     #[must_use]
     pub fn collider(&self) -> DoorCollider {
         self.collider_at(self.angle)
@@ -597,9 +604,9 @@ impl Doors {
         {
             return false;
         }
-        door.choose_open_side(Some(feet));
         door.locked = false;
-        door.phase = DoorPhase::Opening;
+        door.phase = DoorPhase::Open;
+        door.angle = door.open_angle;
         self.bump();
         true
     }
@@ -722,9 +729,14 @@ impl<'a> IntoIterator for &'a Doors {
 }
 
 impl Doors {
-    /// The current collider of every leaf, in authored order.
+    /// Live leaves in authored order, omitting purchased Horde doors.
+    pub(crate) fn live_leaves(&self) -> impl Iterator<Item = &DoorRuntime> {
+        self.iter().filter(|door| door.has_leaf())
+    }
+
+    /// The current collider of every live leaf, in authored order.
     #[must_use]
     pub fn colliders(&self) -> Vec<DoorCollider> {
-        self.runtimes.iter().map(DoorRuntime::collider).collect()
+        self.live_leaves().map(DoorRuntime::collider).collect()
     }
 }

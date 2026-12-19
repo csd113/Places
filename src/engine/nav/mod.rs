@@ -200,6 +200,7 @@ impl NavDoorState for Doors {
     fn door_leaf(&self, door_id: &str) -> Option<crate::engine::collision::DoorCollider> {
         self.index_of(door_id)
             .and_then(|index| self.get(index))
+            .filter(|door| door.has_leaf())
             .map(crate::engine::door::DoorRuntime::collider)
     }
 }

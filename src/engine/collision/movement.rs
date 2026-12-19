@@ -462,13 +462,55 @@ impl PlayerHullSweep {
 }
 
 /// Exact fixed-orientation player hull; the disc API remains available to AI.
+#[cfg(test)]
 pub fn sweep_player_hull(
     world: &HorizontalWorld<'_>,
     path: (Vec2, Vec2),
     body: (f32, f32, f32),
     allow_steps: bool,
 ) -> Vec2 {
-    sweep_player_hull_path(world, path, body, allow_steps).end()
+    sweep_player_hull_path(world, path, body, allow_steps, &[]).end()
+}
+
+fn player_wall_hit(
+    world: &HorizontalWorld<'_>,
+    position: Vec2,
+    remaining: Vec2,
+    (feet, height, radius): (f32, f32, f32),
+    player_barriers: &[WallAabb],
+) -> Option<SweepHit> {
+    let mut best = None;
+    let mut visit = |wall: &WallAabb| {
+        if wall.max_y <= feet + CONTACT_EPS || wall.min_y >= feet + height - CONTACT_EPS {
+            return;
+        }
+        if let Some(hit) = square_wall(position, remaining, radius, wall) {
+            if world.debug {
+                crate::engine::logging::warn(format_args!(
+                    "[movement] candidate collider=box identity={:?} bounds={wall:?} hit_time={} normal={:?}",
+                    world
+                        .walls
+                        .iter()
+                        .position(|candidate| std::ptr::eq(candidate, wall)),
+                    hit.fraction,
+                    hit.normal
+                ));
+            }
+            nearer(&mut best, hit, remaining);
+        }
+    };
+    world.index.for_each_swept_disc(
+        position,
+        point_on_path(position, remaining, 1.0),
+        radius * std::f32::consts::SQRT_2,
+        world.walls,
+        &mut visit,
+    );
+    // These cutouts join the wall sweep without entering sight, item or NPC queries.
+    for wall in player_barriers {
+        visit(wall);
+    }
+    best
 }
 
 pub fn sweep_player_hull_path(
@@ -476,15 +518,8 @@ pub fn sweep_player_hull_path(
     path: (Vec2, Vec2),
     body: (f32, f32, f32),
     allow_steps: bool,
+    player_barriers: &[WallAabb],
 ) -> PlayerHullSweep {
-    let HorizontalWorld {
-        index,
-        walls,
-        doors,
-        ceiling,
-        floor,
-        debug,
-    } = world;
     let (from, to) = path;
     let (feet, height, radius) = body;
     let mut remaining = Vec2::new(to.x - from.x, to.y - from.y);
@@ -498,16 +533,8 @@ pub fn sweep_player_hull_path(
         if remaining.length_squared() <= MOTION_EPS_SQUARED {
             break;
         }
-        let mut best = None;
-        index.for_each_swept_disc(position, point_on_path(position, remaining, 1.0), radius * std::f32::consts::SQRT_2, walls, |wall| {
-            if wall.max_y <= feet + CONTACT_EPS
-                || wall.min_y >= feet + height - CONTACT_EPS { return; }
-            if let Some(hit) = square_wall(position, remaining, radius, wall) {
-                if *debug { crate::engine::logging::warn(format_args!("[movement] candidate collider=box identity={:?} bounds={wall:?} hit_time={} normal={:?}", walls.iter().position(|candidate| std::ptr::eq(candidate,wall)), hit.fraction,hit.normal)); }
-                nearer(&mut best, hit, remaining);
-            }
-        });
-        for door in *doors {
+        let mut best = player_wall_hit(world, position, remaining, body, player_barriers);
+        for door in world.doors {
             if !door.overlaps_body_y(feet, height) {
                 continue;
             }
@@ -515,12 +542,12 @@ pub fn sweep_player_hull_path(
                 nearer(&mut best, hit, remaining);
             }
         }
-        ceiling.for_each_body_barrier(feet, height, |wall| {
+        world.ceiling.for_each_body_barrier(feet, height, |wall| {
             if let Some(hit) = square_wall(position, remaining, radius, wall) {
                 nearer(&mut best, hit, remaining);
             }
         });
-        floor.for_each_boundary(|wall, surface| {
+        world.floor.for_each_boundary(|wall, surface| {
             let Some(hit) = square_wall(position, remaining, radius, wall) else {
                 return;
             };
@@ -538,7 +565,7 @@ pub fn sweep_player_hull_path(
                 nearer(&mut best, hit, remaining);
             }
         });
-        floor.for_each_terrain_barrier(
+        world.floor.for_each_terrain_barrier(
             feet,
             height,
             if allow_steps {
@@ -566,7 +593,7 @@ pub fn sweep_player_hull_path(
         // A fixed micron margin disappears at large world coordinates.
         let skin = SWEEP_SKIN.max(position.abs().max_element().max(1.0) * f32::EPSILON);
         let advance = (hit.fraction - skin / distance).max(0.0);
-        if *debug {
+        if world.debug {
             crate::engine::logging::warn(format_args!(
                 "[movement] sweep from={position:?} requested={remaining:?} time={} contact={:?} normal={:?} classification=wall",
                 hit.fraction,

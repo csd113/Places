@@ -63,7 +63,7 @@ impl ActorSight {
         self.eye = ctx.eye;
         self.leaves.clear();
         self.leaves
-            .extend(doors.into_iter().map(DoorRuntime::collider));
+            .extend(doors.live_leaves().map(DoorRuntime::collider));
         self.solids.clear();
         self.solids.extend_from_slice(solids);
         self.actors
