@@ -177,9 +177,9 @@ after joining. The guest verifies the quota for the host's round against
 the [map's rules](ENGINE.md#zombie-horde-progression). During a configured
 break, the host publishes the completed quota until the next round begins.
 All HUDs show **INTERMISSION** from that same state. Guests never run
-a separate wave timer. While guests are connected, purchasing a door
-continues its motion even if the host is down or has opened the pause
-menu. A living host continues to recover health during that menu.
+a separate wave timer. A purchased door's unlocked state removes the leaf
+and its collision on every client until the match restarts. A living host
+continues to recover health during the pause menu while guests are connected.
 
 The host releases one installed board per successful strike. Guests receive
 each board's attachment state and loose pose. The climb can start only when

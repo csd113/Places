@@ -75,7 +75,7 @@ pub fn resolve_routes<'a>(
         debug: false,
     };
     let passages = resolve_passages(level, &physical)?;
-    let blockers = window_barriers(level)?;
+    let blockers = window_barriers(level, false)?;
     let cancelled = cancellation_flag();
     let exterior = ExteriorNavigation {
         doors: &doors,
@@ -466,7 +466,13 @@ fn outside_bounds(wall: &WallDef, exterior: ExteriorSide) -> NavBounds {
     bounds
 }
 
-fn window_barriers(level: &LevelDef) -> Result<Vec<WallAabb>, String> {
+/// Exterior routing excludes every window. Players are barred only from
+/// designated entries, irrespective of spawn links or mounted board count.
+pub fn player_barriers(level: &LevelDef) -> Result<Vec<WallAabb>, String> {
+    window_barriers(level, true)
+}
+
+fn window_barriers(level: &LevelDef, entries_only: bool) -> Result<Vec<WallAabb>, String> {
     let surfaces = LevelSurfaces::new(level);
     let mut boxes = Vec::new();
     for wall in &level.walls {
@@ -476,7 +482,10 @@ fn window_barriers(level: &LevelDef) -> Result<Vec<WallAabb>, String> {
         check_cancelled()?;
         let (x, z) = wall.min_corner();
         for (opening, slice) in surfaces.wall_openings_at_centres(wall) {
-            if opening.kind != "window" || opening.recess.is_some() {
+            if opening.kind != "window"
+                || opening.recess.is_some()
+                || (entries_only && opening.horde_entry.is_none())
+            {
                 continue;
             }
             if boxes.len() >= MAX_COLLISION_BOXES {

@@ -92,6 +92,7 @@ struct AttackIntent {
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum CombatTarget {
     Authored(HealthTarget),
+    HordeHost,
     HordePeer(u64),
 }
 
@@ -635,7 +636,16 @@ impl EntityWorld {
             && in_reach
             && self.combat_sight_clear(ctx, position, intent.goal);
         let pursuing = !can_engage && actor.swing.is_none();
-        let destination = if pursuing { intent.goal } else { position };
+        let destination = if !pursuing {
+            position
+        } else if matches!(
+            intent.target,
+            CombatTarget::HordeHost | CombatTarget::HordePeer(_)
+        ) {
+            super::horde::pursuit_goal(ctx, intent.goal)
+        } else {
+            intent.goal
+        };
         // A nearby target behind a barrier still needs ordinary pursuit speed.
         let speed = if in_reach && pursuing {
             intent.speed
@@ -693,6 +703,9 @@ impl EntityWorld {
             match &intent.target {
                 CombatTarget::Authored(target) => {
                     let _hit = self.dispatch_health(target, action);
+                }
+                CombatTarget::HordeHost => {
+                    let _hit = self.dispatch_health(&HealthTarget::Player, action);
                 }
                 CombatTarget::HordePeer(id) => self.hit_horde_peer(*id, action),
             }
@@ -827,7 +840,9 @@ impl Actor {
 
     pub(super) fn set_robot_target(&mut self, target: &CombatTarget) {
         self.target_robot = match target {
-            CombatTarget::Authored(HealthTarget::Player) | CombatTarget::HordePeer(_) => None,
+            CombatTarget::Authored(HealthTarget::Player)
+            | CombatTarget::HordeHost
+            | CombatTarget::HordePeer(_) => None,
             CombatTarget::Authored(HealthTarget::Entity { id }) => Some(id.clone()),
         };
     }

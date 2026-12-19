@@ -170,7 +170,7 @@ struct Room {
 pub struct AcousticScene {
     surfaces: Vec<Surface>,
     nodes: Vec<Node>,
-    doors: Vec<DoorCollider>,
+    doors: Vec<Option<DoorCollider>>,
     elevators: Vec<DoorCollider>,
     rooms: Vec<Room>,
     door_closed: Vec<f32>,
@@ -268,7 +268,7 @@ impl AcousticScene {
         scene.doors = level
             .doors
             .iter()
-            .map(|def| DoorRuntime::new(def, level).collider())
+            .map(|def| Some(DoorRuntime::new(def, level).collider()))
             .collect();
         scene.door_closed = level
             .doors
@@ -300,8 +300,12 @@ impl AcousticScene {
             .zip(doors.iter())
         {
             *closed = 1.0 - door.angle().to_radians().sin().abs();
-            let pose = door.collider();
-            if (saved.dir_x - pose.dir_x).abs() + (saved.dir_z - pose.dir_z).abs() > 0.002 {
+            let pose = door.has_leaf().then(|| door.collider());
+            let changed = match (*saved, pose) {
+                (Some(a), Some(b)) => (a.dir_x - b.dir_x).abs() + (a.dir_z - b.dir_z).abs() > 0.002,
+                _ => saved.is_some() != pose.is_some(),
+            };
+            if changed {
                 *saved = pose;
                 self.revision = self.revision.wrapping_add(1);
             }
@@ -416,6 +420,7 @@ impl AcousticScene {
         for (door, material) in self
             .doors
             .iter()
+            .flatten()
             .take(256)
             .map(|door| {
                 (
@@ -459,7 +464,8 @@ impl AcousticScene {
             return RoomResponse::default();
         };
         let mut area = room.absorption_area;
-        for (door, closed) in self.doors.iter().zip(&self.door_closed) {
+        for (leaf, closed) in self.doors.iter().zip(&self.door_closed) {
+            let Some(door) = leaf else { continue };
             if contains(
                 room.bounds,
                 Vec3::new(door.hinge_x, door.hinge_y + 0.1, door.hinge_z),

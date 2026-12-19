@@ -365,6 +365,7 @@ struct DoorDraw {
     frame: Option<DynamicId>,
     /// The moving leaf's object, transformed every frame.
     leaf: Option<DynamicId>,
+    leaf_hidden: bool,
 }
 
 /// The size-dependent depth attachment for the current drawable.
@@ -3220,7 +3221,11 @@ impl WgpuRenderer {
                 let _anchors =
                     scene.set_lighting_anchor_bounds(leaf_id, Some(placement.leaf_anchor_bounds));
             }
-            door_objects.push(DoorDraw { frame, leaf });
+            door_objects.push(DoorDraw {
+                frame,
+                leaf,
+                leaf_hidden: false,
+            });
         }
     }
 
@@ -3235,12 +3240,23 @@ impl WgpuRenderer {
             return;
         }
         for (slot, door) in doors.iter().enumerate() {
-            let Some(draw) = self.door_objects.get(slot) else {
+            let Some(draw) = self.door_objects.get_mut(slot) else {
                 continue;
             };
             let Some(leaf) = draw.leaf else {
                 continue;
             };
+            let visible = door.has_leaf();
+            if draw.leaf_hidden == visible {
+                draw.leaf_hidden = !visible;
+                let _changed = self.dynamic.set_visible(leaf, visible);
+                if let Some(gpu) = self.world_dynamic.as_mut() {
+                    let _updated = gpu.set_object_visible(leaf, visible);
+                }
+            }
+            if !visible {
+                continue;
+            }
             let hinge = [door.def.x, door.base_y(), door.def.z];
             let _transform_changed = self.dynamic.set_transform(leaf, hinge, door.angle(), 1.0);
         }

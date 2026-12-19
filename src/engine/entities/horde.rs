@@ -19,7 +19,7 @@ use crate::engine::{
         movement::{AgentMove, MAX_MOVE_STEP_S, MoveStep},
     },
     collision::{
-        CROUCH_HEIGHT, HorizontalWorld, STEP_EPS, door_segment_blocked,
+        CROUCH_HEIGHT, HorizontalWorld, STEP_EPS, WallAabb, door_segment_blocked,
         dynamic_disc_segment_blocked,
     },
     entity::PoseCue,
@@ -85,6 +85,7 @@ pub enum SpawnRejection {
 pub(super) struct Horde {
     routes: Vec<Route>,
     windows: Vec<Window>,
+    player_barriers: Vec<WallAabb>,
     zombies: Vec<Zombie>,
     zombie_bodies: std::collections::VecDeque<DefeatedZombie>,
     native_ragdolls: bool,
@@ -253,6 +254,7 @@ impl EntityWorld {
             rules,
             routes,
             windows,
+            player_barriers: crate::engine::level::zombie_horde::player_barriers(level)?,
             zombies: Vec::new(),
             zombie_bodies: std::collections::VecDeque::new(),
             native_ragdolls: false,
@@ -330,6 +332,12 @@ impl EntityWorld {
 
     pub(crate) const fn has_horde(&self) -> bool {
         self.horde.is_some()
+    }
+
+    pub(crate) fn player_barriers(&self) -> &[WallAabb] {
+        self.horde
+            .as_ref()
+            .map_or(&[], |horde| &horde.player_barriers)
     }
 
     pub(crate) const fn select_horde_peer(&mut self, id: u64) {
@@ -527,7 +535,8 @@ impl EntityWorld {
         if let Some(slot) = item.door_index {
             return self
                 .doors
-                .get(slot)?
+                .get(slot)
+                .filter(|door| door.is_locked())?
                 .def
                 .horde_price
                 .map(|_| Offer::Door(slot));
@@ -1098,6 +1107,11 @@ impl Horde {
             zombie.release_window(&self.routes, &mut self.windows);
             false
         });
+        entities
+            .ai
+            .queue_horde_crossings(&entities.doors, |handle, from, to| {
+                bodies_clear(&bodies, Some(handle), from, to)
+            });
         self.advance_robot(entities, ctx);
         self.try_spawn(entities, &bodies, ctx.delta_seconds);
     }
@@ -1322,11 +1336,7 @@ impl Zombie {
             })
             .filter(|(_, _, distance)| *distance < host_distance)
             .min_by(|a, b| a.2.total_cmp(&b.2))
-            .unwrap_or((
-                CombatTarget::Authored(HealthTarget::Player),
-                ctx.feet,
-                host_distance,
-            ));
+            .unwrap_or((CombatTarget::HordeHost, ctx.feet, host_distance));
         let (target, goal) = robot
             .filter(|(id, feet)| {
                 entities.combat_has_hp(id) && position.distance_squared(*feet) < player.2
@@ -1620,6 +1630,26 @@ impl Zombie {
                 passage.landing,
                 passage.landing.with_y(passage.crossing_y),
             )
+    }
+}
+
+/// Only the route endpoint uses the underlying walking surface. The normal
+/// budgeted path query projects off-mesh XZ onto nearby clear cells and
+/// checks connectivity with live doors and obstacles. Keep actual feet for
+/// target selection, facing, reach and the sight ray at contact.
+pub(super) fn pursuit_goal(ctx: &WorldContext<'_>, feet: Vec3) -> Vec3 {
+    let profile = NavAgentProfile::reference();
+    let Some(floor) = ctx
+        .floor
+        .walk_height_below(feet.x, feet.z, feet.y + STEP_EPS)
+    else {
+        return feet;
+    };
+    let rise = feet.y - floor;
+    if rise > profile.step_height + STEP_EPS && rise <= profile.height {
+        feet.with_y(floor)
+    } else {
+        feet
     }
 }
 

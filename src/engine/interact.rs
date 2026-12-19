@@ -83,7 +83,8 @@ pub struct Interactable {
     /// For a door target: the door's index in [`Doors`], so the aim ray never
     /// treats the target leaf as its own occluder.
     pub door_index: Option<usize>,
-    /// Half-open range of live colliders owned by a compound mechanism.
+    /// Half-open range in the live list. Supersedes the authored door
+    /// index when leaves can disappear or a mechanism owns multiple leaves.
     pub leaf_range: Option<(usize, usize)>,
     /// Live native body leaves excluded only from this actor's occlusion tests.
     /// Unlike mechanism leaves, these do not replace the authored aim shape.
@@ -458,12 +459,7 @@ pub fn nearest_target(
             origin,
             unit_direction,
             entry,
-            OcclusionTarget {
-                own_box: item.own_box.as_ref(),
-                own_door: item.door_index,
-                own_leaves: item.leaf_range.or(item.body_range),
-                margin: INTERACTION_OCCLUSION_EPS_M,
-            },
+            OcclusionTarget::for_item(item, INTERACTION_OCCLUSION_EPS_M),
             walls,
             doors,
         ) {
@@ -586,12 +582,7 @@ pub(crate) fn nearest_target_hit_indexed(
             origin,
             unit_direction,
             entry,
-            OcclusionTarget {
-                own_box: item.own_box.as_ref(),
-                own_door: item.door_index,
-                own_leaves: item.leaf_range.or(item.body_range),
-                margin: INTERACTION_OCCLUSION_EPS_M,
-            },
+            OcclusionTarget::for_item(item, INTERACTION_OCCLUSION_EPS_M),
             index,
             walls,
             doors,
@@ -613,6 +604,17 @@ struct OcclusionTarget<'a> {
     own_leaves: Option<(usize, usize)>,
     /// Interaction uses one millimetre; projected labels retain five centimetres.
     margin: f32,
+}
+
+impl<'a> OcclusionTarget<'a> {
+    fn for_item(item: &'a Interactable, margin: f32) -> Self {
+        Self {
+            own_box: item.own_box.as_ref(),
+            own_door: item.door_index.filter(|_| item.leaf_range.is_none()),
+            own_leaves: item.leaf_range.or(item.body_range),
+            margin,
+        }
+    }
 }
 
 /// True when the collision world leaves the finite sight line from `origin` to
@@ -655,12 +657,7 @@ pub fn clear_interactable_line_of_sight_indexed(
     clear_sight(
         origin,
         point,
-        OcclusionTarget {
-            own_box: item.own_box.as_ref(),
-            own_door: item.door_index,
-            own_leaves: item.leaf_range.or(item.body_range),
-            margin: LABEL_OCCLUSION_EPS_M,
-        },
+        OcclusionTarget::for_item(item, LABEL_OCCLUSION_EPS_M),
         index,
         walls,
         doors,
