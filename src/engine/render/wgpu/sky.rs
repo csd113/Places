@@ -22,16 +22,12 @@
 //!   unoccluded directions in the probe cubemaps. Opt-in storm weather blends
 //!   the display toward the storm color; ordinary world fog does not tint it.
 
-use std::path::Path;
 use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
 
 use super::surface::DEPTH_FORMAT;
-use super::texture::{GpuTexture, TextureCache, TextureFiltering};
-use crate::engine::assets::AssetCatalog;
-use crate::engine::level::LevelDef;
-use crate::engine::quality::QualityLevel;
+use super::texture::{GpuTexture, TextureFiltering};
 
 mod loading;
 pub(super) use loading::{SkyPlan, SkySource};
@@ -336,25 +332,6 @@ pub struct WgpuSky {
 }
 
 impl WgpuSky {
-    /// Resolves, fits and uploads one level's sky.
-    ///
-    /// Returns `None` when the level declares neither panorama nor celestial visual, the catalog does not
-    /// declare the named texture as a file PNG, or the asset root is missing;
-    /// each of those is a one-line warning and the level keeps the clear-colour
-    /// background. A broken image is never a load failure.
-    #[must_use]
-    pub fn upload(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        cache: &mut TextureCache,
-        catalog: &AssetCatalog,
-        asset_root: Option<&Path>,
-        level: &LevelDef,
-        quality: QualityLevel,
-    ) -> Option<Self> {
-        SkyPlan::new(catalog, asset_root, level, quality)?.upload(device, queue, cache)
-    }
-
     /// The authored brightness multiplier.
     #[must_use]
     pub const fn brightness(&self) -> f32 {
