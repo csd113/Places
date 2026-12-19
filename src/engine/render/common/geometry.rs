@@ -1259,6 +1259,8 @@ fn buried_wall_covered(
 ///   on that plane is buried under a real floor surface. Emitting it anyway
 ///   puts two coplanar faces at the same depth, which is the doorway threshold
 ///   flicker this function exists to prevent;
+/// * a projecting window sill: at adjoining openings its authored finish owns
+///   just the part of the neighbouring wall top under the sill;
 /// * a closed flat roof: its actual footprint covers a coplanar rigid wall
 ///   cap. A contacting roof's height alone does not cover the wall thickness
 ///   outside that footprint, and an open room has no roof to cover it;
@@ -1296,10 +1298,8 @@ fn emit_wall_caps(
     };
     // The cap's own rectangle in (along the wall, across its thickness) space.
     let cap = (slice.start, slice.end, state.t0, state.t1);
-    // Floor rectangles at a cap's world plane, in the same (along, across)
-    // space. Each room's floor grid resolves heights exactly like the floor
-    // mesh does, so coverage can never disagree with what is drawn.
-    let floor_covered = |plane: f32| -> Vec<(f32, f32, f32, f32)> {
+    // Floors and projecting sills supply world-space rectangles.
+    let surface_covered = |plane: f32, up: bool| -> Vec<(f32, f32, f32, f32)> {
         let area = match state.axis {
             WallAxis::X => (
                 state.origin_x + slice.start,
@@ -1314,20 +1314,24 @@ fn emit_wall_caps(
                 state.origin_z + slice.end,
             ),
         };
-        let (ax0, ax1, az0, az1) = area;
-        floor_coverage_at(
-            context.surfaces,
-            plane,
-            (ax0.min(ax1), ax0.max(ax1), az0.min(az1), az0.max(az1)),
-        )
-        .into_iter()
+        let mut covered = floor_coverage_at(context.surfaces, plane, area);
+        if up {
+            for sill in context.contacts.window_sill_tops(area, plane) {
+                // Match emit_box: a fully enclosed box contributes no visible cap.
+                if !super::wall_volume_contains(context.coverages, sill.min, sill.max) {
+                    covered.push((sill.min[0], sill.max[0], sill.min[2], sill.max[2]));
+                }
+            }
+        }
         // World rects become cap-local `(along, across)` rects: the cap's
         // along coordinate is measured from the wall's own length origin.
-        .map(|(x0, x1, z0, z1)| match state.axis {
-            WallAxis::X => (x0 - state.origin_x, x1 - state.origin_x, z0, z1),
-            WallAxis::Z => (z0 - state.origin_z, z1 - state.origin_z, x0, x1),
-        })
-        .collect()
+        covered
+            .into_iter()
+            .map(|(x0, x1, z0, z1)| match state.axis {
+                WallAxis::X => (x0 - state.origin_x, x1 - state.origin_x, z0, z1),
+                WallAxis::Z => (z0 - state.origin_z, z1 - state.origin_z, x0, x1),
+            })
+            .collect()
     };
     // Slices of the unit that sit directly on top of this one, or directly
     // under it: their span is solid volume, so the shared plane is interior
@@ -1392,7 +1396,7 @@ fn emit_wall_caps(
     let rigid_top = state.wall.height.is_some();
     if rigid_top || slice.top < ceiling_along(slice_mid) - 1e-3 {
         let mut covered = self_covered(slice.top, true);
-        covered.extend(floor_covered(slice.top));
+        covered.extend(surface_covered(slice.top, true));
         covered.extend(earlier_wall_covered(slice.top, true));
         covered.extend(buried_wall_covered(context, state, slice.top));
         if rigid_top {
@@ -1408,7 +1412,7 @@ fn emit_wall_caps(
     // actually stands on (raised walls, door and window headers).
     if slice.sloped_bottom.is_none() && slice.bottom > floor_along(slice_mid) + 1e-3 {
         let mut covered = self_covered(slice.bottom, false);
-        covered.extend(floor_covered(slice.bottom));
+        covered.extend(surface_covered(slice.bottom, false));
         covered.extend(earlier_wall_covered(slice.bottom, false));
         covered.extend(buried_wall_covered(context, state, slice.bottom));
         for rect in subtract_rectangles(cap, &covered) {

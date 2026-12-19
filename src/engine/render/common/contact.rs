@@ -21,6 +21,7 @@ impl Plane {
 struct Solid {
     trim_owner: Option<usize>,
     covers_trim: bool,
+    window_sill: bool,
     bounds: Aabb,
     planes: Vec<Plane>,
 }
@@ -119,6 +120,7 @@ impl Contacts {
         for piece in crate::engine::level::construction::mesh_pieces(level) {
             let mut volume = box_prism(piece.bounds.min, piece.bounds.max, piece.faceted_base);
             volume.covers_trim = true;
+            volume.window_sill = piece.window_sill;
             solids.push(volume);
         }
         for wall in &level.walls {
@@ -204,6 +206,26 @@ impl Contacts {
             root: Node::build(solids),
             fit_architecture,
         }
+    }
+
+    /// The ordinary contact clip keeps both outward-facing coplanar faces.
+    /// Return the actual sill boxes so the wall emitter can give their tops priority.
+    pub(super) fn window_sill_tops(
+        &self,
+        (x0, x1, z0, z1): (f32, f32, f32, f32),
+        y: f32,
+    ) -> impl Iterator<Item = Aabb> {
+        let mut candidates = Vec::new();
+        self.root.query(
+            Aabb {
+                min: [x0, y, z0],
+                max: [x1, y, z1],
+            },
+            &mut candidates,
+        );
+        candidates.into_iter().filter_map(move |solid| {
+            (solid.window_sill && (solid.bounds.max[1] - y).abs() < 1.0e-6).then_some(solid.bounds)
+        })
     }
 
     fn clip(
@@ -305,6 +327,7 @@ fn prism(points: &[(f32, f32)], bottom: f32, top: f32) -> Solid {
         planes,
         trim_owner: None,
         covers_trim: false,
+        window_sill: false,
     }
 }
 
