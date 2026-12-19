@@ -22,7 +22,7 @@ use super::{
     split_rect, stamp_lightmap_quad, subtract_rectangles, tiled_uv, wall_face_covered, wall_layout,
     wall_vertical_extent,
 };
-use crate::engine::level::{MaterialRef, RoomDef, WallDef, WallSlice};
+use crate::engine::level::{MaterialRef, RoomDef, WallDef, WallSlice, construction::WindowFace};
 use crate::engine::lighting::lightmap::{LightmapPlan, PatchKind};
 use crate::engine::spatial::SpatialBuckets;
 
@@ -1316,12 +1316,12 @@ fn emit_wall_caps(
         };
         let mut covered = floor_coverage_at(context.surfaces, plane, area);
         if up {
-            for sill in context.contacts.window_sill_tops(area, plane) {
-                // Match emit_box: a fully enclosed box contributes no visible cap.
-                if !super::wall_volume_contains(context.coverages, sill.min, sill.max) {
-                    covered.push((sill.min[0], sill.max[0], sill.min[2], sill.max[2]));
-                }
-            }
+            covered.extend(context.contacts.window_coverage(
+                WindowFace::SillTop,
+                plane,
+                area,
+                context.coverages,
+            ));
         }
         // World rects become cap-local `(along, across)` rects: the cap's
         // along coordinate is measured from the wall's own length origin.
@@ -1792,9 +1792,24 @@ fn floor_coverage_at(
 /// The two sides of one solid-profile boundary, as absolute Y intervals.
 #[derive(Clone, Copy)]
 struct WallBoundary<'a> {
+    /// Local offset along the wall and the corresponding world X or Z plane.
     position: f32,
+    world_at: f32,
     left: &'a [(f32, f32)],
     right: &'a [(f32, f32)],
+}
+
+impl WallBoundary<'_> {
+    /// A reveal faces the open side of the boundary. The solid side supplies
+    /// the roof profile and determines which jamb face can cover the reveal.
+    fn solid_sides(&self, (bottom, top): (f32, f32)) -> (bool, bool) {
+        let covers = |intervals: &[(f32, f32)]| {
+            intervals
+                .iter()
+                .any(|(low, high)| *low <= bottom + 1e-3 && *high >= top - 1e-3)
+        };
+        (covers(self.left), covers(self.right))
+    }
 }
 
 /// Emits the wall's two ends and the reveals where its solid Y profile changes.
@@ -1819,18 +1834,18 @@ fn emit_wall_cross_sections(
     boundaries.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     boundaries.dedup_by(|a, b| (*a - *b).abs() <= 1e-3);
     for position in boundaries {
+        let world_at = match state.axis {
+            WallAxis::X => state.origin_x + position,
+            WallAxis::Z => state.origin_z + position,
+        };
         let top_at_boundary = |slice: &WallSlice| {
             if state.wall.height.is_some() {
                 return slice.top;
             }
-            let at = match state.axis {
-                WallAxis::X => state.origin_x + position,
-                WallAxis::Z => state.origin_z + position,
-            };
             slice.top.min(wall_face_ceiling(
                 context,
                 state,
-                at,
+                world_at,
                 f32::midpoint(state.t0, state.t1),
                 f32::midpoint(slice.start, slice.end),
             ))
@@ -1849,6 +1864,7 @@ fn emit_wall_cross_sections(
             .collect();
         let boundary = WallBoundary {
             position,
+            world_at,
             left: &left,
             right: &right,
         };
@@ -1982,26 +1998,24 @@ fn emit_wall_cross_quad(
     if top <= bottom + 1e-3 {
         return;
     }
-    let at = match state.axis {
-        WallAxis::X => state.origin_x + boundary.position,
-        WallAxis::Z => state.origin_z + boundary.position,
-    };
-    let covered = cross_section_covered(context.coverages, state.axis, at, &state.members);
-    let exposed = subtract_rectangles((state.t0, state.t1, bottom, top), &covered);
+    let axis = state.axis;
+    let at = boundary.world_at;
+    let at_start = boundary.position <= 1e-3;
+    let at_end = (boundary.position - state.wall.length()).abs() <= 1e-3;
+    let (positive, right_covers) = boundary.solid_sides(span);
+    let rect = (state.t0, state.t1, bottom, top);
+    let walls = context.coverages;
+    let mut covered = cross_section_covered(walls, axis, at, &state.members);
+    let wall_count = covered.len();
+    if !at_start && !at_end {
+        let face = WindowFace::Jamb { axis, positive };
+        covered.extend(context.contacts.window_coverage(face, at, rect, walls));
+    }
+    let jamb = (covered.len() > wall_count).then_some((axis, at));
+    let exposed = subtract_rectangles(rect, &covered);
     if exposed.is_empty() {
         return;
     }
-    let at_start = boundary.position <= 1e-3;
-    let at_end = (boundary.position - state.wall.length()).abs() <= 1e-3;
-    // A reveal is exposed to whichever side has no material over this Y range:
-    // that is the side it faces. Wall ends follow the same rule (nothing is
-    // solid outside the wall).
-    let covers = |intervals: &[(f32, f32)]| {
-        intervals
-            .iter()
-            .any(|(low, high)| *low <= bottom + 1e-3 && *high >= top - 1e-3)
-    };
-    let right_covers = covers(boundary.right);
     let owner_offset = cross_span_owner_offset(state, &boundary, span, right_covers);
     let inward = if right_covers { 1.0 } else { -1.0 };
     let inboard = f32::mul_add(inward, LIGHT_FACE_PROBE_M, at);
@@ -2011,10 +2025,7 @@ fn emit_wall_cross_quad(
         .map_or(state.wall_key, |run| run.body);
     let tile = context.materials.tile_metres(key);
     let lightmapped = context.vertex_colors_are_material_only();
-    let max_span_m = context
-        .lightmap
-        .map_or(f32::INFINITY, |lightmap| lightmap.max_span_m);
-    for (across_low, across_high, rect_bottom, rect_top) in exposed {
+    for face @ (across_low, across_high, _, _) in exposed {
         let (low_side, low_normal, high_side, high_normal) =
             nearest_cross_sides(state, across_low, across_high);
         // One room hint for every tile of this reveal: the room its lower edge
@@ -2025,11 +2036,7 @@ fn emit_wall_cross_quad(
         } else {
             None
         };
-        // A lightmapped reveal larger than one chart is tiled; the vertex-lit
-        // fallback gets the original rectangle back unchanged.
-        for (across0, across1, face_bottom, face_top) in
-            split_rect((across_low, across_high, rect_bottom, rect_top), max_span_m)
-        {
+        for (across0, across1, face_bottom, face_top) in cross_section_tiles(context, face, jamb) {
             let top_low_y = wall_cross_top(context, state, at, across0, face_top, owner_offset);
             let top_high_y = wall_cross_top(context, state, at, across1, face_top, owner_offset);
             // Wall ends keep the directional face shading; internal reveals use
@@ -2073,12 +2080,12 @@ fn emit_wall_cross_quad(
             *cursor = scratch.len();
             add_wall_cross_quad(
                 scratch,
-                state.axis,
+                axis,
                 at,
                 (across0, across1),
                 face_bottom,
                 [top_low_y, top_high_y],
-                covers(boundary.left),
+                positive,
                 context.contacts,
                 corners,
                 tile,
@@ -2088,6 +2095,47 @@ fn emit_wall_cross_quad(
             flush_wall_run(buckets, scratch, cursor, key);
         }
     }
+}
+
+/// A sill can project farther than its jamb. Give the shortened reveal a
+/// vertex at the sill edge too, so the two surfaces rasterize the same edge
+/// segments instead of leaving a T-junction at the foot of the jamb.
+fn cross_section_tiles(
+    context: &EmitContext<'_, '_>,
+    rect: (f32, f32, f32, f32),
+    jamb: Option<(WallAxis, f32)>,
+) -> Vec<(f32, f32, f32, f32)> {
+    let max_span = context
+        .lightmap
+        .map_or(f32::INFINITY, |lightmap| lightmap.max_span_m);
+    let Some((axis, at)) = jamb else {
+        return split_rect(rect, max_span);
+    };
+    let (lo, hi, bottom, top) = rect;
+    let edge = match axis {
+        WallAxis::X => (at, at, lo, hi),
+        WallAxis::Z => (lo, hi, at, at),
+    };
+    let mut cuts = vec![lo, hi];
+    for (x0, x1, z0, z1) in
+        context
+            .contacts
+            .window_coverage(WindowFace::SillTop, bottom, edge, context.coverages)
+    {
+        let ends = match axis {
+            WallAxis::X => [z0, z1],
+            WallAxis::Z => [x0, x1],
+        };
+        cuts.extend(
+            ends.into_iter()
+                .filter(|&t| t > lo + WALL_COINCIDENCE_EPS && t < hi - WALL_COINCIDENCE_EPS),
+        );
+    }
+    cuts.sort_by(f32::total_cmp);
+    cuts.dedup_by(|a, b| (*a - *b).abs() <= WALL_COINCIDENCE_EPS);
+    cuts.array_windows()
+        .flat_map(|&[a, b]| split_rect((a, b, bottom, top), max_span))
+        .collect()
 }
 
 /// The wall faces a cross-section rectangle's two across edges sit on, as

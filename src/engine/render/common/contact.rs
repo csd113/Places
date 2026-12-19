@@ -1,8 +1,10 @@
 //! Exact convex contact subtraction before lightmap chart creation.
 //! The original positions and UVs survive outside the intersecting solid.
-use super::{LightmapEmit, Vertex, quad_normal, stamp_lightmap_quad};
+use super::{
+    LightmapEmit, Vertex, WallCoverage, quad_normal, stamp_lightmap_quad, wall_volume_contains,
+};
 use crate::engine::{
-    level::{LevelDef, LevelSurfaces, WallAxis, round_point},
+    level::{LevelDef, LevelSurfaces, WallAxis, construction::WindowFace, round_point},
     lighting::lightmap::PatchKind,
     spatial::Aabb,
 };
@@ -21,7 +23,7 @@ impl Plane {
 struct Solid {
     trim_owner: Option<usize>,
     covers_trim: bool,
-    window_sill: bool,
+    window_face: Option<WindowFace>,
     bounds: Aabb,
     planes: Vec<Plane>,
 }
@@ -120,7 +122,7 @@ impl Contacts {
         for piece in crate::engine::level::construction::mesh_pieces(level) {
             let mut volume = box_prism(piece.bounds.min, piece.bounds.max, piece.faceted_base);
             volume.covers_trim = true;
-            volume.window_sill = piece.window_sill;
+            volume.window_face = piece.window_face;
             solids.push(volume);
         }
         for wall in &level.walls {
@@ -209,22 +211,59 @@ impl Contacts {
     }
 
     /// The ordinary contact clip keeps both outward-facing coplanar faces.
-    /// Return the actual sill boxes so the wall emitter can give their tops priority.
-    pub(super) fn window_sill_tops(
+    /// Give the matching window finish priority in the wall emitter's rectangle
+    /// coordinates (X/Z for a sill, wall thickness/Y for a jamb).
+    pub(super) fn window_coverage(
         &self,
-        (x0, x1, z0, z1): (f32, f32, f32, f32),
-        y: f32,
-    ) -> impl Iterator<Item = Aabb> {
+        face: WindowFace,
+        at: f32,
+        (a0, a1, b0, b1): (f32, f32, f32, f32),
+        walls: &[WallCoverage],
+    ) -> impl Iterator<Item = (f32, f32, f32, f32)> {
+        let point = |a, b| match face {
+            WindowFace::SillTop => [a, at, b],
+            WindowFace::Jamb {
+                axis: WallAxis::X,
+                positive: _,
+            } => [at, b, a],
+            WindowFace::Jamb {
+                axis: WallAxis::Z,
+                positive: _,
+            } => [a, b, at],
+        };
         let mut candidates = Vec::new();
         self.root.query(
             Aabb {
-                min: [x0, y, z0],
-                max: [x1, y, z1],
+                min: point(a0, b0),
+                max: point(a1, b1),
             },
             &mut candidates,
         );
         candidates.into_iter().filter_map(move |solid| {
-            (solid.window_sill && (solid.bounds.max[1] - y).abs() < 1.0e-6).then_some(solid.bounds)
+            if solid.window_face != Some(face) {
+                return None;
+            }
+            let [x0, y0, z0] = solid.bounds.min;
+            let [x1, y1, z1] = solid.bounds.max;
+            let (plane, rect) = match face {
+                WindowFace::SillTop => (y1, (x0, x1, z0, z1)),
+                WindowFace::Jamb {
+                    axis: WallAxis::X,
+                    positive,
+                } => (if positive { x1 } else { x0 }, (z0, z1, y0, y1)),
+                WindowFace::Jamb {
+                    axis: WallAxis::Z,
+                    positive,
+                } => (if positive { z1 } else { z0 }, (x0, x1, y0, y1)),
+            };
+            // A jamb touching the outside of its own wall does not cover
+            // that wall's reveal. Only the projecting part can take priority.
+            ((plane - at).abs() < 1.0e-6
+                && rect.0 < a1 && rect.1 > a0
+                && rect.2 < b1 && rect.3 > b0
+                // Match emit_box: an enclosed piece supplies no visible finish.
+                && !wall_volume_contains(walls, solid.bounds.min, solid.bounds.max))
+            .then_some(rect)
         })
     }
 
@@ -327,7 +366,7 @@ fn prism(points: &[(f32, f32)], bottom: f32, top: f32) -> Solid {
         planes,
         trim_owner: None,
         covers_trim: false,
-        window_sill: false,
+        window_face: None,
     }
 }
 

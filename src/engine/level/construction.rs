@@ -51,12 +51,18 @@ pub struct TunnelDef {
     pub material: Option<String>,
 }
 
+/// The face of a projecting window surround that finishes the opening.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WindowFace {
+    SillTop,
+    Jamb { axis: WallAxis, positive: bool },
+}
+
 pub struct Piece<'a> {
     pub bounds: ArchitectureBox,
     pub material: Option<MaterialRef<'a>>,
     pub faceted_base: Option<(WallAxis, [f32; 2])>,
-    /// A projecting window sill owns its top where it meets a wall cap.
-    pub(crate) window_sill: bool,
+    pub(crate) window_face: Option<WindowFace>,
 }
 
 fn material(id: Option<&String>) -> Option<MaterialRef<'_>> {
@@ -85,7 +91,7 @@ fn wall_piece<'a>(
         bounds,
         material: mat,
         faceted_base: None,
-        window_sill: false,
+        window_face: None,
     })
 }
 
@@ -100,6 +106,9 @@ pub fn wall_pieces(wall: &WallDef) -> Vec<Piece<'_>> {
         }
         if let Some(frame) = &opening.surround {
             let w = frame.width;
+            let window = opening.kind == "window";
+            let axis = wall.axis();
+            let jamb = |positive| window.then_some(WindowFace::Jamb { axis, positive });
             let mat = material(frame.material.as_ref()).or_else(|| wall.material_ref());
             let faces: &[bool] = opening.recess.as_ref().map_or(&[false, true], |r| {
                 if r.positive_face { &[true] } else { &[false] }
@@ -110,12 +119,16 @@ pub fn wall_pieces(wall: &WallDef) -> Vec<Piece<'_>> {
                 } else {
                     [-frame.projection, 0.0]
                 };
-                for (along, vertical) in [
-                    ([a - w, a], [bottom, top]),
-                    ([b, b + w], [bottom, top]),
-                    ([a - w, b + w], [top, top + w]),
+                // Only the inner face of each jamb points into the opening.
+                for (along, vertical, face) in [
+                    ([a - w, a], [bottom, top], jamb(true)),
+                    ([b, b + w], [bottom, top], jamb(false)),
+                    ([a - w, b + w], [top, top + w], None),
                 ] {
-                    result.extend(wall_piece(wall, along, vertical, across, mat));
+                    if let Some(mut piece) = wall_piece(wall, along, vertical, across, mat) {
+                        piece.window_face = face;
+                        result.push(piece);
+                    }
                 }
                 if frame.sill_projection > 0.0 && opening.sill >= w {
                     let sill_across = if *positive {
@@ -130,7 +143,7 @@ pub fn wall_pieces(wall: &WallDef) -> Vec<Piece<'_>> {
                         sill_across,
                         material(frame.sill_material.as_ref()).or(mat),
                     ) {
-                        sill.window_sill = opening.kind == "window";
+                        sill.window_face = window.then_some(WindowFace::SillTop);
                         result.push(sill);
                     }
                 }
@@ -274,7 +287,7 @@ impl TunnelDef {
                 bounds,
                 material,
                 faceted_base: None,
-                window_sill: false,
+                window_face: None,
             })
         };
         let mut shell: Vec<_> = sides.into_iter().filter_map(piece).collect();
