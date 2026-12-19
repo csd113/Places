@@ -293,17 +293,6 @@ impl Caustics {
         }
     }
 
-    pub fn upload(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        cache: &mut TextureCache,
-        level: &LevelDef,
-        lighting: &LevelLighting,
-        quality: QualityLevel,
-    ) -> Self {
-        Self::upload_prepared(device, queue, cache, level, lighting, quality, None)
-    }
-
     pub fn upload_prepared(
         device: &wgpu::Device,
         queue: &wgpu::Queue,

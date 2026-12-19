@@ -337,36 +337,6 @@ impl PropUpload {
         }
     }
 
-    /// Immediate compiler/tool seam; runtime installation uses bounded advances.
-    pub(crate) fn push_batch_with_blacklight(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        cache: &mut TextureCache,
-        material_layout: &wgpu::BindGroupLayout,
-        batch: &PropMeshBatch,
-        visibility: Option<crate::engine::lighting::ultraviolet::BlacklightVisibility<'_>>,
-    ) {
-        let mut ctx = staged::Context {
-            device,
-            queue,
-            cache,
-            material_layout,
-            visibility,
-            staged: false,
-        };
-        loop {
-            match self.advance_batch(&mut ctx, batch) {
-                Ok(true) => break,
-                Ok(false) => {}
-                Err(error) => {
-                    crate::engine::logging::warn(error);
-                    break;
-                }
-            }
-        }
-    }
-
     fn append_part(
         &mut self,
         ctx: &mut staged::Context<'_>,
@@ -678,45 +648,6 @@ impl WgpuProps {
                 }
             }
         }
-    }
-
-    /// Uploads every batch of one neutral build, uploading the model sheets it
-    /// uses through the shared texture cache.
-    ///
-    /// Called once per level load. A batch with no indices produces no chunk
-    /// and no draws; a batch whose model path is in `skip_models` is skipped
-    /// entirely (the character path draws that model's animated instances, and
-    /// the static bind-pose batch must not draw underneath them); a texture
-    /// that cannot be resolved still yields an entry (the shared fallback), so
-    /// a broken model draws white rather than disappearing.
-    #[must_use]
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "upload resources plus one shared immutable visibility context"
-    )]
-    pub fn upload_with_blacklight(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        cache: &mut TextureCache,
-        material_layout: &wgpu::BindGroupLayout,
-        batches: &[PropMeshBatch],
-        skip_models: &[String],
-        level: QualityLevel,
-        lighting_level: QualityLevel,
-        visibility: Option<crate::engine::lighting::ultraviolet::BlacklightVisibility<'_>>,
-    ) -> Self {
-        let mut upload = PropUpload::new(skip_models, level, lighting_level, batches);
-        for batch in batches {
-            upload.push_batch_with_blacklight(
-                device,
-                queue,
-                cache,
-                material_layout,
-                batch,
-                visibility,
-            );
-        }
-        upload.finish()
     }
 
     #[cfg(feature = "visual-diagnostics")]

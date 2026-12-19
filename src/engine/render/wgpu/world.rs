@@ -1992,6 +1992,7 @@ impl WgpuWorldGeometry {
         Self::upload_with_blacklight(device, queue, mesh, materials, None, None, false)
     }
 
+    #[cfg(feature = "visual-diagnostics")]
     #[must_use]
     pub fn upload_with_blacklight(
         device: &wgpu::Device,

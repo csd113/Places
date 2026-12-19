@@ -687,7 +687,8 @@ struct UploadedLevel {
     world_textures: WorldTextures,
     world_materials: WorldMaterials,
     props: WgpuProps,
-    caustics: Option<super::caustics::Caustics>,
+    // The caustics phase also stages an empty binding for levels without water.
+    caustics: super::caustics::Caustics,
     decals: Option<WgpuDecals>,
     static_bank: Option<StaticLightBank>,
 }
@@ -5810,6 +5811,7 @@ impl WgpuRenderer {
             || pending.world_textures.is_none()
             || pending.world_materials.is_none()
             || pending.props.is_none()
+            || pending.uploaded_caustics.is_none()
             || pending.atlas.is_none()
             || pending.incoming_resident.is_none()
         {
@@ -5837,6 +5839,7 @@ impl WgpuRenderer {
             Some(prepared_textures),
             Some(prepared_materials),
             Some(prepared_props),
+            Some(prepared_caustics),
             Some(resident_bytes),
         ) = (
             pending.dynamic.take(),
@@ -5845,6 +5848,7 @@ impl WgpuRenderer {
             pending.world_textures.take(),
             pending.world_materials.take(),
             pending.props.take(),
+            pending.uploaded_caustics.take(),
             pending.incoming_resident,
         )
         else {
@@ -5873,7 +5877,7 @@ impl WgpuRenderer {
             world_textures: prepared_textures,
             world_materials: prepared_materials,
             props: prepared_props.finish(),
-            caustics: pending.uploaded_caustics,
+            caustics: prepared_caustics,
             decals: pending.uploaded_decals,
             static_bank: pending.uploaded_static_bank,
         };
@@ -5887,9 +5891,9 @@ impl WgpuRenderer {
             inherit_playback,
             prepared_atlas,
             std::time::Instant::now(),
-            Some((pending.characters, uploaded)),
+            pending.characters,
+            uploaded,
             pending.precompiled_probes.then_some(pending.probes),
-            pending.prepared_caustics,
             prepared_dynamic,
         );
         if inherit_playback {
@@ -5918,9 +5922,9 @@ impl WgpuRenderer {
         preserve_level_state: bool,
         atlas: LightmapAtlas,
         started: std::time::Instant,
-        prepared: Option<(CharacterScene, UploadedLevel)>,
+        characters: CharacterScene,
+        uploaded: UploadedLevel,
         precompiled_probes: Option<crate::engine::package::world::ProbeCaptures>,
-        prepared_caustics: Option<super::caustics::PreparedCaustics>,
         mut prepared_dynamic: PreparedDynamic,
     ) -> Arc<LevelBuild> {
         let trace_install = std::env::var_os("PLACES_LOAD_TRACE").is_some();
@@ -5935,44 +5939,21 @@ impl WgpuRenderer {
             }
         };
         self.invalidate_frame();
-        let (characters, uploaded) = prepared.map_or((None, None), |(characters, uploaded)| {
-            (Some(characters), Some(uploaded))
-        });
-
-        let preuploaded = uploaded.is_some();
-        let mut uploaded_caustics = None;
-        let mut uploaded_sky = None;
-        let mut uploaded_decals = None;
-        let mut uploaded_static_bank = None;
-        let (
-            uploaded_sheets,
-            uploaded_world,
-            uploaded_textures,
-            uploaded_materials,
-            uploaded_props,
-        ) = uploaded.map_or((None, None, None, None, None), |uploaded_level| {
-            uploaded_caustics = uploaded_level.caustics;
-            uploaded_sky = uploaded_level.sky;
-            uploaded_decals = uploaded_level.decals;
-            uploaded_static_bank = uploaded_level.static_bank;
-            (
-                Some(uploaded_level.fixture_sheets),
-                Some(uploaded_level.world),
-                Some(uploaded_level.world_textures),
-                Some(uploaded_level.world_materials),
-                Some(uploaded_level.props),
-            )
-        });
+        let UploadedLevel {
+            sky,
+            fixture_sheets,
+            mut world,
+            world_textures,
+            world_materials,
+            props: world_props,
+            mut caustics,
+            decals: uploaded_decals,
+            static_bank,
+        } = uploaded;
         // Only a graphics transaction inherits mutable level state. Explicit
         // reloads can replace content while retaining the same authored id.
         let level_changed =
             !preserve_level_state || self.level_id.as_deref() != Some(loaded.level.id.as_str());
-        let quality_changed = self.quality != self.installed_quality;
-        if quality_changed && !preuploaded {
-            self.textures.release_profile_textures();
-        } else if level_changed && !preuploaded {
-            self.textures.begin_level();
-        }
         self.lightmaps = atlas;
         self.lightmaps_resident = self.lightmaps.is_resident();
         let lightmap_stats = build.lightmaps.as_deref().map(|lightmaps| lightmaps.stats);
@@ -5980,54 +5961,7 @@ impl WgpuRenderer {
             &loaded.level,
             &build.lighting,
         );
-        let uv_transport = if preuploaded {
-            self.dynamic_transport.clone()
-        } else if blacklights.is_empty() {
-            None
-        } else {
-            crate::engine::render::common::light_transport::build_transport_scene(
-                &loaded.level,
-                &build.mesh,
-                &build.batches,
-                &loaded.materials,
-                &build.lighting,
-                &[],
-            )
-            .map(|(scene, _)| Arc::new(scene))
-        };
-        let uv_visibility = uv_transport.as_deref().map(|scene| {
-            crate::engine::lighting::ultraviolet::BlacklightVisibility {
-                sources: &blacklights,
-                scene,
-                dynamic: None,
-            }
-        });
         mark("transport");
-        let materials = MaterialRenderState::from_table(&loaded.materials);
-        let fixture_sheets = uploaded_sheets.unwrap_or_else(|| self.upload_fixture_sheets(loaded));
-        let mut world = uploaded_world.unwrap_or_else(|| {
-            WgpuWorldGeometry::upload_with_blacklight(
-                &self.device,
-                &self.queue,
-                &build.mesh,
-                &materials,
-                uv_visibility,
-                Some((&loaded.level, &loaded.materials)),
-                self.editor_ui,
-            )
-        });
-        let world_textures = uploaded_textures.unwrap_or_else(|| {
-            WorldTextures::resolve(
-                &mut self.textures,
-                &self.device,
-                &self.queue,
-                world.draws(),
-                &materials,
-                &loaded.materials,
-                &fixture_sheets,
-                self.quality,
-            )
-        });
         let animations = Self::resolve_animations(&loaded.level, &loaded.materials);
         // The level's reflection routing comes from the emitted geometry and
         // the material table.
@@ -6039,57 +5973,11 @@ impl WgpuRenderer {
         // so an install may call it even when the setting itself did not change.
         self.apply_reflection_targets(reflections_quality);
         self.active_plane = None;
-        let world_materials = uploaded_materials.unwrap_or_else(|| {
-            WorldMaterials::resolve(
-                &self.device,
-                &self.queue,
-                &mut self.textures,
-                &self.material_layout,
-                WorldMaterialInputs {
-                    editor_cutaway: self.editor_ui,
-                    draws: world.draws(),
-                    materials: &materials,
-                    table: &loaded.materials,
-                    level: self.quality,
-                    lighting: self.lighting_quality,
-                    animations: &animations.materials,
-                    fixture_animations: &animations.fixtures,
-                    routing: &self.reflections.routing,
-                },
-            )
-        });
         mark("world");
         self.log_level_resolution(&world, &world_textures, &world_materials);
-        // Claim every placed skinned prop for the character path before the
-        // static prop upload: the GPU prop batches of a claimed model are
-        // suppressed so the bind pose and the animated pose never draw on top
-        // of each other. The neutral batches stay in `build`, so the lightmap
-        // bake and its occlusion are untouched.
-        self.characters = characters.unwrap_or_else(|| {
-            CharacterScene::spawn_characters_with_field(
-                &loaded.level,
-                &self.prop_catalog,
-                &mut self.prop_assets,
-                &build.lighting,
-                build.probes.as_deref(),
-            )
-        });
+        self.characters = characters;
         self.characters
             .set_real_self_shadows(self.real_character_self_shadows);
-        let claimed_characters = self.characters.claimed_models().to_vec();
-        let world_props = uploaded_props.unwrap_or_else(|| {
-            WgpuProps::upload_with_blacklight(
-                &self.device,
-                &self.queue,
-                &mut self.textures,
-                &self.material_layout,
-                &build.batches,
-                &claimed_characters,
-                self.quality,
-                self.lighting_quality,
-                uv_visibility,
-            )
-        });
         let prop_stats = world_props.stats();
         let world_stats = world.stats();
         let lightmap_upload = self.lightmaps.stats();
@@ -6140,23 +6028,6 @@ impl WgpuRenderer {
         self.dynamic_lighting = Some(build.lighting.clone());
         self.entity_lighting_revision = self.entity_lighting_revision.wrapping_add(1);
         self.dynamic_field.clone_from(&build.probes);
-        self.dynamic_transport = uv_transport.or_else(|| {
-            if preuploaded {
-                return None;
-            }
-            build.probes.as_ref().and_then(|field| {
-                let _selected_direct = field.local_direct.as_ref()?;
-                crate::engine::render::common::light_transport::build_transport_scene(
-                    &loaded.level,
-                    &build.mesh,
-                    &build.batches,
-                    &loaded.materials,
-                    &build.lighting,
-                    &[],
-                )
-                .map(|(scene, _)| std::sync::Arc::new(scene))
-            })
-        });
         if self.dynamic_transport.is_none() {
             self.dynamic_transport =
                 crate::engine::render::common::light_transport::build_surface_scene(
@@ -6256,28 +6127,6 @@ impl WgpuRenderer {
                 .map(|probe| probe.face_size),
         );
         mark("fog");
-        let mut caustics = uploaded_caustics.unwrap_or_else(|| {
-            if let Some(cpu) = prepared_caustics {
-                super::caustics::Caustics::upload_prepared(
-                    &self.device,
-                    &self.queue,
-                    &mut self.textures,
-                    &loaded.level,
-                    &build.lighting,
-                    self.quality,
-                    Some(cpu),
-                )
-            } else {
-                super::caustics::Caustics::upload(
-                    &self.device,
-                    &self.queue,
-                    &mut self.textures,
-                    &loaded.level,
-                    &build.lighting,
-                    self.quality,
-                )
-            }
-        });
         if !level_changed {
             caustics.inherit_runtime_state(&self.caustics, &self.queue);
         }
@@ -6313,17 +6162,9 @@ impl WgpuRenderer {
             self.upload_decals(&build.mesh, &loaded.level);
         }
         mark("decals");
-        if preuploaded {
-            self.static_light_bank = uploaded_static_bank;
-        } else {
-            self.prepare_static_light_bank(&build, loaded);
-        }
+        self.static_light_bank = static_bank;
         mark("static-bank");
-        if preuploaded {
-            self.sky = uploaded_sky;
-        } else {
-            self.upload_sky(&loaded.level);
-        }
+        self.sky = sky;
         // Reflection probes are already captured for a compiled world; a
         // developer-tool install (the offline compiler itself) bakes them here,
         // when the world, its textures, its materials and its decals are all
@@ -6360,100 +6201,6 @@ impl WgpuRenderer {
         #[cfg(feature = "visual-diagnostics")]
         self.refresh_probe_visualization();
         build
-    }
-
-    /// Static uses its compiler-prepared alternate, with shared image caches.
-    fn prepare_static_light_bank(&mut self, build: &LevelBuild, loaded: &LoadedLevel) {
-        self.static_light_bank = None;
-        let Some(state) = &build.static_light_off else {
-            return;
-        };
-        let materials = MaterialRenderState::from_table(&loaded.materials);
-        let visibility = self.dynamic_transport.as_deref().map(|scene| {
-            crate::engine::lighting::ultraviolet::BlacklightVisibility {
-                sources: &self.blacklights,
-                scene,
-                dynamic: None,
-            }
-        });
-        let world = WgpuWorldGeometry::upload_with_blacklight(
-            &self.device,
-            &self.queue,
-            &state.mesh,
-            &materials,
-            visibility,
-            Some((&loaded.level, &loaded.materials)),
-            self.editor_ui,
-        );
-        let textures = WorldTextures::resolve(
-            &mut self.textures,
-            &self.device,
-            &self.queue,
-            world.draws(),
-            &materials,
-            &loaded.materials,
-            &self.fixture_sheets,
-            self.quality,
-        );
-        let animations = Self::resolve_animations(&loaded.level, &loaded.materials);
-        let world_materials = WorldMaterials::resolve(
-            &self.device,
-            &self.queue,
-            &mut self.textures,
-            &self.material_layout,
-            WorldMaterialInputs {
-                editor_cutaway: self.editor_ui,
-                draws: world.draws(),
-                materials: &materials,
-                table: &loaded.materials,
-                level: self.quality,
-                lighting: self.lighting_quality,
-                animations: &animations.materials,
-                fixture_animations: &animations.fixtures,
-                routing: &self.reflections.routing,
-            },
-        );
-        let props = WgpuProps::upload_with_blacklight(
-            &self.device,
-            &self.queue,
-            &mut self.textures,
-            &self.material_layout,
-            &state.batches,
-            self.characters.claimed_models(),
-            self.quality,
-            self.lighting_quality,
-            visibility,
-        );
-        let vertex_bytes =
-            world
-                .stats()
-                .vertex_bytes
-                .saturating_add(props.stats().vertices.saturating_mul(
-                    usize::try_from(super::world::WORLD_VERTEX_STRIDE).unwrap_or(usize::MAX),
-                ));
-        let index_bytes = world.stats().index_bytes.saturating_add(
-            props
-                .stats()
-                .indices
-                .saturating_mul(std::mem::size_of::<u16>()),
-        );
-        let main_decals = self.decals.take();
-        self.upload_decals(&state.mesh, &loaded.level);
-        let off_decals = self.decals.take();
-        self.decals = main_decals;
-        logging::info(format!(
-            "[static-light-state] prepared {} fixtures; alternate geometry {vertex_bytes} vertex bytes, {index_bytes} index bytes; images shared",
-            state.fixtures.len()
-        ));
-        self.static_light_bank = Some(StaticLightBank {
-            fixtures: state.fixtures.clone(),
-            off_active: false,
-            world: Some(world),
-            props: Some(props),
-            textures: Some(textures),
-            materials: Some(world_materials),
-            decals: off_decals,
-        });
     }
 
     fn select_static_light_state(&mut self, toggles: &[(usize, bool)]) {
@@ -6557,24 +6304,6 @@ impl WgpuRenderer {
             decals.stats().diagnostic_sheets,
         ));
         self.decals = Some(decals);
-    }
-
-    /// Resolves and uploads the level's optional sky sheet.
-    ///
-    /// A level without a `sky` clears the pass (`self.sky = None`), which is
-    /// the historical clear-colour background.
-    fn upload_sky(&mut self, level: &crate::engine::level::LevelDef) {
-        let asset_root = crate::engine::assets::resolve_asset_root();
-        let sky = WgpuSky::upload(
-            &self.device,
-            &self.queue,
-            &mut self.textures,
-            self.prop_catalog.assets(),
-            asset_root.as_deref(),
-            level,
-            self.quality,
-        );
-        self.sky = sky;
     }
 
     /// The environment uniform's lightmap selection: pages per layer group,
@@ -6777,19 +6506,6 @@ impl WgpuRenderer {
     /// Catalog sheets use the texture cache's bounded cross-level retention;
     /// pack sheets are scoped to the level. A family the level does not use keeps the
     /// shared white fallback.
-    fn upload_fixture_sheets(
-        &mut self,
-        loaded: &LoadedLevel,
-    ) -> Vec<std::sync::Arc<super::texture::GpuTexture>> {
-        Self::fixture_sheets_with_cache(
-            &self.device,
-            &self.queue,
-            &mut self.textures,
-            loaded,
-            self.quality,
-        )
-    }
-
     fn fixture_sheets_with_cache(
         device: &wgpu::Device,
         queue: &wgpu::Queue,

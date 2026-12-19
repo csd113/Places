@@ -3,7 +3,7 @@
 use super::{CelestialUniform, WgpuSky};
 use crate::engine::assets::AssetCatalog;
 use crate::engine::level::{GlobalIlluminatorKind, LevelDef};
-use crate::engine::materials::{RawImage, TextureOrigin};
+use crate::engine::materials::RawImage;
 use crate::engine::quality::{QualityLevel, TextureClass};
 use crate::engine::render::wgpu::texture::{
     TextureCache, TextureKey, TextureSemantic, TextureWrap,
@@ -174,27 +174,5 @@ impl SkyPlan {
             brightness: self.brightness,
             panorama: self.panorama,
         })
-    }
-
-    pub fn upload(
-        self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        cache: &mut TextureCache,
-    ) -> Option<WgpuSky> {
-        for source in &self.sources {
-            if cache.upload_is_cached(&source.key, TextureOrigin::Catalog) {
-                continue;
-            }
-            let image = source.decode()?;
-            let _uploaded = cache.get_or_upload_with_key(
-                device,
-                queue,
-                source.key.clone(),
-                &image,
-                TextureOrigin::Catalog,
-            );
-        }
-        self.finish(cache)
     }
 }
