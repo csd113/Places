@@ -368,9 +368,12 @@ impl ItemWorld {
             serial_solver_pool,
         );
         if runtime.pistol_casings.len() >= MAX_PISTOL_CASINGS
-            && let Some((oldest, _)) = runtime.pistol_casings.pop_front()
+            && let Some(&(oldest, _)) = runtime.pistol_casings.front()
         {
-            let _removed = self.remove(oldest);
+            // Removing the body also unlinks it from the casing queue.
+            if !self.remove(oldest) {
+                return Err(format!("Failed to retire pistol casing {oldest}"));
+            }
             return Ok(vec![oldest]);
         }
         Ok(Vec::new())
