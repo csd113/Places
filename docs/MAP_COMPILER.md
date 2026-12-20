@@ -6,6 +6,12 @@ package the game loads. It also exports complete projects, recovers their
 sources, validates packages and compares a package with its source. The player
 never runs this work.
 
+For a visual build use [Build Map in the editor](EDITOR.md#saving-and-building).
+For terminal use, open the folder containing the extracted app and run
+`./Places.app/Contents/MacOS/places-map-compiler --help` on Mac. In PowerShell,
+run `.\places-map-compiler.exe --help` inside the extracted `Places` folder.
+Both use the installed assets and support headless GPU builds.
+
 A concrete example: edit `maps/projects/movement-gym`, then build it:
 
 ```sh

@@ -20,6 +20,7 @@ const MUTED: [f32; 3] = [0.65, 0.65, 0.59];
 const ACCENT: [f32; 3] = [1.0, 0.86, 0.25];
 const LEFT: f32 = 36.0;
 const RIGHT: f32 = 444.0;
+const MAIN_LABEL_SCALE: f32 = 1.4;
 const LOCAL_GAME_VISIBLE_ROWS: usize = 4;
 const VOLUME_LEFT: f32 = 324.0;
 const VOLUME_RIGHT: f32 = 420.0;
@@ -329,7 +330,7 @@ pub fn menu_layout(
                     18.0,
                 );
                 entry.bounds.left = 24.0;
-                entry.bounds.right = 174.0;
+                entry.bounds.right = 232.0;
                 layout.rows.push(entry);
             }
         }
@@ -785,7 +786,7 @@ fn draw_row_label(
     let settings_page = matches!(state, AppState::Settings | AppState::PauseSettings);
     let main = state == AppState::MainMenu;
     let width = if main {
-        140.0
+        bounds.right - bounds.left - 16.0
     } else if state == AppState::LevelSelect && ui.resume_offer.is_none() {
         bounds.right - bounds.left - 8.0
     } else if settings_page {
@@ -795,7 +796,7 @@ fn draw_row_label(
     } else {
         236.0
     };
-    let scale = if main { 1.4 } else { 1.0 };
+    let scale = if main { MAIN_LABEL_SCALE } else { 1.0 };
     let tall = settings_page && bounds.bottom - bounds.top > 20.0;
     draw_text(
         vertices,
@@ -1529,8 +1530,10 @@ fn draw_modals(vertices: &mut Vec<Vertex>, ui: &UiState) {
         draw_text(vertices, "PLACES", 36.0, 32.0, 3.0, TEXT);
         for (line, text) in [
             "Built with Rust, wgpu, SDL3, Luau and Kira.",
-            "Open source licenses accompany this installation.",
-            "",
+            "License notices are in LICENSE,",
+            "THIRD_PARTY_LICENSES.txt and SDL3-LICENSE.txt.",
+            "On Mac, see Places.app/Contents/Resources.",
+            "On Windows, see the folder with places.exe.",
         ]
         .into_iter()
         .enumerate()

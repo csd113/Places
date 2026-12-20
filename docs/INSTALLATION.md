@@ -205,8 +205,8 @@ paths and ad-hoc signs the completed payload. Unexpected non-system dependencies
 stop the export before publication. Apple system frameworks remain OS-provided.
 The runtime license is found beside the installed SDL prefix; a nonstandard SDL
 installation can supply `PLACES_SDL_LICENSE=/absolute/path/LICENSE.txt`.
-This is a host-architecture export. Developer ID signing, notarization, native
-installers and Linux native acceptance remain deferred. Windows portable-player
+This is a host-architecture export. Developer ID signing and notarization
+are limited to the hosted release workflow. Windows portable-player
 acceptance is documented below and does not establish clean-OS installer coverage.
 Ad-hoc signing does not grant Gatekeeper trust to downloaded software.
 The effective minimum macOS version is the highest deployment target declared
@@ -216,22 +216,43 @@ does not make the payload compatible if the linked SDL3 needs a newer system.
 
 ## 0.15.0 hosted downloads
 
-The Windows portable ZIP includes the game, editor and CLI compiler; see
-`Start Here.txt` after extraction. The Apple silicon ZIP contains one
-`Places.app` with the editor and compiler under `Contents/MacOS`. For either
-package, choose **Build/Edit Levels** in the game to open the editor. Use the
-standalone map compiler executable with `--help` for command-line builds.
-Download official demos as separate `.placesmap` files and import each from
-**Explore → Import file**. GitHub displays SHA-256 digests alongside assets.
+| Download | Open the game | Open the editor | Compiler help |
+| --- | --- | --- | --- |
+| `Places-0.15.0-macOS-arm64.zip` | `Places.app` | **Build/Edit Levels** | `./Places.app/Contents/MacOS/places-map-compiler --help` |
+| `Places-0.15.0-Windows-x64.zip` | `Places/places.exe` | **Build/Edit Levels** or `places-editor.exe` | `.\places-map-compiler.exe --help` inside `Places` |
 
-Before attaching a demo, run `python3 release/hosted.py check-map /path/to/demo.placesmap`
+Extract the whole ZIP. Keep the Windows DLLs and assets together as described
+in `Start Here.txt`. The direct Mac editor is
+`Places.app/Contents/MacOS/places-editor`. Both games open a static main menu
+without loading a level. Download demos individually and import each intact
+`.placesmap` through **Explore → Import file**.
+
+For each new or updated official map, capture a recognizable room, landmark
+or encounter in-game on each shipping level. Check that the shot reads at card
+size. Use the editor to attach the images and export the complete project.
+Run `python3 release/hosted.py check-map /path/to/demo.placesmap`
 with a matching release compiler (use `--compiler` if it isn't under
 `target/release`). This validates the package and requires a distinct thumbnail
 for each level. Import that exact file in the game and visually check each
-thumbnail in the level selector before attaching the map directly to the draft.
-Do not attach a duplicate demos ZIP.
+thumbnail in the level selector against its in-game shot. A placeholder or a
+different map's image fails review. Attach only the reviewed file to the draft.
+Keep already published maps unchanged.
 
-GitHub Actions builds both desktop packages without baking or bundling a menu level. The game opens a static main menu; imported gameplay maps are unaffected.
+The [hosted workflow](../.github/workflows/release.yml) uses native runners
+at the exact event revision. Its Apple silicon build uses
+`sh release/package.sh --build-app` from a fresh checkout. Each runner extracts
+its final ZIP to a path with spaces and checks installed asset discovery and
+the native executables. A read-only job downloads both artifacts and checks
+their revision, run, size and SHA-256. Only a manual dispatch on the matching
+tag can add the verified ZIPs to an existing mutable draft. Keep receipts
+and checksums in Actions. GitHub displays the digest of each release asset.
+
+The verification job previews release notes using the archive names and
+signing results. Put the two app links first in the release notes and README, followed by
+direct links to the individual demos and the import instructions. Verify those
+links against the release filenames. Omit demo bundles and duplicate app ZIPs.
+Smoke-test the extracted game, icons, handoff and failure recovery on both
+desktops. Confirm editor and CLI exports with the required GPU backend.
 
 Optional macOS notarization uses **only** the matching release tag and GitHub
 Actions secrets: `PLACES_MACOS_P12` (base64 of the Developer ID certificate and

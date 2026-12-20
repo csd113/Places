@@ -833,7 +833,7 @@ fn escalator_support_loses_to_a_higher_solid_even_within_numeric_tolerance() -> 
 }
 
 #[test]
-fn escalator_respects_item_pause_in_menu_and_noclip_and_never_overrides_solver_pause()
+fn escalator_respects_item_pause_in_lan_pause_and_noclip_and_never_overrides_solver_pause()
 -> Result<(), String> {
     let level = level()?;
     let mut game = game(&level, Vec3::new(1.68, 0.0, 1.3));
@@ -852,10 +852,10 @@ fn escalator_respects_item_pause_in_menu_and_noclip_and_never_overrides_solver_p
     toggle(&mut game);
     items.pause();
     game.sim_delta_seconds = 0.05;
-    game.update_menu_world(&items);
+    game.update_paused_world(&items);
     assert!(
         game.entities().escalator_frame_seconds().abs() < f32::EPSILON,
-        "menu respects solver pause"
+        "LAN pause respects solver pause"
     );
     let _noclip = game.set_noclip(true)?;
     tick_at(&mut game, &mut items, 0.05);

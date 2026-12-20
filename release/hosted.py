@@ -10,9 +10,11 @@ import base64
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import plistlib
 import re
-import shutil
+import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -27,7 +29,7 @@ OUTPUT = ROOT / 'target/hosted-release'
 PLATFORMS = ('macOS-arm64', 'Windows')
 PRODUCTS = {
     'macOS-arm64': ('macOS-arm64', 'Places.app', 'Contents/MacOS/places', 'app'),
-    'Windows': ('Windows', 'Places', 'places.exe', 'portable'),
+    'Windows-x64': ('Windows', 'Places', 'places.exe', 'portable'),
 }
 
 
@@ -63,7 +65,10 @@ def version() -> str:
 
 
 def identity() -> dict:
-    return dict(version=version(), source_commit=run('git', 'rev-parse', 'HEAD', cwd=ROOT),
+    commit = run('git', 'rev-parse', 'HEAD', cwd=ROOT)
+    if commit != os.environ['GITHUB_SHA'] or run('git', 'status', '--porcelain', '--untracked-files=no', cwd=ROOT):
+        raise ValueError('Expected an unchanged checkout of the exact workflow revision')
+    return dict(version=version(), source_commit=commit,
                 repository=os.environ['GITHUB_REPOSITORY'], run_id=os.environ['GITHUB_RUN_ID'])
 
 
@@ -107,7 +112,7 @@ def destination(info: dict) -> dict:
 
 def preflight() -> None:
     info = identity()
-    if os.environ.get('UPLOAD_TO_DRAFT') == 'true':
+    if os.environ.get('VERIFY_TAG') == 'true':
         verify_tag(info)
     with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf8') as stream:
         stream.write(f"version={info['version']}\n")
@@ -207,16 +212,76 @@ def macos_sign(app: Path) -> str:
     return 'Developer ID; notarized and stapled'
 
 
+def verify_windows_icons(installed: Path) -> None:
+    """MSVC preserves the group and PNG payloads of our checked-in .res file."""
+    source = (ROOT / 'release/places-windows-icon.res').read_bytes()
+    records = []
+    offset = 0
+    while offset < len(source):
+        size, header = struct.unpack_from('<II', source, offset)
+        if header < 8 or offset + header + size > len(source):
+            raise ValueError('Malformed native Windows icon resource')
+        offset += header
+        if size:
+            records.append(source[offset:offset + size])
+        offset += (size + 3) & ~3
+    if len(records) < 3 or struct.unpack_from('<HHH', records[-1]) != (0, 1, len(records) - 1):
+        raise ValueError('Expected a multi-resolution Windows icon group')
+    for launcher in ('places.exe', 'places-editor.exe'):
+        binary = (installed / launcher).read_bytes()
+        if not all(record in binary for record in records):
+            raise ValueError(f'Missing native Places icon resources in {launcher}')
+
+
+def verify_install(archive: Path, directory: str, signing: str) -> None:
+    """Exercise exactly the delivered ZIP, away from source resources and build paths."""
+    with tempfile.TemporaryDirectory(prefix='Places fresh install ') as extracted:
+        root = Path(extracted)
+        installed = root / directory
+        with zipfile.ZipFile(archive) as payload:
+            for entry in payload.infolist():
+                path = PurePosixPath(entry.filename)
+                if (not path.parts or path.parts[0] not in (directory, '__MACOSX')
+                        or '..' in path.parts or '\\' in entry.filename or ':' in entry.filename
+                        or stat.S_ISLNK(entry.external_attr >> 16)):
+                    raise ValueError(f'Unexpected application archive member: {entry.filename}')
+            if os.name == 'nt':
+                payload.extractall(root)
+        if os.name == 'nt':
+            resources = installed
+            verify_windows_icons(installed)
+            for name in ('Start Here.txt', 'SDL3.dll', 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'):
+                if not (installed / name).is_file():
+                    raise ValueError(f'Missing Windows runtime file: {name}')
+        else:
+            run('ditto', '-x', '-k', archive, root)
+            run('codesign', '--verify', '--deep', '--strict', installed)
+            if signing == 'Developer ID; notarized and stapled':
+                run('xcrun', 'stapler', 'validate', installed)
+            resources = installed / 'Contents/Resources'
+            plist = plistlib.loads((installed / 'Contents/Info.plist').read_bytes())
+            if plist.get('CFBundleExecutable') != 'places' or plist.get('CFBundleIconFile') != 'Places.icns':
+                raise ValueError('Invalid application launcher or icon')
+            run('iconutil', '-c', 'iconset', resources / 'Places.icns', '-o', root / 'Places.iconset')
+        for name in ('LICENSE', 'THIRD_PARTY_LICENSES.txt', 'SDL3-LICENSE.txt', 'assets/catalog.json'):
+            if not (resources / name).is_file():
+                raise ValueError(f'Missing packaged resource: {name}')
+        if (resources / 'assets/shared/menu').exists() or any(installed.rglob('*.placesmap')):
+            raise ValueError('The desktop ZIP must contain no menu or gameplay maps')
+        print(f'Checking extracted {directory} and native icons at {root}')
+        smoke_payload(installed)
+
+
 def package() -> None:
     if os.environ.get('GITHUB_ACTIONS') != 'true':
         raise ValueError('Package stage is for disposable hosted checkouts; use the ordinary local packagers')
     platform = os.environ['RELEASE_PLATFORM']
-    if platform not in PLATFORMS or (platform == 'Windows') != (os.name == 'nt'):
+    if platform not in PLATFORMS or sys.platform != ('win32' if platform == 'Windows' else 'darwin'):
         raise ValueError('Wrong native packaging host')
     info = identity()
     uploads = OUTPUT / 'uploads'
     uploads.mkdir(parents=True, exist_ok=True)
-    stage = OUTPUT / 'stage'
+    stage = OUTPUT / 'stage' if os.name == 'nt' else ROOT / 'target/local-app'
     suffix = '.exe' if os.name == 'nt' else ''
     compiler = ROOT / f'target/release/places-map-compiler{suffix}'
     if os.name == 'nt':
@@ -228,27 +293,21 @@ def package() -> None:
         run(sys.executable, ROOT / 'release/package-windows.py', stage, '--with-editor',
             '--runtime-dir', runtime, '--sdl-license', runtime / 'SDL3-LICENSE.txt')
     else:
-        run('sh', ROOT / 'release/package.sh', '--with-editor', stage)
         signing = macos_sign(stage / 'Places.app')
         run('codesign', '--verify', '--deep', '--strict', stage / 'Places.app')
     rust = run('rustc', '-Vv')
     for product, (target, directory, _, layout) in PRODUCTS.items():
         if target != platform:
             continue
-        smoke_payload(stage / directory)
         archive = uploads / f"Places-{info['version']}-{product}.zip"
         if signing == 'Developer ID; notarized and stapled':
             run('ditto', '-c', '-k', '--keepParent', stage / directory, archive)
             with zipfile.ZipFile(archive) as archived:
                 if archived.testzip():
                     raise ValueError('Signed release archive failed CRC verification')
-            with tempfile.TemporaryDirectory(prefix='places-signed-install-') as extracted:
-                run('ditto', '-x', '-k', archive, extracted)
-                installed = Path(extracted) / directory
-                run('codesign', '--verify', '--deep', '--strict', installed)
-                run('xcrun', 'stapler', 'validate', installed)
         else:
             archive_payload(stage, archive, platform=platform, product=product)
+        verify_install(archive, directory, signing)
         record = dict(**info, platform=platform, layout=layout, archive=archive.name,
                       bytes=archive.stat().st_size, sha256=digest(archive), rust=rust,
                       gameplay_maps_included=False,
@@ -280,6 +339,28 @@ def verify_artifacts(folder: Path, info: dict) -> list[dict]:
     return records
 
 
+def verify() -> None:
+    info = identity()
+    records = verify_artifacts(OUTPUT / 'uploads', info)
+    for record in records:
+        print(f"{record['archive']}  {record['sha256']}  {record['source_commit']}  {record['signing']}")
+    # Preview the eventual page without changing a release or linking readers
+    # of the public README to a version that has not shipped yet.
+    base = f"https://github.com/{info['repository']}/releases/download/v{info['version']}"
+    with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf8') as summary:
+        print('### Release notes preview', file=summary)
+        print('Confirm the demo filenames, in-game thumbnails and imported cards before publication.', file=summary)
+        print('\n```markdown', file=summary)
+        for record in records:
+            label = 'Mac (Apple silicon)' if record['layout'] == 'app' else 'Windows x64'
+            print(f"- [{label}]({base}/{record['archive']}) — {record['signing']}", file=summary)
+        print('\nEach ZIP includes the game, editor and map compiler. Extract it and open Places. '
+              'Choose **Build/Edit Levels** to create a map.\n', file=summary)
+        print(f'Download [Dead Shift]({base}/Dead-Shift.placesmap) or '
+              f'[The Long View]({base}/The-Long-View.placesmap). '
+              'Choose **Explore → Import file** for each intact `.placesmap`.\n```', file=summary)
+
+
 def upload_plan(records: list[dict], assets: list[dict]) -> list[str]:
     """Validate every collision before uploading anything. Resume identical bytes only."""
     existing = {asset['name']: asset for asset in assets}
@@ -297,7 +378,7 @@ def upload_plan(records: list[dict], assets: list[dict]) -> list[str]:
 
 def check_map(path: Path, compiler: Path, assets: Path) -> None:
     """Check an explicitly selected release map without packaging or uploading it."""
-    if path.suffix != '.placesmap' or path.is_symlink():
+    if path.suffix != '.placesmap' or path.is_symlink() or not path.is_file():
         raise ValueError('Select a regular .placesmap file')
     report = json.loads(run(compiler, 'validate', path, '--asset-root', assets, '--json'))
     if not report['dependencies_intact']:
@@ -348,7 +429,7 @@ def upload() -> None:
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['preflight', 'package', 'upload', 'check-map'])
+    parser.add_argument('command', choices=['preflight', 'package', 'verify', 'upload', 'check-map'])
     parser.add_argument('map', nargs='?', type=Path)
     parser.add_argument('--compiler', type=Path, default=ROOT / (
         'target/release/places-map-compiler.exe' if os.name == 'nt' else 'target/release/places-map-compiler'))
@@ -360,6 +441,6 @@ if __name__ == '__main__':
         if args.command == 'check-map':
             check_map(args.map, args.compiler, args.asset_root)
         else:
-            {'preflight': preflight, 'package': package, 'upload': upload}[args.command]()
+            {'preflight': preflight, 'package': package, 'verify': verify, 'upload': upload}[args.command]()
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
         raise SystemExit(f'hosted release: {error}') from error

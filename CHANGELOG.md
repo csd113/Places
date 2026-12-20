@@ -13,6 +13,13 @@ and linked reports retain historical implementation and validation details.
 
 ## 0.15.0 — Unreleased
 
+- Package the game, editor and compiler together in one Apple silicon app ZIP
+  and one installer-free Windows x64 ZIP. Each demo imports directly from
+  its own `.placesmap` through **Explore → Import file**.
+- Open the native editor from **Build/Edit Levels** on the static main menu.
+  Find **Credits** at the bottom of **Settings**. Use the editor to watch
+  lighting builds or run `places-map-compiler` from a terminal.
+
 ## 0.14.0 — 2026-12-14
 
 [Version summary](docs/0.14.0/README.md).

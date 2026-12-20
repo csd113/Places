@@ -38,8 +38,7 @@ pollster = "1.0.3"
 # SDL3 window/input platform layer. sdl3-sys probes pkg-config by default
 # (Homebrew: `brew install sdl3`); `raw-window-handle` 0.6 is the same version
 # wgpu uses and provides HasWindowHandle/HasDisplayHandle for the window. No
-# other SDL3 features are enabled. The player renders through wgpu; the small
-# compiler GUI uses SDL's 2D renderer. Neither uses SDL's GPU API.
+# other SDL3 features are enabled. The game and editor render through wgpu.
 sdl3 = { version = "0.23.0", features = ["use-pkg-config", "raw-window-handle"] }
 serde = { version = "1.0.230", features = ["derive"] }
 # Raw editor JSON must reread its own floating-point serialization exactly.

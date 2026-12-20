@@ -19,6 +19,12 @@ collision, navigation data, entity components, lighting data and rendering.
 It does not own the player's menu, key bindings, checkpoint policy or LAN user
 interface. Those are game responsibilities.
 
+The game and editor share [desktop SDL initialization](../src/engine/runtime/mod.rs).
+On Windows it selects icon group 1 from the resource linked by
+[`build.rs`](../build.rs) into each executable. The Mac packager creates
+`Places.icns` from the same square [Places artwork](../assets/shared/branding/places.png)
+and names it in the app's `Info.plist`.
+
 The main authored type is [`LevelDef`](../src/engine/level/mod.rs). It is the
 JSON contract shared by the editor, compiler and package reader. A level names
 rooms, walls, floors, props, lights, doors, water, triggers, scripts, transitions

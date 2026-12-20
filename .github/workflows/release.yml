@@ -60,7 +60,7 @@ jobs:
         id: identity
         env:
           GH_TOKEN: ${{ github.token }}
-          UPLOAD_TO_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.upload_to_draft }}
+          VERIFY_TAG: ${{ github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.upload_to_draft) }}
         run: python3 release/hosted.py preflight
 
   build:
@@ -115,7 +115,11 @@ jobs:
       - name: CPU regression tests
         shell: bash
         run: cargo test --locked --workspace
-      - name: Build production executables
+      - name: Build the Apple silicon app using the README entry point
+        if: runner.os == 'macOS'
+        run: sh release/package.sh --build-app
+      - name: Build Windows production executables
+        if: runner.os == 'Windows'
         shell: bash
         run: cargo build --locked --release --workspace --all-features
       - name: Package and verify native command-line tools
@@ -138,9 +142,24 @@ jobs:
           compression-level: 0
           retention-days: 14
 
+  verify:
+    needs: [preflight, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: target/hosted-release/uploads
+      - name: Check both archive digests and exact source revision without publishing
+        run: python3 release/hosted.py verify
+
   upload:
     if: github.event_name == 'workflow_dispatch' && inputs.upload_to_draft
-    needs: [preflight, build]
+    needs: verify
     runs-on: ubuntu-24.04
     permissions:
       contents: write

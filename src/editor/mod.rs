@@ -502,6 +502,7 @@ impl App {
 
 #[derive(Default)]
 struct Options {
+    notify_ready: bool,
     project: Option<PathBuf>,
     new: bool,
     level: Option<String>,
@@ -517,11 +518,12 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, St
     let mut options = Options::default();
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--notify-ready" => options.notify_ready = true,
             "--help" | "-h" => {
                 use std::io::Write;
                 let _written = writeln!(
                     std::io::stdout(),
-                    "places-editor [PROJECT] [--new PROJECT] [--level ID] [--compiler PATH] [--game PATH] [--asset-root PATH] [--performance-test]\nplaces-editor --debug profile|responsiveness <project>\nplaces-editor --debug document-session|preview-audit <project> <level>\nNative project editor. Built-in assets only. See docs/EDITOR.md in the application package or source checkout for controls."
+                    "places-editor [PROJECT] [--new PROJECT] [--level ID] [--compiler PATH] [--game PATH] [--asset-root PATH] [--notify-ready] [--performance-test]\nplaces-editor --debug profile|responsiveness <project>\nplaces-editor --debug document-session|preview-audit <project> <level>\nNative project editor. Built-in assets only. See docs/EDITOR.md in the application package or source checkout for controls."
                 );
                 return Ok(None);
             }
@@ -742,6 +744,9 @@ fn create_pumped_app(
 }
 
 fn application(options: Options) -> Result<(), String> {
+    if options.notify_ready {
+        logging::diagnostics_to_stderr();
+    }
     let mut trace = performance::FrameTrace::new(options.performance_test);
     let mut startup = crate::engine::perf::loading::StageTimer::new("editor-bootstrap");
     let mut verification = options
@@ -756,7 +761,7 @@ fn application(options: Options) -> Result<(), String> {
     startup.step("assets-validated");
     let _user = paths::initialize_user()?;
     let tools = configured_tools(&options)?;
-    let sdl = sdl3::init().map_err(|e| e.to_string())?;
+    let sdl = crate::engine::runtime::init_desktop()?;
     let video = sdl.video().map_err(|e| e.to_string())?;
     let mut window = editor_window(&video)?;
     startup.step("paths-tools-window");
@@ -786,6 +791,13 @@ fn application(options: Options) -> Result<(), String> {
     app.load_initial(options.project, options.new, options.level)?;
     startup.step("project-open-request");
     trace.stage("editor_project_requested");
+    if options.notify_ready {
+        use std::io::Write as _;
+        // The game waits for this one line before exiting. Losing the reader
+        // does not prevent the standalone editor from running.
+        let mut output = std::io::stdout().lock();
+        let _sent = output.write_all(b"ready\n").and_then(|()| output.flush());
+    }
     let mut outcome = Ok(());
     while !app.closing {
         trace.pump(&app.viewport, &window);

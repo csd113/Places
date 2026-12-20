@@ -11,8 +11,10 @@ over your local network. Rapier handles physical objects, AI navigation guides
 characters through the world, and sandboxed Luau scripts let you decide what
 happens when someone opens a door or flips a switch.
 
-[Download Places 0.14.0 and both demos](https://github.com/csd113/Places/releases/tag/v0.14.0)
-or [build the 0.15.0 development version](#build-0150-from-source).
+**Download Places 0.14.0** · [Mac (Apple silicon)](https://github.com/csd113/Places/releases/download/v0.14.0/Places-0.14.0-macOS-arm64.zip) · [Windows x64](https://github.com/csd113/Places/releases/download/v0.14.0/Places-0.14.0-Windows.zip)
+
+Each ZIP includes the game, level editor and command-line compiler.
+Choose a demo below or [build the 0.15.0 development version](#build-0150-from-source).
 
 ## Videos
 
@@ -53,18 +55,24 @@ See the [0.14.0 overview](docs/0.14.0/README.md) and [full changelog](CHANGELOG.
 
 ## Install and play 0.14.0
 
-1. On the [prerelease page](https://github.com/csd113/Places/releases/tag/v0.14.0),
-   download the Windows x64 ZIP or one Apple silicon ZIP (app or portable).
-   Windows builds are unsigned. Mac builds are ad-hoc signed and aren’t notarized.
-2. Extract the application ZIP and keep its files together.
-3. Download [both demos](https://github.com/csd113/Places/releases/download/v0.14.0/Places-0.14.0-Demos.zip).
-   In Places, choose **Explore → Import file** and select the ZIP as is.
-   Choose **Dead Shift** for up to four players or **The Long View** for two.
+1. Extract the application ZIP for your platform. Open **Places.app** on Mac
+   or **places.exe** on Windows. Keep the extracted files together. The
+   [0.14.0 prerelease](https://github.com/csd113/Places/releases/tag/v0.14.0)
+   is ad-hoc signed on Mac without notarization and unsigned on Windows.
+2. Download [Dead Shift](https://github.com/csd113/Places/releases/download/v0.14.0/Dead-Shift.placesmap)
+   for up to four players or [The Long View](https://github.com/csd113/Places/releases/download/v0.14.0/The-Long-View.placesmap)
+   for two.
+3. Choose **Explore → Import file** and select the intact `.placesmap`.
+   Repeat for the second demo.
 
 The [illustrated beginner’s guide for 0.13.1](https://github.com/csd113/Places/releases/download/v0.13.1/Beginners_Guide_to_Your_First_Places_Space.pdf)
 walks you through building and playing your first three-room space.
 
 ## Build 0.15.0 from source
+
+Pre-release maps require a matching game version. Use the 0.14.0 downloads
+above for the two published demos. To try 0.15.0, create a map in the
+bundled editor or import a map exported for 0.15.0.
 
 Desktop builds target macOS arm64 (Metal) and Windows x64 (Vulkan).
 Ordinary play on Windows does not require ray queries. The repository pins
@@ -91,7 +99,8 @@ the absolute path of that directory.
 
 ### Make a map and play together
 
-1. In `places-editor`, choose **New Map**, enter a name and pick a folder.
+1. Choose **Build/Edit Levels** on the 0.15.0 main menu or open `places-editor`.
+   Choose **New Map**, enter a name and pick a folder.
    The room starts with a floor, a ceiling and a light. Choose **Wall** and
    click two points along the far edge of the floor. Choose **Test Map** to
    walk up to the wall before saving. Press **Esc** to return to editing.
@@ -140,13 +149,17 @@ See the [third-party notices](THIRD_PARTY_LICENSES.txt).
 
 ## Build Places.app yourself (Mac)
 
-On Apple silicon, install Git, rustup, Xcode Command Line Tools, Python 3.11+
-and Homebrew's `sdl3` and `pkg-config`. Run this from a writable directory where
-no folder named `Places` exists:
+This command targets public `main` once it includes the 0.15.0 packager.
+Until then, use the [development build](#build-0150-from-source) above.
+On an Apple silicon Mac, install Git, rustup, Xcode Command Line Tools,
+Python 3.11+ and Homebrew's `sdl3` and `pkg-config`. Run it in a writable
+directory. It stops if `Places` already exists.
 
 ```sh
-git clone --depth 1 --branch main https://github.com/csd113/Places.git Places && (cd Places && cargo build --locked --release --workspace --all-features && sh release/package.sh --with-editor target/local-app)
+mkdir Places && git clone --depth 1 --branch main https://github.com/csd113/Places.git Places && (cd Places && sh release/package.sh --build-app)
 ```
 
-Open `Places/target/local-app/Places.app`. The local build is not the notarized
-GitHub release. It bundles the game, editor and map compiler and does not bake or bundle a menu level.
+Open `Places/target/local-app/Places.app` to play or choose **Build/Edit Levels**.
+The compiler is in `Places.app/Contents/MacOS/places-map-compiler`. This local
+build is ad-hoc signed and has no Apple notarization. GitHub Actions builds
+the official downloads.

@@ -304,9 +304,7 @@ impl FrameLoop<'_> {
 
     fn update_environment_audio(&mut self) {
         let (listener_position, _) = self.listener_pose();
-        if !self.menu_world()
-            && let Some(loaded) = self.current_level.as_ref()
-        {
+        if let Some(loaded) = self.current_level.as_ref() {
             if !self.audio.world.ready() {
                 self.audio
                     .world

@@ -42,7 +42,6 @@ fn main() -> io::Result<()> {
             path.to_str(),
             Some(
                 "src/map_compiler/application.rs"
-                    | "src/map_compiler/gui.rs"
                     | "src/map_compiler/events.rs"
                     | "src/map_compiler/progress.rs"
             )
