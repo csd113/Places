@@ -349,6 +349,57 @@
       "x": 2.5,
       "y": 1.649999976158142,
       "z": 0.20499999821186066
+    },
+    {
+      "id": "editor_prop_9",
+      "model": "laboratory:instrument_cart",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        0.8500000238418579,
+        0.9399999976158142,
+        0.5260000228881836
+      ],
+      "solid": true,
+      "x": 0.8659999966621399,
+      "y": 0.0,
+      "z": 0.9020000100135803
+    },
+    {
+      "id": "editor_prop_10",
+      "model": "laboratory:specimen_case_open",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 0.8199999928474426,
+      "size": [
+        0.5519999861717224,
+        0.5096750259399414,
+        0.5157399773597717
+      ],
+      "solid": true,
+      "x": 0.8209999799728394,
+      "y": 0.8420000076293945,
+      "z": 0.8930000066757202
+    },
+    {
+      "id": "editor_prop_11",
+      "model": "laboratory:conduit_drop",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.4700000286102295,
+      "size": [
+        0.30000001192092896,
+        1.0,
+        0.30000001192092896
+      ],
+      "solid": false,
+      "x": 4.130000114440918,
+      "y": 1.5299999713897705,
+      "z": 0.42100000381469727
     }
   ],
   "rooms": [

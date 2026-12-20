@@ -1375,6 +1375,91 @@
       "x": 2.859999895095825,
       "y": 0.0,
       "z": 2.3499999046325684
+    },
+    {
+      "id": "editor_prop_2",
+      "model": "laboratory:maintenance_hatch",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.600000023841858,
+      "size": [
+        0.800000011920929,
+        0.800000011920929,
+        0.06949999928474426
+      ],
+      "solid": true,
+      "x": 9.9399995803833,
+      "y": 1.1200000047683716,
+      "z": 0.25600001215934753
+    },
+    {
+      "id": "editor_prop_3",
+      "model": "laboratory:conduit_drop",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        0.30000001192092896,
+        1.0,
+        0.30000001192092896
+      ],
+      "solid": false,
+      "x": 9.9399995803833,
+      "y": 2.4000000953674316,
+      "z": 0.35100001096725464
+    },
+    {
+      "id": "editor_prop_4",
+      "model": "laboratory:control_desk",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        1.659999966621399,
+        0.7599999904632568,
+        0.6660000085830688
+      ],
+      "solid": true,
+      "x": 1.590000033378601,
+      "y": 0.0,
+      "z": 0.5820000171661377
+    },
+    {
+      "id": "editor_prop_5",
+      "model": "laboratory:terminal",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 12.0,
+      "scale": 1.0,
+      "size": [
+        0.5350000262260437,
+        0.43549999594688416,
+        0.5019999742507935
+      ],
+      "solid": true,
+      "x": 1.3539999723434448,
+      "y": 0.7599999904632568,
+      "z": 0.6060000061988831
+    },
+    {
+      "id": "editor_prop_6",
+      "model": "laboratory:science_books",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": -9.0,
+      "scale": 1.0,
+      "size": [
+        0.30649998784065247,
+        0.1459999978542328,
+        0.23100000619888306
+      ],
+      "solid": true,
+      "x": 2.1050000190734863,
+      "y": 0.7599999904632568,
+      "z": 0.6200000047683716
     }
   ],
   "rooms": [
