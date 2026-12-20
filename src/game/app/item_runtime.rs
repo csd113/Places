@@ -88,17 +88,23 @@ impl PreparedItems {
         };
         let surfaces = crate::engine::level::LevelSurfaces::new(level);
         let ids = level.prop_instance_ids();
-        prepared.world.install_level_fixed_props(
-            level,
-            &surfaces,
-            loaded.catalog.assets(),
-            assets,
-        )?;
+        let catalog = loaded.catalog.assets();
+        prepared
+            .world
+            .install_level_fixed_props(level, &surfaces, catalog, assets)?;
         let movable = level.props.iter().enumerate().filter(|(_, prop)| {
             prop.physics
                 .as_ref()
                 .is_some_and(|definition| definition.motion.is_movable())
         });
+        // Resolving rigid bounds loads the whole model, including embedded
+        // images. Warm those through the same bounded batches as static props.
+        // Bounds checks and body insertion below still run in authored order.
+        assets.prepare_textures(
+            movable
+                .clone()
+                .filter_map(|(_, prop)| catalog.placeable(&prop.model)?.model.as_deref()),
+        )?;
         // Preserve collider/body insertion order: fixed shapes preceded movable
         // bodies before preparation moved off the UI thread.
         for (index, prop) in movable {
@@ -106,21 +112,15 @@ impl PreparedItems {
             let Some(def) = &prop.physics else {
                 continue;
             };
-            let (min, max) = crate::engine::props::rigid_model_bounds(
-                assets,
-                loaded.catalog.assets(),
-                &prop.model,
-            )?;
+            let (min, max) =
+                crate::engine::props::rigid_model_bounds(assets, catalog, &prop.model)?;
             let position = Vec3::new(
                 prop.x,
                 surfaces.floor_y_at(prop.x, prop.z).unwrap_or(0.0) + prop.y,
                 prop.z,
             );
             let key = crate::engine::physics::prop_fracture::authored_item_key(index);
-            let physics = loaded
-                .catalog
-                .assets()
-                .fitted_pickup_physics(&prop.model, def);
+            let physics = catalog.fitted_pickup_physics(&prop.model, def);
             prepared.world.spawn_authored_oriented(
                 key,
                 &physics,
@@ -139,7 +139,7 @@ impl PreparedItems {
         }
         prepared.barricades = crate::game::zombie_horde::Barricades::prepare(
             level,
-            loaded.catalog.assets(),
+            catalog,
             assets,
             &mut prepared.world,
         )?;
