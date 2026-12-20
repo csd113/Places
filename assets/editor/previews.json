@@ -3194,7 +3194,7 @@
   },
   "laboratory:beaker": {
     "path": "editor/previews/53ba4cb463826be90aef826d.webp",
-    "sha256": "7435f79f5befad7f5c109c07b0f951f68fa6a06cb400c584c89e1fd561c1f572",
+    "sha256": "fc86668d3f8d2b326b3ad138e03d9fab208dbefaa9af9822241a2176f4a55253",
     "source": "environments/laboratory/props/beaker.glb"
   },
   "laboratory:cable_bend": {
@@ -3269,7 +3269,7 @@
   },
   "laboratory:cylinder": {
     "path": "editor/previews/8a92cb071f99d06e2632b6f4.webp",
-    "sha256": "8dcbc389b10b367cff94dbb65fb99c51a734eb9a5955e0b40035a3436d95fb12",
+    "sha256": "363250811680c6cf562d925be49365abdc4b05759361aaf2cd36da4336bb636d",
     "source": "environments/laboratory/props/cylinder.glb"
   },
   "laboratory:electric": {
@@ -3284,7 +3284,7 @@
   },
   "laboratory:flask": {
     "path": "editor/previews/48fe8945840a68533ee4396d.webp",
-    "sha256": "710b2eb1b5aa9279997e9b922ac3b104df85be0f6832813d6058f48d7b071e6c",
+    "sha256": "958c1f7904a8966409820158f2d901a01f15895d24ab57346a0124a656252e1c",
     "source": "environments/laboratory/props/flask.glb"
   },
   "laboratory:floor": {

@@ -8728,3 +8728,27 @@ https://ambientcg.com/view?id=Metal033
 The outer door and lock were fitted to the existing square service panel.
 The interior, hinges and rig were omitted. The atlas combines the cropped
 door paint and warning mark with tinted metal on the mounting frame and lock.
+
+========================================================================
+Places Laboratory - beaker, Erlenmeyer flask and graduated cylinder
+The CGFigures Scientific Asset Library by Joseph G. Manion
+https://www.cgfigures.ca/assetlibrary
+https://drive.google.com/file/d/1QEsb6N19iXnWjM0zGfkV53xA882fHjYc/view
+Creative Commons CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Original objects in CGFigures - Basic Glassware Asset Library.blend
+  Beaker - 1000 mL   -> beaker
+  ER - 1000 mL       -> flask
+  GC - 500 mL        -> cylinder
+
+Places separated the empty vessels in Blender, simplified the meshes and
+aligned the bases and dimensions to the existing pickup shapes. The glass
+uses a single translucent material per vessel. Only selected graduation
+marks from the original print masks remain on the outer walls. The source
+capacities identify the originals and do not calibrate the resized props.
+
+Adapted models and embedded WebP colour sheets
+  assets/environments/laboratory/props/{beaker,flask,cylinder}.glb
+  assets/references/laboratory/source/{beaker,flask,cylinder}.blend
+The editor previews show these adapted models.
