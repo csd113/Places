@@ -782,6 +782,21 @@ fn drop_before_item_step_inherits_accepted_takeoff() -> Result<(), String> {
     Ok(())
 }
 
+fn take_titles(game: &mut Game) -> Vec<String> {
+    game.world
+        .take_commands()
+        .into_iter()
+        .filter_map(|command| {
+            if let crate::engine::entities::WorldCommand::ShowMessage { title, lines: _ } = command
+            {
+                Some(title)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 // One movement command against one wall protects both accepted slide crossings
 // and rejection of what the controller requested past the wall. No native map
 // build or device is involved.
@@ -817,19 +832,7 @@ fn trigger_sampling_follows_the_solved_wall_slide() -> Result<(), String> {
         game.player_position.x < 20.21 && game.player_position.z > 30.3,
         "the hull stops its horizontal advance and slides along the wall"
     );
-    let messages: Vec<_> = game
-        .world
-        .take_commands()
-        .into_iter()
-        .filter_map(|command| {
-            if let crate::engine::entities::WorldCommand::ShowMessage { title, lines: _ } = command
-            {
-                Some(title)
-            } else {
-                None
-            }
-        })
-        .collect();
+    let messages = take_titles(&mut game);
     assert_eq!(
         messages,
         ["slide crossed"],
@@ -858,52 +861,27 @@ fn trigger_sampling_keeps_only_accepted_vertical_peaks() -> Result<(), String> {
         (Some(2.3002), &[]),
     ];
     for (ceiling, expected) in cases {
-        let mut game = Game::new(
-            Vec3::new(2.0, EYE_HEIGHT + 0.5, 2.0),
-            0.0,
-            CollisionWorld::from_level(&level),
-        );
-        game.set_app_state(AppState::Playing);
+        let mut game = airborne_trigger_game(&level, Vec3::new(2.0, 0.5, 2.0));
+        game.horizontal_velocity = Vec2::ZERO;
         if let Some(underside) = ceiling {
+            game.vertical_velocity = 0.15;
             let mut walls = game.walls().to_vec();
             walls.push(WallAabb::with_y(1.0, underside, 1.0, 2.0, 0.2, 2.0));
             game.set_walls(walls);
         }
-        game.set_feet_y(0.5);
-        game.grounded = false;
-        game.vertical_velocity = if ceiling.is_some() {
-            0.15
-        } else {
-            super::super::GRAVITY * VERTICAL_SUBSTEP * 0.5
-        };
-        game.world.seed_volumes(Vec3::new(2.0, 0.5, 2.0));
-        game.set_benchmark_simulation_delta(VERTICAL_SUBSTEP);
         game.update_player_movement(&mut InputState::default(), &Settings::default());
         game.update_volume_occupants(&[]);
         assert!(
             game.feet_y() <= 0.5002,
             "both command endpoints are inside the trigger"
         );
-        let messages: Vec<_> = game
-            .world
-            .take_commands()
-            .into_iter()
-            .filter_map(|command| {
-                if let crate::engine::entities::WorldCommand::ShowMessage { title, lines: _ } =
-                    command
-                {
-                    Some(title)
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let messages = take_titles(&mut game);
         assert_eq!(
             messages, expected,
             "trace must follow only the accepted peak under {ceiling:?}"
         );
     }
-    Ok(())
+    check_side_clip(&level)
 }
 
 // A single mixed command and one real Rapier step put the later player entry
@@ -1024,22 +1002,10 @@ fn airborne_trigger_game(level: &LevelDef, feet: Vec3) -> Game {
 // A dormant side obstacle clips the planar endpoint without changing the
 // vertical endpoints. A low overhead at the clipped footprint is the control
 // for recording a speculative apex from the original clear footprint.
-#[test]
-fn side_only_prop_clip_keeps_the_apex_only_at_a_clear_footprint() -> Result<(), String> {
+fn check_side_clip(level: &LevelDef) -> Result<(), String> {
     use crate::engine::physics::{BodyMotion, ItemWorld, PhysicsDef, ShapeDef};
-
-    let level = LevelDef::from_json(r#"{
-        "schema":"places-level","format_version":1,"id":"prop_peak","name":"Prop peak",
-        "spawn":{"x":2,"z":2},
-        "rooms":[{"width":4,"depth":4,"height":6,"ceiling":{"kind":"open"}}],
-        "volumes":[{"id":"zone","x":1,"z":1,"width":2,"depth":2,"bottom_y":0,"top_y":0.5002,
-            "bindings":[
-                {"on":"exit_volume","actions":[{"action":"show_message","title":"exit","lines":["marker"]}]},
-                {"on":"enter_volume","actions":[{"action":"show_message","title":"reentry","lines":["marker"]}]}
-            ]}]
-    }"#).map_err(|error| error.to_string())?;
     for blocked_apex in [false, true] {
-        let mut game = airborne_trigger_game(&level, Vec3::new(2.0, 0.5, 2.0));
+        let mut game = airborne_trigger_game(level, Vec3::new(2.0, 0.5, 2.0));
         if blocked_apex {
             let mut walls = game.walls().to_vec();
             walls.push(WallAabb::with_y(0.7, 2.3002, 1.0, 1.14, 0.2, 2.0));
@@ -1056,7 +1022,7 @@ fn side_only_prop_clip_keeps_the_apex_only_at_a_clear_footprint() -> Result<(), 
                 }),
                 ..PhysicsDef::default()
             },
-            (-half, half),
+            (half.map(|extent| -extent), half),
             Vec3::new(2.70, 1.1, 2.0),
             0.0,
             1.0,
@@ -1076,20 +1042,7 @@ fn side_only_prop_clip_keeps_the_apex_only_at_a_clear_footprint() -> Result<(), 
             "the command endpoints stay near the starting feet"
         );
         game.update_volume_occupants(&[]);
-        let messages: Vec<_> = game
-            .world
-            .take_commands()
-            .into_iter()
-            .filter_map(|command| {
-                if let crate::engine::entities::WorldCommand::ShowMessage { title, lines: _ } =
-                    command
-                {
-                    Some(title)
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let messages = take_titles(&mut game);
         let expected: &[&str] = if blocked_apex {
             &[]
         } else {

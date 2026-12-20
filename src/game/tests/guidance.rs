@@ -37,7 +37,7 @@ fn guidance_wraps_without_truncation_and_retains_dismissal() {
     assert_eq!(
         guidance_navigation(Keycode::Return, 0, wrapped.len()),
         GuidanceNavigation::Dismiss,
-        "Beam's existing hint dismissal must not consume a new page instead"
+        "Return dismisses even a multi-page hint"
     );
     assert_eq!(
         guidance_navigation(Keycode::PageDown, 0, 12),

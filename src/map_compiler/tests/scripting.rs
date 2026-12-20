@@ -1,23 +1,13 @@
 //! One tiny project protects source-byte build invalidation and selected module
 //! confinement. It exercises input planning only (no bake, GPU or installed
 //! assets), costing a handful of temporary file writes and two small VM loads.
+use super::Fixture;
 use std::fs;
-use std::sync::atomic::{AtomicU64, Ordering};
-static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-struct Fixture(std::path::PathBuf);
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _cleanup = fs::remove_dir_all(&self.0);
-    }
-}
+
 #[test]
 fn project_script_snapshot_is_selected_bounded_and_invalidates_identity() -> Result<(), String> {
-    let fixture = Fixture(std::env::temp_dir().join(format!(
-        "places-script-input-{}-{}",
-        std::process::id(),
-        SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    )));
-    fs::create_dir_all(fixture.0.join("levels")).map_err(|e| e.to_string())?;
+    let fixture = Fixture::new()?;
+    fs::create_dir(fixture.0.join("levels")).map_err(|e| e.to_string())?;
     fs::create_dir(fixture.0.join("scripts")).map_err(|e| e.to_string())?;
     fs::write(fixture.0.join("places.project.json"),r#"{"schema":"places-project","project_format":1,"id":"scripts","name":"Scripts","entry_level":"entry","levels":[{"id":"entry","source":"levels/entry.json"}]}"#).map_err(|e|e.to_string())?;
     let source = fixture.0.join("levels/entry.json");

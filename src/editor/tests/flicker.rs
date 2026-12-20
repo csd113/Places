@@ -1,5 +1,6 @@
 //! Tiny source-only scenes protect ownership, circuit scope and executable Luau.
 //! No bake, GPU, audio or shipped-map dependency; each case costs milliseconds.
+use super::Fixture;
 use crate::editor::document::{Document, ObjectId, flicker::Flicker};
 use crate::engine::{
     collision_index::CollisionIndex,
@@ -10,41 +11,23 @@ use crate::engine::{
 };
 use glam::Vec3;
 use serde_json::json;
-use std::{
-    fs,
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
-};
-static NEXT: AtomicU64 = AtomicU64::new(0);
-struct Fixture(PathBuf);
-impl Fixture {
-    fn new() -> Result<(Self, Document), String> {
-        let root = std::env::temp_dir().join(format!(
-            "places-flicker-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&root).map_err(|e| e.to_string())?;
-        let mut doc = Document::create(&root.join("project"), "flicker_test", "Flicker test")?;
-        let old = doc.raw().clone();
-        let mut raw = old.clone();
-        *raw.get_mut("ceiling_lights").ok_or("Missing fixtures")? = json!([
+use std::fs;
+
+fn project() -> Result<(Fixture, Document), String> {
+    let (fixture, mut doc) = Fixture::create("flicker_test", "Flicker test")?;
+    let old = doc.raw().clone();
+    let mut raw = old.clone();
+    *raw.get_mut("ceiling_lights").ok_or("Missing fixtures")? = json!([
             {"id":"solo","fixture":"core:fluorescent_panel_01","x":1.0_f32,"z":1.0_f32},
             {"id":"pair_a","fixture":"core:fluorescent_panel_01","x":3.0_f32,"z":1.0_f32,"switch_group":"pair","switchable":true},
             {"id":"pair_b","fixture":"core:fluorescent_panel_01","x":5.0_f32,"z":1.0_f32,"switch_group":"pair","switchable":true}]);
-        doc.apply_authoring_edit(&old, raw)?;
-        Ok((Self(root), doc))
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _cleanup = fs::remove_dir_all(&self.0);
-    }
+    doc.apply_authoring_edit(&old, raw)?;
+    Ok((fixture, doc))
 }
 
 #[test]
 fn flicker_scope_glow_and_undo_survive_save_reopen() -> Result<(), String> {
-    let (fixture, mut doc) = Fixture::new()?;
+    let (fixture, mut doc) = project()?;
     let before = doc.raw().clone();
     let solo = Flicker {
         enabled: true,
@@ -94,14 +77,14 @@ fn flicker_scope_glow_and_undo_survive_save_reopen() -> Result<(), String> {
     );
     doc.check_scripts()?;
     doc.save_all()?;
-    let reopened = Document::open(&fixture.0.join("project"))?;
+    let reopened = Document::open(&fixture.0)?;
     assert_eq!(doc.raw(), reopened.raw());
     Ok(())
 }
 
 #[test]
 fn flicker_custom_regeneration_and_invalid_scope_are_atomic() -> Result<(), String> {
-    let (fixture, mut doc) = Fixture::new()?;
+    let (fixture, mut doc) = project()?;
     let settings = Flicker {
         enabled: true,
         circuit: true,
@@ -169,7 +152,7 @@ fn flicker_custom_regeneration_and_invalid_scope_are_atomic() -> Result<(), Stri
     assert!(doc.flicker_script(ObjectId::Light(2))?.is_none());
     doc.save_all()?;
     assert_eq!(
-        fs::read_to_string(fixture.0.join("project").join(path)).map_err(|e| e.to_string())?,
+        fs::read_to_string(fixture.0.join(path)).map_err(|e| e.to_string())?,
         custom
     );
     Ok(())
@@ -212,7 +195,7 @@ fn invoke(world: &mut EntityWorld, path: &ProjectPath, handler: &str) {
 
 #[test]
 fn flicker_generated_handlers_use_real_circuit_dispatch_and_reset() -> Result<(), String> {
-    let (_fixture, mut doc) = Fixture::new()?;
+    let (_fixture, mut doc) = project()?;
     let settings = Flicker {
         enabled: true,
         circuit: true,
@@ -281,7 +264,7 @@ fn flicker_generated_handlers_use_real_circuit_dispatch_and_reset() -> Result<()
 #[test]
 fn flicker_paused_start_and_reset_preserve_authored_off() -> Result<(), String> {
     for authored_on in [false, true] {
-        let (_fixture, mut doc) = Fixture::new()?;
+        let (_fixture, mut doc) = project()?;
         let before = doc.raw().clone();
         let mut raw = before.clone();
         for index in [1_usize, 2] {

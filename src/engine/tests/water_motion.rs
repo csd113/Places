@@ -1,12 +1,11 @@
 //! Tiny source/collision roundtrip and two physical cubes protect current
 //! direction/precedence, safe controls, and density-dependent flotation. No
 //! renderer, assets or baked map; the solver runs only three simulated seconds.
+use super::physics_clock::standing_player;
 use crate::engine::level::{LevelDef, WaterMotionDef};
 use crate::engine::loader::validate_level;
 use crate::engine::package::collision::{CompiledCollision, read_collision, write_collision};
-use crate::engine::physics::{
-    BodyMotion, FIXED_STEP, ItemWorld, PhysicsDef, PlayerContext, ShapeDef,
-};
+use crate::engine::physics::{BodyMotion, FIXED_STEP, ItemWorld, PhysicsDef, ShapeDef};
 use crate::game::CollisionWorld;
 use glam::Vec3;
 
@@ -90,15 +89,7 @@ fn relative_fluid_drag_moves_floating_and_dense_objects_without_changing_density
                 1.0,
             )?;
         }
-        let player = PlayerContext {
-            half: crate::engine::collision::PLAYER_RADIUS,
-            eye: Vec3::new(0.0, 1.6, 0.0),
-            feet: Vec3::ZERO,
-            height: 1.8,
-            view: Vec3::NEG_Z,
-            yaw: 0.0,
-            active: true,
-        };
+        let player = standing_player(Vec3::ZERO, 1.6);
         for _ in 0_u16..360 {
             world.step(FIXED_STEP, player, &[]);
         }

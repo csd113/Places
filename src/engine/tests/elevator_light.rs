@@ -182,7 +182,10 @@ fn landing_receiver_uses_dark_prepared_energy_without_dimming_other_objects() ->
         }),
         switchable_indirect: Vec::new(),
     };
-    let model = receiver_triangle();
+    let model = crate::engine::tests::receiver_triangle(
+        [[-0.3, 0.0, 0.0], [0.3, 0.0, 0.0], [0.3, 2.2, 0.0]],
+        Some([0.0, 0.0, -1.0]),
+    );
     let mut scene = DynamicScene::new();
     let mesh = scene
         .register_model("receiver", &model, Vec::new(), &[])
@@ -235,35 +238,4 @@ fn landing_receiver_uses_dark_prepared_energy_without_dimming_other_objects() ->
         [0.1; 3]
     );
     Ok(())
-}
-
-fn receiver_triangle() -> crate::engine::gltf::PropModel {
-    use crate::engine::{
-        gltf::{PropModel, PropSubmesh, PropVertex},
-        materials::{MaterialAlpha, MaterialEmission, MaterialResponse},
-    };
-    PropModel {
-        vertices: [[-0.3, 0.0, 0.0], [0.3, 0.0, 0.0], [0.3, 2.2, 0.0]]
-            .map(|pos| PropVertex {
-                pos,
-                normal: Some([0.0, 0.0, -1.0]),
-                color: [1.0; 4],
-                uv: [0.0; 2],
-            })
-            .to_vec(),
-        indices: vec![0, 1, 2],
-        submeshes: vec![PropSubmesh {
-            double_sided: false,
-            response: MaterialResponse::default(),
-            material: 0,
-            texture: None,
-            emission: MaterialEmission::default(),
-            alpha: MaterialAlpha::OPAQUE,
-            first_index: 0,
-            index_count: 3,
-        }],
-        triangles: 1,
-        materials: 1,
-        ..PropModel::default()
-    }
 }

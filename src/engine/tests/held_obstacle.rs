@@ -2,7 +2,8 @@
 //! by moving doors and AI. Existing carry tests check ownership and
 //! release, not the obstacle pose. No assets, GPU or map bake; a few CPU steps.
 
-use crate::engine::physics::{BodyMotion, ItemWorld, PhysicsDef, PlayerContext, ShapeDef};
+use super::physics_clock::standing_player;
+use crate::engine::physics::{BodyMotion, ItemWorld, PhysicsDef, ShapeDef};
 use glam::Vec3;
 
 #[test]
@@ -21,15 +22,7 @@ fn held_obstacle_tracks_actual_body_while_solver_is_paused() -> Result<(), Strin
         0.0,
         1.0,
     )?;
-    let player = PlayerContext {
-        half: crate::engine::collision::PLAYER_RADIUS,
-        eye: Vec3::new(0.0, 1.5, 0.0),
-        feet: Vec3::ZERO,
-        height: 1.8,
-        view: Vec3::NEG_Z,
-        yaw: 0.0,
-        active: true,
-    };
+    let player = standing_player(Vec3::ZERO, 1.5);
     world.sync_context(player, &[]);
     assert!(
         world.pickup(1, player.eye, player.view, 0.0),

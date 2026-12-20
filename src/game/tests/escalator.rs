@@ -838,17 +838,7 @@ fn escalator_respects_item_pause_in_lan_pause_and_noclip_and_never_overrides_sol
     let level = level()?;
     let mut game = game(&level, Vec3::new(1.68, 0.0, 1.3));
     let mut items = ItemWorld::from_level(&level, &[]);
-    items.spawn(
-        1,
-        &PhysicsDef {
-            motion: BodyMotion::Dynamic,
-            ..PhysicsDef::default()
-        },
-        (Vec3::splat(-0.04), Vec3::splat(0.04)),
-        Vec3::new(2.35, 0.84, 3.2),
-        0.0,
-        1.0,
-    )?;
+    add_loose_witness(&mut items, Vec3::new(2.35, 0.84, 3.2))?;
     toggle(&mut game);
     items.pause();
     game.sim_delta_seconds = 0.05;
@@ -878,17 +868,7 @@ fn escalator_uses_one_capped_frame_budget_and_defers_power_changes() -> Result<(
     let level = level()?;
     let mut game = game(&level, Vec3::new(1.68, 0.0, 1.3));
     let mut items = ItemWorld::from_level(&level, &[]);
-    items.spawn(
-        1,
-        &PhysicsDef {
-            motion: BodyMotion::Dynamic,
-            ..PhysicsDef::default()
-        },
-        (Vec3::splat(-0.04), Vec3::splat(0.04)),
-        Vec3::new(2.35, 0.84, 3.2),
-        0.0,
-        1.0,
-    )?;
+    add_loose_witness(&mut items, Vec3::new(2.35, 0.84, 3.2))?;
     tick(&mut game, &mut items);
     let [start, actor, _] = witnesses(&game, &items)?;
     let before_steps = items.simulation_state().fixed_steps;

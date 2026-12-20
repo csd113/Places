@@ -147,14 +147,13 @@ fn clipped_or_crossing_capture_occluders_cannot_hide_retained_objects() {
     );
 }
 
-/// Reproduces the Pool dry-gap blocker with four wall triangles and one wet
-/// triangle. The wall crosses the near plane and its internal mesh seam.
-/// A real opening must survive. CPU-only, no assets/bake, microseconds.
+/// A near-plane wall spans two quads. The wet triangle straddles their seam
+/// as seen from above, so a real gap must change the coverage result.
 #[test]
 fn water_coverage_joins_exact_wall_seams_but_keeps_real_openings() -> Result<(), String> {
     use crate::engine::render::{DrawableSize, RenderCamera};
     let camera = RenderCamera::new(
-        Vec3::new(9.0, 1.6, 11.0),
+        Vec3::new(0.0, 1.6, 0.0),
         90.0_f32.to_radians(),
         -89.0_f32.to_radians(),
         60.0,
@@ -165,12 +164,12 @@ fn water_coverage_joins_exact_wall_seams_but_keeps_real_openings() -> Result<(),
     );
     let wall_sections = |gap: f32| {
         let mut result = Occluders::new(
-            [(6.066, 8.512 - gap), (8.512 + gap, 10.958)]
+            [(-3.0, -0.5 - gap), (-0.5 + gap, 2.0)]
                 .into_iter()
                 .flat_map(|(left, right)| {
                     [
-                        [[left, 0.0, 10.85], [right, 0.0, 10.85], [right, 4.0, 10.85]],
-                        [[left, 0.0, 10.85], [right, 4.0, 10.85], [left, 4.0, 10.85]],
+                        [[left, 0.0, -0.15], [right, 0.0, -0.15], [right, 4.0, -0.15]],
+                        [[left, 0.0, -0.15], [right, 4.0, -0.15], [left, 4.0, -0.15]],
                     ]
                 }),
         );
@@ -178,9 +177,9 @@ fn water_coverage_joins_exact_wall_seams_but_keeps_real_openings() -> Result<(),
         result
     };
     let wet = [
-        Vec3::new(7.5, -0.15, 9.6),
-        Vec3::new(7.978_354_5, -0.15, 10.754_849),
-        Vec3::new(8.125, -0.15, 10.682_532),
+        Vec3::new(-1.5, -0.15, -1.4),
+        Vec3::new(-1.0, -0.15, -0.25),
+        Vec3::new(-0.9, -0.15, -0.3),
     ];
     let matrix = frame.view_projection.transpose();
     let [x, y, z, w] = matrix.to_cols_array_2d().map(glam::Vec4::from_array);
@@ -207,7 +206,7 @@ fn water_coverage_joins_exact_wall_seams_but_keeps_real_openings() -> Result<(),
         !opening.hides_polygon(clipped.points()),
         "a real wall opening cannot be merged shut"
     );
-    let moved = wall_sections(0.0).view(Vec3::new(9.0, 1.6, 10.0), frame.view_projection);
+    let moved = wall_sections(0.0).view(Vec3::new(0.0, 1.6, -1.0), frame.view_projection);
     assert!(
         !moved.hides_polygon(clipped.points()),
         "moving behind the wall invalidates its coverage"

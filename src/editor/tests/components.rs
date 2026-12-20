@@ -3,9 +3,7 @@
 //! source project, a one-part catalog shape and ordinary JSON validation;
 //! no renderer, audio device, VM, model load or map bake runs.
 
-use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use super::Fixture;
 
 use crate::editor::document::components::{Field, Kind, Target};
 use crate::editor::document::{Document, ObjectKind};
@@ -14,29 +12,9 @@ use crate::engine::level::EventKindName;
 use crate::engine::physics::config::{BodyMotion, ShapeDef};
 use serde_json::json;
 
-static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-struct Fixture(PathBuf);
-impl Fixture {
-    fn new() -> Result<(Self, Document), String> {
-        let path = std::env::temp_dir().join(format!(
-            "places-component-{}-{}",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        let doc = Document::create(&path, "components", "Tiny components")?;
-        Ok((Self(path), doc))
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _removed = fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn selected_event_and_state_conditions_survive_undo_and_reopen() -> Result<(), String> {
-    let (fixture, mut doc) = Fixture::new()?;
+    let (fixture, mut doc) = Fixture::create("components", "Tiny components")?;
     let prop = doc.add(ObjectKind::Prop, [1.0, 0.0, 1.0], Some("core:chair"))?;
     doc.rename_instance(prop, "switch")?;
     doc.add_state(prop, "ready")?;
@@ -123,7 +101,7 @@ fn selected_event_and_state_conditions_survive_undo_and_reopen() -> Result<(), S
 
 #[test]
 fn identity_filter_and_catalog_fixed_shape_edits_preserve_their_contracts() -> Result<(), String> {
-    let (_fixture, mut doc) = Fixture::new()?;
+    let (_fixture, mut doc) = Fixture::create("components", "Tiny components")?;
     let prop = doc.add(ObjectKind::Prop, [1.0, 0.0, 1.0], Some("core:rack"))?;
     doc.rename_instance(prop, "rack")?;
     let catalog = AssetCatalog::from_json_str(
@@ -211,7 +189,7 @@ fn identity_filter_and_catalog_fixed_shape_edits_preserve_their_contracts() -> R
 /// project is sufficient; no map compilation or native renderer is involved.
 #[test]
 fn health_rules_and_kit_action_survive_editor_history_and_reopen() -> Result<(), String> {
-    let (fixture, mut doc) = Fixture::new()?;
+    let (fixture, mut doc) = Fixture::create("components", "Tiny components")?;
     assert_eq!(
         doc.level().health,
         crate::engine::health::HealthSettings::default()
@@ -293,7 +271,7 @@ fn health_rules_and_kit_action_survive_editor_history_and_reopen() -> Result<(),
 /// tiny source project, including atomic rejection and normal history/persistence.
 #[test]
 fn individual_health_limits_are_validated_and_saved() -> Result<(), String> {
-    let (fixture, mut doc) = Fixture::new()?;
+    let (fixture, mut doc) = Fixture::create("components", "Tiny components")?;
     let npc = doc.add(ObjectKind::Entity, [1.0, 0.0, 1.0], Some("mannequin"))?;
     doc.add_component(npc, "health")?;
     let maximum = Field::new(
@@ -359,7 +337,7 @@ fn individual_health_limits_are_validated_and_saved() -> Result<(), String> {
 #[test]
 fn spawn_zones_keep_independent_tuning_across_history_and_save() -> Result<(), String> {
     use crate::editor::document::GameplaySetting as S;
-    let (fixture, mut doc) = Fixture::new()?;
+    let (fixture, mut doc) = Fixture::create("components", "Tiny components")?;
     let catalog = AssetCatalog::from_json_str(r#"{"format_version":2,"assets":[]}"#)?;
     let left = doc.add(ObjectKind::SpawnPoint, [1.0, 0.0, 1.0], Some("mannequin"))?;
     let right = doc.add(ObjectKind::SpawnPoint, [3.0, 0.0, 1.0], Some("mannequin"))?;

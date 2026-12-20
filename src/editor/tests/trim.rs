@@ -5,11 +5,8 @@ use serde_json::json;
 
 #[test]
 fn pillar_and_wall_attachments_follow_history_save_and_room_edge_changes() -> Result<(), String> {
-    let root = std::env::temp_dir().join(format!("places-trim-authoring-{}", std::process::id()));
-    let mut document = Document::create(&root, "trim_authoring", "Trim authoring")?;
-    let result = workflow(&mut document, &root);
-    let _cleanup = std::fs::remove_dir_all(&root);
-    result
+    let (fixture, mut document) = super::Fixture::create("trim_authoring", "Trim authoring")?;
+    workflow(&mut document, &fixture.0)
 }
 fn workflow(document: &mut Document, root: &std::path::Path) -> Result<(), String> {
     let original = document.raw().clone();

@@ -2,6 +2,7 @@
 //! dormant rigid physics. One tiny source + one CPU body guards the previous
 //! yaw-only drift without loading assets, baking a map or widening broad tests.
 
+use super::physics_clock::standing_player;
 use glam::Vec3;
 
 use crate::engine::level::{LevelDef, LevelSurfaces};
@@ -75,15 +76,7 @@ fn sideways_embedded_prop_retains_full_rotation_and_collision_bounds() -> Result
     )?;
     physics.step(
         crate::engine::physics::FIXED_STEP,
-        crate::engine::physics::PlayerContext {
-            half: crate::engine::collision::PLAYER_RADIUS,
-            eye: Vec3::new(20.0, 1.8, 20.0),
-            feet: Vec3::new(20.0, 0.0, 20.0),
-            height: 1.8,
-            view: Vec3::NEG_Z,
-            yaw: 0.0,
-            active: true,
-        },
+        standing_player(Vec3::new(20.0, 0.0, 20.0), 1.8),
         &[],
     );
     let body = physics

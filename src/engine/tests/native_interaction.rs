@@ -112,26 +112,12 @@ fn native_body_ranges_follow_live_motion_compaction_and_reload() -> Result<(), S
     let _report = world.dispatch_on("other", &[ActionDef::Disable { target: None }]);
     let floor = WalkableFloor::from_level(&level);
     let index = CollisionIndex::empty();
-    let ceiling = crate::engine::level::WalkableCeiling::from_level(&level);
-    let doors = crate::engine::door::Doors::from_level(&level);
-    let classes = [crate::engine::feltling::navigation_class()];
-    let (grid, _navigation_report) = crate::map_compiler::navigation::bake(
-        &crate::map_compiler::navigation::NavBakeInput {
-            level: &level,
-            walls: &[],
-            floor: &floor,
-            ceiling: &ceiling,
-            doors: &doors,
-            classes: &classes,
-            obstacles: &[],
-            walk_proxies: &[],
-        },
-        &crate::map_compiler::navigation::NavBakeOptions {
-            cell_m: 0.5,
-            workers: 1,
-        },
+    let nav = super::navigation_ai::creature_nav(
+        &level,
+        &floor,
+        crate::engine::feltling::navigation_class(),
+        0.5,
     )?;
-    let nav = crate::engine::nav::NavMesh::from_record(grid)?;
     for _ in 0_u8..30 {
         let _tick = world.tick(&WorldContext {
             player_walk_speed: 3.75,

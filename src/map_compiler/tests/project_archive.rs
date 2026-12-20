@@ -5,18 +5,11 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::engine::package::{archive, hash, project};
 use crate::engine::project::{ProjectManifest, ProjectPath};
 
-static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-struct Fixture(std::path::PathBuf);
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _cleanup = fs::remove_dir_all(&self.0);
-    }
-}
+use super::Fixture;
 
 #[derive(Clone, Copy)]
 enum Chartless {
@@ -209,18 +202,35 @@ fn add_chartless(
     Ok(())
 }
 
+fn reused_qualities(
+    package: &Path,
+    selected: &super::super::Manifest,
+    requested: &[crate::engine::quality::LightmapQuality],
+) -> Result<Vec<String>, String> {
+    let inputs = super::super::read_build_inputs(package, selected)?;
+    let level = crate::engine::level::LevelDef::from_json(r#"{"schema":"places-level","format_version":1,"id":"second","name":"Second","spawn":{"x":1,"z":1}}"#)
+        .map_err(|error| error.to_string())?;
+    let (reused, _) = super::super::reuse_prepared_lighting(
+        package,
+        "stage",
+        &level,
+        requested,
+        &inputs,
+        &mut Vec::new(),
+    )?;
+    Ok(reused
+        .into_iter()
+        .map(|variant| variant.lightmap_quality)
+        .collect())
+}
+
 // One triangle in a two-member cache proves that correctly hashed records
 // cannot claim chartless success while sampling an atlas. No bake or GPU.
 #[test]
 fn project_prepared_reuse_admits_static_and_rejects_chartless_atlas_references()
 -> Result<(), String> {
     use crate::engine::quality::LightmapQuality;
-    let root = Fixture(std::env::temp_dir().join(format!(
-        "places-compiler-lighting-cache-{}-{}",
-        std::process::id(),
-        SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    )));
-    fs::create_dir(&root.0).map_err(|error| error.to_string())?;
+    let root = Fixture::new()?;
     let (package, _) = write_fixture(&root.0, Chartless::AtlasReference)?;
     let first = crate::engine::package::world::inspect_level(&package, "entry")?;
     super::super::verify_prepared_entries(&package, &first)?;
@@ -234,23 +244,12 @@ fn project_prepared_reuse_admits_static_and_rejects_chartless_atlas_references()
         "{reason}"
     );
 
-    let inputs = super::super::read_build_inputs(&package, &selected)?;
-    let level = crate::engine::level::LevelDef::from_json(r#"{"schema":"places-level","format_version":1,"id":"second","name":"Second","spawn":{"x":1,"z":1}}"#)
-        .map_err(|error| error.to_string())?;
-    let (reused, _) = super::super::reuse_prepared_lighting(
-        &package,
-        "stage",
-        &level,
-        &[LightmapQuality::Off, LightmapQuality::Full],
-        &inputs,
-        &mut Vec::new(),
-    )?;
-    let variants: Vec<_> = reused
-        .iter()
-        .map(|variant| variant.lightmap_quality.as_str())
-        .collect();
     assert_eq!(
-        variants,
+        reused_qualities(
+            &package,
+            &selected,
+            &[LightmapQuality::Off, LightmapQuality::Full]
+        )?,
         ["off"],
         "a rejected Full record must not discard valid Static"
     );
@@ -266,12 +265,7 @@ fn chartless_currentness_reserves_parsed_mesh_memory() -> Result<(), String> {
     use crate::engine::quality::LightmapQuality;
     use crate::engine::resources::{DecodeBudget, enter};
 
-    let root = Fixture(std::env::temp_dir().join(format!(
-        "places-compiler-chartless-budget-{}-{}",
-        std::process::id(),
-        SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    )));
-    fs::create_dir(&root.0).map_err(|error| error.to_string())?;
+    let root = Fixture::new()?;
     let (package, _) = write_fixture(&root.0, Chartless::Clean)?;
     let selected = world::inspect_level(&package, "second")?;
     let variant = selected
@@ -289,33 +283,16 @@ fn chartless_currentness_reserves_parsed_mesh_memory() -> Result<(), String> {
         assert!(reason.contains("Map memory budget exceeded"), "{reason}");
     }
     super::super::verify_prepared_entries(&package, &selected)?;
-    let inputs = super::super::read_build_inputs(&package, &selected)?;
-    let level = crate::engine::level::LevelDef::from_json(r#"{"schema":"places-level","format_version":1,"id":"second","name":"Second","spawn":{"x":1,"z":1}}"#)
-        .map_err(|error| error.to_string())?;
-    let (reused, _) = super::super::reuse_prepared_lighting(
-        &package,
-        "stage",
-        &level,
-        &[LightmapQuality::Full],
-        &inputs,
-        &mut Vec::new(),
-    )?;
-    assert_eq!(reused.len(), 1);
     assert_eq!(
-        reused.first().map(|entry| entry.lightmap_quality.as_str()),
-        Some("full")
+        reused_qualities(&package, &selected, &[LightmapQuality::Full])?,
+        ["full"]
     );
     Ok(())
 }
 
 #[test]
 fn project_provenance_and_cache_seed_select_and_verify_exact_records() -> Result<(), String> {
-    let root = Fixture(std::env::temp_dir().join(format!(
-        "places-compiler-project-{}-{}",
-        std::process::id(),
-        SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    )));
-    fs::create_dir(&root.0).map_err(|e| e.to_string())?;
+    let root = Fixture::new()?;
     let (package, index) = write_fixture(&root.0, Chartless::Absent)?;
     let selected = crate::engine::package::world::inspect_level(&package, "second")?;
     let inputs = super::super::read_build_inputs(&package, &selected)?;
@@ -441,12 +418,7 @@ fn lower_escalator_geometry_revision_misses_both_unchanged_source_caches() -> Re
     };
     use crate::engine::{level::LevelDef, quality::LightmapQuality};
 
-    let root = Fixture(std::env::temp_dir().join(format!(
-        "places-compiler-escalator-revision-{}-{}",
-        std::process::id(),
-        SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    )));
-    fs::create_dir(&root.0).map_err(|error| error.to_string())?;
+    let root = Fixture::new()?;
     let unchanged = r#"{"schema":"places-level","format_version":1,"id":"entry","name":"Entry","spawn":{"x":1,"z":1}}"#;
     let level = LevelDef::from_json(unchanged).map_err(|error| error.to_string())?;
     let source_hash = hash::sha256_hex(unchanged.as_bytes());

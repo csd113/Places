@@ -2,6 +2,7 @@
 //! A wall-free metadata world and a handful of fixed steps cost milliseconds;
 //! this specifically protects the all-dormant early-return activation gap.
 
+use super::physics_clock::standing_player;
 use crate::engine::level::LevelDef;
 use crate::engine::physics::{
     BodyMotion, FIXED_STEP, ItemWorld, PhysicsDef, PlayerContext, ShapeDef,
@@ -11,13 +12,13 @@ use glam::Vec3;
 #[test]
 fn player_contact_activates_dormant_movable_bodies_but_preserves_fixed_bodies() -> Result<(), String>
 {
+    let level = LevelDef::from_json(r#"{"schema":"places-level","format_version":1,"id":"contact","name":"Contact","spawn":{"x":0,"z":0}}"#).map_err(|error| error.to_string())?;
     for (motion, top) in [
         (BodyMotion::Dynamic, false),
         (BodyMotion::Fixed, false),
         (BodyMotion::Dynamic, true),
         (BodyMotion::Fixed, true),
     ] {
-        let level = LevelDef::from_json(r#"{"schema":"places-level","format_version":1,"id":"contact","name":"Contact","spawn":{"x":0,"z":0}}"#).map_err(|error| error.to_string())?;
         let mut world = ItemWorld::from_level(&level, &[]);
         world.spawn_authored(
             1,
@@ -31,15 +32,7 @@ fn player_contact_activates_dormant_movable_bodies_but_preserves_fixed_bodies() 
             0.0,
             1.0,
         )?;
-        let player = PlayerContext {
-            half: crate::engine::collision::PLAYER_RADIUS,
-            eye: Vec3::new(0.0, 1.6, 0.0),
-            feet: Vec3::ZERO,
-            height: 1.8,
-            view: Vec3::NEG_Z,
-            yaw: 0.0,
-            active: true,
-        };
+        let player = standing_player(Vec3::ZERO, 1.6);
         world.sync_context(player, &[]);
         let desired = PlayerContext {
             eye: Vec3::new(0.0, 1.6, -0.4),
@@ -94,15 +87,7 @@ fn walking_and_stepping_contact_reach_a_genuinely_sleeping_movable_prop() -> Res
             0.0,
             1.0,
         )?;
-        let away = PlayerContext {
-            half: crate::engine::collision::PLAYER_RADIUS,
-            eye: Vec3::new(2.0, 1.6, 2.0),
-            feet: Vec3::new(2.0, 0.0, 2.0),
-            height: 1.8,
-            view: Vec3::NEG_Z,
-            yaw: 0.0,
-            active: true,
-        };
+        let away = standing_player(Vec3::new(2.0, 0.0, 2.0), 1.6);
         for _ in 0_u16..600 {
             world.step(FIXED_STEP, away, &[]);
         }
@@ -198,13 +183,8 @@ fn prop_body_dimensions_control_live_item_clearance_and_sweeps() -> Result<(), S
 fn first_player_wake_uses_live_stance_enablement_and_exact_contact() -> Result<(), String> {
     let mut world = ItemWorld::default();
     let standing = PlayerContext {
-        half: 0.4,
-        eye: Vec3::new(0.0, 1.6, 0.0),
-        feet: Vec3::ZERO,
-        height: 1.8,
         view: Vec3::X,
-        yaw: 0.0,
-        active: true,
+        ..standing_player(Vec3::ZERO, 1.6)
     };
     let crouched = PlayerContext {
         height: 0.9,
@@ -270,13 +250,8 @@ fn first_player_wake_uses_live_stance_enablement_and_exact_contact() -> Result<(
 fn player_wake_still_checks_intermediate_fixed_tick_samples() -> Result<(), String> {
     let mut world = ItemWorld::default();
     let start = PlayerContext {
-        half: 0.4,
-        eye: Vec3::new(0.0, 1.6, -0.9),
-        feet: Vec3::new(0.0, 0.0, -0.9),
-        height: 1.8,
         view: Vec3::Z,
-        yaw: 0.0,
-        active: true,
+        ..standing_player(Vec3::new(0.0, 0.0, -0.9), 1.6)
     };
     let end = PlayerContext {
         eye: Vec3::new(0.0, 1.6, 0.9),

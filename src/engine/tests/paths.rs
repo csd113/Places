@@ -4,26 +4,13 @@
 //! The first-run fixture also protects save-file custody and a config-file
 //! obstruction: every target must pass preflight before the data root is created.
 
+use super::Scratch;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::engine::paths::{PathConfig, Platform, UserPaths};
 
-static NEXT: AtomicU64 = AtomicU64::new(0);
-struct Fixture(PathBuf);
-impl Fixture {
-    fn new() -> Result<Self, String> {
-        let root = std::env::temp_dir().join(format!(
-            "places-paths-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&root).map_err(|error| error.to_string())?;
-        Ok(Self(
-            fs::canonicalize(root).map_err(|error| error.to_string())?,
-        ))
-    }
+impl Scratch {
     fn config(&self) -> PathConfig {
         PathConfig {
             platform: Platform::Mac,
@@ -48,15 +35,10 @@ impl Fixture {
         Ok(path)
     }
 }
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _cleanup = fs::remove_dir_all(&self.0);
-    }
-}
 
 #[test]
 fn platform_storage_and_explicit_override_precedence() -> Result<(), String> {
-    let fixture = Fixture::new()?;
+    let fixture = Scratch::new()?;
     let mut config = fixture.config();
     let mac = config.resolve_user()?;
     assert_eq!(
@@ -108,7 +90,7 @@ fn platform_storage_and_explicit_override_precedence() -> Result<(), String> {
 
 #[test]
 fn resources_are_authoritative_and_independent_of_launch_directory() -> Result<(), String> {
-    let fixture = Fixture::new()?;
+    let fixture = Scratch::new()?;
     let installed = fixture.assets("installed")?;
     let override_assets = fixture.assets("chosen ü")?;
     let _decoy = fixture.assets("arbitrary")?;
@@ -178,7 +160,7 @@ fn resources_are_authoritative_and_independent_of_launch_directory() -> Result<(
 
 #[test]
 fn first_run_creates_only_user_folders_and_preserves_existing_files() -> Result<(), String> {
-    let fixture = Fixture::new()?;
+    let fixture = Scratch::new()?;
     let assets = fixture.assets("read-only-install")?;
     let user = UserPaths {
         data: fixture.0.join("user ü"),
@@ -255,7 +237,7 @@ fn first_run_creates_only_user_folders_and_preserves_existing_files() -> Result<
 
 #[cfg(unix)]
 fn check_storage_symlink_preflight(
-    fixture: &Fixture,
+    fixture: &Scratch,
     user: &UserPaths,
     assets: &std::path::Path,
 ) -> Result<(), String> {

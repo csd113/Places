@@ -8,11 +8,8 @@ use crate::engine::{
 #[test]
 fn utility_light_mounts_follow_delivered_lenses_and_save_as_circuit_fixtures() -> Result<(), String>
 {
-    let path = std::env::temp_dir().join(format!("places-utility-lights-{}", std::process::id()));
-    let mut doc = Document::create(&path, "utility_lights", "Utility lights")?;
-    let result = workflow(&mut doc, &path);
-    let _cleanup = std::fs::remove_dir_all(&path);
-    result
+    let (fixture, mut doc) = super::Fixture::create("utility_lights", "Utility lights")?;
+    workflow(&mut doc, &fixture.0)
 }
 fn workflow(doc: &mut Document, path: &std::path::Path) -> Result<(), String> {
     let initial_fixtures = doc.level().ceiling_lights.len();

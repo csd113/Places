@@ -4,6 +4,7 @@
 //! inside the player hull by restoration refuses admission.
 //! Existing scripting/hold tests cover live sessions, not reconstruction. Tiny CPU worlds
 //! and a single sphere each, no filesystem, model decode, render or map bake.
+use super::physics_clock::standing_player;
 use crate::engine::{
     collision_index::CollisionIndex,
     entities::{EntityWorld, WorldContext},
@@ -109,15 +110,7 @@ fn checkpoint_resolves_held_item_by_authored_id_in_a_fresh_solver() -> Result<()
         "sphere is reachable"
     );
     let snapshot = original.checkpoint(&[(7, "item".into(), "fixture".into())])?;
-    let player = crate::engine::physics::PlayerContext {
-        eye: Vec3::new(0.0, 1.5, 0.0),
-        feet: Vec3::ZERO,
-        yaw: 0.0,
-        view: Vec3::NEG_Z,
-        height: 1.8,
-        half: crate::engine::collision::PLAYER_RADIUS,
-        active: true,
-    };
+    let player = standing_player(Vec3::ZERO, 1.5);
     let authored = [(93, "item".into(), "fixture".into())];
     let mut restored = sphere(93)?;
     restored.restore_player_checkpoint(&authored, &snapshot, player)?;
@@ -203,15 +196,7 @@ fn checkpoint_reconstructs_installed_mounts_and_refuses_loose_mounts() -> Result
     };
     let mut original = sphere(7)?;
     install(&mut original)?;
-    let player = PlayerContext {
-        eye: Vec3::new(0.0, 1.6, 1.0),
-        feet: Vec3::Z,
-        yaw: 0.0,
-        view: Vec3::NEG_Z,
-        height: 1.8,
-        half: crate::engine::collision::PLAYER_RADIUS,
-        active: true,
-    };
+    let player = standing_player(Vec3::Z, 1.6);
     let saved = original.checkpoint_for_player(&authored, player)?;
     assert_eq!(saved.len(), 1, "the mount is rebuilt from source");
     let mut candidate = sphere(7)?;

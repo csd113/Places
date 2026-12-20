@@ -5,28 +5,11 @@ use crate::editor::document::{Document, ObjectId, flicker::Flicker};
 use crate::engine::{package::project::snapshot, project::ProjectFolder};
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::super::project::read_source;
 
-struct Fixture(PathBuf);
-
-impl Fixture {
-    fn new(scenario: &str) -> Result<Self, String> {
-        let root =
-            std::env::temp_dir().join(format!("places-source-{scenario}-{}", std::process::id()));
-        fs::create_dir(&root).map_err(|error| error.to_string())?;
-        Ok(Self(
-            fs::canonicalize(root).map_err(|error| error.to_string())?,
-        ))
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _cleanup = fs::remove_dir_all(&self.0);
-    }
-}
+use super::Fixture;
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     fs::write(path, bytes).map_err(|error| error.to_string())
@@ -58,7 +41,7 @@ fn project_snapshot(root: &Path) -> Result<(), String> {
 #[test]
 fn shared_level_source_checks_preserve_unknown_data_and_reject_invalid_input() -> Result<(), String>
 {
-    let fixture = Fixture::new("data")?;
+    let fixture = Fixture::new()?;
     let project = fixture.0.join("project");
     let starter = Document::create(&project, "entry", "Valid project title")?;
     let source = project.join("levels/entry.json");
@@ -149,7 +132,7 @@ fn shared_level_source_checks_preserve_unknown_data_and_reject_invalid_input() -
 
 #[test]
 fn linked_flicker_requires_current_members_and_a_project_luau_file() -> Result<(), String> {
-    let fixture = Fixture::new("flicker")?;
+    let fixture = Fixture::new()?;
     let project = fixture.0.join("project");
     let mut author = Document::create(&project, "entry", "Flicker link")?;
     author.apply_flicker(

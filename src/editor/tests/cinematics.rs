@@ -2,29 +2,14 @@
 //! wiring must commit together, preserve sibling bindings, survive save/reopen,
 //! and reject stale/invalid drafts without partial mutation. Two tiny starter
 //! levels, no renderer, VM, asset load or baking; milliseconds of local JSON IO.
+use super::Fixture;
 use crate::editor::document::cinematics::{value_at, value_at_mut};
 use crate::editor::document::{Document, ObjectKind};
 use serde_json::json;
-use std::{
-    fs,
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
-};
-static NEXT: AtomicU64 = AtomicU64::new(0);
-struct Fixture(PathBuf);
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _removed = fs::remove_dir_all(&self.0);
-    }
-}
+
 #[test]
 fn cinematic_wiring_is_atomic_stale_safe_and_preserves_sibling_events() -> Result<(), String> {
-    let fixture = Fixture(std::env::temp_dir().join(format!(
-        "places-cinematic-editor-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )));
-    let mut doc = Document::create(&fixture.0, "cinematic_editor", "Tiny cinematic")?;
+    let (fixture, mut doc) = Fixture::create("cinematic_editor", "Tiny cinematic")?;
     let trigger = doc.add(ObjectKind::Trigger, [1.0, 0.0, 1.0], None)?;
     let level = doc.level_id().to_owned();
     doc.add_level("next")?;
@@ -102,10 +87,7 @@ fn interactable_cinematic_is_atomic_and_spends_once_only_on_success() -> Result<
     use crate::engine::entities::{EntityWorld, WorldContext};
     use crate::engine::level::WalkableFloor;
     use glam::Vec3;
-    let fixture = Fixture(
-        std::env::temp_dir().join(format!("places-interact-cinematic-{}", std::process::id())),
-    );
-    let mut doc = Document::create(&fixture.0, "interaction", "Interaction")?;
+    let (fixture, mut doc) = Fixture::create("interaction", "Interaction")?;
     let mut raw = doc.raw().clone();
     let props = json!([{"id":"friend","model":"feltling","x":2_i32,"z":2_i32,"solid":false,"feltling":{"mode":"wait","routes":[]},"components":[{"component":"interactable","prompt":"Listen"},{"component":"state","name":"sibling","value":false}],"bindings":[{"on":"spawn","actions":[{"action":"set_state","name":"sibling","value":true}]}],"future":{"kept":true}}]);
     drop(

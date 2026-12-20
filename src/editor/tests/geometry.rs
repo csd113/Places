@@ -3,66 +3,27 @@
 //! splits, and failed/stale correction history safety. They write one small
 //! project per test, never bake/render, and add no assets or resource lookup.
 
-use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
+use super::Fixture;
 use serde_json::Value;
 
 use crate::editor::document::{Document, ObjectId, ObjectKind};
 use crate::engine::level::LevelSurfaces;
 
-static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-struct Fixture(PathBuf);
-
-impl Fixture {
-    fn new() -> Result<Self, String> {
-        let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "places-editor-geometry-{}-{sequence}",
-            std::process::id()
-        ));
-        fs::create_dir(&path).map_err(|error| error.to_string())?;
-        fs::create_dir(path.join("levels")).map_err(|error| error.to_string())?;
-        let manifest = serde_json::json!({
-            "schema":"places-project", "project_format":1_u32, "id":"geometry",
-            "name":"Geometry fixture", "entry_level":"entry",
-            "levels":[{"id":"entry", "source":"levels/entry.json"}]
-        });
-        let scene = serde_json::json!({
-            "schema":"places-level", "format_version":1_u32, "id":"entry",
-            "name":"Tiny geometry fixture", "spawn":{"x":1.0_f32,"z":1.0_f32},
-            "rooms":[{"width":8.0_f32,"depth":8.0_f32,"height":4.0_f32,
-                "ceiling_tile_origin":[0.25_f32,0.5_f32],
-                "future_room":{"untouched":[true,"source"]}}],
-            "future_scene":{"nested":{"preserve":true}}
-        });
-        for (name, value) in [
-            ("places.project.json", manifest),
-            ("levels/entry.json", scene),
-        ] {
-            fs::write(
-                path.join(name),
-                serde_json::to_vec(&value).map_err(|error| error.to_string())?,
-            )
-            .map_err(|error| error.to_string())?;
-        }
-        Ok(Self(path))
-    }
+fn geometry_project() -> Result<Fixture, String> {
+    Fixture::with_level(serde_json::json!({
+        "schema":"places-level", "format_version":1_u32, "id":"entry",
+        "name":"Tiny geometry fixture", "spawn":{"x":1.0_f32,"z":1.0_f32},
+        "rooms":[{"width":8.0_f32,"depth":8.0_f32,"height":4.0_f32,
+            "ceiling_tile_origin":[0.25_f32,0.5_f32],
+            "future_room":{"untouched":[true,"source"]}}],
+        "future_scene":{"nested":{"preserve":true}}
+    }))
 }
 
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _cleanup = fs::remove_dir_all(&self.0);
-    }
-}
-
-// Protect the Beam authoring failure: an otherwise valid final ramp pose can
-// have an invalid first scalar edit. One tiny source fixture, no GPU or bake.
+// A valid final ramp pose can have an invalid intermediate scalar edit.
 #[test]
 fn complete_pose_preview_is_nonmutating_and_commits_one_undo_step() -> Result<(), String> {
-    let fixture = Fixture::new()?;
+    let fixture = geometry_project()?;
     let mut document = Document::open(&fixture.0)?;
     let ramp = document.add(ObjectKind::Ramp, [1.0_f32, 0.0_f32, 1.0_f32], None)?;
     let before = document.raw().clone();
@@ -97,7 +58,7 @@ fn complete_pose_preview_is_nonmutating_and_commits_one_undo_step() -> Result<()
 
 #[test]
 fn basin_exit_ramp_signed_rotation_and_round_trip() -> Result<(), String> {
-    let fixture = Fixture::new()?;
+    let fixture = geometry_project()?;
     let mut document = Document::open(&fixture.0)?;
     let original = document.raw().clone();
     let basin = document.add(ObjectKind::FloorRegion, [4.0_f32, -1.2_f32, 4.0_f32], None)?;
@@ -171,7 +132,7 @@ fn basin_exit_ramp_signed_rotation_and_round_trip() -> Result<(), String> {
 
 #[test]
 fn upper_floor_opening_is_atomic_and_preserves_authored_room_data() -> Result<(), String> {
-    let fixture = Fixture::new()?;
+    let fixture = geometry_project()?;
     let mut document = Document::open(&fixture.0)?;
     let original = document.raw().clone();
     let upper = document.add_upper_floor(ObjectId::Room(0))?;
@@ -241,7 +202,7 @@ fn upper_floor_opening_is_atomic_and_preserves_authored_room_data() -> Result<()
 
 #[test]
 fn failed_geometry_and_stale_corrections_do_not_consume_history() -> Result<(), String> {
-    let fixture = Fixture::new()?;
+    let fixture = geometry_project()?;
     let mut document = Document::open(&fixture.0)?;
     let initial = document.raw().clone();
     assert!(
@@ -320,7 +281,7 @@ fn failed_geometry_and_stale_corrections_do_not_consume_history() -> Result<(), 
 // history/source recovery. It does no asset loading, physics step or map bake.
 #[test]
 fn local_floor_override_preserves_other_storeys_and_ceiling() -> Result<(), String> {
-    let fixture = Fixture::new()?;
+    let fixture = geometry_project()?;
     let mut doc = Document::open(&fixture.0)?;
     let upper = doc.add_upper_floor(ObjectId::Room(0))?;
     let ObjectId::Room(index) = upper else {
@@ -348,7 +309,7 @@ fn local_floor_override_preserves_other_storeys_and_ceiling() -> Result<(), Stri
 // heights and atomic recovery. One tiny source document, no bake/assets/device.
 #[test]
 fn generated_stair_shaft_preserves_landings_support_and_one_undo_step() -> Result<(), String> {
-    let fixture = Fixture::new()?;
+    let fixture = geometry_project()?;
     let mut doc = Document::open(&fixture.0)?;
     let mut pose = doc.transform(ObjectId::Room(0))?;
     pose.size = [8.0_f32, 3.2_f32, 10.0_f32];
@@ -405,7 +366,7 @@ fn generated_stair_shaft_preserves_landings_support_and_one_undo_step() -> Resul
 // offer a nonmutating, exact-source correction and preserve ordinary undo.
 #[test]
 fn structural_clearance_fix_requires_review_and_is_reversible() -> Result<(), String> {
-    let fixture = Fixture::new()?;
+    let fixture = geometry_project()?;
     let mut doc = Document::open(&fixture.0)?;
     let upper = doc.add_upper_floor(ObjectId::Room(0))?;
     let mut pose = doc.transform(upper)?;
@@ -455,7 +416,7 @@ fn structural_clearance_fix_requires_review_and_is_reversible() -> Result<(), St
 // that a visual mesh check cannot detect; no assets, GPU or bake are involved.
 #[test]
 fn room_drag_moves_contained_fog_and_refuses_shared_boxes() -> Result<(), String> {
-    let fixture = Fixture::new()?;
+    let fixture = geometry_project()?;
     let mut doc = Document::open(&fixture.0)?;
     let mut raw = doc.raw().clone();
     let object = raw.as_object_mut().ok_or("Invalid scene")?;
@@ -578,7 +539,7 @@ fn check_spawned_heights(level: &crate::engine::level::LevelDef) -> Result<(), S
 // This adds one small CPU-only document, no renderer/assets or bake.
 #[test]
 fn room_drag_moves_owned_elevator_and_links_without_claiming_shared_shafts() -> Result<(), String> {
-    let fixture = Fixture::new()?;
+    let fixture = geometry_project()?;
     let mut doc = Document::open(&fixture.0)?;
     let mut raw = doc.raw().clone();
     drop(raw.as_object_mut().ok_or("Missing scene")?.insert("elevators".into(), serde_json::json!([

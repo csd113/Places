@@ -20,6 +20,28 @@ use crate::engine::package::navigation::{
     CELL_SURFACE, NAV_DIRECTIONS, NO_NAV_LINK, NO_PORTAL, NO_REGION, NavGrid, NavPortal,
 };
 
+pub(super) fn creature_nav(
+    level: &LevelDef,
+    floor: &WalkableFloor,
+    class: crate::engine::package::navigation::NavClass,
+    cell_m: f32,
+) -> Result<NavMesh, String> {
+    let (grid, _) = crate::map_compiler::navigation::bake(
+        &crate::map_compiler::navigation::NavBakeInput {
+            level,
+            walls: &[],
+            floor,
+            ceiling: &WalkableCeiling::from_level(level),
+            doors: &crate::engine::door::Doors::from_level(level),
+            classes: &[class],
+            obstacles: &[],
+            walk_proxies: &[],
+        },
+        &crate::map_compiler::navigation::NavBakeOptions { cell_m, workers: 1 },
+    )?;
+    NavMesh::from_record(grid)
+}
+
 pub(super) fn grid(width: u32, depth: u32, walkable: &[usize]) -> NavGrid {
     let cells = usize::try_from(u64::from(width).saturating_mul(u64::from(depth))).unwrap_or(0);
     let mut mask = vec![0_u8; cells.div_ceil(8)];

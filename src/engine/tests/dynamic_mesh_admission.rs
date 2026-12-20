@@ -1,13 +1,12 @@
-//! Protects Pool's native startup failure: door meshes plus distinct portable
-//! models exhausted the old sixteen-slot cache despite the object budget.
+//! Door meshes and portable models must fit together within the object budget.
 //! Eighteen untextured single triangles exercise real admission, shared meshes,
 //! stable handles and eviction. Aggregate/overflow checks use lengths only.
 //! No assets, GPU, physics simulation or map bake; a few KiB and milliseconds.
 
 use std::sync::Arc;
 
-use crate::engine::gltf::{PropModel, PropSubmesh, PropVertex};
-use crate::engine::materials::{MaterialAlpha, MaterialEmission, MaterialResponse};
+use crate::engine::gltf::PropModel;
+use crate::engine::materials::MaterialAlpha;
 use crate::engine::props::LoadedPropAsset;
 
 use super::{
@@ -16,30 +15,10 @@ use super::{
 };
 
 fn triangle() -> PropModel {
-    PropModel {
-        vertices: [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
-            .map(|pos| PropVertex {
-                pos,
-                normal: None,
-                color: [1.0; 4],
-                uv: [0.0; 2],
-            })
-            .to_vec(),
-        indices: vec![0, 1, 2],
-        submeshes: vec![PropSubmesh {
-            double_sided: false,
-            response: MaterialResponse::default(),
-            material: 0,
-            texture: None,
-            emission: MaterialEmission::default(),
-            alpha: MaterialAlpha::OPAQUE,
-            first_index: 0,
-            index_count: 3,
-        }],
-        triangles: 1,
-        materials: 1,
-        ..PropModel::default()
-    }
+    crate::engine::tests::receiver_triangle(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        None,
+    )
 }
 
 #[test]
@@ -160,7 +139,7 @@ fn assert_probe_path_dependency(
     );
 }
 
-// Essential Pool regression: unrelated caster revisions must retain a stationary
+// Unrelated caster revisions must retain a stationary
 // receiver, while contact paths, lost revisions, motion and source edits refresh.
 // One untextured triangle and a tiny light fixture use no assets/GPU/map bake.
 #[test]

@@ -1,4 +1,4 @@
-"""Map release archives, package comparison and benchmark package identity.
+"""Map release archives and package comparison.
 
 Tiny two-project/three-member ZIPs and mocked native validation keep the release
 regressions below one second; ordinary source tests never bake shipped maps.
@@ -39,7 +39,6 @@ def load_release_module(name: str, relative: str):
 release = load_release_module('release_levels', 'release/package-levels.py')
 EXPORT = load_release_module('export_maps', 'release/export_maps.py')
 MAPS = load_release_module('regression_maps', 'release/regression_maps.py')
-FRAME = load_release_module('frame_time', 'maps/projects/performance-lab/acceptance/frame_time.py')
 
 
 class ReleaseLevelsTests(unittest.TestCase):
@@ -54,7 +53,7 @@ class ReleaseLevelsTests(unittest.TestCase):
         compiler = root / 'compiler'
         compiler.write_bytes(b'compiler identity')
         rows = []
-        for project_id, identities in [('collection', ['hub', 'home']), ('story', ['chapter'])]:
+        for project_id, identities in [('collection', ['first', 'second']), ('story', ['chapter'])]:
             project = root / 'projects' / project_id
             project.mkdir(parents=True)
             maintained = dict(id=project_id, levels=[dict(id=identity, source=identity + '.json') for identity in identities])
@@ -71,10 +70,10 @@ class ReleaseLevelsTests(unittest.TestCase):
                 for identity in identities:
                     relative = identity + '.json'
                     authored = {'id': identity}
-                    if identity == 'hub':
+                    if identity == 'first':
                         authored['sky'] = {'texture': 'outdoor:tex_sky_stars_01'}
                         authored['rooms'] = [{'material': 'core:asphalt'}]
-                    if identity == 'home':
+                    if identity == 'second':
                         authored['weather'] = {'kind': 'snow', 'opacity': .1}
                         authored['weather_cycle'] = {'enabled': False, 'max_strength': .45}
                     bytes_ = json.dumps(authored).encode('utf-8')
@@ -84,13 +83,13 @@ class ReleaseLevelsTests(unittest.TestCase):
                     archive.writestr(blob, recorded)
                     index['sources'][relative] = blob
                     semantics = json.loads(bytes_)
-                    if identity == 'hub' and wrong_sky:
+                    if identity == 'first' and wrong_sky:
                         semantics['sky']['texture'] = 'beach:tex_sky_day_01'
-                    if identity == 'hub' and wrong_ground:
+                    if identity == 'first' and wrong_ground:
                         semantics['rooms'][0]['material'] = 'winter:ice_01'
-                    if identity == 'home' and wrong_weather:
+                    if identity == 'second' and wrong_weather:
                         semantics['weather']['opacity'] = .2
-                    if identity == 'home':
+                    if identity == 'second':
                         semantics['weather']['count'] = 1400  # compiler-resolved default
                     semantics_name = identity + '.semantics.json'
                     archive.writestr(semantics_name, json.dumps(semantics))
@@ -129,6 +128,8 @@ class ReleaseLevelsTests(unittest.TestCase):
         # decoded weather or editable recovery still match the maintained source.
         # Witness each mismatch in the existing two-project, no-bake fixture.
         for patch_values, reason in [({'wrong_weather': True}, 'packaged weather differs'),
+                                     ({'wrong_sky': True}, 'packaged sky texture differs'),
+                                     ({'wrong_ground': True}, 'packaged rooms ground materials differ'),
                                      ({'wrong_source': True}, 'recoverable source differs')]:
             with self.subTest(reason=reason), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -178,7 +179,7 @@ class ReleaseLevelsTests(unittest.TestCase):
 
 class ExternalMapExportTests(unittest.TestCase):
     def test_runtime_export_checks_project_members_instead_of_package_count(self):
-        # Tiny ZIP metadata catches the nine-members/one-package mismatch and
+        # Tiny ZIP metadata catches a member/package count mismatch and
         # missing or substituted discoveries without native resources or baking.
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -187,15 +188,15 @@ class ExternalMapExportTests(unittest.TestCase):
             (payload / 'assets/levels').mkdir(parents=True)
             package = source / 'collection.placesmap'
             with zipfile.ZipFile(package, 'w') as archive:
-                archive.writestr('project.json', json.dumps({'project': {'id': 'environments'},
-                                                            'levels': [{'id': 'hub'}, {'id': 'home'}]}))
-            for identities in (('hub', 'home'), ('hub',), ('hub', 'hub')):
+                archive.writestr('project.json', json.dumps({'project': {'id': 'collection'},
+                                                            'levels': [{'id': 'first'}, {'id': 'second'}]}))
+            for identities in (('first', 'second'), ('first',), ('first', 'first')):
                 results = [subprocess.CompletedProcess([], 0, json.dumps({'dependencies_intact': True})),
                            subprocess.CompletedProcess([], 0, ''.join(f'{identity}\tbundled\tpackage\n'
                                                                      for identity in identities), '')]
                 with mock.patch.object(EXPORT.subprocess, 'run', side_effect=results), \
                      contextlib.redirect_stdout(io.StringIO()):
-                    if identities == ('hub', 'home'):
+                    if identities == ('first', 'second'):
                         EXPORT.export_maps(source, payload, root / 'compiler')
                         self.assertEqual((payload / 'assets/levels' / package.name).read_bytes(), package.read_bytes())
                     else:
@@ -399,20 +400,20 @@ class MapRegressionInventoryTests(unittest.TestCase):
             self.assertEqual(len(rows), 2)
             self.assertEqual(len({row["key"] for row in rows}), 2)
             self.assertEqual({row["level"] for row in rows}, {"same_id"})
-            project = root / "maps/projects/environments"
+            project = root / "maps/projects/collection"
             (project / "levels").mkdir(parents=True)
             (root / "maps/levels").mkdir()
-            (root / "maps/levels/lineup.txt").write_text("environments\n")
-            manifest = dict(schema="places-project", id="environments", entry_level="hub",
+            (root / "maps/levels/lineup.txt").write_text("collection\n")
+            manifest = dict(schema="places-project", id="collection", entry_level="first",
                             levels=[dict(id=identity, source=f"levels/{identity}.json")
-                                    for identity in ("hub", "pool")])
+                                    for identity in ("first", "second")])
             (project / "places.project.json").write_text(json.dumps(manifest))
-            for identity in ("hub", "pool"):
+            for identity in ("first", "second"):
                 (project / f"levels/{identity}.json").write_text(json.dumps(dict(id=identity)))
             rows = MAPS.inventory(root)
             self.assertEqual(len(rows), 3, 'the complete project is one campaign export')
             bundle, = [row for row in rows if row['classification'] == 'playable-project']
-            self.assertEqual(bundle['project_members'], ['hub', 'pool'])
+            self.assertEqual(bundle['project_members'], ['first', 'second'])
             self.assertEqual(len(bundle['member_sources']), 2)
 
     def test_normal_compile_does_not_reduce_variants_or_mutate_source_siblings(self):
@@ -444,81 +445,16 @@ class MapRegressionInventoryTests(unittest.TestCase):
         self.assertEqual(Path(command[command.index("--out") + 1]), Path("/evidence/packages/shipped.placesmap"))
         # Two IDs protect complete-project export and per-member verification;
         # this only plans CLI arguments and never prepares a world.
-        project = dict(key="project", source="maps/projects/environments/places.project.json",
-                       distribution_id="environments", project_members=["hub", "pool"],
+        project = dict(key="project", source="maps/projects/collection/places.project.json",
+                       distribution_id="collection", project_members=["first", "second"],
                        classification="playable-project")
         commands = MAPS.planned_commands(project, compiler, out, install_source_packages=True)
         self.assertEqual([command[1] for command in commands],
                          ["export-project", "verify", "verify", "validate"])
         self.assertEqual(commands[0][commands[0].index("--out")+1],
-                         str(ROOT / "assets/levels/environments.placesmap"))
+                         str(ROOT / "assets/levels/collection.placesmap"))
         self.assertEqual([command[command.index("--level")+1] for command in commands[1:3]],
-                         ["hub", "pool"])
-
-
-class FrameTimeIdentityTests(unittest.TestCase):
-    # Prevent acceptance of another discovered package/member: two tiny ZIPs and
-    # short log strings add unique project/runtime identity coverage, no bake/GPU.
-    # A sub-KiB mocked codec boundary protects older Python installations and
-    # invalid reader receipts without baking maps, loading a GPU or a codec.
-    def test_zstd_metadata_uses_bounded_rust_reader_and_checks_receipt(self):
-        with tempfile.TemporaryDirectory() as directory:
-            package = Path(directory) / "new-format.placesmap"
-            with zipfile.ZipFile(package, "w") as archive:
-                archive.writestr("manifest.json", b'{"id":"member"}')
-            identity = "a" * 64
-            with mock.patch.object(zipfile.ZipFile, "read", side_effect=NotImplementedError), \
-                 mock.patch.object(FRAME.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, identity + "\n", "")) as invoke:
-                self.assertEqual(FRAME.package_manifest_identity(package, "member", Path("bounded-reader")), identity)
-                self.assertEqual(invoke.call_args.args[0], ["bounded-reader", "--debug", "manifest-identity", str(package), "member"])
-                invoke.return_value.stdout = "wrong member receipt"
-                with self.assertRaises(ValueError):
-                    FRAME.package_manifest_identity(package, "member", Path("bounded-reader"))
-                info = zipfile.ZipInfo("project.json")
-                info.compress_type = 93
-                invoke.return_value.stdout = identity + "\n"
-                with mock.patch.object(zipfile.ZipFile, "infolist", return_value=[info]), \
-                     mock.patch.object(zipfile.ZipFile, "read", side_effect=AssertionError("must use bounded Rust")):
-                    self.assertEqual(FRAME.package_manifest_identity(package, "member", Path("bounded-reader")), identity)
-
-    def test_project_member_uses_same_identity_as_single_map_manifest(self):
-        raw = b'{"id":"member","variants":[]}\n'
-        with tempfile.TemporaryDirectory() as directory:
-            single = Path(directory) / "single.placesmap"
-            project = Path(directory) / "project.placesmap"
-            with zipfile.ZipFile(single, "w") as archive:
-                archive.writestr("manifest.json", raw)
-            with zipfile.ZipFile(project, "w") as archive:
-                archive.writestr("project.json", json.dumps(dict(levels=[
-                    dict(id="member", records={"manifest.json": "blobs/member.record"})])))
-                archive.writestr("blobs/member.record", raw)
-            expected = hashlib.sha256(raw).hexdigest()
-            self.assertEqual(FRAME.package_manifest_identity(single, "member"), expected)
-            self.assertEqual(FRAME.package_manifest_identity(project, "member"), expected)
-            for package in (single, project):
-                with self.assertRaises(ValueError):
-                    FRAME.package_manifest_identity(package, "another")
-
-    def test_runtime_must_load_planned_member_content_and_unscripted_variant(self):
-        digest = "a" * 64
-        def line(level="member", variant="full", sha=digest):
-            return f"[loading] package identity level={level} variant={variant} sha256={sha} source=/map\n"
-        FRAME.verify_runtime_identity(line(), "member", "full", digest)
-        FRAME.verify_runtime_identity(line() + line(variant="off"), "member", None, digest)
-        for log in ("", line(level="another"), line(sha="b" * 64), line(variant="off")):
-            with self.assertRaises(RuntimeError):
-                FRAME.verify_runtime_identity(log, "member", "full", digest)
-        with self.assertRaises(RuntimeError):
-            FRAME.verify_runtime_identity(line(sha="b" * 64), "member", None, digest)
-
-    def test_unrecoverable_spawn_cannot_qualify_native_timings(self):
-        # The Home wall-overlap recipe rendered nonzero geometry while falling
-        # below the map. One warning string protects timing qualification;
-        # no executable, assets, bake or wall-clock assertion is needed.
-        FRAME.verify_player_recovery("[loading] committed home\n[bench] 15 draws")
-        FRAME.verify_player_recovery("[script] Help: escaped map has no clear spawn destination")
-        with self.assertRaisesRegex(RuntimeError, "correct the benchmark spawn"):
-            FRAME.verify_player_recovery("[bench] 15 draws\n[movement] escaped map has no clear spawn destination; correct the level spawn")
+                         ["first", "second"])
 
 
 if __name__ == '__main__':

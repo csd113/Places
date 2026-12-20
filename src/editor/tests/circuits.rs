@@ -8,10 +8,7 @@ use serde_json::json;
 
 #[test]
 fn circuit_lifecycle_retargets_flicker_atomically_and_reopens() -> Result<(), String> {
-    let path = std::env::temp_dir().join(format!("places-circuit-{}", std::process::id()));
-    std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
-    let project = path.join("project");
-    let mut doc = Document::create(&project, "circuit_test", "Circuit test")?;
+    let (fixture, mut doc) = super::Fixture::create("circuit_test", "Circuit test")?;
     let original = doc.raw().clone();
     let mut raw = original.clone();
     drop(raw.as_object_mut().ok_or("source")?.insert(
@@ -94,7 +91,7 @@ fn circuit_lifecycle_retargets_flicker_atomically_and_reopens() -> Result<(), St
     doc.unlink_circuit(&[1])?;
     doc.delete(ObjectId::Prop(0))?;
     doc.save_all()?;
-    let reopened = Document::open(&project)?;
+    let reopened = Document::open(&fixture.0)?;
     assert_eq!(
         reopened.raw(),
         doc.raw(),
@@ -105,7 +102,6 @@ fn circuit_lifecycle_retargets_flicker_atomically_and_reopens() -> Result<(), St
         1,
         "no duplicate flicker after reopen"
     );
-    std::fs::remove_dir_all(&path).map_err(|e| e.to_string())?;
     Ok(())
 }
 

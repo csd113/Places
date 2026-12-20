@@ -1050,7 +1050,7 @@ fn centre_and_settled_receipts_reject_rotated_envelopes_and_rearm_cleanly() -> R
         sleeping: body.physical.sleeping,
         ..item(1, 0.5, 0.5)
     };
-    for (receipt, expected) in [(ItemReceiptDef::Overlap, 1), (ItemReceiptDef::Centre, 0)] {
+    let receiver = |receipt| -> Result<EntityWorld, String> {
         let mut world = fixture(
             r#"{"kind":"item","instance":"duck_1","held":false}"#,
             "per_actor",
@@ -1063,6 +1063,10 @@ fn centre_and_settled_receipts_reject_rotated_envelopes_and_rearm_cleanly() -> R
             .get_mut(zone)
             .ok_or("missing volume")?
             .item_receipt = receipt;
+        Ok(world)
+    };
+    for (receipt, expected) in [(ItemReceiptDef::Overlap, 1), (ItemReceiptDef::Centre, 0)] {
+        let mut world = receiver(receipt)?;
         world.update_volume_occupants(point(), point(), &[rotated]);
         assert_eq!(
             world.events().len(),
@@ -1070,18 +1074,7 @@ fn centre_and_settled_receipts_reject_rotated_envelopes_and_rearm_cleanly() -> R
             "centre receipt rejects the rotation envelope only"
         );
     }
-    let mut world = fixture(
-        r#"{"kind":"item","instance":"duck_1","held":false}"#,
-        "per_actor",
-        SOUND_BINDINGS,
-    )?;
-    let zone = world.handle_of("zone").ok_or("missing receiver")?;
-    world
-        .components_mut()
-        .volumes
-        .get_mut(zone)
-        .ok_or("missing volume")?
-        .item_receipt = ItemReceiptDef::SettledCentre;
+    let mut world = receiver(ItemReceiptDef::SettledCentre)?;
     let mut resting = item(1, 0.5, 0.5);
     for (held, sleeping, expected) in [
         (true, false, None),

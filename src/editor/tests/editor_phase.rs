@@ -1,50 +1,33 @@
 //! Small source-only regressions protect edge relationship edits and ownership
 //! transitions that engine tests cannot cover. Each uses one tiny temporary
 //! project; no bake, GPU, external content, or full-map fixture is involved.
+use super::Fixture;
 use crate::editor::document::{Document, ObjectId, room_resize::Edge};
 use serde_json::json;
-use std::{
-    fs,
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
-};
-static NEXT: AtomicU64 = AtomicU64::new(0);
-struct Fixture(PathBuf);
-impl Fixture {
-    fn new() -> Result<(Self, Document), String> {
-        let root = std::env::temp_dir().join(format!(
-            "places-editor-phase-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&root).map_err(|e| e.to_string())?;
-        let mut doc = Document::create(&root.join("project"), "editor_phase", "Editor phase")?;
-        let old = doc.raw().clone();
-        let mut raw = old.clone();
-        drop(raw.as_object_mut().ok_or("Expected JSON object")?.insert("rooms".into(), json!([{"x":0.0_f32,"z":0.0_f32,"width":8.0_f32,"depth":8.0_f32,"height":3.0_f32,"unique_annotation":"retain"}])));
-        drop(raw.as_object_mut().ok_or("Expected JSON object")?.insert("walls".into(), json!([
+use std::fs;
+
+fn project() -> Result<(Fixture, Document), String> {
+    let (fixture, mut doc) = Fixture::create("editor_phase", "Editor phase")?;
+    let old = doc.raw().clone();
+    let mut raw = old.clone();
+    drop(raw.as_object_mut().ok_or("Expected JSON object")?.insert("rooms".into(), json!([{"x":0.0_f32,"z":0.0_f32,"width":8.0_f32,"depth":8.0_f32,"height":3.0_f32,"unique_annotation":"retain"}])));
+    drop(raw.as_object_mut().ok_or("Expected JSON object")?.insert("walls".into(), json!([
             {"x":0.0_f32,"z":0.0_f32,"width":8.0_f32,"depth":0.2_f32,"height":3.0_f32,"openings":[{"offset":3.0_f32,"width":1.0_f32,"height":2.1_f32}]},
             {"x":0.0_f32,"z":0.0_f32,"width":0.2_f32,"depth":8.0_f32,"height":3.0_f32},
             {"x":7.8_f32,"z":0.0_f32,"width":0.2_f32,"depth":8.0_f32,"height":3.0_f32}])));
-        drop(raw.as_object_mut().ok_or("Expected JSON object")?.insert(
-            "props".into(),
-            json!([{"id":"editor_actor","model":"mannequin","x":2.0_f32,"z":3.0_f32,"components":[
+    drop(raw.as_object_mut().ok_or("Expected JSON object")?.insert(
+        "props".into(),
+        json!([{"id":"editor_actor","model":"mannequin","x":2.0_f32,"z":3.0_f32,"components":[
             {"component":"nav_agent","radius":0.3_f32,"height":1.8_f32,"speed_mps":1.2_f32},
             {"component":"ai","behavior":"idler"}]}]),
-        ));
-        doc.apply_authoring_edit(&old, raw)?;
-        Ok((Self(root), doc))
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _cleanup = fs::remove_dir_all(&self.0);
-    }
+    ));
+    doc.apply_authoring_edit(&old, raw)?;
+    Ok((fixture, doc))
 }
 
 #[test]
 fn room_edge_keeps_opening_world_position_and_history_atomic() -> Result<(), String> {
-    let (_fixture, mut doc) = Fixture::new()?;
+    let (_fixture, mut doc) = project()?;
     let initial = doc.raw().clone();
     let mut with_decal = initial.clone();
     drop(with_decal.as_object_mut().ok_or("Expected object")?.insert("decals".into(), json!([{"x":0.2_f32,"y":1.0_f32,"z":4.0_f32,"width":0.5_f32,"height":0.5_f32,"material":"core:decal_test_01","surface":"wall_east","align":"none"}])));
@@ -92,7 +75,7 @@ fn room_edge_keeps_opening_world_position_and_history_atomic() -> Result<(), Str
 
 #[test]
 fn connected_room_outer_edge_resizes_but_shared_edge_is_refused() -> Result<(), String> {
-    let (_fixture, mut doc) = Fixture::new()?;
+    let (_fixture, mut doc) = project()?;
     let before = doc.raw().clone();
     let mut raw = before.clone();
     raw.get_mut("rooms")
@@ -139,7 +122,7 @@ fn plan() -> serde_json::Value {
 #[test]
 fn visual_custom_ownership_roundtrip_preserves_edited_sources_and_references() -> Result<(), String>
 {
-    let (fixture, mut doc) = Fixture::new()?;
+    let (fixture, mut doc) = project()?;
     let id = ObjectId::Prop(0);
     let visual = plan();
     doc.apply_behavior(id, &visual)?;
@@ -171,7 +154,7 @@ fn visual_custom_ownership_roundtrip_preserves_edited_sources_and_references() -
         "visual and generated module cannot both execute"
     );
     doc.save_all()?;
-    let reopened = Document::open(&fixture.0.join("project"))?;
+    let reopened = Document::open(&fixture.0)?;
     assert_eq!(
         reopened.behavior_value(id)?,
         visual,
@@ -203,7 +186,7 @@ fn visual_custom_ownership_roundtrip_preserves_edited_sources_and_references() -
 
 #[test]
 fn invalid_event_template_has_no_partial_module_or_scene_link() -> Result<(), String> {
-    let (_fixture, mut doc) = Fixture::new()?;
+    let (_fixture, mut doc) = project()?;
     let before = doc.raw().clone();
     assert!(
         doc.create_event_template("return {}", Some(ObjectId::Room(0)), "interact", true)
