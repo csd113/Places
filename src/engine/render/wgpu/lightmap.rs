@@ -313,6 +313,14 @@ pub fn validate_limits(
     Ok(())
 }
 
+/// One admitted pair per install. Only the upload cursor owns the staging
+/// buffer, so it cannot survive publication or be shared with a later load.
+#[derive(Default)]
+pub(super) struct AtlasUpload {
+    next: usize,
+    staging: Option<wgpu::Buffer>,
+}
+
 /// The GPU lightmaps of one level: its page array, or the white fallback.
 ///
 /// The struct keeps the page array alive alongside its view; the environment
@@ -424,13 +432,14 @@ impl LightmapAtlas {
     ///
     /// # Errors
     /// Returns an error if the frozen upload plan cannot resolve its next page.
-    pub fn upload_next_page(
+    pub(super) fn upload_next_page(
         &self,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         lightmaps: Option<&LevelLightmaps>,
-        cursor: &mut usize,
+        cursor: &mut AtlasUpload,
     ) -> Result<bool, String> {
-        let Some(source) = self.pair_plan.sources.get(*cursor) else {
+        let Some(source) = self.pair_plan.sources.get(cursor.next) else {
             return Ok(false);
         };
         let texture = self
@@ -447,33 +456,75 @@ impl LightmapAtlas {
             .ok_or("The prepared atlas is missing a planned page")?;
         let bytes = page_rgba16f(page);
         let edge = self.stats.page_edge;
-        let layer = u32::try_from(*cursor)
+        let layer = u32::try_from(cursor.next)
             .unwrap_or(u32::MAX)
             .saturating_mul(LAYERS_PER_PAGE);
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: 0,
-                    y: 0,
-                    z: layer,
-                },
-                aspect: wgpu::TextureAspect::All,
+        let destination = wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d {
+                x: 0,
+                y: 0,
+                z: layer,
             },
-            &bytes,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(edge.saturating_mul(8)),
-                rows_per_image: Some(edge),
-            },
-            wgpu::Extent3d {
-                width: edge,
-                height: edge,
-                depth_or_array_layers: LAYERS_PER_PAGE,
-            },
-        );
-        *cursor = cursor.saturating_add(1);
+            aspect: wgpu::TextureAspect::All,
+        };
+        let stride = edge.saturating_mul(8);
+        let layout = wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(stride),
+            rows_per_image: Some(edge),
+        };
+        let extent = wgpu::Extent3d {
+            width: edge,
+            height: edge,
+            depth_or_array_layers: LAYERS_PER_PAGE,
+        };
+        let size = u64::try_from(bytes.len()).map_err(|error| error.to_string())?;
+        let expected = u64::from(stride)
+            .saturating_mul(u64::from(edge))
+            .saturating_mul(u64::from(LAYERS_PER_PAGE));
+        if size != expected {
+            return Err("Lightmap pair size differs from the prepared atlas".into());
+        }
+        if self.pair_plan.sources.len() > 1
+            && stride.is_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            && size <= device.limits().max_buffer_size
+        {
+            let buffer = cursor.staging.get_or_insert_with(|| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("places-lightmap-pair"),
+                    size,
+                    usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+                    mapped_at_creation: true,
+                })
+            });
+            buffer
+                .get_mapped_range_mut(..)
+                .map_err(|error| format!("Cannot map lightmap staging buffer: {error}"))?
+                .copy_from_slice(&bytes);
+            buffer.unmap();
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("places-lightmap-pair"),
+            });
+            encoder.copy_buffer_to_texture(
+                wgpu::TexelCopyBufferInfo { buffer, layout },
+                destination,
+                extent,
+            );
+            if cursor.next.saturating_add(1) < self.pair_plan.sources.len() {
+                // The renderer waits for on_submitted_work_done between pairs.
+                // That fence includes map callbacks. The next mapped range
+                // request reports a failed remap without allocating a replacement.
+                encoder.map_buffer_on_submit(buffer, wgpu::MapMode::Write, .., |_| {});
+            }
+            let _submission = queue
+                .submit([encoder.finish()])
+                .ok_or("Cannot submit the lightmap transfer")?;
+        } else {
+            queue.write_texture(destination, &bytes, layout, extent);
+        }
+        cursor.next = cursor.next.saturating_add(1);
         Ok(true)
     }
 

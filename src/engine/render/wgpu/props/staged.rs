@@ -9,6 +9,11 @@ use std::sync::Arc;
 const VERTEX_SLICE: usize = 4096;
 const VISIBILITY_SLICE: usize = 256;
 const INDEX_SLICE: usize = 4096;
+const GEOMETRY_SLICES: usize = 4;
+const _: () = assert!(
+    GEOMETRY_SLICES * VERTEX_SLICE * std::mem::size_of::<WorldVertex>() <= 2 * 1024 * 1024,
+    "a prop geometry submission must fit in the 2 MiB transfer window"
+);
 
 pub(super) struct Context<'a> {
     pub device: &'a wgpu::Device,
@@ -141,7 +146,45 @@ impl PropUpload {
             advance_receivers(batch, cursor);
         } else if cursor.chunk.is_none() {
             self.begin_geometry(ctx, batch, cursor);
-        } else if let Some(start) = cursor.source_index {
+        } else if self.upload_geometry_slice(ctx, batch, cursor) {
+            for _ in 1..GEOMETRY_SLICES {
+                if self
+                    .deadline
+                    .is_some_and(|limit| std::time::Instant::now() >= limit)
+                    || !self.upload_geometry_slice(ctx, batch, cursor)
+                {
+                    break;
+                }
+            }
+        } else if let Some(part) = batch.submeshes.get(cursor.scan_part) {
+            let prepared = if part.index_count == 0 {
+                Some((batch.bounds, 0))
+            } else {
+                advance_bounds(batch, cursor)
+            };
+            if let Some(bounds) = prepared {
+                cursor.prepared_bounds.push(bounds);
+                cursor.scan_part = cursor.scan_part.saturating_add(1);
+                cursor.index = 0;
+                cursor.bounds = None;
+                cursor.vertex_count = 0;
+                cursor.seen.clear();
+            }
+        } else {
+            return false;
+        }
+        true
+    }
+
+    // Keep texture strips, instance buffers and material writes in their own
+    // submission. Up to four 4096-vertex slices fit in one 2 MiB copy window.
+    fn upload_geometry_slice(
+        &mut self,
+        ctx: &Context<'_>,
+        batch: &PropMeshBatch,
+        cursor: &mut BatchCursor,
+    ) -> bool {
+        if let Some(start) = cursor.source_index {
             let indices = if self
                 .props
                 .chunks
@@ -173,20 +216,6 @@ impl PropUpload {
             self.upload_source(ctx, batch, cursor);
         } else if cursor.vertex < batch.vertices.len() {
             self.upload_vertices(ctx, batch, cursor);
-        } else if let Some(part) = batch.submeshes.get(cursor.scan_part) {
-            let prepared = if part.index_count == 0 {
-                Some((batch.bounds, 0))
-            } else {
-                advance_bounds(batch, cursor)
-            };
-            if let Some(bounds) = prepared {
-                cursor.prepared_bounds.push(bounds);
-                cursor.scan_part = cursor.scan_part.saturating_add(1);
-                cursor.index = 0;
-                cursor.bounds = None;
-                cursor.vertex_count = 0;
-                cursor.seen.clear();
-            }
         } else {
             return false;
         }

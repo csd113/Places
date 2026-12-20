@@ -574,7 +574,7 @@ struct PreparedInstall {
     uv_transport: Option<Arc<crate::engine::lighting::transport::TransportScene>>,
     transport_prepared: bool,
     atlas: Option<LightmapAtlas>,
-    atlas_cursor: Option<usize>,
+    atlas_cursor: Option<super::lightmap::AtlasUpload>,
     fixture_sheets: Vec<Arc<super::texture::GpuTexture>>,
     world: Option<WgpuWorldGeometry>,
     world_upload: Option<super::world::WorldUpload>,
@@ -586,7 +586,6 @@ struct PreparedInstall {
     incoming_resident: Option<u64>,
     texture_job: Option<super::texture::TextureJob>,
     texture_ready: std::collections::VecDeque<super::texture::PreparedImage>,
-    texture_batch_end: usize,
     upload_error: Option<String>,
     auxiliary_sources: Option<std::collections::VecDeque<super::texture::TextureSource>>,
     retained_character_generation: Option<u64>,
@@ -4877,7 +4876,6 @@ impl WgpuRenderer {
             incoming_resident: None,
             texture_job: None,
             texture_ready: std::collections::VecDeque::new(),
-            texture_batch_end: 0,
             upload_error: None,
             auxiliary_sources: None,
             retained_character_generation: None,
@@ -5366,6 +5364,9 @@ impl WgpuRenderer {
         }
     }
 
+    /// Returns false when the caller can request more CPU work. Give an
+    /// uploading image priority over polling the next job, so its result
+    /// cannot replace unconsumed strips or advance the install phase.
     fn advance_texture_job(&self, pending: &mut PreparedInstall) -> bool {
         if let Some(mut image) = pending.texture_ready.pop_front() {
             if (image.key().class == TextureClass::Sky
@@ -5412,16 +5413,19 @@ impl WgpuRenderer {
             {
                 holds.push(texture);
             }
-            if pending.texture_ready.is_empty() && matches!(pending.phase, UploadPhase::Textures) {
-                pending.texture_cursor = pending.texture_batch_end;
-            }
             return true;
         }
         if let Some(job) = &pending.texture_job {
             match job.poll() {
                 Ok(Some(images)) => {
+                    // While copying a multi-strip image, allow the next
+                    // single chain to use the now idle preparation slot.
+                    // Two 2048² chains fit the existing 43 MiB bound.
+                    let overlap = matches!(images.as_slice(), [image]
+                        if image.resident_bytes() > super::texture::PREPARED_COPY_BYTES);
                     pending.texture_ready = images.into();
                     pending.texture_job = None;
+                    return !overlap;
                 }
                 Ok(None) => {}
                 Err(error) => pending.upload_error = Some(error),
@@ -5475,13 +5479,21 @@ impl WgpuRenderer {
                     }
                 }
             }
+            let current = pending.texture_ready.front();
+            if let Some(image) = current
+                && !matches!(requests.as_slice(), [next] if &next.key != image.key())
+            {
+                return;
+            }
             requests.retain(|request| {
                 !pending
                     .textures
                     .upload_is_cached(&request.key, request.origin)
             });
             if requests.is_empty() {
-                pending.texture_cursor = end;
+                if current.is_none() {
+                    pending.texture_cursor = end;
+                }
                 return;
             }
             match super::texture::TextureJob::start(
@@ -5490,14 +5502,16 @@ impl WgpuRenderer {
             ) {
                 Ok(Some(job)) => {
                     pending.texture_job = Some(job);
-                    pending.texture_batch_end = end;
+                    pending.texture_cursor = end;
                 }
                 Ok(None) => {}
                 Err(error) => pending.upload_error = Some(error),
             }
             return;
         }
-        self.upload_fixture_texture_step(pending);
+        if pending.texture_ready.is_empty() {
+            self.upload_fixture_texture_step(pending);
+        }
     }
 
     fn upload_fixture_texture_step(&self, pending: &mut PreparedInstall) {
@@ -5526,7 +5540,7 @@ impl WgpuRenderer {
                 ) {
                     Ok(Some(job)) => {
                         pending.texture_job = Some(job);
-                        pending.texture_batch_end = pending.texture_cursor.saturating_add(1);
+                        pending.texture_cursor = pending.texture_cursor.saturating_add(1);
                     }
                     Ok(None) => {}
                     Err(error) => pending.upload_error = Some(error),
@@ -5567,11 +5581,12 @@ impl WgpuRenderer {
                 }
             };
             pending.atlas = Some(atlas);
-            pending.atlas_cursor = upload.then_some(0);
+            pending.atlas_cursor = upload.then(super::lightmap::AtlasUpload::default);
         }
         let copied = match (&pending.atlas, &mut pending.atlas_cursor) {
             (Some(atlas), Some(cursor)) => {
                 match atlas.upload_next_page(
+                    &self.device,
                     &self.queue,
                     pending.build.lightmaps.as_deref(),
                     cursor,
@@ -5586,6 +5601,8 @@ impl WgpuRenderer {
             _ => false,
         };
         if !copied {
+            // Release the atlas transfer window before staging geometry.
+            pending.atlas_cursor = None;
             pending.phase = UploadPhase::World;
         }
     }
@@ -11053,11 +11070,20 @@ impl WgpuRenderer {
         let Some(sources) = pending.auxiliary_sources.as_mut() else {
             return;
         };
+        // Auxiliary sources are already unique. Leave cached charges, sky
+        // work and the phase transition in order behind the current upload.
+        let overlap = !pending.texture_ready.is_empty();
+        if overlap && sources.is_empty() {
+            return;
+        }
         while sources.front().is_some_and(|source| {
             pending
                 .textures
                 .upload_is_cached(&source.key, source.origin)
         }) {
+            if overlap {
+                return;
+            }
             let Some(source) = sources.pop_front() else {
                 break;
             };
@@ -11097,7 +11123,7 @@ impl WgpuRenderer {
             }
             return;
         }
-        let max_batch = if pending.graphics.quality == QualityLevel::Ultra {
+        let max_batch = if overlap || pending.graphics.quality == QualityLevel::Ultra {
             1
         } else {
             2
