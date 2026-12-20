@@ -56,7 +56,7 @@ impl Game {
         transition: &LevelTransition,
     ) -> Result<Option<Arrival>, String> {
         match transition {
-            LevelTransition::Script(_) => Ok(None),
+            LevelTransition::Script(_) | LevelTransition::Linked(_) => Ok(None),
             LevelTransition::Elevator(departure) => {
                 self.elevator_departure_pose(departure).map(Some)
             }

@@ -48,6 +48,7 @@ impl Document {
             "sound_emitters",
             "volumes",
             "timers",
+            "logic_nodes",
             "sequences",
             "spawn_templates",
         ] {
@@ -168,6 +169,7 @@ fn rename_state_references(value: &mut Value, owner: &str, previous: &str, name:
                         | "sound_emitters"
                         | "volumes"
                         | "timers"
+                        | "logic_nodes"
                         | "sequences"
                         | "bindings"
                         | "actions"

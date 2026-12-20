@@ -162,6 +162,13 @@ the application state machine. The engine owns scene validation, collision,
 navigation, entity components and rendering. Its
 [event dispatcher](ENGINE.md#runtime-systems) tracks the source of deferred
 interactions for player and editor feedback.
+[Laboratory props](ENGINE.md#laboratory-assets) share the ordinary model,
+fracture, animated door and light systems. The editor saves
+[logic connections](EDITOR.md#logic-and-linked-exits) as event bindings.
+The [engine](ENGINE.md#trigger-occupancy-and-logic) evaluates those bindings.
+The game checks [named arrivals](GAME.md#named-arrivals) before installing a
+member of a [complete project](MAP_COMPILER.md#project-builds-and-exports).
+The compiler and package reader use `event-logic-v1` for these new semantics.
 The [game's Graphics menu](GAME.md#the-play-loop) reads the selected present
 mode from the renderer to show a VSync fallback.
 The [renderer](ENGINE.md#runtime-systems) selects the window's color format

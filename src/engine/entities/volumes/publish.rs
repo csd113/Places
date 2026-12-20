@@ -233,17 +233,43 @@ impl CrossingBatch {
         edge: Edge,
         trigger_visit: Option<TriggerVisit>,
     ) {
+        let kind = if edge.entered {
+            EventKind::EnterVolume
+        } else {
+            EventKind::ExitVolume
+        };
+        self.offer_event(generation, subject, edge, kind, trigger_visit);
+    }
+
+    pub(super) fn dwell(
+        &mut self,
+        generation: u64,
+        subject: EntityHandle,
+        occupant: &super::VolumeOccupant,
+    ) {
+        let edge = Edge {
+            time: CrossingTime::FRAME_END,
+            entered: true,
+            occupant: occupant.clone(),
+        };
+        self.offer_event(generation, subject, edge, EventKind::DwellVolume, None);
+    }
+
+    fn offer_event(
+        &mut self,
+        generation: u64,
+        subject: EntityHandle,
+        edge: Edge,
+        kind: EventKind,
+        trigger_visit: Option<TriggerVisit>,
+    ) {
         let crossing = Crossing {
             time: edge.time,
             order: self.order,
             record: EventRecord {
                 generation,
                 subject,
-                kind: if edge.entered {
-                    EventKind::EnterVolume
-                } else {
-                    EventKind::ExitVolume
-                },
+                kind,
                 key: edge.occupant.key,
                 actor: edge.occupant.actor,
                 origin: Some(edge.occupant.position),

@@ -51,13 +51,14 @@ struct Choices {
     ids: Rc<[String]>,
 }
 
-pub(super) const DOOR_PREVIEWS: [&str; 6] = [
+pub(super) const DOOR_PREVIEWS: [&str; 7] = [
     "editor:door_interior",
     "editor:door_sauna",
     "editor:door_restroom",
     "core:hollow_metal_exit_door_single",
     "core:hollow_metal_exit_door_double",
     "mall:security_shutter",
+    "laboratory:chamber_door",
 ];
 
 pub(super) const PAGE_SIZE: usize = 24;
@@ -651,6 +652,7 @@ pub(super) fn door_name(id: &str) -> &str {
         "core:hollow_metal_exit_door_single" => "Hollow-metal exit door",
         "core:hollow_metal_exit_door_double" => "Hollow-metal exit door pair",
         "mall:security_shutter" => "Security shutter",
+        "laboratory:chamber_door" => "Motorized chamber door",
         _ => id,
     }
 }

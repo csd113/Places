@@ -71,6 +71,9 @@ pub(super) fn fields(tool: Tool) -> Vec<Field> {
         ],
         Tool::RailPath => rail_path_fields(),
         Tool::Wall
+        | Tool::Arrival
+        | Tool::Logic
+        | Tool::Connection
         | Tool::Light
         | Tool::Shaft
         | Tool::Deck
@@ -163,6 +166,9 @@ pub(super) fn owner(app: &App, tool: Tool) -> Result<Option<usize>, String> {
             _ => Err("Select the room floor for both tunnel endpoints first".into()),
         },
         Tool::Wall
+        | Tool::Arrival
+        | Tool::Logic
+        | Tool::Connection
         | Tool::Light
         | Tool::Shaft
         | Tool::Deck

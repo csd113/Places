@@ -69,6 +69,9 @@ impl Viewport {
             .as_ref()
             .and_then(|session| session.encounter_prompt())
     }
+    pub(in crate::editor) fn runtime_logic(&self) -> Option<(usize, Vec<String>)> {
+        self.testing.session.as_ref()?.logic_page()
+    }
     pub(in crate::editor) fn runtime_horde_status(&self) -> Option<String> {
         self.testing
             .session

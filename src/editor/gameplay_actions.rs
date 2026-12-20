@@ -143,10 +143,10 @@ impl App {
                             })
                         }
                         GameplaySetting::ExitEvent => {
-                            json!(if current.as_str() == Some("exit_volume") {
-                                "enter_volume"
-                            } else {
-                                "exit_volume"
+                            json!(match current.as_str() {
+                                Some("exit_volume") => "dwell_volume",
+                                Some("dwell_volume") => "enter_volume",
+                                _ => "exit_volume",
                             })
                         }
                         GameplaySetting::EscalatorDirection => {
@@ -308,6 +308,8 @@ impl App {
                     "Player".into(),
                     "Any player or item".into(),
                     "Any physical item".into(),
+                    "Carryable prop".into(),
+                    "NPC".into(),
                 ];
                 let ids = doc.level().prop_instance_ids();
                 for (i, prop) in doc.level().props.iter().enumerate() {
@@ -512,6 +514,8 @@ fn trigger_filter(index: usize, value: &str) -> Result<Value, String> {
         0 => json!({"kind":"player"}),
         1 => json!({"kind":"any"}),
         2 => json!({"kind":"item"}),
+        3 => json!({"kind":"carryable"}),
+        4 => json!({"kind":"npc"}),
         _ => {
             if let Some(instance) = value.strip_prefix("Item: ") {
                 json!({"kind":"item","instance":instance})

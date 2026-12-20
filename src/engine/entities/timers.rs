@@ -157,6 +157,17 @@ impl Timers {
                 bindings: authored.bindings.clone(),
             });
         }
+        for node in &level.logic_nodes {
+            if let super::logic::LogicKind::Delay { seconds } = node.kind {
+                timers.push_authored(TimerDef {
+                    id: node.id.clone(),
+                    seconds,
+                    repeat: false,
+                    autostart: false,
+                    bindings: Vec::new(),
+                });
+            }
+        }
         timers
     }
 

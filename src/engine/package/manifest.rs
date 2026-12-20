@@ -13,7 +13,7 @@ use super::{FORMAT_VERSION, MAX_DEPENDENCIES, MAX_VARIANTS};
 ///
 /// A package that requires a capability outside this list is rejected by name:
 /// the player must never guess at a payload it does not understand.
-pub const KNOWN_CAPABILITIES: [&str; 54] = [
+pub const KNOWN_CAPABILITIES: [&str; 55] = [
     crate::engine::rules::pistol::CAPABILITY,
     "player-tools-v1",
     "entity-health-rules-v1",
@@ -46,6 +46,7 @@ pub const KNOWN_CAPABILITIES: [&str; 54] = [
     "world-observations-v1",
     "carry-assemblies-v1",
     "project-transitions-v1",
+    crate::engine::entities::logic::CAPABILITY,
     "light-circuits-v1",
     "full-lighting-v1",
     "item-receipts-v1",

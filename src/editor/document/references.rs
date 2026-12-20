@@ -135,6 +135,7 @@ fn remap(raw: &mut Value, changes: &Changes) -> Result<(), String> {
         "volumes",
         "effects",
         "timers",
+        "logic_nodes",
         "spawn_points",
         "spawn_templates",
     ] {
@@ -257,7 +258,7 @@ fn remap_occupant_key(
 ) -> Result<(), String> {
     if !matches!(
         binding.get("on").and_then(Value::as_str),
-        Some("enter_volume" | "exit_volume")
+        Some("enter_volume" | "exit_volume" | "dwell_volume")
     ) {
         return Ok(());
     }

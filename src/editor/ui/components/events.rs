@@ -29,20 +29,14 @@ pub(super) fn draw(
     }
 }
 
-fn event_panel(
-    app: &App,
-    v: &mut Vec<Vertex>,
-    hits: &mut Vec<Hit>,
+fn event_choices(
+    level: &crate::engine::level::LevelDef,
     id: ObjectId,
-    binding: usize,
-    record: Option<&Value>,
-) {
-    let Some(doc) = app.document.as_ref() else {
-        return;
-    };
-
-    event_controls(v, hits, binding, doc.binding_count(id), record.is_some());
+) -> (bool, &'static [&'static str]) {
+    let plate = matches!(id, ObjectId::Prop(i) if level.props.get(i).is_some_and(|prop| prop.model == crate::engine::entities::volumes::PRESSURE_PLATE));
     let events: &'static [&'static str] = if matches!(id, ObjectId::Trigger(_)) {
+        &["enter_volume", "exit_volume", "dwell_volume"]
+    } else if plate {
         &["enter_volume", "exit_volume"]
     } else {
         &[
@@ -56,6 +50,23 @@ fn event_panel(
             "animation_complete",
         ]
     };
+    (plate, events)
+}
+
+fn event_panel(
+    app: &App,
+    v: &mut Vec<Vertex>,
+    hits: &mut Vec<Hit>,
+    id: ObjectId,
+    binding: usize,
+    record: Option<&Value>,
+) {
+    let Some(doc) = app.document.as_ref() else {
+        return;
+    };
+
+    event_controls(v, hits, binding, doc.binding_count(id), record.is_some());
+    let (plate, events) = event_choices(doc.level(), id);
     field_row(
         app,
         v,
@@ -63,7 +74,7 @@ fn event_panel(
         Field::new(
             Target::Binding(binding),
             "on",
-            "Event",
+            if plate { "Press / release" } else { "Event" },
             Kind::Choice(events),
             "\"interact\"",
         ),

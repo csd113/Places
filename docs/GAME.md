@@ -55,6 +55,20 @@ changes presentation and gameplay rules together.
 Loading is cancellable. A failed load keeps the previous world or returns to the
 menu with a bounded error; it does not leave a half-installed session running.
 
+### Named arrivals
+
+A linked exit resolves a declared destination in the same complete project.
+An ordinary map link uses the destination spawn. For a named arrival the
+game [prepares a candidate world](../src/game/app/elevator_runtime.rs),
+resolves the marker against the floor, checks player clearance and adopts
+the marker's facing. Every selected flag must name a latch in both maps.
+The receiving latch outputs run through the destination's event bindings.
+An empty selection carries no flags. Loose items and inventory stay behind.
+
+An unavailable member or invalid marker leaves the current level playable.
+The message identifies the missing map or marker. A load failure during
+travel releases the pending arrival before another request can start.
+
 ## The play loop
 
 The frame loop reads input, advances the player and entities, updates audio and
@@ -129,6 +143,14 @@ A Horde host can accept up to three guests on the same network. Other local
 maps support one guest. Each guest matches an installed package or accepts
 an exact download. The host owns the shared world and every Horde player's
 gameplay state. Clients own input, audio and renderer settings.
+
+For co-resident players the host evaluates shared trigger and logic bindings.
+Fresh positions from a matching visit contribute to player volumes that
+drive signals, doors and lights. Local travel stays with the walking player.
+A guest renders the host's animated mechanisms, including buttons, and
+uses the existing shared light state. The host's scene carries latch values
+in authored order so a guest exit can read them without replaying bindings.
+A missing or stale visitor leaves the occupied set.
 
 Each connection has its own session worker, visit, input sequence, pose
 history and reliable response queue. The host assigns connection identities.

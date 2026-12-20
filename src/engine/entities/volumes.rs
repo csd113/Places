@@ -15,6 +15,42 @@ use super::components::TriggerVolume;
 use super::id::{EntityHandle, EntityNames};
 use crate::engine::level::{ItemReceiptDef, TriggerFilterDef, TriggerOccupancyDef};
 
+pub(crate) const PRESSURE_PLATE: &str = "laboratory:floor_button";
+
+/// The stationary base carries the load. Moving the visible plunger must
+/// never lift the sleeping body and invalidate its own press.
+pub(super) fn pressure_plate(
+    prop: &crate::engine::level::PropDef,
+    base: f32,
+) -> Option<TriggerVolume> {
+    if prop.model != PRESSURE_PLATE || prop.animated_door.is_none() {
+        return None;
+    }
+    let radius = 0.38 * prop.scale;
+    Some(TriggerVolume {
+        bounds: [
+            prop.x - radius,
+            prop.x + radius,
+            prop.z - radius,
+            prop.z + radius,
+        ],
+        bottom_y: 0.045_f32.mul_add(prop.scale, base),
+        top_y: 0.46_f32.mul_add(prop.scale, base),
+        inside: false,
+        filter: TriggerFilterDef::Item {
+            asset: Some("laboratory:weighted_cube".into()),
+            instance: None,
+            held: Some(false),
+        },
+        occupancy: TriggerOccupancyDef::Aggregate,
+        item_receipt: ItemReceiptDef::SettledCentre,
+        occupants: Vec::new(),
+        visits: VisitSet::new(&prop.bindings),
+        dwell: None,
+        shared_players: false,
+    })
+}
+
 /// Maximum physical snapshots consumed per update, matching the item world cap.
 pub const MAX_TRIGGER_ITEMS: usize = crate::engine::physics::MAX_BODIES;
 
@@ -86,6 +122,7 @@ impl<'a> ResolvedTriggerBody<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OccupantId {
     Player,
+    Visitor(u64, u32),
     Item(u64),
     Entity(EntityHandle),
 }
@@ -99,12 +136,13 @@ pub(crate) struct VolumeOccupant {
 }
 
 impl VolumeOccupant {
-    fn checkpoint_id(&self) -> CheckpointOccupant {
-        match self.id {
+    fn checkpoint_id(&self) -> Option<CheckpointOccupant> {
+        Some(match self.id {
+            OccupantId::Visitor(_, _) => return None,
             OccupantId::Player => CheckpointOccupant::Player,
             OccupantId::Item(_) => CheckpointOccupant::Item(self.key.clone()),
             OccupantId::Entity(_) => CheckpointOccupant::Entity(self.key.clone()),
-        }
+        })
     }
 
     fn matches_checkpoint(&self, occupant: &CheckpointOccupant) -> bool {
@@ -125,7 +163,7 @@ impl TriggerVolume {
                 .occupants
                 .iter()
                 .find(|occupant| occupant.id == actor)
-                .map(VolumeOccupant::checkpoint_id),
+                .and_then(VolumeOccupant::checkpoint_id),
         }
     }
 
@@ -149,6 +187,54 @@ impl TriggerVolume {
             self.visits.restore(Some(actor))
         } else {
             None
+        }
+    }
+}
+
+/// A completed dwell stays disarmed until the corresponding exit edge.
+/// Aggregate visits survive a handoff with no unoccupied interval.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Dwell {
+    seconds: f32,
+    visits: Vec<(Option<OccupantId>, Option<f32>)>,
+}
+
+impl Dwell {
+    pub(super) fn new(def: &crate::engine::level::TriggerVolumeDef) -> Option<Self> {
+        def.bindings
+            .iter()
+            .any(|binding| binding.on == crate::engine::level::EventKindName::DwellVolume)
+            .then(|| Self {
+                seconds: def.dwell_seconds.unwrap_or(1.0),
+                visits: Vec::new(),
+            })
+    }
+
+    fn end(&mut self, occupancy: TriggerOccupancyDef, actor: OccupantId) {
+        let key = (occupancy == TriggerOccupancyDef::PerActor).then_some(actor);
+        self.visits.retain(|(id, _)| *id != key);
+    }
+}
+
+impl TriggerVolume {
+    fn sample_dwell(&mut self, now: f32, mut emit: impl FnMut(&VolumeOccupant)) {
+        let Some(dwell) = &mut self.dwell else {
+            return;
+        };
+        let individual = self.occupancy == TriggerOccupancyDef::PerActor;
+        for occupant in &self.occupants {
+            let key = individual.then_some(occupant.id);
+            if let Some((_, due)) = dwell.visits.iter_mut().find(|(id, _)| *id == key) {
+                if due.is_some_and(|time| now >= time) {
+                    *due = None;
+                    emit(occupant);
+                }
+            } else {
+                dwell.visits.push((key, Some(now + dwell.seconds)));
+            }
+            if !individual {
+                break;
+            }
         }
     }
 }
@@ -275,8 +361,8 @@ impl TriggerFilterDef {
 
     fn accepts_item(&self, item: &TriggerItem<'_>) -> bool {
         match self {
-            Self::Player => false,
-            Self::Any => true,
+            Self::Player | Self::Npc => false,
+            Self::Any | Self::Carryable => true,
             Self::Item {
                 asset,
                 instance,
@@ -291,7 +377,68 @@ impl TriggerFilterDef {
     }
 }
 
+/// A peer's footsteps can drive a shared circuit, never the host's local
+/// travel, checkpoint, messages or inventory. Local exits stay per player.
+pub(super) fn shared_players(def: &crate::engine::level::TriggerVolumeDef) -> bool {
+    use crate::engine::level::ActionDef;
+    def.filter.accepts_player()
+        && !def.bindings.is_empty()
+        && def
+            .bindings
+            .iter()
+            .flat_map(|binding| &binding.actions)
+            .all(|action| {
+                matches!(
+                    action,
+                    ActionDef::Signal {
+                        target: _,
+                        input: _
+                    } | ActionDef::Open { target: _ }
+                        | ActionDef::Close { target: _ }
+                        | ActionDef::Toggle { target: _ }
+                        | ActionDef::Lock { target: _ }
+                        | ActionDef::Unlock { target: _ }
+                        | ActionDef::SetLight { target: _, on: _ }
+                )
+            })
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Visitor {
+    id: OccupantId,
+    path: [Vec3; 2],
+}
+
 impl EntityWorld {
+    /// Only the host supplies accepted co-resident samples. Disconnected
+    /// visitors exit normally, and a fresh visit cannot sweep from a stale pose.
+    pub(crate) fn observe_trigger_visitors(
+        &mut self,
+        samples: impl Iterator<Item = (u64, u32, Vec3)>,
+    ) {
+        let index = &mut self.trigger_index;
+        if !index.shared_players {
+            return;
+        }
+        index.next_visitors.clear();
+        for (connection, visit, to) in samples {
+            if !to.is_finite() {
+                continue;
+            }
+            let id = OccupantId::Visitor(connection, visit);
+            let from = index
+                .visitors
+                .iter()
+                .find(|p| p.id == id)
+                .map_or(to, |p| p.path[1]);
+            index.next_visitors.push(Visitor {
+                id,
+                path: [from, to],
+            });
+        }
+        std::mem::swap(&mut index.visitors, &mut index.next_visitors);
+    }
+
     /// Whether a volume can consume a swept physical item. A named actor
     /// filter only needs item history when it can resolve to a physical item.
     pub(crate) fn needs_item_trigger_paths<'a>(
@@ -346,6 +493,11 @@ impl EntityWorld {
             }
             volume.inside = !volume.occupants.is_empty();
             volume.visits.reseed_player(player_inside, volume.inside);
+            if let Some(dwell) = &mut volume.dwell
+                && (volume.occupancy == TriggerOccupancyDef::PerActor || !volume.inside)
+            {
+                dwell.end(volume.occupancy, OccupantId::Player);
+            }
             broadphase.finish_volume(slot, volume.inside);
         }
         broadphase.finish();
@@ -384,6 +536,42 @@ impl EntityWorld {
         self.update_volume_occupants(from, to, &[]);
     }
 
+    fn begin_volume_query(
+        &mut self,
+        player_path: &[Vec3],
+        snapshots: &[TriggerItem<'_>],
+        seed: bool,
+    ) {
+        let broadphase = &mut self.trigger_index;
+        broadphase.begin();
+        broadphase.player(player_path);
+        for i in 0..broadphase.visitors.len() {
+            if let Some(visitor) = broadphase.visitors.get(i).copied() {
+                broadphase.player(&visitor.path);
+            }
+        }
+        for (index, item) in snapshots.iter().enumerate() {
+            broadphase.item(item, index);
+        }
+        let actors = self
+            .components
+            .ais
+            .iter()
+            .map(|(actor, _)| actor)
+            .chain(
+                self.guests
+                    .iter()
+                    .filter_map(|guest| self.names.get(&guest.state.id)),
+            )
+            .chain(
+                self.feltlings
+                    .iter()
+                    .filter_map(|feltling| self.names.get(&feltling.state.id)),
+            );
+        broadphase.npcs(actors, &self.components.transforms, seed);
+        broadphase.entities(&self.names, &self.components.transforms, seed);
+    }
+
     fn sample_volume_occupants<'a>(
         &mut self,
         player_path: &[Vec3],
@@ -392,13 +580,8 @@ impl EntityWorld {
         seed: bool,
     ) {
         let snapshots = materialize_snapshots(items);
+        self.begin_volume_query(player_path, &snapshots, seed);
         let broadphase = &mut self.trigger_index;
-        broadphase.begin();
-        broadphase.player(player_path);
-        for (index, item) in snapshots.iter().enumerate() {
-            broadphase.item(item, index);
-        }
-        broadphase.entities(&self.names, &self.components.transforms, seed);
         let mut batch = CrossingBatch::new(self.events.remaining_capacity());
         let sweeps = &mut self.trigger_sweeps;
         let edges = &mut self.trigger_edges;
@@ -418,18 +601,31 @@ impl EntityWorld {
             sweeps.clear();
             edges.clear();
             let initial_count = volume.occupants.len();
-            if candidate.player
-                && let Some(sweep) = player_sweep(volume, player_path, player_times)
-            {
-                sweeps.push(sweep);
+            if candidate.player {
+                player_sweeps(
+                    volume,
+                    player_path,
+                    player_times,
+                    &broadphase.visitors,
+                    sweeps,
+                );
             }
             if let Some(sample) = candidate
                 .entity
                 .and_then(|watch| broadphase.entity_sample(watch))
-                && let Some(sweep) = entity_sweep(volume, sample)
+                && let Some(sweep) = entity_sweep(volume, sample, &self.names)
             {
                 broadphase.stats.entity_sweeps = broadphase.stats.entity_sweeps.saturating_add(1);
                 sweeps.push(sweep);
+            }
+            for (actor, path) in broadphase.npcs.get(slot).into_iter().flatten() {
+                if let Some(sweep) =
+                    entity_sweep(volume, (*actor, path, &[0.0_f64, 1.0_f64]), &self.names)
+                {
+                    broadphase.stats.entity_sweeps =
+                        broadphase.stats.entity_sweeps.saturating_add(1);
+                    sweeps.push(sweep);
+                }
             }
             for item_index in candidate.item_indices() {
                 let Some(item) = snapshots.get(item_index).copied() else {
@@ -448,10 +644,18 @@ impl EntityWorld {
                 }
             }
             if seed {
+                if let Some(dwell) = &mut volume.dwell {
+                    dwell.visits.clear();
+                }
                 volume.visits.clear();
             } else {
                 occupancy_edges(volume, sweeps, edges, initial_count);
                 for edge in edges.drain(..) {
+                    if !edge.entered
+                        && let Some(dwell) = &mut volume.dwell
+                    {
+                        dwell.end(volume.occupancy, edge.occupant.id);
+                    }
                     let visit = volume.visits.transition(volume.occupancy, &edge);
                     batch.offer(self.generation, handle, edge, visit);
                 }
@@ -465,6 +669,9 @@ impl EntityWorld {
                     .map(|sweep| sweep.occupant),
             );
             volume.inside = !volume.occupants.is_empty();
+            volume.sample_dwell(self.sim_time, |occupant| {
+                batch.dwell(self.generation, handle, occupant);
+            });
             broadphase.finish_volume(slot, volume.inside);
         }
         broadphase.finish();
@@ -569,10 +776,9 @@ fn receipt_item<'a>(volume: &TriggerVolume, item: &TriggerItem<'a>) -> Option<Tr
 fn entity_sweep(
     volume: &mut TriggerVolume,
     (actor, path, times): (EntityHandle, &[Vec3], &[f64]),
+    names: &EntityNames,
 ) -> Option<Sweep> {
-    let TriggerFilterDef::Entity { instance } = &volume.filter else {
-        return None;
-    };
+    let instance = names.id_of(actor)?.as_str();
 
     let position = *path.last()?;
     let intervals = path_intervals(volume, path, Some(times), Vec3::ZERO)?;
@@ -585,7 +791,7 @@ fn entity_sweep(
     } else {
         VolumeOccupant {
             id: OccupantId::Entity(actor),
-            key: instance.clone(),
+            key: instance.to_owned(),
             actor: Some(actor),
             position,
         }
@@ -601,7 +807,31 @@ fn entity_sweep(
     })
 }
 
-fn player_sweep(volume: &mut TriggerVolume, path: &[Vec3], times: Option<&[f64]>) -> Option<Sweep> {
+fn player_sweeps(
+    volume: &mut TriggerVolume,
+    path: &[Vec3],
+    times: Option<&[f64]>,
+    visitors: &[Visitor],
+    sweeps: &mut Vec<Sweep>,
+) {
+    if let Some(sweep) = player_sweep(volume, OccupantId::Player, path, times) {
+        sweeps.push(sweep);
+    }
+    if volume.shared_players {
+        sweeps.extend(
+            visitors
+                .iter()
+                .filter_map(|visitor| player_sweep(volume, visitor.id, &visitor.path, None)),
+        );
+    }
+}
+
+fn player_sweep(
+    volume: &mut TriggerVolume,
+    id: OccupantId,
+    path: &[Vec3],
+    times: Option<&[f64]>,
+) -> Option<Sweep> {
     if !volume.filter.accepts_player() {
         return None;
     }
@@ -610,10 +840,13 @@ fn player_sweep(volume: &mut TriggerVolume, path: &[Vec3], times: Option<&[f64]>
     let existing = volume
         .occupants
         .iter()
-        .position(|occupant| occupant.id == OccupantId::Player);
+        .position(|occupant| occupant.id == id);
     Some(Sweep {
         occupant: existing.map_or_else(
-            || player_occupant(to),
+            || VolumeOccupant {
+                id,
+                ..player_occupant(to)
+            },
             |index| {
                 let occupant = volume.occupants.swap_remove(index);
                 VolumeOccupant {

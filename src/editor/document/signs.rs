@@ -1,4 +1,4 @@
-//! Author the hub's existing file-backed decals; artwork owns the lettering.
+//! File-backed wall artwork with its printed aspect ratio.
 use glam::Vec3;
 #[cfg(test)]
 #[path = "../tests/signs.rs"]
@@ -9,17 +9,22 @@ use crate::engine::level::{
 };
 use serde_json::{Value, json};
 
-pub(in crate::editor) const ART: [(&str, &str); 10] = [
-    ("home", "HOME"),
-    ("pool", "POOL"),
-    ("office", "OFFICE"),
-    ("arcade", "COSMIC LANES"),
-    ("lantern_hollow", "LANTERN HOLLOW"),
-    ("winter", "WINTER"),
-    ("beach", "BEACH"),
-    ("aero", "FRUTIGER AERO"),
-    ("hub", "CENTRAL HUB"),
-    ("welcome", "PLACES"),
+pub(in crate::editor) const ART: [(&str, &str, f32); 15] = [
+    ("collection:sign_home", "HOME", 4.0),
+    ("collection:sign_pool", "POOL", 4.0),
+    ("collection:sign_office", "OFFICE", 4.0),
+    ("collection:sign_arcade", "COSMIC LANES", 4.0),
+    ("collection:sign_lantern_hollow", "LANTERN HOLLOW", 4.0),
+    ("collection:sign_winter", "WINTER", 4.0),
+    ("collection:sign_beach", "BEACH", 4.0),
+    ("collection:sign_aero", "FRUTIGER AERO", 4.0),
+    ("collection:sign_hub", "CENTRAL HUB", 4.0),
+    ("collection:sign_welcome", "PLACES", 4.0),
+    ("laboratory:arrow", "Route arrow", 4.0),
+    ("laboratory:chamber", "Chamber 01", 1.0),
+    ("laboratory:inspect", "Inspection", 2.0),
+    ("laboratory:electric", "Electrical", 1.0),
+    ("laboratory:hazard", "Broken glass", 1.0),
 ];
 pub(super) fn transform(level: &LevelDef, index: usize) -> Result<Transform, String> {
     let decal = level.decals.get(index).ok_or("Sign no longer exists")?;
@@ -42,10 +47,12 @@ pub(super) fn set_transform(
     if (pose.size[2] - 1.0).abs() > 0.0001 {
         return Err("A flat sign has width and height, without depth".into());
     }
-    if decal.material.starts_with("collection:sign_")
-        && pose.size[1].mul_add(-4.0, pose.size[0]).abs() > 0.0001
+    if let Some(&(_, _, ratio)) = ART.iter().find(|entry| entry.0 == decal.material)
+        && pose.size[1].mul_add(-ratio, pose.size[0]).abs() > 0.0001
     {
-        return Err("Hub sign artwork requires Width = 4 x Height. Use the sign size buttons or change both in Pose.".into());
+        return Err(format!(
+            "This artwork needs width = {ratio} x height. Use the size buttons or change both in Pose."
+        ));
     }
     objects::set_position(object, pose.position, "y");
     objects::set_number(object, "width", pose.size[0]);
@@ -421,16 +428,16 @@ pub(in crate::editor) fn placement(
     step: Option<f32>,
     artwork: usize,
 ) -> Result<(Value, ObjectId), String> {
-    let (art, _) = ART.get(artwork).ok_or("Choose sign artwork")?;
+    let &(art, _, ratio) = ART.get(artwork).ok_or("Choose sign artwork")?;
     let mut decal = DecalDef {
         x: 0.0,
         y: 0.0,
         z: 0.0,
-        width: 2.4,
+        width: 0.6 * ratio,
         height: 0.6,
         rotation_degrees: 0.0,
         opacity: 1.0,
-        material: format!("collection:sign_{art}"),
+        material: art.into(),
         surface: DecalSurface::WallSouth,
         align: crate::engine::level::DecalAlign::None,
     };
@@ -502,15 +509,15 @@ impl Document {
         let ObjectId::Decal(_) = id else {
             return Err("Select a wall sign".into());
         };
-        let (art, _) = ART.get(artwork).ok_or("Choose sign artwork")?;
+        let &(art, _, ratio) = ART.get(artwork).ok_or("Choose sign artwork")?;
         let mut raw = self.raw().clone();
         let record = objects::object_mut(&mut raw, id)?;
-        drop(record.insert("material".into(), format!("collection:sign_{art}").into()));
-        let width = record
-            .get("width")
+        drop(record.insert("material".into(), art.into()));
+        let height = record
+            .get("height")
             .and_then(Value::as_f64)
-            .ok_or("Sign width missing")?;
-        drop(record.insert("height".into(), json!(width / 4.0_f64)));
+            .ok_or("Sign height missing")?;
+        drop(record.insert("width".into(), json!(height * f64::from(ratio))));
         self.accept_edit(raw)
     }
     pub(in crate::editor) fn mount_sign(

@@ -60,6 +60,11 @@
       "id": "christmas",
       "display_name": "Christmas",
       "description": "Hand-cut festive decorations, vintage toys, confectionery and Christmas characters."
+    },
+    {
+      "id": "laboratory",
+      "display_name": "Laboratory",
+      "description": "Ceramic-panel laboratories with enamel equipment, breakable glass, instrumented test chambers and modular service routes."
     }
   ],
   "assets": [
@@ -18057,6 +18062,869 @@
       "solid": false,
       "category": "Lighting",
       "description": "Small neutral-warm circular recessed ceiling optic. Geometry only. Place the matched fixture to cast."
+    },
+    {
+      "id": "laboratory:workbench",
+      "display_name": "Laboratory workbench",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/workbench.glb",
+      "size": [
+        2,
+        0.9,
+        0.85
+      ],
+      "color": "#a5b5b1",
+      "category": "Furniture",
+      "solid": true,
+      "description": "Two-metre resin work surface at 0.90 m with an enamel drawer stack and open knee space.",
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/workbench.blend"
+      }
+    },
+    {
+      "id": "laboratory:stool",
+      "display_name": "Adjustable lab stool",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/stool.glb",
+      "size": [
+        0.536,
+        0.64,
+        0.536
+      ],
+      "color": "#a5b5b1",
+      "category": "Furniture",
+      "solid": true,
+      "description": "Rounded vinyl seat, chrome stem and circular footrest. Seat at 0.64 m.",
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/stool.blend"
+      }
+    },
+    {
+      "id": "laboratory:microscope",
+      "display_name": "Binocular microscope",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/microscope.glb",
+      "size": [
+        0.196,
+        0.449045,
+        0.296
+      ],
+      "color": "#a5b5b1",
+      "category": "Equipment",
+      "solid": true,
+      "description": "Tilted binoculars, focus wheels, stage clips and an objective turret on a weighted foot.",
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/microscope.blend"
+      }
+    },
+    {
+      "id": "laboratory:science_books",
+      "display_name": "Science reference books",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/science_books.glb",
+      "size": [
+        0.3065,
+        0.146,
+        0.231
+      ],
+      "color": "#a5b5b1",
+      "category": "Equipment",
+      "solid": true,
+      "description": "Three cloth-bound lab references with foil spine numbers and loose page markers.",
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/science_books.blend"
+      }
+    },
+    {
+      "id": "laboratory:centrifuge",
+      "display_name": "Benchtop centrifuge",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/centrifuge.glb",
+      "size": [
+        0.483,
+        0.3145,
+        0.4505
+      ],
+      "color": "#a5b5b1",
+      "category": "Equipment",
+      "solid": true,
+      "description": "Compact enclosed rotor with a lid lock, digital speed readout and rubber feet.",
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/centrifuge.blend"
+      }
+    },
+    {
+      "id": "laboratory:terminal",
+      "display_name": "CRT measurement terminal",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/terminal.glb",
+      "size": [
+        0.535,
+        0.4355,
+        0.502
+      ],
+      "color": "#a5b5b1",
+      "category": "Equipment",
+      "solid": true,
+      "description": "Recessed phosphor calibration trace, gain dials, channel keys and vented shell.",
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/terminal.blend"
+      }
+    },
+    {
+      "id": "laboratory:control_desk",
+      "display_name": "Observer control desk",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/control_desk.glb",
+      "size": [
+        1.66,
+        0.76,
+        0.666
+      ],
+      "color": "#a5b5b1",
+      "category": "Furniture",
+      "solid": true,
+      "description": "Shallow writing console for a measurement terminal with a clear view over the 0.76 m worktop.",
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/control_desk.blend"
+      }
+    },
+    {
+      "id": "laboratory:observer_chair",
+      "display_name": "Empty observer chair",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/observer_chair.glb",
+      "size": [
+        0.557886,
+        0.900971,
+        0.583223
+      ],
+      "color": "#a5b5b1",
+      "category": "Furniture",
+      "solid": true,
+      "description": "Low-back task chair with paired arms, a swivel stem and a five-foot base.",
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/observer_chair.blend"
+      }
+    },
+    {
+      "id": "laboratory:eyewash",
+      "display_name": "Emergency eyewash",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/eyewash.glb",
+      "size": [
+        0.544824,
+        1.5265,
+        0.47
+      ],
+      "color": "#a5b5b1",
+      "category": "Fixtures",
+      "solid": true,
+      "description": "Twin angled rinse heads, catch basin, push paddle and an eye sign on a plumbed pedestal.",
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/eyewash.blend"
+      }
+    },
+    {
+      "id": "laboratory:fume_hood",
+      "display_name": "Fume hood",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/fume_hood.glb",
+      "size": [
+        1.5,
+        2.282,
+        0.88
+      ],
+      "color": "#a5b5b1",
+      "category": "Fixtures",
+      "solid": true,
+      "description": "Recessed working bay, counterbalanced sash, baffles and two service taps.",
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/fume_hood.blend"
+      }
+    },
+    {
+      "id": "laboratory:instrument_cart",
+      "display_name": "Rolling instrument cart",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/instrument_cart.glb",
+      "size": [
+        0.85,
+        0.94,
+        0.526
+      ],
+      "color": "#a5b5b1",
+      "category": "Furniture",
+      "solid": true,
+      "description": "Raised-edge instrument tray at 0.84 m, lower shelf, push rail and locking wheels.",
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/instrument_cart.blend"
+      }
+    },
+    {
+      "id": "laboratory:specimen_case_open",
+      "display_name": "Open specimen case",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/specimen_case_open.glb",
+      "size": [
+        0.552,
+        0.509675,
+        0.51574
+      ],
+      "color": "#a5b5b1",
+      "category": "Equipment",
+      "solid": true,
+      "description": "Ribbed transport shell with a hinged lid, fitted foam and three indexed specimen wells.",
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/specimen_case_open.blend"
+      }
+    },
+    {
+      "id": "laboratory:specimen_case_closed",
+      "display_name": "Closed specimen case",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/specimen_case_closed.glb",
+      "size": [
+        0.552,
+        0.252,
+        0.442
+      ],
+      "color": "#a5b5b1",
+      "category": "Equipment",
+      "solid": true,
+      "description": "Ribbed transport shell with a hinged lid, fitted foam and three indexed specimen wells.",
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/specimen_case_closed.blend"
+      }
+    },
+    {
+      "id": "laboratory:weighted_cube",
+      "display_name": "Weighted cube",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/weighted_cube.glb",
+      "size": [
+        0.48,
+        0.48,
+        0.48
+      ],
+      "color": "#21848a",
+      "category": "Equipment",
+      "solid": false,
+      "description": "A 0.48 m, 8 kg carryable. Reinforced corners protect the teal enamel core.",
+      "editor_placement_physics": {
+        "motion": "dynamic",
+        "mass_kg": 8,
+        "friction": 0.86,
+        "restitution": 0.01,
+        "pickup": true,
+        "shape": {
+          "kind": "cuboid",
+          "half_extents": [
+            0.24,
+            0.24,
+            0.24
+          ]
+        }
+      },
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/weighted_cube.blend"
+      }
+    },
+    {
+      "id": "laboratory:flask",
+      "display_name": "Erlenmeyer flask",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/flask.glb",
+      "size": [
+        0.134,
+        0.205804,
+        0.134
+      ],
+      "color": "#bce6e6",
+      "category": "Glassware",
+      "solid": false,
+      "description": "Breakable 500 mL conical flask with a rolled rim, fill marks and teal batch band.",
+      "editor_placement_physics": {
+        "motion": "dynamic",
+        "mass_kg": 0.24,
+        "friction": 0.58,
+        "restitution": 0.065,
+        "pickup": true,
+        "shape": {
+          "kind": "cylinder",
+          "radius": 0.067,
+          "half_height": 0.103
+        }
+      },
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/flask.blend"
+      }
+    },
+    {
+      "id": "laboratory:beaker",
+      "display_name": "Graduated beaker",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/beaker.glb",
+      "size": [
+        0.122208,
+        0.139064,
+        0.112
+      ],
+      "color": "#bce6e6",
+      "category": "Glassware",
+      "solid": false,
+      "description": "Breakable beaker with a formed lip, white graduations and amber sample.",
+      "editor_placement_physics": {
+        "motion": "dynamic",
+        "mass_kg": 0.21,
+        "friction": 0.58,
+        "restitution": 0.065,
+        "pickup": true,
+        "shape": {
+          "kind": "cylinder",
+          "radius": 0.056,
+          "half_height": 0.069
+        }
+      },
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/beaker.blend"
+      }
+    },
+    {
+      "id": "laboratory:cylinder",
+      "display_name": "Graduated cylinder",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/cylinder.glb",
+      "size": [
+        0.083138,
+        0.31,
+        0.096
+      ],
+      "color": "#bce6e6",
+      "category": "Glassware",
+      "solid": false,
+      "description": "Breakable measuring cylinder with a hexagonal guard foot and 20 divisions.",
+      "editor_placement_physics": {
+        "motion": "dynamic",
+        "mass_kg": 0.175,
+        "friction": 0.58,
+        "restitution": 0.065,
+        "pickup": true,
+        "shape": {
+          "kind": "cylinder",
+          "radius": 0.048,
+          "half_height": 0.155
+        }
+      },
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/cylinder.blend"
+      }
+    },
+    {
+      "id": "laboratory:floor_button",
+      "display_name": "Load plate",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/floor_button.glb",
+      "size": [
+        1.2,
+        0.1025,
+        1.2
+      ],
+      "color": "#dc692e",
+      "category": "Fixtures",
+      "solid": false,
+      "description": "Floor pressure button for a resting weighted cube. Wire its press and release events to lights and doors.",
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/floor_button.blend"
+      }
+    },
+    {
+      "id": "laboratory:indicator",
+      "display_name": "Signal strip",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/indicator.glb",
+      "size": [
+        1,
+        0.026,
+        0.108
+      ],
+      "color": "#a5b5b1",
+      "category": "Fixtures",
+      "solid": false,
+      "description": "One-metre recessed guide with switchable mint lenses. Link it to a trigger or node.",
+      "editor_placement_lights": [
+        {
+          "offset": [
+            0,
+            0.038,
+            0
+          ],
+          "color": [
+            0.3,
+            1,
+            0.74
+          ],
+          "range": 1.2,
+          "intensity": 0.56
+        }
+      ],
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/indicator.blend"
+      }
+    },
+    {
+      "id": "laboratory:chamber_door",
+      "display_name": "Motorized chamber door",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/chamber_door.glb",
+      "size": [
+        2.108,
+        2.404,
+        0.402
+      ],
+      "color": "#a5b5b1",
+      "category": "Architecture",
+      "solid": false,
+      "description": "Sliding 1.80 m chamber portal. Both faces show the lock signal. Leave the right pocket clear.",
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/chamber_door.blend"
+      }
+    },
+    {
+      "id": "laboratory:maintenance_hatch",
+      "display_name": "Flush maintenance hatch",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/maintenance_hatch.glb",
+      "size": [
+        0.8,
+        0.8,
+        0.0695
+      ],
+      "color": "#a5b5b1",
+      "category": "Architecture",
+      "solid": true,
+      "description": "Flush service panel with a recessed ring pull and painted serial.",
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/maintenance_hatch.blend"
+      }
+    },
+    {
+      "id": "laboratory:cassette_housing",
+      "display_name": "Recessed cassette housing",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/cassette_housing.glb",
+      "size": [
+        1.2,
+        0.071,
+        0.6
+      ],
+      "color": "#a5b5b1",
+      "category": "Fixtures",
+      "solid": false,
+      "description": "Fluorescent troffer body with service cover and removable latches. Use the matching light for illumination.",
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/cassette_housing.blend"
+      }
+    },
+    {
+      "id": "laboratory:observation_frame",
+      "display_name": "Observation frame",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/observation_frame.glb",
+      "size": [
+        3.36,
+        1.66,
+        0.336
+      ],
+      "color": "#a5b5b1",
+      "category": "Architecture",
+      "solid": false,
+      "description": "Two-sided reveal for a 3.20 × 1.50 m ribbed glass opening in a 0.20 m wall. Place 0.08 m below the sill.",
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/observation_frame.blend"
+      }
+    },
+    {
+      "id": "laboratory:catwalk",
+      "display_name": "Grate deck · 2 m",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/catwalk.glb",
+      "size": [
+        1.5,
+        0.12,
+        2
+      ],
+      "color": "#a5b5b1",
+      "category": "Architecture",
+      "solid": true,
+      "description": "1.50 m wide modular deck along local Z. Set its base at 0.60 m on the matching brackets for a 0.72 m walk.",
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/catwalk.blend"
+      }
+    },
+    {
+      "id": "laboratory:catwalk_rail",
+      "display_name": "Catwalk rail · 2 m",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/catwalk_rail.glb",
+      "size": [
+        0.122,
+        1.067,
+        2
+      ],
+      "color": "#a5b5b1",
+      "category": "Architecture",
+      "solid": true,
+      "description": "Two-metre safety rail with kick plate. Align its inner posts with the deck edge.",
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/catwalk_rail.blend"
+      }
+    },
+    {
+      "id": "laboratory:catwalk_support",
+      "display_name": "Catwalk support",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/catwalk_support.glb",
+      "size": [
+        1.5,
+        0.6,
+        0.24
+      ],
+      "color": "#a5b5b1",
+      "category": "Architecture",
+      "solid": true,
+      "description": "Cross brace with twin footings. Supports a 1.50 m grate at 0.60 m.",
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/catwalk_support.blend"
+      }
+    },
+    {
+      "id": "laboratory:catwalk_stairs",
+      "display_name": "Catwalk stairs",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/catwalk_stairs.glb",
+      "size": [
+        1.502,
+        0.72,
+        1.2
+      ],
+      "color": "#a5b5b1",
+      "category": "Architecture",
+      "solid": true,
+      "description": "Four 0.18 m rises over a 1.20 m run, climbing toward local −Z. Fits the 0.72 m service deck.",
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/catwalk_stairs.blend"
+      }
+    },
+    {
+      "id": "laboratory:cable_tray",
+      "display_name": "Cable tray · 2 m",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/cable_tray.glb",
+      "size": [
+        2,
+        0.116,
+        0.3
+      ],
+      "color": "#a5b5b1",
+      "category": "Architecture",
+      "solid": false,
+      "description": "Open tray along X. Endpoints at ±1 m. Match the orange feed to the next segment.",
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/cable_tray.blend"
+      }
+    },
+    {
+      "id": "laboratory:cable_bend",
+      "display_name": "Cable tray · elbow",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/cable_bend.glb",
+      "size": [
+        0.6595,
+        0.1345,
+        0.6595
+      ],
+      "color": "#a5b5b1",
+      "category": "Architecture",
+      "solid": false,
+      "description": "Quarter-turn from −X to +Z. Place the junction 0.50 m from either endpoint.",
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/cable_bend.blend"
+      }
+    },
+    {
+      "id": "laboratory:cable_tee",
+      "display_name": "Cable tray · tee",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/cable_tee.glb",
+      "size": [
+        1,
+        0.1345,
+        0.6595
+      ],
+      "color": "#a5b5b1",
+      "category": "Architecture",
+      "solid": false,
+      "description": "Branch from ±X to +Z. Junction centre sits 0.50 m from each end.",
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/cable_tee.blend"
+      }
+    },
+    {
+      "id": "laboratory:conduit_drop",
+      "display_name": "Conduit · 1 m drop",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "prop",
+      "source": "file",
+      "model": "environments/laboratory/props/conduit_drop.glb",
+      "size": [
+        0.3,
+        1,
+        0.3
+      ],
+      "color": "#a5b5b1",
+      "category": "Architecture",
+      "solid": false,
+      "description": "Vertical three-line conduit from a service junction to a labelled termination box.",
+      "authoring": {
+        "tool": "blender",
+        "source": "references/laboratory/source/conduit_drop.blend"
+      }
+    },
+    {
+      "id": "laboratory:tex_panels",
+      "display_name": "Ceramic enamel",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "texture",
+      "source": "file",
+      "model": "environments/laboratory/textures/walls/ceramic.webp",
+      "surface": "wall"
+    },
+    {
+      "id": "laboratory:panels",
+      "display_name": "Off-white ceramic panels",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "material",
+      "source": "definition",
+      "surface": "wall",
+      "texture": "laboratory:tex_panels",
+      "tile_metres": 2,
+      "specular": 0.24,
+      "shine": 0.35,
+      "description": "Square one-metre modules with a shadow joint and recessed corner fasteners."
+    },
+    {
+      "id": "laboratory:tex_floor",
+      "display_name": "Charcoal safety tile",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "texture",
+      "source": "file",
+      "model": "environments/laboratory/textures/floors/tile.webp",
+      "surface": "floor"
+    },
+    {
+      "id": "laboratory:tex_floor_normal",
+      "display_name": "Safety tile relief",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "texture",
+      "source": "file",
+      "model": "environments/laboratory/textures/floors/tile_normal.webp"
+    },
+    {
+      "id": "laboratory:floor",
+      "display_name": "Charcoal non-slip tile",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "material",
+      "source": "definition",
+      "surface": "floor",
+      "texture": "laboratory:tex_floor",
+      "tile_metres": 1,
+      "normal_texture": "laboratory:tex_floor_normal",
+      "normal_strength": 0.68,
+      "specular": 0.25,
+      "shine": 0.38,
+      "description": "Half-metre non-slip floor tiles with diamond grooves and a satin edge."
+    },
+    {
+      "id": "laboratory:cassette",
+      "display_name": "Recessed fluorescent cassette",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "light",
+      "source": "file",
+      "model": "environments/laboratory/textures/lights/diffuser.webp",
+      "description": "Fitted 1.20 × 0.60 m troffer with a milky lens and removable side panel."
+    },
+    {
+      "id": "laboratory:arrow",
+      "display_name": "Route arrow",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "decal",
+      "source": "file",
+      "model": "environments/laboratory/decals/arrow.webp"
+    },
+    {
+      "id": "laboratory:chamber",
+      "display_name": "Chamber 01",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "decal",
+      "source": "file",
+      "model": "environments/laboratory/decals/chamber.webp"
+    },
+    {
+      "id": "laboratory:inspect",
+      "display_name": "Inspection label",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "decal",
+      "source": "file",
+      "model": "environments/laboratory/decals/inspect.webp"
+    },
+    {
+      "id": "laboratory:electric",
+      "display_name": "Electrical hazard",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "decal",
+      "source": "file",
+      "model": "environments/laboratory/decals/electric.webp"
+    },
+    {
+      "id": "laboratory:hazard",
+      "display_name": "Broken glass hazard",
+      "asset_class": "environment",
+      "theme": "laboratory",
+      "asset_type": "decal",
+      "source": "file",
+      "model": "environments/laboratory/decals/hazard.webp"
     }
   ]
 }

@@ -7,8 +7,38 @@ pub(super) const fn panels(kind: BottleKind) -> &'static [Panel] {
         BottleKind::Vodka => &VODKA,
         BottleKind::Wine => &WINE,
         BottleKind::Gin => &GIN,
+        BottleKind::LabGlass => &LAB_GLASS,
     }
 }
+
+// All three vessels use the same small clear-glass debris. Offsets fit the
+// shortest vessel and give the impulse solver separate scatter directions.
+const fn glass_shard(offset: [f32; 3]) -> Panel {
+    Panel {
+        path: "environments/laboratory/props/glass_shard.glb",
+        offset,
+        min: [-0.019_919, 0.0, -0.017_25],
+        max: [0.019_919, 0.008, 0.017_25],
+    }
+}
+
+const LAB_GLASS: [Panel; 5] = [
+    Panel {
+        path: "environments/laboratory/props/glass_base.glb",
+        offset: [0.0; 3],
+        min: [-0.037, 0.0, -0.037],
+        max: [0.037, 0.008, 0.037],
+    },
+    Panel {
+        path: "environments/laboratory/props/glass_rim.glb",
+        offset: [0.0, 0.126, -0.012],
+        min: [-0.024, 0.0, -0.024],
+        max: [0.024, 0.006, 0.024],
+    },
+    glass_shard([0.024, 0.031, 0.0]),
+    glass_shard([-0.018, 0.058, -0.018]),
+    glass_shard([-0.009, 0.084, 0.022]),
+];
 
 const BEER: [Panel; 5] = [
     Panel {

@@ -298,10 +298,20 @@ fn draw_form_fields(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut Ve
             std::borrow::Cow::Borrowed(value.as_str())
         };
         ui::text(v, &label, 126.0, y + 3.0, ui::INK, 43);
+        let cycle = super::wiring::offers_choice(draft.tool, &field.path);
+        if cycle {
+            ui::popup_button(
+                v,
+                hits,
+                [433.0, y, 23.0, 14.0],
+                ">",
+                Action::Author(Command::Cycle(index)),
+            );
+        }
         ui::popup_button(
             v,
             hits,
-            [290.0, y, 166.0, 14.0],
+            [290.0, y, if cycle { 141.0 } else { 166.0 }, 14.0],
             &format!(
                 "{}{display_value}{}",
                 if draft.active == Some(index) {
@@ -353,7 +363,7 @@ fn draw_form_navigation(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mu
 }
 
 fn draw_hub(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
-    ui::text(v, "SPACE AND ENVIRONMENT", 126.0, 50.0, ui::INK, 80);
+    ui::text(v, "SPACE, ENVIRONMENT AND LOGIC", 126.0, 50.0, ui::INK, 80);
     for (index, tool) in [
         Tool::Elevator,
         Tool::Ramp,
@@ -371,6 +381,9 @@ fn draw_hub(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         Tool::AcousticMaterial,
         Tool::Shaft,
         Tool::Light,
+        Tool::Logic,
+        Tool::Connection,
+        Tool::Arrival,
     ]
     .into_iter()
     .enumerate()
@@ -395,9 +408,9 @@ fn draw_hub(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     }
     ui::text(
         v,
-        "Select a room for ceiling or local surface overrides.",
+        "Select a room to edit ceiling or local surfaces.",
         126.0,
-        207.0,
+        221.0,
         ui::INK,
         90,
     );
@@ -582,7 +595,13 @@ fn draw_wall_selection(app: &App, draft: &Draft, v: &mut Vec<Vertex>, hits: &mut
 }
 
 fn form_hint(tool: Tool) -> &'static str {
-    if tool == Tool::Shaft {
+    if tool == Tool::Logic {
+        "Use > for All, Any, Delay, Counter, Latch or Reset. Wire inputs separately."
+    } else if tool == Tool::Connection {
+        "Type or use > to choose. Linked exit flags on page 2. Blank = carry none."
+    } else if tool == Tool::Arrival {
+        "Save the marker, then choose it in the departing map's Wiring sheet."
+    } else if tool == Tool::Shaft {
         "Cuts BOTH floors/ceilings; tall carrier. Add stairs and landings next."
     } else if tool == Tool::Deck {
         "Join flush room floors. Keep barriers until both long edges are protected."

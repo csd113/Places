@@ -1,6 +1,7 @@
 //! One private entity namespace for components, actions and graph validation.
 
 use super::geometry::rect_overlaps_room;
+use crate::engine::entities::logic::{Destination, Input, LogicKind};
 use crate::engine::entities::sequences::{
     MAX_LEVEL_SEQUENCES, MAX_SEQUENCE_ANIMATION_TIMEOUT_S, MAX_SEQUENCE_STEPS, MAX_SEQUENCE_WAIT_S,
     SequenceDef, SequenceStepDef,
@@ -91,6 +92,7 @@ struct EntityFacts<'a> {
     is_light_fixture: bool,
     /// True for an authored timer.
     is_timer: bool,
+    logic: Option<LogicKind>,
     /// True for an authored trigger volume.
     is_volume: bool,
     /// True for an authored spawn point.
@@ -206,6 +208,7 @@ pub(super) fn validate_instance_ids(level: &LevelDef) -> Result<LevelIndex<'_>, 
             "instance",
         )?;
     }
+    validate_logic(level, &mut index, &mut seen, &mut first)?;
     for (i, emitter) in level.sound_emitters.iter().enumerate() {
         validate_instance_id(
             &mut seen,
@@ -324,6 +327,8 @@ pub(super) fn validate_instance_ids(level: &LevelDef) -> Result<LevelIndex<'_>, 
         }
         let mut facts = EntityFacts::of("prop");
         facts.is_door = prop.animated_door.is_some();
+        facts.is_volume =
+            facts.is_door && prop.model == crate::engine::entities::volumes::PRESSURE_PLATE;
         facts.is_prop = true;
         validate_components(&context, &prop.components, &mut facts)?;
         facts.has_animation |= prop.feltling.is_some();
@@ -446,6 +451,105 @@ pub(super) fn validate_instance_ids(level: &LevelDef) -> Result<LevelIndex<'_>, 
         drop(index.entities.insert(id.to_string(), facts));
     }
     Ok(index)
+}
+
+fn validate_logic<'a>(
+    level: &'a LevelDef,
+    index: &mut LevelIndex<'_>,
+    seen: &mut HashSet<&'a str>,
+    first: &mut HashMap<&'a str, String>,
+) -> Result<(), String> {
+    if level.logic_nodes.len() > crate::engine::entities::logic::MAX_LOGIC_NODES
+        || level.arrivals.len() > 128
+    {
+        return Err("A level supports 256 logic nodes and 128 arrivals".into());
+    }
+    let mut delays = 0_usize;
+    for node in &level.logic_nodes {
+        let id = &node.id;
+        validate_instance_id(seen, first, id, "Logic node", "instance")?;
+        if id.trim() != id || id.len() > 64 {
+            return Err("Logic IDs must be unpadded and at most 64 bytes".into());
+        }
+        if let LogicKind::Delay { seconds } = node.kind {
+            delays = delays.saturating_add(1);
+            if !seconds.is_finite() || seconds <= 0.0 || seconds > 3600.0 {
+                return Err(format!(
+                    "Delay '{id}' needs a positive duration up to one hour"
+                ));
+            }
+        }
+        if matches!(node.kind, LogicKind::Counter { threshold: 0 }) {
+            return Err(format!("Counter '{id}' needs a positive threshold"));
+        }
+        if node.bindings.iter().any(|binding| {
+            binding.on != EventKindName::ObjectState
+                || !matches!(binding.key.as_deref(), Some("on" | "off"))
+        }) {
+            return Err(format!(
+                "Logic node '{id}' needs an on or off object-state output"
+            ));
+        }
+        let mut facts = EntityFacts::of("logic node");
+        facts.logic = Some(node.kind);
+        facts.state_names.extend(["a", "b", "active", "count"]);
+        drop(index.entities.insert(id.clone(), facts));
+    }
+    if delays > 0
+        && delays.saturating_add(level.timers.len()) > crate::engine::level::MAX_LEVEL_TIMERS
+    {
+        return Err("Too many timers and delays in this level".into());
+    }
+    let mut markers = HashSet::new();
+    let surfaces = crate::engine::level::LevelSurfaces::new(level);
+    for marker in &level.arrivals {
+        let point = &marker.spawn;
+        if !valid_marker(&marker.id)
+            || !markers.insert(&marker.id)
+            || !point.x.is_finite()
+            || !point.z.is_finite()
+            || !point.yaw_degrees.is_finite()
+            || surfaces.floor_y_at(point.x, point.z).is_none()
+        {
+            return Err(format!(
+                "Arrival '{}' needs a unique ID and a supported floor",
+                marker.id
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn valid_marker(id: &str) -> bool {
+    id.len() <= 64 && crate::engine::assets::is_valid_asset_id(id)
+}
+
+fn validate_destination(index: &LevelIndex<'_>, destination: &Destination) -> Result<(), String> {
+    if !index.transitions.contains(destination.id()) {
+        return Err(format!(
+            "Undeclared level transition '{}'",
+            destination.id()
+        ));
+    }
+    if let Destination::Marker {
+        id: _,
+        marker,
+        flags,
+    } = destination
+    {
+        if !valid_marker(marker) || flags.len() > 32 {
+            return Err("Choose a valid arrival marker and at most 32 flags".into());
+        }
+        let mut seen = HashSet::new();
+        for flag in flags {
+            if !seen.insert(flag)
+                || index.entities.get(flag).and_then(|facts| facts.logic) != Some(LogicKind::Latch)
+            {
+                return Err(format!("Carried flag '{flag}' must name a distinct latch"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Validates one authored id and records it for duplicate detection.
@@ -1074,6 +1178,13 @@ fn authored_bindings(level: &LevelDef) -> Vec<AuthoredBindings<'_>> {
             });
         }
     }
+    for node in &level.logic_nodes {
+        records.push(AuthoredBindings {
+            id: node.id.clone(),
+            label: format!("Logic node `{}`", node.id),
+            bindings: &node.bindings,
+        });
+    }
     for (i, timer) in level.timers.iter().enumerate() {
         if timer.bindings.is_empty() {
             continue;
@@ -1183,7 +1294,7 @@ fn validate_entity_bindings(
             ));
         }
         match binding.on {
-            EventKindName::EnterVolume | EventKindName::ExitVolume => {
+            EventKindName::EnterVolume | EventKindName::ExitVolume | EventKindName::DwellVolume => {
                 if !facts.is_volume {
                     return Err(format!(
                         "{binding_context} listens for `{}`, but {context} is not an \
@@ -1367,8 +1478,18 @@ fn validate_action(
             crate::engine::scripting::validate_handler(handler)?;
         }
         ActionDef::ChangeLevel { level } => {
-            if !index.transitions.contains(level.as_str()) {
-                return Err(format!("Undeclared level transition '{level}'"));
+            validate_destination(index, level)?;
+        }
+        ActionDef::Signal { target, input } => {
+            let kind = index
+                .entities
+                .get(target)
+                .and_then(|facts| facts.logic)
+                .ok_or_else(|| format!("Unknown logic node '{target}'"))?;
+            if matches!(input, Input::BOn | Input::BOff)
+                && !matches!(kind, LogicKind::All | LogicKind::Any)
+            {
+                return Err(format!("Only All and Any have a B input ('{target}')"));
             }
         }
         ActionDef::ShowMessage { title, lines } => {
@@ -1775,7 +1896,12 @@ fn validate_action(
                 implicit,
                 index,
                 &requirement,
-                |facts| facts.state_names.contains(state_name) || facts.is_timer || facts.is_volume,
+                |facts| {
+                    facts.logic.is_none()
+                        && (facts.state_names.contains(state_name)
+                            || facts.is_timer
+                            || facts.is_volume)
+                },
             )?;
         }
         ActionDef::ToggleLabel { target } => check_action_target(
@@ -2837,7 +2963,7 @@ fn validate_volume_filter(
             && !level_index
                 .entities
                 .get(instance)
-                .is_some_and(|facts| !facts.is_timer && !facts.is_volume)
+                .is_some_and(|facts| !facts.is_timer && !facts.is_volume && facts.logic.is_none())
         {
             return Err(format!(
                 "{context} filter entity `{instance}` must name a placed entity with a world position or an authored named spawn"
@@ -2941,6 +3067,14 @@ pub(super) fn validate_volumes(level: &LevelDef, index: &LevelIndex<'_>) -> Resu
     for (i, volume) in level.volumes.iter().enumerate() {
         let context = format!("Trigger volume {i} (`{}`)", volume.instance_id(i));
         validate_volume_filter(&context, level, &volume.filter, index)?;
+        if volume
+            .dwell_seconds
+            .is_some_and(|s| !s.is_finite() || s <= 0.0 || s > 3600.0)
+        {
+            return Err(format!(
+                "{context} dwell must be positive and at most one hour"
+            ));
+        }
         if !volume.x.is_finite()
             || !volume.z.is_finite()
             || !volume.width.is_finite()

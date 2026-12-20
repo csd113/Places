@@ -384,7 +384,7 @@ pub(in crate::editor) fn unique_id(raw: &Value, prefix: &str) -> Result<String, 
     Err("No free editor identity remains".into())
 }
 
-pub(super) fn pin_gameplay_ids(raw: &mut Value, level: &LevelDef) -> Result<(), String> {
+pub(in crate::editor) fn pin_gameplay_ids(raw: &mut Value, level: &LevelDef) -> Result<(), String> {
     pin_light_ids(raw, level)?;
     pin_trigger_ids(raw, level)
 }

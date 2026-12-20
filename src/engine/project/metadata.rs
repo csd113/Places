@@ -132,11 +132,12 @@ pub fn validate_drafts(raw: &Value) -> Result<(), String> {
                         binding.on,
                         crate::engine::level::EventKindName::EnterVolume
                             | crate::engine::level::EventKindName::ExitVolume
+                            | crate::engine::level::EventKindName::DwellVolume
                     )
                     || !binding.actions.is_empty()
                 {
                     return Err(format!(
-                        "volumes[{index}].editor_trigger_policy: pending trigger policy requires enter/exit, a nonnegative finite cooldown and no actions"
+                        "volumes[{index}].editor_trigger_policy: pending trigger policy requires enter/exit/dwell, a nonnegative finite cooldown and no actions"
                     ));
                 }
             }

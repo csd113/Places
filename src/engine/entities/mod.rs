@@ -48,6 +48,7 @@ mod health;
 pub(crate) mod horde;
 pub mod id;
 mod light_power;
+pub mod logic;
 mod shared_lights;
 pub(crate) use shared_lights::{SharedLight, SharedLighting};
 pub mod npc_pistol;
@@ -157,6 +158,7 @@ pub struct LightResponseObservation<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LevelTransition {
     Script(String),
+    Linked(logic::LinkedArrival),
     Elevator(crate::engine::elevator::LevelDeparture),
 }
 
@@ -165,6 +167,7 @@ impl LevelTransition {
     pub fn level(&self) -> &str {
         match self {
             Self::Script(level) => level,
+            Self::Linked(arrival) => &arrival.level,
             Self::Elevator(departure) => &departure.level,
         }
     }
@@ -554,6 +557,7 @@ pub struct EntityWorld {
     // None means the writable route-state accessor invalidated the handoff.
     entity_frame_time: Option<f32>,
     timers: Timers,
+    logic: std::collections::BTreeMap<EntityHandle, logic::LogicKind>,
     sequences: Sequences,
     sequence_runs: Vec<SequenceRuntime>,
     /// Monotonic identity separates a replacement from its in-flight predecessor.
@@ -743,6 +747,7 @@ impl EntityWorld {
             entity_frames: Vec::new(),
             entity_frame_time: None,
             timers: Timers::new(),
+            logic: std::collections::BTreeMap::new(),
             sequences: Sequences::new(),
             sequence_runs: Vec::new(),
             next_sequence_revision: 1,
@@ -932,7 +937,7 @@ impl EntityWorld {
         self.resolve_ai();
         self.resolve_routes(level);
         self.resolve_ragdoll_ownership();
-        self.trigger_index = volumes::TriggerIndex::build(&self.components.volumes);
+        self.trigger_index = volumes::TriggerIndex::build(&self.components.volumes, level);
         self.authored_states = self
             .components
             .states
@@ -1282,6 +1287,9 @@ impl EntityWorld {
                     .insert(handle, Collider { size, solid: true });
             }
             self.apply_component_defs(handle, id, &prop.components, Some(AudioBus::Prop));
+            if let Some(plate) = volumes::pressure_plate(prop, base_y) {
+                drop(self.components.volumes.insert(handle, plate));
+            }
             if crate::engine::level::zombie_horde::enabled(level)
                 && let Some(reward) = prop.horde_reward
             {
@@ -1442,6 +1450,8 @@ impl EntityWorld {
                     item_receipt: def.item_receipt,
                     occupants: Vec::new(),
                     visits: volumes::VisitSet::new(&def.bindings),
+                    dwell: volumes::Dwell::new(def),
+                    shared_players: volumes::shared_players(def),
                 },
             );
             self.resolve_bindings_for(handle, &def.bindings);
@@ -1519,6 +1529,7 @@ impl EntityWorld {
     }
 
     fn resolve_timers(&mut self, level: &LevelDef) {
+        self.resolve_logic(level);
         for def in &level.timers {
             let id = def.id.trim();
             if id.is_empty() || self.names.contains(id) {
@@ -3099,13 +3110,17 @@ impl EntityWorld {
             }
             ActionDef::ResumeCheckpoint => self.commands.push(WorldCommand::ResumeCheckpoint),
             ActionDef::ChangeLevel { level } => {
-                if self.permits_transition(level)
-                    && Self::queue_level_transition(
-                        &mut self.commands,
-                        LevelTransition::Script(level.clone()),
-                    )
+                if let Some(request) = self.destination(level)
+                    && Self::queue_level_transition(&mut self.commands, request)
                 {
                     report.actions_run = report.actions_run.saturating_add(1);
+                }
+            }
+            ActionDef::Signal { target, input } => {
+                if self.signal(target, *input, actor, depth.saturating_add(1)) {
+                    report.actions_run = report.actions_run.saturating_add(1);
+                } else {
+                    report.missing_targets = report.missing_targets.saturating_add(1);
                 }
             }
             ActionDef::Blood { emission } => {
@@ -4129,6 +4144,9 @@ impl EntityWorld {
             let Some(handle) = self.handle_of(&id) else {
                 continue;
             };
+            if self.finish_delay(handle) {
+                continue;
+            }
             let _event_queued = if repeat {
                 self.emit_depth(EventKind::Timer, handle, &id, None, 1)
             } else {

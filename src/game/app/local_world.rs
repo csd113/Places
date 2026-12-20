@@ -659,6 +659,10 @@ impl FrameLoop<'_> {
         {
             return;
         }
+        if !self.game.entities().accepts_latches(scene.latches()) {
+            self.local_gameplay_error("The host sent latch state for a different map".into());
+            return;
+        }
         let local_travel_lift = self.game.guest_travel_lift().map(str::to_owned);
         if let Err(error) = self.game.entities_mut().restore_remote_mechanisms(
             scene.doors(),
@@ -670,6 +674,9 @@ impl FrameLoop<'_> {
             return;
         }
 
+        self.game
+            .entities_mut()
+            .restore_replica_latches(scene.latches());
         let previous = self.multiplayer.remote_scene.take();
         let (mut spawned, mut descriptors) = if let Some(mut old) = previous {
             if old.member == member && old.epoch == epoch {

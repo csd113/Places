@@ -870,6 +870,7 @@ struct FrameLoop<'a> {
     multiplayer: game::multiplayer::LocalMultiplayer,
     load_intent: Option<LoadIntent>,
     elevator_arrival: Option<super::elevator_transport::Arrival>,
+    linked_arrival: Option<crate::engine::entities::logic::LinkedArrival>,
     elevator_cargo: elevator_cargo::Ledger,
     pending_commit: Option<PendingCommit>,
     /// Active-world ownership is independent of the worker's bounded LRU.
@@ -1706,7 +1707,13 @@ impl FrameLoop<'_> {
             let problem = source.err().unwrap_or_else(|| {
                 format!("Transition destination '{level}' is unavailable in this package")
             });
-            self.elevator_notice(&problem);
+            if matches!(transition, LevelTransition::Elevator(_)) {
+                self.elevator_notice(&problem);
+            } else {
+                self.subtitles
+                    .push("EXIT UNAVAILABLE".into(), std::slice::from_ref(&problem));
+                logging::warn(problem);
+            }
             return false;
         };
         match self.game.transition_elevator_arrival(transition) {
@@ -1721,6 +1728,9 @@ impl FrameLoop<'_> {
         self.shared_before_departure();
         let accepted = self.try_request_load(destination, LoadIntent::Play);
         if accepted {
+            if let LevelTransition::Linked(arrival) = transition {
+                self.linked_arrival = Some(arrival.clone());
+            }
             self.begin_local_travel(level, false);
         }
         accepted
@@ -4348,6 +4358,7 @@ impl FrameLoop<'_> {
         self.elevator_cargo = elevator_cargo::Ledger::default();
         self.renderer.end_transition();
         self.elevator_arrival = None;
+        self.linked_arrival = None;
         self.retry_source = None;
         self.startup = StartupPhase::Preparing;
         self.track_retired_world();
@@ -4509,6 +4520,7 @@ impl FrameLoop<'_> {
 
     /// Returns whether the loader accepted the request or reused a preparation.
     fn try_request_load(&mut self, source: loading::Source, intent: LoadIntent) -> bool {
+        self.linked_arrival = None;
         self.checkpoints.request = None;
         self.checkpoints.pending = None;
         self.checkpoints.last_requested = None;
@@ -4548,6 +4560,7 @@ impl FrameLoop<'_> {
             Ok(visit) => visit,
             Err(problem) => {
                 self.elevator_arrival = None;
+                self.linked_arrival = None;
                 self.game.entities_mut().recover_elevators();
                 self.elevator_notice(&problem);
                 return false;
@@ -4611,6 +4624,7 @@ impl FrameLoop<'_> {
         self.checkpoints.resume = None;
         self.renderer.end_transition();
         self.elevator_arrival = None;
+        self.linked_arrival = None;
         self.game.entities_mut().recover_elevators();
         self.ui_state.set_status(error, true);
         // Reveal the recovery screen when startup has no request to wait for.
@@ -4695,6 +4709,7 @@ impl FrameLoop<'_> {
             && self.multiplayer.active_temporary().is_none()
             && self.multiplayer.presence.travel != Some(id)
             && self.elevator_arrival.is_none()
+            && self.linked_arrival.is_none()
             && error.can_retry_after_unload())
         .then(|| self.load_source.clone())
         .flatten();
@@ -4744,6 +4759,7 @@ impl FrameLoop<'_> {
         self.multiplayer.world.pending_layout = None;
         self.renderer.end_transition();
         self.elevator_arrival = None;
+        self.linked_arrival = None;
         self.game.entities_mut().recover_elevators();
         self.loader.cancel();
         self.trace
@@ -5034,6 +5050,7 @@ impl FrameLoop<'_> {
         let interrupted_play = self.renderer.transition_frozen();
         self.renderer.end_transition();
         self.elevator_arrival = None;
+        self.linked_arrival = None;
         self.game.entities_mut().recover_elevators();
         if let (Some(actions), Some(source)) = (&self.actions, &self.load_source)
             && let Err(notify_error) = actions.notify(&format!("failed:{}", source.level_id()))
@@ -5076,10 +5093,7 @@ impl FrameLoop<'_> {
             self.ui_state.clear_status();
             self.subtitles.push(
                 "LOAD FAILED".into(),
-                &[
-                    "The previous level was kept. Try the elevator again.".into(),
-                    error.into(),
-                ],
+                &["The previous level is still active.".into(), error.into()],
             );
         }
         crate::engine::logging::warn(format!("Could not load map: {error}"));
@@ -5222,6 +5236,7 @@ impl FrameLoop<'_> {
         &self,
         fields: &mut serde_json::Map<String, serde_json::Value>,
     ) {
+        drop(fields.insert("logic".into(), self.game.entities().logic_readout().into()));
         self.trace_character_preferences(fields);
         self.trace_cinematic_camera(fields);
         self.trace_map_ownership(fields);
@@ -5476,6 +5491,7 @@ impl FrameLoop<'_> {
         }
         self.console_runtime.adopt_world_reset_counters(self.game);
         self.elevator_arrival = None;
+        self.linked_arrival = None;
     }
     fn install_checkpoint_presentation(
         &mut self,
@@ -5624,6 +5640,12 @@ impl FrameLoop<'_> {
             install_timer.step("dynamic-content");
             *self.spawn_pos = game::spawn_position(&loaded.level);
             *self.spawn_yaw = loaded.level.spawn.yaw_degrees.to_radians();
+            if self.linked_arrival.is_some()
+                && let Some(candidate) = &resumed
+            {
+                *self.spawn_pos = candidate.spawn_position();
+                *self.spawn_yaw = candidate.player_yaw;
+            }
             self.install_resumed_game(resumed, collision, transport.as_deref());
             self.sync_mechanisms();
             if let Some(binding) = campaign {
@@ -6849,6 +6871,7 @@ fn run_player(
         multiplayer: game::multiplayer::LocalMultiplayer::new(),
         load_intent: None,
         elevator_arrival: None,
+        linked_arrival: None,
         elevator_cargo: elevator_cargo::Ledger::default(),
         pending_commit: None,
         displayed_lease: None,

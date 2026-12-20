@@ -361,6 +361,9 @@ impl AnimatedDoor {
 #[must_use]
 pub fn preset(model: &str) -> Option<serde_json::Value> {
     let source = match model {
+        "laboratory:chamber_door" => {
+            include_str!("../../../assets/environments/laboratory/props/chamber_door.json")
+        }
         "core:hollow_metal_exit_door_single" => {
             include_str!("../../../assets/shared/doors/hollow_metal_exit_door_single.json")
         }

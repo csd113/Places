@@ -1112,7 +1112,9 @@ impl App {
         }
         self.add_object(ObjectKind::Prop, Some(id))?;
         if crate::engine::animated_door::preset(id).is_some() {
-            self.status = if id == "mall:security_shutter" {
+            self.status = if id == "laboratory:chamber_door" {
+                "Chamber door placed. Wire Open and Close to its ID. Leave 1.8 m for the right pocket."
+            } else if id == "mall:security_shutter" {
                 "Placed interactive security shutter. Fit its full frame and leave the overhead housing clear."
             } else {
                 "Placed interactive exit door. Fit its 160 mm host opening; inspect Details and Test."

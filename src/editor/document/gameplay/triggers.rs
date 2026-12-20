@@ -44,25 +44,7 @@ impl Document {
             return Err("Select a trigger".into());
         }
         let mut raw = self.raw().clone();
-        if let Some(target) = action.get("level").and_then(Value::as_str)
-            && action.get("action").and_then(Value::as_str) == Some("change_level")
-        {
-            let _target = self.manifest().level(Some(target))?;
-            let destination = target.to_string();
-            let transitions = raw
-                .as_object_mut()
-                .ok_or("Invalid level")?
-                .entry("transitions")
-                .or_insert_with(|| json!([]))
-                .as_array_mut()
-                .ok_or("Invalid transitions")?;
-            if !transitions
-                .iter()
-                .any(|value| value.as_str() == Some(destination.as_str()))
-            {
-                transitions.push(json!(destination));
-            }
-        }
+        self.declare_transition(&mut raw, &action)?;
         let binding = binding_mut(&mut raw, id)?;
         binding
             .entry("actions")

@@ -20,6 +20,8 @@ use crate::game::presentation::EffectivePresentation;
 use crate::game::settings::Settings;
 use crate::game::{AppState, Game};
 
+pub(super) const LOGIC_ROWS: usize = 13;
+
 const LIMITATIONS: &str = "Quick test: approximate lighting. Cross-level travel, saved checkpoints, player forms, NPC ragdolls, mannequin pin games, actor carry/use assemblies require a final package test.";
 
 pub(super) struct MessageView<'a> {
@@ -47,6 +49,7 @@ pub(super) struct Session {
     interactions: u64,
     world_reset: u64,
     spawn_pitch: f32,
+    logic_page: Option<usize>,
     seen_diagnostics: usize,
     audio_stats: crate::engine::audio::AudioStats,
     audio: crate::game::audio::WorldAudio,
@@ -154,6 +157,7 @@ impl Session {
             interactions: 0,
             world_reset: 0,
             spawn_pitch,
+            logic_page: (!level.logic_nodes.is_empty()).then_some(0),
             seen_diagnostics: 0,
             audio_stats: audio.stats(),
             audio: prepared.audio,
@@ -191,6 +195,26 @@ impl Session {
         Ok(())
     }
 
+    pub(super) fn logic_page(&self) -> Option<(usize, Vec<String>)> {
+        Some((self.logic_page?, self.game.entities().logic_readout()))
+    }
+
+    fn logic_key(&mut self, key: Option<Keycode>) -> bool {
+        match key {
+            Some(Keycode::F2) => self.logic_page = self.logic_page.is_none().then_some(0),
+            Some(Keycode::PageUp) if self.logic_page.is_some() => {
+                self.logic_page = self.logic_page.map(|p| p.saturating_sub(1));
+            }
+            Some(Keycode::PageDown) if self.logic_page.is_some() => {
+                let last =
+                    self.game.entities().logic_readout().len().saturating_sub(1) / LOGIC_ROWS;
+                self.logic_page = self.logic_page.map(|p| p.saturating_add(1).min(last));
+            }
+            _ => return false,
+        }
+        true
+    }
+
     pub fn event(&mut self, event: &Event) {
         if self.observe_tool_event(event) {
             return;
@@ -221,6 +245,9 @@ impl Session {
             return;
         }
 
+        if self.logic_key(crate::game::input::pressed_key(event)) {
+            return;
+        }
         if crate::game::input::pressed_key(event) == Some(Keycode::F1) {
             self.speech.subtitles.guidance_requested = Some(());
             return;
@@ -672,6 +699,7 @@ impl Session {
         })).collect();
         let hearing = serde_json::json!({"time":self.game.entities().sim_time(),"stimuli":stimuli,"agents":agents});
         let mut snapshot = serde_json::json!({
+            "logic": self.game.entities().logic_readout(),
             "hearing": hearing,
             "player_model": self.player_model.snapshot(),
             "tools": self.game.tool_snapshot(),

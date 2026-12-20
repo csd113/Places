@@ -76,6 +76,29 @@ named parts and the common embedded atlas. The parts' references recover the
 same individual model inputs used in source, so existing motion, placement,
 selection, collision and dependency identities are unchanged by storage.
 
+### Laboratory assets
+
+The [Laboratory catalog](../assets/catalog.json) resolves `laboratory:` IDs
+under [the environment folder](../assets/environments/laboratory/). Editable
+[Blender sources](../assets/references/laboratory/source/) match the GLB
+filenames. Each prop uses a 256 × 256 embedded WebP colour atlas. The ceramic
+panels, floor, floor normal, diffuser and decals are lossless WebP files.
+The cassette uses the fixture profile and a matching housing. The observation
+frame surrounds the existing solid ribbed glass opening.
+
+The [stock collision boxes](../src/engine/props/model_collision.rs) leave
+clear space below the bench top and between the cart uprights. Individual
+stair treads provide walkable tops. The flask, beaker and graduated cylinder use
+the [glass impact rules](../src/engine/physics/world/prop_fracture.rs)
+and share rim, base and shard models. A gentle set-down leaves the body intact.
+
+The floor button uses a fixed load-bearing box and an animated plunger.
+A released weighted cube must settle with its centre over the sensing area.
+The fixed box keeps the resting cube asleep while the plunger moves. The first
+qualifying cube emits `enter_volume` and removal of the last emits
+`exit_volume`. The preset uses these edges to animate itself. Authors can
+also target ordinary door and light actions on the same edges.
+
 ## Loading a place
 
 [`LevelManager`](../src/engine/loader/manager.rs) discovers compiled packages in
@@ -193,6 +216,30 @@ prepares renderer-neutral geometry, material state, camera data and atmosphere.
 `Renderer` type the rest of the engine names, and
 [`src/engine/render/wgpu/`](../src/engine/render/wgpu/) owns the GPU backend.
 Game code talks to the facade, never to wgpu directly.
+
+### Trigger occupancy and logic
+
+[Volumes](../src/engine/entities/volumes.rs) look up swept player, item and
+entity paths in one spatial index. The `carryable` filter checks the authored
+pickup policy. The `npc` filter follows live AI and native creature handles.
+A `dwell_volume` event fires once per continuous visit after `dwell_seconds`
+of simulation time (default 1, maximum 3600). Per-actor visits time each
+occupant independently. Aggregate visits last from the first entry to the
+last exit. A binding's `once` and cooldown rules still apply.
+
+Optional `logic_nodes` use the existing entity namespace, object state, timer
+clock and bounded event queue. A `signal` action names a node and an
+`input`. The [node evaluator](../src/engine/entities/logic.rs) emits
+`object_state` with key `on` or `off` when the output changes. Reset nodes
+also emit a new `on` pulse for each positive input. A map can have 256 nodes.
+Delays share the 256 timer slots. See the [editor wiring guide](EDITOR.md#logic-and-linked-exits)
+for the input rules.
+
+An optional `arrivals` list holds up to 128 unique marker IDs with floor X/Z
+and yaw in degrees. The `level` of a `change_level` action accepts either the
+existing map ID string or an object with `id`, `marker` and optional `flags`.
+Only the named latch values travel, with at most 32 distinct IDs per exit.
+The [game checks the receiving member](GAME.md#named-arrivals) before commit.
 
 ### Arched passage shading
 

@@ -462,6 +462,8 @@ pub struct TriggerVolume {
     /// Eligible actors inside at the last update, bounded by the item limit.
     pub(crate) occupants: Vec<super::volumes::VolumeOccupant>,
     pub(super) visits: super::volumes::VisitSet,
+    pub(super) dwell: Option<super::volumes::Dwell>,
+    pub(super) shared_players: bool,
 }
 
 impl TriggerVolume {
