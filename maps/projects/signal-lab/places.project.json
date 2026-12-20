@@ -1,5 +1,5 @@
 {
-  "package_version": "1.0.1",
+  "package_version": "1.0.2",
   "schema": "places-project",
   "project_format": 1,
   "id": "room_1797751713635",
@@ -10,13 +10,13 @@
       "id": "room_1797751713635",
       "source": "levels/room_1797751713635.json",
       "display_name": "Signal Lab",
-      "thumbnail": "thumbnails/7a6a2cf4ad79431e089f2f0fce73fbdb3e769ac9b7a41ec1be48e4b251bea794.png"
+      "thumbnail": "thumbnails/f0a32aa0164883516728eaeb4f889f0761f07949c974dc5933e0a3d2d47977df.png"
     },
     {
       "id": "receiving",
       "source": "levels/receiving.json",
       "display_name": "Receiving",
-      "thumbnail": "thumbnails/f66fa0cb6be1d1899021bffed113a109ccc24a7d97cf2e611b3cd4ec533d61be.png"
+      "thumbnail": "thumbnails/bec5065eda3654091e5179cfa80f4ef551cea4decb8f2ac0dac9c5671e50314d.png"
     }
   ]
 }

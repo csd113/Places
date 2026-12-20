@@ -162,8 +162,9 @@ the application state machine. The engine owns scene validation, collision,
 navigation, entity components and rendering. Its
 [event dispatcher](ENGINE.md#runtime-systems) tracks the source of deferred
 interactions for player and editor feedback.
-[Laboratory props](ENGINE.md#laboratory-assets) share the ordinary model,
-fracture, animated door and light systems. The editor saves
+The [Laboratory kit](EDITOR.md#laboratory-kit) uses the engine's shared
+[prop physics, load plate and light controls](ENGINE.md#laboratory-assets)
+for the calibration weight, sliding door and signal rails. The editor saves
 [logic connections](EDITOR.md#logic-and-linked-exits) as event bindings.
 The [engine](ENGINE.md#trigger-occupancy-and-logic) evaluates those bindings.
 The game checks [named arrivals](GAME.md#named-arrivals) before installing a
