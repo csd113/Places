@@ -1,6 +1,7 @@
 """Pure source checks for authored physical asset parameters."""
 import math
 import re
+import struct
 from typing import List
 
 
@@ -11,6 +12,17 @@ def _bounded_physical_number(value: object, low: float, high: float) -> bool:
 
 def _is_reset_group(value: object) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value) is not None
+
+
+def _shape_at_f32_precision(value):
+    """Round bounded ShapeDef coordinates as the Rust loader does before comparison."""
+    if isinstance(value, dict):
+        return {key: _shape_at_f32_precision(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_shape_at_f32_precision(item) for item in value]
+    if isinstance(value, (int, float)):
+        return struct.unpack("f", struct.pack("f", value))[0]
+    return value
 
 
 def _validate_physics_shape(shape: object, where: str, scale: float, compound: bool = True) -> List[str]:
@@ -42,6 +54,8 @@ def _validate_physics_shape(shape: object, where: str, scale: float, compound: b
                 or not all(_bounded_physical_number(value, -100.0, 100.0) and
                 _bounded_physical_number(value * scale, -100.0, 100.0) for value in point) for point in points)):
             return [f"{where}: hull requires 4..96 finite points within +/-100 local/scaled metres"]
+        # Distinct JSON coordinates can collapse to a plane in the engine.
+        points = _shape_at_f32_precision(points)
         extents = [max(point[axis] for point in points) - min(point[axis] for point in points) for axis in range(3)]
         if not all(_bounded_physical_number(extent, 0.001, 100.0) and
                 _bounded_physical_number(extent * scale, 0.001, 100.0) for extent in extents):
@@ -67,11 +81,34 @@ def _validate_physics_shape(shape: object, where: str, scale: float, compound: b
     return []
 
 
+def validate_pickup_shape(fit: object, profile: dict, where: str) -> List[str]:
+    """Mirror PickupShapeFit and PreviousPickupShape::matches on a validated profile."""
+    if not isinstance(fit, dict) or "fitted" not in fit or fit.keys() - {"previous", "fitted"}:
+        return [f"{where}: pickup_shape requires fitted and accepts only an optional previous shape"]
+    if profile.get("motion") != "dynamic" or profile.get("pickup") is not True:
+        return [f"{where}: pickup_shape requires a dynamic pickup profile"]
+
+    # An omitted previous shape means the old model-bounds cuboid, never a wildcard.
+    previous = fit.get("previous")
+    fitted = fit["fitted"]
+    errors = _validate_physics_shape(fitted, f"{where} pickup_shape.fitted", 1.0)
+    if previous is not None:
+        errors.extend(_validate_physics_shape(previous, f"{where} pickup_shape.previous", 1.0))
+    if errors:
+        return errors
+    old = _shape_at_f32_precision(previous)
+    if old != _shape_at_f32_precision(profile.get("shape")):
+        return [f"{where}: pickup_shape.previous does not match the pickup profile"]
+    if old == _shape_at_f32_precision(fitted):
+        return [f"{where}: pickup_shape.fitted must differ from the previous shape"]
+    return []
+
+
 def validate_physics_profile(profile: object, where: str, scale: float = 1.0) -> List[str]:
     """Mirror the strict PhysicsDef/ShapeDef authoring contract in Rust."""
     errors = []
     allowed = {"motion", "shape", "mass_kg", "friction", "restitution",
-               "linear_damping", "angular_damping", "pickup", "reset_group", "water"}
+               "linear_damping", "angular_damping", "pickup", "npc_only_movement", "reset_group", "water"}
     if not isinstance(profile, dict) or set(profile) - allowed:
         return [f"{where}: invalid physics object or unknown fields"]
     if not _bounded_physical_number(scale, 0.001, 100.0):
@@ -79,9 +116,10 @@ def validate_physics_profile(profile: object, where: str, scale: float = 1.0) ->
     motion = profile.get("motion", "fixed")
     if motion not in ("fixed", "dynamic", "kinematic"):
         errors.append(f"{where}: invalid physics motion")
-    pickup = profile.get("pickup", False)
-    if not isinstance(pickup, bool) or (pickup and motion != "dynamic"):
-        errors.append(f"{where}: physics pickup requires dynamic motion and a boolean")
+    for field in ("pickup", "npc_only_movement"):
+        enabled = profile.get(field, False)
+        if not isinstance(enabled, bool) or (enabled and motion != "dynamic"):
+            errors.append(f"{where}: physics {field} requires dynamic motion and a boolean")
     group = profile.get("reset_group")
     if group is not None and (not _is_reset_group(group) or motion not in ("dynamic", "kinematic")):
         errors.append(f"{where}: reset_group requires movable motion and an ASCII 1..64 identifier")

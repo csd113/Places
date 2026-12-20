@@ -57,7 +57,7 @@ PACKAGE_ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 if PACKAGE_ROOT not in sys.path:
     sys.path.insert(0, PACKAGE_ROOT)
 from assets.inspection.physics import (
-    _bounded_physical_number, _is_reset_group, _validate_physics_shape, validate_physics_profile,
+    _bounded_physical_number, _is_reset_group, validate_physics_profile, validate_pickup_shape,
 )
 
 ASSET_ROOT = os.path.join(PACKAGE_ROOT, "assets")
@@ -291,14 +291,28 @@ def validate_gameplay_document(gameplay: object, catalog: dict) -> List[str]:
         if entry is None:
             errors.append(f"{where}: unknown catalog id")
             continue
-        if (not isinstance(override, dict) or set(override) - {"physics", "ground_friction"}
-                or not any(override.get(field) is not None for field in ("physics", "ground_friction"))):
+        if (not isinstance(override, dict) or override.keys() - {"physics", "pickup_shape", "ground_friction"}
+                or all(value is None for value in override.values())):
             errors.append(f"{where}: empty physical override or unknown fields")
             continue
-        if override.get("physics") is not None:
+        profile = override.get("physics")
+        fit = override.get("pickup_shape")
+        if profile is not None or fit is not None:
             if entry.get("asset_type") not in PLACEABLE_TYPES:
                 errors.append(f"{where}: physics requires a prop or entity")
-            errors.extend(validate_physics_profile(override["physics"], where))
+            # Gameplay replaces the entire catalog profile. Only null/absent
+            # profiles fall back, first to catalog physics, then editor defaults.
+            if profile is None:
+                profile = entry.get("physics")
+            if profile is None:
+                profile = entry.get("editor_placement_physics")
+            if profile is None:
+                errors.append(f"{where}: no pickup profile to fit")
+            else:
+                profile_errors = validate_physics_profile(profile, where)
+                errors.extend(profile_errors)
+                if fit is not None and not profile_errors:
+                    errors.extend(validate_pickup_shape(fit, profile, where))
         if override.get("ground_friction") is not None:
             if entry.get("asset_type") != "material" or entry.get("source", "definition") != "definition":
                 errors.append(f"{where}: ground_friction requires a material definition")
@@ -594,11 +608,11 @@ def validate_catalog(catalog: dict, asset_root: str = ASSET_ROOT) -> Tuple[List[
                 f"(known: {', '.join(sorted(KNOWN_TYPES))})"
             )
 
-        placement_physics = entry.get("editor_placement_physics")
-        if placement_physics is not None:
-            if asset_type not in PLACEABLE_TYPES:
-                errors.append(f"{where}: editor_placement_physics requires a prop or entity asset")
-            errors.extend(validate_physics_profile(placement_physics, f"{where} editor_placement_physics"))
+        for field in ("physics", "editor_placement_physics"):
+            if entry.get(field) is not None:
+                if asset_type not in PLACEABLE_TYPES:
+                    errors.append(f"{where}: {field} requires a prop or entity asset")
+                errors.extend(validate_physics_profile(entry[field], f"{where} {field}"))
 
         theme = entry.get("theme")
         if theme is not None:
@@ -1514,6 +1528,129 @@ def wall_touches_any_room(level: dict, wall: dict, epsilon: float = 0.05) -> boo
         if x0 <= rx + rw and rx <= x1 and z0 <= rz + rd and rz <= z1:
             return True
     return False
+
+
+def _landing_bounds(rect: dict, lift: dict) -> tuple[int, int, int, int] | None:
+    """Panel or room edges along and behind the landing, in local millimetres."""
+    if (not isinstance(rect, dict)
+            or not all(_bounded_physical_number(rect.get(k), -100_000, 100_000)
+                       for k in ("x", "z", "width", "depth"))
+            or rect["width"] <= 0 or rect["depth"] <= 0):
+        return None
+    x, z = rect["x"] - lift["x"], rect["z"] - lift["z"]
+    left, right, front, back = x, x + rect["width"], z, z + rect["depth"]
+    yaw = lift.get("rotation_degrees", 0) % 360
+    if yaw in (90, 270):
+        left, right, front, back = front, back, left, right
+    # Opening offsets run from the minimum corner even on the opposite face.
+    if yaw in (180, 270):
+        front, back = -back, -front
+    return round(1000 * left), round(1000 * right), round(1000 * front), round(1000 * back)
+
+
+def _has_landing_opening(wall: dict, centre: float) -> bool:
+    """Check the clear, floor-level aperture fitted by src/editor/elevators/placement.rs."""
+    if not isinstance(wall.get("openings"), list):
+        return False
+    wall_height = wall.get("height")
+    if wall_height is not None and not _bounded_physical_number(wall_height, 2.25, 100_000):
+        return False
+    for opening in wall["openings"]:
+        if not isinstance(opening, dict) or opening.get("kind", "door") not in ("door", "passage"):
+            continue
+        if (opening.get("shape", "rectangle") != "rectangle" or opening.get("solid")
+                or any(opening.get(key) is not None for key in ("glass", "recess", "surround"))):
+            continue
+        offset, width, height = (opening.get(key) for key in ("offset", "width", "height"))
+        sill = opening.get("sill", 0.0)
+        if (all(_bounded_physical_number(n, 0, 100_000) for n in (offset, width, height, sill))
+                and abs(sill) <= 0.001 and abs(width - 1.5) <= 0.001 and height >= 2.25
+                and (wall_height is None or height <= wall_height)
+                and abs(offset + width / 2 - centre) <= 0.001):
+            return True
+    return False
+
+
+def _elevator_enclosure_walls(level: dict) -> set[int]:
+    """Recognise a closed three-sided shaft behind a room's elevator opening.
+
+    Only the matched panels qualify. Other walls and trigger volumes still
+    need their own room contact, even if they touch one of these panels.
+    """
+    lifts = level.get("elevators")
+    if not isinstance(lifts, list) or len(lifts) > 8:
+        return set()
+    enclosed = set()
+    for lift in lifts:
+        if not isinstance(lift, dict) or not isinstance(lift.get("stops"), list) or len(lift["stops"]) > 8:
+            continue
+        yaw = lift.get("rotation_degrees", 0)
+        pose = (lift.get("x"), lift.get("z"), yaw)
+        if not all(_bounded_physical_number(n, -100_000, 100_000) for n in pose) or yaw % 90:
+            continue
+        # The hall must reach the door centre and the editor's approach point
+        # 30 cm in front of it, on the same storey as a real local stop.
+        hall_floors = []
+        for room in level.get("rooms") or []:
+            bounds = _landing_bounds(room, lift)
+            if bounds is None or not _bounded_physical_number(room.get("floor_y", 0), -10_000, 10_000):
+                continue
+            left, right, front, back = bounds
+            if left <= 0 <= right and front <= -300 and back >= 0:
+                hall_floors.append(room.get("floor_y", 0))
+        for stop in lift["stops"]:
+            if (not isinstance(stop, dict) or stop.get("level") is not None
+                    or stop.get("arrival_elevator") is not None
+                    or not _bounded_physical_number(stop.get("y"), -10_000, 10_000)):
+                continue
+            floor = stop["y"]
+            if not any(abs(y - floor) < 0.05 for y in hall_floors):
+                continue
+
+            entrances = []
+            panels = {}
+            for index, wall in enumerate(level.get("walls") or []):
+                bounds = _landing_bounds(wall, lift)
+                if (bounds is None or not _bounded_physical_number(wall.get("y", 0), -10_000, 10_000)
+                        or abs(wall.get("y", 0) - floor) > 0.001):
+                    continue
+                left, right, front, back = bounds
+                # Thicker hosts are hollowed by the editor, a different layout.
+                if front == 0 and 0 < back <= 240 and _has_landing_opening(wall, -left / 1000):
+                    entrances.append((min(-left, right), back))
+                elif (wall.get("openings", []) == []
+                      and _bounded_physical_number(wall.get("height"), 2.63, 100_000)):
+                    panels[left, right, front, back, round(1000 * wall["height"])] = index
+
+            # The cabin body reaches ±1.28 m and 2.48 m deep. Require a centred
+            # back within 30 cm of the 2.4 m deck and two flush, full-height
+            # returns of the same thickness joining it to the entrance wall.
+            for (left, right, front, back, height), rear in panels.items():
+                if left != -right or not 1280 <= right <= 1500 or not 2480 <= front <= 2700:
+                    continue
+                thickness = back - front
+                outer = right + thickness
+                if not any(span >= outer and depth == thickness for span, depth in entrances):
+                    continue
+                left_wall = panels.get((-outer, left, thickness, back, height))
+                right_wall = panels.get((right, outer, thickness, back, height))
+                if left_wall is not None and right_wall is not None:
+                    enclosed.update((left_wall, right_wall, rear))
+    return enclosed
+
+
+def _warn_detached_walls(level: dict, where: str, warnings: List[str]) -> None:
+    if not level.get("rooms"):
+        return
+    enclosure_walls = _elevator_enclosure_walls(level)
+    for index, wall in enumerate(level.get("walls") or []):
+        if index in enclosure_walls or wall_touches_any_room(level, wall):
+            continue
+        warnings.append(
+            f"{where}: wall {index} at ({wall.get('x')}, {wall.get('z')}) "
+            f"{wall.get('width')}x{wall.get('depth')} touches no room; walls are placed by their "
+            "minimum corner, so a centre-authored wall usually leaves the shell open"
+        )
 
 
 def _resolve_prop_ids(level: dict) -> List[str]:
@@ -3651,16 +3788,7 @@ def validate_levels(catalog: dict, level_dirs: Tuple[str, ...] = LEVEL_DIRS) -> 
             validate_prop_light_circuits(level, relative, errors)
             validate_surface_shine(level, relative, errors)
             validate_architecture(level, relative, errors)
-            rooms = list(level.get("rooms") or [])
-            if rooms:
-                for index, wall in enumerate(level.get("walls") or []):
-                    if wall_touches_any_room(level, wall):
-                        continue
-                    warnings.append(
-                        f"{relative}: wall {index} at ({wall.get('x')}, {wall.get('z')}) "
-                        f"{wall.get('width')}x{wall.get('depth')} touches no room; walls are placed by their "
-                        "minimum corner, so a centre-authored wall usually leaves the shell open"
-                    )
+            _warn_detached_walls(level, relative, warnings)
     if not levels:
         errors.append("levels: no level JSON files were found to validate")
     # A generated capacity fixture is synthetic by construction (scattered
