@@ -735,74 +735,73 @@ pub(crate) fn decode_shared_pages(bytes: &[u8]) -> Result<SharedLightmapImage, S
         .plane_bytes
         .checked_mul(2)
         .ok_or("lightmap pair size overflows")?;
-    let mut pages: Vec<crate::engine::lighting::lightmap::LightmapPage> =
-        Vec::with_capacity(shape.pairs);
     let mut owners: std::collections::BTreeMap<[u8; 32], Vec<usize>> =
         std::collections::BTreeMap::new();
-    let mut unique_bytes = 0_usize;
-    for range in &pair_ranges {
+    let mut encoded_pairs = Vec::with_capacity(shape.pairs);
+    let mut order = Vec::with_capacity(shape.pairs);
+    for range in pair_ranges {
         crate::engine::resources::checkpoint()?;
-        let encoded = bytes.get(range.clone()).ok_or("missing lightmap pair")?;
+        let encoded = bytes.get(range).ok_or("missing lightmap pair")?;
         let digest: [u8; 32] = Sha256::digest(encoded).into();
-        let alias = owners
-            .get(&digest)
-            .and_then(|candidates| {
-                candidates.iter().find(|index| {
-                    pair_ranges
-                        .get(**index)
-                        .and_then(|prior| bytes.get(prior.clone()))
-                        == Some(encoded)
-                })
-            })
-            .copied();
-        if let Some(index) = alias {
-            pages.push(
-                pages
-                    .get(index)
-                    .ok_or("missing shared lightmap page")?
-                    .clone(),
-            );
-            continue;
-        }
-        let _reservation = crate::engine::resources::allocation(pair_bytes)?;
-        let mut planes = Vec::new();
-        planes
-            .try_reserve_exact(pair_bytes)
-            .map_err(|error| format!("compact lightmap pair allocation failed: {error}"))?;
-        planes.resize(pair_bytes, 0_u8);
-        let mut pair_reader = Reader {
-            bytes: encoded,
-            position: 0,
-        };
-        decode_pair(
-            &mut pair_reader,
-            shape,
-            0,
-            version,
-            &mut planes,
-            &mut CompactLightmapStats::default(),
-        )?;
-        if pair_reader.remaining() != 0 {
-            return Err("compact lightmap pair has trailing bytes".into());
-        }
-        super::lightmaps::canonicalize_planes(&mut planes, shape.plane_bytes)?;
-        unique_bytes = unique_bytes.saturating_add(planes.capacity());
-        let page = crate::engine::lighting::lightmap::LightmapPage::from_packed_planes(
-            shape.edge,
-            shape.edge,
-            std::sync::Arc::new(planes),
-            0..pair_bytes,
-        )?;
-        owners.entry(digest).or_default().push(pages.len());
-        pages.push(page);
+        let candidates = owners.entry(digest).or_default();
+        let index = candidates
+            .iter()
+            .copied()
+            .find(|index| encoded_pairs.get(*index) == Some(&encoded))
+            .unwrap_or_else(|| {
+                let next = encoded_pairs.len();
+                encoded_pairs.push(encoded);
+                candidates.push(next);
+                next
+            });
+        order.push(index);
     }
+
+    // Each worker writes its final plane pair directly. Limit concurrent
+    // output to 64 MiB and admit larger pairs individually as before.
+    let capacity = (64_usize * 1024 * 1024)
+        .checked_div(pair_bytes)
+        .unwrap_or(1);
+    let workers = crate::engine::materials::level_decode_workers()
+        .min(capacity)
+        .max(1);
+    let budget = crate::engine::resources::current();
+    let mut unique_bytes = 0_usize;
+    let mut decoded = Vec::with_capacity(encoded_pairs.len());
+    for group in encoded_pairs.chunks(workers) {
+        let bytes_in_flight = pair_bytes
+            .checked_mul(group.len())
+            .ok_or("lightmap batch size overflows")?;
+        // Reserve before starting any decoder so the measured working set
+        // cannot already include another worker's new plane allocation.
+        let _reservation = crate::engine::resources::allocation(bytes_in_flight)?;
+        let mut jobs: Vec<_> = group.iter().map(|&encoded| (encoded, None)).collect();
+        crate::engine::runtime_work::for_each_mut(&mut jobs, 2, |(encoded, result)| {
+            let _scope = crate::engine::resources::enter(budget.clone());
+            *result = Some(decode_page(encoded, shape, version, pair_bytes));
+        });
+        for (_, result) in jobs {
+            let (page, retained) = result.ok_or("missing decoded lightmap pair")??;
+            unique_bytes = unique_bytes.saturating_add(retained);
+            decoded.push(page);
+        }
+    }
+    let pages = order
+        .into_iter()
+        .map(|index| {
+            decoded
+                .get(index)
+                .cloned()
+                .ok_or("missing shared lightmap page")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     if std::env::var("PLACES_BENCH_RESOURCE_TRACE").as_deref() == Ok("1") {
         crate::engine::logging::info(format!(
             "[memory-stage] lightmaps-shared encoded_record_bytes={} logical_plane_bytes={} unique_plane_bytes={unique_bytes} logical_pairs={} unique_pairs={} private_bytes={:?}",
             bytes.len(),
             shape.expanded_bytes,
             shape.pairs,
-            owners.values().map(Vec::len).sum::<usize>(),
+            decoded.len(),
             crate::engine::resources::process_memory_bytes()
         ));
     }
@@ -812,6 +811,44 @@ pub(crate) fn decode_shared_pages(bytes: &[u8]) -> Result<SharedLightmapImage, S
         group_count: shape.groups,
         pages,
     })
+}
+
+fn decode_page(
+    encoded: &[u8],
+    shape: Shape,
+    version: u16,
+    pair_bytes: usize,
+) -> Result<(crate::engine::lighting::lightmap::LightmapPage, usize), String> {
+    crate::engine::resources::checkpoint()?;
+    let mut planes = Vec::new();
+    planes
+        .try_reserve_exact(pair_bytes)
+        .map_err(|error| format!("compact lightmap pair allocation failed: {error}"))?;
+    planes.resize(pair_bytes, 0_u8);
+    let mut pair_reader = Reader {
+        bytes: encoded,
+        position: 0,
+    };
+    decode_pair(
+        &mut pair_reader,
+        shape,
+        0,
+        version,
+        &mut planes,
+        &mut CompactLightmapStats::default(),
+    )?;
+    if pair_reader.remaining() != 0 {
+        return Err("compact lightmap pair has trailing bytes".into());
+    }
+    super::lightmaps::canonicalize_planes(&mut planes, shape.plane_bytes)?;
+    let retained = planes.capacity();
+    let page = crate::engine::lighting::lightmap::LightmapPage::from_packed_planes(
+        shape.edge,
+        shape.edge,
+        std::sync::Arc::new(planes),
+        0..pair_bytes,
+    )?;
+    Ok((page, retained))
 }
 
 // Validate the complete framing before allocating the expanded output. A tiny
