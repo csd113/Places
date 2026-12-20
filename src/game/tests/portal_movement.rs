@@ -558,6 +558,63 @@ fn forward_jump_keeps_its_trajectory_while_carrying_in_clear_space() -> Result<(
     Ok(())
 }
 
+// The controller can advance two movement commands before the 60 Hz frame
+// solves a turning jump. A lagging box can catch the player on the next step.
+#[test]
+fn turning_jump_keeps_the_empty_handed_trajectory() -> Result<(), String> {
+    use crate::engine::physics::{BodyMotion, ItemWorld, PhysicsDef};
+
+    let settings = Settings::default();
+    let mut carrying = flat()?;
+    let mut empty = flat()?;
+    let mut items = ItemWorld::default();
+    let mut clear = ItemWorld::default();
+    let player = carrying.physical_player_context();
+    let half = Vec3::new(0.19, 0.135, 0.14);
+    let weight = PhysicsDef {
+        motion: BodyMotion::Dynamic,
+        pickup: true,
+        mass_kg: 8.0,
+        ..PhysicsDef::default()
+    };
+    let start = player.eye + player.view * 1.35;
+    items.spawn(1, &weight, (-half, half), start, 0.0, 1.0)?;
+    items.sync_context(player, &[]);
+    assert!(
+        items.pickup(1, player.eye, player.view, player.yaw),
+        "grab the weight"
+    );
+
+    let dt = 1.0 / 60.0;
+    let run = input(&[Control::MoveForward]);
+    let mut jump = input(&[Control::MoveForward, Control::Jump]);
+    jump.accumulate_mouse_motion(6.0 / settings.mouse_sensitivity, 0.0);
+    for frame in 0_u8..30 {
+        for (game, world) in [(&mut carrying, &mut items), (&mut empty, &mut clear)] {
+            let mut controls = if frame < 15 { run } else { jump };
+            game.set_benchmark_simulation_delta(dt);
+            game.update_player_movement_with_items(&mut controls, &settings, world);
+            world.step_with_player_velocity(
+                dt,
+                game.physical_player_context(),
+                &[],
+                game.airborne_velocity(),
+            );
+        }
+        assert_eq!(items.held(), Some(1), "lost the weight on frame {frame}");
+        assert!(
+            carrying.player_position.distance(empty.player_position) < 0.001
+                && (carrying.player_yaw - empty.player_yaw).abs() < 0.0001,
+            "the weight deflected the turning jump on frame {frame}"
+        );
+    }
+    assert!(
+        empty.feet_y() > 0.5 && (empty.player_yaw - std::f32::consts::FRAC_PI_2).abs() < 0.001,
+        "the reference must make a quarter turn in flight"
+    );
+    Ok(())
+}
+
 // One command per case protects side tangents and two genuine undersides
 // (direct contact and an obstruction encountered during a side slide).
 // Clear jumps exercise neither contact path. No item solver steps or assets.

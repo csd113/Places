@@ -225,7 +225,8 @@ with the 3D grid. The editor document derives portable IDs from new level names
 and validates destinations before publishing sources and project membership.
 
 The [item physics world](ENGINE.md#runtime-systems) owns the cached shape
-bounds, pose recovery and [character joint behavior](../src/engine/physics/ragdoll.rs).
+bounds, [swept carry motion](../src/engine/physics/hold.rs), pose recovery
+and [character joint behavior](../src/engine/physics/ragdoll.rs).
 Game and editor consumers receive live
 physical observations and trigger occupancy through the normal frame flow.
 

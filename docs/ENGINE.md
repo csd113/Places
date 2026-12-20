@@ -202,7 +202,12 @@ motion and publishes current trigger paths, held state and sleeping state.
 The [carry target](../src/engine/physics/hold.rs) keeps the near face of
 a held prop ahead of the player when looking down. It uses the prop's
 orientation relative to the view and the projected width of the player hull.
-World sweeps and obstacle routing still constrain the resulting hand position.
+Once the prop reaches the hand, a yaw turn can move its centre at up to 7 m/s
+along a clear path. During a jumping turn, horizontal clearance takes
+priority within that limit. If the faster sweep hits anything, including a
+loose prop, the solver retries at 4 m/s with the usual airborne movement
+allowance. Pickup and detours keep their existing speed limits. The prop's
+own rotation is limited separately to 8 rad/s.
 Rapier continues stepping activated bodies so contacts and moving geometry
 can wake them. Authored dormancy remains a separate state.
 After a successful group reset, the game can retrieve the sorted body keys
