@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use super::super::rtx_bake::{
     self, DirectReport, RtxBakeReport,
-    transport::direct::{BATCH, DirectReceiver, DirectTransport},
+    transport::direct::{DirectReceiver, DirectTransport},
 };
 use super::super::{MAX_TRANSPORT_WORKERS, add_scaled};
 use super::{
@@ -49,6 +49,7 @@ fn cancelled(cancel: Option<&AtomicBool>) -> bool {
 
 struct DirectBatch<'a> {
     pass: &'a FootprintPass<'a>,
+    number: usize,
     first: usize,
     end: usize,
     report: &'a mut RtxBakeReport,
@@ -58,9 +59,7 @@ impl DirectBatch<'_> {
     fn context(&self, stage: &str, error: &str) -> String {
         format!(
             "{stage} stencil batch {} within rows [{}..{}): {error}",
-            self.first / BATCH,
-            self.first,
-            self.end
+            self.number, self.first, self.end
         )
     }
 
@@ -77,7 +76,7 @@ impl DirectBatch<'_> {
                 index,
                 self.first,
                 self.end,
-                self.first / BATCH,
+                self.number,
                 format!("Direct {stage} receiver"),
             ));
         }
@@ -121,11 +120,12 @@ fn run(
     let mut gpu_water_taps = 0_usize;
     let mut output = Vec::with_capacity(pass.receivers.len());
     let base_axis = pass.base_axis();
+    let batch_size = gpu.batch_size();
     // The next base stencil depends only on geometry. Prepare at most one
     // host batch while the device owns the previous upload. Refinement still
     // waits for that row's complete, validated direct result.
     let prepare_base = |first: usize| {
-        let end = first.saturating_add(BATCH).min(pass.receivers.len());
+        let end = first.saturating_add(batch_size).min(pass.receivers.len());
         let prepare_started = Instant::now();
         let footprints = (first..end)
             .map(|index| pass.footprint(index))
@@ -138,7 +138,7 @@ fn run(
         )
     };
     let mut next = None;
-    for first in (0..pass.receivers.len()).step_by(BATCH) {
+    for (number, first) in (0..pass.receivers.len()).step_by(batch_size).enumerate() {
         if cancelled(cancel) {
             return Err("RTX direct transport cancelled".into());
         }
@@ -146,6 +146,7 @@ fn run(
         stats.prepare_ms += prepare_ms;
         let mut batch = DirectBatch {
             pass,
+            number,
             first,
             end: first.saturating_add(rows.len()),
             report,
@@ -157,7 +158,7 @@ fn run(
                 &mut stats,
                 || {
                     let ticket = submitted(&footprints);
-                    let start = first.saturating_add(BATCH);
+                    let start = first.saturating_add(batch_size);
                     if start < pass.receivers.len() && !cancelled(cancel) {
                         next = Some(prepare_base(start));
                     }

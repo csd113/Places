@@ -13,7 +13,7 @@ use super::super::{
     TransportScene, WaterShape, add_scaled, hemisphere_sequence, patch_normal,
     surface_gather_rotation,
 };
-use super::{DiffuseReport, RtxBakeReport, device};
+use super::{DiffuseReport, HardwareBackend, RtxBakeReport, device};
 
 pub(super) mod chart_water;
 pub(in super::super) mod direct;
@@ -24,8 +24,31 @@ pub(in crate::engine::lighting) mod post;
 pub(in super::super) mod probes;
 pub(super) mod wall_shadows;
 
-const RECEIVERS_PER_DISPATCH: u32 = 4_096;
-const MAX_QUEUED_RECEIVERS: usize = 16_384;
+#[cfg(test)]
+#[path = "../../../tests/transport_diffuse.rs"]
+mod tests;
+
+// Dense bounce commands can be aborted by Metal for impacting interactivity.
+// Count both layers in the work budget and keep at most four commands in flight.
+fn diffuse_batch(hardware: HardwareBackend, layers: usize) -> Result<(u32, usize), String> {
+    let logical_rows: usize = match hardware {
+        HardwareBackend::Metal => 256,
+        HardwareBackend::Vulkan => 4_096,
+    };
+    let rows = logical_rows
+        .checked_div(layers)
+        .filter(|&size| size > 0)
+        .ok_or("invalid diffuse batch")?;
+    Ok((index(rows)?, logical_rows.saturating_mul(4)))
+}
+
+const fn bounce_kernel(hardware: HardwareBackend) -> &'static str {
+    match hardware {
+        HardwareBackend::Metal => "bounce_metal",
+        HardwareBackend::Vulkan => "bounce",
+    }
+}
+
 const DIRECTIONS_PER_ORDER: usize = super::super::MAX_BOUNCE_RAYS;
 const LIGHT_UPLOAD_CHUNK: usize = 262_144;
 const READBACK_TILE: usize = 262_144;
@@ -484,11 +507,11 @@ impl Compute {
         probes: usize,
         packed: &SceneData,
         plan: materials::Plan,
+        entry: &'static str,
     ) -> Result<Self, String> {
         let count = prepared.len();
         let light_bytes = bytes::<GpuLight>(count);
         let probe_bytes = bytes::<GpuLight>(probes);
-        let entry = "probe";
         let activation_bytes = bytes::<[f32; 4]>(probes);
         let counter_bytes = bytes::<u32>(9);
         // The persistent counter staging buffer is live throughout. Activation
@@ -496,7 +519,7 @@ impl Compute {
         let temporary = activation_bytes.max(bytes::<u32>(8).saturating_mul(2));
         let admitted = plan.admit(
             device::check_storage_full,
-            entry,
+            "probe",
             &[
                 ("receivers", bytes::<GpuReceiver>(count)),
                 ("scene", bytes::<[f32; 4]>(packed.0.len())),
@@ -700,6 +723,7 @@ impl Bounce {
         packed: &SceneData,
         plan: materials::Plan,
         layers: usize,
+        hardware: HardwareBackend,
     ) -> Result<Option<Self>, String> {
         let count = input.receivers.len();
         let light_bytes = bytes::<GpuLight>(count.saturating_mul(layers));
@@ -737,7 +761,7 @@ impl Bounce {
                 .saturating_add(scene_bytes)
                 .saturating_add(tile_bytes),
         ));
-        let pipeline = transport_pipeline(&device, "bounce")?;
+        let pipeline = transport_pipeline(&device, bounce_kernel(hardware))?;
         let memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let bindings_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let first = device::storage(
@@ -1064,7 +1088,7 @@ pub(in super::super) fn diffuse(
             packed.add_sources(input.scene, emitters, false, input.options.taps_per_axis)?;
         params.window[1] = count;
     }
-    let Some(bounce) = Bounce::new(input, &packed, plan, layers.len())? else {
+    let Some(bounce) = Bounce::new(input, &packed, plan, layers.len(), report.hardware)? else {
         return Ok(None);
     };
     drop(packed);
@@ -1075,6 +1099,7 @@ pub(in super::super) fn diffuse(
     let mut last_submission = None;
     let mut readback_ms = 0.0_f64;
     let mut missing = super::CoverageFailure::default();
+    let (batch, max_queued_receivers) = diffuse_batch(report.hardware, layers.len())?;
     for order in 0..input.options.bounces {
         let pass = format!(
             "Diffuse bounce {}/{}",
@@ -1097,10 +1122,6 @@ pub(in super::super) fn diffuse(
             .ok_or("missing bounce bind group")?;
         let mut queued_receivers = 0_usize;
         let mut tickets = Vec::new();
-        // Bound logical work per dispatch and wait even for two active layers.
-        let batch = RECEIVERS_PER_DISPATCH
-            .checked_div(index(layers.len())?)
-            .ok_or("invalid diffuse batch")?;
         for start in (0..count).step_by(usize::try_from(batch).unwrap_or(1024)) {
             if input
                 .cancel
@@ -1129,7 +1150,7 @@ pub(in super::super) fn diffuse(
                     .unwrap_or(usize::MAX)
                     .saturating_mul(layers.len()),
             );
-            if queued_receivers >= MAX_QUEUED_RECEIVERS
+            if queued_receivers >= max_queued_receivers
                 && let Some(submission) = last_submission.take()
             {
                 device::wait(&bounce.device, submission)?;

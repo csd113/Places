@@ -15,20 +15,21 @@ pub(in super::super::super) mod phase;
 
 const ACTIVATION_WORKGROUP_SIZE: u32 = 64;
 const COMPRESSION_WORKGROUP_SIZE: u32 = 64;
-/// Probe activation and dispatch retain the previously validated batch size on
-/// other backends; larger probe batches correlated with coverage mismatches on
-/// Metal.
-const PROBE_RECEIVERS_PER_DISPATCH: u32 = 1_024;
-/// Metal aborts long probe command buffers intermittently; submit at most a
-/// quarter of the cross-backend batch per command buffer.
-const METAL_PROBE_RECEIVERS_PER_DISPATCH: u32 = 256;
 const PROBE_LEAF: u32 = 0x4000_0000;
 
-fn receivers_per_dispatch(report: &RtxBakeReport) -> u32 {
-    if report.hardware == HardwareBackend::Metal {
-        METAL_PROBE_RECEIVERS_PER_DISPATCH
-    } else {
-        PROBE_RECEIVERS_PER_DISPATCH
+const fn receivers_per_dispatch(report: &RtxBakeReport) -> u32 {
+    match report.hardware {
+        HardwareBackend::Metal => 256,
+        HardwareBackend::Vulkan => 1_024,
+    }
+}
+
+// Each active position traces 512 directions, with both reflected emitters
+// and cached light. Keep the cheaper activation pass at its existing size.
+pub(super) const fn trace_kernel(hardware: HardwareBackend) -> (&'static str, u32) {
+    match hardware {
+        HardwareBackend::Metal => ("probe_metal", 32),
+        HardwareBackend::Vulkan => ("probe", 1_024),
     }
 }
 
@@ -84,18 +85,19 @@ pub(in super::super::super) fn solve(
     // Chart lookups only need surface identity, position and visibility origin.
     // Probe eligibility and authored recovery belong to the appended rows.
     let rows = first.saturating_add(lattice.count());
+    let (entry, batch_size) = trace_kernel(report.hardware);
     let (compute, candidates) = {
         let (mut receivers, lights) = probe_inputs(lighting, rows)?;
         let candidates =
             append_probe_receivers(scene, lighting.base, lattice, cancel, &mut receivers)?;
         (
-            Compute::new(&receivers, &lights, lattice.count(), &packed, plan)?,
+            Compute::new(&receivers, &lights, lattice.count(), &packed, plan, entry)?,
             candidates,
         )
     };
     drop(packed);
-    let batch_size = receivers_per_dispatch(report);
-    let schedule = ProbeSchedule::new(scene, lattice, first_index, count, batch_size);
+    let activation_rows = receivers_per_dispatch(report);
+    let layout = ProbeSchedule::new(scene, lattice, first_index, count, activation_rows);
     let activation = compute
         .probe_activation
         .as_ref()
@@ -106,7 +108,11 @@ pub(in super::super::super) fn solve(
     };
     let layer = if lighting.base { "base" } else { "switched" };
     crate::engine::progress::stage(format!("Preparing {layer} probe activation"));
-    let coverage = prepare_activation(&compute, activation, &params, scene, schedule, cancel)?;
+    let coverage = prepare_activation(&compute, activation, &params, scene, layout, cancel)?;
+    let schedule = ProbeSchedule {
+        batch_size,
+        ..layout
+    };
     let applied = activation_report(
         &coverage,
         count,
