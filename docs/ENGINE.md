@@ -209,6 +209,24 @@ the original assignment when there is no clear route. The lookup supplies
 the fill colour for both surfaces and probes. Direct and bounced light
 still use the scene's physical visibility.
 
+### Wall lighting across room boundaries
+
+A continuous wall can have separate lightmap charts for adjoining rooms.
+The [bake](../src/engine/lighting/floor_recovery.rs) matches coplanar,
+same-facing rectangles at the shared room edge. It tolerates rounding in
+the heights of trimmed edges. It checks room ownership just inside each
+room and tests visibility along the face itself.
+
+Where the path is clear, the bake caps each channel of the extra room
+fill at the lower of the two targets along the join. The cap fades out
+within 0.75 m or the width of the chart, whichever is shorter.
+
+Wall trim can span both rooms in a single chart. When both floors meet
+the same continuous trim, the cap reaches the trim and its exposed faces.
+Blockers and gaps still end the open span. The cap leaves physical shadows,
+directional moments and switchable light contributions alone. Rebuild
+existing packages to apply the correction.
+
 ### Pool reflections
 
 With Full reflections and water optics enabled, the renderer can spend its
