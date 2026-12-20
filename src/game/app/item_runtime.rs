@@ -766,6 +766,13 @@ impl FrameLoop<'_> {
         if seed {
             self.sync_item_trigger_demand();
         }
+        let member = self
+            .current_level
+            .as_ref()
+            .map(|level| level.entry.id.as_str());
+        self.game
+            .entities_mut()
+            .observe_trigger_visitors(self.multiplayer.trigger_visitors(member));
         let authored = &self.items.authored;
         let session = &self.console_runtime;
         self.game.publish_item_observations(

@@ -5,6 +5,7 @@ mod elevators;
 mod frosting;
 mod generators;
 mod sheets;
+mod wiring;
 use super::{
     App,
     actions::Popup,
@@ -24,6 +25,7 @@ pub(super) enum Command {
     Create(Tool),
     Field(usize),
     Page(bool),
+    Cycle(usize),
     ToggleWall(usize),
     RibbedGlazing,
     Frosting,
@@ -72,6 +74,9 @@ pub(super) enum Tool {
     GlobalPatch,
     GlobalRegion,
     Route,
+    Logic,
+    Connection,
+    Arrival,
 }
 #[derive(Clone, Copy)]
 enum Kind {
@@ -148,6 +153,9 @@ impl Tool {
             Self::GlobalPatch => "GLOBAL surface patch",
             Self::GlobalRegion => "GLOBAL surface region",
             Self::Route => "Legacy route",
+            Self::Logic => "Logic nodes",
+            Self::Connection => "Wiring / linked exits",
+            Self::Arrival => "Arrival markers",
         }
     }
     const fn collection(self) -> &'static str {
@@ -172,6 +180,9 @@ impl Tool {
             Self::Sun => "global_illuminators",
             Self::Shaft | Self::Room | Self::Ceiling | Self::LocalFloor => "rooms",
             Self::Route => "routes",
+            Self::Logic => "logic_nodes",
+            Self::Connection => "bindings",
+            Self::Arrival => "arrivals",
             Self::GlobalPatch => "floor_patches",
             Self::GlobalRegion => "floor_regions",
         }
@@ -262,6 +273,9 @@ impl Tool {
             Self::Room => room_fields(),
             Self::Elevator => elevators::fields(None),
             Self::Route => route_header_fields(),
+            Self::Logic => wiring::node_fields(),
+            Self::Connection => wiring::fields(),
+            Self::Arrival => wiring::arrival_fields(),
             Self::Ramp => vec![
                 number("/x", "X", "0"),
                 number("/z", "Z", "0"),
@@ -402,6 +416,9 @@ impl Tool {
             | Self::GlobalRegion
             | Self::Deck
             | Self::Route
+            | Self::Logic
+            | Self::Connection
+            | Self::Arrival
             | Self::Room => Vec::new(),
         }
     }
@@ -493,15 +510,7 @@ impl Draft {
     fn new(app: &App, tool: Tool, requested: Option<usize>) -> Result<Self, String> {
         let doc = app.document.as_ref().ok_or("Open a project first")?;
         let owner = generators::owner(app, tool)?;
-        let collection = generators::collection(doc.raw(), tool, owner);
-        let index = form_index(app, tool, requested, collection)?;
-        let mut original = if tool.singleton() {
-            collection.filter(|value| !value.is_null())
-        } else {
-            collection.and_then(|values| values.get(index))
-        }
-        .filter(|_| tool != Tool::Shaft)
-        .cloned();
+        let (index, mut original) = Self::original(app, tool, owner, requested)?;
         generators::initialize(app, tool, owner, &mut original)?;
         creatures::initialize(app, tool, &mut original)?;
         if tool == Tool::Route && original.is_none() {
@@ -592,13 +601,39 @@ impl Draft {
             original,
         })
     }
+    fn original(
+        app: &App,
+        tool: Tool,
+        owner: Option<usize>,
+        requested: Option<usize>,
+    ) -> Result<(usize, Option<Value>), String> {
+        let doc = app.document.as_ref().ok_or("Open a project first")?;
+        let links = (tool == Tool::Connection).then(|| wiring::records(doc));
+        let collection = links
+            .as_ref()
+            .or_else(|| generators::collection(doc.raw(), tool, owner));
+        let index = form_index(app, tool, requested, collection)?;
+        let original = if tool.singleton() {
+            collection.filter(|value| !value.is_null())
+        } else {
+            collection.and_then(|values| values.get(index))
+        }
+        .filter(|_| tool != Tool::Shaft)
+        .cloned();
+        Ok((index, original))
+    }
+
     fn adjacent_record(&self, doc: &super::document::Document, next: bool) -> usize {
         if self.tool == Tool::Deck {
             return decks::step(doc.level(), self.index, next);
         }
         let records =
             generators::collection(doc.raw(), self.tool, self.owner).and_then(Value::as_array);
-        let maximum = records.map_or(0, Vec::len);
+        let maximum = if self.tool == Tool::Connection {
+            wiring::records(doc).as_array().map_or(0, Vec::len)
+        } else {
+            records.map_or(0, Vec::len)
+        };
         if self.tool == Tool::Glazing
             && let Some(openings) = records
         {
@@ -714,6 +749,9 @@ impl Draft {
             };
             set_path(&mut record, &field.path, value)?;
         }
+        if self.tool == Tool::Logic {
+            wiring::normalize_node(&mut record)?;
+        }
         if creatures::native(self.tool) {
             creatures::normalize(self.tool, &mut record)?;
         }
@@ -765,6 +803,9 @@ impl Draft {
             return Err("Scene changed; reopen the authoring form".into());
         }
         let mut record = self.record()?;
+        if self.tool == Tool::Connection {
+            return wiring::candidate(doc, self.original.as_ref(), Some(&record));
+        }
         if self.tool == Tool::Shaft {
             return super::stairs::numeric_shaft_candidate(doc, &record);
         }
@@ -841,6 +882,11 @@ impl Draft {
         if self.tool == Tool::Elevator {
             elevators::link_destinations(doc, &record, &mut raw)?;
         }
+        self.store_record(&mut raw, record)?;
+        Ok(raw)
+    }
+
+    fn store_record(&self, raw: &mut Value, record: Value) -> Result<(), String> {
         if self.tool.singleton() {
             drop(
                 raw.as_object_mut()
@@ -848,7 +894,7 @@ impl Draft {
                     .insert(self.tool.collection().into(), record),
             );
         } else {
-            let values = generators::collection_mut(&mut raw, self.tool, self.owner)?;
+            let values = generators::collection_mut(raw, self.tool, self.owner)?;
             if self.index == values.len() {
                 values.push(record);
             } else if self.tool == Tool::EmptyWindow {
@@ -859,9 +905,10 @@ impl Draft {
                     .ok_or("Record no longer exists")? = record;
             }
         }
-        Ok(raw)
+        Ok(())
     }
 }
+
 fn set_path(record: &mut Value, path: &str, value: Option<Value>) -> Result<(), String> {
     let segments: Vec<_> = path.trim_start_matches('/').split('/').collect();
     let mut target = record;
@@ -1005,6 +1052,7 @@ impl App {
                 }
             }
             Action::Author(Command::Field(index)) => self.select_authoring_field(index)?,
+            Action::Author(Command::Cycle(index)) => self.cycle_wiring_field(index)?,
             Action::Author(Command::RibbedGlazing) => {
                 if let Some(Popup::AuthoringForm(draft)) = self.popup.as_mut() {
                     generators::set_ribbed_glazing(draft);
@@ -1083,6 +1131,17 @@ impl App {
         self.popup = Some(Popup::AuthoringForm(Box::new(form)));
         Ok(())
     }
+    fn cycle_wiring_field(&mut self, index: usize) -> Result<(), String> {
+        if let Some(Popup::AuthoringForm(draft)) = &mut self.popup {
+            wiring::cycle(
+                self.document.as_ref().ok_or("Open a project")?,
+                draft,
+                index,
+            )?;
+        }
+        Ok(())
+    }
+
     fn select_authoring_field(&mut self, index: usize) -> Result<(), String> {
         let trim_picker = self.view.simple
             && !self.dock.advanced
@@ -1210,6 +1269,9 @@ impl App {
                 | Tool::GlobalPatch
                 | Tool::GlobalRegion
                 | Tool::Deck
+                | Tool::Connection
+                | Tool::Arrival
+                | Tool::Logic
                 | Tool::Route => {}
             }
             self.popup = None;
@@ -1313,7 +1375,9 @@ impl App {
         } else {
             draft.expected.clone()
         };
-        if creatures::native(draft.tool) {
+        if draft.tool == Tool::Connection {
+            raw = wiring::candidate(doc, draft.original.as_ref(), None)?;
+        } else if creatures::native(draft.tool) {
             let prop = raw
                 .get_mut("props")
                 .and_then(|v| v.get_mut(draft.index))

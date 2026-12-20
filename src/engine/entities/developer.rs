@@ -230,7 +230,8 @@ impl EntityWorld {
                         instance: _,
                         held: _
                     } | crate::engine::level::TriggerFilterDef::Any
-                )
+                ) || (volume.filter == crate::engine::level::TriggerFilterDef::Carryable
+                    && self.trigger_index.is_carryable(item))
             })
             .filter(|(_, volume)| {
                 let x = item.to.x.clamp(volume.bounds[0], volume.bounds[1]);

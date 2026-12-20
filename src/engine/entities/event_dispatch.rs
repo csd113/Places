@@ -60,19 +60,14 @@ impl EntityWorld {
                 })
                 .flat_map(|binding| &binding.actions)
                 .find_map(|action| {
-                    if let ActionDef::ChangeLevel { level } = action
-                        && self.permits_transition(level)
-                    {
-                        Some(level.clone())
+                    if let ActionDef::ChangeLevel { level } = action {
+                        self.destination(level)
                     } else {
                         None
                     }
                 });
             if let Some(target) = requested_level {
-                let _queued = Self::queue_level_transition(
-                    &mut self.commands,
-                    super::LevelTransition::Script(target),
-                );
+                let _queued = Self::queue_level_transition(&mut self.commands, target);
             }
         }
     }

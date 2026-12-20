@@ -1643,13 +1643,14 @@ fn validate_required_capabilities(level: &LevelDef, manifest: &Manifest) -> Resu
 }
 
 fn required_level_capabilities(level: &LevelDef) -> impl Iterator<Item = &'static str> {
-    use crate::engine::level::zombie_horde;
+    use crate::engine::{entities::logic, level::zombie_horde};
     [
         (
             crate::engine::electrical_panel::present(level),
             crate::engine::electrical_panel::CAPABILITY,
         ),
         (level.tools.crowbar, "player-tools-v1"),
+        (logic::required(level), logic::CAPABILITY),
         (
             crate::engine::entities::npc_pistol::required(level),
             crate::engine::rules::pistol::CAPABILITY,

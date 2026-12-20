@@ -196,10 +196,11 @@ impl FrameLoop<'_> {
         prepared: &mut loading::PreparedWorld,
     ) -> Result<(Option<Box<crate::game::Game>>, Option<Snapshot>), String> {
         if self.elevator_arrival.is_some()
+            || self.linked_arrival.is_some()
             || prepared.cargo.has_host(&prepared.loaded.level.id)
                 && self.checkpoints.resume.is_none()
         {
-            return self.prepare_elevator_arrival(prepared);
+            return self.prepare_arrival(prepared);
         }
         let Some(resume) = self.checkpoints.resume.as_ref() else {
             return Ok((None, None));

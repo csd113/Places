@@ -1,4 +1,4 @@
-//! The hub sign artwork is reusable through the existing decal collection.
+//! Printed wall artwork shares the existing decal placement and mounting tools.
 use super::{
     App,
     actions::Popup,
@@ -10,6 +10,7 @@ use crate::engine::{level::DecalSurface, render::Vertex};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Command {
     Add,
+    Pick,
     Open,
     Artwork(usize),
     Face,
@@ -36,6 +37,20 @@ impl App {
             return Ok(false);
         };
         if command == Command::Add {
+            self.start_placement(super::construction::Tool::WallSign)?;
+            return Ok(true);
+        }
+        if command == Command::Pick {
+            self.selected = None;
+            self.viewport.select(None);
+            self.popup = Some(Popup::WallSigns);
+            return Ok(true);
+        }
+        if let Command::Artwork(index) = command
+            && self.selected.is_none()
+        {
+            let _artwork = ART.get(index).ok_or("Choose sign artwork")?;
+            self.sign_artwork = index;
             self.start_placement(super::construction::Tool::WallSign)?;
             return Ok(true);
         }
@@ -85,7 +100,7 @@ impl App {
                 };
                 doc.mount_sign_facing(id, self.view.snap.then_some(self.step), Some(next))?;
             }
-            Command::Add | Command::Open => {}
+            Command::Add | Command::Pick | Command::Open => {}
         }
         self.changed();
         self.popup = Some(Popup::WallSigns);
@@ -110,27 +125,47 @@ pub(super) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         ui::MUTED,
         74,
     );
-    for (i, (_, name)) in ART.iter().enumerate() {
-        let x = if i < 5 { 140.0 } else { 263.0 };
-        let y = f32::from(u16::try_from(i % 5).unwrap_or(0)).mul_add(12.0, 96.0);
+    for (i, (material, name, _)) in ART.iter().enumerate() {
+        let x = f32::from(u16::try_from(i / 5).unwrap_or_default()).mul_add(81.0, 140.0);
+        let y = f32::from(u16::try_from(i % 5).unwrap_or_default()).mul_add(12.0, 96.0);
         let active = if let Some(ObjectId::Decal(index)) = app.selected {
             app.document
                 .as_ref()
                 .and_then(|d| d.level().decals.get(index))
-                .is_some_and(|d| {
-                    d.material == format!("collection:sign_{}", ART.get(i).map_or("", |a| a.0))
-                })
+                .is_some_and(|d| d.material == *material)
         } else {
             false
         };
         ui::popup_button(
             v,
             hits,
-            [x, y, 117.0, 10.0],
+            [x, y, 78.0, 10.0],
             &format!("{}{name}", if active { "> " } else { "" }),
             Action::Sign(Command::Artwork(i)),
         );
     }
+    if app.selected.is_none() {
+        ui::text(
+            v,
+            "Choose artwork, then click a wall. Esc cancels.",
+            140.0,
+            163.0,
+            ui::INK,
+            65,
+        );
+        ui::popup_button(
+            v,
+            hits,
+            [263.0, 200.0, 117.0, 11.0],
+            "Cancel",
+            Action::ClosePopup,
+        );
+        return;
+    }
+    draw_placement(app, v, hits);
+}
+
+fn draw_placement(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     let detail = if let Some(ObjectId::Decal(index)) = app.selected {
         app.document
             .as_ref()

@@ -615,7 +615,13 @@ pub(super) fn host<'scope>(
             if !world.permits_transition(&level) {
                 return Err(error("Undeclared project transition"));
             }
-            push(queue, limit, ActionDef::ChangeLevel { level })
+            push(
+                queue,
+                limit,
+                ActionDef::ChangeLevel {
+                    level: crate::engine::entities::logic::Destination::Spawn(level),
+                },
+            )
         })?,
     )?;
     api.set(

@@ -176,11 +176,35 @@ Use a project when maps link to one another or share scripts and assets.
   --asset-root "$PWD/assets"
 ```
 
-The project's entry level, member order, transitions and release version are
-declared in `places.project.json`. The compiler validates the complete
-membership, records each member's prepared variant and preserves exact source
-bytes for recovery. Linked travel at runtime is a package-member change, not a
-second package format.
+The project's entry level, member order and release version are declared
+in `places.project.json`. Each member declares its outgoing `transitions`.
+The compiler validates the project membership, records each member's
+prepared variant and preserves the exact source bytes for recovery.
+The player follows a link by switching members within the same package.
+
+Members with logic nodes, named arrivals or exits, carryable or NPC filters,
+dwell events or floor buttons require `event-logic-v1`. The compiler and
+reader share the [capability check](../src/engine/entities/logic.rs).
+Existing maps without these features retain their previous requirements.
+
+For [named arrivals](GAME.md#named-arrivals), distribute the complete
+project export. A single member with transitions cannot be imported on its
+own. The compiler retains the marker and latch selection in the member's
+semantics and embeds each level's menu thumbnail. The editor checks the
+selected target when a link is authored. The game checks it again at
+travel time in case the destination changed.
+
+For the [Signal Lab project](../maps/projects/signal-lab/places.project.json)
+on an Apple silicon Mac, require full Metal transport and verify both members
+with the same compiler and backend setting.
+
+```sh
+export PLACES_BAKE_BACKEND=metal-full-required
+./target/release/places-map-compiler export-project maps/projects/signal-lab \
+  --out "Signal Lab.placesmap" --asset-root "$PWD/assets" --variants static,full
+./target/release/places-map-compiler verify-project maps/projects/signal-lab \
+  --package "Signal Lab.placesmap" --asset-root "$PWD/assets" --require-current
+```
 
 Recovery and inspection:
 

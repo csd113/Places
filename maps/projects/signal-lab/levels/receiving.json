@@ -1,0 +1,404 @@
+{
+  "arrivals": [
+    {
+      "id": "dock",
+      "x": 2.25,
+      "yaw_degrees": 12,
+      "z": 4.1
+    }
+  ],
+  "ceiling_lights": [
+    {
+      "align": "none",
+      "fixture": "laboratory:cassette",
+      "id": "editor_light",
+      "rotation_degrees": 0,
+      "x": 2.5,
+      "z": 2.5
+    }
+  ],
+  "decals": [
+    {
+      "height": 0.48000001907348633,
+      "material": "laboratory:inspect",
+      "rotation_degrees": 0.0,
+      "surface": "wall_south",
+      "width": 0.9600000381469727,
+      "x": 2.5,
+      "y": 2.25,
+      "z": 0.20000000298023224
+    }
+  ],
+  "defaults": {
+    "ceiling": "laboratory:panels",
+    "floor": "laboratory:floor",
+    "wall": "laboratory:panels"
+  },
+  "format_version": 1,
+  "id": "receiving",
+  "logic_nodes": [
+    {
+      "bindings": [
+        {
+          "actions": [
+            {
+              "action": "set_light",
+              "on": true,
+              "target": "editor_prop_1"
+            }
+          ],
+          "key": "on",
+          "on": "object_state",
+          "once": false
+        },
+        {
+          "actions": [
+            {
+              "action": "set_light",
+              "on": true,
+              "target": "editor_prop_6"
+            }
+          ],
+          "key": "on",
+          "on": "object_state",
+          "once": false
+        },
+        {
+          "actions": [
+            {
+              "action": "set_light",
+              "on": true,
+              "target": "editor_prop_7"
+            }
+          ],
+          "key": "on",
+          "on": "object_state",
+          "once": false
+        },
+        {
+          "actions": [
+            {
+              "action": "set_light",
+              "on": true,
+              "target": "editor_prop_8"
+            }
+          ],
+          "key": "on",
+          "on": "object_state",
+          "once": false
+        }
+      ],
+      "id": "cleared",
+      "kind": "latch"
+    }
+  ],
+  "name": "Receiving",
+  "props": [
+    {
+      "components": [
+        {
+          "component": "light",
+          "enabled": false,
+          "switchable": true
+        }
+      ],
+      "id": "editor_prop_1",
+      "lights": [
+        {
+          "color": [
+            0.30000001192092896,
+            1.0,
+            0.7400000095367432
+          ],
+          "enabled": true,
+          "falloff": null,
+          "half_depth": null,
+          "half_width": null,
+          "intensity": 0.5600000023841858,
+          "length": null,
+          "offset": [
+            0.0,
+            0.03799999877810478,
+            0.0
+          ],
+          "range": 1.2000000476837158,
+          "rotation_degrees": 0.0,
+          "shape": "point"
+        }
+      ],
+      "model": "laboratory:indicator",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        1.0,
+        0.026000000536441803,
+        0.1080000028014183
+      ],
+      "solid": false,
+      "x": 2.5,
+      "y": 0.0020000000949949026,
+      "z": 1.4199999570846558
+    },
+    {
+      "id": "editor_prop_2",
+      "model": "laboratory:workbench",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        2.0,
+        0.8999999761581421,
+        0.8500000238418579
+      ],
+      "solid": true,
+      "x": 2.5,
+      "y": 0.0,
+      "z": 0.7400000095367432
+    },
+    {
+      "id": "editor_prop_3",
+      "model": "laboratory:terminal",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 8.0,
+      "scale": 1.0,
+      "size": [
+        0.5350000262260437,
+        0.43549999594688416,
+        0.5019999742507935
+      ],
+      "solid": true,
+      "x": 2.1500000953674316,
+      "y": 0.8999999761581421,
+      "z": 0.7300000190734863
+    },
+    {
+      "id": "editor_prop_4",
+      "model": "laboratory:specimen_case_closed",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": -12.0,
+      "scale": 1.0,
+      "size": [
+        0.5519999861717224,
+        0.25200000405311584,
+        0.44200000166893005
+      ],
+      "solid": true,
+      "x": 3.059999942779541,
+      "y": 0.8999999761581421,
+      "z": 0.7799999713897705
+    },
+    {
+      "id": "editor_prop_5",
+      "model": "laboratory:maintenance_hatch",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        0.800000011920929,
+        0.800000011920929,
+        0.06949999928474426
+      ],
+      "solid": true,
+      "x": 4.130000114440918,
+      "y": 0.7300000190734863,
+      "z": 0.210999995470047
+    },
+    {
+      "components": [
+        {
+          "component": "light",
+          "enabled": false,
+          "switchable": true
+        }
+      ],
+      "id": "editor_prop_6",
+      "lights": [
+        {
+          "color": [
+            0.30000001192092896,
+            1.0,
+            0.7400000095367432
+          ],
+          "enabled": true,
+          "falloff": null,
+          "half_depth": null,
+          "half_width": null,
+          "intensity": 0.5600000023841858,
+          "length": null,
+          "offset": [
+            0.0,
+            0.03799999877810478,
+            0.0
+          ],
+          "range": 1.2000000476837158,
+          "rotation_degrees": 0.0,
+          "shape": "point"
+        }
+      ],
+      "model": "laboratory:indicator",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        1.0,
+        0.026000000536441803,
+        0.1080000028014183
+      ],
+      "solid": false,
+      "x": 1.5,
+      "y": 0.0020000000949949026,
+      "z": 1.4199999570846558
+    },
+    {
+      "components": [
+        {
+          "component": "light",
+          "enabled": false,
+          "switchable": true
+        }
+      ],
+      "id": "editor_prop_7",
+      "lights": [
+        {
+          "color": [
+            0.30000001192092896,
+            1.0,
+            0.7400000095367432
+          ],
+          "enabled": true,
+          "falloff": null,
+          "half_depth": null,
+          "half_width": null,
+          "intensity": 0.5600000023841858,
+          "length": null,
+          "offset": [
+            0.0,
+            0.03799999877810478,
+            0.0
+          ],
+          "range": 1.2000000476837158,
+          "rotation_degrees": 0.0,
+          "shape": "point"
+        }
+      ],
+      "model": "laboratory:indicator",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        1.0,
+        0.026000000536441803,
+        0.1080000028014183
+      ],
+      "solid": false,
+      "x": 3.5,
+      "y": 0.0020000000949949026,
+      "z": 1.4199999570846558
+    },
+    {
+      "components": [
+        {
+          "component": "light",
+          "enabled": false,
+          "switchable": true
+        }
+      ],
+      "id": "editor_prop_8",
+      "lights": [
+        {
+          "color": [
+            0.30000001192092896,
+            1.0,
+            0.7400000095367432
+          ],
+          "enabled": true,
+          "falloff": null,
+          "half_depth": null,
+          "half_width": null,
+          "intensity": 0.5600000023841858,
+          "length": null,
+          "offset": [
+            0.0,
+            0.03799999877810478,
+            0.0
+          ],
+          "range": 1.2000000476837158,
+          "rotation_degrees": 0.0,
+          "shape": "point"
+        }
+      ],
+      "model": "laboratory:indicator",
+      "pitch_degrees": 90.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        1.0,
+        0.026000000536441803,
+        0.1080000028014183
+      ],
+      "solid": false,
+      "x": 2.5,
+      "y": 1.649999976158142,
+      "z": 0.20499999821186066
+    }
+  ],
+  "rooms": [
+    {
+      "depth": 5.0,
+      "floor_y": 0.0,
+      "height": 3.0,
+      "width": 5.0,
+      "x": 0.0,
+      "z": 0.0
+    }
+  ],
+  "schema": "places-level",
+  "spawn": {
+    "x": 3.450000047683716,
+    "yaw_degrees": -20.0,
+    "z": 3.5999999046325684
+  },
+  "walls": [
+    {
+      "depth": 5.0,
+      "height": 3.0,
+      "width": 0.19999980926513672,
+      "x": 4.800000190734863,
+      "y": 0.0,
+      "z": 0.0
+    },
+    {
+      "depth": 5.0,
+      "height": 3.0,
+      "width": 0.20000000298023224,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    {
+      "depth": 0.19999980926513672,
+      "height": 3.0,
+      "width": 5.0,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 4.800000190734863
+    },
+    {
+      "depth": 0.20000000298023224,
+      "height": 3.0,
+      "width": 5.0,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
+    }
+  ]
+}

@@ -32,6 +32,8 @@ pub enum EventKind {
     EnterVolume,
     /// An eligible occupant left the subject volume.
     ExitVolume,
+    /// An eligible visit reached its dwell time.
+    DwellVolume,
     /// A timer on the subject elapsed.
     Timer,
     /// A typed state of the subject changed.
@@ -56,6 +58,7 @@ impl EventKind {
             Self::Interact => "interact",
             Self::EnterVolume => "enter_volume",
             Self::ExitVolume => "exit_volume",
+            Self::DwellVolume => "dwell_volume",
             Self::Timer => "timer",
             Self::ObjectState => "object_state",
             Self::SequenceComplete => "sequence_complete",
@@ -74,6 +77,7 @@ impl EventKind {
             b"interact" => Some(Self::Interact),
             b"enter_volume" => Some(Self::EnterVolume),
             b"exit_volume" => Some(Self::ExitVolume),
+            b"dwell_volume" => Some(Self::DwellVolume),
             b"timer" => Some(Self::Timer),
             b"object_state" => Some(Self::ObjectState),
             b"sequence_complete" => Some(Self::SequenceComplete),
@@ -92,6 +96,7 @@ impl EventKind {
             EventKindName::Interact => Self::Interact,
             EventKindName::EnterVolume => Self::EnterVolume,
             EventKindName::ExitVolume => Self::ExitVolume,
+            EventKindName::DwellVolume => Self::DwellVolume,
             EventKindName::Timer => Self::Timer,
             EventKindName::ObjectState => Self::ObjectState,
             EventKindName::SequenceComplete => Self::SequenceComplete,

@@ -3,7 +3,7 @@
 //! Buffers are reserved at load. Empty-space queries traverse the
 //! tree instead of every volume; arbitrary large boxes need no global fallback.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use glam::Vec3;
 
@@ -67,6 +67,12 @@ pub(in crate::engine::entities) struct TriggerIndex {
     pub handles: Vec<EntityHandle>,
     filters: Vec<TriggerFilterDef>,
     has_any_or_item: bool,
+    carryable: HashSet<String>,
+    npc_previous: HashMap<EntityHandle, Vec3>,
+    pub npcs: Vec<Vec<(EntityHandle, [Vec3; 2])>>,
+    pub shared_players: bool,
+    pub visitors: Vec<super::Visitor>,
+    pub next_visitors: Vec<super::Visitor>,
     watchers: Vec<WatchedEntity>,
     watch_by_id: HashMap<String, usize>,
     watch_for_volume: Vec<Option<usize>>,
@@ -82,7 +88,10 @@ pub(in crate::engine::entities) struct TriggerIndex {
 }
 
 impl TriggerIndex {
-    pub fn build(volumes: &ComponentTable<TriggerVolume>) -> Self {
+    pub fn build(
+        volumes: &ComponentTable<TriggerVolume>,
+        level: &crate::engine::level::LevelDef,
+    ) -> Self {
         let count = volumes.len();
         let mut result = Self {
             handles: Vec::with_capacity(count),
@@ -104,9 +113,11 @@ impl TriggerIndex {
             let slot = result.handles.len();
             result.handles.push(handle);
             result.filters.push(volume.filter.clone());
+            result.shared_players |= volume.shared_players;
             result.has_any_or_item |= matches!(
                 volume.filter,
                 TriggerFilterDef::Any
+                    | TriggerFilterDef::Carryable
                     | TriggerFilterDef::Item {
                         asset: _,
                         instance: _,
@@ -141,6 +152,22 @@ impl TriggerIndex {
                 high: Vec3::new(volume.bounds[1], volume.top_y, volume.bounds[3]),
             });
             result.order.push(slot);
+        }
+        if result.filters.contains(&TriggerFilterDef::Carryable) {
+            result.carryable = level
+                .props
+                .iter()
+                .zip(level.prop_instance_ids())
+                .filter(|(prop, _)| {
+                    prop.physics
+                        .as_ref()
+                        .is_some_and(crate::engine::physics::PhysicsDef::allows_player_pickup)
+                })
+                .map(|(_, id)| id)
+                .collect();
+        }
+        if result.filters.contains(&TriggerFilterDef::Npc) {
+            result.npcs.resize_with(count, Vec::new);
         }
         if count > 0 {
             let _ = build_node(
@@ -203,6 +230,10 @@ impl TriggerIndex {
         }
     }
 
+    pub fn is_carryable(&self, item: &TriggerItem<'_>) -> bool {
+        self.carryable.contains(item.instance)
+    }
+
     pub fn item(&mut self, item: &TriggerItem<'_>, item_index: usize) {
         if let Some(watch) = self
             .watch_by_id
@@ -238,11 +269,10 @@ impl TriggerIndex {
             let Some(slot) = self.query_slots.get(index).copied() else {
                 continue;
             };
-            if self
-                .filters
-                .get(slot)
-                .is_some_and(|filter| filter.accepts_item(item))
-            {
+            if self.filters.get(slot).is_some_and(|filter| {
+                filter.accepts_item(item)
+                    && (*filter != TriggerFilterDef::Carryable || self.is_carryable(item))
+            }) {
                 self.claim(slot);
                 if let Some(word) = self
                     .actor_candidates
@@ -263,6 +293,49 @@ impl TriggerIndex {
         watch.times.push(0.0_f64);
         watch.traced = true;
         Some((&mut watch.path, &mut watch.times))
+    }
+
+    /// NPCs can spawn and retire between frames. Keep history by generational
+    /// handle, and query the same tree as exact-identity actor traces.
+    pub fn npcs(
+        &mut self,
+        actors: impl Iterator<Item = EntityHandle>,
+        transforms: &ComponentTable<Transform>,
+        seed: bool,
+    ) {
+        if self.npcs.is_empty() {
+            return;
+        }
+        self.npc_previous
+            .retain(|actor, _| transforms.contains(*actor));
+        for actor in actors {
+            let Some(to) = transforms
+                .get(actor)
+                .map(|pose| pose.position)
+                .filter(|p| p.is_finite())
+            else {
+                continue;
+            };
+            let from = self
+                .npc_previous
+                .insert(actor, to)
+                .filter(|_| !seed)
+                .unwrap_or(to);
+            self.gather(from.min(to), from.max(to));
+            for index in 0..self.query_slots.len() {
+                let Some(slot) = self.query_slots.get(index).copied() else {
+                    continue;
+                };
+                if self.filters.get(slot) == Some(&TriggerFilterDef::Npc) {
+                    self.claim(slot);
+                    if let Some(list) = self.npcs.get_mut(slot)
+                        && !list.iter().any(|(id, _)| *id == actor)
+                    {
+                        list.push((actor, [from, to]));
+                    }
+                }
+            }
+        }
     }
 
     pub fn entities(
@@ -350,6 +423,9 @@ impl TriggerIndex {
         if *stamp != self.epoch {
             *stamp = self.epoch;
             self.candidates.push(slot);
+            if let Some(actors) = self.npcs.get_mut(slot) {
+                actors.clear();
+            }
             if let Some(candidate) = self.actor_candidates.get_mut(slot) {
                 *candidate = Candidate::default();
             }

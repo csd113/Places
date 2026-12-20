@@ -1109,6 +1109,9 @@ fn build_inner(
     if !level.transitions.is_empty() {
         required.push("project-transitions-v1".into());
     }
+    if crate::engine::entities::logic::required(&level) {
+        required.push(crate::engine::entities::logic::CAPABILITY.into());
+    }
     if level
         .global_illuminators
         .iter()

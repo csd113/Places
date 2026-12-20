@@ -1,0 +1,80 @@
+{
+  "display_name": "Motorized chamber door",
+  "size": [
+    2.108,
+    2.404,
+    0.402
+  ],
+  "solid": false,
+  "occludes": false,
+  "animated_door": {
+    "clip": "slide_open",
+    "initial_open": false,
+    "boxes": [
+      {
+        "node": "frame",
+        "center": [
+          -0.969,
+          1.12,
+          0
+        ],
+        "size": [
+          0.162,
+          2.24,
+          0.26
+        ],
+        "grounding": true
+      },
+      {
+        "node": "frame",
+        "center": [
+          0.969,
+          1.12,
+          0
+        ],
+        "size": [
+          0.162,
+          2.24,
+          0.26
+        ],
+        "grounding": true
+      },
+      {
+        "node": "frame",
+        "center": [
+          0,
+          2.322,
+          0
+        ],
+        "size": [
+          2.108,
+          0.164,
+          0.303
+        ],
+        "grounding": false
+      },
+      {
+        "node": "carriage",
+        "center": [
+          0,
+          1.117,
+          0
+        ],
+        "size": [
+          1.79,
+          2.226,
+          0.102
+        ],
+        "grounding": false
+      }
+    ]
+  },
+  "components": [
+    {
+      "component": "animation",
+      "clip": "slide_open",
+      "looped": false,
+      "playing": false
+    }
+  ]
+}

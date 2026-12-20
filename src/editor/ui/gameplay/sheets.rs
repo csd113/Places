@@ -363,6 +363,21 @@ pub(super) fn trigger_sheet(
             240.0,
         );
     }
+    super::super::components::field_row(
+        app,
+        vertices,
+        hits,
+        Field::new(
+            Target::Object,
+            "dwell_seconds",
+            "Dwell seconds",
+            Kind::Number,
+            "1.0",
+        ),
+        0,
+        121.0,
+        240.0,
+    );
     property(app, vertices, hits, 3, false, "Occupancy", S::Aggregate);
     button(
         vertices,

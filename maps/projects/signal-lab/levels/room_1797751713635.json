@@ -1,0 +1,1613 @@
+{
+  "ceiling_lights": [
+    {
+      "align": "none",
+      "fixture": "laboratory:cassette",
+      "id": "editor_light",
+      "rotation_degrees": 0,
+      "x": 3,
+      "z": 8.3
+    },
+    {
+      "align": "none",
+      "fixture": "laboratory:cassette",
+      "id": "editor_light_1",
+      "rotation_degrees": 0,
+      "x": 7.15,
+      "z": 7.8
+    },
+    {
+      "align": "none",
+      "fixture": "laboratory:cassette",
+      "id": "editor_light_2",
+      "rotation_degrees": 90,
+      "x": 10,
+      "z": 8.3
+    },
+    {
+      "align": "none",
+      "fixture": "laboratory:cassette",
+      "id": "editor_light_3",
+      "rotation_degrees": 0,
+      "x": 3,
+      "z": 2.35
+    },
+    {
+      "align": "none",
+      "fixture": "laboratory:cassette",
+      "id": "editor_light_4",
+      "rotation_degrees": 0,
+      "x": 7,
+      "z": 2.35
+    },
+    {
+      "align": "none",
+      "fixture": "laboratory:cassette",
+      "id": "editor_light_5",
+      "rotation_degrees": 90,
+      "x": 10,
+      "z": 2.35
+    }
+  ],
+  "decals": [
+    {
+      "height": 0.6000000238418579,
+      "material": "laboratory:chamber",
+      "rotation_degrees": 0.0,
+      "surface": "wall_south",
+      "width": 0.6000000238418579,
+      "x": 5.449999809265137,
+      "y": 1.5,
+      "z": 4.799999713897705
+    },
+    {
+      "height": 0.6000000238418579,
+      "material": "laboratory:arrow",
+      "rotation_degrees": 0.0,
+      "surface": "wall_south",
+      "width": 2.4000000953674316,
+      "x": 7.0,
+      "y": 1.75,
+      "z": 0.20000000298023224
+    },
+    {
+      "height": 0.3840000331401825,
+      "material": "laboratory:inspect",
+      "rotation_degrees": 0.0,
+      "surface": "wall_west",
+      "width": 0.768000066280365,
+      "x": 11.800000190734863,
+      "y": 1.5,
+      "z": 9.75
+    },
+    {
+      "height": 0.6000000238418579,
+      "material": "laboratory:electric",
+      "rotation_degrees": 0.0,
+      "surface": "wall_north",
+      "width": 0.6000000238418579,
+      "x": 10.25,
+      "y": 2.0,
+      "z": 10.800000190734863
+    },
+    {
+      "height": 0.6000000238418579,
+      "material": "laboratory:hazard",
+      "rotation_degrees": 0.0,
+      "surface": "wall_east",
+      "width": 0.6000000238418579,
+      "x": 0.20000000298023224,
+      "y": 1.75,
+      "z": 8.75
+    }
+  ],
+  "defaults": {
+    "ceiling": "laboratory:panels",
+    "floor": "laboratory:floor",
+    "wall": "laboratory:panels"
+  },
+  "format_version": 1,
+  "id": "room_1797751713635",
+  "logic_nodes": [
+    {
+      "bindings": [
+        {
+          "actions": [
+            {
+              "action": "signal",
+              "input": "b_on",
+              "target": "admit"
+            }
+          ],
+          "key": "on",
+          "on": "object_state",
+          "once": false
+        },
+        {
+          "actions": [
+            {
+              "action": "signal",
+              "input": "b_off",
+              "target": "admit"
+            }
+          ],
+          "key": "off",
+          "on": "object_state",
+          "once": false
+        }
+      ],
+      "id": "watch",
+      "kind": "any"
+    },
+    {
+      "bindings": [
+        {
+          "actions": [
+            {
+              "action": "signal",
+              "input": "on",
+              "target": "settle"
+            }
+          ],
+          "key": "on",
+          "on": "object_state",
+          "once": false
+        },
+        {
+          "actions": [
+            {
+              "action": "signal",
+              "input": "off",
+              "target": "settle"
+            }
+          ],
+          "key": "off",
+          "on": "object_state",
+          "once": false
+        }
+      ],
+      "id": "admit",
+      "kind": "all"
+    },
+    {
+      "bindings": [
+        {
+          "actions": [
+            {
+              "action": "set_light",
+              "on": true,
+              "target": "threshold"
+            }
+          ],
+          "key": "on",
+          "on": "object_state",
+          "once": false
+        },
+        {
+          "actions": [
+            {
+              "action": "set_light",
+              "on": false,
+              "target": "threshold"
+            }
+          ],
+          "key": "off",
+          "on": "object_state",
+          "once": false
+        }
+      ],
+      "id": "settle",
+      "kind": "delay",
+      "seconds": 0.45
+    },
+    {
+      "bindings": [
+        {
+          "actions": [
+            {
+              "action": "signal",
+              "input": "on",
+              "target": "cleared"
+            }
+          ],
+          "key": "on",
+          "on": "object_state",
+          "once": false
+        }
+      ],
+      "id": "crossing",
+      "kind": "counter",
+      "threshold": 2
+    },
+    {
+      "bindings": [
+        {
+          "actions": [
+            {
+              "action": "set_light",
+              "on": true,
+              "target": "landing"
+            }
+          ],
+          "key": "on",
+          "on": "object_state",
+          "once": false
+        },
+        {
+          "actions": [
+            {
+              "action": "set_light",
+              "on": false,
+              "target": "landing"
+            }
+          ],
+          "key": "off",
+          "on": "object_state",
+          "once": false
+        }
+      ],
+      "id": "cleared",
+      "kind": "latch"
+    },
+    {
+      "bindings": [
+        {
+          "actions": [
+            {
+              "action": "signal",
+              "input": "reset",
+              "target": "crossing"
+            }
+          ],
+          "key": "on",
+          "on": "object_state",
+          "once": false
+        },
+        {
+          "actions": [
+            {
+              "action": "signal",
+              "input": "reset",
+              "target": "cleared"
+            }
+          ],
+          "key": "on",
+          "on": "object_state",
+          "once": false
+        }
+      ],
+      "id": "rearm",
+      "kind": "reset"
+    }
+  ],
+  "name": "Signal Lab",
+  "props": [
+    {
+      "id": "editor_prop_1",
+      "model": "laboratory:observation_frame",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        3.359999895095825,
+        1.659999966621399,
+        0.335999995470047
+      ],
+      "solid": false,
+      "x": 2.799999952316284,
+      "y": 0.9200000166893005,
+      "z": 4.699999809265137
+    },
+    {
+      "animated_door": {
+        "boxes": [
+          {
+            "center": [
+              -0.969,
+              1.12,
+              0
+            ],
+            "grounding": true,
+            "node": "frame",
+            "size": [
+              0.162,
+              2.24,
+              0.26
+            ]
+          },
+          {
+            "center": [
+              0.969,
+              1.12,
+              0
+            ],
+            "grounding": true,
+            "node": "frame",
+            "size": [
+              0.162,
+              2.24,
+              0.26
+            ]
+          },
+          {
+            "center": [
+              0,
+              2.322,
+              0
+            ],
+            "grounding": false,
+            "node": "frame",
+            "size": [
+              2.108,
+              0.164,
+              0.303
+            ]
+          },
+          {
+            "center": [
+              0,
+              1.117,
+              0
+            ],
+            "grounding": false,
+            "node": "carriage",
+            "size": [
+              1.79,
+              2.226,
+              0.102
+            ]
+          }
+        ],
+        "clip": "slide_open",
+        "initial_open": false
+      },
+      "components": [
+        {
+          "clip": "slide_open",
+          "component": "animation",
+          "looped": false,
+          "playing": false
+        }
+      ],
+      "display_name": "Motorized chamber door",
+      "id": "gate",
+      "model": "laboratory:chamber_door",
+      "occludes": false,
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        2.108,
+        2.404,
+        0.402
+      ],
+      "solid": false,
+      "x": 7.0,
+      "y": 0.0,
+      "z": 4.699999809265137
+    },
+    {
+      "animated_door": {
+        "boxes": [
+          {
+            "center": [
+              0,
+              0.020999999716877937,
+              0
+            ],
+            "grounding": true,
+            "node": "plate_base",
+            "size": [
+              0.8799999952316284,
+              0.041999999433755875,
+              0.8799999952316284
+            ]
+          }
+        ],
+        "clip": "depress"
+      },
+      "bindings": [
+        {
+          "actions": [
+            {
+              "action": "open"
+            }
+          ],
+          "on": "enter_volume"
+        },
+        {
+          "actions": [
+            {
+              "action": "close"
+            }
+          ],
+          "on": "exit_volume"
+        },
+        {
+          "actions": [
+            {
+              "action": "open",
+              "target": "gate"
+            }
+          ],
+          "on": "enter_volume",
+          "once": false
+        },
+        {
+          "actions": [
+            {
+              "action": "close",
+              "target": "gate"
+            }
+          ],
+          "on": "exit_volume",
+          "once": false
+        },
+        {
+          "actions": [
+            {
+              "action": "set_light",
+              "on": true,
+              "target": "path_a"
+            }
+          ],
+          "on": "enter_volume",
+          "once": false
+        },
+        {
+          "actions": [
+            {
+              "action": "set_light",
+              "on": false,
+              "target": "path_a"
+            }
+          ],
+          "on": "exit_volume",
+          "once": false
+        },
+        {
+          "actions": [
+            {
+              "action": "set_light",
+              "on": true,
+              "target": "path_b"
+            }
+          ],
+          "on": "enter_volume",
+          "once": false
+        },
+        {
+          "actions": [
+            {
+              "action": "set_light",
+              "on": false,
+              "target": "path_b"
+            }
+          ],
+          "on": "exit_volume",
+          "once": false
+        },
+        {
+          "actions": [
+            {
+              "action": "signal",
+              "input": "on",
+              "target": "admit"
+            }
+          ],
+          "on": "enter_volume",
+          "once": false
+        },
+        {
+          "actions": [
+            {
+              "action": "signal",
+              "input": "off",
+              "target": "admit"
+            }
+          ],
+          "on": "exit_volume",
+          "once": false
+        }
+      ],
+      "components": [
+        {
+          "clip": "depress",
+          "component": "animation"
+        }
+      ],
+      "id": "plate",
+      "model": "laboratory:floor_button",
+      "occludes": false,
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        1.2000000476837158,
+        0.10249999910593033,
+        1.2000000476837158
+      ],
+      "solid": false,
+      "x": 7.0,
+      "y": 0.0,
+      "z": 7.75
+    },
+    {
+      "id": "cube",
+      "model": "laboratory:weighted_cube",
+      "physics": {
+        "angular_damping": 0.20000000298023224,
+        "friction": 0.8600000143051147,
+        "linear_damping": 0.10000000149011612,
+        "mass_kg": 8.0,
+        "motion": "dynamic",
+        "pickup": true,
+        "restitution": 0.009999999776482582,
+        "shape": {
+          "half_extents": [
+            0.23999999463558197,
+            0.23999999463558197,
+            0.23999999463558197
+          ],
+          "kind": "cuboid"
+        }
+      },
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        0.47999998927116394,
+        0.47999998927116394,
+        0.47999998927116394
+      ],
+      "solid": false,
+      "x": 5.809999942779541,
+      "y": 0.009999999776482582,
+      "z": 8.40999984741211
+    },
+    {
+      "components": [
+        {
+          "component": "light",
+          "enabled": false,
+          "switchable": true
+        }
+      ],
+      "id": "path_a",
+      "lights": [
+        {
+          "color": [
+            0.30000001192092896,
+            1.0,
+            0.7400000095367432
+          ],
+          "enabled": true,
+          "falloff": null,
+          "half_depth": null,
+          "half_width": null,
+          "intensity": 0.5600000023841858,
+          "length": null,
+          "offset": [
+            0.0,
+            0.03799999877810478,
+            0.0
+          ],
+          "range": 1.2000000476837158,
+          "rotation_degrees": 0.0,
+          "shape": "point"
+        }
+      ],
+      "model": "laboratory:indicator",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 90.0,
+      "scale": 1.0,
+      "size": [
+        1.0,
+        0.026000000536441803,
+        0.1080000028014183
+      ],
+      "solid": false,
+      "x": 7.0,
+      "y": 0.0020000000949949026,
+      "z": 6.635000228881836
+    },
+    {
+      "components": [
+        {
+          "component": "light",
+          "enabled": false,
+          "switchable": true
+        }
+      ],
+      "id": "path_b",
+      "lights": [
+        {
+          "color": [
+            0.30000001192092896,
+            1.0,
+            0.7400000095367432
+          ],
+          "enabled": true,
+          "falloff": null,
+          "half_depth": null,
+          "half_width": null,
+          "intensity": 0.5600000023841858,
+          "length": null,
+          "offset": [
+            0.0,
+            0.03799999877810478,
+            0.0
+          ],
+          "range": 1.2000000476837158,
+          "rotation_degrees": 0.0,
+          "shape": "point"
+        }
+      ],
+      "model": "laboratory:indicator",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 90.0,
+      "scale": 1.0,
+      "size": [
+        1.0,
+        0.026000000536441803,
+        0.1080000028014183
+      ],
+      "solid": false,
+      "x": 7.0,
+      "y": 0.0020000000949949026,
+      "z": 5.630000114440918
+    },
+    {
+      "components": [
+        {
+          "component": "light",
+          "enabled": false,
+          "switchable": true
+        }
+      ],
+      "id": "threshold",
+      "lights": [
+        {
+          "color": [
+            0.30000001192092896,
+            1.0,
+            0.7400000095367432
+          ],
+          "enabled": true,
+          "falloff": null,
+          "half_depth": null,
+          "half_width": null,
+          "intensity": 0.5600000023841858,
+          "length": null,
+          "offset": [
+            0.0,
+            0.03799999877810478,
+            0.0
+          ],
+          "range": 1.2000000476837158,
+          "rotation_degrees": 0.0,
+          "shape": "point"
+        }
+      ],
+      "model": "laboratory:indicator",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 90.0,
+      "scale": 1.0,
+      "size": [
+        1.0,
+        0.026000000536441803,
+        0.1080000028014183
+      ],
+      "solid": false,
+      "x": 7.0,
+      "y": 0.0020000000949949026,
+      "z": 3.934999942779541
+    },
+    {
+      "components": [
+        {
+          "component": "light",
+          "enabled": false,
+          "switchable": true
+        }
+      ],
+      "id": "landing",
+      "lights": [
+        {
+          "color": [
+            0.30000001192092896,
+            1.0,
+            0.7400000095367432
+          ],
+          "enabled": true,
+          "falloff": null,
+          "half_depth": null,
+          "half_width": null,
+          "intensity": 0.5600000023841858,
+          "length": null,
+          "offset": [
+            0.0,
+            0.03799999877810478,
+            0.0
+          ],
+          "range": 1.2000000476837158,
+          "rotation_degrees": 0.0,
+          "shape": "point"
+        }
+      ],
+      "model": "laboratory:indicator",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        1.0,
+        0.026000000536441803,
+        0.1080000028014183
+      ],
+      "solid": false,
+      "x": 9.9399995803833,
+      "y": 0.7229999899864197,
+      "z": 1.5499999523162842
+    },
+    {
+      "id": "editor_prop_9",
+      "model": "laboratory:workbench",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        2.0,
+        0.8999999761581421,
+        0.8500000238418579
+      ],
+      "solid": true,
+      "x": 1.309999942779541,
+      "y": 0.0,
+      "z": 7.920000076293945
+    },
+    {
+      "id": "editor_prop_10",
+      "model": "laboratory:workbench",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        2.0,
+        0.8999999761581421,
+        0.8500000238418579
+      ],
+      "solid": true,
+      "x": 3.309999942779541,
+      "y": 0.0,
+      "z": 7.920000076293945
+    },
+    {
+      "id": "editor_prop_11",
+      "model": "laboratory:stool",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        0.5360000133514404,
+        0.6399999856948853,
+        0.5360000133514404
+      ],
+      "solid": true,
+      "x": 1.649999976158142,
+      "y": 0.0,
+      "z": 8.869999885559082
+    },
+    {
+      "id": "editor_prop_12",
+      "model": "laboratory:microscope",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 12.0,
+      "scale": 1.0,
+      "size": [
+        0.19599999487400055,
+        0.44904500246047974,
+        0.29600000381469727
+      ],
+      "solid": true,
+      "x": 2.5350000858306885,
+      "y": 0.8999999761581421,
+      "z": 7.900000095367432
+    },
+    {
+      "id": "editor_prop_13",
+      "model": "laboratory:centrifuge",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        0.4830000102519989,
+        0.31450000405311584,
+        0.4505000114440918
+      ],
+      "solid": true,
+      "x": 0.8700000047683716,
+      "y": 0.8999999761581421,
+      "z": 7.920000076293945
+    },
+    {
+      "id": "editor_prop_14",
+      "model": "laboratory:science_books",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": -7.0,
+      "scale": 1.0,
+      "size": [
+        0.30649998784065247,
+        0.1459999978542328,
+        0.23100000619888306
+      ],
+      "solid": true,
+      "x": 1.4600000381469727,
+      "y": 0.8999999761581421,
+      "z": 7.96999979019165
+    },
+    {
+      "id": "flask",
+      "model": "laboratory:flask",
+      "physics": {
+        "angular_damping": 0.20000000298023224,
+        "friction": 0.5799999833106995,
+        "linear_damping": 0.10000000149011612,
+        "mass_kg": 0.23999999463558197,
+        "motion": "dynamic",
+        "pickup": true,
+        "restitution": 0.06499999761581421,
+        "shape": {
+          "half_height": 0.10300000011920929,
+          "kind": "cylinder",
+          "radius": 0.06700000166893005
+        }
+      },
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        0.1340000033378601,
+        0.2058040052652359,
+        0.1340000033378601
+      ],
+      "solid": false,
+      "x": 2.9800000190734863,
+      "y": 0.9039999842643738,
+      "z": 8.085000038146973
+    },
+    {
+      "id": "beaker",
+      "model": "laboratory:beaker",
+      "physics": {
+        "angular_damping": 0.20000000298023224,
+        "friction": 0.5799999833106995,
+        "linear_damping": 0.10000000149011612,
+        "mass_kg": 0.20999999344348907,
+        "motion": "dynamic",
+        "pickup": true,
+        "restitution": 0.06499999761581421,
+        "shape": {
+          "half_height": 0.0689999982714653,
+          "kind": "cylinder",
+          "radius": 0.0560000017285347
+        }
+      },
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        0.12220799922943115,
+        0.1390639990568161,
+        0.1120000034570694
+      ],
+      "solid": false,
+      "x": 3.319999933242798,
+      "y": 0.9039999842643738,
+      "z": 8.130000114440918
+    },
+    {
+      "id": "cylinder",
+      "model": "laboratory:cylinder",
+      "physics": {
+        "angular_damping": 0.20000000298023224,
+        "friction": 0.5799999833106995,
+        "linear_damping": 0.10000000149011612,
+        "mass_kg": 0.17499999701976776,
+        "motion": "dynamic",
+        "pickup": true,
+        "restitution": 0.06499999761581421,
+        "shape": {
+          "half_height": 0.1550000011920929,
+          "kind": "cylinder",
+          "radius": 0.04800000041723251
+        }
+      },
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        0.08313799649477005,
+        0.3100000023841858,
+        0.09600000083446503
+      ],
+      "solid": false,
+      "x": 3.6600000858306885,
+      "y": 0.9039999842643738,
+      "z": 8.039999961853027
+    },
+    {
+      "id": "editor_prop_18",
+      "model": "laboratory:instrument_cart",
+      "pitch_degrees": 0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": -8.0,
+      "scale": 1.0,
+      "size": [
+        0.8500000238418579,
+        0.9399999976158142,
+        0.5260000228881836
+      ],
+      "solid": true,
+      "x": 4.889999866485596,
+      "y": 0.0,
+      "z": 7.769999980926514
+    },
+    {
+      "id": "editor_prop_19",
+      "model": "laboratory:specimen_case_closed",
+      "pitch_degrees": 0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": -8.0,
+      "scale": 1.0,
+      "size": [
+        0.5519999861717224,
+        0.25200000405311584,
+        0.44200000166893005
+      ],
+      "solid": true,
+      "x": 4.889999866485596,
+      "y": 0.8450000286102295,
+      "z": 7.769999980926514
+    },
+    {
+      "id": "editor_prop_20",
+      "model": "laboratory:specimen_case_open",
+      "pitch_degrees": 0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        0.5519999861717224,
+        0.5096750259399414,
+        0.5157399773597717
+      ],
+      "solid": true,
+      "x": 1.965000033378601,
+      "y": 0.9020000100135803,
+      "z": 7.989999771118164
+    },
+    {
+      "id": "editor_prop_21",
+      "model": "laboratory:control_desk",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        1.659999966621399,
+        0.7599999904632568,
+        0.6660000085830688
+      ],
+      "solid": true,
+      "x": 2.180000066757202,
+      "y": 0.0,
+      "z": 5.320000171661377
+    },
+    {
+      "id": "editor_prop_22",
+      "model": "laboratory:terminal",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 14.0,
+      "scale": 1.0,
+      "size": [
+        0.5350000262260437,
+        0.43549999594688416,
+        0.5019999742507935
+      ],
+      "solid": true,
+      "x": 1.7799999713897705,
+      "y": 0.7609999775886536,
+      "z": 5.289999961853027
+    },
+    {
+      "id": "editor_prop_23",
+      "model": "laboratory:observer_chair",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 166.0,
+      "scale": 1.0,
+      "size": [
+        0.557886004447937,
+        0.900970995426178,
+        0.5832229852676392
+      ],
+      "solid": true,
+      "x": 2.5199999809265137,
+      "y": 0.0,
+      "z": 6.150000095367432
+    },
+    {
+      "id": "editor_prop_24",
+      "model": "laboratory:eyewash",
+      "pitch_degrees": 0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": -90.0,
+      "scale": 1.0,
+      "size": [
+        0.5448240041732788,
+        1.5264999866485596,
+        0.4699999988079071
+      ],
+      "solid": true,
+      "x": 11.460000038146973,
+      "y": 0.0,
+      "z": 6.099999904632568
+    },
+    {
+      "id": "editor_prop_25",
+      "model": "laboratory:fume_hood",
+      "pitch_degrees": 0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": -90.0,
+      "scale": 1.0,
+      "size": [
+        1.5,
+        2.2820000648498535,
+        0.8799999952316284
+      ],
+      "solid": true,
+      "x": 11.295000076293945,
+      "y": 0.0,
+      "z": 8.0600004196167
+    },
+    {
+      "id": "editor_prop_26",
+      "model": "laboratory:maintenance_hatch",
+      "pitch_degrees": 0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 180.0,
+      "scale": 1.0,
+      "size": [
+        0.800000011920929,
+        0.800000011920929,
+        0.06949999928474426
+      ],
+      "solid": true,
+      "x": 10.140000343322754,
+      "y": 0.7799999713897705,
+      "z": 10.788999557495117
+    },
+    {
+      "id": "editor_prop_27",
+      "model": "laboratory:catwalk_support",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        1.5,
+        0.6000000238418579,
+        0.23999999463558197
+      ],
+      "solid": true,
+      "x": 9.9399995803833,
+      "y": 0.0,
+      "z": 0.5799999833106995
+    },
+    {
+      "id": "editor_prop_28",
+      "model": "laboratory:catwalk_support",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        1.5,
+        0.6000000238418579,
+        0.23999999463558197
+      ],
+      "solid": true,
+      "x": 9.9399995803833,
+      "y": 0.0,
+      "z": 2.180000066757202
+    },
+    {
+      "id": "editor_prop_29",
+      "model": "laboratory:catwalk",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        1.5,
+        0.11999999731779099,
+        2.0
+      ],
+      "solid": true,
+      "x": 9.9399995803833,
+      "y": 0.6000000238418579,
+      "z": 1.3799999952316284
+    },
+    {
+      "id": "editor_prop_30",
+      "model": "laboratory:catwalk_stairs",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        1.5019999742507935,
+        0.7200000286102295,
+        1.2000000476837158
+      ],
+      "solid": true,
+      "x": 9.9399995803833,
+      "y": 0.0,
+      "z": 2.9800000190734863
+    },
+    {
+      "id": "editor_prop_31",
+      "model": "laboratory:catwalk_rail",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        0.12200000137090683,
+        1.0670000314712524,
+        2.0
+      ],
+      "solid": true,
+      "x": 9.260000228881836,
+      "y": 0.7200000286102295,
+      "z": 1.3799999952316284
+    },
+    {
+      "id": "editor_prop_32",
+      "model": "laboratory:catwalk_rail",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        0.12200000137090683,
+        1.0670000314712524,
+        2.0
+      ],
+      "solid": true,
+      "x": 10.619999885559082,
+      "y": 0.7200000286102295,
+      "z": 1.3799999952316284
+    },
+    {
+      "id": "editor_prop_33",
+      "model": "laboratory:cable_tray",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        2.0,
+        0.11599999666213989,
+        0.30000001192092896
+      ],
+      "solid": false,
+      "x": 1.2000000476837158,
+      "y": 3.265000104904175,
+      "z": 5.059999942779541
+    },
+    {
+      "id": "editor_prop_34",
+      "model": "laboratory:cable_tray",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        2.0,
+        0.11599999666213989,
+        0.30000001192092896
+      ],
+      "solid": false,
+      "x": 3.200000047683716,
+      "y": 3.265000104904175,
+      "z": 5.059999942779541
+    },
+    {
+      "id": "editor_prop_35",
+      "model": "laboratory:cable_tee",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        1.0,
+        0.13449999690055847,
+        0.659500002861023
+      ],
+      "solid": false,
+      "x": 4.699999809265137,
+      "y": 3.265000104904175,
+      "z": 5.230249881744385
+    },
+    {
+      "id": "editor_prop_36",
+      "model": "laboratory:conduit_drop",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        0.30000001192092896,
+        1.0,
+        0.30000001192092896
+      ],
+      "solid": false,
+      "x": 4.699999809265137,
+      "y": 2.265000104904175,
+      "z": 5.059999942779541
+    },
+    {
+      "id": "editor_prop_37",
+      "model": "laboratory:cable_tray",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        2.0,
+        0.11599999666213989,
+        0.30000001192092896
+      ],
+      "solid": false,
+      "x": 6.199999809265137,
+      "y": 3.265000104904175,
+      "z": 5.059999942779541
+    },
+    {
+      "id": "editor_prop_38",
+      "model": "laboratory:cable_bend",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 0.0,
+      "scale": 1.0,
+      "size": [
+        0.659500002861023,
+        0.13449999690055847,
+        0.659500002861023
+      ],
+      "solid": false,
+      "x": 7.529749870300293,
+      "y": 3.265000104904175,
+      "z": 5.230249881744385
+    },
+    {
+      "id": "editor_prop_39",
+      "model": "laboratory:cable_tray",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": -90.0,
+      "scale": 1.0,
+      "size": [
+        2.0,
+        0.11599999666213989,
+        0.30000001192092896
+      ],
+      "solid": false,
+      "x": 7.699999809265137,
+      "y": 3.265000104904175,
+      "z": 6.559999942779541
+    },
+    {
+      "id": "editor_prop_40",
+      "model": "laboratory:cable_tray",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": -90.0,
+      "scale": 1.0,
+      "size": [
+        2.0,
+        0.11599999666213989,
+        0.30000001192092896
+      ],
+      "solid": false,
+      "x": 4.699999809265137,
+      "y": 3.265000104904175,
+      "z": 6.559999942779541
+    },
+    {
+      "character_texture": "core:mannequin_skin_scientist",
+      "components": [
+        {
+          "component": "nav_agent",
+          "height": 1.7230349779129028,
+          "radius": 0.28926950693130493,
+          "speed_mps": 1.2000000476837158
+        },
+        {
+          "behavior": "idler",
+          "component": "ai",
+          "reacts_to": [
+            "player"
+          ]
+        }
+      ],
+      "id": "scientist",
+      "model": "mannequin",
+      "pitch_degrees": -0.0,
+      "roll_degrees": 0.0,
+      "rotation_degrees": 16.0,
+      "scale": 1.0,
+      "size": [
+        0.5785390138626099,
+        1.7230349779129028,
+        0.3169650137424469
+      ],
+      "solid": false,
+      "x": 2.859999895095825,
+      "y": 0.0,
+      "z": 2.3499999046325684
+    }
+  ],
+  "rooms": [
+    {
+      "depth": 11.0,
+      "floor_y": 0.0,
+      "height": 3.4000000953674316,
+      "width": 12.0,
+      "x": 0.0,
+      "z": 0.0
+    }
+  ],
+  "schema": "places-level",
+  "spawn": {
+    "x": 3.130000114440918,
+    "yaw_degrees": 9.0,
+    "z": 9.819999694824219
+  },
+  "transitions": [
+    "receiving"
+  ],
+  "volumes": [
+    {
+      "bindings": [
+        {
+          "actions": [
+            {
+              "action": "signal",
+              "input": "on",
+              "target": "watch"
+            }
+          ],
+          "on": "dwell_volume",
+          "once": true
+        }
+      ],
+      "bottom_y": 0.0,
+      "depth": 1.440000057220459,
+      "dwell_seconds": 0.8500000238418579,
+      "filter": {
+        "kind": "npc"
+      },
+      "id": "observer",
+      "top_y": 2.1500000953674316,
+      "width": 1.440000057220459,
+      "x": 2.140000104904175,
+      "z": 1.6299999952316284
+    },
+    {
+      "bindings": [
+        {
+          "actions": [
+            {
+              "action": "signal",
+              "input": "on",
+              "target": "rearm"
+            }
+          ],
+          "on": "exit_volume",
+          "once": false
+        }
+      ],
+      "bottom_y": 0.0,
+      "depth": 0.7599999904632568,
+      "filter": {
+        "kind": "carryable"
+      },
+      "id": "cargo",
+      "top_y": 0.6000000238418579,
+      "width": 0.7599999904632568,
+      "x": 6.619999885559082,
+      "z": 7.369999885559082
+    },
+    {
+      "bindings": [
+        {
+          "actions": [
+            {
+              "action": "signal",
+              "input": "b_on",
+              "target": "watch"
+            }
+          ],
+          "on": "enter_volume",
+          "once": false
+        },
+        {
+          "actions": [
+            {
+              "action": "signal",
+              "input": "b_off",
+              "target": "watch"
+            }
+          ],
+          "on": "exit_volume",
+          "once": false
+        },
+        {
+          "actions": [
+            {
+              "action": "signal",
+              "input": "on",
+              "target": "crossing"
+            }
+          ],
+          "on": "enter_volume",
+          "once": false
+        },
+        {
+          "actions": [
+            {
+              "action": "signal",
+              "input": "on",
+              "target": "crossing"
+            }
+          ],
+          "on": "exit_volume",
+          "once": false
+        }
+      ],
+      "bottom_y": 0.0,
+      "depth": 1.559999942779541,
+      "id": "beam",
+      "top_y": 2.0,
+      "width": 1.7999999523162842,
+      "x": 6.099999904632568,
+      "z": 2.9200000762939453
+    },
+    {
+      "bindings": [
+        {
+          "actions": [
+            {
+              "action": "change_level",
+              "level": {
+                "flags": [
+                  "cleared"
+                ],
+                "id": "receiving",
+                "marker": "dock"
+              }
+            }
+          ],
+          "on": "enter_volume",
+          "once": false
+        }
+      ],
+      "bottom_y": 0.6499999761581421,
+      "depth": 1.0499999523162842,
+      "id": "departure",
+      "top_y": 2.75,
+      "width": 1.440000057220459,
+      "x": 9.220000267028809,
+      "z": 0.3499999940395355
+    }
+  ],
+  "walls": [
+    {
+      "depth": 11.0,
+      "height": 3.4000000953674316,
+      "width": 0.19999980926513672,
+      "x": 11.800000190734863,
+      "y": 0.0,
+      "z": 0.0
+    },
+    {
+      "depth": 11.0,
+      "height": 3.4000000953674316,
+      "width": 0.20000000298023224,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    {
+      "depth": 0.19999980926513672,
+      "height": 3.4000000953674316,
+      "width": 12.0,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 10.800000190734863
+    },
+    {
+      "depth": 0.20000000298023224,
+      "height": 3.4000000953674316,
+      "width": 12.0,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
+    },
+    {
+      "depth": 0.2,
+      "openings": [
+        {
+          "glass": "core:glass_window_ribbed_01",
+          "height": 1.5,
+          "kind": "window",
+          "offset": 1,
+          "sill": 1,
+          "solid": true,
+          "surround": {
+            "material": "core:metal_brushed_01",
+            "projection": 0.018,
+            "width": 0.045
+          },
+          "width": 3.2
+        }
+      ],
+      "width": 5.9,
+      "x": 0.2,
+      "y": 0,
+      "z": 4.6
+    },
+    {
+      "depth": 0.20000000298023224,
+      "width": 3.9000000953674316,
+      "x": 7.900000095367432,
+      "y": 0.0,
+      "z": 4.800000190734863
+    },
+    {
+      "depth": 0.2,
+      "height": 1.16,
+      "width": 1.8,
+      "x": 6.1,
+      "y": 2.24,
+      "z": 4.6
+    },
+    {
+      "depth": 0.2,
+      "width": 3.9,
+      "x": 7.9,
+      "y": 0,
+      "z": 4.4
+    }
+  ]
+}

@@ -372,11 +372,47 @@ const MALL_BENCH: &[StockBox] = &[
     StockBox::bounds([0.5985, 0.0, -0.1305], [0.6815, 0.432, 0.2225]),
 ];
 
+// Metres from the Blender floor origin. Keep the bench knee space, cart
+// tray and underside of the service deck open for rigid items.
+const WORKBENCH: &[StockBox] = &[
+    StockBox::bounds([-1.0, 0.836, -0.425], [1.0, 0.90, 0.425]),
+    StockBox::bounds([-0.868, 0.172, -0.323], [-0.328, 0.808, 0.366]),
+    StockBox::bounds([-0.95, 0.0, -0.382], [-0.874, 0.836, -0.307]),
+    StockBox::bounds([-0.95, 0.0, 0.307], [-0.874, 0.836, 0.382]),
+    StockBox::bounds([0.874, 0.0, -0.382], [0.95, 0.836, -0.307]),
+    StockBox::bounds([0.874, 0.0, 0.307], [0.95, 0.836, 0.382]),
+    StockBox::bounds([-0.9, 0.48, -0.357], [0.9, 0.82, -0.307]),
+];
+
+const INSTRUMENT_CART: &[StockBox] = &[
+    StockBox::bounds([-0.425, 0.797, -0.254], [0.335, 0.841, 0.236]),
+    StockBox::bounds([-0.425, 0.166, -0.254], [0.335, 0.21, 0.236]),
+    StockBox::bounds([-0.425, 0.83, -0.254], [0.335, 0.878, -0.24]),
+    StockBox::bounds([-0.425, 0.83, 0.222], [0.335, 0.878, 0.236]),
+    StockBox::bounds([-0.425, 0.83, -0.24], [-0.409, 0.879, 0.222]),
+    StockBox::bounds([0.319, 0.83, -0.24], [0.335, 0.879, 0.222]),
+    StockBox::bounds([-0.405, 0.0, -0.239], [-0.365, 0.797, -0.189]),
+    StockBox::bounds([-0.405, 0.0, 0.171], [-0.365, 0.797, 0.221]),
+    StockBox::bounds([0.275, 0.0, -0.239], [0.315, 0.797, -0.189]),
+    StockBox::bounds([0.275, 0.0, 0.171], [0.315, 0.797, 0.221]),
+    StockBox::bounds([0.383, 0.898, -0.233], [0.425, 0.94, 0.215]),
+];
+
+const CATWALK_STAIRS: &[StockBox] = &[
+    StockBox::bounds([-0.75, 0.0, 0.3], [0.75, 0.18, 0.6]),
+    StockBox::bounds([-0.75, 0.18, 0.0], [0.75, 0.36, 0.3]),
+    StockBox::bounds([-0.75, 0.36, -0.3], [0.75, 0.54, 0.0]),
+    StockBox::bounds([-0.75, 0.54, -0.6], [0.75, 0.72, -0.3]),
+];
+
 pub fn stock(prop: &PropDef) -> Option<&'static [StockBox]> {
     if !prop.solid || prop.span.is_some() || !prop.scale.is_finite() || prop.scale <= 0.0 {
         return None;
     }
     let (size, parts) = match prop.model.as_str() {
+        "laboratory:workbench" => ([2.0, 0.90, 0.85], WORKBENCH),
+        "laboratory:instrument_cart" => ([0.85, 0.94, 0.526], INSTRUMENT_CART),
+        "laboratory:catwalk_stairs" => ([1.502, 0.72, 1.2], CATWALK_STAIRS),
         "backrooms:folding_table_institutional" => ([1.8, 0.745, 0.75], FOLDING_TABLE),
         "core:table" => ([1.4, 0.75, 0.8], TABLE),
         "core:table_sideways" => ([0.75, 1.4, 0.8], SIDEWAYS_TABLE),

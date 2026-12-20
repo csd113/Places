@@ -1,4 +1,4 @@
-//! Native lift arrival uses the same private candidate-world admission as Resume.
+//! Both lift and named arrivals use the private candidate world before installation.
 use super::{FrameLoop, loading};
 use crate::game::checkpoint::Snapshot;
 
@@ -15,7 +15,7 @@ impl FrameLoop<'_> {
         self.renderer
             .sync_electrical_panels(self.game.entities().electrical_panels());
     }
-    pub(super) fn prepare_elevator_arrival(
+    pub(super) fn prepare_arrival(
         &self,
         prepared: &mut loading::PreparedWorld,
     ) -> Result<(Option<Box<crate::game::Game>>, Option<Snapshot>), String> {
@@ -31,6 +31,32 @@ impl FrameLoop<'_> {
         if let Some(arrival) = &self.elevator_arrival {
             candidate.arrive_elevator_from(arrival)?;
         }
+        if let Some(arrival) = &self.linked_arrival {
+            let level = &prepared.loaded.level;
+            let point = level
+                .arrivals
+                .iter()
+                .find(|point| level.id == arrival.level && point.id == arrival.marker)
+                .map(|point| &point.spawn)
+                .ok_or_else(|| {
+                    format!(
+                        "Arrival '{}' not found in '{}'",
+                        arrival.marker, arrival.level
+                    )
+                })?;
+            let y = crate::engine::level::LevelSurfaces::new(level)
+                .floor_y_at(point.x, point.z)
+                .ok_or_else(|| format!("No floor at arrival '{}'", arrival.marker))?;
+            let pose = candidate
+                .play_pose_on_floor(
+                    glam::Vec3::new(point.x, y, point.z),
+                    point.yaw_degrees.to_radians(),
+                    0.0,
+                )
+                .map_err(|problem| format!("Arrival '{}': {problem}", arrival.marker))?;
+            candidate.reset_spawn_point(pose.eye, pose.yaw);
+            candidate.entities_mut().apply_arrival_flags(arrival)?;
+        }
         if let Some(items) = prepared.physical.as_mut() {
             items.world.sync_context(
                 super::item_runtime::player_context(&candidate),
@@ -43,10 +69,7 @@ impl FrameLoop<'_> {
                 .world
                 .player_pose_clear(super::item_runtime::player_context(&candidate))
             {
-                return Err(
-                    "Arrival is obstructed at the rider's exact position; departure retained"
-                        .into(),
-                );
+                return Err("Arrival is obstructed by a physical item; departure retained".into());
             }
         }
         prepared.cargo.validate_arrivals(

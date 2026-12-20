@@ -804,7 +804,7 @@ pub(super) fn require_passive_prop(level: &LevelDef, index: usize) -> Result<(),
     Ok(())
 }
 
-pub(super) fn pin_prop_ids(raw: &mut Value, level: &LevelDef) -> Result<(), String> {
+pub(in crate::editor) fn pin_prop_ids(raw: &mut Value, level: &LevelDef) -> Result<(), String> {
     for (index, id) in level.prop_instance_ids().into_iter().enumerate() {
         let object = object_mut(raw, ObjectId::Prop(index))?;
         if object
@@ -930,6 +930,7 @@ pub(in crate::editor) fn apply_mechanism_preset(
         }))
     } else {
         panel_preset(model)
+            .or_else(|| laboratory_preset(model))
             .or_else(|| crate::engine::animated_door::preset(model))
             .or_else(|| crate::game::audio::christmas::music_box_preset(model))
     };
@@ -967,6 +968,31 @@ pub(in crate::editor) fn apply_mechanism_preset(
         }
     }
     Ok(())
+}
+
+fn laboratory_preset(model: &str) -> Option<Value> {
+    match model {
+        crate::engine::entities::volumes::PRESSURE_PLATE => Some(serde_json::json!({
+            "animated_door": {
+                "clip": "depress",
+                "boxes": [{
+                    "node":"plate_base", "center":[0,0.021_f32,0],
+                    "size":[0.88_f32,0.042_f32,0.88_f32], "grounding":true
+                }]
+            },
+            "occludes":false,
+            "solid":false,
+            "components":[{"component":"animation","clip":"depress"}],
+            "bindings":[
+                {"on":"enter_volume","actions":[{"action":"open"}]},
+                {"on":"exit_volume","actions":[{"action":"close"}]}
+            ]
+        })),
+        "laboratory:indicator" => Some(serde_json::json!({
+            "components":[{"component":"light","enabled":false,"switchable":true}]
+        })),
+        _ => None,
+    }
 }
 
 fn panel_preset(model: &str) -> Option<Value> {

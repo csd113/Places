@@ -799,12 +799,14 @@ and speed. Two-way opening chooses the side away from the interacting actor;
 targeted trigger actions use the same shared door dispatcher.
 
 Triggers are resizable axis-aligned boxes. Their translucent guides are visible
-only in the editor. `Properties` selects player, any physical item, held/unheld
-items, an exact item instance or an exact entity identity, per-actor or aggregate
-occupancy, enter/exit event, one-shot policy and cooldown. `Actions >` lists the
-ordered typed actions and permits individual removal and addition: play an
-emitter, open a door, spawn at a point or activate a physics group. The shared
-runtime validates references and enforces action/occupancy budgets.
+only in the editor. Choose **Player**, **Carryable prop**, **NPC**, any player
+or item, any physical item, a held/unheld item, an exact item or an entity.
+Use per-actor occupancy for independent visits or aggregate occupancy for
+first entry and final exit. **Events / actions** sets entry, exit or dwell,
+one-shot policy and cooldown. **Dwell seconds** defaults to one second.
+A repeating dwell rearms when the occupant leaves. Ordered actions can
+play an emitter, open a door, spawn at a point or activate a physics group.
+The shared runtime validates references and enforces action and occupancy limits.
 Configure policy before adding actions if preferred; an empty trigger keeps a
 validated editor draft and produces no runtime action until an action is added.
 
@@ -837,6 +839,66 @@ their own upright poses; tilted finite-area attached lights retain horizontal
 emitter footprints. Manual transforms and intentional solid intersections remain
 available. Full transport uses actual prop triangles; Static collision/occlusion
 retains conservative transformed envelopes.
+
+## Logic and linked exits
+
+Open **Tools > Environment / space** in any map. **Logic nodes** creates
+named nodes. **Wiring / linked exits** edits individual event bindings. Use
+**New** for each connection, choose a source, event, action and target, then
+**Apply**. Type a value or use **>** to cycle valid choices. Set **One shot**
+for a connection that should run only once. Use the existing event inspector
+for bindings with several actions or conditions.
+
+| Node | How to drive it |
+| --- | --- |
+| All | Set A with `on` and `off`. Set B with `b_on` and `b_off`. Both must be high. |
+| Any | Use the same inputs. Either high input enables the output. |
+| Delay | `on` starts the interval. `off` cancels it or clears the elapsed output. |
+| Counter | Each `on` counts toward the threshold. The output stays high until reset. |
+| Latch | `on` sets a named flag. Send `reset` to clear it. |
+| Reset | Each `on` sends a pulse. Connect its `on` output to another node's `reset` input. |
+
+Use a node's `on` and `off` events to drive another node or switch a door
+or light. **Test Map** displays node inputs, timer progress, counts and
+connection states. **F2** toggles the display. **Page Up** and **Page Down**
+move through the wiring. A spent one-shot stays spent for the rest of the
+playtest. Resetting a node does not rearm a one-shot connection.
+
+For an exit, open **Arrival markers** in the receiving level. Save a marker
+with a unique name, floor X/Z and facing. Add a latch in each map
+for each flag you want to keep, using the same ID on both sides. On the
+departure map wire `enter_volume` to `exit`, select the target level and
+marker, and list the latch IDs on the next page, separated by commas. A blank
+list transfers nothing. Use [Export complete project](MAP_COMPILER.md#project-builds-and-exports)
+and test travel in the native player.
+
+## Laboratory kit
+
+Search for `laboratory:` in Assets. The workbench top is 0.90 m above its
+base. Place the glassware just over the top. Each piece has a pickup body
+and uses the [engine's glass physics](ENGINE.md#laboratory-assets). Wall signs
+include arrows, chamber numbers, inspection labels and two hazard pictograms.
+Use `laboratory:cassette` as a ceiling light to get the housing and diffuser.
+
+- Fit the observation frame to a 3.20 × 1.50 m solid **Horizontally Ribbed
+  Glass** opening. Centre it through the wall, with the frame base 0.08 m
+  below the sill. A 1 m sill leaves room for the 0.76 m control desk.
+- Fit the motorized door to a 1.80 × 2.24 m opening. Its leaf slides 1.802 m
+  toward local +X. Leave a pocket beyond the jamb. Two parallel wall faces
+  with a clear 0.20 m gap centred on the door allow the leaf to travel.
+- Place a floor button and weighted cube. Wire `enter_volume` to `open` on the
+  door and `light_on` on each optional signal strip. Pair `exit_volume` with
+  `close` and `light_off`. The button already animates its own press and release.
+- A 1.50 × 2 m grate on 0.60 m supports puts the walking surface at 0.72 m,
+  level with the four-step stair. Fit 2 m rails along the sides. Cable runs
+  use 2 m straight trays, bends, tees and 1 m drops.
+
+Open [Signal Lab](../maps/projects/signal-lab/places.project.json) for a
+working example. Try the glassware, place the cube on the button, then walk
+through the lit doorway. An NPC dwelling behind the pane enables the timed
+threshold strip. Entering and leaving the beam sets `cleared`. Moving the
+cube away resets the counter and latch. Follow the arrow up the catwalk
+to arrive at `dock` in Receiving. The green strips show the carried flag.
 
 ## Luau source workflow
 

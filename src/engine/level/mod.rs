@@ -844,8 +844,15 @@ pub enum ActionDef {
         title: String,
         detail: String,
     },
-    /// Load a declared project level at its authored spawn with fresh runtime state.
-    ChangeLevel { level: String },
+    /// Load a declared project level at its spawn or a named marker with selected flags.
+    ChangeLevel {
+        level: crate::engine::entities::logic::Destination,
+    },
+    /// Send a typed input to a reusable logic node.
+    Signal {
+        target: String,
+        input: crate::engine::entities::logic::Input,
+    },
     /// Invoke an exported project-local Luau handler through the bounded host.
     RunScript {
         script: crate::engine::project::ProjectPath,
@@ -1222,6 +1229,10 @@ impl ActionDef {
             Self::SaveCheckpoint { name: _ } => "save_checkpoint",
             Self::ResumeCheckpoint => "resume_checkpoint",
             Self::ChangeLevel { level: _ } => "change_level",
+            Self::Signal {
+                target: _,
+                input: _,
+            } => "signal",
             Self::RunScript {
                 script: _,
                 handler: _,
@@ -1394,6 +1405,7 @@ impl ActionDef {
             | Self::ReleaseItem { target }
             | Self::HandoffItem { target }
             | Self::RetireHidden { target }
+            | Self::Signal { target, input: _ }
             | Self::MannequinPins {
                 target,
                 group: _,
@@ -1556,6 +1568,8 @@ pub enum EventKindName {
     EnterVolume,
     /// An eligible occupant left the entity's trigger volume.
     ExitVolume,
+    /// One continuous eligible visit reached the configured duration.
+    DwellVolume,
     /// A timer on the entity elapsed.
     Timer,
     /// One of the entity's typed states changed.
@@ -1580,6 +1594,7 @@ impl EventKindName {
             Self::Interact => "interact",
             Self::EnterVolume => "enter_volume",
             Self::ExitVolume => "exit_volume",
+            Self::DwellVolume => "dwell_volume",
             Self::Timer => "timer",
             Self::ObjectState => "object_state",
             Self::SequenceComplete => "sequence_complete",
@@ -2192,6 +2207,10 @@ pub enum TriggerFilterDef {
     /// Only the player's feet, preserving the original level contract.
     #[default]
     Player,
+    /// Authored rigid props whose pickup policy permits a player to carry them.
+    Carryable,
+    /// Live AI actors, including runtime spawns and native creatures.
+    Npc,
     /// Physical items matching every supplied selector.
     Item {
         /// Exact catalog asset id; omitted accepts any item asset.
@@ -2239,8 +2258,9 @@ pub enum ItemReceiptDef {
 ///
 /// The volume is an axis-aligned box: a rectangular `(x, z)` footprint and a
 /// vertical `bottom_y..top_y` band. The shared entity runtime samples eligible
-/// player/item sweeps after movement and emits `enter_volume` / `exit_volume`
-/// on occupancy edges. Bindings own action, one-shot and cooldown policy.
+/// player, item and NPC sweeps after movement. It emits `enter_volume` and
+/// `exit_volume` on occupancy edges and `dwell_volume` after a continuous
+/// visit. Bindings own action, one-shot and cooldown policy.
 ///
 /// ```json
 /// { "id": "pit_hole_1", "x": 9.6, "z": -26.2, "width": 1.6, "depth": 1.6,
@@ -2277,6 +2297,9 @@ pub struct TriggerVolumeDef {
     /// Optional stricter physical-item receipt; player/entity points are unchanged.
     #[serde(default)]
     pub item_receipt: ItemReceiptDef,
+    /// Continuous occupancy required for a dwell event (one second by default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dwell_seconds: Option<f32>,
     /// What the volume's occupancy edges do.
     #[serde(default)]
     pub bindings: Vec<EventBindingDef>,
@@ -7965,6 +7988,12 @@ pub struct LevelDef {
     /// Explicit permitted transition destinations, validated against project membership.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transitions: Vec<String>,
+    /// Optional named player entry points, independent of the default spawn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arrivals: Vec<crate::engine::entities::logic::ArrivalDef>,
+    /// Headless entities in the ordinary event/action namespace.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub logic_nodes: Vec<crate::engine::entities::logic::LogicNodeDef>,
     /// Authoring references resolved only through the owning project.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<crate::engine::project::ProjectPath>,
@@ -8721,8 +8750,8 @@ impl LevelDef {
     }
 
     /// Every binding authored anywhere in the level, in a stable order:
-    /// props, doors, fixtures, volumes, effects, timers, spawn points and
-    /// spawn templates.
+    /// props, doors, fixtures, volumes, effects, timers, logic nodes, spawn
+    /// points, spawn templates and sound emitters.
     #[must_use]
     pub fn all_bindings(&self) -> Vec<&[EventBindingDef]> {
         let mut all: Vec<&[EventBindingDef]> = Vec::new();
@@ -8743,6 +8772,9 @@ impl LevelDef {
         }
         for timer in &self.timers {
             all.push(&timer.bindings);
+        }
+        for node in &self.logic_nodes {
+            all.push(&node.bindings);
         }
         for point in &self.spawn_points {
             all.push(&point.bindings);

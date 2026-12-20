@@ -13,7 +13,10 @@ pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) -
         text(vertices, &prompt, 150.0, 205.0, INK, 100);
     }
     horde_overlay(app, vertices);
-    text(vertices, "TEST MAP", 7.0, 7.0, ACCENT, 86);
+    text(vertices, "TEST MAP    F2 Wiring", 7.0, 7.0, ACCENT, 86);
+    if let Some((page, lines)) = app.viewport.runtime_logic() {
+        logic_overlay(vertices, page, &lines);
+    }
     let preparing = app.runtime_preparing();
     let right = app.viewport.layout().right_offset();
     button(
@@ -74,6 +77,47 @@ pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) -
         subtitle_card(vertices, speaker, rows);
     }
     modal_start
+}
+
+fn logic_overlay(vertices: &mut Vec<Vertex>, requested: usize, lines: &[String]) {
+    use crate::editor::test_session::LOGIC_ROWS as PAGE;
+    let pages = lines.len().div_ceil(PAGE).max(1);
+    let page = requested.min(pages.saturating_sub(1));
+    let visible = lines.iter().skip(page.saturating_mul(PAGE)).take(PAGE);
+    let count = f32::from(u16::try_from(visible.len()).unwrap_or_default());
+    rect(
+        vertices,
+        [5.0, 34.0, 225.0, count.mul_add(11.0, 19.0)],
+        [0.02, 0.05, 0.07, 0.86],
+    );
+    text(
+        vertices,
+        &format!(
+            "WIRING  {} / {pages}    PgUp / PgDn    F2 Hide",
+            page.saturating_add(1)
+        ),
+        10.0,
+        39.0,
+        ACCENT,
+        60,
+    );
+    for (row, message) in (0_u16..).zip(visible) {
+        let colour = if message.starts_with("[waiting]") || message.starts_with("[idle]") {
+            MUTED
+        } else if message.starts_with("[live]") || message.contains("  ON  ") {
+            ACCENT
+        } else {
+            INK
+        };
+        super::text_px(
+            vertices,
+            message,
+            10.0,
+            f32::from(row).mul_add(11.0, 51.0),
+            colour,
+            214.0,
+        );
+    }
 }
 
 fn horde_overlay(app: &App, vertices: &mut Vec<Vertex>) {

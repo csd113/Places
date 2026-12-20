@@ -6,6 +6,29 @@ use crate::engine::level::{EventKindName, MAX_BINDINGS_PER_ENTITY};
 use serde_json::{Value, json};
 
 impl Document {
+    pub(in crate::editor) fn declare_transition(
+        &self,
+        raw: &mut Value,
+        action: &Value,
+    ) -> Result<(), String> {
+        if action.get("action").and_then(Value::as_str) != Some("change_level") {
+            return Ok(());
+        }
+        let target = action
+            .get("level")
+            .and_then(|level| level.as_str().or_else(|| level.get("id")?.as_str()))
+            .ok_or("Missing level")?;
+        let _member = self.manifest().level(Some(target))?;
+        let transitions = super::super::record_array_mut(raw, "transitions")?;
+        if !transitions
+            .iter()
+            .any(|entry| entry.as_str() == Some(target))
+        {
+            transitions.push(target.into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn binding_count(&self, id: ObjectId) -> usize {
         self.component_object(id)
             .and_then(|object| object.get("bindings"))
@@ -35,26 +58,7 @@ impl Document {
         let mut raw = self.raw().clone();
         objects::pin_prop_ids(&mut raw, self.level())?;
         super::super::gameplay::pin_gameplay_ids(&mut raw, self.level())?;
-        if action.get("action").and_then(Value::as_str) == Some("change_level") {
-            let target = action
-                .get("level")
-                .and_then(Value::as_str)
-                .ok_or("Missing level")?;
-            let _target = self.manifest().level(Some(target))?;
-            let transitions = raw
-                .as_object_mut()
-                .ok_or("Invalid source")?
-                .entry("transitions")
-                .or_insert_with(|| json!([]))
-                .as_array_mut()
-                .ok_or("Invalid transitions")?;
-            if !transitions
-                .iter()
-                .any(|entry| entry.as_str() == Some(target))
-            {
-                transitions.push(target.into());
-            }
-        }
+        self.declare_transition(&mut raw, &action)?;
         let object = object_mut(&mut raw, id)?;
         if event == EventKindName::Interact && matches!(id, ObjectId::Prop(_)) {
             let components = super::component_array(object)?;

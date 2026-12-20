@@ -593,6 +593,8 @@ pub(in crate::game) struct LevelScene {
     doors: Vec<DoorCheckpoint>,
     animated_doors: Vec<crate::engine::animated_door::MotionSnapshot>,
     elevators: Vec<MotionSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    latches: Vec<bool>,
     actors: Vec<SceneActor>,
 }
 
@@ -647,6 +649,7 @@ impl LevelScene {
             doors,
             animated_doors,
             elevators,
+            latches: game.entities().latch_values(),
             actors,
         };
         if !scene.valid() {
@@ -658,6 +661,7 @@ impl LevelScene {
     pub(in crate::game) fn valid(&self) -> bool {
         self.doors.len().saturating_add(self.animated_doors.len()) <= MAX_SCENE_DOORS
             && self.elevators.len() <= MAX_SCENE_ELEVATORS
+            && self.latches.len() <= crate::engine::entities::logic::MAX_LOGIC_NODES
             && self.actors.len() <= MAX_SCENE_ACTORS
             && self.actors.iter().all(SceneActor::valid)
             && self
@@ -665,6 +669,10 @@ impl LevelScene {
                 .iter()
                 .zip(self.actors.iter().skip(1))
                 .all(|(a, b)| a.id < b.id)
+    }
+
+    pub(in crate::game) fn latches(&self) -> &[bool] {
+        &self.latches
     }
 
     pub(in crate::game) fn doors(&self) -> &[DoorCheckpoint] {

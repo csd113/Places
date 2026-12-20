@@ -186,6 +186,44 @@ impl GuestLink {
 }
 
 impl LocalMultiplayer {
+    /// Match the same admitted member and fresh pose used by local shared interactions.
+    pub(super) fn trigger_visitors<'a>(
+        &'a self,
+        member: Option<&'a str>,
+    ) -> impl Iterator<Item = (u64, u32, glam::Vec3)> + 'a {
+        let hosted = member.filter(|_| self.host.is_some());
+        std::iter::once((&self.session, &self.world.delivery))
+            .chain(
+                self.others
+                    .iter()
+                    .map(|link| (&link.session, &link.delivery)),
+            )
+            .filter_map(move |(connection, delivery)| {
+                let id = hosted?;
+                let session = connection.as_ref()?;
+                if session.stopping() || delivery.guest.as_deref() != Some(id) {
+                    return None;
+                }
+                let play::PeerVisit::Settled {
+                    member: here,
+                    epoch,
+                    title: _,
+                } = session.peer_visit()?
+                else {
+                    return None;
+                };
+                if here != id {
+                    return None;
+                }
+                let peer = session.peer_pose(id)?;
+                (peer.received.elapsed() < Duration::from_secs(1)).then_some((
+                    delivery.connection,
+                    epoch,
+                    peer.pose.feet(),
+                ))
+            })
+    }
+
     pub(super) fn switch_link(&mut self, index: usize) {
         use std::mem::swap;
         if let Some(link) = self.others.get_mut(index) {

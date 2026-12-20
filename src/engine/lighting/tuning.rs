@@ -478,7 +478,7 @@ pub const ROUND_LENS_DROP_M: f32 = 0.017;
 /// `asset_type: "light"` entries and each entry's visible-face PNG in
 /// agreement, so a catalogued fixture can never silently render as some other
 /// fixture or fall back to an untextured sheet.
-pub const LIGHT_FIXTURE_IDS: [&str; 14] = [
+pub const LIGHT_FIXTURE_IDS: [&str; 15] = [
     "core:fluorescent_panel_01",
     "core:pool_light_round",
     "core:pool_light_wall",
@@ -493,6 +493,7 @@ pub const LIGHT_FIXTURE_IDS: [&str; 14] = [
     "maintenance:warm_bulkhead",
     "mall:atrium_flush_tray",
     "mall:shop_recessed_downlight",
+    "laboratory:cassette",
 ];
 
 /// The profile of a fixture family.
@@ -605,6 +606,7 @@ pub fn fixture_profile(fixture_id: &str) -> FixtureProfile {
     // Original GLBs are floor-origin assets. Their measured tops mount at the
     // ceiling; source taps stay just below the delivered diffuser/tube surface.
     let utility = match fixture_id {
+        "laboratory:cassette" => Some((0.071, 0.011, 0.54, 0.257)),
         "backrooms:light_fluorescent_recessed" => Some((0.0675, 0.018, 0.56, 0.26)),
         "backrooms:light_fluorescent_surface" => Some((0.1085, 0.018, 0.56, 0.26)),
         "backrooms:light_fluorescent_hanging" => Some((0.6715, 0.018, 0.56, 0.26)),
@@ -665,6 +667,7 @@ pub fn fixture_profile(fixture_id: &str) -> FixtureProfile {
 pub fn fixture_model_id(fixture_id: &str) -> Option<&'static str> {
     match fixture_id {
         "core:fluorescent_panel_01" => Some("core:office_fluorescent_panel_housing"),
+        "laboratory:cassette" => Some("laboratory:cassette_housing"),
         "core:pool_light_round" => Some("core:pool_light_round_housing"),
         "core:pool_light_wall" => Some("core:pool_light_wall_housing"),
         "maintenance:warm_bulkhead" => Some("maintenance:warm_bulkhead_housing"),

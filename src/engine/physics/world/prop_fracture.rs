@@ -72,6 +72,7 @@ pub enum BottleKind {
     Vodka,
     Wine,
     Gin,
+    LabGlass,
 }
 
 pub fn bottle_kind(model: &str) -> Option<BottleKind> {
@@ -80,6 +81,9 @@ pub fn bottle_kind(model: &str) -> Option<BottleKind> {
         "core:vodka_bottle" => Some(BottleKind::Vodka),
         "core:wine_bottle" => Some(BottleKind::Wine),
         "core:gin_bottle" => Some(BottleKind::Gin),
+        "laboratory:flask" | "laboratory:beaker" | "laboratory:cylinder" => {
+            Some(BottleKind::LabGlass)
+        }
         _ => None,
     }
 }

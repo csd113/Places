@@ -58,7 +58,15 @@ pub(in crate::editor) fn create_popup(vertices: &mut Vec<Vertex>, hits: &mut Vec
     button(
         vertices,
         hits,
-        [140.0, 204.0, 240.0, 12.0],
+        [263.0, 204.0, 117.0, 12.0],
+        "Sign artwork >",
+        Action::Sign(crate::editor::signs::Command::Pick),
+        true,
+    );
+    button(
+        vertices,
+        hits,
+        [140.0, 204.0, 117.0, 12.0],
         "Add Wall Sign",
         Action::Sign(crate::editor::signs::Command::Add),
         true,
