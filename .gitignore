@@ -39,3 +39,4 @@ AGENTS.md
 !/docs/archive/levels/model_zoo.json
 /docs/**/*.png
 !/docs/images/**/*.png
+agents.md
