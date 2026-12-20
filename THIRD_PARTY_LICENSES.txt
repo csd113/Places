@@ -8708,15 +8708,23 @@ https://creativecommons.org/publicdomain/zero/1.0/
 Interior Tiles by Charlotte Baglioni, Poly Haven
 https://polyhaven.com/a/interior_tiles
   assets/environments/laboratory/textures/walls/ceramic.webp
-Two ceramic faces were cropped, reoriented and tinted for the off-white
-panels. The joints match the two-metre wall repeat.
+Two faces from the 16384 x 16384 diffuse photograph were straightened,
+cropped to panel proportions and tinted off-white. The grout was narrowed
+and matched at the repeat edges. The 2048 x 2048 sheet covers two metres
+on both the walls and the ceiling.
 
+Rubber Tiles by Amal Kumar, Poly Haven
+https://polyhaven.com/a/rubber_tiles
 Rubber003 by Lennart Demes, ambientCG
 https://ambientcg.com/view?id=Rubber003
   assets/environments/laboratory/textures/floors/tile.webp
   assets/environments/laboratory/textures/floors/tile_normal.webp
-The colour and OpenGL normal maps were resampled for charcoal floor tiles
-with narrow joints and a one-metre repeat.
+A tile from the 8192 x 8192 Rubber Tiles diffuse and OpenGL normal maps
+was cropped and its bevel narrowed. The 2048 x 2048 Rubber003 colour
+and matching OpenGL normal supply the fine aggregate. The colour was
+graded to charcoal and the combined normals renormalised. Both sheets
+repeat every metre and use 2048 x 2048 lossless WebP. The ceramic sheet
+and material previews also use lossless WebP.
 
 Power Box 01 by Rico Cilliers (model and textures) and Yann Kervran
 (rigging), Poly Haven
@@ -8725,9 +8733,9 @@ Metal033 by Lennart Demes, ambientCG
 https://ambientcg.com/view?id=Metal033
   assets/environments/laboratory/props/maintenance_hatch.glb
   assets/references/laboratory/source/maintenance_hatch.blend
-The outer door and lock were fitted to the existing square service panel.
-The interior, hinges and rig were omitted. The atlas combines the cropped
-door paint and warning mark with tinted metal on the mounting frame and lock.
+The lock was fitted to the Innerscene access hatch below. The atlas
+combines the Power Box door paint and warning mark with tinted Metal033
+on the mounting frame and lock.
 
 ========================================================================
 Places Laboratory - beaker, Erlenmeyer flask and graduated cylinder
@@ -8752,3 +8760,162 @@ Adapted models and embedded WebP colour sheets
   assets/environments/laboratory/props/{beaker,flask,cylinder}.glb
   assets/references/laboratory/source/{beaker,flask,cylinder}.blend
 The editor previews show these adapted models.
+
+========================================================================
+Places Laboratory - instruments, furniture, equipment and fixtures
+Creative Commons CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+https://www.innerscene.com/tools/library/terms
+
+The names below identify the adapted files and their editor previews in
+assets/editor/previews.json. Each name resolves to both of these paths.
+  assets/environments/laboratory/props/<name>.glb
+  assets/references/laboratory/source/<name>.blend
+
+Places separated and simplified the source meshes in Blender, aligned
+their base pivots and dimensions to the kit and packed the colour artwork
+into 256 x 256 WebP atlases. The existing Places animations, switch
+colours, labels and finishes are reused where noted. 3DAssets.dev
+identifies its pressure plate, troffer and tray as made with AI tools.
+
+microscope
+  Compound microscope by Innerscene Corp
+  https://www.innerscene.com/tools/library/3d-parts/compound-microscope-d5e4eabc
+  Kept the binocular head, objective bands, slide and illuminator. Reduced
+  lens and dial geometry and scaled the stand to 449 mm high.
+
+terminal
+  Compact two-channel oscilloscope by Innerscene Corp
+  https://www.innerscene.com/tools/library/3d-parts/compact-two-channel-oscilloscope-30f01bd3
+  Fitted the case, controls, leads and both probes to the desk at 1.18
+  times source size. Applied the Places phosphor trace to the display.
+
+centrifuge
+  Benchtop centrifuge and fume hood control artwork by Innerscene Corp
+  https://www.innerscene.com/tools/library/3d-parts/benchtop-centrifuge-with-swing-out-rotor-and-4-buckets-414e1dea
+  https://www.innerscene.com/tools/library/3d-parts/fume-hood-d4a0e6a9
+  Closed the lid and removed the hidden rotor. Fitted the speed and timer
+  readout using the instrument artwork from the hood sheet.
+
+fume_hood
+  Fume hood by Innerscene Corp
+  https://www.innerscene.com/tools/library/3d-parts/fume-hood-d4a0e6a9
+  Fitted the cabinet and service ports, retained the sash markings and
+  used a single transparent pane.
+
+eyewash
+  Safety shower by Innerscene Corp
+  https://www.innerscene.com/tools/library/3d-parts/safety-shower-14de06e0
+  Separated the pedestal, bowl, paddle, sign and twin rinse heads.
+  Shortened the plumbing and removed the overhead shower.
+
+science_books
+  Books stack large by Innerscene Corp
+  https://www.innerscene.com/tools/library/3d-parts/books-stack-large-original-interior-decor-57e64dc9
+  Selected three volumes, aligned their bindings and remapped the cloth
+  covers and numbers to the Places book artwork.
+
+workbench, control_desk, stool
+  CGFigures - Modular Benchtop.blend by Joseph G. Manion (CGFigures)
+  https://www.cgfigures.ca/assetlibrary
+  Fitted Standard Lab Bench to the two worktop heights and added Basic
+  Drawers to the workbench. Flipped the inward-facing drawer and pull
+  normals. Sized Lab Stool - 2ft to a 640 mm seat and grounded its feet.
+
+observer_chair
+  Office task chair with mesh back and armrests by Innerscene Corp
+  https://www.innerscene.com/tools/library/3d-parts/office-task-chair-with-mesh-back-and-armrests-73dc5abe
+  Fitted the back, arms and five caster pairs to the chair footprint.
+  Reused the Places frame and upholstery swatches.
+
+instrument_cart
+  Three-shelf medical supply cart by Innerscene Corp
+  https://www.innerscene.com/tools/library/3d-parts/three-shelf-medical-supply-cart-45cc326c
+  Removed the middle shelf. Aligned the two trays, lips, casters, uprights
+  and push bar to the existing collision boxes.
+
+specimen_case_open, specimen_case_closed
+  Camcorder carry case and Latch Tools utility storage by Innerscene Corp
+  https://www.innerscene.com/tools/library/3d-parts/camcorder-carry-case-open-with-camcorder-and-cassettes-f720b22b
+  https://www.innerscene.com/tools/library/3d-parts/latch-tools-utility-storage-0c609435
+  Removed the recording equipment. Fitted the foam into three wells,
+  transferred the utility case hardware and aligned both lid poses with
+  the original labels.
+
+weighted_cube
+  Pipe lifting hook with counterweight and Latch Tools utility storage
+  by Innerscene Corp
+  https://www.innerscene.com/tools/library/3d-parts/concrete-pipe-lifting-hook-with-counterweight-dn300-3d77ae85
+  https://www.innerscene.com/tools/library/3d-parts/latch-tools-utility-storage-0c609435
+  Isolated the counterweight and paired its drilled lifting lug. Fitted
+  the utility case pin and shoulders, rounded the cast edges and retained
+  the mass stencil and 8 kg body.
+
+floor_button
+  Pressure Plate Floor Tile by 3D Assets (3DAssets.dev)
+  https://3dassets.dev/assets/escape-room-and-puzzle-venue-pressure-plate-floor-tile-e80ee7e4
+  Separated the plate and base, omitted the standalone lamp and attached
+  the moving section to the Places plunger with its 60 mm stroke.
+
+indicator
+  Surface LED channel with opal diffuser by Innerscene Corp
+  https://www.innerscene.com/tools/library/3d-parts/surface-led-channel-17-x-8-mm-1-m-opal-diffuser-3f21097f
+  Fitted the channel and end caps. Split the diffuser into eight sections
+  sharing the Places orange and blue signal material.
+
+chamber_door
+  Workshop industrial steel door and sliding operator header
+  by Innerscene Corp
+  https://www.innerscene.com/tools/library/3d-parts/workshop-industrial-steel-door-4773934f
+  https://www.innerscene.com/tools/library/3d-parts/sliding-door-operator-header-2-m-with-two-glass-leaves-7697985c
+  Fitted the steel panel, jambs and operator to the existing frame and
+  carriage. Kept the seals, lock lights, collision nodes and slide track.
+
+cassette_housing
+  Fluorescent troffer by 3D Assets (3DAssets.dev)
+  https://3dassets.dev/assets/liminal-spaces-kit-fluorescent-troffer-3bc45981
+  Oriented the housing for ceiling mounting and fitted the opal cover to
+  the existing diffuser position and material slot.
+
+maintenance_hatch
+  Wall access hatch by Innerscene Corp
+  https://www.innerscene.com/tools/library/3d-parts/wall-access-hatch-600-x-600-door-open-7857bbee
+  Closed and resized the aluminium enclosure. Retained the Power Box 01
+  lock and warning artwork and the Metal033 finish credited above.
+
+observation_frame
+  Fixed aluminium window and workshop industrial steel door
+  by Innerscene Corp
+  https://www.innerscene.com/tools/library/3d-parts/frosted-fixed-window-900-x-600-grey-aluminium-954cb13e
+  https://www.innerscene.com/tools/library/3d-parts/workshop-industrial-steel-door-4773934f
+  Fitted the beads, sill and steel sash to both sides of the opening.
+  Omitted the source pane so the authored ribbed glass remains visible.
+
+catwalk, catwalk_stairs
+  Modular work platform and channel drain grates by Innerscene Corp
+  https://www.innerscene.com/tools/library/3d-parts/modular-work-platform-3-m-with-stairs-6c8884d7
+  https://www.innerscene.com/tools/library/3d-parts/external-channel-drain-two-1-m-sections-with-steel-grates-45330d62
+  Fitted the beams, stringers and safety edges. Adapted the open steel
+  grates to the deck and the four tread heights.
+
+catwalk_rail, catwalk_support
+  Modular work platform and safety shower fasteners by Innerscene Corp
+  https://www.innerscene.com/tools/library/3d-parts/modular-work-platform-3-m-with-stairs-6c8884d7
+  https://www.innerscene.com/tools/library/3d-parts/safety-shower-14de06e0
+  Separated the rail, uprights, shoes and braces. Fitted the pedestal
+  fasteners and the Places structural and safety finishes.
+
+cable_tray
+  Cable tray by 3D Assets (3DAssets.dev)
+  https://3dassets.dev/assets/liminal-spaces-kit-cable-tray-a6394869
+  Sized the ladder, crossbars and three cables to a two-metre run.
+  Preserved the feed order and the Places cable colours.
+
+cable_bend, cable_tee, conduit_drop
+  Cable tray and enclosed rotary isolator by 3D Assets (3DAssets.dev) and
+  Innerscene Corp
+  https://3dassets.dev/assets/liminal-spaces-kit-cable-tray-a6394869
+  https://www.innerscene.com/tools/library/3d-parts/enclosed-rotary-isolator-ip65-20-a-3-pole-021a9807
+  Oriented the tray sections and lines to the matching endpoints. Adapted
+  the enclosure, cover, screws and glands to junction boxes, closed the
+  unused spindle bore and applied the service label.

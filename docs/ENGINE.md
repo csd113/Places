@@ -81,10 +81,23 @@ selection, collision and dependency identities are unchanged by storage.
 The [Laboratory catalog](../assets/catalog.json) resolves `laboratory:` IDs
 under [the environment folder](../assets/environments/laboratory/). Editable
 [Blender sources](../assets/references/laboratory/source/) match the GLB
-filenames. Each prop uses a 256 × 256 embedded WebP colour atlas. The ceramic
-panels, floor, floor normal, diffuser and decals are lossless WebP files.
-The cassette uses the fixture profile and a matching housing. The observation
-frame surrounds the existing solid ribbed glass opening.
+filenames. Each prop uses a 256 × 256 embedded WebP colour atlas. The
+[source credits](../THIRD_PARTY_LICENSES.txt) list the CC0 models and surface
+maps. Keep the pivot at the centre of the base and measure the entire model
+when setting catalog bounds. The two-channel oscilloscope uses
+`laboratory:terminal` and includes both probes in its footprint.
+
+The wall and ceiling share a 2048 × 2048 ceramic sheet with two rectangular
+panels per two-metre repeat. The floor colour and OpenGL normal share a
+one-metre repeat and the same 2048 × 2048 crop. These sheets, the diffuser
+and the decals use lossless WebP. The [quality presets](../src/engine/quality.rs)
+cap surface edges at 256, 384, 1024 and 2048 pixels from Low through Ultra.
+The floor uses the catalog normal strength and sheen.
+
+The cassette housing keeps its opal diffuser in material slot 2. The
+observation frame surrounds the existing solid ribbed glass opening.
+Keep the sliding leaf on the `carriage` node and the jambs on `frame` so
+the `slide_open` clip moves the leaf with its collision box.
 
 The [stock collision boxes](../src/engine/props/model_collision.rs) leave
 clear space below the bench top and between the cart uprights. Individual
@@ -101,14 +114,16 @@ use the three catalog IDs to select shared rim, base and shard models.
 A gentle set-down leaves the body intact.
 
 The 8 kg calibration weight retains the `laboratory:weighted_cube` ID. Its
-0.38 × 0.27 × 0.28 m cuboid matches the outside of the casting. The floor
-button uses a fixed load-bearing box and an animated plunger. A released
+0.38 × 0.27 × 0.28 m cuboid includes the bar grip. The floor button uses
+a fixed load-bearing box on `plate_base`. The `depress` clip moves the
+`plunger` down 60 mm without moving that box. A released
 weight must settle with its centre over the sensing area. The fixed box
 keeps it asleep while the plunger moves. The first qualifying weight emits
 `enter_volume` and removal of the last emits
 `exit_volume`. The preset uses these edges to animate itself. Authors can
-also target ordinary door and light actions on the same edges. Signal rails
-use an orange lens tint and blue emission controlled by the attached light.
+also target ordinary door and light actions on the same edges. The eight
+lenses of a signal rail share material slot 0. Its attached light switches
+the lenses from orange to blue.
 
 ## Loading a place
 
