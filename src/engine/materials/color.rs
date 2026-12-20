@@ -47,15 +47,36 @@ const fn byte(value: f32) -> u8 {
 pub fn resize_color(source: &RawImage, requested_width: u32, requested_height: u32) -> RawImage {
     let width = requested_width.max(1);
     let height = requested_height.max(1);
-    let lut: [f32; 256] =
-        std::array::from_fn(|index| decode_byte(u8::try_from(index).unwrap_or(0)));
-    let mut rgba = Vec::with_capacity(
-        usize::try_from(width)
-            .unwrap_or(0)
-            .saturating_mul(usize::try_from(height).unwrap_or(0))
-            .saturating_mul(4),
-    );
-    for y in 0..height {
+    let columns = usize::try_from(width).unwrap_or(1);
+    let rows = usize::try_from(height).unwrap_or(1);
+    let mut rgba = vec![0; rows.saturating_mul(columns).saturating_mul(4)];
+    let pixels = rgba.as_chunks_mut::<4>().0;
+
+    // Split large levels within a single chain. The next level needs the
+    // completed pixels, and preparing more chains would grow staging memory.
+    if pixels.len() >= 128 * 128 && rows > 1 {
+        let strip_rows = rows.div_ceil(super::level_decode_workers());
+        let mut strips = pixels
+            .chunks_mut(strip_rows.saturating_mul(columns))
+            .enumerate()
+            .collect::<Vec<_>>();
+        crate::engine::runtime_work::for_each_mut(&mut strips, 2, |(index, strip)| {
+            let first_y = u32::try_from(index.saturating_mul(strip_rows)).unwrap_or(height);
+            filter_rows(source, width, height, first_y, strip);
+        });
+    } else {
+        filter_rows(source, width, height, 0, pixels);
+    }
+    RawImage::new(width, height, rgba)
+}
+
+fn filter_rows(source: &RawImage, width: u32, height: u32, first_y: u32, pixels: &mut [[u8; 4]]) {
+    static DECODE: std::sync::LazyLock<[f32; 256]> = std::sync::LazyLock::new(|| {
+        std::array::from_fn(|index| decode_byte(u8::try_from(index).unwrap_or(0)))
+    });
+    let lut = &*DECODE;
+    let columns = usize::try_from(width).unwrap_or(1);
+    for (y, row) in (first_y..height).zip(pixels.chunks_exact_mut(columns)) {
         let y0 = y
             .saturating_mul(source.height)
             .checked_div(height)
@@ -65,7 +86,7 @@ pub fn resize_color(source: &RawImage, requested_width: u32, requested_height: u
             .saturating_mul(source.height)
             .checked_div(height)
             .unwrap_or(0);
-        for x in 0..width {
+        for (x, target) in (0..width).zip(row) {
             let x0 = x
                 .saturating_mul(source.width)
                 .checked_div(width)
@@ -92,20 +113,23 @@ pub fn resize_color(source: &RawImage, requested_width: u32, requested_height: u
                     };
                     let weight = f32::from(alpha) / 255.0;
                     for (channel, value) in sum.iter_mut().zip(pixel.iter().take(3)) {
-                        *channel = lut
-                            .get(usize::from(*value))
-                            .copied()
-                            .unwrap_or(0.0)
-                            .mul_add(weight, *channel);
+                        let linear = lut.get(usize::from(*value)).copied().unwrap_or(0.0);
+                        // Full coverage makes the product exact, including on
+                        // targets that emulate fused multiply-add in software.
+                        if alpha == u8::MAX {
+                            *channel += linear;
+                        } else {
+                            *channel = linear.mul_add(weight, *channel);
+                        }
                     }
                     coverage += weight;
                     count += 1.0;
                 }
             }
             let divisor = count.max(1.0);
-            rgba.extend(sum.map(|channel| byte(linear_to_srgb(channel / coverage.max(1.0e-12)))));
-            rgba.push(byte(coverage / divisor));
+            let [r, g, b] =
+                sum.map(|channel| byte(linear_to_srgb(channel / coverage.max(1.0e-12))));
+            *target = [r, g, b, byte(coverage / divisor)];
         }
     }
-    RawImage::new(width, height, rgba)
 }
