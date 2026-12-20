@@ -24,9 +24,7 @@ pub(in crate::editor) fn inspector(app: &App, vertices: &mut Vec<Vertex>, hits: 
         true,
     );
     let Some((document, id)) = app.document.as_ref().zip(app.selected) else {
-        text(vertices, "Select an object", LEFT, 69.0, INK, 24);
-        text(vertices, "Click in the scene or", LEFT, 84.0, MUTED, 24);
-        text(vertices, "choose one in Scene.", LEFT, 94.0, MUTED, 24);
+        floor_tools(app, vertices, hits);
         return;
     };
     let object_name = document
@@ -295,6 +293,134 @@ fn asset_action(kind: &str, name: &str) -> String {
     }
 }
 
+fn floor_tools(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
+    if let Some(rooms) = &app.viewport.selected_rooms {
+        room_picker(app, vertices, hits, rooms);
+        return;
+    }
+    text(vertices, "Select an object", LEFT, 69.0, INK, 24);
+    text(vertices, "Click in the scene or", LEFT, 84.0, MUTED, 24);
+    text(vertices, "choose one in Scene.", LEFT, 94.0, MUTED, 24);
+    if app.view.simple && app.document.is_some() {
+        text(vertices, "PERIMETER WALLS", LEFT, 120.0, ACCENT, 24);
+        button(
+            vertices,
+            hits,
+            [LEFT, 132.0, WIDTH, 12.0],
+            "Select rooms >",
+            Action::SelectRooms,
+            true,
+        );
+    }
+}
+
+fn room_controls(
+    app: &App,
+    vertices: &mut Vec<Vertex>,
+    hits: &mut Vec<Hit>,
+    top: &mut f32,
+    editable: bool,
+) {
+    row_button(vertices, hits, top, "Room shape >", Action::Shape, editable);
+    if app.view.simple {
+        row_button(
+            vertices,
+            hits,
+            top,
+            "Select rooms >",
+            Action::SelectRooms,
+            true,
+        );
+        row_button(
+            vertices,
+            hits,
+            top,
+            "Add perimeter walls",
+            Action::PerimeterWalls,
+            editable,
+        );
+    }
+}
+
+fn room_picker(
+    app: &App,
+    vertices: &mut Vec<Vertex>,
+    hits: &mut Vec<Hit>,
+    selected: &std::collections::BTreeSet<usize>,
+) {
+    use crate::editor::selection::ROOM_PAGE_SIZE;
+    let Some(doc) = &app.document else { return };
+    let rooms = &doc.level().rooms;
+    let start = app.dock.room_page.saturating_mul(ROOM_PAGE_SIZE);
+    text(
+        vertices,
+        &format!("{} of {} selected", selected.len(), rooms.len()),
+        LEFT,
+        55.0,
+        ACCENT,
+        24,
+    );
+    text(vertices, "Click floors or rows", LEFT, 66.0, INK, 24);
+    text(vertices, "to add or remove.", LEFT, 75.0, MUTED, 24);
+    let mut top = 87.0;
+    for (index, room) in rooms.iter().enumerate().skip(start).take(ROOM_PAGE_SIZE) {
+        let id = ObjectId::Room(index);
+        let checked = selected.contains(&index);
+        let label = format!(
+            "[{}] Room {}   Y {} m",
+            if checked { "x" } else { " " },
+            index.saturating_add(1),
+            room.floor_y
+        );
+        button(
+            vertices,
+            hits,
+            [LEFT, top, WIDTH, 11.0],
+            &label,
+            Action::Select(id),
+            app.editable(id) && app.focus.included(doc.level(), id),
+        );
+        if checked {
+            rect(vertices, [LEFT, top, 1.5, 11.0], ACCENT);
+        }
+        top += 12.0;
+    }
+    if rooms.len() > ROOM_PAGE_SIZE {
+        button(
+            vertices,
+            hits,
+            [LEFT, 185.0, 46.0, 11.0],
+            "< Previous",
+            Action::RoomPage(false),
+            start > 0,
+        );
+        button(
+            vertices,
+            hits,
+            [429.0, 185.0, 46.0, 11.0],
+            "Next >",
+            Action::RoomPage(true),
+            start.saturating_add(ROOM_PAGE_SIZE) < rooms.len(),
+        );
+    }
+    button(
+        vertices,
+        hits,
+        [LEFT, 202.0, WIDTH, 13.0],
+        "Add perimeter walls",
+        Action::PerimeterWalls,
+        !selected.is_empty(),
+    );
+    button(
+        vertices,
+        hits,
+        [LEFT, 218.0, WIDTH, 11.0],
+        "Done selecting",
+        Action::SelectRooms,
+        true,
+    );
+}
+
 fn object_essentials(
     app: &App,
     vertices: &mut Vec<Vertex>,
@@ -330,7 +456,7 @@ fn object_essentials(
     }
     match id {
         ObjectId::Room(_) => {
-            row_button(vertices, hits, top, "Room shape >", Action::Shape, editable);
+            room_controls(app, vertices, hits, top, editable);
         }
         ObjectId::Wall(index) => {
             wall_side_controls(app, vertices, hits, index, top, editable);

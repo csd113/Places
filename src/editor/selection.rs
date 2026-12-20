@@ -3,7 +3,13 @@
 use sdl3::event::Event;
 use sdl3::keyboard::{Keycode, Mod};
 
-use super::{App, actions::Popup, document::ObjectInfo};
+use super::{
+    App,
+    actions::Popup,
+    document::{ObjectId, ObjectInfo},
+};
+
+pub(super) const ROOM_PAGE_SIZE: usize = 8;
 
 pub(super) fn draw_search(
     app: &App,
@@ -91,6 +97,111 @@ pub(super) fn draw_search(
 }
 
 impl App {
+    pub(super) fn update_room_selection(&mut self, action: super::ui::Action) {
+        use super::ui::Action;
+        if self.viewport.selected_rooms.is_some()
+            && !matches!(
+                action,
+                Action::SelectRooms
+                    | Action::PerimeterWalls
+                    | Action::RoomPage(_)
+                    | Action::Select(ObjectId::Room(_))
+                    | Action::Focus
+                    | Action::Grid
+                    | Action::Save
+                    | Action::SceneSearch
+                    | Action::ScenePage(_)
+                    | Action::ClosePopup
+            )
+        {
+            self.viewport.selected_rooms = None;
+        }
+    }
+
+    fn room_available(&self, index: usize) -> bool {
+        let id = ObjectId::Room(index);
+        self.view.simple
+            && self.editable(id)
+            && self.document.as_ref().is_some_and(|doc| {
+                doc.level().rooms.get(index).is_some() && self.focus.included(doc.level(), id)
+            })
+    }
+
+    pub(super) fn toggle_room(&mut self, index: usize) -> Result<(), String> {
+        if !self.room_available(index) {
+            return Err("Select a visible, unlocked floor room in Basic mode.".into());
+        }
+        let rooms = self
+            .viewport
+            .selected_rooms
+            .as_mut()
+            .ok_or("Choose Select rooms first.")?;
+        if !rooms.remove(&index) {
+            let _new = rooms.insert(index);
+        }
+        self.dock.room_page = index / ROOM_PAGE_SIZE;
+        self.status = format!(
+            "{} selected. Click a floor or room row to toggle it.",
+            rooms.len()
+        );
+        Ok(())
+    }
+
+    fn select_rooms(&mut self) -> Result<(), String> {
+        if self.viewport.selected_rooms.take().is_some() {
+            self.status = "Room selection cleared.".into();
+            return Ok(());
+        }
+        if !self.view.simple || self.document.is_none() {
+            return Err("Open a map in Basic mode first.".into());
+        }
+        let seed = self.selected.take();
+        self.navigation.visible = false;
+        self.lighting.painting = false;
+        self.viewport.select(None);
+        self.viewport.highlight(None, &[]);
+        self.viewport.selected_rooms = Some(std::collections::BTreeSet::new());
+        self.dock.room_page = 0;
+        self.status = "Click floors or room rows to select them. Esc clears the selection.".into();
+        if let Some(ObjectId::Room(index)) = seed
+            && self.room_available(index)
+        {
+            self.toggle_room(index)?;
+        }
+        Ok(())
+    }
+
+    fn perimeter_walls(&mut self) -> Result<(), String> {
+        let single;
+        let rooms = if let Some(rooms) = &self.viewport.selected_rooms {
+            rooms
+        } else if let Some(ObjectId::Room(index)) = self.selected {
+            single = std::collections::BTreeSet::from([index]);
+            &single
+        } else {
+            return Err("Select one or more floor rooms first.".into());
+        };
+        if !rooms.iter().all(|&index| self.room_available(index)) {
+            return Err("Choose visible, unlocked floor rooms in Basic mode.".into());
+        }
+        let count = self
+            .document
+            .as_mut()
+            .ok_or("Open a map first.")?
+            .add_perimeter_walls(rooms)?;
+        if count == 0 {
+            self.status = "No missing walls. Existing openings and gaps kept.".into();
+        } else {
+            // A wall append keeps every room index intact. All other scene
+            // changes dismiss the group through the usual selection reset.
+            let group = self.viewport.selected_rooms.take();
+            self.changed();
+            self.viewport.selected_rooms = group;
+            self.status = format!("Added {count} perimeter walls. Undo removes the whole set.");
+        }
+        Ok(())
+    }
+
     #[expect(
         clippy::wildcard_enum_match_arm,
         reason = "Only selection and field-sheet actions belong to this contextual handler."
@@ -101,6 +212,15 @@ impl App {
     ) -> Result<bool, String> {
         use super::ui::Action;
         match action {
+            Action::SelectRooms => self.select_rooms()?,
+            Action::PerimeterWalls => self.perimeter_walls()?,
+            Action::RoomPage(next) => {
+                self.dock.room_page = if next {
+                    self.dock.room_page.saturating_add(1)
+                } else {
+                    self.dock.room_page.saturating_sub(1)
+                };
+            }
             Action::SceneSearch => {
                 if !matches!(self.popup, Some(Popup::SceneSearch(_))) {
                     self.object_scroll = 0;
@@ -118,6 +238,10 @@ impl App {
             Action::StopPreviewSound => {
                 self.preview_audio.clear_world();
                 self.sound_preview_until = None;
+            }
+            Action::Select(ObjectId::Room(index)) if self.viewport.selected_rooms.is_some() => {
+                self.toggle_room(index)?;
+                self.popup = None;
             }
             Action::Select(id) => {
                 self.selected = Some(id);

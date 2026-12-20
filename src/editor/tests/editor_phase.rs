@@ -105,6 +105,23 @@ fn connected_room_outer_edge_resizes_but_shared_edge_is_refused() -> Result<(), 
             .is_err(),
         "shared room boundary cannot be inferred safely"
     );
+    let both = std::collections::BTreeSet::from([0, 1]);
+    assert_eq!(
+        doc.add_perimeter_walls(&both)?,
+        4,
+        "the divider cannot extend either outside wall through the other"
+    );
+    assert!(doc.undo());
+    for (start, end) in [(0.0, 7.0), (9.0, 12.0)] {
+        let (tail, _) = doc.wall_segment_candidate([start, 0.0, 8.0], [end, 0.0, 8.0])?;
+        doc.accept_edit(tail)?;
+    }
+    assert_eq!(
+        doc.add_perimeter_walls(&both)?,
+        2,
+        "retain the break that spans the room join"
+    );
+    assert!(doc.undo() && doc.undo() && doc.undo());
     doc.resize_room_edge(ObjectId::Room(0), Edge::West, -1.0_f32)?;
     assert!(
         (doc.level().rooms.get(1).ok_or("Missing connected room")?.x - 8.0_f32).abs() < 0.0001_f32,

@@ -36,6 +36,7 @@ pub(in crate::editor) struct State {
     pub tab: Tab,
     pub catalog: Catalog,
     pub page: usize,
+    pub room_page: usize,
     pub search: bool,
     pub advanced: bool,
     pub numeric: bool,

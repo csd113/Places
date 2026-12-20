@@ -350,6 +350,20 @@ impl Guides {
         }
     }
 
+    pub fn selected_floor(&mut self, handles: &[[f32; 3]; 4]) {
+        let [[x0, y, _], [x1, _, _], [_, _, z0], [_, _, z1]] = *handles;
+        let corners = [[x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1]];
+        self.face(corners, [0.1, 0.85, 0.72, 0.25]);
+        for (a, b) in corners.into_iter().zip(corners.into_iter().cycle().skip(1)) {
+            self.line(
+                Vec3::from_array(a),
+                Vec3::from_array(b),
+                [0.1, 1.0, 0.84, 1.0],
+                1.6,
+            );
+        }
+    }
+
     pub fn selection(&mut self, bounds: Aabb) {
         self.box_lines(bounds, [1.0, 0.74, 0.2, 1.0]);
         let centre = Vec3::from_array(bounds.centre());

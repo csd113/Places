@@ -465,7 +465,25 @@ viewport. Choose a fixture in Lighting and use **Place**. New Room reuses the ad
 accept its room-height defaults, then the gold edge handles stretch it in place.
 Build Map stays in the top bar. Tools opens scripts and navigation; Exact transform opens precise property sheets.
 
-New maps start with an open floor, ceiling and light. Choose **Wall**, click
+New maps start with an open floor, ceiling and light. In Basic mode, click a
+floor and choose **Add perimeter walls** in Properties to enclose one room.
+For several rooms, choose **Select rooms** in Properties with a room or
+nothing selected. Click floors to toggle the mint outlines and checkmarks.
+Use the room rows and their floor elevations to reach stacked floors. Choose
+**Add perimeter walls** once, then **Done selecting** or Escape to return to
+object editing. Undo and Redo cover the whole addition. Clicking again with
+the same selection leaves history alone.
+
+The editor follows the selected room edges at their authored grid positions.
+It omits only the shared stretches on each floor. Unselected neighbours stay
+outside the outline. Walls inherit the map wall material and use the manual
+tool's thickness. Each wall starts at its room floor, with the local height
+or pitched ceiling profile. Existing dividers, doors and windows stay in
+place. The tool leaves breaks between wall pieces and short end gaps open.
+Use **Wall** for any intentional infill. Each new wall can be moved, split,
+resized or finished separately.
+
+To draw manually, choose **Wall**, click
 the start on the floor, move the pointer to preview, then click the end.
 The segment follows X or Z and defaults to 0.20m thickness and the
 room's ceiling profile. Snap uses the toolbar step and nearby wall endpoints.

@@ -212,6 +212,9 @@ pub(super) enum Action {
     ApplyFix,
     InspectFinding,
     Select(ObjectId),
+    SelectRooms,
+    RoomPage(bool),
+    PerimeterWalls,
     SceneSearch,
     ScenePage(bool),
     PreviewSound(usize),
@@ -393,7 +396,7 @@ pub(super) fn button(
     active: bool,
 ) {
     let [x, y, width, height] = bounds;
-    let primary = active && matches!(action, Action::Play | Action::Stop);
+    let primary = active && matches!(action, Action::Play | Action::Stop | Action::PerimeterWalls);
     if primary {
         rounded_rect(vertices, bounds, [0.20, 0.43, 0.43, 1.0]);
     } else {

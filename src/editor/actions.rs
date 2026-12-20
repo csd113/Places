@@ -602,6 +602,7 @@ impl App {
                 return Err("Return to editing before changing the scene.".into());
             }
         }
+        self.update_room_selection(action);
         if self.dock_action(action)? {
             return Ok(());
         }
