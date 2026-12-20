@@ -315,7 +315,6 @@ pub struct UiState {
     pub(crate) volume_drag: Option<VolumeDrag>,
     /// The active reset prompt's selection, with Cancel as the initial choice.
     pub(crate) restore_confirmation: Option<bool>,
-    pub observed_menu_beat: Option<i64>,
     pub(super) local_games: LocalGames,
     pub(super) local_host_status: LocalHostStatus,
     pub(super) multiplayer_name_draft: Option<String>,

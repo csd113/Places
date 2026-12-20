@@ -3,6 +3,34 @@
 use super::*;
 use crate::game::ui::{SettingsAction, activate_settings_item};
 
+#[test]
+fn main_menu_editor_label_fits_its_entire_click_target() -> Result<(), String> {
+    let layout = menu_layout(
+        AppState::MainMenu,
+        &UiState::new(),
+        &Settings::default(),
+        &DisplayStatus::default(),
+    );
+    let editor = layout
+        .rows
+        .iter()
+        .find(|row| row.label == "Build/Edit Levels")
+        .ok_or("missing editor action")?;
+    let end = editor.bounds.left + 8.0 + text_width(&editor.label, MAIN_LABEL_SCALE);
+    assert_eq!(
+        layout
+            .hit_test([end, editor.bounds.top + 8.0])
+            .map(|hit| hit.index),
+        Some(editor.index),
+        "the full label must fit the clickable row"
+    );
+    assert!(
+        layout.rows.iter().all(|row| row.label != "Credits"),
+        "credits belong in Settings"
+    );
+    Ok(())
+}
+
 // A legacy profile reaches the new checkbox with its old name. The rendered
 // checkbox uses the normal menu action and the changed value survives JSON.
 #[test]
@@ -346,8 +374,17 @@ fn settings_actions_require_activation_and_reset_requires_confirmation() -> Resu
             .find(|row| row.label == "Restore Defaults")
             .ok_or("missing Restore Defaults")?;
         let back = layout.rows.last().ok_or("missing Back")?;
-        assert!(restore.bounds.bottom <= back.bounds.top, "targets overlap");
-        for row in [restore, back] {
+        let credits = layout
+            .rows
+            .iter()
+            .find(|row| row.label == "Credits")
+            .ok_or("missing Credits")?;
+        assert_eq!(credits.index.saturating_add(1), back.index);
+        assert!(
+            restore.bounds.bottom <= credits.bounds.top && credits.bounds.bottom <= back.bounds.top,
+            "bottom Settings actions must have distinct hit targets"
+        );
+        for row in [restore, credits, back] {
             for y in [row.bounds.top, row.bounds.bottom - 1.0] {
                 assert_eq!(
                     layout.hit_test([40.0, y]).map(|hit| hit.index),
@@ -358,6 +395,7 @@ fn settings_actions_require_activation_and_reset_requires_confirmation() -> Resu
         for (page, index) in [
             (SettingsPage::Root, 0),
             (SettingsPage::Root, restore.index),
+            (SettingsPage::Root, credits.index),
             (SettingsPage::Root, back.index),
             (SettingsPage::Controls, 0),
         ] {
@@ -378,6 +416,7 @@ fn settings_actions_require_activation_and_reset_requires_confirmation() -> Resu
                     "direction opened confirmation"
                 );
                 assert!(ui.rebinding_action.is_none(), "direction started a rebind");
+                assert!(ui.credits.is_none(), "direction opened credits");
                 assert_eq!(settings.muted, nondefault_mute);
             }
         }

@@ -47,7 +47,7 @@ impl FrameLoop<'_> {
             self.stop_local_host();
             return;
         }
-        if self.load_intent.is_some() || self.menu_world() {
+        if self.load_intent.is_some() {
             self.ui_state
                 .set_status("Wait until your map has loaded.", true);
             return;

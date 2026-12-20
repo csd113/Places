@@ -26,10 +26,16 @@ The game does not compile level JSON. It discovers packages through the engine
 and loads an already prepared world. A missing map is an empty Explore screen,
 not a reason to bake one at startup.
 
-**Build/Edit Levels** opens the bundled native editor next to the game executable.
-The game releases its active resources before starting the editor, then exits. If the editor cannot be launched, the game keeps a usable menu and explains
-the problem. **Credits** is at the bottom of **Settings**; it returns there when
-dismissed. License notices remain available in the installed package.
+**Build/Edit Levels** resolves the editor beside the running game. An unavailable
+executable leaves the menu open. A valid request stops the frame loop once,
+joins workers and releases the window, audio and renderer. The game passes its
+path and asset root as separate arguments and exits when the editor signals
+readiness. If startup fails or takes longer than a minute, the game retires
+the failed process and restores a static menu with an error, bypassing any
+startup map request.
+
+**Credits** sits above **Back** at the bottom of **Settings**. Dismissing it
+returns to the same Settings screen. License notices accompany the installation.
 
 ## Choosing and loading a place
 

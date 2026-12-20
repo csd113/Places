@@ -747,7 +747,7 @@ impl FrameLoop<'_> {
         if operation.is_some_and(|token| !self.game.entities().ai_pickup_valid(token, item)) {
             return None;
         }
-        let loose = npc_only || operation.is_some() || (self.menu_world() && self.menu_active());
+        let loose = npc_only || operation.is_some();
         if loose && self.items.world.held() == Some(key) {
             return None;
         }

@@ -109,7 +109,7 @@ impl Session {
         Self::start_inner(mode, false)
     }
 
-    /// Starts a session polled by a GUI, with no terminal display thread.
+    /// Starts a session polled by the event stream, with no terminal display thread.
     ///
     /// # Errors
     /// Has the same session/signal-handler requirements as [`Self::start`].

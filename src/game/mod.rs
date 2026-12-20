@@ -1031,20 +1031,10 @@ impl Game {
         }
     }
 
-    /// Advances a non-playable menu world through the normal scripts, AI and door runtime.
-    /// The fixed camera/player has no locomotion or gameplay input.
-    pub(crate) fn update_menu_world(&mut self, items: &ItemWorld) {
-        self.update_world_without_player(items);
-    }
-
     /// Advances the world while one local player's input and movement are
     /// suspended. Used by a LAN pause menu: the other peer, authored mechanics
     /// and network-driven entities continue to run.
     pub(crate) fn update_paused_world(&mut self, items: &ItemWorld) {
-        self.update_world_without_player(items);
-    }
-
-    fn update_world_without_player(&mut self, items: &ItemWorld) {
         let _belt_time = self.latch_escalator_time(self.sim_delta_seconds(), Some(items));
         self.update_doors(self.sim_delta_seconds());
         self.finish_pending_local_elevator_departure(true);

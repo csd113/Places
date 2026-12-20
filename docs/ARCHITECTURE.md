@@ -140,7 +140,10 @@ The player starts in [`game::run`](../src/game/mod.rs). Startup resolves the
 asset root and user paths, loads `settings.json`, creates the window and
 renderer, then asks [`LevelManager`](../src/engine/loader/manager.rs) what maps
 are installed. The main menu is static and starts without a loaded world.
-**Build/Edit Levels** hands off to the bundled native editor. Explore loads a
+**Build/Edit Levels** [releases the player](GAME.md#starting-up) before starting
+the [native editor](EDITOR.md#what-belongs-to-the-editor) from the same
+[installation](INSTALLATION.md#0150-hosted-downloads). Both use the engine's
+desktop SDL startup and installed assets. Explore loads a
 selected entry through the loader, which reads and validates the package into a
 [`LoadedLevel`](../src/engine/loader/mod.rs). The [renderer facade](../src/engine/render/facade.rs)
 checks the [map GPU budget](ENGINE.md#runtime-systems) for the incoming and

@@ -1,7 +1,9 @@
 #!/bin/sh
+# package.sh --build-app
 # package.sh [--check-destination] [--with-compiler | --with-editor] [--bin-dir directory] [--maps directory] [output-root]
 #
-# Stages a clean Places resource payload from a host release binary.
+# --build-app builds the complete Apple silicon app under target/local-app.
+# Otherwise, stage a clean Places resource payload from host release binaries.
 #
 # Default exports contain no maps. --maps explicitly includes external compiled
 # packages from one directory; it never fetches or compiles map sources.
@@ -44,6 +46,14 @@ MAPS=""
 WITH_COMPILER=0
 WITH_EDITOR=0
 BIN_DIR=""
+BUILD_APP=0
+if [ "$#" = 1 ] && [ "$1" = "--build-app" ]; then
+    BUILD_APP=1
+    WITH_COMPILER=1
+    WITH_EDITOR=1
+    OUT="$REPO/target/local-app"
+    shift
+fi
 while [ $# -gt 0 ]; do
     case "$1" in
     --check-destination) CHECK_ONLY=1 ;;
@@ -161,6 +171,19 @@ if [ "$CHECK_ONLY" = 1 ]; then
     exit 0
 fi
 
+if [ "$BUILD_APP" = 1 ]; then
+    [ "$(uname -s)-$(uname -m)" = Darwin-arm64 ] || fail "--build-app requires an Apple silicon Mac"
+    for tool in cargo rustup python3 pkg-config xcrun sips iconutil codesign; do
+        command -v "$tool" >/dev/null || fail "missing required tool: $tool"
+    done
+    xcrun --find clang >/dev/null || fail "install the Xcode Command Line Tools"
+    pkg-config --exists sdl3 || fail "install SDL3 (brew install sdl3 pkg-config)"
+    for asset in catalog.json gameplay.json shared/branding/places.png; do
+        [ -s "$REPO/assets/$asset" ] || fail "missing assets/$asset"
+    done
+    (cd "$REPO" && cargo build --locked --release --workspace --all-features --target-dir target)
+fi
+
 [ -d "$BIN_DIR" ] || fail "release binary directory not found: $BIN_DIR"
 BIN_DIR=$(cd -P "$BIN_DIR" && pwd -P)
 BIN="$BIN_DIR/places"
@@ -237,7 +260,7 @@ fi
 for directory in shared environments entities diagnostic; do
     cp -R "$REPO/assets/$directory" "$STAGE/Places/assets/$directory"
 done
-rm -rf "$STAGE/Places/assets/shared/branding"
+rm -rf "$STAGE/Places/assets/shared/branding" "$STAGE/Places/assets/shared/menu"
 find "$STAGE/Places/assets" -type f \( -name '.DS_Store' -o -name '*_master.png' -o -name '*_master.webp' -o -name '*.blend' -o -name '*.blend1' -o -name '*.xcf' -o -name 'CABINET_ARTWORK_PROMPTS.md' \) -delete
 python3 -B "$REPO/release/export_maps.py" --prepare-assets "$STAGE/Places/assets"
 if [ -n "$MAPS" ]; then

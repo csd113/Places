@@ -33,8 +33,9 @@ use crate::game::perf_overlay::PerfOverlay;
 use crate::game::{self, bench, console, display, input, settings, ui, world_labels};
 
 use std::cmp::Ordering;
-use std::io::Write;
+use std::io::{Read as _, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use glam::Vec3;
@@ -62,8 +63,6 @@ const STATE_LOG_INTERVAL: u64 = 5;
 
 /// Items in the fixed main menu: Explore, Settings, Build/Edit Levels, Exit.
 const MAIN_MENU_ITEM_COUNT: usize = 4;
-static MENU_SHUFFLE_COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
-static LAST_MENU_VIGNETTE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 /// Previous index in a `len`-item cyclic list, wrapping to the last item.
 const fn menu_prev(index: usize, len: usize) -> usize {
@@ -420,7 +419,7 @@ fn create_window(video: &VideoSubsystem, settings: &mut Settings) -> Result<Wind
 
 /// Creates the SDL video subsystem and the game window.
 fn create_sdl_and_window(settings: &mut Settings) -> Result<(Sdl, VideoSubsystem, Window), String> {
-    let sdl_context = sdl3::init().map_err(|e| format!("Failed to init SDL3: {e}"))?;
+    let sdl_context = crate::engine::runtime::init_desktop()?;
     let video_subsystem = sdl_context
         .video()
         .map_err(|e| format!("Failed to init video subsystem: {e}"))?;
@@ -805,6 +804,7 @@ const DISPLAY_CONFIRM_SECONDS: u32 = 10;
     reason = "These independent window, input and display flags describe separate runtime states; folding them into enums would not simplify the frame loop."
 )]
 struct FrameLoop<'a> {
+    editor_launch: Option<Command>,
     checkpoints: checkpoints::Session,
     campaign: crate::game::campaign::CampaignSave,
     diagnostic_tick: Instant,
@@ -884,11 +884,8 @@ struct FrameLoop<'a> {
     load_lightmaps: quality::LightmapQuality,
     load_return_state: AppState,
     load_phase: Option<loading::Phase>,
-    /// Where startup stands on bringing up the first world (see
-    /// [`StartupPhase`]). The ordinary menu is not offered before it is
-    /// `Ready`: the window keeps pumping events and showing the preparation
-    /// screen, and the first normal menu frame already draws the requested
-    /// level behind it.
+    /// An explicitly requested startup map keeps input gated during preparation.
+    /// The static menu goes directly to `Ready`.
     startup: StartupPhase,
     launch_overrides: bool,
     ready_frames: u64,
@@ -927,8 +924,12 @@ struct FrameLoop<'a> {
 
 impl FrameLoop<'_> {
     /// Starts at the static main menu unless a map was explicitly requested.
-    fn start(&mut self) {
-        if let Some(entry) = initial_level(self.level_manager) {
+    fn start(&mut self, editor_error: Option<String>) {
+        if let Some(error) = editor_error {
+            self.game.set_app_state(AppState::MainMenu);
+            self.ui_state.set_status(error, true);
+            self.mark_main_menu_ready();
+        } else if let Some(entry) = initial_level(self.level_manager) {
             self.request_load(loading::Source::entry(entry), LoadIntent::Play);
         } else {
             self.mark_main_menu_ready();
@@ -1026,44 +1027,7 @@ impl FrameLoop<'_> {
             .record("shutdown_complete", self.load_generation, "");
     }
 
-    fn record_menu_beat(&mut self) {
-        if !self.menu_world() {
-            return;
-        }
-        if let Some(crate::engine::entities::components::StateValue::Int(value)) = self
-            .game
-            .entities()
-            .handle_of("guest")
-            .and_then(|handle| self.game.entities().components().states.get(handle))
-            .and_then(|state| state.get("vignette"))
-            && (1..=12).contains(value)
-        {
-            LAST_MENU_VIGNETTE.store(*value, std::sync::atomic::Ordering::Relaxed);
-        }
-        if !self.trace.is_recording() {
-            return;
-        }
-        let beat = self
-            .game
-            .entities()
-            .handle_of("guest")
-            .and_then(|handle| self.game.entities().components().states.get(handle))
-            .and_then(|state| state.get("beat"))
-            .and_then(|state| {
-                if let crate::engine::entities::components::StateValue::Int(value) = state {
-                    Some(*value)
-                } else {
-                    None
-                }
-            });
-        if beat != self.ui_state.observed_menu_beat {
-            self.ui_state.observed_menu_beat = beat;
-            self.trace_world("menu_beat");
-        }
-    }
-
     fn record_diagnostic_context(&mut self) {
-        self.record_menu_beat();
         let state = self.game.app_state();
         let state_changed = self.diagnostic_state != Some(state);
         if !state_changed && self.diagnostic_tick.elapsed() < std::time::Duration::from_secs(15) {
@@ -1293,10 +1257,7 @@ impl FrameLoop<'_> {
         if !self.console.is_open() || self.hosted_horde_clock_active() {
             self.update_player_input();
         }
-        if self.menu_active() {
-            self.ready_seconds = (self.ready_seconds + self.game.sim_delta_seconds()).min(1.0e6);
-            self.game.update_menu_world(&self.items.world);
-        } else if self.lan_world_active()
+        if self.lan_world_active()
             && matches!(
                 self.game.app_state(),
                 AppState::Paused | AppState::PauseSettings
@@ -1366,9 +1327,6 @@ impl FrameLoop<'_> {
             {
                 self.reload_blocked_barricades(&problem);
                 return;
-            }
-            if self.menu_world() {
-                self.reset_menu_items();
             }
             self.flashlight = flashlight::Power::Off;
             self.outcome = None;
@@ -1541,83 +1499,8 @@ impl FrameLoop<'_> {
         self.finish_checkpoint();
     }
 
-    fn reset_menu_items(&mut self) {
-        let groups = self.current_level.as_ref().map_or_default(|loaded| {
-            loaded
-                .level
-                .physics_reset_groups()
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        });
-        for group in groups {
-            self.reset_item_group(&group);
-        }
-        self.initialize_menu_choreography();
-    }
-
-    fn initialize_menu_choreography(&mut self) {
-        if !self.menu_world() {
-            return;
-        }
-        let counter = MENU_SHUFFLE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let fresh = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(counter, |duration| {
-                duration.subsec_nanos().wrapping_add(counter)
-            });
-        let seed = std::env::var("PLACES_MENU_SEED")
-            .ok()
-            .and_then(|value| value.parse::<u32>().ok())
-            .unwrap_or(fresh)
-            & 0x7fff_ffff;
-        let first = std::env::var("PLACES_MENU_FIRST")
-            .ok()
-            .and_then(|value| value.parse::<i64>().ok())
-            .filter(|value| (1..=12).contains(value))
-            .unwrap_or(0);
-        let actions = [
-            crate::engine::level::ActionDef::SetState {
-                target: Some("guest".into()),
-                name: "menu_seed".into(),
-                value: crate::engine::entities::components::StateValue::Int(i64::from(seed)),
-            },
-            crate::engine::level::ActionDef::SetState {
-                target: Some("guest".into()),
-                name: "menu_first".into(),
-                value: crate::engine::entities::components::StateValue::Int(first),
-            },
-            crate::engine::level::ActionDef::SetState {
-                target: Some("guest".into()),
-                name: "previous_vignette".into(),
-                value: crate::engine::entities::components::StateValue::Int(
-                    LAST_MENU_VIGNETTE.load(std::sync::atomic::Ordering::Relaxed),
-                ),
-            },
-        ];
-        let _published = self.game.entities_mut().dispatch_actions(&actions, None);
-    }
-
-    fn menu_world(&self) -> bool {
-        self.current_level
-            .as_ref()
-            .is_some_and(|world| world.level.id == "places_menu")
-    }
-    fn menu_active(&self) -> bool {
-        self.menu_world()
-            && self.startup == StartupPhase::Ready
-            && self.load_intent.is_none()
-            && self.window_focused
-            && matches!(
-                self.game.app_state(),
-                AppState::MainMenu
-                    | AppState::LevelSelect
-                    | AppState::LocalGames
-                    | AppState::Settings
-            )
-    }
     fn simulation_active(&self) -> bool {
         (self.playing_world_active() && (self.window_focused || self.hosting_guest_here()))
-            || self.menu_active()
             || self.hosted_horde_clock_active()
             || (self.lan_world_active()
                 && matches!(
@@ -2269,30 +2152,12 @@ impl FrameLoop<'_> {
         self.reconcile_graphics();
     }
 
-    /// The application scene owns its circuit presentation independently of
-    /// the saved gameplay preference. Never rewrite settings to load the menu.
-    fn graphics_for_level(&self, id: &str) -> quality::GraphicsSpec {
+    fn requested_graphics(&self) -> quality::GraphicsSpec {
         let mut spec = self.settings.graphics_spec();
         // Filtering switches the live sampler immediately. Keep the current
         // world's lock until install_live_level commits the destination.
         spec.filtering = self.effective_presentation().texture_filtering;
-        if id == "places_menu" {
-            spec.lightmaps = quality::LightmapQuality::Full;
-        }
         spec
-    }
-
-    fn requested_graphics(&self) -> quality::GraphicsSpec {
-        let id = self
-            .load_source
-            .as_ref()
-            .map(loading::Source::level_id)
-            .or_else(|| {
-                self.current_level
-                    .as_ref()
-                    .map(|loaded| loaded.level.id.as_str())
-            });
-        self.graphics_for_level(id.unwrap_or_default())
     }
 
     /// The loaded map's authored locks; empty outside a map.
@@ -4548,14 +4413,20 @@ impl FrameLoop<'_> {
         if !self.game.is_running() {
             return;
         }
-        if let Err(error) = self.handoff_to_level_editor() {
-            self.ui_state
-                .set_status(format!("Could not open the level editor: {error}"), true);
-            self.ui_state.pointer.invalidate();
+        match Self::bundled_editor() {
+            Ok(command) => {
+                self.editor_launch = Some(command);
+                self.game.stop();
+            }
+            Err(error) => {
+                self.ui_state
+                    .set_status(format!("Could not open the level editor: {error}"), true);
+                self.ui_state.pointer.invalidate();
+            }
         }
     }
 
-    fn handoff_to_level_editor(&mut self) -> Result<(), String> {
+    fn bundled_editor() -> Result<Command, String> {
         let game = std::env::current_exe()
             .map_err(|error| format!("Cannot locate the Places executable: {error}"))?;
         let editor = game.with_file_name(if cfg!(windows) {
@@ -4563,23 +4434,26 @@ impl FrameLoop<'_> {
         } else {
             "places-editor"
         });
-        if !editor.is_file() {
+        if !editor.symlink_metadata().is_ok_and(|info| info.is_file()) {
             return Err("The editor is missing from this installation. Reinstall Places.".into());
         }
         let assets = crate::engine::paths::assets()?;
-        self.unload_world_for_menu();
-        // If process creation fails, the main menu remains usable without a live background.
-        self.startup = StartupPhase::Ready;
-        let _editor = std::process::Command::new(editor)
+        let mut command = Command::new(editor);
+        let _configured = command
+            .arg("--notify-ready")
             .arg("--game")
             .arg(game)
             .arg("--asset-root")
             .arg(assets)
-            .stdin(std::process::Stdio::null())
-            .spawn()
-            .map_err(|error| format!("Could not launch the bundled executable: {error}"))?;
-        self.game.stop();
-        Ok(())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            // CREATE_NO_WINDOW keeps the console tool's terminal off the desktop.
+            let _flags = command.creation_flags(0x0800_0000);
+        }
+        Ok(command)
     }
 
     /// Refreshes the cached level names from the manager.
@@ -4651,10 +4525,8 @@ impl FrameLoop<'_> {
         self.close_console();
         self.close_local_chat();
         // An outstanding preparation for the same world and effective lightmap
-        // quality is promoted instead of restarted: the startup background
-        // world must survive the player selecting that same level, and a
-        // partially uploaded install must not be torn down to redo identical
-        // work. A superseded request for different content still replaces it.
+        // quality is promoted so a partial install keeps its progress.
+        // A request for different content still replaces it.
         if self.checkpoints.resume.is_none() && self.reuse_outstanding_preparation(&source, intent)
         {
             return true;
@@ -4671,7 +4543,7 @@ impl FrameLoop<'_> {
                 entry.path.display()
             ),
         );
-        let lightmaps = self.graphics_for_level(&level_id).lightmaps;
+        let lightmaps = self.requested_graphics().lightmaps;
         let cargo = match self.cargo_visit(&source) {
             Ok(visit) => visit,
             Err(problem) => {
@@ -4773,15 +4645,14 @@ impl FrameLoop<'_> {
         source: &loading::Source,
         intent: LoadIntent,
     ) -> bool {
-        if self.load_intent.is_none()
-            || self.load_lightmaps != self.graphics_for_level(source.level_id()).lightmaps
+        if self.load_intent.is_none() || self.load_lightmaps != self.requested_graphics().lightmaps
         {
             return false;
         }
         if self
             .renderer
             .staged_graphics()
-            .is_some_and(|staged| staged != self.graphics_for_level(source.level_id()))
+            .is_some_and(|staged| staged != self.requested_graphics())
         {
             return false;
         }
@@ -5431,10 +5302,6 @@ impl FrameLoop<'_> {
                 loaded.level.props.iter().zip(ids).filter(|(prop,_)| !prop.is_physics_movable()).map(|(prop,id)| serde_json::json!({"id":id,"model":prop.model,"entity_live":self.game.entities().handle_of(&id).is_some()})).collect::<Vec<_>>()
             });
             drop(fields.insert("fixed_instances".into(), fixed_instances.into()));
-            drop(fields.insert(
-                "menu_beat".into(),
-                serde_json::json!(self.ui_state.observed_menu_beat),
-            ));
             drop(fields.insert("menu_ui".into(),serde_json::json!({"level_count":self.ui_state.level_entries.len(),"level_index":self.ui_state.level_select_idx,"scroll":self.ui_state.level_scroll,"description_page":self.ui_state.description_page,"details_open":self.ui_state.details_open.is_some(),"status":self.ui_state.status_message,"status_is_error":self.ui_state.status_is_error,"status_page":self.ui_state.status_page,"credits":self.ui_state.credits.is_some(),"resume_offer":self.ui_state.resume_offer,"resume_index":self.ui_state.resume_index})));
             self.append_authoring_trace(fields);
             drop(fields.insert(
@@ -5788,7 +5655,7 @@ impl FrameLoop<'_> {
         // A graphics-only rebuild replaces the resident resources in place: it
         // is the same visited world, so it emits no new scene-presented signal
         // and does not restart the ready-frame/capture counter. A real level
-        // commit (menu background, play, or a replacement) does both.
+        // commit (play or a replacement) does both.
         if !matches!(intent, LoadIntent::Graphics) {
             self.presentation.pending_scene = Some(self.load_generation);
         }
@@ -5798,15 +5665,9 @@ impl FrameLoop<'_> {
         // newer selection). The state-driven reconciliation compares the
         // request with the renderer's real state and schedules what remains.
         log_prop_usage(self.renderer);
-        let retiring_menu = self.menu_world() && matches!(intent, LoadIntent::Play);
         self.track_retired_world();
         self.install_live_level(loaded, revision, intent);
         self.displayed_lease = Some(lease);
-        // Gameplay keeps its active lease; the tiny menu has no reason to
-        // remain in the worker LRU once its simulation and GPU world retire.
-        if retiring_menu && let Err(error) = self.loader.release_retained() {
-            logging::warn(error);
-        }
         self.ui_state.current_map = self
             .current_level
             .as_ref()
@@ -5819,9 +5680,6 @@ impl FrameLoop<'_> {
         self.ui_state.clear_status();
         self.clear_loading_inputs(matches!(intent, LoadIntent::Graphics));
         self.game.reset_timing();
-        if !matches!(intent, LoadIntent::Graphics) {
-            self.initialize_menu_choreography();
-        }
         self.apply_launch_overrides(intent, resuming_checkpoint);
         self.ui_state.loading_step = 7;
         install_timer.step("finalize");
@@ -6467,18 +6325,7 @@ impl FrameLoop<'_> {
             AppState::MainMenu
             | AppState::LevelSelect
             | AppState::LocalGames
-            | AppState::Settings => {
-                // Static menu background camera
-                (
-                    *self.spawn_pos,
-                    *self.spawn_yaw,
-                    if self.menu_world() {
-                        -5.0_f32.to_radians()
-                    } else {
-                        0.0
-                    },
-                )
-            }
+            | AppState::Settings => (*self.spawn_pos, *self.spawn_yaw, 0.0),
         };
         // `PLACES_CAMERA=yaw[,pitch]` pins the camera so a hardware benchmark
         // measures the same view twice; it never changes gameplay.
@@ -6495,11 +6342,7 @@ impl FrameLoop<'_> {
             render_position,
             render_yaw,
             render_pitch,
-            if self.menu_world() {
-                55.0
-            } else {
-                self.settings.fov_degrees
-            },
+            self.settings.fov_degrees,
         )
     }
 
@@ -6824,13 +6667,70 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let interrupted = diagnostics::start();
-    let result = run_player(interrupted, game::multiplayer::LocalMultiplayer::new());
+    let result = run_desktop(interrupted);
     let error = result.as_ref().err().map(ToString::to_string);
     if let Some(message) = error.as_deref() {
         diagnostics::show_notice("Places could not continue", message);
     }
     diagnostics::finish(error.as_deref());
     result
+}
+
+fn run_desktop(mut interrupted: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let mut editor_error = None;
+    // Returning from run_player joins workers and drops the window, audio and
+    // renderer before the editor claims them. A failed launch gets a fresh menu.
+    while let Some(mut command) = run_player(interrupted, editor_error.take())? {
+        match launch_editor(&mut command) {
+            Ok(()) => break,
+            Err(error) => {
+                interrupted = false;
+                editor_error = Some(format!("Could not open the level editor: {error}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn launch_editor(command: &mut Command) -> Result<(), String> {
+    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    // Process creation can succeed even if the editor fails to load its
+    // libraries or initialize the device. Bound the wait before handing off.
+    let result = child
+        .stdout
+        .take()
+        .ok_or_else(|| "No startup pipe.".to_owned())
+        .and_then(editor_ready);
+    if result.is_err() {
+        // A failed or stuck bootstrap has no document yet. Retire that child
+        // before the restored menu can launch another one.
+        let _stopped = child.kill();
+        let _status = child.wait().map_err(|error| error.to_string())?;
+    }
+    result
+}
+
+fn editor_ready(mut stdout: std::process::ChildStdout) -> Result<(), String> {
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    let _reader = std::thread::Builder::new()
+        .name("editor-startup".into())
+        .spawn(move || {
+            let mut signal = [0; 6];
+            if stdout.read_exact(&mut signal).is_ok() && &signal == b"ready\n" {
+                let _sent = sender.send(());
+            }
+        })
+        .map_err(|error| error.to_string())?;
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .map_err(|error| match error {
+            std::sync::mpsc::RecvTimeoutError::Disconnected => {
+                "Editor startup failed. Check the installation and graphics driver.".to_owned()
+            }
+            std::sync::mpsc::RecvTimeoutError::Timeout => {
+                "The editor did not finish starting within one minute.".to_owned()
+            }
+        })
 }
 
 fn native_inputs(
@@ -6862,8 +6762,8 @@ fn log_ready_catalog(manager: &loader::LevelManager) {
 )]
 fn run_player(
     interrupted: bool,
-    multiplayer: game::multiplayer::LocalMultiplayer,
-) -> Result<(), Box<dyn std::error::Error>> {
+    editor_error: Option<String>,
+) -> Result<Option<Command>, Box<dyn std::error::Error>> {
     let mut trace = begin_player_trace();
     let (sdl_context, video_subsystem, mut window, mut settings, mut bench) = bootstrap()?;
     diagnostics::previous_session_notice(interrupted);
@@ -6871,7 +6771,7 @@ fn run_player(
     let Some(mut started) =
         startup::start(&sdl_context, &mut window, &settings, &mut bench, &mut trace)?
     else {
-        return Ok(());
+        return Ok(None);
     };
     let mut level_manager = started.ready.manager;
     let mut ui_state = started.ready.ui;
@@ -6888,7 +6788,9 @@ fn run_player(
     // from a running build instead of inferring them from screenshots.
     let mut state_log = open_state_log();
 
-    apply_screen_request(&mut game, &mut ui_state);
+    if editor_error.is_none() {
+        apply_screen_request(&mut game, &mut ui_state);
+    }
     let mut perf_overlay = PerfOverlay::new();
     let mut ui_cache = UiGeometryCache::new();
     let mut ui_scratch: Vec<Vertex> = Vec::new();
@@ -6897,6 +6799,7 @@ fn run_player(
     let audio = audio_runtime::Audio::new(started.ready.audio, &sdl_context);
     timing.step("audio");
     let mut frame_loop = FrameLoop {
+        editor_launch: None,
         checkpoints: checkpoints::Session::default(),
         campaign: crate::game::campaign::CampaignSave::default(),
         load_lightmaps: settings.lightmap_quality(),
@@ -6943,7 +6846,7 @@ fn run_player(
         fatal_error: None,
         loader: started.loader,
         map_import: map_import::MapImport::default(),
-        multiplayer,
+        multiplayer: game::multiplayer::LocalMultiplayer::new(),
         load_intent: None,
         elevator_arrival: None,
         elevator_cargo: elevator_cargo::Ledger::default(),
@@ -6971,9 +6874,10 @@ fn run_player(
         effective_camera: None,
         cinematic_token: None,
     };
-    frame_loop.start();
-
-    finish_player(frame_loop.fatal_error.take(), &mut bench)
+    frame_loop.start(editor_error);
+    let launch = frame_loop.editor_launch.take();
+    finish_player(frame_loop.fatal_error.take(), &mut bench)?;
+    Ok(launch)
 }
 
 fn finish_player(

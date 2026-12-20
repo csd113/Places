@@ -1,7 +1,7 @@
 //! The offline map compiler.
 //!
-//! Map Compiler owns the edit-source -> build-package pipeline, its command-line
-//! application. The editor is its visual build interface. The player loads the resulting records;
+//! Map Compiler owns the source-to-package pipeline and its command-line
+//! application. The editor is its visual interface. The player loads the resulting records;
 //! source preparation and offline baking stay here. Shared engine APIs remain
 //! in the same crate so both applications agree on the record layouts.
 //!

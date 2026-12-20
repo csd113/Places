@@ -131,16 +131,21 @@ def main() -> int:
         if args.with_editor:
             shutil.copytree(ROOT/'assets/editor', assets/'editor',
                             ignore=shutil.ignore_patterns('*.xcf'))
-        branding = assets/'shared/branding'
-        if branding.is_dir():
-            shutil.rmtree(branding)
+        for excluded in ('branding', 'menu'):
+            directory = assets/'shared'/excluded
+            if directory.is_dir():
+                shutil.rmtree(directory)
         prepare_desktop_assets(assets, ROOT / 'release/desktop-assets.json')
         compiler = (args.bin_dir/'places-map-compiler.exe').resolve()
         if args.with_editor:
             (stage / 'Start Here.txt').write_text(
-                'Run places.exe to play. Choose Build/Edit Levels in the menu or run places-editor.exe.\n'
-                'For command-line builds, run places-map-compiler.exe --help.\n'
-                'Keep the executables, DLLs and assets together in the extracted folder.\n', encoding='utf8')
+                'PLACES for Windows x64\n\n'
+                'Extract the whole ZIP. Keep the executables, DLLs and assets together.\n\n'
+                'Play        Open places.exe\n'
+                'Edit        Open places-editor.exe or choose Build/Edit Levels in the game.\n'
+                'Import      Choose Explore > Import file and select one .placesmap.\n'
+                'Compile     In PowerShell here, run .\\places-map-compiler.exe --help\n',
+                encoding='utf8')
         if args.maps:
             export_maps(args.maps.resolve(), stage, compiler)
         git_head = subprocess.check_output(['git','rev-parse','HEAD'], cwd=ROOT, text=True).strip()

@@ -2,8 +2,7 @@
 //!
 //! Explicit workflow only: edit source -> compile changed content -> launch.
 //! Building never happens inside `cargo run`, `build.rs`, `cargo check` or the
-//! player. See `docs/MAP_AUTHORING_GUIDE.md` for the workflow and
-//! `docs/PACKAGE_FORMAT.md` for the record contract.
+//! player. See `docs/MAP_COMPILER.md` for the workflow and package contract.
 //!
 //! Exit codes: `0` success, `1` operation failure, `2` usage error.
 
@@ -20,7 +19,6 @@ const USAGE: &str = "\
 places-map-compiler: build and inspect Places map packages (.placesmap)
 
 USAGE:
-                       [--workers N]
   places-map-compiler build <source.json|project> [--level <id>] [--out <package>] [--variants static,full]
                        [--asset-root <dir>] [--workers N] [--force] [--json]
                        [--progress auto|plain|off] [--events]
@@ -80,7 +78,7 @@ OPTIONS:
                       Plain always logs stages; off suppresses progress.
 ";
 
-/// Runs Map Compiler's CLI or native GUI using this process's arguments.
+/// Runs the Map Compiler CLI using this process's arguments.
 ///
 /// Call at process startup before creating worker threads, so asset-root
 /// selection is pinned before shared engine asset discovery begins.

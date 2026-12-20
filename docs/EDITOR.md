@@ -14,6 +14,11 @@ to try the mannequin interaction in the player.
 
 ## What belongs to the editor
 
+Choose **Build/Edit Levels** from the static game menu or run the editor
+directly. During a game handoff, `--notify-ready` writes `ready` on its own
+line to stdout after the editor initializes its window, renderer and tools.
+Diagnostics then go to stderr. A direct launch needs no handoff arguments.
+
 The editor owns documents, undo history, selection, panels, numeric input,
 preview jobs, the embedded test session and the compiler process. It reuses
 the engine scene, validation and renderer, and it reuses shared Map Compiler
@@ -44,7 +49,8 @@ places-map-compiler build <project> --level <id> --out <sibling.placesmap> \
   --asset-root <assets> --events --progress off --variants static,full
 ```
 
-The editor owns a single build job slot and shows compiler progress and results.
+The editor owns a single build job slot. Its progress bar and live lighting
+highlights use the compiler's event stream for the active document.
 A failed publication leaves the previous package intact.
 
 If your GPU lacks ray-query support, turn off **Use GPU for lighting bakes**
@@ -833,11 +839,11 @@ Metadata changes save current edits first. Level membership/manifest metadata
 changes publish immediately; scene transitions use the ordinary level history.
 There is no delete/rename-level command that could break authored references.
 
-Attach thumbnail takes an existing PNG file path and copies validated bytes into
-`thumbnails/<sha256>.png`, then links that file. No pixels are cropped or resized.
-Use a landscape 16:9 RGB8/RGBA8 PNG, maximum 1280×720 and 4 MiB. The Project sheet
-shows its reference. Packages distribute/recover the original image and metadata;
-the player still uses its simple text level list, not thumbnail cards (#6).
+Use **Project → Level menu image** to choose or preview the selected level’s
+image. Complete export keeps the original PNG at `thumbnails/<sha256>.png`.
+For a new or updated official map, use a recognizable in-game shot from that
+level. Import the exported file and check the image on its **Explore** card
+before release. See the [image and release checks](INSTALLATION.md#0150-hosted-downloads).
 Custom texture/model/sound importing remains unsupported and has no placeholder UI.
 
 **Export complete project** takes an explicit `.placesmap` path. It saves edits,
