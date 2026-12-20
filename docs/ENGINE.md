@@ -88,9 +88,17 @@ frame surrounds the existing solid ribbed glass opening.
 
 The [stock collision boxes](../src/engine/props/model_collision.rs) leave
 clear space below the bench top and between the cart uprights. Individual
-stair treads provide walkable tops. The flask, beaker and graduated cylinder use
-the [glass impact rules](../src/engine/physics/world/prop_fracture.rs)
-and share rim, base and shard models. A gentle set-down leaves the body intact.
+stair treads provide walkable tops.
+
+The beaker, Erlenmeyer flask and graduated cylinder use
+[CGFigures models](../THIRD_PARTY_LICENSES.txt) with the pivot centred
+at the base. Each GLB groups both walls in one translucent primitive so
+they draw together. The WebP atlas puts graduation marks on the outer wall.
+Vertex colours control the tint and opacity of the rim and base.
+
+The [glass impact rules](../src/engine/physics/world/prop_fracture.rs)
+use the three catalog IDs to select shared rim, base and shard models.
+A gentle set-down leaves the body intact.
 
 The 8 kg calibration weight retains the `laboratory:weighted_cube` ID. Its
 0.38 × 0.27 × 0.28 m cuboid matches the outside of the casting. The floor

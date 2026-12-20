@@ -18396,13 +18396,13 @@
       "model": "environments/laboratory/props/flask.glb",
       "size": [
         0.134,
-        0.205804,
+        0.206,
         0.134
       ],
       "color": "#bce6e6",
       "category": "Glassware",
       "solid": false,
-      "description": "Breakable 500 mL conical flask with a rolled rim, fill marks and teal batch band.",
+      "description": "Breakable glass flask with a conical body, a reinforced lip and white graduations.",
       "editor_placement_physics": {
         "motion": "dynamic",
         "mass_kg": 0.24,
@@ -18429,14 +18429,14 @@
       "source": "file",
       "model": "environments/laboratory/props/beaker.glb",
       "size": [
-        0.122208,
-        0.139064,
+        0.112408,
+        0.138,
         0.112
       ],
       "color": "#bce6e6",
       "category": "Glassware",
       "solid": false,
-      "description": "Breakable beaker with a formed lip, white graduations and amber sample.",
+      "description": "Breakable glass beaker with a pouring lip and white graduations.",
       "editor_placement_physics": {
         "motion": "dynamic",
         "mass_kg": 0.21,
@@ -18463,14 +18463,14 @@
       "source": "file",
       "model": "environments/laboratory/props/cylinder.glb",
       "size": [
-        0.083138,
+        0.083139,
         0.31,
         0.096
       ],
       "color": "#bce6e6",
       "category": "Glassware",
       "solid": false,
-      "description": "Breakable measuring cylinder with a hexagonal guard foot and 20 divisions.",
+      "description": "Breakable glass measuring cylinder with a hexagonal foot and 20 graduation marks.",
       "editor_placement_physics": {
         "motion": "dynamic",
         "mass_kg": 0.175,
