@@ -18087,7 +18087,7 @@
     },
     {
       "id": "laboratory:stool",
-      "display_name": "Adjustable lab stool",
+      "display_name": "Laboratory stool",
       "asset_class": "environment",
       "theme": "laboratory",
       "asset_type": "prop",
@@ -18101,7 +18101,7 @@
       "color": "#a5b5b1",
       "category": "Furniture",
       "solid": true,
-      "description": "Rounded vinyl seat, chrome stem and circular footrest. Seat at 0.64 m.",
+      "description": "Round vinyl seat on four steel legs with a circular footrest. Seat at 0.64 m.",
       "authoring": {
         "tool": "blender",
         "source": "references/laboratory/source/stool.blend"
@@ -18116,14 +18116,14 @@
       "source": "file",
       "model": "environments/laboratory/props/microscope.glb",
       "size": [
-        0.196,
+        0.19447,
         0.449045,
-        0.296
+        0.237002
       ],
       "color": "#a5b5b1",
       "category": "Equipment",
       "solid": true,
-      "description": "Tilted binoculars, focus wheels, stage clips and an objective turret on a weighted foot.",
+      "description": "Binocular compound microscope with a slide, focus wheels and colour-banded objectives.",
       "authoring": {
         "tool": "blender",
         "source": "references/laboratory/source/microscope.blend"
@@ -18145,7 +18145,7 @@
       "color": "#a5b5b1",
       "category": "Equipment",
       "solid": true,
-      "description": "Three cloth-bound lab references with foil spine numbers and loose page markers.",
+      "description": "Three cloth-bound reference volumes with numbered spines and a catalogue label.",
       "authoring": {
         "tool": "blender",
         "source": "references/laboratory/source/science_books.blend"
@@ -18167,7 +18167,7 @@
       "color": "#a5b5b1",
       "category": "Equipment",
       "solid": true,
-      "description": "Compact enclosed rotor with a lid lock, digital speed readout and rubber feet.",
+      "description": "Enclosed benchtop centrifuge with a lid window, side vents and a speed and timer display.",
       "authoring": {
         "tool": "blender",
         "source": "references/laboratory/source/centrifuge.blend"
@@ -18175,21 +18175,21 @@
     },
     {
       "id": "laboratory:terminal",
-      "display_name": "CRT measurement terminal",
+      "display_name": "Two-channel oscilloscope",
       "asset_class": "environment",
       "theme": "laboratory",
       "asset_type": "prop",
       "source": "file",
       "model": "environments/laboratory/props/terminal.glb",
       "size": [
-        0.535,
-        0.4355,
-        0.502
+        0.494014,
+        0.212411,
+        0.461342
       ],
       "color": "#a5b5b1",
       "category": "Equipment",
       "solid": true,
-      "description": "Recessed phosphor calibration trace, gain dials, channel keys and vented shell.",
+      "description": "Compact oscilloscope with a phosphor trace, two colour-coded inputs and wired probes.",
       "authoring": {
         "tool": "blender",
         "source": "references/laboratory/source/terminal.blend"
@@ -18211,7 +18211,7 @@
       "color": "#a5b5b1",
       "category": "Furniture",
       "solid": true,
-      "description": "Shallow writing console for a measurement terminal with a clear view over the 0.76 m worktop.",
+      "description": "Shallow writing desk with a 0.76 m worktop and clearance for a monitor or oscilloscope.",
       "authoring": {
         "tool": "blender",
         "source": "references/laboratory/source/control_desk.blend"
@@ -18219,7 +18219,7 @@
     },
     {
       "id": "laboratory:observer_chair",
-      "display_name": "Empty observer chair",
+      "display_name": "Observer chair",
       "asset_class": "environment",
       "theme": "laboratory",
       "asset_type": "prop",
@@ -18233,7 +18233,7 @@
       "color": "#a5b5b1",
       "category": "Furniture",
       "solid": true,
-      "description": "Low-back task chair with paired arms, a swivel stem and a five-foot base.",
+      "description": "Swivel chair with a curved back, two armrests and five paired casters.",
       "authoring": {
         "tool": "blender",
         "source": "references/laboratory/source/observer_chair.blend"
@@ -18248,9 +18248,9 @@
       "source": "file",
       "model": "environments/laboratory/props/eyewash.glb",
       "size": [
-        0.544824,
+        0.306202,
         1.5265,
-        0.47
+        0.469813
       ],
       "color": "#a5b5b1",
       "category": "Fixtures",
@@ -18277,7 +18277,7 @@
       "color": "#a5b5b1",
       "category": "Fixtures",
       "solid": true,
-      "description": "Recessed working bay, counterbalanced sash, baffles and two service taps.",
+      "description": "Recessed working bay with a glazed sash, service ports and storage below the counter.",
       "authoring": {
         "tool": "blender",
         "source": "references/laboratory/source/fume_hood.blend"
@@ -18299,7 +18299,7 @@
       "color": "#a5b5b1",
       "category": "Furniture",
       "solid": true,
-      "description": "Raised-edge instrument tray at 0.84 m, lower shelf, push rail and locking wheels.",
+      "description": "Raised-edge instrument tray at 0.84 m, lower shelf, push rail and swivel casters.",
       "authoring": {
         "tool": "blender",
         "source": "references/laboratory/source/instrument_cart.blend"
@@ -18321,7 +18321,7 @@
       "color": "#a5b5b1",
       "category": "Equipment",
       "solid": true,
-      "description": "Ribbed transport shell with a hinged lid, fitted foam and three indexed specimen wells.",
+      "description": "Open transport case with a hinged lid, fitted foam and three indexed specimen wells.",
       "authoring": {
         "tool": "blender",
         "source": "references/laboratory/source/specimen_case_open.blend"
@@ -18343,7 +18343,7 @@
       "color": "#a5b5b1",
       "category": "Equipment",
       "solid": true,
-      "description": "Ribbed transport shell with a hinged lid, fitted foam and three indexed specimen wells.",
+      "description": "Latched transport case with a carry handle and inspection label.",
       "authoring": {
         "tool": "blender",
         "source": "references/laboratory/source/specimen_case_closed.blend"
@@ -18365,7 +18365,7 @@
       "color": "#9a4d36",
       "category": "Equipment",
       "solid": false,
-      "description": "An 8 kg cast calibration weight with a recessed grip and a flat base for the load plate.",
+      "description": "An 8 kg calibration weight with a steel bar grip and a flat base for the load plate.",
       "editor_placement_physics": {
         "motion": "dynamic",
         "mass_kg": 8,

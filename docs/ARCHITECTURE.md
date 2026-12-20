@@ -164,7 +164,9 @@ navigation, entity components and rendering. Its
 interactions for player and editor feedback.
 The [Laboratory kit](EDITOR.md#laboratory-kit) uses the engine's shared
 [prop physics, load plate and light controls](ENGINE.md#laboratory-assets)
-for glassware, the calibration weight, door and signal rails. The editor saves
+for glassware, the calibration weight, door and signal rails. Its
+[model and surface sources](../THIRD_PARTY_LICENSES.txt) identify the
+adapted CC0 parts and the wall, ceiling and floor sheets. The editor saves
 [logic connections](EDITOR.md#logic-and-linked-exits) as event bindings.
 The [engine](ENGINE.md#trigger-occupancy-and-logic) evaluates those bindings.
 The game checks [named arrivals](GAME.md#named-arrivals) before installing a

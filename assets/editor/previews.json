@@ -3199,17 +3199,17 @@
   },
   "laboratory:cable_bend": {
     "path": "editor/previews/ee6d4c7d694b74151df71e6a.webp",
-    "sha256": "76e7c2a8199d8489c22735849792201908dbe23e70cd69372a8fd6c620c30a59",
+    "sha256": "743f7197c2d87bbd2d0586a002d878df7b041f0be27309b8b133fdc1cb154aa0",
     "source": "environments/laboratory/props/cable_bend.glb"
   },
   "laboratory:cable_tee": {
     "path": "editor/previews/4b2da834771a4bf452f25e7d.webp",
-    "sha256": "14319af4fe56b6755ad4e540481cb36caef283667aec50eccfc176be0e72584e",
+    "sha256": "2a0e2fcf788a05b7626bda8f4d18ce9fa4a6821a886a22d6e5f55e170244e1b2",
     "source": "environments/laboratory/props/cable_tee.glb"
   },
   "laboratory:cable_tray": {
     "path": "editor/previews/dda26f43dcdd94fceb26bc2c.webp",
-    "sha256": "5ae43eb150112bc362ff913e2416a4f806ec739fbb2eeeaf849c4d4e4ddbe684",
+    "sha256": "8e1cdc2922b9410025bf24e34907f8cba0d11ba0266ae0ff465d6e1fa193dfeb",
     "source": "environments/laboratory/props/cable_tray.glb"
   },
   "laboratory:cassette": {
@@ -3219,32 +3219,32 @@
   },
   "laboratory:cassette_housing": {
     "path": "editor/previews/d86617c5d713f35fcf9907cd.webp",
-    "sha256": "a84df2f29309185271213fc13c2a61d9d35338f99baed73f58c38144798bd96f",
+    "sha256": "dcbf1af3467f5d4ed2946d37a8beeae7b445d65c046d328e5306d9d5376b20e0",
     "source": "environments/laboratory/props/cassette_housing.glb"
   },
   "laboratory:catwalk": {
     "path": "editor/previews/0698bfc5822f38d019472cd0.webp",
-    "sha256": "bc33d9d98f1fa5830ebeb27b84db96295a1c74432e1be995b09867c6ae46aef8",
+    "sha256": "b579183676799c63104f3653b0d324801cb4108a652ec3d667fd9eacda130784",
     "source": "environments/laboratory/props/catwalk.glb"
   },
   "laboratory:catwalk_rail": {
     "path": "editor/previews/3e2fc68a0ed36a16b713e4ba.webp",
-    "sha256": "9c0eedff41e929030bf1a2435b12e38b9be2111f9c4edac4ba862417bacbb5cc",
+    "sha256": "8e89344c42c8c083b9484a8dca18cfd4fc3a760dc889f8305418ba5dbaf295d6",
     "source": "environments/laboratory/props/catwalk_rail.glb"
   },
   "laboratory:catwalk_stairs": {
     "path": "editor/previews/50d9c8d52ef139cbbc1e3913.webp",
-    "sha256": "f58ef2a34b3fca338bd69b5fca8dba374a03b1c245a1db2f044cc5fdd23582b7",
+    "sha256": "8b400946f776d5b3a71e70891a27d5268178fc0a3e18b0f48e9ccc63f9de46ed",
     "source": "environments/laboratory/props/catwalk_stairs.glb"
   },
   "laboratory:catwalk_support": {
     "path": "editor/previews/5922c9d788f58ace61a22d85.webp",
-    "sha256": "ec6adf329293f9a35fb79d06566a8d648df847974faa3e7d59fdfd05f259dfee",
+    "sha256": "d9939acc7eab7dc34651e7e5117c407d8097a41cc1b8bf9ea8b9db594f520eb2",
     "source": "environments/laboratory/props/catwalk_support.glb"
   },
   "laboratory:centrifuge": {
     "path": "editor/previews/32a393d62bec3115180190c5.webp",
-    "sha256": "0ec5e7fdf872758f027bce261bce046b081ff9301d67b17c4cca4d2ac5fda94d",
+    "sha256": "359b75a730929a13ac21d38072c61693102d73d608411c0152abea62bbb732e4",
     "source": "environments/laboratory/props/centrifuge.glb"
   },
   "laboratory:chamber": {
@@ -3254,17 +3254,17 @@
   },
   "laboratory:chamber_door": {
     "path": "editor/previews/db1f887eb23f1d281d184457.webp",
-    "sha256": "63673eca116d898bdd15e64619401dd3b9c47e8df5b91e3f46ad1800b5f73229",
+    "sha256": "b1adb409e0f9043f220eaac84628b422ec964cb2a3bad919e5ea30bf7f48a5cf",
     "source": "environments/laboratory/props/chamber_door.glb"
   },
   "laboratory:conduit_drop": {
     "path": "editor/previews/497c3c8ec8e754b729825fa7.webp",
-    "sha256": "c861c04be39e04c79ef33dfa07429cca20961624cde1a550a0435c0d69c966d2",
+    "sha256": "ed0f068a13aded4ca7aa6f6b0bddf923f8402d60a0793ab4c2b724fe261a5918",
     "source": "environments/laboratory/props/conduit_drop.glb"
   },
   "laboratory:control_desk": {
     "path": "editor/previews/9a0e65a1a6627a322f937f97.webp",
-    "sha256": "1fc08560025067875f5a5e53cfe9c77ff48d584e9f302fd9eb2a0e08cbecff4e",
+    "sha256": "8ce9253dfc7414f0e0832191c95b4f4acec4b4debe5c9fcc51d1bc5384436fdb",
     "source": "environments/laboratory/props/control_desk.glb"
   },
   "laboratory:cylinder": {
@@ -3279,7 +3279,7 @@
   },
   "laboratory:eyewash": {
     "path": "editor/previews/ae9abf7c7a54b9b4f4a30b04.webp",
-    "sha256": "ca9fa55efcd3ab4d8fcd9136fb67610cc642763add87de6ba29b1eba5fcccb15",
+    "sha256": "b0c599566212ef45bba67b19077f28a231fb89596aabf8564e44507889ad7fa7",
     "source": "environments/laboratory/props/eyewash.glb"
   },
   "laboratory:flask": {
@@ -3289,17 +3289,17 @@
   },
   "laboratory:floor": {
     "path": "editor/previews/5f378ab25800ca66a102d79f.webp",
-    "sha256": "cd05aa4714b99c8b3e9e75664a37ed0de86e75fed94954ddbd56ed026004338f",
+    "sha256": "82370abfca87ef305459c705788524b18af29e9b3c48cb39882d1ba026c8d843",
     "source": "environments/laboratory/textures/floors/tile.webp"
   },
   "laboratory:floor_button": {
     "path": "editor/previews/d38ca8bc63917eebfcb251cb.webp",
-    "sha256": "54afeeb06a05ea2ccf93d9b7e4d040265dbfeb9fe208121e4be0f5c1a6087fe7",
+    "sha256": "944d48fcc95908db0cb33383ef29329af8df44b5104bb564a1df6d3eb3210d57",
     "source": "environments/laboratory/props/floor_button.glb"
   },
   "laboratory:fume_hood": {
     "path": "editor/previews/178017c46c63750baa9895b9.webp",
-    "sha256": "d82eee274abebcce56ca9f91951b506fdf39ce63d64cd48a47e452b1112d5ccc",
+    "sha256": "8f33e0987c29a803597f5f23e40d53d1ba6342c1bb7c7d98ea50e277a7231876",
     "source": "environments/laboratory/props/fume_hood.glb"
   },
   "laboratory:hazard": {
@@ -3309,7 +3309,7 @@
   },
   "laboratory:indicator": {
     "path": "editor/previews/1d2c61537f924f591b6af1e9.webp",
-    "sha256": "ea15828e98b2fba0a526f373825d8f7b5847f8c6bf73f172ee00d0910e7dd1f0",
+    "sha256": "0763848359b4d815e7d76af9103104b688b7e492e377ac88ef750f0915ff7def",
     "source": "environments/laboratory/props/indicator.glb"
   },
   "laboratory:inspect": {
@@ -3319,67 +3319,67 @@
   },
   "laboratory:instrument_cart": {
     "path": "editor/previews/78b951a69ef2fc28cb46ad72.webp",
-    "sha256": "8e628edf1ef2780ce71a6de3fa73cec44271581d39805beebfefc9727da3c911",
+    "sha256": "2fae97b99f3992d2f7b5623ffbf2787e9769d44c3be3cd8e7245db57d39aa21a",
     "source": "environments/laboratory/props/instrument_cart.glb"
   },
   "laboratory:maintenance_hatch": {
     "path": "editor/previews/fb7a20f0a40bb3d4c8c5c0cc.webp",
-    "sha256": "97efb275848457c3ca75f1b58e126c444dbb0e7faa5520aa0dc5e97f851840e9",
+    "sha256": "dd84a5cc84dd08503701a8006c696cd7b78431d1c859aba5eb1a572556f9eaf4",
     "source": "environments/laboratory/props/maintenance_hatch.glb"
   },
   "laboratory:microscope": {
     "path": "editor/previews/6ec7c4a10c2f2ae8e59cd91d.webp",
-    "sha256": "fc183caa806fc0bace55a7f0504f69cc4a4c685bf7a24fe8ee9aaacbc1fbaafc",
+    "sha256": "38ffc46632e933cf58e187bde8c39ff585fb8c87f3040578e686100cb892d4d0",
     "source": "environments/laboratory/props/microscope.glb"
   },
   "laboratory:observation_frame": {
     "path": "editor/previews/39d3be591218653ac2a2b45e.webp",
-    "sha256": "ba31f6f78a0fd93211a66e6d178c90d44a669189eefeb21092d085bc1c3387ad",
+    "sha256": "acc391d2dd9a261ebf6788bcf09fffe3e3633f70e6cb9e751fb55aa150f735d1",
     "source": "environments/laboratory/props/observation_frame.glb"
   },
   "laboratory:observer_chair": {
     "path": "editor/previews/6a5d7e3bfd2a5b244d8c2525.webp",
-    "sha256": "e0390e4e49cef8d9c3ff121a4c55258640084c338440eb7bd642656db8e52b2b",
+    "sha256": "8674c1853398b9d3e1c0f21ac0a8942ae3b11e75a0ea881b08e9db4617c90c32",
     "source": "environments/laboratory/props/observer_chair.glb"
   },
   "laboratory:panels": {
     "path": "editor/previews/17e33d0cb9417e5752694cbe.webp",
-    "sha256": "0b3db46fd52713ed6cf5add6eb3ef03e710ce8f7b935d2d5aa5332ac75a2dd44",
+    "sha256": "505339fc32bc69e27af89404a71cb9ffabe5d63a9b8af3773bd34cbdebb8e876",
     "source": "environments/laboratory/textures/walls/ceramic.webp"
   },
   "laboratory:science_books": {
     "path": "editor/previews/d03d85902821d909ac9d6a67.webp",
-    "sha256": "342ed03c860608f2173d2c03287638be22b754c26e0e21e02c1fe5543966cf39",
+    "sha256": "cf185fd472e75aaa8c50dc42ecfbba2165870ae4e691268a5affef55cb40b6c7",
     "source": "environments/laboratory/props/science_books.glb"
   },
   "laboratory:specimen_case_closed": {
     "path": "editor/previews/cb2f353617b64e160416302c.webp",
-    "sha256": "cf2d5f17cb00b66693805f9b4110d87a5ff7888fb8a302b60b6db5297f3d30ea",
+    "sha256": "ecf9f253e4afba1bc32a2a8252aced1f7a501d4f9c9fa96804d0e51c18ab9c4c",
     "source": "environments/laboratory/props/specimen_case_closed.glb"
   },
   "laboratory:specimen_case_open": {
     "path": "editor/previews/c05560341d9475c49b0ed258.webp",
-    "sha256": "7ad7268bad2f593435db2c140533c63d569c3b36881a63928dc197869f14acdc",
+    "sha256": "af11034af4daf74b0c9004127d9a8f1c03fcf7e9186f516a873d8bd4adb257e7",
     "source": "environments/laboratory/props/specimen_case_open.glb"
   },
   "laboratory:stool": {
     "path": "editor/previews/f93f82748ecce1ced8243867.webp",
-    "sha256": "3468bf9211941e7fb33d6714d74e907362da717b5b9e1c63875f7748d4c61612",
+    "sha256": "19cc5b3033819e2ee4f900ecc7ee5ab75b88fbef860537470b9e6f492e6681e8",
     "source": "environments/laboratory/props/stool.glb"
   },
   "laboratory:terminal": {
     "path": "editor/previews/5837acce4f7e6e639ab8635b.webp",
-    "sha256": "2edd80b5cac8896bf50d273c85d1a7af223317ba27edaf17556ca16ae435ff65",
+    "sha256": "72a6df6302e2b46184a11900388aebcbc810807b7098a469eb38db54a22d5009",
     "source": "environments/laboratory/props/terminal.glb"
   },
   "laboratory:weighted_cube": {
     "path": "editor/previews/af5bfe5caa08451826081d6c.webp",
-    "sha256": "e7758c8aa803d569f9fc9826d6bc3083e1929c665277a1146999600d46b287d5",
+    "sha256": "8579bafec03f3e0a40e9402711e768731618d81660509d5998b43e72a06a0857",
     "source": "environments/laboratory/props/weighted_cube.glb"
   },
   "laboratory:workbench": {
     "path": "editor/previews/5d3b40697c027f0a4a80cc7c.webp",
-    "sha256": "76a43cbab8279093bdce85bb02df310aaa4e2b8adf4cdae375403e26d26c915b",
+    "sha256": "710eb9e945f4753ad70562edd99a70549c2c580ced57321a780093082bc58ecf",
     "source": "environments/laboratory/props/workbench.glb"
   }
 }
