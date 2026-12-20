@@ -724,14 +724,23 @@ fn bounce_ray(r: Receiver, direction: vec3<f32>, scale: f32,
 
 @compute @workgroup_size(32)
 fn direct_stencil(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    stencil(group.x, lane, 32u);
+}
+
+@compute @workgroup_size(64)
+fn direct_stencil_metal(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    stencil(group.x, lane, 64u);
+}
+
+fn stencil(row: u32, lane: u32, width: u32) {
     let stride = params.dispatch.z;
-    let first = group.x * stride;
+    let first = row * stride;
     let count = u32(receivers[first].rotation_2.w);
     var value = empty_light();
     var first_visibility = 0u;
     var other_visibility = 0u;
     var water_taps = 0u;
-    for (var tap = lane; tap < count; tap += 32u) {
+    for (var tap = lane; tap < count; tap += width) {
         let r = receivers[first + tap];
         visibility = 2166136261u;
         let attenuation = water_at(r.position_surface.xyz);
@@ -739,44 +748,57 @@ fn direct_stencil(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoca
             attenuation / f32(count), true, params.sources, params.dispatch.w);
         water_taps += 1u;
         value = add_light(value, sample_light);
-        if tap < 32u {
+        if tap < width {
             first_visibility = visibility;
         } else {
             other_visibility = visibility;
         }
     }
-    gathered[lane] = value;
-    gathered_counts[lane] = vec4(first_visibility, other_visibility, 0u, counts.w);
+    // Metal evaluates the upper half of an 8x8 footprint in parallel. Fold
+    // it back into its original lanes before comparing visibility or reducing.
+    if width == 64u && stride > 32u {
+        if lane >= 32u {
+            gathered[lane - 32u] = value;
+            gathered_counts[lane - 32u] = vec4(first_visibility, fine_rect_rays, water_taps, counts.w);
+        }
+        workgroupBarrier();
+        if lane < 32u && lane + 32u < count {
+            let extra = gathered_counts[lane];
+            value = add_light(value, gathered[lane]);
+            other_visibility = extra.x;
+            fine_rect_rays += extra.y;
+            water_taps += extra.z;
+            counts.w += extra.w;
+        }
+        workgroupBarrier();
+    }
+    if lane == 0u {
+        gathered_counts[0].x = first_visibility;
+    }
     workgroupBarrier();
     let baseline = gathered_counts[0].x;
     workgroupBarrier();
     let edge = u32((lane < count && first_visibility != baseline)
         || (lane + 32u < count && other_visibility != baseline));
-    gathered_counts[lane] = vec4(fine_rect_rays, water_taps, edge, counts.w);
-    workgroupBarrier();
-    for (var half = 16u; half > 0u; half >>= 1u) {
-        if lane < half {
-            gathered[lane] = add_light(gathered[lane], gathered[lane + half]);
-            gathered_counts[lane].x += gathered_counts[lane + half].x;
-            gathered_counts[lane].y += gathered_counts[lane + half].y;
-            gathered_counts[lane].z += gathered_counts[lane + half].z;
-            gathered_counts[lane].w += gathered_counts[lane + half].w;
-        }
-        workgroupBarrier();
-    }
+    counts = vec4(fine_rect_rays, water_taps, edge, counts.w);
+    reduce(value, lane);
     if lane == 0u {
-        output[group.x] = gathered[0];
-        atomicStore(&counters[group.x * 4u], gathered_counts[0].z);
-        atomicStore(&counters[group.x * 4u + 1u], gathered_counts[0].w);
-        atomicStore(&counters[group.x * 4u + 2u], gathered_counts[0].x);
-        atomicStore(&counters[group.x * 4u + 3u], gathered_counts[0].y | 0x80000000u);
+        output[row] = gathered[0];
+        atomicStore(&counters[row * 4u], gathered_counts[0].z);
+        atomicStore(&counters[row * 4u + 1u], gathered_counts[0].w);
+        atomicStore(&counters[row * 4u + 2u], gathered_counts[0].x);
+        atomicStore(&counters[row * 4u + 3u], gathered_counts[0].y | 0x80000000u);
     }
 }
 
-@compute @workgroup_size(32)
-fn bounce(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
-    let index = params.dispatch.x + group.x;
-    let r = receivers[index];
+struct BounceFrame {
+    tangent: vec3<f32>,
+    bitangent: vec3<f32>,
+    rotation: vec2<f32>,
+    inverse: f32,
+}
+
+fn bounce_frame(r: Receiver) -> BounceFrame {
     let n = r.normal.xyz;
     let sign_z = select(-1.0, 1.0, n.z >= 0.0);
     let a = -1.0 / (sign_z + n.z);
@@ -785,20 +807,79 @@ fn bounce(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_ind
     let bitangent = vec3(b, sign_z + n.y * n.y * a, -n.y);
     let first = select(r.rotation_01.xy, r.rotation_01.zw, params.dispatch.w == 1u);
     let rotation = select(first, r.rotation_2.xy, params.dispatch.w >= 2u);
-    let inverse = 1.0 / f32(params.dispatch.z);
+    return BounceFrame(tangent, bitangent, rotation, 1.0 / f32(params.dispatch.z));
+}
+
+struct BounceTap {
+    direction: vec3<f32>,
+    radiance: vec3<f32>,
+    switched: vec3<f32>,
+    traced: vec4<u32>,
+}
+
+fn bounce_tap(r: Receiver, frame: BounceFrame, tap: u32) -> BounceTap {
+    let local = scene[params.grid.w + tap].xyz;
+    let x = local.x * frame.rotation.y - local.y * frame.rotation.x;
+    let y = local.x * frame.rotation.x + local.y * frame.rotation.y;
+    let direction = frame.tangent * x + frame.bitangent * y + r.normal.xyz * local.z;
+    var other = vec3(0.0);
+    let result = bounce_ray(r, direction, frame.inverse / local.z, &other);
+    return BounceTap(direction, result, other, counts);
+}
+
+@compute @workgroup_size(32)
+fn bounce(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let index = params.dispatch.x + group.x;
+    let r = receivers[index];
+    let frame = bounce_frame(r);
     var value = empty_light();
     var switched = empty_light();
     for (var tap = lane; tap < params.dispatch.z; tap += 32u) {
-        let local = scene[params.grid.w + tap].xyz;
-        let x = local.x * rotation.y - local.y * rotation.x;
-        let y = local.x * rotation.x + local.y * rotation.y;
-        let direction = tangent * x + bitangent * y + n * local.z;
-        var other = vec3(0.0);
-        value = add_lobe(value, bounce_ray(r, direction, inverse / local.z, &other), direction, n);
+        let sample = bounce_tap(r, frame, tap);
+        value = add_lobe(value, sample.radiance, sample.direction, r.normal.xyz);
         if params.window.y != 0u {
-            switched = add_lobe(switched, other, direction, n);
+            switched = add_lobe(switched, sample.switched, sample.direction, r.normal.xyz);
         }
     }
+    finish_bounce(index, lane, value, switched);
+}
+
+// A smaller receiver dispatch still leaves four serial ray gathers per lane
+// on Full. Trace them independently, then fold in the original 32-lane order.
+var<workgroup> bounce_taps: array<BounceTap, 128>;
+
+@compute @workgroup_size(128)
+fn bounce_metal(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let index = params.dispatch.x + group.x;
+    let r = receivers[index];
+    let frame = bounce_frame(r);
+    var value = empty_light();
+    var switched = empty_light();
+    var traced = vec4(0u);
+    for (var start = 0u; start < params.dispatch.z; start += 128u) {
+        let live = min(128u, params.dispatch.z - start);
+        if lane < live {
+            counts = vec4(0u);
+            bounce_taps[lane] = bounce_tap(r, frame, start + lane);
+        }
+        workgroupBarrier();
+        if lane < 32u {
+            for (var tap = lane; tap < live; tap += 32u) {
+                let sample = bounce_taps[tap];
+                value = add_lobe(value, sample.radiance, sample.direction, r.normal.xyz);
+                if params.window.y != 0u {
+                    switched = add_lobe(switched, sample.switched, sample.direction, r.normal.xyz);
+                }
+                traced += sample.traced;
+            }
+        }
+        workgroupBarrier();
+    }
+    counts = traced;
+    finish_bounce(index, lane, value, switched);
+}
+
+fn finish_bounce(index: u32, lane: u32, value: Light, switched: Light) {
     reduce(value, lane);
     if lane == 0u {
         // The unused w lane is read back with the RGB data. A per-order
@@ -823,8 +904,10 @@ fn bounce(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_ind
 }
 
 fn reduce(value: Light, lane: u32) {
-    gathered[lane] = value;
-    gathered_counts[lane] = counts;
+    if lane < 32u {
+        gathered[lane] = value;
+        gathered_counts[lane] = counts;
+    }
     workgroupBarrier();
     for (var stride = 16u; stride > 0u; stride >>= 1u) {
         if lane < stride {
@@ -1245,9 +1328,56 @@ fn probe(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_inde
             value = add_lobe(value, probe_ray(r, direction, scale), direction, ambient_normal);
         }
     }
+    finish_probe(index, r, enabled, value, lane);
+}
+
+// Bound serial traversal on Metal. Keep each 32-lane sum in tap order and
+// preserve the single direct-light evaluation and coverage stamp per probe.
+struct ProbeTap {
+    radiance: vec3<f32>,
+    traced: vec4<u32>,
+}
+
+var<workgroup> probe_taps: array<ProbeTap, 256>;
+
+@compute @workgroup_size(256)
+fn probe_metal(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let index = params.dispatch.x + group.x;
+    var r = receivers[index];
+    let activation = probe_activation[index - params.dispatch.w];
+    r.attenuation = vec4(activation.xyz, 0.0);
+    let enabled = activation.w > 0.0;
+    let scale = 2.0 / f32(params.dispatch.z);
+    var value = empty_light();
+    var traced = vec4(0u);
+    for (var start = 0u; start < params.dispatch.z; start += 256u) {
+        let live = min(256u, params.dispatch.z - start);
+        if enabled && lane < live {
+            counts = vec4(0u);
+            let direction = scene[params.grid.w + start + lane].xyz;
+            let radiance = probe_ray(r, direction, scale);
+            probe_taps[lane] = ProbeTap(radiance, counts);
+        }
+        workgroupBarrier();
+        if enabled && lane < 32u {
+            for (var tap = lane; tap < live; tap += 32u) {
+                let direction = scene[params.grid.w + start + tap].xyz;
+                let sample = probe_taps[tap];
+                value = add_lobe(value, sample.radiance, direction, vec3(0.0));
+                traced += sample.traced;
+            }
+        }
+        workgroupBarrier();
+    }
+    counts = traced;
+    finish_probe(index, r, enabled, value, lane);
+}
+
+fn finish_probe(index: u32, r: Receiver, enabled: bool, value: Light, lane: u32) {
     reduce(value, lane);
     if lane == 0u {
         counts = gathered_counts[0];
+        let ambient_normal = vec3(0.0);
         var initial = empty_light();
         var selected = empty_light();
         if enabled && params.volume.w != 0u {

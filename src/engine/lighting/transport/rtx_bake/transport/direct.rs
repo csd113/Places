@@ -1,6 +1,8 @@
 //! Bounded receiver stencil batches for the all-RTX direct integrator.
 use crate::engine::lighting::transport::{
-    COARSE_RECT_AXIS, FINE_RECT_AXIS, coverage::FootprintGeometry, rtx_bake::DirectReport,
+    COARSE_RECT_AXIS, FINE_RECT_AXIS,
+    coverage::FootprintGeometry,
+    rtx_bake::{DirectReport, HardwareBackend},
 };
 
 use super::{
@@ -8,11 +10,30 @@ use super::{
     SceneData, TransportScene, Usage, Zeroable, bytes, device, index, read_mapped, upload, vector,
 };
 
-pub(in super::super::super) const TILE: usize = 1024;
-pub(in super::super::super) const BATCH: usize = TILE.saturating_mul(4);
 const COMPLETED_ROW: u32 = 1 << 31;
 
+#[cfg(test)]
+#[path = "../../../../tests/transport_direct.rs"]
+mod tests;
+
+pub(super) const fn stencil_kernel(hardware: HardwareBackend) -> &'static str {
+    match hardware {
+        HardwareBackend::Metal => "direct_stencil_metal",
+        HardwareBackend::Vulkan => "direct_stencil",
+    }
+}
+
+// Metal aborted both base batches and dense 128-row refinements. Size the
+// entire batch for its worst case of 64 footprint taps per selected row.
+const fn direct_batch(hardware: HardwareBackend) -> usize {
+    match hardware {
+        HardwareBackend::Metal => 64,
+        HardwareBackend::Vulkan => 4_096,
+    }
+}
+
 pub(in super::super::super) struct DirectTransport {
+    batch_size: usize,
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::ComputePipeline,
@@ -49,7 +70,11 @@ fn pack_fine_sources(
     packed: &mut SceneData,
     scene: &TransportScene,
     emitters: &[usize],
+    taps: u8,
 ) -> Result<u32, String> {
+    if taps != COARSE_RECT_AXIS {
+        return Ok(0);
+    }
     let mut offsets = Vec::with_capacity(emitters.len());
     for &id in emitters {
         let prepared = scene
@@ -76,6 +101,10 @@ fn pack_fine_sources(
 }
 
 impl DirectTransport {
+    pub(in super::super::super) const fn batch_size(&self) -> usize {
+        self.batch_size
+    }
+
     pub(in super::super::super) fn new(
         scene: &TransportScene,
         emitters: &[usize],
@@ -86,15 +115,13 @@ impl DirectTransport {
         let plan = super::materials::Plan::new(scene, report)?;
         let mut packed = SceneData::default();
         let sources = packed.add_sources(scene, emitters, global, taps)?;
-        let fine_sources = if taps == COARSE_RECT_AXIS {
-            pack_fine_sources(&mut packed, scene, emitters)?
-        } else {
-            0
-        };
-        let receiver_bytes = bytes::<GpuReceiver>(BATCH.saturating_mul(64));
+        let fine_sources = pack_fine_sources(&mut packed, scene, emitters, taps)?;
+        let batch_size = direct_batch(report.hardware);
+        let receiver_bytes = bytes::<GpuReceiver>(batch_size.saturating_mul(64));
         let materials = plan.layout().materials;
         let volume = packed.add_water(scene, false)?;
-        let readback_bytes = bytes::<GpuLight>(BATCH).saturating_add(bytes::<[u32; 4]>(BATCH));
+        let readback_bytes =
+            bytes::<GpuLight>(batch_size).saturating_add(bytes::<[u32; 4]>(batch_size));
         let admitted = plan.admit(
             device::check_storage,
             "direct",
@@ -118,7 +145,7 @@ impl DirectTransport {
             volume,
             ..Parameters::default()
         };
-        let pipeline = super::transport_pipeline(&device, "direct_stencil")?;
+        let pipeline = super::transport_pipeline(&device, stencil_kernel(report.hardware))?;
         let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let bindings_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let readback = super::staging(&device, readback_bytes);
@@ -132,13 +159,13 @@ impl DirectTransport {
         );
         let light = device::storage(
             &device,
-            bytes::<GpuLight>(BATCH),
+            bytes::<GpuLight>(batch_size),
             "Direct light field",
             Usage::STORAGE | Usage::COPY_SRC,
         );
         let metrics = device::storage(
             &device,
-            bytes::<[u32; 4]>(BATCH),
+            bytes::<[u32; 4]>(batch_size),
             "Direct visibility edge, rays, fine rays and water taps",
             Usage::STORAGE | Usage::COPY_SRC | Usage::COPY_DST,
         );
@@ -170,6 +197,7 @@ impl DirectTransport {
             return Err(error.to_string());
         }
         Ok(Self {
+            batch_size,
             device,
             queue,
             pipeline,
@@ -198,7 +226,7 @@ impl DirectTransport {
         if rows.is_empty() {
             return Ok(Vec::new());
         }
-        if rows.len() > BATCH
+        if rows.len() > self.batch_size
             || !(1..=64).contains(&stride)
             || rows.iter().any(|row| row.len() > stride)
         {

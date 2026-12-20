@@ -372,10 +372,34 @@ dispatches and retires them at the existing wait. A submission identifies
 work sent to the device, without proving which row is executing or caused an
 error. This feedback adds no GPU commands, waits or readbacks.
 
-GPU coverage errors retain the submission context. Direct stencils have
-per-row completion bits. Each diffuse bounce stamps its order in the unused
-fourth component of the surface-light output, checked during the existing
-tiled readback. The ping-pong fields can therefore distinguish an old row
+Full direct visibility selects area receivers with a visibility edge for
+refinement from 4×4 to 8×8 samples. Metal limits the base batch and its
+refinement to 64 receivers each. A fully refined batch has 4,096 footprint
+samples. The GPU evaluates each receiver's 64 taps in separate lanes.
+The upper lanes return their light, visibility and counts to the corresponding
+lower lanes before the 32-lane reduction. Vulkan retains 4,096 receivers
+per batch and its 32-lane stencil. Both paths keep the selected receiver
+indices for progress, error locations and the 20% base / 80% refined blend.
+
+Diffuse work counts each layer separately against a per-command limit
+of 256 rows on Metal and 4,096 on Vulkan. A paired dispatch thus visits
+128 or 2,048 surface positions respectively. Metal also spreads a Full
+receiver's 128 ray gathers across 128 lanes. The first 32 lanes fold the
+results in the same tap order as Vulkan before the shared reduction.
+All lanes participate in the barriers. The solver waits after four commands
+or at the end of the order and reads the field before the next bounce.
+
+Irradiance probe classification and activation use up to 256 positions per
+Metal command. Tracing uses 32 positions per command, since an active probe
+needs 512 directions. Metal traces those in two groups of 256 taps within
+the same workgroup and preserves the original accumulation order. Vulkan
+keeps its 1,024-position batches and 32-lane kernel.
+
+GPU coverage errors retain the submission context. The solver checks each
+direct row's completion bit and tap count before reusing the buffers.
+Each diffuse bounce stamps its order in the unused fourth component of the
+surface-light output, checked during the existing tiled readback. The
+ping-pong fields can therefore distinguish an old row
 from a completed black texel. Probe output uses the same padding lane.
 On a probe count mismatch the solver compares active positions with the
 uncompressed output markers before discarding the buffers. Only the RGB

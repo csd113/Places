@@ -76,11 +76,15 @@ is [`map_compiler::build`](../src/map_compiler/mod.rs) with a
    Direct stencils use a fixed stride with a live sample count per receiver.
    The compiler checks completion even for empty rows and reports the full
    upload size including padding. The CPU can prepare one further base batch
-   while the GPU integrates the current batch. Refinement still requires
-   verified visibility results.
+   while the GPU integrates the current batch. Only verified visibility
+   results enter refinement. Metal sizes both submissions for the maximum
+   refined footprint. The direct receipt counts each dispatch, while
+   receiver progress advances once the entire batch passes validation.
    The CPU mixes the two estimates and accumulates diffuse orders in order
    after validated downloads. The GPU separates indirect energy from the
    combined field. The diffuse dispatch interval includes its field readbacks.
+   Metal and Vulkan bound each command by logical rows across both layers.
+   Diffuse progress counts surface positions once per bounce.
 
    Surface filtering uploads the entire indirect field before sampling chart
    seams. Each upload window stays within one admitted tile's staging size and
@@ -93,7 +97,8 @@ is [`map_compiler::build`](../src/map_compiler/mod.rs) with a
    waits for completion. Atlas assembly consumes host charts one layer at a
    time after validation.
    Dispatch and readback share one submission for direct tiles and probe
-   batches. The last probe batch supplies the cumulative counters. Once
+   batches. Metal uses smaller batches for tracing than for activation.
+   The last probe batch supplies the cumulative counters. Once
    activation readback finishes, the compiler releases the solve inputs
    before compressing the two remaining light fields. Wall density selection can
    retain the solve geometry when refinement preserves the exact caster
