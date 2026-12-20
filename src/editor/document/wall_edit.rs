@@ -5,6 +5,8 @@ use crate::engine::level::{
 };
 use serde_json::{Value, json};
 
+mod perimeter;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::editor) enum WallSide {
     North,
@@ -93,6 +95,8 @@ fn near(a: f32, b: f32) -> bool {
 
 /// Basic-mode wall thickness, in metres.
 const WALL_DEFAULT_THICKNESS_M: f32 = 0.2;
+const MIN_WALL_LENGTH_M: f32 = 0.5;
+const MAX_WALL_LENGTH_M: f32 = 100.0;
 /// Floor edge tolerance when deciding that a drawn wall lies on a room edge.
 const WALL_EDGE_EPS_M: f32 = 1.0e-3;
 /// Endpoint tolerance for an intended right-angle wall joint.
@@ -137,17 +141,89 @@ fn set_wall_length_span(wall: &mut WallDef, low: f32, high: f32) {
     }
 }
 
+// Both Basic tools inherit defaults.wall and place the same slab on a floor edge.
+fn basic_wall(
+    axis: WallAxis,
+    (length_low, length_high): (f32, f32),
+    cross: f32,
+    floor: f32,
+    side: Option<bool>,
+) -> WallDef {
+    let thickness = WALL_DEFAULT_THICKNESS_M;
+    let (across_low, across_high) = match side {
+        Some(true) => (cross, cross + thickness),
+        Some(false) => (cross - thickness, cross),
+        None => (
+            f32::mul_add(-thickness, 0.5, cross),
+            f32::mul_add(thickness, 0.5, cross),
+        ),
+    };
+    let (x, z, width, depth) = if axis == WallAxis::X {
+        (
+            length_low,
+            across_low,
+            length_high - length_low,
+            across_high - across_low,
+        )
+    } else {
+        (
+            across_low,
+            length_low,
+            across_high - across_low,
+            length_high - length_low,
+        )
+    };
+    WallDef {
+        trim: None,
+        x,
+        y: floor,
+        z,
+        width,
+        depth,
+        height: None,
+        faces: std::collections::HashMap::new(),
+        material: None,
+        shine: None,
+        face_shine: std::collections::HashMap::new(),
+        openings: Vec::new(),
+    }
+}
+
+fn wall_record(wall: &WallDef) -> Value {
+    let mut record = json!({
+        "x": wall.x, "z": wall.z, "y": wall.y,
+        "width": wall.width, "depth": wall.depth
+    });
+    if let Some(height) = wall.height
+        && let Some(fields) = record.as_object_mut()
+    {
+        let _previous = fields.insert("height".into(), json!(height));
+    }
+    record
+}
+
 /// Extends a wall end across a perpendicular wall it meets. A Basic-mode L
 /// corner otherwise keeps the two centreline rectangles and leaves the outer
 /// square open. Only an end that already reaches the other wall's solid is
 /// extended, so authored gaps remain gaps.
 fn extend_wall_to_perpendicular_joints(level: &LevelDef, wall: &mut WallDef, skip: Option<usize>) {
+    let neighbours = level
+        .walls
+        .iter()
+        .enumerate()
+        .filter_map(|(index, other)| (Some(index) != skip).then_some(other));
+    let (low, high) = joint_span(wall, neighbours);
+    if (low, high) != wall_length_span(wall) {
+        set_wall_length_span(wall, low, high);
+    }
+}
+
+fn joint_span<'a>(wall: &WallDef, neighbours: impl Iterator<Item = &'a WallDef>) -> (f32, f32) {
     let axis = wall.axis();
     let (mut low, mut high) = wall_length_span(wall);
     let (own_low, own_high) = wall_thickness_span(wall);
-    let mut changed = false;
-    for (index, other) in level.walls.iter().enumerate() {
-        if Some(index) == skip || other.axis() == axis || !near(other.y, wall.y) {
+    for other in neighbours {
+        if other.axis() == axis || !near(other.y, wall.y) {
             continue;
         }
         let (other_low, other_high) = wall_length_span(other);
@@ -165,16 +241,12 @@ fn extend_wall_to_perpendicular_joints(level: &LevelDef, wall: &mut WallDef, ski
         }
         if reaches_other(low) && other_thickness_low < low {
             low = other_thickness_low;
-            changed = true;
         }
         if reaches_other(high) && other_thickness_high > high {
             high = other_thickness_high;
-            changed = true;
         }
     }
-    if changed {
-        set_wall_length_span(wall, low, high);
-    }
+    (low, high)
 }
 
 /// The rooms whose floors form one continuous run under an axis-aligned wall
@@ -419,16 +491,30 @@ fn attached(wall: &WallDef, x: f32, z: f32) -> bool {
         && z <= wall.z + wall.depth + 0.2
 }
 fn conflict(level: &LevelDef, wall: &WallDef, skip: Option<usize>) -> Result<(), String> {
-    for (i, other) in level.walls.iter().enumerate() {
-        if Some(i) == skip
-            || wall.y >= other.y + other.height.unwrap_or(3.0) - 0.01
-            || other.y >= wall.y + wall.height.unwrap_or(3.0) - 0.01
-        {
-            continue;
-        }
+    check_overlaps(
+        wall,
+        level
+            .walls
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| Some(*index) != skip),
+        |candidate| candidate.height.unwrap_or(3.0),
+    )
+}
+
+fn check_overlaps<'a>(
+    wall: &WallDef,
+    neighbours: impl Iterator<Item = (usize, &'a WallDef)>,
+    height: impl Fn(&WallDef) -> f32,
+) -> Result<(), String> {
+    for (i, other) in neighbours {
         let overlap_x = (wall.x + wall.width).min(other.x + other.width) - wall.x.max(other.x);
         let overlap_z = (wall.z + wall.depth).min(other.z + other.depth) - wall.z.max(other.z);
-        if overlap_x > 0.015 && overlap_z > 0.015 {
+        if overlap_x > 0.015
+            && overlap_z > 0.015
+            && wall.y < other.y + height(other) - 0.01
+            && other.y < wall.y + height(wall) - 0.01
+        {
             let junction = wall.axis() != other.axis()
                 && (overlap_x <= wall.thickness().max(other.thickness()) + 0.015
                     && overlap_z <= wall.thickness().max(other.thickness()) + 0.015);
@@ -585,10 +671,10 @@ impl Document {
         }
         let dx = (end[0] - start[0]).abs();
         let dz = (end[2] - start[2]).abs();
-        if dx.max(dz) < 0.5 {
+        if dx.max(dz) < MIN_WALL_LENGTH_M {
             return Err("Click an endpoint at least 0.50m from the start".into());
         }
-        if dx.max(dz) > 100.0 {
+        if dx.max(dz) > MAX_WALL_LENGTH_M {
             return Err("Wall segments are limited to 100m".into());
         }
         let along_x = dx >= dz;
@@ -600,56 +686,14 @@ impl Document {
             (start[2].min(end[2]), start[2].max(end[2]))
         };
         let cross = if along_x { start[2] } else { start[0] };
-        let thickness = WALL_DEFAULT_THICKNESS_M;
-        let (across_low, across_high) =
-            match wall_edge_body_side(self.level(), &floor_rooms, cross, along_x) {
-                Some(true) => (cross, cross + thickness),
-                Some(false) => (cross - thickness, cross),
-                None => (
-                    f32::mul_add(-thickness, 0.5, cross),
-                    f32::mul_add(thickness, 0.5, cross),
-                ),
-            };
-        let (x, z, width, depth) = if along_x {
-            (
-                length_low,
-                across_low,
-                length_high - length_low,
-                across_high - across_low,
-            )
-        } else {
-            (
-                across_low,
-                length_low,
-                across_high - across_low,
-                length_high - length_low,
-            )
-        };
-        let mut wall = WallDef {
-            trim: None,
-            x,
-            y: floor,
-            z,
-            width,
-            depth,
-            height: None,
-            faces: std::collections::HashMap::new(),
-            material: None,
-            shine: None,
-            face_shine: std::collections::HashMap::new(),
-            openings: Vec::new(),
-        };
+        let axis = if along_x { WallAxis::X } else { WallAxis::Z };
+        let side = wall_edge_body_side(self.level(), &floor_rooms, cross, along_x);
+        let mut wall = basic_wall(axis, (length_low, length_high), cross, floor, side);
         extend_wall_to_perpendicular_joints(self.level(), &mut wall, None);
         let mut raw = self.raw().clone();
         let records = objects::array_mut(&mut raw, "walls")?;
         let id = ObjectId::Wall(records.len());
-        records.push(json!({
-            "x": wall.x,
-            "z": wall.z,
-            "y": floor,
-            "width": wall.width,
-            "depth": wall.depth
-        }));
+        records.push(wall_record(&wall));
         let (level, _) = persistence::validate_raw(&raw, self.level_id())?;
         conflict(
             self.level(),

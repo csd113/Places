@@ -135,6 +135,7 @@ pub(super) struct Viewport {
     navigation_start: Option<Vec3>,
     navigation_goal: Option<Vec3>,
     selected: Option<ObjectId>,
+    pub(super) selected_rooms: Option<std::collections::BTreeSet<usize>>,
     highlight_bounds: Option<Aabb>,
     highlight_surfaces: Vec<[[f32; 3]; 3]>,
     placement_marker: Option<Vec3>,
@@ -198,6 +199,7 @@ impl Viewport {
             navigation_start: None,
             navigation_goal: None,
             selected: None,
+            selected_rooms: None,
             highlight_bounds: None,
             highlight_surfaces: Vec::new(),
             placement_marker: None,
@@ -427,7 +429,8 @@ impl Viewport {
         self.camera.frame(bounds);
     }
 
-    pub const fn select(&mut self, selected: Option<ObjectId>) {
+    pub fn select(&mut self, selected: Option<ObjectId>) {
+        self.selected_rooms = None;
         self.selected = selected;
     }
 
@@ -590,6 +593,10 @@ impl Viewport {
         let (origin, direction) = self.camera.ray(point, self.size)?;
         self.objects
             .iter()
+            .filter(|object| {
+                self.selected_rooms.is_none()
+                    || (direction.y < 0.0 && matches!(object.id, ObjectId::Room(_)))
+            })
             .filter_map(|object| {
                 object
                     .distance(origin, direction)
@@ -842,6 +849,13 @@ impl Viewport {
         }
         if let Some(bounds) = self.selected_bounds() {
             guides.selection(bounds);
+        }
+        if let Some(rooms) = &self.selected_rooms {
+            for &index in rooms {
+                if let Some(handles) = self.room_handles.get(index) {
+                    guides.selected_floor(handles);
+                }
+            }
         }
         self.draw_handles(&mut guides);
         if let Some(bounds) = self.highlight_bounds {

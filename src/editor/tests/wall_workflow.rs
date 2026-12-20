@@ -19,7 +19,7 @@ fn close(a: f32, b: f32) -> bool {
 fn wall_attachments_follow_move_endpoint_history_and_saved_source() -> Result<(), String> {
     let root = std::env::temp_dir().join(format!("places-wall-workflow-{}", std::process::id()));
     let mut doc = Document::create(&root, "wall_workflow", "Wall workflow")?;
-    let result = workflow(&mut doc, &root);
+    let result = perimeter(&mut doc, &root).and_then(|()| workflow(&mut doc, &root));
     let _cleanup = std::fs::remove_dir_all(&root);
     result
 }
@@ -72,6 +72,110 @@ fn verify_wall_split(doc: &mut Document, root: &std::path::Path) -> Result<(), S
     doc.save_all()?;
     assert_eq!(Document::open(root)?.raw(), &finished);
     Ok(())
+}
+
+fn perimeter(doc: &mut Document, root: &std::path::Path) -> Result<(), String> {
+    use std::collections::BTreeSet;
+    let original = doc.raw().clone();
+    let first = BTreeSet::from([0]);
+    assert_eq!(doc.add_perimeter_walls(&first)?, 4);
+    assert!(
+        doc.undo() && doc.raw() == &original,
+        "one edit for all four sides"
+    );
+
+    let mut adjacent = original.clone();
+    let rooms = adjacent
+        .get_mut("rooms")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or("Missing rooms")?;
+    rooms.push(
+        json!({"x":2.0_f32, "z":6.0_f32, "width":2.0_f32, "depth":3.0_f32, "height":4.0_f32}),
+    );
+    apply(doc, adjacent.clone())?;
+    let both = BTreeSet::from([0, 1]);
+    assert_eq!(doc.add_perimeter_walls(&both)?, 8);
+    let shared: Vec<_> = doc
+        .level()
+        .walls
+        .iter()
+        .filter(|w| close(w.z + w.depth, 6.0) && w.width > w.depth)
+        .collect();
+    let [left, right] = shared.as_slice() else {
+        return Err("Expected two outside tails".into());
+    };
+    assert!(
+        close(left.x, 0.0)
+            && close(left.width, 2.0)
+            && close(right.x, 4.0)
+            && close(right.width, 2.0),
+        "only the shared 2..4 interval is omitted"
+    );
+    assert_eq!(
+        doc.level()
+            .walls
+            .iter()
+            .filter(|w| w.height.is_some_and(|h| close(h, 4.0)))
+            .count(),
+        3
+    );
+    let outlined = doc.raw().clone();
+    assert_eq!(doc.add_perimeter_walls(&both)?, 0);
+    assert_eq!(
+        doc.add_perimeter_walls(&first)?,
+        0,
+        "leave the unexplained break open"
+    );
+    assert!(
+        doc.undo() && doc.raw() == &adjacent,
+        "repeats must not enter history"
+    );
+    assert!(doc.redo() && doc.raw() == &outlined);
+    doc.save_all()?;
+    let mut reopened = Document::open(root)?;
+    assert_eq!(reopened.raw(), &outlined);
+    assert_eq!(reopened.add_perimeter_walls(&both)?, 0);
+
+    assert!(doc.undo());
+    let (middle, _) = doc.wall_segment_candidate([2.0, 0.0, 6.0], [4.0, 0.0, 6.0])?;
+    apply(doc, middle)?;
+    let (door, _) =
+        doc.doorway_candidate(0, DoorwayTarget::WallFace(1.0), DoorwayPlacement::WithLeaf)?;
+    apply(doc, door.clone())?;
+    assert_eq!(doc.add_perimeter_walls(&both)?, 8);
+    assert_eq!(doc.add_perimeter_walls(&first)?, 0);
+    assert_eq!(doc.raw().pointer("/walls/0"), door.pointer("/walls/0"));
+    assert_eq!(doc.raw().get("doors"), door.get("doors"));
+    assert!(doc.undo() && doc.raw() == &door);
+    assert_eq!(
+        doc.add_perimeter_walls(&first)?,
+        5,
+        "the unselected neighbour cannot hide either tail"
+    );
+    assert_eq!(doc.raw().pointer("/walls/0"), door.pointer("/walls/0"));
+
+    let mut separate = original.clone();
+    let floors = separate
+        .get_mut("rooms")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or("Missing rooms")?;
+    floors.extend([
+        json!({"floor_y":3.0_f32, "width":6.0_f32, "depth":6.0_f32, "height":2.0_f32}),
+        json!({"x":8.0_f32, "width":2.0_f32, "depth":2.0_f32}),
+    ]);
+    apply(doc, separate)?;
+    let all = BTreeSet::from([0, 1, 2]);
+    assert_eq!(doc.add_perimeter_walls(&all)?, 12);
+    assert_eq!(
+        doc.level()
+            .walls
+            .iter()
+            .filter(|w| close(w.y, 3.0) && w.height.is_some_and(|h| close(h, 2.0)))
+            .count(),
+        4
+    );
+    assert_eq!(doc.add_perimeter_walls(&all)?, 0);
+    apply(doc, original)
 }
 
 fn workflow(doc: &mut Document, root: &std::path::Path) -> Result<(), String> {

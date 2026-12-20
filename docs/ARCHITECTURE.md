@@ -89,6 +89,12 @@ configured Full backend before launch. The [compiler](MAP_COMPILER.md) reports
 which levels actually ran transport and which reused verified lighting.
 The compiler can prepare records without the game or its menus.
 
+The editor keeps [Basic room selection](EDITOR.md#basic-authoring) in the
+workspace. Its [perimeter planner](../src/editor/document/wall_edit/perimeter.rs)
+subtracts shared intervals by elevation and resolves corners against the
+proposed walls before one checked document edit. The engine and compiler
+receive ordinary wall records.
+
 A few shared admission checks cross the usual line today: engine validation
 calls the trim check in
 [`src/map_compiler/trim.rs`](../src/map_compiler/trim.rs), and shared scripting

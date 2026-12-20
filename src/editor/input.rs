@@ -296,6 +296,13 @@ impl App {
                     return;
                 }
                 let picked = self.viewport.pick(point);
+                if self.viewport.selected_rooms.is_some() {
+                    if let Some(super::document::ObjectId::Room(index)) = picked {
+                        let result = self.toggle_room(index);
+                        self.report(result);
+                    }
+                    return;
+                }
                 if self.paint_circuit_pick(picked) {
                     return;
                 }
@@ -473,7 +480,10 @@ impl App {
                 which: _,
                 raw: _,
             } if self.popup.is_none() => {
-                if let Some(action) = shortcut(*key, *keymod) {
+                if *key == Keycode::Escape && self.viewport.selected_rooms.is_some() {
+                    self.viewport.selected_rooms = None;
+                    self.status = "Room selection cleared.".into();
+                } else if let Some(action) = shortcut(*key, *keymod) {
                     let result = self.activate(action, window);
                     self.report(result);
                 } else {
