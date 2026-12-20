@@ -16,7 +16,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 
 
 def run(*args: str | Path) -> str:
@@ -115,17 +114,8 @@ def bundle(flat: Path, app: Path) -> None:
         plist = plistlib.load(file)
     plist['LSMinimumSystemVersion'] = minimum
     plist['CFBundleIconFile'] = 'Places.icns'
-    artwork = Path(__file__).resolve().parents[1] / 'assets/shared/branding/places.png'
-    with tempfile.TemporaryDirectory(prefix='places-icon-') as scratch:
-        icons = Path(scratch) / 'Places.iconset'
-        icons.mkdir()
-        for size in (16, 32, 128, 256, 512):
-            for scale in (1, 2):
-                pixels = str(size * scale)
-                suffix = '@2x' if scale == 2 else ''
-                run('sips', '-z', pixels, pixels, artwork, '--out',
-                    icons / f'icon_{size}x{size}{suffix}.png')
-        run('iconutil', '-c', 'icns', icons, '-o', app / 'Contents/Resources/Places.icns')
+    artwork = Path(__file__).with_name('places-macos-icon.icns')
+    shutil.copyfile(artwork, resource_root / 'Places.icns')
     with plist_path.open('wb') as file:
         plistlib.dump(plist, file)
     run('codesign', '--force', '--sign', '-', app)
