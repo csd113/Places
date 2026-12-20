@@ -20,6 +20,7 @@ mod gameplay_authoring;
 mod guardrail_items;
 mod held_auto_drop;
 mod held_obstacle;
+mod held_turn;
 mod level_import;
 pub(super) mod navigation_ai;
 mod package_loading;

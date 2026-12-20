@@ -27,6 +27,7 @@ use crate::engine::collision::DoorCollider;
 mod tests;
 
 const HOLD_SPEED: f32 = 4.0;
+const TURN_FOLLOW_SPEED: f32 = 7.0;
 const SWEEP_MARGIN: f32 = 0.006;
 const CAMERA_RADIUS: f32 = 0.10;
 const CARRY_SHOULDER_MARGIN: f32 = 0.12;
@@ -73,6 +74,9 @@ pub struct HeldPlayerContact {
 pub(super) struct HeldItem {
     pub key: u64,
     relative_rotation: Quat,
+    // Remember the last clear arrival so a flick can finish catching up
+    // after the mouse stops, without accelerating initial pickup.
+    aligned_yaw: Option<f32>,
     route: Option<CarryRoute>,
     control_delta: f32,
     block_dynamic: bool,
@@ -90,6 +94,7 @@ pub(super) struct HeldItem {
 
 struct CarryAnchor {
     pose: Pose,
+    aligned_yaw: Option<f32>,
     route: Option<CarryRoute>,
     obstructed_seconds: f32,
 }
@@ -104,6 +109,25 @@ impl HeldItem {
         (self.accepted_linear_velocity, self.angular_velocity)
     }
 
+    fn record_motion(&mut self, start: Pose, target: Pose, ideal_center: Vec3) {
+        let movement = subtract(point(target.translation), point(start.translation));
+        self.obstructed_seconds = if movement.length_squared() < 1.0e-8
+            && point(start.translation).distance_squared(ideal_center) > 0.09
+        {
+            (self.obstructed_seconds + self.control_delta).min(2.0)
+        } else {
+            0.0
+        };
+        let raw_delta = quaternion(target.rotation).mul_quat(quaternion(start.rotation).inverse());
+        let rotation_delta = if raw_delta.w < 0.0 {
+            Quat::from_xyzw(-raw_delta.x, -raw_delta.y, -raw_delta.z, -raw_delta.w)
+        } else {
+            raw_delta
+        };
+        self.accepted_linear_velocity = scaled(movement, 1.0 / self.control_delta);
+        self.angular_velocity = scaled(rotation_delta.to_scaled_axis(), 1.0 / self.control_delta);
+    }
+
     pub(super) const fn checkpoint_rotation(&self) -> [f32; 4] {
         self.relative_rotation.to_array()
     }
@@ -111,6 +135,7 @@ impl HeldItem {
         Self {
             key,
             relative_rotation: Quat::from_array(rotation).normalize(),
+            aligned_yaw: None,
             route: None,
             control_delta: FIXED_STEP,
             block_dynamic: false,
@@ -130,6 +155,12 @@ enum CarryRoute {
     NegativeOrbit,
     Outward,
     Above,
+}
+
+#[derive(Clone, Copy)]
+enum CarrySweep {
+    Normal(f32),
+    ClearTurn,
 }
 
 fn view_rotation(yaw: f32) -> Quat {
@@ -873,6 +904,7 @@ impl ItemWorld {
         runtime.held = Some(HeldItem {
             key,
             relative_rotation,
+            aligned_yaw: None,
             route: None,
             control_delta: FIXED_STEP,
             block_dynamic: false,
@@ -1123,6 +1155,7 @@ impl Runtime {
                 .and_then(|entry| self.world.bodies.get(entry.body))
                 .map(|body| CarryAnchor {
                     pose: *body.position(),
+                    aligned_yaw: held.aligned_yaw,
                     route: held.route,
                     obstructed_seconds: held.obstructed_seconds,
                 });
@@ -1260,6 +1293,7 @@ impl Runtime {
             // solved anchor so Rapier sees the entire fixed-interval motion.
             body.set_position(anchor.pose, false);
             body.set_next_kinematic_position(anchor.pose);
+            held.aligned_yaw = anchor.aligned_yaw;
             held.route = anchor.route;
             held.obstructed_seconds = anchor.obstructed_seconds;
             publish_query_collider(&mut self.world, entry.collider);
@@ -1306,6 +1340,9 @@ impl Runtime {
             let recovery =
                 self.recover_carried_pose(entry, start, player, desired_center, right, direction);
             if let Some(recovered) = recovery {
+                if let Some(recovered_item) = self.held.as_mut() {
+                    recovered_item.aligned_yaw = None;
+                }
                 if let Some(held_body) = self.world.bodies.get_mut(entry.body) {
                     // This is geometric depenetration after prescribed player
                     // motion, not a hand velocity or a body passing a wall.
@@ -1317,13 +1354,19 @@ impl Runtime {
                 return;
             }
         }
+        let clipped = desired_center != ideal_center;
+        // Compare headings so wrapping through a full turn does not grant a boost.
+        let turning = !clipped
+            && held
+                .aligned_yaw
+                .is_some_and(|yaw| (yaw - player.yaw).cos() < 1.0);
         let (routed_target, route) = self.routed_carried_pose(
             entry,
             start,
             desired_center,
             desired_rotation,
             player,
-            held.route,
+            turning,
         );
         let (target, jammed) = if immediate {
             (routed_target, Vec::new())
@@ -1337,26 +1380,12 @@ impl Runtime {
                 current_held.jammed = jammed;
             }
             current_held.route = route;
-            current_held.obstructed_seconds =
-                if point(target.translation).distance_squared(point(start.translation)) < 1.0e-8
-                    && point(start.translation).distance_squared(ideal_center) > 0.09
-                {
-                    (current_held.obstructed_seconds + delta).min(2.0)
-                } else {
-                    0.0
-                };
-            let raw_delta =
-                quaternion(target.rotation).mul_quat(quaternion(start.rotation).inverse());
-            let rotation_delta = if raw_delta.w < 0.0 {
-                Quat::from_xyzw(-raw_delta.x, -raw_delta.y, -raw_delta.z, -raw_delta.w)
-            } else {
-                raw_delta
-            };
-            current_held.accepted_linear_velocity = scaled(
-                subtract(point(target.translation), point(start.translation)),
-                1.0 / delta,
-            );
-            current_held.angular_velocity = scaled(rotation_delta.to_scaled_axis(), 1.0 / delta);
+            if clipped || route.is_some() || !current_held.jammed.is_empty() {
+                current_held.aligned_yaw = None;
+            } else if point(target.translation).distance_squared(ideal_center) < 1.0e-8 {
+                current_held.aligned_yaw = Some(player.yaw);
+            }
+            current_held.record_motion(start, target, ideal_center);
         }
         if let Some(held_body) = self.world.bodies.get_mut(body_handle) {
             if immediate {
@@ -1380,20 +1409,28 @@ impl Runtime {
         desired: Vec3,
         rotation: Quat,
         player: PlayerContext,
-        previous_route: Option<CarryRoute>,
+        turning: bool,
     ) -> (Pose, Option<CarryRoute>) {
+        let sweep =
+            |goal, mode| self.swept_carried_pose(entry, start, goal, rotation, player, mode);
         if !self.carry_path_crosses_player(entry, start, desired, player) {
-            // The hand's ordinary pursuit limit must not leave it behind a jump
-            // that is already clear. Only player motion toward the goal can add
-            // speed, and the entire translation still passes the same sweep.
-            let towards_hand = subtract(desired, point(start.translation)).normalize_or_zero();
-            let speed = HOLD_SPEED.max(self.carry_follow_velocity.dot(towards_hand));
+            let motion = subtract(desired, point(start.translation));
+            let speed = HOLD_SPEED.max(self.carry_follow_velocity.dot(motion.normalize_or_zero()));
+            // A fast turn can outrun normal pursuit. Test the longer step against
+            // loose props too, so a push still uses the ordinary jump-aware speed.
+            if turning
+                && speed < TURN_FOLLOW_SPEED
+                && motion.length_squared() > (speed * self.carry_delta()).powi(2)
+                && let Some(target) = sweep(desired, CarrySweep::ClearTurn)
+            {
+                return (target, None);
+            }
             return (
-                self.swept_carried_pose(entry, start, desired, rotation, player.eye, speed)
-                    .unwrap_or(start),
+                sweep(desired, CarrySweep::Normal(speed)).unwrap_or(start),
                 None,
             );
         }
+        let previous_route = self.held.as_ref().and_then(|held| held.route);
         let center = point(start.translation);
         let radial = Vec3::new(center.x - player.feet.x, 0.0, center.z - player.feet.z);
         let right = view_rotation(player.yaw).mul_vec3(Vec3::X);
@@ -1426,8 +1463,7 @@ impl Runtime {
             .flatten()
         {
             let waypoint = carry_waypoint(route, center, desired, player, entry.radius);
-            if let Some(candidate) =
-                self.swept_carried_pose(entry, start, waypoint, rotation, player.eye, HOLD_SPEED)
+            if let Some(candidate) = sweep(waypoint, CarrySweep::Normal(HOLD_SPEED))
                 && point(candidate.translation).distance_squared(center) > 1.0e-6
             {
                 return (candidate, Some(route));
@@ -1707,28 +1743,51 @@ impl Runtime {
         start: Pose,
         desired_center: Vec3,
         desired_rotation: Quat,
-        eye: Vec3,
-        speed: f32,
+        player: PlayerContext,
+        sweep: CarrySweep,
     ) -> Option<Pose> {
-        let motion_delta = subtract(desired_center, point(start.translation))
-            .clamp_length_max(speed * self.carry_delta());
-        let filter = self.carry_filter(entry.collider);
+        let (speed, filter, clear_only) = match sweep {
+            CarrySweep::Normal(speed) => (speed, self.carry_filter(entry.collider), false),
+            CarrySweep::ClearTurn => (
+                TURN_FOLLOW_SPEED,
+                query_filter().exclude_collider(entry.collider),
+                true,
+            ),
+        };
+        let motion = subtract(desired_center, point(start.translation));
+        let step = speed * self.carry_delta();
+        let direct = motion.clamp_length_max(step);
+        let motion_delta =
+            if clear_only && direct != motion && self.carry_follow_velocity.y.abs() > 0.0 {
+                // On a jumping turn, chasing the full height error can leave the
+                // prop in the player's path. Limit the rise first, then fit the
+                // turn and rise together inside the same distance budget.
+                let turn = motion.with_y(direct.y).clamp_length_max(step);
+                let goal = add(point(start.translation), turn);
+                if self.carry_path_crosses_player(entry, start, goal, player) {
+                    return None;
+                }
+                turn
+            } else {
+                direct
+            };
         let options = ShapeCastOptions {
             max_time_of_impact: 1.0,
             target_distance: SWEEP_MARGIN,
-            stop_at_penetration: false,
+            stop_at_penetration: clear_only,
             ..ShapeCastOptions::default()
         };
-        let travel = self
-            .world
-            .cast_shape(
-                &start,
-                vector(motion_delta),
-                entry.shape.as_ref(),
-                options,
-                filter,
-            )
-            .map_or(1.0, |(_, hit)| hit.time_of_impact.clamp(0.0, 1.0));
+        let travel = match self.world.cast_shape(
+            &start,
+            vector(motion_delta),
+            entry.shape.as_ref(),
+            options,
+            filter,
+        ) {
+            Some(_) if clear_only => return None,
+            Some((_, hit)) => hit.time_of_impact.clamp(0.0, 1.0),
+            None => 1.0,
+        };
         let moved_center = add(point(start.translation), scaled(motion_delta, travel));
         let moved = pose(moved_center, entry.current.rotation);
         // Sweeping rotation, rather than checking only its endpoint, protects
@@ -1749,21 +1808,22 @@ impl Runtime {
             .clamp_length_max(8.0 * self.carry_delta());
         let rotation_motion =
             NonlinearRigidMotion::new(moved, Vector::ZERO, Vector::ZERO, vector(angular_delta));
-        let rotational_travel = self
-            .world
-            .cast_shape_nonlinear(
-                &rotation_motion,
-                entry.shape.as_ref(),
-                0.0,
-                1.0,
-                false,
-                filter,
-            )
-            .map_or(1.0, |(_, hit)| (hit.time_of_impact - 0.001).clamp(0.0, 1.0));
+        let rotational_travel = match self.world.cast_shape_nonlinear(
+            &rotation_motion,
+            entry.shape.as_ref(),
+            0.0,
+            1.0,
+            clear_only,
+            filter,
+        ) {
+            Some(_) if clear_only => return None,
+            Some((_, hit)) => (hit.time_of_impact - 0.001).clamp(0.0, 1.0),
+            None => 1.0,
+        };
         let candidate = rotation_motion.position_at_time(rotational_travel);
         // A query can begin within its contact tolerance. Refuse a true
         // overlapping destination instead of allowing a ghosted carry pose.
-        let accepted = self.carry_pose_clear(entry, candidate, eye);
+        let accepted = self.carry_pose_clear(entry, candidate, player.eye, filter);
         accepted.then_some(candidate)
     }
 
@@ -1772,15 +1832,12 @@ impl Runtime {
         entry: &super::world::BodyEntry,
         candidate: Pose,
         eye: Vec3,
+        filter: QueryFilter<'_>,
     ) -> bool {
         camera_clear(&candidate, &entry.shape, eye)
             && self
                 .world
-                .intersect_shape(
-                    candidate,
-                    entry.shape.as_ref(),
-                    self.carry_filter(entry.collider),
-                )
+                .intersect_shape(candidate, entry.shape.as_ref(), filter)
                 .next()
                 .is_none()
     }
@@ -1890,7 +1947,7 @@ impl Runtime {
         let candidate = motion.position_at_time(angular_travel);
         // A clipped translation changes the pivot of the earlier static
         // rotation sweep. Revalidate that endpoint against scenery/player.
-        if self.carry_pose_clear(entry, candidate, eye) {
+        if self.carry_pose_clear(entry, candidate, eye, self.carry_filter(entry.collider)) {
             (candidate, jammed)
         } else {
             (start, jammed)
