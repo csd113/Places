@@ -886,19 +886,22 @@ Use `laboratory:cassette` as a ceiling light to get the housing and diffuser.
 - Fit the motorized door to a 1.80 × 2.24 m opening. Its leaf slides 1.802 m
   toward local +X. Leave a pocket beyond the jamb. Two parallel wall faces
   with a clear 0.20 m gap centred on the door allow the leaf to travel.
-- Place a floor button and weighted cube. Wire `enter_volume` to `open` on the
-  door and `light_on` on each optional signal strip. Pair `exit_volume` with
-  `close` and `light_off`. The button already animates its own press and release.
+- Place a load plate and an 8 kg calibration weight (`laboratory:weighted_cube`).
+  Wire `enter_volume` to `open` on the door and `light_on` on each optional
+  signal strip. Pair `exit_volume` with `close` and `light_off`. The plate
+  already animates its own press and release. Check the orange idle and blue
+  powered lenses in the player with **Full** lighting. Quick Test and Static
+  hold attached light faces at their starting state.
 - A 1.50 × 2 m grate on 0.60 m supports puts the walking surface at 0.72 m,
   level with the four-step stair. Fit 2 m rails along the sides. Cable runs
   use 2 m straight trays, bends, tees and 1 m drops.
 
 Open [Signal Lab](../maps/projects/signal-lab/places.project.json) for a
-working example. Try the glassware, place the cube on the button, then walk
+working example. Try the glassware, place the weight on the plate, then walk
 through the lit doorway. An NPC dwelling behind the pane enables the timed
 threshold strip. Entering and leaving the beam sets `cleared`. Moving the
-cube away resets the counter and latch. Follow the arrow up the catwalk
-to arrive at `dock` in Receiving. The green strips show the carried flag.
+weight away resets the counter and latch. Follow the arrow up the catwalk
+to arrive at `dock` in Receiving. Blue rails there show the carried flag.
 
 ## Luau source workflow
 

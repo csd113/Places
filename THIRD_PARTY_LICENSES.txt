@@ -8699,3 +8699,32 @@ ceiling fan use fitted fabric, metal and plastic details. Plastic013B
 supplies the fine grain on the Aged Plastic Garden Chair. The chair's
 CC BY 4.0 attribution and modification history appear in the Sketchfab
 models section above.
+
+========================================================================
+Places Laboratory - chamber surfaces and service panel
+Creative Commons CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Interior Tiles by Charlotte Baglioni, Poly Haven
+https://polyhaven.com/a/interior_tiles
+  assets/environments/laboratory/textures/walls/ceramic.webp
+Two ceramic faces were cropped, reoriented and tinted for the off-white
+panels. The joints match the two-metre wall repeat.
+
+Rubber003 by Lennart Demes, ambientCG
+https://ambientcg.com/view?id=Rubber003
+  assets/environments/laboratory/textures/floors/tile.webp
+  assets/environments/laboratory/textures/floors/tile_normal.webp
+The colour and OpenGL normal maps were resampled for charcoal floor tiles
+with narrow joints and a one-metre repeat.
+
+Power Box 01 by Rico Cilliers (model and textures) and Yann Kervran
+(rigging), Poly Haven
+https://polyhaven.com/a/power_box_01
+Metal033 by Lennart Demes, ambientCG
+https://ambientcg.com/view?id=Metal033
+  assets/environments/laboratory/props/maintenance_hatch.glb
+  assets/references/laboratory/source/maintenance_hatch.blend
+The outer door and lock were fitted to the existing square service panel.
+The interior, hinges and rig were omitted. The atlas combines the cropped
+door paint and warning mark with tinted metal on the mounting frame and lock.

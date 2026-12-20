@@ -138,6 +138,36 @@ fn view_rotation(yaw: f32) -> Quat {
     Quat::from_rotation_y(-yaw)
 }
 
+fn hand_target(
+    entry: &BodyEntry,
+    player: PlayerContext,
+    direction: Vec3,
+    relative_rotation: Quat,
+) -> Vec3 {
+    let reach = HOLD_DISTANCE.max(entry.radius + 0.45);
+    let target = add(player.eye, scaled(direction, reach));
+    if !player.active || entry.is_mount() {
+        return target;
+    }
+    // Pitch shortens the horizontal reach. Keep the near face ahead of the
+    // square player hull, with room for the next step before the hand follows.
+    // Otherwise the shoulder fallback puts a clear load in the player's path.
+    let bounds = entry
+        .shape
+        .compute_aabb(&pose(Vec3::ZERO, relative_rotation));
+    if target.y + bounds.mins.y >= player.feet.y + player.height {
+        return target;
+    }
+    let forward = direction
+        .with_y(0.0)
+        .try_normalize()
+        .unwrap_or_else(|| view_rotation(player.yaw).mul_vec3(Vec3::NEG_Z));
+    let player_extent = player.half * (forward.x.abs() + forward.z.abs());
+    let clearance = player_extent + bounds.maxs.z + CARRY_SHOULDER_MARGIN;
+    let shortfall = reach.mul_add(-direction.dot(forward), clearance);
+    add(target, scaled(forward, shortfall.max(0.0)))
+}
+
 pub(super) fn player_item_hull(player: PlayerContext) -> (Pose, Cuboid) {
     let center = Vec3::new(
         player.feet.x,
@@ -1261,9 +1291,8 @@ impl Runtime {
         };
         let start = *body.position();
         let desired_rotation = view_rotation(player.yaw).mul_quat(held.relative_rotation);
-        let distance = HOLD_DISTANCE.max(entry.radius + 0.45);
         let right = Quat::from_rotation_y(-player.yaw).mul_vec3(Vec3::X);
-        let ideal_center = add(player.eye, scaled(direction, distance));
+        let ideal_center = hand_target(entry, player, direction, held.relative_rotation);
         let desired_center = self.clipped_hand_center(entry, start, player, ideal_center);
         let overlaps_player = self
             .world

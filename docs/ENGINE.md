@@ -92,12 +92,15 @@ stair treads provide walkable tops. The flask, beaker and graduated cylinder use
 the [glass impact rules](../src/engine/physics/world/prop_fracture.rs)
 and share rim, base and shard models. A gentle set-down leaves the body intact.
 
-The floor button uses a fixed load-bearing box and an animated plunger.
-A released weighted cube must settle with its centre over the sensing area.
-The fixed box keeps the resting cube asleep while the plunger moves. The first
-qualifying cube emits `enter_volume` and removal of the last emits
+The 8 kg calibration weight retains the `laboratory:weighted_cube` ID. Its
+0.38 × 0.27 × 0.28 m cuboid matches the outside of the casting. The floor
+button uses a fixed load-bearing box and an animated plunger. A released
+weight must settle with its centre over the sensing area. The fixed box
+keeps it asleep while the plunger moves. The first qualifying weight emits
+`enter_volume` and removal of the last emits
 `exit_volume`. The preset uses these edges to animate itself. Authors can
-also target ordinary door and light actions on the same edges.
+also target ordinary door and light actions on the same edges. Signal rails
+use an orange lens tint and blue emission controlled by the attached light.
 
 ## Loading a place
 
@@ -188,6 +191,10 @@ whole clip. The player wave can advance independently of a stopped gait.
 [Item physics](../src/engine/physics/mod.rs) reuses exact shape bounds for
 unchanged poses and remembers the last safe recovery sample. It still validates
 motion and publishes current trigger paths, held state and sleeping state.
+The [carry target](../src/engine/physics/hold.rs) keeps the near face of
+a held prop ahead of the player when looking down. It uses the prop's
+orientation relative to the view and the projected width of the player hull.
+World sweeps and obstacle routing still constrain the resulting hand position.
 Rapier continues stepping activated bodies so contacts and moving geometry
 can wake them. Authored dormancy remains a separate state.
 After a successful group reset, the game can retrieve the sorted body keys
