@@ -1,48 +1,33 @@
 //! Essential regression: a Guest's conservative posed proxies must not enter
 //! the stationary player square and strand all normal movement. One flat room,
-//! one native skin, coarse CPU navigation and two600tick approaches; no lighting/GPU.
+//! one native skin, coarse CPU navigation and two 600-tick approaches; no lighting/GPU.
 use crate::engine::collision::square_overlaps_door;
 use crate::engine::collision_index::CollisionIndex;
 use crate::engine::entities::{EntityWorld, WorldContext};
-use crate::engine::level::{LevelDef, WalkableCeiling, WalkableFloor};
-use crate::engine::nav::NavMesh;
+use crate::engine::level::{LevelDef, WalkableFloor};
 use glam::{Vec2, Vec3};
 
 fn approach(start_x: f32, expect_attack: bool) -> Result<(), String> {
     let mut level = LevelDef::from_json(
         r#"{
       "schema":"places-level","format_version":1,"id":"guest_player_proxy",
-      "name":"Guest player proxy","spawn":{"x":8.946465,"z":42.96285},
-      "rooms":[{"x":2,"z":36,"width":18,"depth":14,"height":3.8}],
-      "props":[{"id":"guest","model":"tall-guest","x":18,"z":42,
-        "rotation_degrees":-90,"solid":false,"tall_guest":{"patrol":[[8,0,42],[14,0,42]]}}]
+      "name":"Guest player proxy","spawn":{"x":0,"z":0.95},
+      "rooms":[{"x":-4,"z":-4,"width":16,"depth":8,"height":3.8}],
+      "props":[{"id":"guest","model":"tall-guest","x":9,"z":0,
+        "rotation_degrees":-90,"solid":false,"tall_guest":{"patrol":[[-1,0,0],[5,0,0]]}}]
     }"#,
     )
     .map_err(|e| e.to_string())?;
     level.props.first_mut().ok_or("Missing Guest fixture")?.x = start_x;
     let floor = WalkableFloor::from_level(&level);
-    let ceiling = WalkableCeiling::from_level(&level);
-    let doors = crate::engine::door::Doors::from_level(&level);
-    let classes = [crate::engine::tall_guest::navigation_class()];
-    let (grid, _) = crate::map_compiler::navigation::bake(
-        &crate::map_compiler::navigation::NavBakeInput {
-            level: &level,
-            walls: &[],
-            floor: &floor,
-            ceiling: &ceiling,
-            doors: &doors,
-            classes: &classes,
-            obstacles: &[],
-            walk_proxies: &[],
-        },
-        &crate::map_compiler::navigation::NavBakeOptions {
-            cell_m: 0.4,
-            workers: 1,
-        },
+    let nav = super::navigation_ai::creature_nav(
+        &level,
+        &floor,
+        crate::engine::tall_guest::navigation_class(),
+        0.4,
     )?;
-    let nav = NavMesh::from_record(grid)?;
     let index = CollisionIndex::empty();
-    let feet = Vec3::new(8.946_465, 0.0, 42.962_85);
+    let feet = Vec3::new(level.spawn.x, 0.0, level.spawn.z);
     let mut world = EntityWorld::from_level(&level);
     let mut approached = false;
     let mut attacked = false;
@@ -104,6 +89,6 @@ fn approach(start_x: f32, expect_attack: bool) -> Result<(), String> {
 fn native_guest_approach_never_encloses_player_in_published_proxies() -> Result<(), String> {
     // The shorter sideways pass reproduces the reported unconfirmed patrol
     // contact. The longer approach permits two echoes and must still attack.
-    approach(14.0, false)?;
-    approach(18.0, true)
+    approach(5.0, false)?;
+    approach(9.0, true)
 }

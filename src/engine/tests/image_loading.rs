@@ -1,34 +1,11 @@
 //! Tiny source-cache fixtures and fixed fallback cancellation protect image
 //! ownership without whole-map preparation or GPU resource allocation.
 
+use crate::engine::tests::Scratch;
 use std::fs;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::{MAX_ENCODED_IMAGE_BYTES, RawImage, TextureCache, encode_png, read_relative_image};
-
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Result<Self, String> {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|error| error.to_string())?
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "places-image-loading-{}-{unique}",
-            std::process::id()
-        ));
-        fs::create_dir(&path).map_err(|error| error.to_string())?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _cleanup_result = fs::remove_dir_all(&self.0);
-    }
-}
 
 #[test]
 fn prefetch_reuses_current_pixels_and_rejects_changed_missing_or_oversize_input()

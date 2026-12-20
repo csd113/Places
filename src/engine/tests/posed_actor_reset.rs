@@ -4,8 +4,7 @@
 use crate::engine::collision_index::CollisionIndex;
 use crate::engine::entities::components::StateValue;
 use crate::engine::entities::{EntityWorld, WorldCommand, WorldContext};
-use crate::engine::level::{ActionDef, LevelDef, WalkableCeiling, WalkableFloor};
-use crate::engine::nav::NavMesh;
+use crate::engine::level::{ActionDef, LevelDef, WalkableFloor};
 use crate::engine::tall_guest::{audio_fence::Fence, navigation_class};
 use glam::Vec3;
 
@@ -36,26 +35,6 @@ fn fixture() -> Result<LevelDef, String> {
     .map_err(|error| error.to_string())
 }
 
-fn navigation(level: &LevelDef, floor: &WalkableFloor) -> Result<NavMesh, String> {
-    let (grid, _) = crate::map_compiler::navigation::bake(
-        &crate::map_compiler::navigation::NavBakeInput {
-            level,
-            walls: &[],
-            floor,
-            ceiling: &WalkableCeiling::from_level(level),
-            doors: &crate::engine::door::Doors::from_level(level),
-            classes: &[navigation_class()],
-            obstacles: &[],
-            walk_proxies: &[],
-        },
-        &crate::map_compiler::navigation::NavBakeOptions {
-            cell_m: 0.4,
-            workers: 1,
-        },
-    )?;
-    NavMesh::from_record(grid)
-}
-
 fn wait_for_latch(world: &mut EntityWorld, ctx: &WorldContext<'_>) -> Result<(), String> {
     for _ in 0_u16..210 {
         let _tick = world.tick(ctx);
@@ -79,7 +58,7 @@ fn wait_for_latch(world: &mut EntityWorld, ctx: &WorldContext<'_>) -> Result<(),
 fn reset_restores_authored_controllers_during_capture() -> Result<(), String> {
     let level = fixture()?;
     let floor = WalkableFloor::from_level(&level);
-    let nav = navigation(&level, &floor)?;
+    let nav = super::navigation_ai::creature_nav(&level, &floor, navigation_class(), 0.4)?;
     let index = CollisionIndex::empty();
     let feet = Vec3::new(-10.0, 0.0, -10.0);
     let ctx = WorldContext {

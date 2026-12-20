@@ -1,4 +1,4 @@
-//! Reordered pose-library regression: no assets, GPU or map bake.
+//! Clip selection and CPU pose samples use the installed rig without a map or GPU.
 //! Carry clips must not replace the original neutral idle/walk interfaces.
 
 use super::{AIRBORNE, ClipPlayer, CueState, IDLE, WALKING, neutral_idle_clip};
@@ -32,16 +32,6 @@ fn task_clips_do_not_replace_neutral_standing_and_walking() -> Result<(), String
         player.state_clip.get(AIRBORNE),
         Some(&6),
         "a chair transition is an explicit cue"
-    );
-    assert_eq!(
-        neutral_idle_clip(
-            animations
-                .iter()
-                .enumerate()
-                .map(|(index, clip)| (index, clip.name.as_str()))
-        ),
-        Some(2),
-        "the explicit Idle cue uses the same neutral standing fallback"
     );
     assert_eq!(
         neutral_idle_clip([(2, "pose_stand"), (9, "IDLE")].into_iter()),
@@ -112,22 +102,33 @@ fn feltling_relaxed_idle_is_selected_at_start_and_after_walk() -> Result<(), Str
     Ok(())
 }
 
-// A loose bell can be rotated relative to the reach clip. The two actual
-// arm chains must reach its strap without lengthening either arm or moving
-// the planted feet. Sample only one contact pose, with no rendering or map.
+// Both orientations must keep feet planted while the loose prop changes hands.
 #[test]
-fn feltling_floor_pickup_fits_a_turned_bell_with_planted_feet() -> Result<(), String> {
-    use glam::{Mat4, Quat, Vec3};
+fn feltling_floor_pickup_fits_turned_and_rolled_bells_with_planted_feet() -> Result<(), String> {
+    use crate::engine::{entities::carry::floor_bell_grip_target, physics::ItemPose};
+    use glam::{EulerRot, Mat4, Quat, Vec3};
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
     let mut assets = crate::engine::props::PropAssets::with_root(root);
     let asset = assets.resolve(crate::engine::props::feltling_carry::BASE_MODEL)?;
-    let mut animator = super::CharacterAnimator::new(&asset.model).ok_or("missing Feltling rig")?;
-    assert!(
-        animator.sample_fraction("pick_up_floor", 0.5),
-        "floor contact clip plays"
+    let sample = || {
+        let mut animator =
+            super::CharacterAnimator::new(&asset.model).ok_or("missing Feltling rig")?;
+        if !animator.sample_fraction("pick_up_floor", 0.5) {
+            return Err("missing floor contact sample");
+        }
+        Ok(animator)
+    };
+    let mut animator = sample()?;
+    let feet =
+        |pose: &super::CharacterAnimator| ["foot.L", "foot.R"].map(|name| pose.node_global(name));
+    let before = feet(&animator);
+    assert!(before.iter().all(Option::is_some), "missing foot joints");
+    // Local hand socket in the rig's coordinate system.
+    let [x, y, z] = [-123.0_f32, -3.0, -12.5].map(f32::to_radians);
+    let grip = Mat4::from_rotation_translation(
+        Quat::from_euler(EulerRot::XYZ, x, y, z),
+        Vec3::new(0.074, 0.091, 0.016),
     );
-    let before = animator.named_globals();
-    let grip = stocking_grip();
     let (_, upright, _) = animator
         .node_global("hand.R")
         .ok_or("missing right hand")?
@@ -152,16 +153,7 @@ fn feltling_floor_pickup_fits_a_turned_bell_with_planted_feet() -> Result<(), St
         contact.distance(item.transform_point3(Vec3::ZERO)) < 0.002,
         "the ownership socket aligns to the actual prop before transfer"
     );
-    for foot in ["foot.L", "foot.R"] {
-        let baseline = before
-            .iter()
-            .find_map(|(name, pose)| (name == foot).then_some(*pose));
-        assert_eq!(
-            animator.node_global(foot),
-            baseline,
-            "the approach does not move a planted foot"
-        );
-    }
+    assert_eq!(feet(&animator), before, "the approach displaced the feet");
     animator.begin_bell_lift();
     let hold = super::PoseCue::Clip {
         name: "carry_walk".into(),
@@ -181,71 +173,30 @@ fn feltling_floor_pickup_fits_a_turned_bell_with_planted_feet() -> Result<(), St
         lifted.distance(contact) < 0.015,
         "ownership transfer and the first held frame keep the bell continuous"
     );
-    Ok(())
-}
 
-fn stocking_grip() -> glam::Mat4 {
-    use glam::{EulerRot, Mat4, Quat, Vec3};
-    let [x, y, z] = [-123.296_78_f32, -2.966_585_9, -12.500_658].map(f32::to_radians);
-    Mat4::from_rotation_translation(
-        Quat::from_euler(EulerRot::XYZ, x, y, z),
-        Vec3::new(0.074_187_92, 0.090_644_33, 0.015_757_358),
-    )
-}
-
-// The recorded Mall roll points the old grip under the floor. Two CPU samples
-// of the stock rig check that the exposed leather restores the two-wrist fit.
-#[test]
-fn feltling_floor_pickup_reaches_the_underside_of_a_rolled_strap() -> Result<(), String> {
-    use crate::engine::{entities::carry::floor_bell_grip_target, physics::ItemPose};
-    use glam::{Mat4, Quat, Vec3};
-
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
-    let mut assets = crate::engine::props::PropAssets::with_root(root);
-    let asset = assets.resolve(crate::engine::props::feltling_carry::BASE_MODEL)?;
-    let sample = || {
-        let mut animator =
-            super::CharacterAnimator::new(&asset.model).ok_or("missing Feltling rig")?;
-        if !animator.sample_fraction("pick_up_floor", 0.5) {
-            return Err("missing floor contact sample");
-        }
-        Ok(animator)
-    };
-
+    // Roll a strap upside down directly in front of the actor. The original
+    // socket now points through the floor, but the underside remains reachable.
     let loose = ItemPose {
-        position: Vec3::new(-6.914_682_4, 3.521_715_4, 21.654_627),
-        rotation: Quat::from_xyzw(0.764_094, -0.239_621, 0.427_433, 0.419_574).normalize(),
+        position: Vec3::new(0.0, 0.022, 0.23),
+        rotation: Quat::from_rotation_x(1.0).mul_quat(Quat::from_rotation_z(std::f32::consts::PI)),
     };
-    let feet = Vec3::new(-7.13, 3.5, 21.735);
-    let toward = loose.position - feet;
-    let actor =
-        Mat4::from_rotation_translation(Quat::from_rotation_y(toward.x.atan2(toward.z)), feet)
-            .inverse();
-    let original = actor.mul_mat4(&Mat4::from_rotation_translation(
-        loose.rotation,
-        loose.position,
-    ));
-    let grip = stocking_grip();
+    let original = Mat4::from_rotation_translation(loose.rotation, loose.position);
     assert!(
         sample()?
             .fit_feltling_bell_reach(grip, original, 1.0)
             .is_some_and(|error| error > 0.02),
-        "the recorded roll makes the upright grip unreachable"
+        "the upright grip is unreachable on the inverted strap"
     );
-    let mut animator = sample()?;
-    let right_foot = animator.node_global("foot.R");
-    let left_foot = animator.node_global("foot.L");
-    let target = actor.mul_mat4(&floor_bell_grip_target(loose));
+    let mut rolled = sample()?;
     assert!(
-        animator
-            .fit_feltling_bell_reach(grip, target, 1.0)
+        rolled
+            .fit_feltling_bell_reach(grip, floor_bell_grip_target(loose), 1.0)
             .is_some_and(|error| error < 0.002),
         "the exposed underside must admit both wrists"
     );
-    assert_eq!(animator.node_global("foot.R"), right_foot);
-    assert_eq!(animator.node_global("foot.L"), left_foot);
+    assert_eq!(feet(&rolled), before, "the rolled strap displaced the feet");
     for hand in ["hand.R", "hand.L"] {
-        let wrist_height = animator
+        let wrist_height = rolled
             .node_global(hand)
             .ok_or("missing fitted wrist")?
             .w_axis

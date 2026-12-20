@@ -17,19 +17,13 @@ fn close(a: f32, b: f32) -> bool {
 }
 #[test]
 fn wall_attachments_follow_move_endpoint_history_and_saved_source() -> Result<(), String> {
-    let root = std::env::temp_dir().join(format!("places-wall-workflow-{}", std::process::id()));
-    let mut doc = Document::create(&root, "wall_workflow", "Wall workflow")?;
-    let result = perimeter(&mut doc, &root).and_then(|()| workflow(&mut doc, &root));
-    let _cleanup = std::fs::remove_dir_all(&root);
-    result
+    let (fixture, mut doc) = super::Fixture::create("wall_workflow", "Wall workflow")?;
+    perimeter(&mut doc, &fixture.0).and_then(|()| workflow(&mut doc, &fixture.0))
 }
 #[test]
 fn wall_split_preserves_fittings_finishes_and_history() -> Result<(), String> {
-    let root = std::env::temp_dir().join(format!("places-wall-split-{}", std::process::id()));
-    let mut document = Document::create(&root, "wall_split", "Wall split")?;
-    let result = verify_wall_split(&mut document, &root);
-    let _cleanup = std::fs::remove_dir_all(&root);
-    result
+    let (fixture, mut document) = super::Fixture::create("wall_split", "Wall split")?;
+    verify_wall_split(&mut document, &fixture.0)
 }
 
 fn verify_wall_split(doc: &mut Document, root: &std::path::Path) -> Result<(), String> {

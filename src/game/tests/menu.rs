@@ -31,110 +31,64 @@ fn main_menu_editor_label_fits_its_entire_click_target() -> Result<(), String> {
     Ok(())
 }
 
-// A legacy profile reaches the new checkbox with its old name. The rendered
-// checkbox uses the normal menu action and the changed value survives JSON.
 #[test]
-fn multiplayer_page_preserves_legacy_name_and_persists_download_preference() -> Result<(), String> {
+fn multiplayer_page_keeps_legacy_names_and_saves_colour_and_downloads() -> Result<(), String> {
     let mut settings: Settings = serde_json::from_str(r#"{"multiplayer_name":"Blue Guest"}"#)
         .map_err(|error| error.to_string())?;
-    let display = DisplayStatus::default();
-    let mut ui = UiState::new();
-    ui.settings_page = SettingsPage::Multiplayer;
-    let layout = menu_layout(AppState::Settings, &ui, &settings, &display);
-    let check = layout
-        .rows
-        .iter()
-        .find(|row| row.label == "Keep downloaded maps")
-        .ok_or("Missing checkbox")?;
-    assert_eq!(check.value, "[x]");
-    assert_eq!(
-        layout.rows.first().map(|row| row.value.as_str()),
-        Some("Blue Guest")
-    );
-    let hit = layout
-        .hit_test([430.0, check.bounds.top + 4.0])
-        .ok_or("Checkbox has no hit target")?;
-    assert_eq!(hit.intent, MenuIntent::Activate);
-    assert_eq!(
-        activate_settings_item(
-            SettingsPage::Multiplayer,
-            hit.index,
-            &mut ui,
-            &mut settings,
-            &display,
-            0
-        ),
-        SettingsAction::Save
-    );
-    let saved = serde_json::to_string(&settings).map_err(|error| error.to_string())?;
-    let restored = serde_json::from_str(&saved).map_err(|error| error.to_string())?;
-    let unchecked = menu_layout(AppState::Settings, &ui, &restored, &display);
-    assert_eq!(
-        unchecked.rows.get(hit.index).map(|row| row.value.as_str()),
-        Some("[ ]")
-    );
-    Ok(())
-}
-
-// The Player appearance control lives in Multiplayer exactly once, under its
-// own heading, and still steps the existing persisted value. Tiny layout only.
-#[test]
-fn multiplayer_page_owns_the_single_player_colour_control() -> Result<(), String> {
-    let mut settings = Settings::default();
     settings.player_colour = settings.player_colour.step(1);
     let display = DisplayStatus::default();
     let mut ui = UiState::new();
     ui.settings_page = SettingsPage::Multiplayer;
-    let rows = settings_rows(
-        ui.settings_page,
-        &settings,
-        &display,
-        false,
-        crate::engine::level::PresentationLocks::default(),
-    );
-    assert_eq!(rows.len(), ui.settings_page.item_count(false));
-    let colours: Vec<_> = rows
-        .iter()
-        .filter(|row| row.kind == SettingsRowKind::Value(SettingsValue::PlayerColour))
-        .collect();
-    assert_eq!(colours.len(), 1, "colour must not be duplicated");
-    let colour = colours.first().ok_or("missing body colour row")?;
-    assert_eq!(colour.label, "Body colour");
-    assert_eq!(colour.value, "Slate blue");
-    assert!(
-        text_width(&colour.value, 0.875) <= 96.0,
-        "a non-default colour name must fit the value column"
-    );
-
     let layout = menu_layout(AppState::Settings, &ui, &settings, &display);
+    assert_eq!(layout.rows.len(), ui.settings_page.item_count(false));
+    assert_eq!(
+        layout.rows.first().map(|row| row.value.as_str()),
+        Some("Blue Guest")
+    );
     assert!(
         layout
             .headings
             .iter()
-            .any(|(heading, _)| heading == "Player"),
-        "the appearance control needs its Player section label"
+            .any(|(heading, _)| heading == "Player")
     );
-    let body = layout
-        .rows
-        .iter()
-        .find(|row| row.label == "Body colour")
-        .ok_or("missing body colour row")?;
-    let hit = layout
-        .hit_test([430.0, body.bounds.top + 4.0])
-        .ok_or("body colour has no hit target")?;
-    assert_eq!(hit.intent, MenuIntent::Adjust(1));
-    assert_eq!(
-        activate_settings_item(
-            SettingsPage::Multiplayer,
-            hit.index,
-            &mut ui,
-            &mut settings,
-            &display,
-            1
-        ),
-        SettingsAction::Save
+    for (label, value, intent, step) in [
+        ("Body colour", "Slate blue", MenuIntent::Adjust(1), 1_i32),
+        ("Keep downloaded maps", "[x]", MenuIntent::Activate, 0_i32),
+    ] {
+        let mut rows = layout.rows.iter().filter(|row| row.label == label);
+        let row = rows.next().ok_or(label)?;
+        assert!(rows.next().is_none(), "duplicate {label}");
+        assert_eq!(row.value, value);
+        assert!(
+            text_width(&row.value, 0.875) <= 96.0,
+            "{label} must fit its column"
+        );
+        let hit = layout
+            .hit_test([430.0, row.bounds.top + 4.0])
+            .ok_or(label)?;
+        assert_eq!(hit.intent, intent);
+        assert_eq!(
+            activate_settings_item(
+                ui.settings_page,
+                hit.index,
+                &mut ui,
+                &mut settings,
+                &display,
+                step
+            ),
+            SettingsAction::Save
+        );
+    }
+    let saved = serde_json::to_string(&settings).map_err(|error| error.to_string())?;
+    let restored: Settings = serde_json::from_str(&saved).map_err(|error| error.to_string())?;
+    assert_eq!(restored.player_colour.label(), "Terracotta");
+    let unchecked = menu_layout(AppState::Settings, &ui, &restored, &display);
+    assert!(
+        unchecked
+            .rows
+            .iter()
+            .any(|row| row.label == "Keep downloaded maps" && row.value == "[ ]")
     );
-    assert_eq!(settings.player_colour.label(), "Terracotta");
     let root = settings_rows(
         SettingsPage::Root,
         &settings,

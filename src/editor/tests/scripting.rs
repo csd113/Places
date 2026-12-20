@@ -2,34 +2,14 @@
 //! boundary: native edits/linking/reopen and script conflicts blocking a mixed
 //! save before any write. No baking/assets/native window; only tiny file writes.
 
+use super::Fixture;
 use crate::editor::document::{Document, ObjectKind};
 use serde_json::json;
 use std::fs;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-struct Fixture(std::path::PathBuf);
-impl Fixture {
-    fn new() -> Result<(Self, Document), String> {
-        let parent = std::env::temp_dir().join(format!(
-            "places-script-editor-{}-{}",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&parent).map_err(|e| e.to_string())?;
-        let doc = Document::create(&parent.join("project"), "script_editor", "Script fixture")?;
-        Ok((Self(parent), doc))
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _cleanup = fs::remove_dir_all(&self.0);
-    }
-}
 
 #[test]
 fn script_buffer_link_save_reopen_and_invalid_check_preserve_sources() -> Result<(), String> {
-    let (fixture, mut doc) = Fixture::new()?;
+    let (fixture, mut doc) = Fixture::create("script_editor", "Script fixture")?;
     let manifest = fs::read(doc.root().join("places.project.json")).map_err(|e| e.to_string())?;
     let name = doc.create_script()?;
     let source = "--!strict\nreturn {entered=function(api,event) api.notice('arrived') end}\n";
@@ -64,7 +44,7 @@ fn script_buffer_link_save_reopen_and_invalid_check_preserve_sources() -> Result
         "manifest untouched"
     );
     let saved = doc.raw().clone();
-    let mut reopened = Document::open(&fixture.0.join("project"))?;
+    let mut reopened = Document::open(&fixture.0)?;
     reopened.open_script(&name)?;
     assert_eq!(
         reopened.script_text(&name),
@@ -88,7 +68,7 @@ fn script_buffer_link_save_reopen_and_invalid_check_preserve_sources() -> Result
 
 #[test]
 fn external_script_conflict_blocks_map_save_before_publication() -> Result<(), String> {
-    let (_fixture, mut doc) = Fixture::new()?;
+    let (_fixture, mut doc) = Fixture::create("script_editor", "Script fixture")?;
     let name = doc.create_script()?;
     doc.save_all()?;
     let map_path = doc

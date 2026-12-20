@@ -5,7 +5,8 @@
 use super::*;
 use crate::engine::gltf::{PropModel, PropSubmesh, PropVertex};
 use crate::engine::materials::{MaterialAlpha, MaterialEmission, MaterialResponse};
-use crate::engine::render::{PropSubmeshBatch, PropVertices, Vertex};
+use crate::engine::render::{PropSubmeshBatch, PropVertices};
+use crate::engine::tests::vertex_bits;
 
 fn fixture() -> (Arc<LoadedPropAsset>, PropMeshBatch, Vec<CanonicalPlacement>) {
     let vertices: Vec<_> = (0_u16..96)
@@ -98,25 +99,10 @@ fn fixture() -> (Arc<LoadedPropAsset>, PropMeshBatch, Vec<CanonicalPlacement>) {
     (asset, batch, placements)
 }
 
-fn bits(v: Vertex) -> Vec<u32> {
-    v.pos
-        .into_iter()
-        .chain(v.normal)
-        .chain(v.uv)
-        .chain(v.tangent)
-        .chain([v.handedness])
-        .chain(v.caustics_albedo)
-        .chain(v.color)
-        .map(f32::to_bits)
-        .chain(v.lightmap.map(u32::from))
-        .chain([u32::from(v.lightmap_page)])
-        .collect()
-}
-
 #[test]
 fn canonical_shape_keeps_exact_transforms_and_independent_hdr_lighting() -> Result<(), String> {
     let (asset, mut batch, placements) = fixture();
-    let expected: Vec<_> = batch.vertices.iter().map(bits).collect();
+    let expected: Vec<_> = batch.vertices.iter().map(vertex_bits).collect();
     let expected_colors: Vec<_> = batch
         .vertices
         .iter()
@@ -130,7 +116,7 @@ fn canonical_shape_keeps_exact_transforms_and_independent_hdr_lighting() -> Resu
         "fixture must exercise canonical storage"
     );
     assert_eq!(
-        batch.vertices.iter().map(bits).collect::<Vec<_>>(),
+        batch.vertices.iter().map(vertex_bits).collect::<Vec<_>>(),
         expected,
         "all CPU shape and lighting bits must survive factoring"
     );
@@ -168,7 +154,7 @@ fn canonical_edits_detach_without_changing_another_placement_owner() -> Result<(
     let (asset, mut batch, placements) = fixture();
     batch.vertices.share(asset, placements)?;
     let original = batch.vertices.clone();
-    let expected: Vec<_> = original.iter().map(bits).collect();
+    let expected: Vec<_> = original.iter().map(vertex_bits).collect();
     if let Some(vertex) = batch.vertices.make_mut().first_mut() {
         vertex.pos = [99.0; 3];
         vertex.color = [1.0; 4];
@@ -178,7 +164,7 @@ fn canonical_edits_detach_without_changing_another_placement_owner() -> Result<(
         "editing must return to independent geometry"
     );
     assert_eq!(
-        original.iter().map(bits).collect::<Vec<_>>(),
+        original.iter().map(vertex_bits).collect::<Vec<_>>(),
         expected,
         "editing cannot change shared shape or lighting owners"
     );

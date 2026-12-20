@@ -111,7 +111,9 @@ gameplay video using that exact release candidate. Show the new features and
 standout features shipping in the release. Routine development pushes follow
 the standard development checks.
 
-Run the source gate before preparing a release. It checks the maintained
+Automated tests run without authored maps or prepared packages. They exercise
+production Luau failures with bounded inputs. Before preparing a release,
+run the following checks manually. The source gate checks the maintained
 editor projects, the shipped asset catalog and file references, the real
 geometry and weather admission code, and the production Luau boundary.
 It does not bake levels. Use Python for the source and release checks.

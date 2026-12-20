@@ -28,29 +28,30 @@ fn attach(owner: &mut CampaignSave, location: &Location) -> Result<SharedCampaig
 // Use one tiny synthetic receipt to exercise the same-project travel and
 // corrupt-receipt CLEAR path, including replacement by valid same-epoch data.
 #[test]
-fn ordinary_home_to_hub_travel_preserves_favors_until_a_fresh_clear() -> Result<(), String> {
-    let folder = std::env::temp_dir().join(format!("places-campaign-hub-{}", std::process::id()));
+fn travel_between_members_preserves_progress_until_a_fresh_clear() -> Result<(), String> {
+    let folder = std::env::temp_dir().join(format!("places-campaign-next-{}", std::process::id()));
     let package = folder.join("fixture.placesmap");
-    let home = Installation::new(package.clone(), package.clone(), Some("fixture"), "home")
+    let entry = Installation::new(package.clone(), package.clone(), Some("fixture"), "entry")
         .location(&folder);
-    let hub = Installation::new(package.clone(), package, Some("fixture"), "hub").location(&folder);
-    assert_eq!(home.path, hub.path);
-    write(&home.path, &CampaignProgress::empty_at(4))?;
+    let next =
+        Installation::new(package.clone(), package, Some("fixture"), "next").location(&folder);
+    assert_eq!(entry.path, next.path);
+    write(&entry.path, &CampaignProgress::empty_at(4))?;
     let mut owner = CampaignSave::default();
-    let home_progress = attach(&mut owner, &home)?;
+    let entry_progress = attach(&mut owner, &entry)?;
     let original_epoch = owner.lock_checkpoint()?.1;
     {
-        let mut progress = home_progress.lock().map_err(|error| error.to_string())?;
-        progress.complete("home")?;
+        let mut progress = entry_progress.lock().map_err(|error| error.to_string())?;
+        progress.complete("entry")?;
         progress.request_reset();
     }
-    let damaged = b"corrupt Home receipt";
-    std::fs::write(&home.path, damaged).map_err(|error| error.to_string())?;
-    let hub_progress = attach(&mut owner, &hub)?;
-    assert!(std::sync::Arc::ptr_eq(&home_progress, &hub_progress));
+    let damaged = b"corrupt entry receipt";
+    std::fs::write(&entry.path, damaged).map_err(|error| error.to_string())?;
+    let next_progress = attach(&mut owner, &next)?;
+    assert!(std::sync::Arc::ptr_eq(&entry_progress, &next_progress));
     {
-        let progress = hub_progress.lock().map_err(|error| error.to_string())?;
-        assert!(progress.completed("home"));
+        let progress = next_progress.lock().map_err(|error| error.to_string())?;
+        assert!(progress.completed("entry"));
         assert_eq!(progress.status(), "failed");
         assert!(
             !progress.reset_pending(),
@@ -62,8 +63,8 @@ fn ordinary_home_to_hub_travel_preserves_favors_until_a_fresh_clear() -> Result<
     assert!(
         owner
             .prepare_binding(
-                hub.installation.clone(),
-                hub.try_lock(),
+                next.installation.clone(),
+                next.try_lock(),
                 Some(original_epoch),
             )
             .is_err(),
@@ -71,45 +72,45 @@ fn ordinary_home_to_hub_travel_preserves_favors_until_a_fresh_clear() -> Result<
     );
     let _notice = owner.flush();
     assert_eq!(
-        std::fs::read(&hub.path).map_err(|error| error.to_string())?,
+        std::fs::read(&next.path).map_err(|error| error.to_string())?,
         damaged,
         "an ordinary flush must preserve malformed bytes"
     );
 
     let mut repaired = CampaignProgress::empty_at(original_epoch);
-    repaired.complete("pool")?;
-    write(&hub.path, &repaired)?;
-    hub_progress
+    repaired.complete("second")?;
+    write(&next.path, &repaired)?;
+    next_progress
         .lock()
         .map_err(|error| error.to_string())?
         .request_reset();
     assert!(owner.flush().is_some());
-    let preserved = read(&hub.path)?;
+    let preserved = read(&next.path)?;
     assert_eq!(preserved.generation(), original_epoch);
     assert!(
-        preserved.completed("pool"),
+        preserved.completed("second"),
         "corruption recovery cannot clear a valid replacement"
     );
     assert!(
-        hub_progress
+        next_progress
             .lock()
             .map_err(|error| error.to_string())?
-            .completed("home")
+            .completed("entry")
     );
 
-    std::fs::write(&hub.path, b"new corrupt receipt").map_err(|error| error.to_string())?;
-    let fresh_confirmation = attach(&mut owner, &hub)?;
-    assert!(std::sync::Arc::ptr_eq(&hub_progress, &fresh_confirmation));
+    std::fs::write(&next.path, b"new corrupt receipt").map_err(|error| error.to_string())?;
+    let fresh_confirmation = attach(&mut owner, &next)?;
+    assert!(std::sync::Arc::ptr_eq(&next_progress, &fresh_confirmation));
     fresh_confirmation
         .lock()
         .map_err(|error| error.to_string())?
         .request_reset();
     assert!(owner.flush().is_none());
-    let cleared = read(&hub.path)?;
+    let cleared = read(&next.path)?;
     assert_eq!(cleared.count(), 0);
     assert!(cleared.generation() > original_epoch);
-    std::fs::remove_file(&hub.path)
-        .and_then(|()| std::fs::remove_file(hub.path.with_extension("lock")))
+    std::fs::remove_file(&next.path)
+        .and_then(|()| std::fs::remove_file(next.path.with_extension("lock")))
         .and_then(|()| std::fs::remove_dir(&folder))
         .map_err(|error| error.to_string())
 }
@@ -149,7 +150,7 @@ fn checkpoint_visit_uses_the_locked_epoch_and_waits_after_selection() -> Result<
     old_departed
         .lock()
         .map_err(|error| error.to_string())?
-        .complete("winter")?;
+        .complete("fourth")?;
     let _different_visit = attach(&mut departed, &other)?;
     assert_eq!(departed.retained.len(), 1);
 
@@ -218,23 +219,23 @@ fn reentry_waits_for_contended_clear_and_rejects_stale_writers() -> Result<(), S
     let stale_reset = attach(&mut stale_clear, &receipt)?;
     old.lock()
         .map_err(|error| error.to_string())?
-        .complete("beach")?;
+        .complete("first")?;
     resetter
         .lock()
         .map_err(|error| error.to_string())?
-        .complete("home")?;
+        .complete("entry")?;
     assert!(returning.flush().is_none() && clearing.flush().is_none());
     let merged = read(&receipt.path)?;
-    assert!(merged.completed("beach") && merged.completed("home"));
+    assert!(merged.completed("first") && merged.completed("entry"));
     assert_eq!(merged.generation(), 0);
 
     old.lock()
         .map_err(|error| error.to_string())?
-        .complete("winter")?;
+        .complete("fourth")?;
     stale_progress
         .lock()
         .map_err(|error| error.to_string())?
-        .complete("pool")?;
+        .complete("second")?;
     stale_reset
         .lock()
         .map_err(|error| error.to_string())?
@@ -249,7 +250,7 @@ fn reentry_waits_for_contended_clear_and_rejects_stale_writers() -> Result<(), S
     assert!(
         old.lock()
             .map_err(|error| error.to_string())?
-            .completed("winter")
+            .completed("fourth")
     );
     assert_eq!(read(&receipt.path)?.generation(), 0);
     drop(held);
@@ -283,7 +284,7 @@ fn completion_save_roundtrips_atomically_and_refuses_bad_or_oversized_data() -> 
     let folder = std::env::temp_dir().join(format!("places-campaign-save-{}", std::process::id()));
     let path = folder.join("progress.json");
     let mut progress = CampaignProgress::default();
-    for id in ["beach", "home", "arcade", "beach"] {
+    for id in ["first", "entry", "third", "first"] {
         progress.complete(id)?;
     }
     write(&path, &progress)?;
@@ -294,14 +295,14 @@ fn completion_save_roundtrips_atomically_and_refuses_bad_or_oversized_data() -> 
         "repeat completions cannot duplicate a reward"
     );
     assert!(
-        restored.completed("home"),
+        restored.completed("entry"),
         "completion survives a new reader"
     );
     assert!(
         !path.with_extension("json.tmp").exists(),
         "publication consumes the temporary file"
     );
-    progress.complete("winter")?;
+    progress.complete("fourth")?;
     write(&path, &progress)?;
     assert_eq!(
         read(&path)?.count(),
@@ -335,16 +336,7 @@ fn collection_clear_commits_only_after_publication_and_survives_restart() -> Res
     let receipt = location(&folder, &package, &package, "project:first");
     let path = receipt.path.clone();
     let mut progress = CampaignProgress::default();
-    for id in [
-        "home",
-        "pool",
-        "office",
-        "arcade",
-        "lantern_hollow",
-        "winter",
-        "beach",
-        "aero",
-    ] {
+    for id in ["first", "second"] {
         progress.complete(id)?;
     }
     write(&path, &progress)?;
@@ -370,7 +362,7 @@ fn collection_clear_commits_only_after_publication_and_survives_restart() -> Res
     );
     {
         let unchanged = shared.lock().map_err(|problem| problem.to_string())?;
-        assert_eq!(unchanged.count(), 8, "failed clear retains live favors");
+        assert_eq!(unchanged.count(), 2, "failed clear retains live progress");
         assert_eq!(
             unchanged.generation(),
             0,
@@ -384,8 +376,8 @@ fn collection_clear_commits_only_after_publication_and_survives_restart() -> Res
     }
     assert_eq!(
         read(&path)?.count(),
-        8,
-        "failed clear preserves durable favors"
+        2,
+        "failed clear preserves durable progress"
     );
     save.active.location = Some(receipt);
     shared
@@ -395,7 +387,7 @@ fn collection_clear_commits_only_after_publication_and_survives_restart() -> Res
     assert!(save.flush().is_none(), "successful clear reports no error");
     {
         let cleared = shared.lock().map_err(|problem| problem.to_string())?;
-        assert_eq!(cleared.count(), 0, "successful clear removes live favors");
+        assert_eq!(cleared.count(), 0, "successful clear removes live progress");
         assert!(
             cleared.generation() > 0,
             "clear advances checkpoint admission generation"
@@ -403,7 +395,7 @@ fn collection_clear_commits_only_after_publication_and_survives_restart() -> Res
         assert_eq!(
             cleared.status(),
             "saved",
-            "hub can acknowledge durable clear"
+            "the next member can acknowledge a durable clear"
         );
     }
     let restarted = read(&path)?;
@@ -415,7 +407,7 @@ fn collection_clear_commits_only_after_publication_and_survives_restart() -> Res
     shared
         .lock()
         .map_err(|problem| problem.to_string())?
-        .complete("home")?;
+        .complete("entry")?;
     assert!(save.flush().is_none(), "new play can save after clearing");
     assert_eq!(
         read(&path)?.count(),
@@ -450,7 +442,7 @@ fn project_scopes_own_legacy_once_and_clear_requires_a_fresh_visit() -> Result<(
     let legacy = legacy_path(&folder, original);
     let marker = migration_path(&folder, &canonical);
     let mut old = CampaignProgress::default();
-    old.complete("home")?;
+    old.complete("entry")?;
     write(&legacy, &old)?;
     let mut save = CampaignSave::default();
     let bind = |session: &mut CampaignSave, scope: &str| {
@@ -472,19 +464,19 @@ fn project_scopes_own_legacy_once_and_clear_requires_a_fresh_visit() -> Result<(
             .map_err(|problem| problem.to_string())?
             .count(),
         0,
-        "same filename cannot attach another project's live or legacy favors"
+        "same filename cannot attach another project's live or legacy progress"
     );
     second_progress
         .lock()
         .map_err(|problem| problem.to_string())?
-        .complete("pool")?;
+        .complete("second")?;
     assert!(save.flush().is_none(), "second project's own receipt saves");
     let restored_first = bind(&mut save, first)?;
     assert!(
         restored_first
             .lock()
             .map_err(|problem| problem.to_string())?
-            .completed("home"),
+            .completed("entry"),
         "switching back retains the first project"
     );
     restored_first
@@ -509,18 +501,18 @@ fn project_scopes_own_legacy_once_and_clear_requires_a_fresh_visit() -> Result<(
         "clear persists only the first project"
     );
     assert!(
-        read(&second_path)?.completed("pool"),
+        read(&second_path)?.completed("second"),
         "clear preserves the second project's receipt"
     );
     assert!(
-        read(&legacy)?.completed("home"),
+        read(&legacy)?.completed("entry"),
         "migration/reset preserve original legacy evidence"
     );
     preserve_corrupt_receipt_until_clear(&folder, &canonical, original, first)?;
     assert!(
         read_installed(&second_path, &canonical, original, second)?
             .0
-            .completed("pool"),
+            .completed("second"),
         "another project's corruption does not block an existing scoped save"
     );
     for file in [
@@ -548,7 +540,7 @@ fn preserve_corrupt_receipt_until_clear(
     std::fs::write(&path, damaged).map_err(|problem| problem.to_string())?;
     assert!(
         read_installed(&path, canonical, original, project).is_err(),
-        "corrupt scoped receipt cannot resurrect legacy favors"
+        "corrupt scoped receipt cannot resurrect legacy progress"
     );
     let mut restarted = CampaignSave::default();
     let session = attach(
@@ -558,7 +550,7 @@ fn preserve_corrupt_receipt_until_clear(
     session
         .lock()
         .map_err(|problem| problem.to_string())?
-        .complete("winter")?;
+        .complete("fourth")?;
     assert!(
         restarted.flush().is_some(),
         "ordinary completion cannot replace unreadable data"
@@ -610,7 +602,7 @@ fn failed_progress_survives_switch_and_retries_without_frame_writes() -> Result<
     progress
         .lock()
         .map_err(|e| e.to_string())?
-        .complete("home")?;
+        .complete("entry")?;
     std::fs::create_dir(&path).map_err(|e| e.to_string())?;
     let now = std::time::Instant::now();
     assert!(save.flush_at(now).is_some());
@@ -625,7 +617,7 @@ fn failed_progress_survives_switch_and_retries_without_frame_writes() -> Result<
             .is_none()
     );
     assert!(
-        read(&path)?.completed("home"),
+        read(&path)?.completed("entry"),
         "inactive project retries too"
     );
     assert!(
@@ -637,12 +629,12 @@ fn failed_progress_survives_switch_and_retries_without_frame_writes() -> Result<
         returned
             .lock()
             .map_err(|e| e.to_string())?
-            .completed("home")
+            .completed("entry")
     );
     returned
         .lock()
         .map_err(|e| e.to_string())?
-        .complete("pool")?;
+        .complete("second")?;
     std::fs::remove_file(&path).map_err(|e| e.to_string())?;
     std::fs::create_dir(&path).map_err(|e| e.to_string())?;
     assert!(save.flush().is_some());
@@ -666,7 +658,7 @@ fn failed_progress_survives_switch_and_retries_without_frame_writes() -> Result<
         retained
             .lock()
             .map_err(|e| e.to_string())?
-            .completed("pool")
+            .completed("second")
     );
     assert!(
         save.flush_at(std::time::Instant::now() + std::time::Duration::from_secs(2))
@@ -698,7 +690,7 @@ fn oversized_receipt_keeps_dirty_travel_read_only_until_same_epoch_is_readable()
     previous
         .lock()
         .map_err(|error| error.to_string())?
-        .complete("home")?;
+        .complete("entry")?;
     let oversized = vec![b' '; 16_385];
     std::fs::write(&receipt.path, &oversized).map_err(|error| error.to_string())?;
     let travelled = attach(&mut save, &receipt)?;
@@ -721,13 +713,13 @@ fn oversized_receipt_keeps_dirty_travel_read_only_until_same_epoch_is_readable()
         travelled
             .lock()
             .map_err(|error| error.to_string())?
-            .completed("home")
+            .completed("entry")
     );
     write(&receipt.path, &CampaignProgress::default())?;
     let rebound = attach(&mut save, &receipt)?;
     assert!(std::sync::Arc::ptr_eq(&travelled, &rebound));
     assert!(save.flush().is_none());
-    assert!(read(&receipt.path)?.completed("home"));
+    assert!(read(&receipt.path)?.completed("entry"));
     std::fs::remove_file(&receipt.path)
         .and_then(|()| std::fs::remove_file(receipt.path.with_extension("lock")))
         .and_then(|()| std::fs::remove_dir(&folder))

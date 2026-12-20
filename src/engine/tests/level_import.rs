@@ -2,9 +2,9 @@
 //! records. They exercise filesystem publication without baking a map, loading
 //! textures, decoding world variants or allocating native resources.
 
+use super::Scratch;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::engine::loader::LevelManager;
 use crate::engine::package::archive::{PendingEntry, write_archive};
@@ -12,31 +12,9 @@ use crate::engine::package::{
     FORMAT_VERSION, Manifest, PackageEntry, Variant, VariantEntries, hash,
 };
 
-static FIXTURE_ID: AtomicU64 = AtomicU64::new(0);
-
-struct ImportFixture {
-    root: PathBuf,
-}
-
-impl ImportFixture {
-    fn new() -> Result<Self, String> {
-        for _ in 0_u8..16 {
-            let root = std::env::temp_dir().join(format!(
-                "places-level-import-{}-{}",
-                std::process::id(),
-                FIXTURE_ID.fetch_add(1, Ordering::Relaxed)
-            ));
-            match fs::create_dir(&root) {
-                Ok(()) => return Ok(Self { root }),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error.to_string()),
-            }
-        }
-        Err("could not reserve an import fixture directory".to_owned())
-    }
-
+impl Scratch {
     fn path(&self, directory: &str) -> Result<PathBuf, String> {
-        let path = self.root.join(directory);
+        let path = self.0.join(directory);
         fs::create_dir_all(&path).map_err(|error| error.to_string())?;
         Ok(path)
     }
@@ -47,13 +25,6 @@ impl ImportFixture {
             self.path("levels")?,
             self.path("import")?,
         ))
-    }
-}
-
-impl Drop for ImportFixture {
-    fn drop(&mut self) {
-        // Best-effort cleanup must not hide the original regression failure.
-        let _cleanup_result = fs::remove_dir_all(&self.root);
     }
 }
 
@@ -163,7 +134,7 @@ fn write_target_fixture(
 fn prepared_package_revision_detects_byte_identical_replacement() -> Result<(), String> {
     use crate::engine::package::world::PackageRevision;
 
-    let fixture = ImportFixture::new()?;
+    let fixture = Scratch::new()?;
     let levels = fixture.path("levels")?;
     let path = levels.join("installed.placesmap");
     let replacement = levels.join("replacement.placesmap");
@@ -212,7 +183,7 @@ fn prepared_package_revision_detects_byte_identical_replacement() -> Result<(), 
 
 #[test]
 fn importing_installed_file_aliases_never_truncates_the_package() -> Result<(), String> {
-    let fixture = ImportFixture::new()?;
+    let fixture = Scratch::new()?;
     let installed = fixture.path("levels")?.join("map.placesmap");
     let original = write_fixture(&installed, "same_file")?;
     let linked = fixture.path("linked")?.join("map.placesmap");
@@ -248,7 +219,7 @@ fn importing_installed_file_aliases_never_truncates_the_package() -> Result<(), 
 
 #[test]
 fn import_failure_preserves_destination_and_cleans_only_owned_temporary() -> Result<(), String> {
-    let fixture = ImportFixture::new()?;
+    let fixture = Scratch::new()?;
     let levels = fixture.path("levels")?;
     let installed = levels.join("map.placesmap");
     let original = write_fixture(&installed, "original")?;
@@ -329,7 +300,7 @@ fn import_failure_preserves_destination_and_cleans_only_owned_temporary() -> Res
 fn release_updates_are_numeric_atomic_idempotent_and_preserve_rejected_bytes() -> Result<(), String>
 {
     use crate::engine::package::release;
-    let fixture = ImportFixture::new()?;
+    let fixture = Scratch::new()?;
     let source = fixture.path("source")?.join("first.placesmap");
     let original = write_release_fixture(&source, "releases", "1.9.0", "First")?;
     let mut manager = fixture.manager()?;
@@ -492,8 +463,8 @@ fn check_older_target_update(
 #[test]
 fn ordinary_import_integrity_uses_runtime_typed_entry_bounds() -> Result<(), String> {
     use crate::engine::package;
-    let fixture = ImportFixture::new()?;
-    let path = fixture.root.join("typed-bounds.placesmap");
+    let fixture = Scratch::new()?;
+    let path = fixture.0.join("typed-bounds.placesmap");
     for (role, bound) in [
         ("lightmaps", package::MAX_LIGHTMAP_ATLAS_BYTES),
         ("mesh", package::MAX_BINARY_BYTES),
@@ -684,7 +655,7 @@ fn patch_declared_zip_size(bytes: &mut [u8], name: &str, declared: u64) -> Resul
 #[test]
 fn concurrent_installer_lock_refuses_and_recovers_without_stale_lock_cleanup() -> Result<(), String>
 {
-    let fixture = ImportFixture::new()?;
+    let fixture = Scratch::new()?;
     let levels = fixture.path("levels")?;
     let source = fixture.path("source")?.join("map.placesmap");
     let expected = write_fixture(&source, "locked")?;

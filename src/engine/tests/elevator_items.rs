@@ -1,16 +1,9 @@
 //! A native cargo run exposed dormancy restoring the old pose one tick after
 //! transport. This small solver fixture protects that boundary, unchanged
 //! neighbours and held/velocity rotation without any assets, renderer or bake.
+use super::physics_clock::{body, standing_player};
 use crate::engine::physics::{BodyMotion, ItemWorld, PhysicsDef, PlayerContext};
 use glam::{Quat, Vec3};
-
-fn body(world: &ItemWorld, key: u64) -> Result<crate::engine::physics::BodySnapshot, String> {
-    world
-        .snapshots()
-        .into_iter()
-        .find(|b| b.key == key)
-        .ok_or_else(|| "Missing body".into())
-}
 
 fn spawn(world: &mut ItemWorld, key: u64, position: Vec3) -> Result<(), String> {
     world.spawn_authored(
@@ -47,13 +40,8 @@ fn transported_dormant_body_keeps_its_new_rest_anchor() -> Result<(), String> {
         .collect();
     world.restore_transport(&selected, &records)?;
     let player = PlayerContext {
-        half: 0.4,
-        eye: Vec3::new(-5.0, 1.6, 0.0),
-        feet: Vec3::new(-5.0, 0.0, 0.0),
-        height: 1.8,
-        view: Vec3::NEG_Z,
-        yaw: 0.0,
         active: false,
+        ..standing_player(Vec3::new(-5.0, 0.0, 0.0), 1.6)
     };
     for _ in 0_u8..16 {
         world.step(1.0 / 60.0, player, &[]);

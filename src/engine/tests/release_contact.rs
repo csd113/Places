@@ -2,6 +2,7 @@
 //! Pickup followed by immediate set-down must not be rejected as penetration;
 //! a genuine overlapping player must still refuse release. No assets or GPU.
 
+use super::physics_clock::standing_player;
 use crate::engine::level::LevelDef;
 use crate::engine::physics::{
     BodyMotion, ItemPose, ItemWorld, PhysicsDef, PlayerContext, ShapeDef,
@@ -30,13 +31,8 @@ fn resting_contact_allows_release_but_player_penetration_retains_ownership() -> 
         1.0,
     )?;
     let player = PlayerContext {
-        half: crate::engine::collision::PLAYER_RADIUS,
-        eye: Vec3::new(0.0, 1.6, 0.0),
-        feet: Vec3::ZERO,
-        height: 1.8,
         view: Vec3::new(0.0, -1.5, -1.0).normalize(),
-        yaw: 0.0,
-        active: true,
+        ..standing_player(Vec3::ZERO, 1.6)
     };
     world.sync_context(player, &[]);
     assert!(

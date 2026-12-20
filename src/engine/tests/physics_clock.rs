@@ -8,10 +8,14 @@ use crate::engine::physics::{
 use crate::engine::{collision::DoorCollider, level::LevelDef};
 
 fn player() -> PlayerContext {
+    standing_player(Vec3::new(0.0, 0.2, 0.0), 1.8)
+}
+
+pub(super) fn standing_player(feet: Vec3, eye_height: f32) -> PlayerContext {
     PlayerContext {
         half: crate::engine::collision::PLAYER_RADIUS,
-        eye: Vec3::new(0.0, 2.0, 0.0),
-        feet: Vec3::new(0.0, 0.2, 0.0),
+        eye: feet.with_y(feet.y + eye_height),
+        feet,
         height: 1.8,
         view: Vec3::NEG_Z,
         yaw: 0.0,
@@ -40,7 +44,7 @@ fn spawn(world: &mut ItemWorld, key: u64, position: Vec3) -> Result<(), String> 
     )
 }
 
-fn body(world: &ItemWorld, key: u64) -> Result<BodySnapshot, String> {
+pub(super) fn body(world: &ItemWorld, key: u64) -> Result<BodySnapshot, String> {
     world
         .snapshots()
         .into_iter()

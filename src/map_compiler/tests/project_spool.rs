@@ -3,28 +3,16 @@
 //! copy buffer boundary without assets, a world build or a large allocation.
 
 use std::fs;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::engine::package::{PackageReader, archive, hash};
 
 use super::super::project_spool::ProjectSpool;
 
-static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-struct Fixture(std::path::PathBuf);
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _cleanup = fs::remove_dir_all(&self.0);
-    }
-}
+use super::Fixture;
 
 #[test]
 fn project_spool_streams_and_deduplicates_exact_source_and_prepared_bytes() -> Result<(), String> {
-    let root = Fixture(std::env::temp_dir().join(format!(
-        "places-project-spool-{}-{}",
-        std::process::id(),
-        SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    )));
-    fs::create_dir(&root.0).map_err(|error| error.to_string())?;
+    let root = Fixture::new()?;
     let bytes = vec![b'S'; 131_071];
     let map = root.0.join("ordinary.placesmap");
     archive::write_archive(
@@ -129,12 +117,7 @@ fn compressed_project_spools_preserve_streams_and_reject_corruption_and_cancel()
         zip::CompressionMethod::Deflated,
         zip::CompressionMethod::Zstd,
     ] {
-        let root = Fixture(std::env::temp_dir().join(format!(
-            "places-compressed-spool-{}-{}",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        )));
-        fs::create_dir(&root.0).map_err(|error| error.to_string())?;
+        let root = Fixture::new()?;
         let bytes: Vec<u8> = (0_u32..32_768)
             .flat_map(|index| index.wrapping_mul(2_654_435_761).to_le_bytes())
             .collect();

@@ -3,52 +3,21 @@
 //! operations and stale-reference rejection without a bake, renderer or audio
 //! device; its cost is a few JSON writes and shared semantic validation.
 
-use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
+use super::Fixture;
 use serde_json::json;
 
 use crate::editor::document::{Document, GameplaySetting as S, ObjectId, ObjectKind};
 use crate::engine::assets::AssetCatalog;
 
-static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-struct Fixture(PathBuf);
-impl Fixture {
-    fn new() -> Result<Self, String> {
-        Self::with_level(
-            &json!({"schema":"places-level","format_version":1_u32,"id":"entry","name":"Tiny gameplay","spawn":{"x":1_u32,"z":1_u32},"rooms":[{"width":8_u32,"depth":8_u32,"height":3_u32}],"props":[{"model":"core:chair","x":2_u32,"z":2_u32,"size":[0.5_f32,1_u32,0.5_f32],"future_capability":{"preserve":true}}]}),
-        )
-    }
-
-    fn with_level(level: &serde_json::Value) -> Result<Self, String> {
-        let path = std::env::temp_dir().join(format!(
-            "places-gameplay-editor-{}-{}",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).map_err(|e| e.to_string())?;
-        fs::create_dir(path.join("levels")).map_err(|e| e.to_string())?;
-        fs::write(path.join("places.project.json"),serde_json::to_vec(&json!({"schema":"places-project","project_format":1_u32,"id":"gameplay","name":"Tiny gameplay","entry_level":"entry","levels":[{"id":"entry","source":"levels/entry.json"}]})).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
-        fs::write(
-            path.join("levels/entry.json"),
-            serde_json::to_vec(level).map_err(|error| error.to_string())?,
-        )
-        .map_err(|error| error.to_string())?;
-        Ok(Self(path))
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _removed = fs::remove_dir_all(&self.0);
-    }
+fn gameplay_project() -> Result<Fixture, String> {
+    Fixture::with_level(
+        json!({"schema":"places-level","format_version":1_u32,"id":"entry","name":"Tiny gameplay","spawn":{"x":1_u32,"z":1_u32},"rooms":[{"width":8_u32,"depth":8_u32,"height":3_u32}],"props":[{"model":"core:chair","x":2_u32,"z":2_u32,"size":[0.5_f32,1_u32,0.5_f32],"future_capability":{"preserve":true}}]}),
+    )
 }
 
-// Preserve the wall catalog swap's carrier selection, exact pose and history
-// with two tiny fixtures and no renderer or full map bake.
 #[test]
 fn native_wall_fixture_swap_preserves_pose_and_one_step_history() -> Result<(), String> {
-    let fixture = Fixture::with_level(&json!({
+    let fixture = Fixture::with_level(json!({
         "schema":"places-level","format_version":1_u32,"id":"entry","name":"Wall fixture",
         "spawn":{"x":1_u32,"z":1_u32},"rooms":[{"width":8_u32,"depth":8_u32,"height":3_u32}],
         "ceiling_lights":[
@@ -90,7 +59,7 @@ fn native_wall_fixture_swap_preserves_pose_and_one_step_history() -> Result<(), 
 // also exercises non-finite rejection without a renderer or full map bake.
 #[test]
 fn native_light_power_staging_preserves_values_and_one_step_history() -> Result<(), String> {
-    let fixture = Fixture::with_level(&json!({
+    let fixture = Fixture::with_level(json!({
         "schema":"places-level","format_version":1_u32,"id":"entry","name":"Light power",
         "spawn":{"x":1_u32,"z":1_u32},"rooms":[{"width":8_u32,"depth":8_u32,"height":3_u32}],
         "ceiling_lights":[
@@ -161,7 +130,7 @@ fn electrical_panel_basic_wall_mount_and_full_circuit_roundtrip() -> Result<(), 
     let lights: Vec<_> = (0..27_u16).map(|i| {
         json!({"id":format!("fixture_{i}"),"fixture":"core:fluorescent_panel_01","x":2_u32,"z":3_u32})
     }).collect();
-    let fixture = Fixture::with_level(&json!({
+    let fixture = Fixture::with_level(json!({
         "schema":"places-level","format_version":1_u32,"id":"entry","name":"Basic cabinet",
         "spawn":{"x":1_u32,"z":3_u32},"rooms":[{"width":8_u32,"depth":8_u32,"height":3_u32}],
         "walls":[{"x":1_u32,"y":0_u32,"z":1_u32,"width":6_u32,"depth":0.2_f32}],
@@ -248,7 +217,7 @@ fn electrical_panel_basic_wall_mount_and_full_circuit_roundtrip() -> Result<(), 
 fn electrical_panel_assignment_refuses_existing_controls_without_rewriting_them()
 -> Result<(), String> {
     use crate::editor::document::flicker::Flicker;
-    let fixture = Fixture::with_level(&json!({
+    let fixture = Fixture::with_level(json!({
         "schema":"places-level","format_version":1_u32,"id":"entry","name":"Separate circuits",
         "spawn":{"x":2_u32,"z":3_u32},"requires_full_lighting":true,
         "rooms":[{"width":8_u32,"depth":8_u32,"height":3_u32}],
@@ -333,7 +302,7 @@ fn railing_picker_keeps_upper_footing_and_rejects_gaps_and_air() -> Result<(), S
     use crate::engine::level::WalkableFloor;
     use glam::Vec3;
 
-    let fixture = Fixture::with_level(&json!({
+    let fixture = Fixture::with_level(json!({
         "schema":"places-level","format_version":1_u32,"id":"entry","name":"Railing supports",
         "spawn":{"x":1_u32,"z":1_u32},"rooms":[
             {"width":8_u32,"depth":8_u32,"height":2.7_f32},
@@ -422,7 +391,7 @@ fn railing_picker_keeps_upper_footing_and_rejects_gaps_and_air() -> Result<(), S
 fn railing_still_accepts_ramp_and_stair_grade() -> Result<(), String> {
     use crate::editor::railings::{candidate, validate_changed};
 
-    let fixture = Fixture::with_level(&json!({
+    let fixture = Fixture::with_level(json!({
         "schema":"places-level","format_version":1_u32,"id":"entry","name":"Graded railings",
         "spawn":{"x":1_u32,"z":1_u32},"rooms":[{"width":8_u32,"depth":8_u32,"height":3_u32}],
         "ramps":[{"x":1_u32,"z":5_u32,"width":4_u32,"depth":2_u32,"rise":1_u32}],
@@ -445,7 +414,7 @@ fn railing_still_accepts_ramp_and_stair_grade() -> Result<(), String> {
 fn railing_rejects_the_low_ceiling_on_its_actual_storey() -> Result<(), String> {
     use crate::editor::railings::{candidate, validate_changed};
 
-    let fixture = Fixture::with_level(&json!({
+    let fixture = Fixture::with_level(json!({
         "schema":"places-level","format_version":1_u32,"id":"entry","name":"Stacked railing clearance",
         "spawn":{"x":1_u32,"z":1_u32},"rooms":[
             {"width":8_u32,"depth":8_u32,"height":2.7_f32},
@@ -489,7 +458,7 @@ fn escalator_settings_roundtrip_authoring_and_runtime_semantics() -> Result<(), 
             "escalator":escalator,
             "components":[{"component":"animation","clip":"escalator_run","looped":true}]})
     };
-    let fixture = Fixture::with_level(&json!({
+    let fixture = Fixture::with_level(json!({
         "schema":"places-level","format_version":1_u32,"id":"entry","name":"Two belts",
         "spawn":{"x":1_u32,"z":1_u32},
         "rooms":[{"width":8_u32,"depth":10_u32,"height":6_u32}],
@@ -577,7 +546,7 @@ fn escalator_native_authoring_fits_floor_picks_and_persists_free_length() -> Res
     use crate::engine::escalator::{Dimensions, Fit, Placement};
     use glam::Vec3;
 
-    let fixture = Fixture::with_level(&json!({
+    let fixture = Fixture::with_level(json!({
         "schema":"places-level","format_version":1_u32,"id":"entry","name":"Escalator fits",
         "spawn":{"x":1_u32,"z":1_u32},
         "rooms":[{"width":9_u32,"depth":17_u32,"height":9_u32}],
@@ -625,7 +594,7 @@ fn escalator_native_authoring_fits_floor_picks_and_persists_free_length() -> Res
 
 #[test]
 fn spawn_template_scale_and_scripted_motion_survive_reopen() -> Result<(), String> {
-    let fixture = Fixture::new()?;
+    let fixture = gameplay_project()?;
     let mut doc = Document::open(&fixture.0)?;
     let catalog = AssetCatalog::from_json_str(
         r#"{"format_version":2,"assets":[{"id":"mannequin","display_name":"Mannequin","asset_class":"entity","asset_type":"entity","source":"file","model":"shared/mannequin.glb","size":[0.6,1.8,0.4]}]}"#,
@@ -673,7 +642,7 @@ fn spawn_template_scale_and_scripted_motion_survive_reopen() -> Result<(), Strin
 
 #[test]
 fn gameplay_wiring_roundtrip_duplicate_and_invalid_edit_are_atomic() -> Result<(), String> {
-    let fixture = Fixture::new()?;
+    let fixture = gameplay_project()?;
     let mut doc = Document::open(&fixture.0)?;
     let catalog = AssetCatalog::from_json_str(
         r#"{"format_version":2,"assets":[{"id":"core:chair","display_name":"Chair","asset_class":"core","asset_type":"prop","source":"file","model":"shared/chair.glb","size":[0.5,1,0.5],"solid":true}]}"#,

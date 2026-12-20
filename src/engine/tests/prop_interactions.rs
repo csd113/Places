@@ -1,8 +1,7 @@
 use glam::Vec3;
 
-use crate::engine::physics::{
-    BodyMotion, BodySnapshot, ItemWorld, PhysicsDef, PlayerContext, ShapeDef,
-};
+use super::physics_clock::body;
+use crate::engine::physics::{BodyMotion, ItemWorld, PhysicsDef, PlayerContext, ShapeDef};
 
 fn player(active: bool) -> PlayerContext {
     PlayerContext {
@@ -43,14 +42,6 @@ fn spawn(
         0.0,
         1.0,
     )
-}
-
-fn body(world: &ItemWorld, key: u64) -> Result<BodySnapshot, String> {
-    world
-        .snapshots()
-        .into_iter()
-        .find(|body| body.key == key)
-        .ok_or_else(|| format!("missing body {key}"))
 }
 
 // A near-zero positive scale has long gaps between solver ticks. One cube and

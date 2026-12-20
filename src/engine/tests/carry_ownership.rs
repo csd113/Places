@@ -2,6 +2,7 @@
 //! transaction: wrong/repeated handovers cannot release, clone or consume items.
 //! No assets, GPU, map bake or simulation campaign; cost is milliseconds.
 
+use super::physics_clock::standing_player;
 use glam::Vec3;
 
 use crate::engine::collision_index::CollisionIndex;
@@ -221,7 +222,7 @@ fn released_npc_item_keeps_original_reset_pose_and_single_key() -> Result<(), St
 // These few steps need no assets, rendering or map bake.
 #[test]
 fn npc_only_prop_blocks_motion_until_npc_transfer_and_stays_at_release() -> Result<(), String> {
-    use crate::engine::physics::{FIXED_STEP, ItemPose, PlayerContext};
+    use crate::engine::physics::{FIXED_STEP, ItemPose};
     use glam::Quat;
 
     let level = LevelDef::from_json(r#"{"schema":"places-level","format_version":1,"id":"npc_item","name":"NPC item","spawn":{"x":2,"z":0},"rooms":[{"x":-3,"z":-3,"width":6,"depth":6,"height":4}]}"#).map_err(|error| error.to_string())?;
@@ -245,15 +246,7 @@ fn npc_only_prop_blocks_motion_until_npc_transfer_and_stays_at_release() -> Resu
         position: Vec3::new(0.0, 0.3, -1.0),
         rotation: Quat::IDENTITY,
     };
-    let away = PlayerContext {
-        half: crate::engine::collision::PLAYER_RADIUS,
-        eye: Vec3::new(2.0, 1.6, 0.0),
-        feet: Vec3::new(2.0, 0.0, 0.0),
-        height: 1.8,
-        view: Vec3::NEG_Z,
-        yaw: 0.0,
-        active: true,
-    };
+    let away = standing_player(Vec3::new(2.0, 0.0, 0.0), 1.6);
 
     world.spawn_authored(1, &protected, bounds, start.position, 0.0, 1.0)?;
     verify_npc_item_player_contact(&mut world, start.position, away)?;

@@ -3,23 +3,7 @@
 //! Existing codec tests cover file validation; these protect the runtime form.
 use super::{Attribute, PropVertices, Vertex};
 
-fn bits(vertex: Vertex) -> Vec<u32> {
-    let mut values = Vec::with_capacity(22);
-    for channels in [
-        vertex.pos.as_slice(),
-        vertex.color.as_slice(),
-        vertex.caustics_albedo.as_slice(),
-        vertex.uv.as_slice(),
-        vertex.normal.as_slice(),
-        vertex.tangent.as_slice(),
-    ] {
-        values.extend(channels.iter().copied().map(f32::to_bits));
-    }
-    values.push(vertex.handedness.to_bits());
-    values.extend(vertex.lightmap.map(u32::from));
-    values.push(u32::from(vertex.lightmap_page));
-    values
-}
+use crate::engine::tests::vertex_bits;
 
 #[test]
 fn immutable_vertices_keep_every_bit_without_materializing_and_edit_independently()
@@ -37,7 +21,7 @@ fn immutable_vertices_keep_every_bit_without_materializing_and_edit_independentl
             lightmap_page: u8::MAX,
         })
         .collect();
-    let expected: Vec<_> = source.iter().copied().map(bits).collect();
+    let expected: Vec<_> = source.iter().copied().map(vertex_bits).collect();
     let raw_bytes = source
         .capacity()
         .saturating_mul(std::mem::size_of::<Vertex>());
@@ -47,7 +31,7 @@ fn immutable_vertices_keep_every_bit_without_materializing_and_edit_independentl
         "fixture must exercise compact immutable ownership"
     );
     assert_eq!(
-        packed.iter().map(bits).collect::<Vec<_>>(),
+        packed.iter().map(vertex_bits).collect::<Vec<_>>(),
         expected,
         "all float bits, signed zero, HDR, alpha, frame and atlas fields must survive"
     );
@@ -71,7 +55,7 @@ fn immutable_vertices_keep_every_bit_without_materializing_and_edit_independentl
         "editing a clone must detach its immutable ownership"
     );
     assert_eq!(
-        packed.iter().map(bits).collect::<Vec<_>>(),
+        packed.iter().map(vertex_bits).collect::<Vec<_>>(),
         expected,
         "editing must preserve the original shared vertices"
     );

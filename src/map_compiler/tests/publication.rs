@@ -1,12 +1,9 @@
 //! Data-loss regressions use only tiny editable files and ZIP entries. They
 //! exercise the final guard after encoding without assets, a bake or a GPU.
 use super::super::publication::Guard;
+use super::Fixture;
 use crate::engine::package::archive::{self, PendingEntry};
 use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 // The four implicit pipeline routes need every cabinet part recorded even
 // in an open room where conduits do not render. Decode only the six tiny GLBs.
@@ -45,21 +42,6 @@ fn electrical_panel_export_records_every_rig_dependency() -> Result<(), String> 
     Ok(())
 }
 
-struct Fixture(PathBuf);
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _cleanup = fs::remove_dir_all(&self.0);
-    }
-}
-fn fixture() -> Result<Fixture, String> {
-    let root = Fixture(std::env::temp_dir().join(format!(
-        "places-publication-{}-{}",
-        std::process::id(),
-        SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    )));
-    fs::create_dir(&root.0).map_err(|e| e.to_string())?;
-    Ok(root)
-}
 fn entries() -> Vec<PendingEntry> {
     vec![PendingEntry {
         name: "manifest.json".into(),
@@ -70,7 +52,7 @@ fn entries() -> Vec<PendingEntry> {
 #[test]
 fn build_guard_rejects_aliases_and_preserves_concurrent_work_and_cancellation() -> Result<(), String>
 {
-    let root = fixture()?;
+    let root = Fixture::new()?;
     let source = root.0.join("editable.placesmap");
     let out = root.0.join("out.placesmap");
     fs::write(&source, b"original source").map_err(|e| e.to_string())?;
@@ -182,7 +164,7 @@ fn spooled_project(root: &std::path::Path) -> Result<Vec<archive::SpoolEntry>, S
 #[test]
 fn asset_drift_preserves_the_previous_archive_after_encoding() -> Result<(), String> {
     use super::super::{AssetInputs, collect_dependencies};
-    let root = fixture()?;
+    let root = Fixture::new()?;
     let level = asset_fixture(&root.0)?;
     let source = root.0.join("editable.json");
     let out = root.0.join("out.placesmap");
@@ -249,7 +231,7 @@ fn door_model_captured_before_dependency_collection_stays_bound_to_validation() 
     use crate::engine::assets::read_asset_bytes;
     use crate::engine::package::DependencyKind;
 
-    let root = fixture()?;
+    let root = Fixture::new()?;
     drop(asset_fixture(&root.0)?);
     let assets = AssetInputs::read(&root.0)?;
     let name = "door.glb";
@@ -293,7 +275,7 @@ fn captured_catalog_drives_lighting_and_probe_reuse_independently() -> Result<()
         AssetInputs, BuildInputs, LightmapQuality, collect_dependencies, fingerprint,
         fingerprint_with_build_inputs, lighting_stage_fingerprint, probe_inputs_match, probes,
     };
-    let root = fixture()?;
+    let root = Fixture::new()?;
     let level = asset_fixture(&root.0)?;
     let original = AssetInputs::read(&root.0)?;
     // Rebind the disc to equal bytes before computing either key. The old
@@ -406,7 +388,7 @@ fn implicit_renderer_catalog_roots_follow_the_captured_bindings() -> Result<(), 
         package::{catalog_inputs::CatalogInputs, dependencies},
     };
 
-    let root = fixture()?;
+    let root = Fixture::new()?;
     let mut level = asset_fixture(&root.0)?;
     let mut unused = level.clone();
     unused.global_illuminators.clear();

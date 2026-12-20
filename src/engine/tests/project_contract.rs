@@ -179,18 +179,9 @@ fn malformed_or_unsupported_contracts_fail_before_use() -> Result<(), String> {
     Ok(())
 }
 
-struct Fixture(PathBuf);
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _cleanup = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn project_selection_and_paths_stay_inside_the_folder() -> Result<(), String> {
-    let root = std::env::temp_dir().join(format!("places-project-contract-{}", std::process::id()));
-    std::fs::create_dir(&root).map_err(|error| error.to_string())?;
-    let fixture = Fixture(root);
+    let fixture = super::Scratch::new()?;
     for directory in ["levels", "output"] {
         std::fs::create_dir(fixture.0.join(directory)).map_err(|error| error.to_string())?;
     }

@@ -9,27 +9,13 @@ use crate::engine::{
 };
 use std::{
     collections::HashMap,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
-    },
+    sync::{Arc, atomic::AtomicBool},
 };
-static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-struct Fixture(std::path::PathBuf);
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.0);
-    }
-}
 
-fn fixture() -> Result<Fixture, String> {
-    let root = std::env::temp_dir().join(format!(
-        "places-occlusion-retry-{}-{}",
-        std::process::id(),
-        SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir(&root).map_err(|error| error.to_string())?;
-    let fixture = Fixture(root);
+use crate::engine::tests::Scratch;
+
+fn fixture() -> Result<Scratch, String> {
+    let fixture = Scratch::new()?;
     let source = serde_json::json!({"asset":{"version":"2.0"},"buffers":[{"byteLength":66_u32}],"bufferViews":[{"buffer":0_u32,"byteOffset":0_u32,"byteLength":36_u32},{"buffer":0_u32,"byteOffset":36_u32,"byteLength":24_u32},{"buffer":0_u32,"byteOffset":60_u32,"byteLength":6_u32}],"accessors":[{"bufferView":0_u32,"componentType":5126_u32,"count":3_u32,"type":"VEC3"},{"bufferView":1_u32,"componentType":5126_u32,"count":3_u32,"type":"VEC2"},{"bufferView":2_u32,"componentType":5123_u32,"count":3_u32,"type":"SCALAR"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0_u32,"TEXCOORD_0":1_u32},"indices":2_u32}]}],"nodes":[{"mesh":0_u32}],"scenes":[{"nodes":[0_u32]}],"scene":0_u32});
     let mut json = serde_json::to_vec(&source).map_err(|error| error.to_string())?;
     while !json.len().is_multiple_of(4) {
