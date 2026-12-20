@@ -1,6 +1,6 @@
-//! The staged install's existing bounded mip batch, polled instead of joined
-//! on the UI thread. One batch process-wide may prepare at a time, including
-//! cancelled owners; at most eight fitted world chains (about 43 MiB).
+//! The UI polls one process-wide mip preparation slot. Cancelled owners
+//! keep it until they stop. A batch of eight 1024² world chains or two
+//! overlapping single 2048² chains use at most about 43 MiB of fitted pixels.
 use super::{
     CacheOutcome, GpuTexture, PreparedTexture, RawImage, TextureCache, TextureKey, TextureOrigin,
     TextureUpload,

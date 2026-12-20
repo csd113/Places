@@ -46,6 +46,9 @@ up to four images and 64 MiB of decoded RGBA8, subject to the existing memory
 and worker limits. Larger images use the ordinary checked decoder individually.
 Shared GLB atlases reuse decoded pixels by encoded SHA-256. The loader applies
 results in model order and the renderer retains ownership of GPU uploads.
+Movable props use the same batches before rigid bounds are resolved. Body
+insertion and validation still follow authored order.
+
 When graphics settings rebuild a live world, the renderer prepares the
 textures for its current players and other runtime characters at the new
 quality too. If a character joins, leaves or changes its texture after
@@ -88,7 +91,11 @@ The package reader returns tokens such as:
 - prepared mesh, prop, lighting, lightmap, probe and navigation records under
   [`src/engine/package/`](../src/engine/package/).
 
-No player-time bake happens here. Prepared records are decoded and installed.
+No player-time bake happens here. The [compact lightmap reader](../src/engine/package/compact_lightmaps.rs)
+checks the framing and compares encoded bytes before sharing equal page pairs.
+Workers expand unique pairs directly into their final planes in batches of up
+to four pairs and 64 MiB of output. Larger pairs are admitted individually.
+Logical pages keep their original order.
 
 ## Runtime systems
 
@@ -229,6 +236,16 @@ the incoming build, assets, geometry and texture plan and borrows the renderer
 exclusively. Calling `install_precompiled` consumes it, so another device,
 quality setting or load cannot reuse the plan. Staging still accounts for
 retiring resources and dynamic geometry before the new world can replace the old one.
+
+During staged installation, workers [filter large colour levels](../src/engine/materials/color.rs)
+in parallel rows. Each level completes before the next mip uses it. While a
+single large surface or auxiliary texture uploads in strips, the renderer can
+prepare one more chain within the existing staging limit. A prop geometry
+submission groups up to four slices within 2 MiB and checks the deadline
+between slices. The lightmap upload reuses one page-pair buffer between
+GPU fences for aligned multi-pair atlases and releases it before geometry.
+The player still waits for the full texture plan, lightmaps, geometry and
+outstanding GPU writes before the world becomes playable.
 
 The game, editor viewport and headless compiler reflection capture use Vulkan
 on Windows and Linux and Metal on macOS. Windows presents through native Vulkan.
