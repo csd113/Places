@@ -207,7 +207,7 @@ pub fn solver_fingerprint() -> u64 {
 }
 
 /// Current pre-release solver revision; superseded layouts require recompilation.
-pub const SOLVER_REVISION: u64 = 19;
+pub const SOLVER_REVISION: u64 = 20;
 
 /// Largest worker count the solver will start.
 pub const MAX_TRANSPORT_WORKERS: usize = 12;
@@ -1606,7 +1606,7 @@ pub fn receiver_targets(
             let original = room.map_or([0.0; 3], |room_index| {
                 target(room_index, origin[0], origin[2])
             });
-            let floor_target = floor_join.cap(point, target, original);
+            let floor_target = floor_join.cap(lighting, room, point, origin, target, original);
             out.push(wall_join.cap(lighting, room, point, origin, target, floor_target));
         });
     }
