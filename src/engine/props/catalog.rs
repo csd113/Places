@@ -43,6 +43,14 @@ pub struct PropCatalog {
 }
 
 impl PropCatalog {
+    pub(crate) fn from_installed_catalog(
+        path: &Path,
+        catalog: crate::engine::assets::AssetCatalog,
+    ) -> Option<Self> {
+        crate::engine::assets::AssetCatalog::with_gameplay_at(path, Ok(catalog))
+            .map(|assets| Self { assets })
+    }
+
     /// Empty catalog; every lookup falls back.
     #[must_use]
     pub fn builtin() -> Self {

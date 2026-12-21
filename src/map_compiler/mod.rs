@@ -87,6 +87,7 @@ use crate::engine::package::manifest::{
 };
 use crate::engine::package::mesh::write_mesh;
 use crate::engine::package::props::{PropsEncodingStats, write_props_with_stats};
+use crate::engine::package::world::{self, read_manifest};
 use crate::engine::package::{FORMAT_VERSION, PACKAGE_EXTENSION};
 use crate::engine::quality::LightmapQuality;
 use crate::engine::quality::{QualityLevel, ReflectionQuality};
@@ -1433,7 +1434,7 @@ pub fn validate(path: &Path) -> Result<ValidationReport, String> {
                     dependency.sha256
                 )
             }));
-            let report = validate_reader(path, selected)?;
+            let report = validate_reader(path, selected, &manifest)?;
             if let Some(aggregate) = &mut combined {
                 aggregate.dependencies_intact &= report.dependencies_intact;
                 aggregate.warnings.extend(report.warnings);
@@ -1453,32 +1454,32 @@ pub fn validate(path: &Path) -> Result<ValidationReport, String> {
         report.dependencies = identities.len();
         return Ok(report);
     }
-    validate_reader(path, open_package(path)?)
+    let mut reader = open_package(path)?;
+    let manifest = read_manifest(&mut reader)?;
+    validate_reader(path, reader, &manifest)
 }
 
 fn validate_reader(
     path: &Path,
     mut reader: crate::engine::package::PackageReader<std::fs::File>,
+    manifest: &Manifest,
 ) -> Result<ValidationReport, String> {
-    let manifest = read_manifest(&mut reader)?;
     let mut warnings = Vec::new();
-    let mut bytes = 0_u64;
-    for entry in &manifest.entries {
-        let data = read_declared_entry(&mut reader, &manifest, entry)?;
-        bytes = bytes.saturating_add(u64::try_from(data.len()).unwrap_or(u64::MAX));
-        if entry.name == "semantics.json" {
-            let semantics = std::str::from_utf8(&data)
-                .map_err(|error| format!("semantics.json is not valid UTF-8: {error}"))?;
-            let level = LevelDef::from_json(semantics)
-                .map_err(|error| format!("semantics.json is not valid: {error}"))?;
-            crate::engine::package::world::validate_semantics(&reader, &manifest, &level)?;
-        }
-    }
-
+    let level = world::read_semantic_level(&mut reader, manifest)?;
+    world::validate_semantics(&reader, manifest, &level)?;
+    drop(level);
     for variant in &manifest.variants {
-        validate_variant(&mut reader, variant)?;
+        world::prepared::inspect(&mut reader, manifest, variant).map_err(|error| {
+            format!(
+                "package '{}' variant '{}': {error}",
+                manifest.id, variant.lightmap_quality
+            )
+        })?;
     }
-    check_dependencies(&manifest, &mut warnings);
+    let mut checked = prepared_records(manifest);
+    let _inserted = checked.insert("semantics.json");
+    let bytes = verify_remaining_entries(&mut reader, manifest, &checked)?;
+    check_dependencies(manifest, &mut warnings);
     Ok(ValidationReport {
         package: path.display().to_string(),
         id: manifest.id.clone(),
@@ -1950,15 +1951,6 @@ fn open_package(
     crate::engine::package::PackageReader::new(file).map_err(|error| error.to_string())
 }
 
-fn read_manifest<R: std::io::Read + std::io::Seek>(
-    reader: &mut crate::engine::package::PackageReader<R>,
-) -> Result<Manifest, String> {
-    crate::engine::package::project::select(reader, None)?;
-    let bytes = reader.read_entry("manifest.json", crate::engine::package::MAX_MANIFEST_BYTES)?;
-    let names = reader.names().to_vec();
-    Manifest::from_json(&bytes, &names)
-}
-
 /// Reads one declared entry and verifies both its manifest hash and, for a
 /// content-addressed blob, the hash embedded in its name.
 fn read_declared_entry<R: std::io::Read + std::io::Seek>(
@@ -1987,117 +1979,6 @@ fn check_declared_hash(entry: &PackageEntry, actual: &str) -> Result<(), String>
                 entry.name
             ));
         }
-    }
-    Ok(())
-}
-
-fn validate_variant<R: std::io::Read + std::io::Seek>(
-    reader: &mut crate::engine::package::PackageReader<R>,
-    variant: &Variant,
-) -> Result<(), String> {
-    let mesh_bytes = reader.read_blob(
-        &variant.entries.mesh,
-        crate::engine::package::MAX_BINARY_BYTES,
-    )?;
-    drop(crate::engine::package::mesh::read_mesh(&mesh_bytes)?);
-    drop(mesh_bytes);
-    let props_bytes =
-        crate::engine::package::shared_props::read_record(reader, &variant.entries.props)?;
-    let main_models: std::collections::BTreeSet<String> =
-        crate::engine::package::props::read_props(&props_bytes)?
-            .into_iter()
-            .map(|batch| batch.model)
-            .collect();
-    drop(props_bytes);
-    let lighting_bytes = reader.read_blob(
-        &variant.entries.lighting,
-        crate::engine::package::MAX_LIGHTING_BYTES,
-    )?;
-    let lighting = crate::engine::package::lighting::read_lighting(&lighting_bytes)?;
-    drop(lighting_bytes);
-    validate_static_light_off(reader, variant, &lighting, &main_models)?;
-    let collision_bytes = reader.read_blob(
-        &variant.entries.collision,
-        crate::engine::package::MAX_COLLISION_BYTES,
-    )?;
-    drop(crate::engine::package::collision::read_collision(
-        &collision_bytes,
-    )?);
-    drop(collision_bytes);
-    let navigation_bytes = reader.read_blob(
-        &variant.entries.navigation,
-        crate::engine::package::MAX_NAVIGATION_BYTES,
-    )?;
-    drop(crate::engine::package::navigation::read_navigation(
-        &navigation_bytes,
-    )?);
-    drop(navigation_bytes);
-    if let (Some(pages), Some(meta)) = (&variant.entries.lightmaps, &variant.entries.lightmaps_meta)
-    {
-        let page_bytes =
-            reader.read_blob(pages, crate::engine::package::MAX_LIGHTMAP_ATLAS_BYTES)?;
-        let meta_bytes =
-            reader.read_entry(meta, crate::engine::package::MAX_LIGHTMAP_METADATA_BYTES)?;
-        let _ = crate::engine::package::lightmaps::read_lightmaps_owned(&meta_bytes, page_bytes)?;
-    }
-    if let Some(irradiance) = &variant.entries.irradiance {
-        let bytes = reader.read_blob(irradiance, crate::engine::package::MAX_ENTRY_BYTES)?;
-        let field = crate::engine::lighting::probes::ProbeField::read(&bytes)?;
-        crate::engine::package::world::validate_probe_references(
-            &field,
-            lighting.rooms().len(),
-            lighting.lights().len(),
-        )?;
-    }
-    for probe in &variant.entries.probes {
-        drop(crate::engine::package::world::read_probe_positions(
-            reader, probe,
-        )?);
-        for cubemap in &probe.cubemaps {
-            progress::check_cancelled()?;
-            let cube_bytes = reader.read_blob(cubemap, crate::engine::package::MAX_ENTRY_BYTES)?;
-            let image = crate::engine::package::world::read_probe_image(&cube_bytes)?;
-            if image.faces != 6
-                || image.layers != 0
-                || image.edge != probe.face_edge
-                || u32::try_from(image.levels.len()).unwrap_or(u32::MAX) != probe.levels
-            {
-                return Err(format!(
-                    "probe cubemap '{cubemap}' does not match its declared shape"
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Optional states obey the same structural/runtime checks as primary records.
-fn validate_static_light_off<R: std::io::Read + std::io::Seek>(
-    reader: &mut crate::engine::package::PackageReader<R>,
-    variant: &Variant,
-    lighting: &crate::engine::lighting::LevelLighting,
-    main_models: &std::collections::BTreeSet<String>,
-) -> Result<(), String> {
-    let Some(state) = &variant.entries.static_light_off else {
-        return Ok(());
-    };
-    if state
-        .fixtures
-        .iter()
-        .any(|fixture| lighting.fixture_light_index(*fixture).is_none())
-    {
-        return Err("static light state references a missing fixture".to_string());
-    }
-    let mesh_bytes = reader.read_blob(&state.mesh, crate::engine::package::MAX_BINARY_BYTES)?;
-    drop(crate::engine::package::mesh::read_mesh(&mesh_bytes)?);
-    drop(mesh_bytes);
-    let props_bytes = crate::engine::package::shared_props::read_record(reader, &state.props)?;
-    let props = crate::engine::package::props::read_props(&props_bytes)?;
-    if props
-        .iter()
-        .any(|batch| !main_models.contains(&batch.model))
-    {
-        return Err("static light state references an unexpected model".to_string());
     }
     Ok(())
 }
@@ -3509,53 +3390,41 @@ fn reuse_prepared_lighting(
     }
     let mut reader = open_package(out)?;
     crate::engine::package::project::select(&mut reader, Some(&level.id))?;
-    let names = reader.names().to_vec();
-    let manifest_bytes =
-        reader.read_entry("manifest.json", crate::engine::package::MAX_MANIFEST_BYTES)?;
-    let mut manifest = Manifest::from_json(&manifest_bytes, &names)?;
-    let previous_inputs = read_build_inputs(out, &manifest)?;
+    let manifest = read_manifest(&mut reader)?;
+    let previous_inputs = read_build_inputs_from(&mut reader, &manifest)?;
     if !preparation_inputs_match(&previous_inputs, expected_inputs) {
         return Err("compiler preparation provenance or capture mode changed".into());
     }
     if manifest.lighting_fingerprint.as_deref() != Some(lighting_fingerprint) {
         return Err("prepared geometry, illumination, assets or tool identity changed".to_string());
     }
-    manifest.variants.retain(|variant| {
-        requested
+    let mut variants = Vec::new();
+    for variant in &manifest.variants {
+        progress::check_cancelled()?;
+        if requested
             .iter()
             .any(|quality| quality.name() == variant.lightmap_quality)
             && (variant.lightmap_quality == LightmapQuality::Off.name()
                 || previous_inputs.full_bake_backend == expected_inputs.full_bake_backend)
             && probe_inputs_match(&previous_inputs, expected_inputs, &variant.entries.probes)
-            && crate::engine::package::world::validate_cached_lighting(&mut reader, variant).is_ok()
-    });
-    if manifest.variants.is_empty() {
+            && world::validate_cached_lighting(&mut reader, &manifest, variant).is_ok()
+        {
+            variants.push(variant.clone());
+        }
+        progress::check_cancelled()?;
+    }
+    if variants.is_empty() {
         return Err("no requested quality is available in the verified prepared stage".into());
     }
     let mut needed = BTreeSet::new();
     let mut shared_names = Vec::new();
-    for variant in &manifest.variants {
+    for variant in &variants {
         let entries = &variant.entries;
-        if entries.static_light_off.is_some() {
-            let lighting = crate::engine::package::lighting::read_lighting(&reader.read_blob(
-                &entries.lighting,
-                crate::engine::package::MAX_LIGHTING_BYTES,
-            )?)?;
-            let props = crate::engine::package::props::read_props(
-                &crate::engine::package::shared_props::read_record(&mut reader, &entries.props)?,
-            )?;
-            let models = props.into_iter().map(|batch| batch.model).collect();
-            validate_static_light_off(&mut reader, variant, &lighting, &models)?;
-        }
-        needed.extend([
-            entries.mesh.as_str(),
-            entries.props.as_str(),
-            entries.lighting.as_str(),
-            entries.collision.as_str(),
-        ]);
-        if let Some(state) = &entries.static_light_off {
-            needed.extend([state.mesh.as_str(), state.props.as_str()]);
-        }
+        entries.visit_records(|name, role| {
+            if role != "navigation" {
+                let _inserted = needed.insert(name);
+            }
+        });
         for props in std::iter::once(entries.props.as_str()).chain(
             entries
                 .static_light_off
@@ -3569,13 +3438,6 @@ fn reuse_prepared_lighting(
                     shared_names.push(segment.blob_name());
                 }
             }
-        }
-        needed.extend(entries.lightmaps.as_deref());
-        needed.extend(entries.lightmaps_meta.as_deref());
-        needed.extend(entries.irradiance.as_deref());
-        for probe in &entries.probes {
-            let _new_entry = needed.insert(probe.positions.as_str());
-            needed.extend(probe.cubemaps.iter().map(String::as_str));
         }
     }
     needed.extend(shared_names.iter().map(String::as_str));
@@ -3594,7 +3456,6 @@ fn reuse_prepared_lighting(
     if needed.iter().any(|name| !blobs.contains_key(*name)) {
         return Err("previous package has a missing prepared record".to_string());
     }
-    let mut variants = manifest.variants;
     refresh_reused_atlas_keys(level, &mut variants, &mut blobs)
         .ok_or_else(|| "previous lightmap metadata could not be refreshed".to_string())?;
     warnings.push(format!(
@@ -3934,14 +3795,14 @@ fn dependency_differences(
 fn verify_declared_entries(path: &Path, manifest: &Manifest) -> Result<(), String> {
     let mut reader = open_package(path)?;
     crate::engine::package::project::select(&mut reader, Some(&manifest.id))?;
-    verify_entry_hashes(&mut reader, manifest)
+    verify_remaining_entries(&mut reader, manifest, &BTreeSet::new()).map(drop)
 }
 
 fn verify_prepared_entries(path: &Path, manifest: &Manifest) -> Result<(), String> {
     let mut reader = open_package(path)?;
     crate::engine::package::project::select(&mut reader, Some(&manifest.id))?;
     check_cached_lighting(&mut reader, manifest)?;
-    verify_entry_hashes(&mut reader, manifest)
+    verify_non_variant_entries(&mut reader, manifest)
 }
 
 fn check_cached_lighting<R: std::io::Read + std::io::Seek>(
@@ -3949,27 +3810,66 @@ fn check_cached_lighting<R: std::io::Read + std::io::Seek>(
     manifest: &Manifest,
 ) -> Result<(), String> {
     for variant in &manifest.variants {
-        crate::engine::package::world::validate_cached_lighting(reader, variant).map_err(
-            |error| {
-                format!(
-                    "package '{}' variant '{}': {error}",
-                    manifest.id, variant.lightmap_quality
-                )
-            },
-        )?;
+        world::validate_cached_lighting(reader, manifest, variant).map_err(|error| {
+            format!(
+                "package '{}' variant '{}': {error}",
+                manifest.id, variant.lightmap_quality
+            )
+        })?;
     }
     Ok(())
 }
 
-fn verify_entry_hashes<R: std::io::Read + std::io::Seek>(
+fn prepared_records(manifest: &Manifest) -> BTreeSet<&str> {
+    let mut checked = BTreeSet::new();
+    for variant in &manifest.variants {
+        variant.entries.visit_records(|name, _| {
+            let _inserted = checked.insert(name);
+        });
+    }
+    checked
+}
+
+/// The prepared reader has already verified every direct variant record.
+fn verify_non_variant_entries<R: std::io::Read + std::io::Seek>(
     reader: &mut crate::engine::package::PackageReader<R>,
     manifest: &Manifest,
 ) -> Result<(), String> {
+    verify_remaining_entries(reader, manifest, &prepared_records(manifest)).map(drop)
+}
+
+/// Enforce every alias's tightest bound. Stream the other declared hashes,
+/// including shared segments and unused records, without retaining their bytes.
+fn verify_remaining_entries<R: std::io::Read + std::io::Seek>(
+    reader: &mut crate::engine::package::PackageReader<R>,
+    manifest: &Manifest,
+    checked: &BTreeSet<&str>,
+) -> Result<u64, String> {
+    let mut bytes = 0_u64;
     for entry in &manifest.entries {
-        drop(read_declared_entry(reader, manifest, entry)?);
+        progress::check_cancelled()?;
+        let limit = manifest.entry_read_limit(entry);
+        if entry.bytes > limit || reader.entry_size(&entry.name)? != entry.bytes {
+            return Err(format!(
+                "package entry '{}' has an invalid declared size {} (limit {limit})",
+                entry.name, entry.bytes
+            ));
+        }
+        if !checked.contains(entry.name.as_str()) {
+            let (_, digest) = reader.copy_entry_to(
+                &entry.name,
+                limit,
+                &mut std::io::sink(),
+                &progress::check_cancelled,
+            )?;
+            check_declared_hash(entry, &digest)?;
+        }
+        bytes = bytes.saturating_add(entry.bytes);
     }
-    Ok(())
+    Ok(bytes)
 }
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::prepared_package;

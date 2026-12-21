@@ -77,6 +77,7 @@ pub use pack::{PackMaterialDef, PackMaterials, parse_materials_json};
 pub use reflection::{
     DEFAULT_REFLECTION_STRENGTH, MAX_REFLECTION_STRENGTH, MaterialReflection, ReflectionMode,
 };
+pub(crate) use resolve::resolve_prop_materials;
 pub use resolve::{
     MaterialTable, ResolvedMaterial, ResolvedTexture, TextureOrigin, check_texture_budget,
     check_texture_bytes, referenced_material_ids, resolve_materials,

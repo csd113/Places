@@ -287,6 +287,22 @@ valid, but `verify --require-current` reports the difference. The runtime
 refuses unsupported package formats, capabilities and hashes regardless of a
 matching fingerprint.
 
+### Prepared record validation
+
+`validate`, currentness checks and prepared reuse use the
+[Engine CPU reader](ENGINE.md#prepared-package-records) for each relevant
+variant. It checks the same primary and switchable records as Play without
+installing a world or opening a graphics device. A claim of no charts fails
+if either mesh or prop vertices reference an atlas. The compiler also
+verifies declared records outside the selected variant.
+
+`inspect` reports the manifest or project index. A structurally sound
+package can record a failed bake and pass `validate`. The failed variant
+cannot count as current, be reused or enter Play. Missing or changed
+installed dependencies produce validation warnings and block Play.
+The writer declares payload capabilities such as shared prop streams and
+switchable geometry in addition to the level's semantic requirements.
+
 ### Project verification
 
 `verify-project` and `export-project` compare the same bounded capture with

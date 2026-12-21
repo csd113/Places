@@ -127,8 +127,10 @@ lighting fingerprints, capabilities, content dependencies, archive entries and
 quality variants. The lighting fingerprint covers the
 [wall light source offsets](MAP_COMPILER.md#what-a-build-does) and the solver
 revision for [wall lighting across room boundaries](ENGINE.md#wall-lighting-across-room-boundaries).
-The runtime decoder lives in
-[`src/engine/package/world.rs`](../src/engine/package/world.rs).
+Engine owns the [bounded CPU readers](ENGINE.md#prepared-package-records)
+for prepared records. [Compiler validation and reuse](MAP_COMPILER.md#prepared-record-validation)
+and [Play](GAME.md#choosing-and-loading-a-place) share these checks. Only
+Play attaches runtime assets and submits a world for GPU installation.
 
 A complete project export is described by
 [`ProjectPackage`](../src/engine/package/project.rs). It adds a `project.json`

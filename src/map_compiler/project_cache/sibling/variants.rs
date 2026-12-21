@@ -3,9 +3,8 @@ use std::fs::File;
 
 use crate::engine::level::LevelDef;
 use crate::engine::lighting::LevelLighting;
-use crate::engine::materials::MaterialTable;
 use crate::engine::package::manifest::{Manifest, Variant};
-use crate::engine::package::{self, PackageReader, world};
+use crate::engine::package::{PackageReader, world};
 use crate::engine::quality::LightmapQuality;
 use crate::engine::render::{self, MaterialRenderState};
 use crate::map_compiler::{self as compiler, AssetInputs, BuildRequest, progress};
@@ -31,20 +30,36 @@ pub(super) fn verify(
         };
     for (variant, quality) in manifest.variants.iter().zip(&request.variants) {
         progress::check_cancelled()?;
-        world::validate_cached_lighting(reader, variant)?;
+        world::validate_playable_lighting(variant)?;
         let static_fixtures = if quality.is_off() {
             fixture_indices.as_slice()
         } else {
             &[]
         };
         verify_static_off(variant, static_fixtures)?;
-        verify_irradiance(reader, variant, *quality, warnings)?;
-        verify_captures(
+        verify_irradiance(variant, *quality)?;
+        let (points, recorded) = world::prepared::inspect_with(
             reader,
+            manifest,
             variant,
-            materials.as_ref().filter(|_| !quality.is_off()),
+            |mesh| {
+                materials
+                    .as_ref()
+                    .filter(|_| !quality.is_off())
+                    .map_or_else(Vec::new, |table| {
+                        render::routing_from_mesh(
+                            mesh,
+                            &MaterialRenderState::from_table(table).reflections,
+                            table.entries().len(),
+                        )
+                        .probe_points
+                    })
+            },
+            |field, rooms| {
+                compiler::probes::append_coverage_warnings(field, rooms, quality.name(), warnings);
+            },
         )?;
-        compiler::validate_variant(reader, variant)?;
+        verify_captures(variant, &points, &recorded)?;
     }
     Ok(())
 }
@@ -60,12 +75,7 @@ fn verify_static_off(variant: &Variant, expected: &[usize]) -> Result<(), String
     }
 }
 
-fn verify_irradiance(
-    reader: &mut PackageReader<File>,
-    variant: &Variant,
-    quality: LightmapQuality,
-    warnings: &mut Vec<String>,
-) -> Result<(), String> {
+fn verify_irradiance(variant: &Variant, quality: LightmapQuality) -> Result<(), String> {
     let atlas_expected = !quality.is_off() && variant.lightmap_failure.is_none();
     if variant.entries.lightmaps.is_some() != atlas_expected
         || variant.entries.irradiance.is_some() != atlas_expected
@@ -75,41 +85,14 @@ fn verify_irradiance(
             quality.name()
         ));
     }
-    if let Some(name) = &variant.entries.irradiance {
-        let lighting = package::lighting::read_lighting(
-            &reader.read_blob(&variant.entries.lighting, package::MAX_LIGHTING_BYTES)?,
-        )?;
-        let field = crate::engine::lighting::probes::ProbeField::read(
-            &reader.read_blob(name, package::MAX_ENTRY_BYTES)?,
-        )?;
-        compiler::probes::append_coverage_warnings(
-            &field,
-            lighting.rooms().len(),
-            quality.name(),
-            warnings,
-        );
-    }
     Ok(())
 }
 
 fn verify_captures(
-    reader: &mut PackageReader<File>,
     variant: &Variant,
-    capture_materials: Option<&MaterialTable>,
+    points: &[[f32; 3]],
+    positions: &[world::ProbePositions],
 ) -> Result<(), String> {
-    let points = if let Some(materials) = capture_materials {
-        let mesh = package::mesh::read_mesh(
-            &reader.read_blob(&variant.entries.mesh, package::MAX_BINARY_BYTES)?,
-        )?;
-        render::routing_from_mesh(
-            &mesh,
-            &MaterialRenderState::from_table(materials).reflections,
-            materials.entries().len(),
-        )
-        .probe_points
-    } else {
-        Vec::new()
-    };
     let expected_edges = if points.is_empty() {
         &[][..]
     } else {
@@ -127,10 +110,9 @@ fn verify_captures(
             variant.lightmap_quality
         ));
     }
-    for payload in &variant.entries.probes {
-        let recorded = world::read_probe_positions(reader, payload)?;
+    for recorded in positions {
         if recorded.points != points
-            || recorded.levels != render::ProbeFaceReadback::packaged_mip_levels(payload.face_edge)
+            || recorded.levels != render::ProbeFaceReadback::packaged_mip_levels(recorded.face_edge)
         {
             return Err("Reflection capture positions or mip count changed".into());
         }

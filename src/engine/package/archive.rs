@@ -253,6 +253,10 @@ impl<R: Read + Seek> PackageReader<R> {
     /// # Errors
     /// Returns an error when the input is malformed, out of bounds or unsupported.
     pub fn read_entry(&mut self, name: &str, limit: u64) -> Result<Vec<u8>, String> {
+        #[cfg(test)]
+        if let Some(budget) = crate::engine::resources::current() {
+            budget.reads.entry(name);
+        }
         let timing = self.read_trace.as_ref().map(read_trace::Counters::start);
         let actual = self
             .view

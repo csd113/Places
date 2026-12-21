@@ -131,11 +131,29 @@ the lenses from orange to blue.
 the bundled asset folder and the writable user levels folder. Discovery,
 importing and loading are separate steps.
 
-[`engine::package::world::open`](../src/engine/package/world.rs) reads a package
-in order: manifest, `semantics.json`, semantic checks, dependency checks, then
-the selected quality variant. The package manifest tells the reader every entry
-it may read and the hash and size of each one. A package that names an unknown
-capability or fails a hash is rejected rather than partially loaded.
+[`world::open`](../src/engine/package/world.rs) checks the manifest, reads
+`semantics.json` through the bounded level parser and validates capabilities,
+catalog provenance and installed dependencies. For Play, a
+`PackageRevision` binds the checked level and catalog to one request. The
+variant worker verifies the file identity and selected manifest again on
+reopen before synchronizing the asset cache.
+
+### Prepared package records
+
+The [CPU reader](../src/engine/package/world/prepared.rs) serves Play,
+compiler validation, currentness checks and prepared reuse. It verifies
+bounded, hashed records and reconstructs shared prop streams. Both the
+primary geometry and the optional `static_light_off` state check for
+cancellation and reserve twice each encoded mesh or reconstructed prop
+record's byte count before parsing. The alternate state must reference
+existing fixtures and models from the primary state.
+
+A chartless variant has no atlas pair and no mesh or prop vertex sampling
+an atlas. A recorded bake error remains available for inspection and
+prevents Play and reuse. The reader also checks collision, navigation,
+lightmaps, irradiance references and reflection captures. Tools can consume
+the mesh before reading props and retain only model names and probe
+positions for cross-record checks. Play keeps the decoded data for installation.
 
 The package reader returns tokens such as:
 

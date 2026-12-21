@@ -17,24 +17,22 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::engine::assets::AssetCatalog;
 use crate::engine::level::LevelDef;
 use crate::engine::lighting::LevelLighting;
 use crate::engine::lighting::lightmap::LevelLightmaps;
+use crate::engine::loader::PropCatalog;
 use crate::engine::materials::MaterialTable;
-use crate::engine::package::collision::{CompiledCollision, read_collision};
+use crate::engine::package::collision::CompiledCollision;
 use crate::engine::package::ktx2::{self, Ktx2Rgba16f};
-use crate::engine::package::lighting::read_lighting;
-use crate::engine::package::lightmaps::read_lightmaps_owned;
 use crate::engine::package::manifest::{Manifest, ProbePayload, Variant};
-use crate::engine::package::mesh::read_mesh;
-use crate::engine::package::props::read_props_compact as read_props;
 use crate::engine::package::{
-    MAX_BINARY_BYTES, MAX_COLLISION_BYTES, MAX_ENTRY_BYTES, MAX_LIGHTING_BYTES,
-    MAX_LIGHTMAP_ATLAS_BYTES, MAX_LIGHTMAP_METADATA_BYTES, MAX_MATERIALS_BYTES,
-    MAX_NAVIGATION_BYTES, MAX_SEMANTICS_BYTES, PackageReader,
+    MAX_ENTRY_BYTES, MAX_MATERIALS_BYTES, MAX_SEMANTICS_BYTES, PackageReader,
 };
 use crate::engine::quality::LightmapQuality;
 use crate::engine::render::{LevelMesh, PropMeshBatch};
+
+pub(crate) mod prepared;
 
 #[cfg(windows)]
 pub(super) mod windows_identity;
@@ -59,6 +57,14 @@ pub struct OpenedPackage {
     pub manifest: Manifest,
     /// Validated, authoring-prepared level semantics.
     pub level: LevelDef,
+}
+
+/// The admitted member and its installed catalog live only for this request.
+/// Both CPU workers borrow this pair while the archive is checked on reopen.
+pub(crate) struct PlayInputs<'a> {
+    revision: &'a PackageRevision,
+    opened: OpenedPackage,
+    catalog: Arc<PropCatalog>,
 }
 
 /// One prepared quality variant, decoded and ready for installation.
@@ -229,9 +235,16 @@ pub(crate) fn open_level_file(file: &mut File, id: &str) -> Result<OpenedPackage
 }
 
 fn open_selected<R: std::io::Read + std::io::Seek>(
-    mut reader: PackageReader<R>,
+    reader: PackageReader<R>,
     id: &str,
 ) -> Result<OpenedPackage, String> {
+    open_selected_with_catalog(reader, id).map(|(opened, _)| opened)
+}
+
+fn open_selected_with_catalog<R: std::io::Read + std::io::Seek>(
+    mut reader: PackageReader<R>,
+    id: &str,
+) -> Result<(OpenedPackage, Option<AssetCatalog>), String> {
     let project = super::project::read_index(&mut reader)?;
     if let Some(index) = &project {
         let _member = super::project::select_index(&mut reader, index, Some(id))?;
@@ -241,13 +254,14 @@ fn open_selected<R: std::io::Read + std::io::Seek>(
         .and_then(|index| index.map_display_name(id))
         .map(str::to_owned);
     let project_id = project.map(|index| index.project.id);
-    let mut opened = open_reader(reader)?;
+    let root = crate::engine::assets::resolve_asset_root();
+    let (mut opened, catalog) = open_reader_with_asset_root(&mut reader, root.as_deref())?;
     opened.project_id = project_id;
     opened.project_map_name = project_map_name;
     if opened.level.id != id {
         return Err(format!("Package does not contain requested level '{id}'"));
     }
-    Ok(opened)
+    Ok((opened, catalog))
 }
 
 /// Opens an in-memory package for import and compiler controls.
@@ -306,7 +320,7 @@ fn open_reader<R: std::io::Read + std::io::Seek>(
     mut reader: PackageReader<R>,
 ) -> Result<OpenedPackage, String> {
     let root = crate::engine::assets::resolve_asset_root();
-    open_reader_with_asset_root(&mut reader, root.as_deref())
+    open_reader_with_asset_root(&mut reader, root.as_deref()).map(|(opened, _)| opened)
 }
 
 pub(super) fn admit_project_member<R: std::io::Read + std::io::Seek>(
@@ -315,7 +329,7 @@ pub(super) fn admit_project_member<R: std::io::Read + std::io::Seek>(
     id: &str,
 ) -> Result<LevelDef, String> {
     let root = crate::engine::assets::resolve_asset_root();
-    let opened = reader.with_project_member(index, id, |member| {
+    let (opened, _) = reader.with_project_member(index, id, |member| {
         open_reader_with_asset_root(member, root.as_deref())
     })?;
     if opened.level.id != id {
@@ -327,20 +341,23 @@ pub(super) fn admit_project_member<R: std::io::Read + std::io::Seek>(
 fn open_reader_with_asset_root<R: std::io::Read + std::io::Seek>(
     reader: &mut PackageReader<R>,
     root: Option<&Path>,
-) -> Result<OpenedPackage, String> {
+) -> Result<(OpenedPackage, Option<AssetCatalog>), String> {
     // CLI import and menu discovery need the same admission as worker loads.
     let _scope = crate::engine::resources::admission_scope();
     let manifest = read_manifest(reader)?;
     let level = read_semantic_level(reader, &manifest)?;
     validate_semantics(reader, &manifest, &level)?;
-    check_catalog_build_input(reader, &manifest, &level, root)?;
+    let catalog = check_catalog_build_input(reader, &manifest, &level, root)?;
     check_dependencies(&manifest, root)?;
-    Ok(OpenedPackage {
-        project_id: None,
-        project_map_name: None,
-        manifest,
-        level,
-    })
+    Ok((
+        OpenedPackage {
+            project_id: None,
+            project_map_name: None,
+            manifest,
+            level,
+        },
+        catalog,
+    ))
 }
 
 /// Reads the bounded, typed semantics used for native package admission.
@@ -348,6 +365,7 @@ pub(crate) fn read_semantic_level<R: std::io::Read + std::io::Seek>(
     reader: &mut PackageReader<R>,
     manifest: &Manifest,
 ) -> Result<LevelDef, String> {
+    let _scope = crate::engine::resources::admission_scope();
     let semantics = read_named_entry(reader, manifest, "semantics.json", MAX_SEMANTICS_BYTES)?;
     let text = std::str::from_utf8(&semantics)
         .map_err(|error| format!("semantics.json is not UTF-8: {error}"))?;
@@ -518,10 +536,10 @@ fn check_catalog_build_input<R: std::io::Read + std::io::Seek>(
     manifest: &Manifest,
     level: &LevelDef,
     root: Option<&Path>,
-) -> Result<(), String> {
+) -> Result<Option<AssetCatalog>, String> {
     const NAME: &str = "build-inputs.json";
     let Some(entry) = manifest.entry(NAME) else {
-        return Ok(());
+        return Ok(None);
     };
     if entry.role != "compiler-inputs" || entry.bytes > crate::engine::package::MAX_MANIFEST_BYTES {
         return Err(format!(
@@ -560,22 +578,21 @@ fn check_catalog_build_input<R: std::io::Read + std::io::Seek>(
     let Some(installed_root) = root else {
         return Err("Package requires installed catalog.json for provenance verification; install the complete payload or set PLACES_ASSET_ROOT".into());
     };
+    let catalog_bytes = crate::engine::project::read_bounded_file(
+        &installed_root.join("catalog.json"),
+        u64::try_from(crate::engine::assets::MAX_CATALOG_JSON_BYTES)
+            .map_err(|error| error.to_string())?,
+    )?;
     if inputs.revision == 2 {
         let expected = inputs
             .catalog_inputs
             .ok_or("Package catalog closure is absent; rebuild package")?;
         let _identity = expected.identity()?;
-        let catalog_bytes = crate::engine::project::read_bounded_file(
-            &installed_root.join("catalog.json"),
-            8 * 1024 * 1024,
-        )?;
-        if !expected.matches_installed(level, &catalog_bytes, &inputs.catalog_sha256)? {
-            return Err("Package referenced catalog definitions changed; rebuild this level with places-map-compiler".into());
-        }
-        return Ok(());
+        let catalog = expected.verified_catalog(level, &catalog_bytes, &inputs.catalog_sha256)?
+            .ok_or("Package referenced catalog definitions changed; rebuild this level with places-map-compiler")?;
+        return Ok(Some(catalog));
     }
-    let actual = crate::engine::package::hash::sha256_file(&installed_root.join("catalog.json"))
-        .map_err(|error| format!("package catalog.json could not be verified: {error}"))?;
+    let actual = super::hash::sha256_hex(&catalog_bytes);
     if actual != inputs.catalog_sha256 {
         return Err(format!(
             "package catalog.json SHA-256 changed (recorded {}, installed {actual}); \
@@ -583,7 +600,21 @@ fn check_catalog_build_input<R: std::io::Read + std::io::Seek>(
             inputs.catalog_sha256
         ));
     }
-    Ok(())
+    let text = std::str::from_utf8(&catalog_bytes).map_err(|error| error.to_string())?;
+    AssetCatalog::from_json_str(text).map(Some)
+}
+
+fn installed_catalog(catalog: Option<AssetCatalog>, asset_root: Option<&Path>) -> PropCatalog {
+    match (catalog, asset_root) {
+        (Some(checked), Some(root)) => {
+            PropCatalog::from_installed_catalog(&root.join("catalog.json"), checked)
+                .unwrap_or_default()
+        }
+        (None, Some(root)) => {
+            PropCatalog::load_from_path(&root.join("catalog.json")).unwrap_or_default()
+        }
+        _ => PropCatalog::builtin(),
+    }
 }
 
 /// Enforces the declared dependency identities before a package is used.
@@ -906,29 +937,67 @@ impl PackageRevision {
     }
 
     pub(crate) fn open_level(&self, path: &Path, id: &str) -> Result<OpenedPackage, String> {
+        self.open_checked(path, id).map(|(opened, _)| opened)
+    }
+
+    fn open_checked(
+        &self,
+        path: &Path,
+        id: &str,
+    ) -> Result<(OpenedPackage, Option<AssetCatalog>), String> {
         read_package_file(path, Some(&self.file), |file| {
-            let opened = open_selected(
+            let (opened, catalog) = open_selected_with_catalog(
                 PackageReader::new(file).map_err(|error| error.to_string())?,
                 id,
             )?;
             if manifest_identity(&opened.manifest)? != self.manifest_sha256 {
                 return Err(revision_changed());
             }
-            Ok(opened)
+            Ok((opened, catalog))
         })
-        .map(|(opened, _)| opened)
+        .map(|(inputs, _)| inputs)
+    }
+
+    pub(crate) fn open_for_play(&self, path: &Path, id: &str) -> Result<PlayInputs<'_>, String> {
+        let (opened, checked) = self.open_checked(path, id)?;
+        let root = crate::engine::assets::resolve_asset_root();
+        let catalog = installed_catalog(checked, root.as_deref());
+        Ok(PlayInputs {
+            revision: self,
+            opened,
+            catalog: Arc::new(catalog),
+        })
+    }
+}
+
+impl PlayInputs<'_> {
+    pub(crate) const fn opened(&self) -> &OpenedPackage {
+        &self.opened
+    }
+
+    pub(in crate::engine) const fn catalog(&self) -> &Arc<PropCatalog> {
+        &self.catalog
+    }
+
+    pub(crate) fn into_opened(self) -> OpenedPackage {
+        self.opened
     }
 
     pub(crate) fn load_variant(
         &self,
         path: &Path,
-        manifest: &Manifest,
         quality: LightmapQuality,
         assets: &mut crate::engine::props::PropAssets,
     ) -> Result<LoadedVariant, String> {
-        read_package_file(path, Some(&self.file), |file| {
+        read_package_file(path, Some(&self.revision.file), |file| {
             let mut reader = PackageReader::new(file).map_err(|error| error.to_string())?;
-            decode_named_variant(&mut reader, manifest, quality, assets)
+            decode_named_variant(
+                &mut reader,
+                &self.opened.manifest,
+                quality,
+                assets,
+                Some((&self.opened.level, &self.catalog)),
+            )
         })
         .map(|(variant, _)| variant)
     }
@@ -949,7 +1018,7 @@ pub fn load_variant(
 ) -> Result<LoadedVariant, String> {
     let file = super::archive::open_file(path)?;
     let mut reader = PackageReader::new(file).map_err(|error| error.to_string())?;
-    decode_named_variant(&mut reader, manifest, quality, assets)
+    decode_named_variant(&mut reader, manifest, quality, assets, None)
 }
 
 /// Reads one quality variant of an in-memory package.
@@ -964,7 +1033,7 @@ pub fn load_variant_bytes(
     assets: &mut crate::engine::props::PropAssets,
 ) -> Result<LoadedVariant, String> {
     let mut reader = package_reader(bytes)?;
-    decode_named_variant(&mut reader, manifest, quality, assets)
+    decode_named_variant(&mut reader, manifest, quality, assets, None)
 }
 
 fn decode_named_variant<R: std::io::Read + std::io::Seek>(
@@ -972,6 +1041,7 @@ fn decode_named_variant<R: std::io::Read + std::io::Seek>(
     manifest: &Manifest,
     quality: LightmapQuality,
     assets: &mut crate::engine::props::PropAssets,
+    inputs: Option<(&LevelDef, &PropCatalog)>,
 ) -> Result<LoadedVariant, String> {
     // Semantics and variants can be read in separate operations. The archive
     // opened for this operation must still be the one those semantics name;
@@ -990,8 +1060,19 @@ fn decode_named_variant<R: std::io::Read + std::io::Seek>(
         .ok_or_else(|| format!("package '{}' has no '{name}' variant", manifest.id))?;
     validate_playable_lighting(variant)
         .map_err(|error| format!("package '{}' variant '{name}': {error}", manifest.id))?;
+    // Manifest-only callers have no borrowed snapshot. Admit their semantic
+    // inputs once when an installed asset tree is available.
+    let standalone = if inputs.is_none() && assets.root().is_some() {
+        let level = read_semantic_level(reader, manifest)?;
+        validate_semantics(reader, manifest, &level)?;
+        let catalog = check_catalog_build_input(reader, manifest, &level, assets.root())?;
+        Some((level, installed_catalog(catalog, assets.root())))
+    } else {
+        None
+    };
+    let semantics = inputs.or_else(|| standalone.as_ref().map(|(level, catalog)| (level, catalog)));
     assets.synchronize_dependencies(&manifest.dependencies);
-    decode_variant(reader, variant, quality, assets, Some(manifest))
+    decode_variant(reader, variant, quality, assets, manifest, semantics)
 }
 
 /// Failed artifacts remain inspectable through the manifest. A player must
@@ -1012,36 +1093,20 @@ pub(crate) fn validate_playable_lighting(variant: &Variant) -> Result<(), String
     ))
 }
 
-/// Applies the player’s prepared-lighting admission to an archive cache hit.
+/// Cache hits must be both structurally valid and playable.
 pub(crate) fn validate_cached_lighting<R: std::io::Read + std::io::Seek>(
     reader: &mut PackageReader<R>,
+    manifest: &Manifest,
     variant: &Variant,
 ) -> Result<(), String> {
     validate_playable_lighting(variant)?;
-    if variant.lightmap_failure.is_none() {
-        return Ok(());
-    }
-    let _scope = crate::engine::resources::admission_scope();
-    // Currentness only needs receiver flags. Let the first parsed record and its
-    // input retire before reconstructing the second.
-    let mesh_has_receivers = {
-        let bytes = reader.read_blob(&variant.entries.mesh, MAX_BINARY_BYTES)?;
-        let mesh = crate::engine::resources::decode(&bytes, read_mesh)?;
-        mesh_has_atlas_receivers(&mesh)
-    };
-    let props_have_receivers = {
-        let bytes = super::shared_props::read_record(reader, &variant.entries.props)?;
-        let props = crate::engine::resources::decode(&bytes, read_props)?;
-        props_have_atlas_receivers(&props)
-    };
-    check_chartless_receivers(mesh_has_receivers || props_have_receivers)
+    prepared::inspect(reader, manifest, variant)
 }
 
 /// Reattaches texture allocations for compiled material variants. Only semantic
 /// catalog references are resolved here; geometry and lighting stay prepared.
-fn material_variant_textures<R: std::io::Read + std::io::Seek>(
-    reader: &mut PackageReader<R>,
-    manifest: &Manifest,
+fn material_variant_textures(
+    semantics: Option<(&LevelDef, &PropCatalog)>,
     assets: &mut crate::engine::props::PropAssets,
     batches: &[PropMeshBatch],
 ) -> Result<std::collections::HashMap<String, Vec<Arc<crate::engine::loader::RawImage>>>, String> {
@@ -1054,71 +1119,40 @@ fn material_variant_textures<R: std::io::Read + std::io::Seek>(
     if required.is_empty() {
         return Ok(textures);
     }
-    let bytes = read_named_entry(reader, manifest, "semantics.json", MAX_SEMANTICS_BYTES)?;
-    let level: LevelDef = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
     let root = assets
         .root()
-        .ok_or_else(|| "prop material variants require the installed asset bundle".to_string())?
-        .to_path_buf();
-    let catalog = crate::engine::loader::PropCatalog::load_from_path(&root.join("catalog.json"))
-        .ok_or_else(|| "prop material variants require the installed catalog".to_string())?;
-    // This secondary lookup needs only override materials. Do not decode all
-    // architecture textures again while attaching a few timber/metal sheets.
-    let mut material_level = LevelDef::from_json(
-        r#"{"schema":"places-level","format_version":1,"id":"prop_materials","name":"Prop materials","spawn":{"x":0,"z":0}}"#,
-    ).map_err(|error| error.to_string())?;
-    material_level.props = level
-        .props
-        .into_iter()
-        .filter(|prop| {
-            !prop.material_overrides.is_empty()
-                && catalog.get(&prop.model).model.is_some_and(|path| {
-                    required.contains(
-                        crate::engine::props::model_variant_identity(
-                            &path,
-                            &prop.material_overrides,
-                        )
-                        .as_str(),
-                    )
-                })
-        })
-        .collect();
-    let first_material = material_level
+        .ok_or("prop material variants require the installed asset bundle")?;
+    let (level, catalog) =
+        semantics.ok_or("prop material variants require the installed catalog")?;
+    let mut overrides = std::collections::BTreeMap::new();
+    for prop in level
         .props
         .iter()
-        .flat_map(|prop| prop.material_overrides.values())
-        .next()
-        .cloned()
-        .ok_or_else(|| "material variant references are empty".to_string())?;
-    material_level.defaults.wall.clone_from(&first_material);
-    material_level.defaults.floor.clone_from(&first_material);
-    material_level.defaults.ceiling = first_material;
-    let materials = crate::engine::materials::resolve_materials(
-        &material_level,
-        catalog.assets(),
-        None,
-        Some(&root),
-        &mut crate::engine::materials::TextureCache::new(),
-    )?;
-    for prop in &material_level.props {
-        if prop.material_overrides.is_empty() {
+        .filter(|prop| !prop.material_overrides.is_empty())
+    {
+        crate::engine::resources::checkpoint()?;
+        let Some(path) = catalog.get(&prop.model).model else {
             continue;
-        }
-        let path = catalog
-            .get(&prop.model)
-            .model
-            .ok_or_else(|| format!("unknown prop material variant model `{}`", prop.model))?;
+        };
         let identity =
             crate::engine::props::model_variant_identity(&path, &prop.material_overrides);
-        if textures.contains_key(&identity) {
-            continue;
+        if required.contains(identity.as_str()) {
+            let _previous = overrides.insert(identity, (path, &prop.material_overrides));
         }
+    }
+    if overrides.is_empty() {
+        return Err("material variant references are empty".into());
+    }
+    let materials = crate::engine::materials::resolve_prop_materials(
+        overrides
+            .values()
+            .flat_map(|(_, slots)| slots.values().map(String::as_str)),
+        catalog.assets(),
+        root,
+    )?;
+    for (identity, (path, slots)) in overrides {
         let source = assets.resolve(&path)?;
-        let images = crate::engine::render::override_prop_textures(
-            &source,
-            &prop.material_overrides,
-            &materials,
-        )?;
+        let images = crate::engine::render::override_prop_textures(&source, slots, &materials)?;
         let _previous = textures.insert(identity, images);
     }
     Ok(textures)
@@ -1164,29 +1198,6 @@ fn attach_prop_textures(
     }
 }
 
-fn canonical_semantics<R: std::io::Read + std::io::Seek>(
-    reader: &mut PackageReader<R>,
-    manifest: Option<&Manifest>,
-    assets: &crate::engine::props::PropAssets,
-) -> Result<Option<(LevelDef, crate::engine::loader::PropCatalog)>, String> {
-    if let (Some(package_manifest), Some(root)) = (manifest, assets.root()) {
-        let catalog_path = root.join("catalog.json");
-        let bytes = read_named_entry(
-            reader,
-            package_manifest,
-            "semantics.json",
-            MAX_SEMANTICS_BYTES,
-        )?;
-        let level: LevelDef = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-        Ok(
-            crate::engine::loader::PropCatalog::load_from_path(&catalog_path)
-                .map(|catalog| (level, catalog)),
-        )
-    } else {
-        Ok(None)
-    }
-}
-
 fn trace_prop_parse(props: &[PropMeshBatch], encoded_bytes: usize) {
     if std::env::var("PLACES_BENCH_RESOURCE_TRACE").as_deref() == Ok("1") {
         crate::engine::logging::info(format!(
@@ -1201,7 +1212,7 @@ fn trace_prop_parse(props: &[PropMeshBatch], encoded_bytes: usize) {
 
 fn share_prepared_props(
     props: &mut [PropMeshBatch],
-    semantics: Option<&(LevelDef, crate::engine::loader::PropCatalog)>,
+    semantics: Option<(&LevelDef, &PropCatalog)>,
     assets: &mut crate::engine::props::PropAssets,
     lighting: &LevelLighting,
 ) -> Result<(), String> {
@@ -1211,64 +1222,17 @@ fn share_prepared_props(
     Ok(())
 }
 
-fn validate_chartless_receivers(
-    variant: &Variant,
-    mesh: &LevelMesh,
-    props: &[PropMeshBatch],
-) -> Result<(), String> {
-    if variant.lightmap_failure.as_deref() == Some(super::NO_LIGHTMAP_CHARTS) {
-        check_chartless_receivers(
-            mesh_has_atlas_receivers(mesh) || props_have_atlas_receivers(props),
-        )?;
-    }
-    Ok(())
-}
-
-fn mesh_has_atlas_receivers(mesh: &LevelMesh) -> bool {
-    mesh.ranges
-        .iter()
-        .flat_map(|range| &range.vertices)
-        .any(crate::engine::render::Vertex::is_lightmapped)
-}
-
-fn props_have_atlas_receivers(props: &[PropMeshBatch]) -> bool {
-    props
-        .iter()
-        .flat_map(|batch| batch.vertices.iter())
-        .any(|vertex| vertex.is_lightmapped())
-}
-
-fn check_chartless_receivers(has_receivers: bool) -> Result<(), String> {
-    if has_receivers {
-        return Err("chartless lighting has geometry that references an atlas".into());
-    }
-    Ok(())
-}
-
 fn decode_variant<R: std::io::Read + std::io::Seek>(
     reader: &mut PackageReader<R>,
     variant: &Variant,
     quality: LightmapQuality,
     assets: &mut crate::engine::props::PropAssets,
-    manifest: Option<&Manifest>,
+    manifest: &Manifest,
+    semantics: Option<(&LevelDef, &PropCatalog)>,
 ) -> Result<LoadedVariant, String> {
-    let mut timer = crate::engine::perf::loading::StageTimer::new("variant");
-    let mesh_bytes = reader.read_blob(&variant.entries.mesh, MAX_BINARY_BYTES)?;
-    timer.step("mesh-read");
-    let mesh = crate::engine::resources::decode(&mesh_bytes, read_mesh)?;
-    timer.step("mesh-parse");
-    drop(mesh_bytes);
-    let props_bytes = super::shared_props::read_record(reader, &variant.entries.props)?;
-    timer.step("props-read-reconstruct");
-    let mut props = crate::engine::resources::decode(&props_bytes, read_props)?;
-    timer.step("props-parse");
-    validate_chartless_receivers(variant, &mesh, &props)?;
-    trace_prop_parse(&props, props_bytes.capacity());
-    drop(props_bytes);
-    let variant_textures = manifest.map_or_else(
-        || Ok(std::collections::HashMap::new()),
-        |package_manifest| material_variant_textures(reader, package_manifest, assets, &props),
-    )?;
+    let mut records = prepared::Reader::new(reader, manifest, variant, "variant")?;
+    let (mesh, mut props) = records.primary(std::convert::identity)?;
+    let variant_textures = material_variant_textures(semantics, assets, &props)?;
     assets.prepare_textures(
         props
             .iter()
@@ -1276,33 +1240,28 @@ fn decode_variant<R: std::io::Read + std::io::Seek>(
             .map(|batch| batch.model.as_str()),
     )?;
     attach_prop_textures(&mut props, assets, &variant_textures);
-    timer.step("prop-textures");
-    let shared_semantics = canonical_semantics(reader, manifest, assets)?;
-    let lighting_bytes = reader.read_blob(&variant.entries.lighting, MAX_LIGHTING_BYTES)?;
-    let lighting = read_lighting(&lighting_bytes)?;
-    drop(lighting_bytes);
-    share_prepared_props(&mut props, shared_semantics.as_ref(), assets, &lighting)?;
-    timer.step("prop-canonical-sharing");
+    records.timer.step("prop-textures");
+    let lighting = records.lighting()?;
+    share_prepared_props(&mut props, semantics, assets, &lighting)?;
+    records.timer.step("prop-canonical-sharing");
     let static_light_off = match &variant.entries.static_light_off {
         Some(state) => {
-            if state
-                .fixtures
-                .iter()
-                .any(|index| lighting.fixture_light_index(*index).is_none())
-            {
-                return Err("static light state references a missing fixture".to_string());
+            let mut textures = std::collections::BTreeMap::new();
+            for source in &props {
+                let _first = textures
+                    .entry(source.model.as_str())
+                    .or_insert(&source.textures);
             }
-            let off_mesh = read_mesh(&reader.read_blob(&state.mesh, MAX_BINARY_BYTES)?)?;
-            let mut batches = read_props(&super::shared_props::read_record(reader, &state.props)?)?;
-            for batch in &mut batches {
-                batch.textures = props
-                    .iter()
-                    .find(|source| source.model == batch.model)
-                    .ok_or_else(|| "static light state references an unexpected model".to_string())?
-                    .textures
-                    .clone();
-            }
-            share_prepared_props(&mut batches, shared_semantics.as_ref(), assets, &lighting)?;
+            let (off_mesh, mut batches) =
+                records.alternate(state, &lighting, std::convert::identity, |batch| {
+                    let Some(images) = textures.get(batch.model.as_str()) else {
+                        return false;
+                    };
+                    batch.textures.clone_from(images);
+                    true
+                })?;
+            drop(textures);
+            share_prepared_props(&mut batches, semantics, assets, &lighting)?;
             Some(Arc::new(crate::engine::render::StaticLightState {
                 fixtures: state.fixtures.clone(),
                 mesh: off_mesh,
@@ -1311,34 +1270,16 @@ fn decode_variant<R: std::io::Read + std::io::Seek>(
         }
         None => None,
     };
-    let collision_bytes = reader.read_blob(&variant.entries.collision, MAX_COLLISION_BYTES)?;
-    let collision = crate::engine::resources::decode(&collision_bytes, read_collision)?;
-    drop(collision_bytes);
-    let navigation_bytes = reader.read_blob(&variant.entries.navigation, MAX_NAVIGATION_BYTES)?;
-    let navigation = crate::engine::package::navigation::read_navigation(&navigation_bytes)?;
-    drop(navigation_bytes);
-    timer.step("lighting-collision-nav");
-    let lightmaps = match (&variant.entries.lightmaps, &variant.entries.lightmaps_meta) {
-        (Some(pages), Some(meta)) => {
-            let page_bytes = reader.read_blob(pages, MAX_LIGHTMAP_ATLAS_BYTES)?;
-            let meta_bytes = read_entry_checked(reader, meta, MAX_LIGHTMAP_METADATA_BYTES)?;
-            Some(Arc::new(read_lightmaps_owned(&meta_bytes, page_bytes)?))
-        }
-        _ => None,
-    };
-    timer.step("lightmaps");
-    let irradiance = match &variant.entries.irradiance {
-        Some(entry) => {
-            let bytes = reader.read_blob(entry, MAX_ENTRY_BYTES)?;
-            let field = crate::engine::lighting::probes::ProbeField::read(&bytes)?;
-            validate_probe_references(&field, lighting.rooms().len(), lighting.lights().len())?;
-            Some(Arc::new(field))
-        }
-        None => None,
-    };
-    timer.step("irradiance");
-    let probes = read_probes(reader, variant)?;
-    timer.step("reflection-probes");
+    let collision = records.collision()?;
+    let navigation = records.navigation()?;
+    records.timer.step("lighting-collision-nav");
+    let lightmaps = records.lightmaps()?.map(Arc::new);
+    records.timer.step("lightmaps");
+    let irradiance = records.irradiance(&lighting)?.map(Arc::new);
+    records.timer.step("irradiance");
+    let probes = read_probes(records.archive, manifest, variant)?;
+    records.timer.step("reflection-probes");
+    crate::engine::progress::check_cancelled()?;
     Ok(LoadedVariant {
         static_light_off,
         lightmap_quality: quality,
@@ -1353,7 +1294,7 @@ fn decode_variant<R: std::io::Read + std::io::Seek>(
     })
 }
 
-pub(crate) fn validate_probe_references(
+fn validate_probe_references(
     field: &crate::engine::lighting::probes::ProbeField,
     rooms: usize,
     lights: usize,
@@ -1386,15 +1327,16 @@ pub(crate) fn validate_probe_references(
 
 fn read_probes<R: std::io::Read + std::io::Seek>(
     reader: &mut PackageReader<R>,
+    manifest: &Manifest,
     variant: &Variant,
 ) -> Result<ProbeCaptures, String> {
     let mut captures = ProbeCaptures::default();
     for payload in &variant.entries.probes {
-        let positions = read_probe_positions(reader, payload)?;
+        let positions = read_probe_positions(reader, manifest, payload)?;
         let mut chains = Vec::with_capacity(payload.cubemaps.len());
         for cubemap in &payload.cubemaps {
-            let cube_bytes = reader.read_blob(cubemap, MAX_ENTRY_BYTES)?;
-            chains.push(split_cube(&cube_bytes, payload.face_edge, payload.levels)?);
+            let image = read_cubemap(reader, cubemap, payload)?;
+            chains.push(split_cube_levels(&image, payload.face_edge)?);
         }
         let capture = ProbeCapture {
             face_edge: payload.face_edge,
@@ -1402,22 +1344,29 @@ fn read_probes<R: std::io::Read + std::io::Seek>(
             points: positions.points,
             chains,
         };
-        match payload.face_edge {
-            48 => captures.medium = Some(Arc::new(capture)),
-            64 => captures.full = Some(Arc::new(capture)),
-            other => {
-                return Err(format!("unsupported probe face edge {other}"));
-            }
+        if payload.face_edge == crate::engine::render::PROBE_FACE_SIZE_MEDIUM {
+            captures.medium = Some(Arc::new(capture));
+        } else {
+            captures.full = Some(Arc::new(capture));
         }
     }
     Ok(captures)
 }
 
-pub(crate) fn read_probe_positions<R: std::io::Read + std::io::Seek>(
+fn read_probe_positions<R: std::io::Read + std::io::Seek>(
     reader: &mut PackageReader<R>,
+    manifest: &Manifest,
     payload: &ProbePayload,
 ) -> Result<ProbePositions, String> {
-    let positions_bytes = read_entry_checked(reader, &payload.positions, MAX_MATERIALS_BYTES)?;
+    crate::engine::progress::check_cancelled()?;
+    if !matches!(
+        payload.face_edge,
+        crate::engine::render::PROBE_FACE_SIZE_MEDIUM | crate::engine::render::PROBE_FACE_SIZE_FULL
+    ) {
+        return Err(format!("unsupported probe face edge {}", payload.face_edge));
+    }
+    let positions_bytes =
+        read_named_entry(reader, manifest, &payload.positions, MAX_MATERIALS_BYTES)?;
     let positions = serde_json::from_slice(&positions_bytes)
         .map_err(|error| format!("probe positions record is not valid JSON: {error}"))?;
     validate_positions_record(&positions, payload)?;
@@ -1454,33 +1403,29 @@ fn validate_positions_record(
     Ok(())
 }
 
-/// Decode the current linear binary16 reflection representation.
-pub(crate) fn read_probe_image(bytes: &[u8]) -> Result<Ktx2Rgba16f, String> {
-    ktx2::read_rgba16f(bytes)
-}
-
-/// Splits a decoded cube KTX2 into its full mip chain of six face buffers.
-fn split_cube(bytes: &[u8], face_edge: u32, levels: u32) -> Result<Vec<[Vec<u8>; 6]>, String> {
-    let image = read_probe_image(bytes)?;
-    if image.faces != 6 || image.layers != 0 || image.edge != face_edge {
-        return Err("probe cubemap shape does not match its payload".to_string());
-    }
-    split_cube_levels(&image, face_edge, levels)
-}
-
-/// Checks the decoded chain's level count and per-level byte length and splits
-/// every level into six face buffers.
-fn split_cube_levels(
-    image: &Ktx2Rgba16f,
-    face_edge: u32,
-    levels: u32,
-) -> Result<Vec<[Vec<u8>; 6]>, String> {
-    if u32::try_from(image.levels.len()).unwrap_or(u32::MAX) != levels {
+/// Verify the cube shape before the runtime splits any faces for installation.
+fn read_cubemap<R: std::io::Read + std::io::Seek>(
+    reader: &mut PackageReader<R>,
+    name: &str,
+    payload: &ProbePayload,
+) -> Result<Ktx2Rgba16f, String> {
+    crate::engine::progress::check_cancelled()?;
+    let bytes = reader.read_blob(name, MAX_ENTRY_BYTES)?;
+    let image = ktx2::read_rgba16f(&bytes)?;
+    if image.faces != 6
+        || image.layers != 0
+        || image.edge != payload.face_edge
+        || u32::try_from(image.levels.len()).unwrap_or(u32::MAX) != payload.levels
+    {
         return Err(format!(
-            "probe cubemap has {} mip levels; the record says {levels}",
-            image.levels.len()
+            "probe cubemap '{name}' does not match its declared shape"
         ));
     }
+    Ok(image)
+}
+
+/// Split each level of a checked capture into six face buffers.
+fn split_cube_levels(image: &Ktx2Rgba16f, face_edge: u32) -> Result<Vec<[Vec<u8>; 6]>, String> {
     let mut chain = Vec::with_capacity(image.levels.len());
     for (level, data) in image.levels.iter().enumerate() {
         let level_index = u32::try_from(level)
@@ -1598,25 +1543,6 @@ fn read_named_entry<R: std::io::Read + std::io::Seek>(
             "package entry '{name}' has hash {actual}, manifest says {}",
             entry.sha256
         ));
-    }
-    Ok(bytes)
-}
-
-fn read_entry_checked<R: std::io::Read + std::io::Seek>(
-    reader: &mut PackageReader<R>,
-    name: &str,
-    limit: u64,
-) -> Result<Vec<u8>, String> {
-    let bytes = reader.read_entry(name, limit)?;
-    if name.starts_with("blobs/") {
-        let expected = crate::engine::package::hash::sha256_from_blob_name(name)
-            .ok_or_else(|| format!("package blob '{name}' has no content hash"))?;
-        let actual = crate::engine::package::hash::sha256_hex(&bytes);
-        if expected != actual {
-            return Err(format!(
-                "package blob '{name}' has hash {actual}, its name says {expected}"
-            ));
-        }
     }
     Ok(bytes)
 }

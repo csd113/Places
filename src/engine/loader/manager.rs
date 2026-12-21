@@ -197,6 +197,33 @@ impl DiscoveredMap {
     }
 }
 
+/// Material work can complete while a scoped variant worker borrows the same
+/// semantic level. Move the level into its runtime owner only after the join.
+pub struct LevelPixels {
+    catalog: Arc<PropCatalog>,
+    materials: MaterialTable,
+    light_sheets: Vec<ResolvedFixtureSheet>,
+}
+
+impl LevelPixels {
+    pub(crate) fn assemble(
+        self,
+        entry: LevelEntry,
+        opened: OpenedPackage,
+    ) -> Result<LoadedLevel, String> {
+        Ok(LoadedLevel {
+            project_id: opened.project_id,
+            project_map_name: opened.project_map_name,
+            package_identity: Some(world::manifest_identity(&opened.manifest)?),
+            catalog: self.catalog,
+            level: opened.level,
+            materials: self.materials,
+            light_sheets: self.light_sheets,
+            entry,
+        })
+    }
+}
+
 /// Unified level loader and package manager.
 pub struct LevelManager {
     assets_dir: PathBuf,
@@ -427,11 +454,6 @@ impl LevelManager {
     /// Drops optional decoded map-image ownership when returning to the menu.
     pub(crate) fn release_cached_images(&self) {
         *self.texture_cache.borrow_mut() = TextureCache::new();
-    }
-
-    /// Refreshes authoring metadata before a new explicit disk load.
-    pub(crate) fn refresh_catalog(&mut self) {
-        self.prop_catalog = Arc::new(PropCatalog::load_default());
     }
 
     /// Prop catalog used to resolve placed props.
@@ -721,28 +743,15 @@ impl LevelManager {
     /// [`crate::engine::level::MAX_LEVEL_TEXTURE_BYTES`]. The check happens here,
     /// after resolution and before any GPU upload; the material *count* is
     /// already bounded by `validate_level`.
-    fn assembled_level(
-        &self,
-        entry: LevelEntry,
-        opened: crate::engine::package::world::OpenedPackage,
-    ) -> Result<LoadedLevel, String> {
-        let package_identity = Some(crate::engine::package::world::manifest_identity(
-            &opened.manifest,
-        )?);
-        let level = opened.level;
-        let materials = self.resolve_level_materials(&level, None)?;
+    fn resolve_pixels(&self, level: &LevelDef) -> Result<LevelPixels, String> {
+        let materials = self.resolve_level_materials(level, None)?;
         crate::engine::materials::check_texture_budget(&materials)
             .map_err(|error| format!("level `{}`: {error}", level.id))?;
-        let light_sheets = self.resolve_level_fixture_sheets(&level, None, &materials)?;
-        Ok(LoadedLevel {
-            project_id: opened.project_id,
-            project_map_name: opened.project_map_name,
+        let light_sheets = self.resolve_level_fixture_sheets(level, None, &materials)?;
+        Ok(LevelPixels {
             catalog: Arc::clone(&self.prop_catalog),
-            level,
             materials,
             light_sheets,
-            entry,
-            package_identity,
         })
     }
 
@@ -822,7 +831,10 @@ impl LevelManager {
         } else {
             world::open_level(&entry.path, &entry.id)
         };
-        let result = opened.and_then(|package| self.assembled_level(entry.clone(), package));
+        let result = opened.and_then(|package| {
+            self.resolve_pixels(&package.level)?
+                .assemble(entry.clone(), package)
+        });
         // Resolution has finished (or failed); only bounded optional cache
         // ownership remains. A successful level keeps its own image Arcs.
         self.texture_cache.borrow_mut().begin_level();
@@ -831,13 +843,14 @@ impl LevelManager {
 
     /// Resolves pixels from the same validated semantic snapshot used by the
     /// request's variant reader. No path/mtime or cross-request validity cache.
-    pub(crate) fn load_opened_level(
-        &self,
+    pub(crate) fn resolve_opened_level(
+        &mut self,
         entry: &LevelEntry,
-        opened: crate::engine::package::world::OpenedPackage,
-    ) -> Result<LoadedLevel, String> {
-        let result = if opened.level.id == entry.id {
-            self.assembled_level(entry.clone(), opened)
+        inputs: &world::PlayInputs<'_>,
+    ) -> Result<LevelPixels, String> {
+        let result = if inputs.opened().level.id == entry.id {
+            self.prop_catalog = Arc::clone(inputs.catalog());
+            self.resolve_pixels(&inputs.opened().level)
         } else {
             Err("Opened package does not describe the selected level".into())
         };

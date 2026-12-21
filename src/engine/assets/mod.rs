@@ -1745,6 +1745,10 @@ impl AssetCatalog {
     /// is duplicated or malformed, or when an entry declares a malformed
     /// class/theme/type/source/resource path.
     pub fn from_json_str(json: &str) -> Result<Self, String> {
+        #[cfg(test)]
+        if let Some(budget) = crate::engine::resources::current() {
+            budget.reads.catalog();
+        }
         if json.len() > MAX_CATALOG_JSON_BYTES {
             return Err("asset catalog exceeds the 8 MiB size limit".into());
         }
@@ -1973,17 +1977,23 @@ impl AssetCatalog {
         let parsed = content_bytes
             .map_err(|error| error.to_string())
             .and_then(|bytes| String::from_utf8(bytes).map_err(|error| error.to_string()))
-            .and_then(|content| Self::from_json_str(&content))
-            .and_then(|mut catalog| {
-                let sidecar = path.with_file_name(GAMEPLAY_FILE_NAME);
-                match read_gameplay_file(&sidecar) {
-                    Ok(json) => catalog.apply_gameplay_json(&json)?,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(format!("{}: {error}", sidecar.display())),
-                }
-                Ok(catalog)
-            });
-        match parsed {
+            .and_then(|content| Self::from_json_str(&content));
+        Self::with_gameplay_at(path, parsed)
+    }
+
+    /// Apply the optional gameplay sidecar to the same catalog whose definitions
+    /// passed package admission, including the ordinary fallback diagnostics.
+    pub(crate) fn with_gameplay_at(path: &Path, parsed: Result<Self, String>) -> Option<Self> {
+        let installed = parsed.and_then(|mut catalog| {
+            let sidecar = path.with_file_name(GAMEPLAY_FILE_NAME);
+            match read_gameplay_file(&sidecar) {
+                Ok(json) => catalog.apply_gameplay_json(&json)?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("{}: {error}", sidecar.display())),
+            }
+            Ok(catalog)
+        });
+        match installed {
             Ok(catalog) => Some(catalog),
             Err(error) => {
                 crate::engine::logging::warn_once(

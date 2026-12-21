@@ -159,6 +159,37 @@ pub struct VariantEntries {
     pub probes: Vec<ProbePayload>,
 }
 
+impl VariantEntries {
+    /// Direct records decoded by the prepared reader. Only the prop recipe can
+    /// name additional segments, which have their own size and hash checks.
+    pub(crate) fn visit_records<'a>(&'a self, mut visit: impl FnMut(&'a str, &'static str)) {
+        visit(&self.mesh, "mesh");
+        visit(&self.props, "props");
+        visit(&self.lighting, "lighting");
+        visit(&self.collision, "collision");
+        visit(&self.navigation, "navigation");
+        for (name, role) in [
+            (self.lightmaps.as_deref(), "lightmaps"),
+            (self.lightmaps_meta.as_deref(), "lightmaps-meta"),
+            (self.irradiance.as_deref(), "irradiance"),
+        ] {
+            if let Some(record) = name {
+                visit(record, role);
+            }
+        }
+        if let Some(off) = &self.static_light_off {
+            visit(&off.mesh, "mesh");
+            visit(&off.props, "props");
+        }
+        for probe in &self.probes {
+            visit(&probe.positions, "probes-meta");
+            for cubemap in &probe.cubemaps {
+                visit(cubemap, "probes");
+            }
+        }
+    }
+}
+
 /// Bounded optional state; ordinary maps retain their original records.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StaticLightEntries {
@@ -538,43 +569,17 @@ impl Manifest {
     #[must_use]
     pub(crate) fn entry_read_limit(&self, entry: &PackageEntry) -> u64 {
         let mut limit = (!entry.role.is_empty()).then(|| role_read_limit(&entry.role));
-        let mut constrain = |name: Option<&str>, role: &str| {
-            if name == Some(entry.name.as_str()) {
+        let mut constrain = |name: &str, role: &str| {
+            if name == entry.name {
                 let bound = role_read_limit(role);
                 limit = Some(limit.map_or(bound, |current| current.min(bound)));
             }
         };
-        for (name, role) in [
-            ("semantics.json", "semantics"),
-            ("materials.json", "materials"),
-            ("build-inputs.json", "compiler-inputs"),
-        ] {
-            constrain(Some(name), role);
-        }
+        constrain("semantics.json", "semantics");
+        constrain("materials.json", "materials");
+        constrain("build-inputs.json", "compiler-inputs");
         for variant in &self.variants {
-            let entries = &variant.entries;
-            for (name, role) in [
-                (Some(entries.mesh.as_str()), "mesh"),
-                (Some(entries.props.as_str()), "props"),
-                (Some(entries.lighting.as_str()), "lighting"),
-                (Some(entries.collision.as_str()), "collision"),
-                (Some(entries.navigation.as_str()), "navigation"),
-                (entries.lightmaps.as_deref(), "lightmaps"),
-                (entries.lightmaps_meta.as_deref(), "lightmaps-meta"),
-                (entries.irradiance.as_deref(), "irradiance"),
-            ] {
-                constrain(name, role);
-            }
-            if let Some(off) = &entries.static_light_off {
-                constrain(Some(&off.mesh), "mesh");
-                constrain(Some(&off.props), "props");
-            }
-            for probe in &entries.probes {
-                constrain(Some(&probe.positions), "probes-meta");
-                for cubemap in &probe.cubemaps {
-                    constrain(Some(cubemap), "probes");
-                }
-            }
+            variant.entries.visit_records(&mut constrain);
         }
         limit.unwrap_or(super::MAX_ENTRY_BYTES)
     }

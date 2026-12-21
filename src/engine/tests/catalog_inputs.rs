@@ -82,7 +82,11 @@ fn catalog_closure_follows_normalized_ids_and_checks_legacy_bytes() -> Result<()
     );
     let legacy = CatalogInputs::collect(&level, &original, None)?;
     assert_ne!(normalized, legacy);
-    assert!(legacy.matches_installed(&level, &original, &sha256_hex(&original))?);
+    assert!(
+        legacy
+            .verified_catalog(&level, &original, &sha256_hex(&original))?
+            .is_some()
+    );
 
     let wall = catalog.pointer_mut("/assets/0").ok_or("missing wall")?;
     let original_wall = wall.clone();
@@ -98,8 +102,16 @@ fn catalog_closure_follows_normalized_ids_and_checks_legacy_bytes() -> Result<()
         normalized.entries.get("core:image"),
         fresh.entries.get("core:image")
     );
-    assert!(!legacy.matches_installed(&level, &changed, &sha256_hex(&original))?);
-    assert!(!normalized.matches_installed(&level, &changed, &sha256_hex(&original))?);
+    assert!(
+        legacy
+            .verified_catalog(&level, &changed, &sha256_hex(&original))?
+            .is_none()
+    );
+    assert!(
+        normalized
+            .verified_catalog(&level, &changed, &sha256_hex(&original))?
+            .is_none()
+    );
 
     let mut duplicate = original_wall;
     *duplicate.get_mut("id").ok_or("missing id")? = "core:wall".into();
@@ -128,9 +140,17 @@ fn legacy_implicit_root_omission_requires_the_original_catalog() -> Result<(), S
     let legacy = CatalogInputs::collect(&level, original.as_bytes(), None)?;
     let original_hash = sha256_hex(original.as_bytes());
     assert!(!legacy.entries.contains_key(CELESTIAL_BACKGROUND_TEXTURE));
-    assert!(legacy.matches_installed(&level, original.as_bytes(), &original_hash)?);
+    assert!(
+        legacy
+            .verified_catalog(&level, original.as_bytes(), &original_hash)?
+            .is_some()
+    );
     let omitted = br#"{"format_version":2,"assets":[]}"#;
     assert_eq!(legacy, CatalogInputs::collect(&level, omitted, None)?);
-    assert!(!legacy.matches_installed(&level, omitted, &original_hash)?);
+    assert!(
+        legacy
+            .verified_catalog(&level, omitted, &original_hash)?
+            .is_none()
+    );
     Ok(())
 }

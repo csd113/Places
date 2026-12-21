@@ -14,7 +14,8 @@ use super::{
     AssetInputs, LightmapQuality, Manifest, VerifyReport, check_cached_lighting,
     collect_dependencies, fingerprint, lighting_stage_fingerprint, open_package,
     package_fingerprint, package_input_differences, prepare_build_inputs, probe_inputs_match,
-    progress, project, read_build_inputs_from, validate_appearance_textures, verify_entry_hashes,
+    progress, project, read_build_inputs_from, validate_appearance_textures,
+    verify_non_variant_entries,
 };
 
 /// Recomputes the build fingerprint of `source` and compares it with a package.
@@ -80,7 +81,7 @@ pub(super) fn verify_snapshot(
         assets,
         capture_probes,
     }
-    .member(snapshot, manifest, &mut reader, verify_entry_hashes)
+    .member(snapshot, manifest, &mut reader, verify_non_variant_entries)
 }
 
 /// Project freshness includes recoverable sources that do not affect a playable member.

@@ -45,6 +45,18 @@ game waits for CPU preparation and GPU installation, then commits the world.
 The main handoff is `install_loaded_world` in
 [`src/game/app/mod.rs`](../src/game/app/mod.rs).
 
+For a disk load, [`prepare_world`](../src/game/app/loading.rs) admits the
+selected member and installed catalog once per request. On a cache miss,
+material resolution and the [prepared record reader](ENGINE.md#prepared-package-records)
+borrow those inputs in parallel. The worker moves the level into the
+loaded world after both finish. Canonical props and material overrides use
+the same checked inputs.
+
+A prepared cache hit still checks the level, catalog and dependencies.
+Reuse requires the same manifest and Unix file identity, including change
+time. Windows checks the open file ID and decodes the requested records
+again. Replacing the file at the same path invalidates an in-flight load.
+
 A committed world gives the game a
 [`LoadedLevel`](../src/engine/loader/mod.rs). The game resets or resumes the
 player, installs physical props and entity state, applies the current map
