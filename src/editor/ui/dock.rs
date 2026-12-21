@@ -79,7 +79,9 @@ fn toolbar(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     );
     text(v, &title, 122.0, 4.0, INK, 29);
     let saved_start = v.len();
-    text(v, &app.bake_preferences.selection(), 244.0, 4.0, ACCENT, 36);
+    if app.compile.is_none() {
+        text(v, &app.bake_preferences.selection(), 244.0, 4.0, ACCENT, 36);
+    }
     text(
         v,
         if app.has_unsaved_changes() {
@@ -94,16 +96,7 @@ fn toolbar(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     );
     anchor_right(app, v.get_mut(saved_start..).unwrap_or_default(), &mut []);
     let open = app.document.is_some();
-    let busy = app.compile.is_some();
     for (x, width, label, action, enabled) in toolbar_actions(app) {
-        if busy
-            && matches!(
-                action,
-                Action::Workspace | Action::Play | Action::PlayOptions
-            )
-        {
-            continue;
-        }
         let first_vertex = v.len();
         let first_hit = hits.len();
         button(v, hits, [x, 16.0, width, 12.0], label, action, enabled);
@@ -114,9 +107,6 @@ fn toolbar(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
                 hits.get_mut(first_hit..).unwrap_or_default(),
             );
         }
-    }
-    if busy {
-        draw_stop_button(app, v, hits);
     }
     button(
         v,
@@ -188,24 +178,6 @@ fn toolbar_actions(app: &App) -> [(f32, f32, &'static str, Action, bool); 11] {
         ),
         (409.0, 66.0, "Project/Export>", Action::Project, idle),
     ]
-}
-
-fn draw_stop_button(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
-    let first_vertex = v.len();
-    let first_hit = hits.len();
-    button(
-        v,
-        hits,
-        [237.0, 16.0, 126.0, 12.0],
-        "Cancel build",
-        Action::Cancel,
-        true,
-    );
-    anchor_right(
-        app,
-        v.get_mut(first_vertex..).unwrap_or_default(),
-        hits.get_mut(first_hit..).unwrap_or_default(),
-    );
 }
 
 fn left(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
@@ -482,7 +454,7 @@ pub(in crate::editor) fn help(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     );
 }
 
-fn anchor_right(app: &App, vertices: &mut [Vertex], hits: &mut [Hit]) {
+pub(super) fn anchor_right(app: &App, vertices: &mut [Vertex], hits: &mut [Hit]) {
     let offset = app.viewport.layout().right_offset();
     for vertex in vertices {
         vertex.pos[0] += offset;

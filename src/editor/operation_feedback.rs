@@ -1,5 +1,7 @@
 //! Keeps save and compiler failures available after transient status changes.
 
+mod error_log;
+
 use super::App;
 use super::actions::Popup;
 use super::process::CompileJob;
@@ -68,18 +70,20 @@ pub(super) struct Failure {
     pub issue: Issue,
     pub message: String,
     pub locations: Option<Box<crate::map_compiler::events::Locations>>,
+    log: Option<error_log::Log>,
     lines: Vec<String>,
     page: usize,
 }
 
 impl Failure {
-    fn new(kind: Kind, issue: Issue, message: String) -> Self {
+    fn new(kind: Kind, issue: Issue, message: String, log: Option<error_log::Log>) -> Self {
         let lines = wrap(&message, 96);
         Self {
             kind,
             issue,
             message,
             lines,
+            log,
             locations: None,
             page: 0,
         }
@@ -103,6 +107,26 @@ impl Failure {
 }
 
 impl App {
+    // Reading build feedback must leave any in-progress edit or popup alone.
+    pub(super) fn bake_feedback_action(
+        &mut self,
+        action: Action,
+        window: &sdl3::video::Window,
+    ) -> bool {
+        if action == Action::BuildDetails {
+            if let Some(job) = &mut self.compile {
+                job.details_open = !job.details_open;
+            }
+        } else if action == Action::CopyBuildError {
+            self.copy_build_error(window);
+        } else if action == Action::ExportBuildLog {
+            self.export_build_log(window);
+        } else {
+            return false;
+        }
+        true
+    }
+
     pub(super) fn track_compiler_start(
         &mut self,
         kind: Kind,
@@ -117,12 +141,34 @@ impl App {
     }
 
     pub(super) fn retain_operation_failure(&mut self, kind: Kind, message: String) {
-        self.retain_operation_issue(kind, Issue::Failed, message);
+        self.retain_operation_issue(kind, Issue::Failed, message, None);
     }
 
-    pub(super) fn retain_operation_issue(&mut self, kind: Kind, issue: Issue, message: String) {
+    pub(super) fn retain_operation_issue(
+        &mut self,
+        kind: Kind,
+        issue: Issue,
+        mut message: String,
+        job: Option<&CompileJob>,
+    ) {
         self.viewport.clear_bake_marker();
-        self.operation_failure = Some(Failure::new(kind, issue, message));
+        let log = kind
+            .publishes_package()
+            .then(|| error_log::Log::capture(self, kind, issue, &message, job));
+        if let Some(finished) = job {
+            if kind.publishes_package() {
+                use std::fmt::Write as _;
+                let _local = write!(
+                    message,
+                    "\nPackage destination\n{}",
+                    finished.output().display()
+                );
+            }
+            if kind.saves_before_compile() {
+                message.push_str("\nSource saves completed before compilation.");
+            }
+        }
+        self.operation_failure = Some(Failure::new(kind, issue, message, log));
     }
 
     pub(super) fn clear_operation_failure(&mut self, kind: Kind) {
@@ -221,15 +267,18 @@ pub(super) fn draw_details(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) 
         return;
     };
     ui::dim_window(app, v, 0.65);
-    ui::rect(v, [22.0, 36.0, 436.0, 200.0], ui::PANEL);
+    ui::rect(v, [22.0, 30.0, 436.0, 206.0], ui::PANEL);
     ui::text(
         v,
         &format!("{} {}", failure.kind.label(), failure.issue.label()),
         34.0,
-        48.0,
+        39.0,
         ui::ERROR,
         116,
     );
+    if let Some(log) = &failure.log {
+        log.draw(v, hits, app.dialog_open);
+    }
     for (row, line) in failure
         .lines
         .iter()
@@ -279,12 +328,12 @@ pub(super) fn draw_details(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) 
     if failure.page_count() > 1 {
         for (x, label, forward, enabled) in [
             (34.0, "Previous", false, failure.page > 0),
-            (104.0, "Next", true, failure.next_page()),
+            (84.0, "Next", true, failure.next_page()),
         ] {
             ui::button(
                 v,
                 hits,
-                [x, 212.0, 64.0, 14.0],
+                [x, 212.0, 46.0, 14.0],
                 label,
                 Action::OperationPage(forward),
                 enabled,

@@ -69,6 +69,7 @@ enum DialogPurpose {
     Project(Option<document::NewLevel>),
     MapFile,
     Thumbnail,
+    BuildLog(std::sync::Arc<str>),
 }
 type DialogResult = (DialogPurpose, Result<Vec<PathBuf>, DialogError>);
 
@@ -465,6 +466,10 @@ impl App {
     fn dialogs(&mut self) {
         while let Ok((purpose, selection)) = self.dialog_receiver.try_recv() {
             self.dialog_open = false;
+            if let DialogPurpose::BuildLog(report) = &purpose {
+                self.finish_build_log(report, selection);
+                continue;
+            }
             match selection {
                 Ok(paths) => {
                     if let Some(path) = paths.first() {
@@ -489,6 +494,7 @@ impl App {
                                 .ok_or_else(|| "Open a project first".to_owned())
                                 .and_then(|document| document.attach_thumbnail(path))
                                 .map(|()| self.refresh_thumbnail_preview()),
+                            DialogPurpose::BuildLog(_) => continue,
                         };
                         self.report(result);
                     }
