@@ -12,10 +12,10 @@ mod source_validation;
 mod water;
 
 // Only a successfully created directory belongs to this test.
-struct Fixture(PathBuf);
+pub(super) struct Fixture(pub(super) PathBuf);
 
 impl Fixture {
-    fn new() -> Result<Self, String> {
+    pub(super) fn new() -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = fs::canonicalize(std::env::temp_dir())
             .map_err(|error| error.to_string())?

@@ -287,6 +287,29 @@ valid, but `verify --require-current` reports the difference. The runtime
 refuses unsupported package formats, capabilities and hashes regardless of a
 matching fingerprint.
 
+### Project verification
+
+`verify-project` and `export-project` compare the same bounded capture with
+the archive's complete editable path set and exact bytes. This includes
+`places.project.json`, levels, scripts, game-mode copies and thumbnails.
+Each shared source record is hash-checked before comparison with its paths.
+A thumbnail replacement can require a new export while every compiled member
+remains current. Thumbnails do not enter the lighting fingerprint.
+
+`verify-project --json` returns a project object. The previous array of
+unchanged per-level reports is now the `members` field. Top-level `current`
+requires every member and editable source to match. `source_differences`
+lists a `path` and a `kind` for each discrepancy. `missing` and `extra`
+describe paths in the package relative to the captured project. `stale`
+means the archived bytes passed integrity checks but differ from the
+capture. A `corrupt` record also supplies an `error` and clears the project's
+`integrity_valid` flag. The human report lists the same paths.
+
+Ordinary verification reports differences. With `--require-current`, the
+compiler prints the report and exits with status 1 for a stale or invalid
+project. Incompatible project IDs, membership or unreadable indexes still
+fail admission. Single-map `verify` keeps its existing report.
+
 ## Lightmap capacity
 
 Full builds add 1024 × 1024 pages as charts fill them. Each page uses

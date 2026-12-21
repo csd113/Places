@@ -56,7 +56,9 @@ mod verification;
 
 pub use application::run;
 pub use source::prepare_level;
-pub use verification::{verify, verify_project, verify_selected};
+pub use verification::{
+    ProjectVerifyReport, SourceDifference, verify, verify_project, verify_selected,
+};
 
 use asset_inputs::AssetInputs;
 use storage::factor_prepared_props;

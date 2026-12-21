@@ -1,11 +1,14 @@
 //! Read-only currentness checks of standalone maps and complete projects.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::path::Path;
+
+use serde::Serialize;
 
 use super::publication::ProjectInputs;
 use crate::engine::package::{PackageReader, archive, hash, project as package_project, world};
-use crate::engine::project::ProjectManifest;
+use crate::engine::project::{ProjectManifest, ProjectPath};
 
 use super::{
     AssetInputs, LightmapQuality, Manifest, VerifyReport, check_cached_lighting,
@@ -80,14 +83,109 @@ pub(super) fn verify_snapshot(
     .member(snapshot, manifest, &mut reader, verify_entry_hashes)
 }
 
-/// Verifies all project members from one archive and one validated project index.
+/// Project freshness includes recoverable sources that do not affect a playable member.
+#[derive(Debug, Serialize)]
+pub struct ProjectVerifyReport {
+    pub current: bool,
+    pub integrity_valid: bool,
+    pub source_differences: Vec<SourceDifference>,
+    pub members: Vec<VerifyReport>,
+}
+
+/// Missing and extra are relative to the exact captured set expected in the archive.
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SourceDifference {
+    Missing { path: ProjectPath },
+    Extra { path: ProjectPath },
+    Stale { path: ProjectPath },
+    Corrupt { path: ProjectPath, error: String },
+}
+
+impl SourceDifference {
+    pub(super) const fn is_corrupt(&self) -> bool {
+        matches!(self, Self::Corrupt { path: _, error: _ })
+    }
+}
+
+impl fmt::Display for SourceDifference {
+    fn fmt(&self, writer: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing { path } => write!(
+                writer,
+                "missing editable source '{}' in package",
+                path.as_str()
+            ),
+            Self::Extra { path } => write!(
+                writer,
+                "extra editable source '{}' in package",
+                path.as_str()
+            ),
+            Self::Stale { path } => write!(writer, "stale editable source '{}'", path.as_str()),
+            Self::Corrupt { path, error } => write!(
+                writer,
+                "editable source '{}' failed integrity checks: {error}",
+                path.as_str()
+            ),
+        }
+    }
+}
+
+type CheckedRecords<'a> = BTreeMap<&'a str, Result<(), String>>;
+
+/// Compare physical bytes before selecting any member view. A shared blob is read
+/// once, compared with every logical path and released before the next decode.
+pub(super) fn compare_project_sources<'a>(
+    reader: &mut Reader,
+    index: &'a package_project::ProjectPackage,
+    files: &package_project::SourceFiles,
+    checked: &mut CheckedRecords<'a>,
+) -> Result<Vec<SourceDifference>, String> {
+    let mut differences = Vec::new();
+    for path in files.keys() {
+        progress::check_cancelled()?;
+        if !index.sources.contains_key(path) {
+            differences.push(SourceDifference::Missing { path: path.clone() });
+        }
+    }
+    let mut aliases = BTreeMap::<&str, Vec<&ProjectPath>>::new();
+    for (path, record) in &index.sources {
+        aliases.entry(record).or_default().push(path);
+    }
+    for (record, paths) in aliases {
+        progress::check_cancelled()?;
+        // Index admission has already enforced every alias's role and size limit.
+        let bytes = reader.read_blob(record, package_project::MAX_SOURCE_BYTES);
+        for path in paths {
+            progress::check_cancelled()?;
+            let expected = files.get(path);
+            if expected.is_none() {
+                differences.push(SourceDifference::Extra { path: path.clone() });
+            }
+            match &bytes {
+                Err(error) => differences.push(SourceDifference::Corrupt {
+                    path: path.clone(),
+                    error: error.clone(),
+                }),
+                Ok(actual) if expected.is_some_and(|source| source != actual) => {
+                    differences.push(SourceDifference::Stale { path: path.clone() });
+                }
+                Ok(_) => {}
+            }
+        }
+        drop(checked.insert(record, bytes.map(drop)));
+    }
+    Ok(differences)
+}
+
+/// Verifies all editable sources and members from one capture and one archive.
 /// # Errors
 /// Returns source, asset or package validation errors.
 pub fn verify_project(
     source: &Path,
     package: &Path,
     asset_root: &Path,
-) -> Result<Vec<VerifyReport>, String> {
+) -> Result<ProjectVerifyReport, String> {
     crate::engine::paths::configure_assets(asset_root)?;
     let (inputs, mut members) = ProjectInputs::capture(source, |_, _| true)?;
     let folder = &inputs.folder;
@@ -95,7 +193,10 @@ pub fn verify_project(
         .map_err(|error| error.to_string())?;
     let index = project_index.ok_or("verify-project requires a compiled project package")?;
     crate::engine::package::release::admit_places_version(&index.places_version)?;
-    check_project_metadata(folder.manifest(), &index.project)?;
+    check_project_membership(folder.manifest(), &index.project)?;
+    let mut checked_records = CheckedRecords::new();
+    let source_differences =
+        compare_project_sources(&mut reader, &index, &inputs.files, &mut checked_records)?;
     let assets = AssetInputs::read(crate::engine::paths::assets()?)?;
     let _asset_scope = assets.scope();
     let context = Verification {
@@ -104,8 +205,7 @@ pub fn verify_project(
         assets: &assets,
         capture_probes: true,
     };
-    let mut checked_records = BTreeMap::new();
-    let reports = folder
+    let reports: Vec<_> = folder
         .manifest()
         .levels
         .iter()
@@ -120,10 +220,17 @@ pub fn verify_project(
         })
         .collect::<Result<_, _>>()?;
     assets.check()?;
-    Ok(reports)
+    progress::check_cancelled()?;
+    Ok(ProjectVerifyReport {
+        current: source_differences.is_empty() && reports.iter().all(|report| report.current),
+        integrity_valid: reports.iter().all(|report| report.integrity_valid)
+            && !source_differences.iter().any(SourceDifference::is_corrupt),
+        source_differences,
+        members: reports,
+    })
 }
 
-fn check_project_metadata(
+fn check_project_membership(
     authored: &ProjectManifest,
     indexed: &ProjectManifest,
 ) -> Result<(), String> {
@@ -144,9 +251,9 @@ fn check_project_metadata(
             "Package project membership differs from authored project: missing {missing:?}, extra {extra:?}"
         ));
     }
-    // Both manifests are parsed and validated, including default release values.
-    if authored != indexed {
-        return Err("Package project metadata differs from authored project".into());
+    // Other metadata changes are reported with the exact manifest bytes and paths.
+    if authored.id != indexed.id {
+        return Err("Package project ID differs from authored project".into());
     }
     Ok(())
 }
@@ -274,7 +381,7 @@ fn verify_project_entries<'a>(
     reader: &mut Reader,
     manifest: &Manifest,
     member: &'a package_project::ProjectMap,
-    checked_records: &mut BTreeMap<&'a str, Result<(), String>>,
+    checked_records: &mut CheckedRecords<'a>,
 ) -> Result<(), String> {
     for entry in &manifest.entries {
         progress::check_cancelled()?;

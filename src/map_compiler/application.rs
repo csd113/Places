@@ -15,6 +15,10 @@ use compiler::progress::{Mode, Session};
 
 use super::package_debug;
 
+#[cfg(test)]
+#[path = "tests/project_verification.rs"]
+mod project_verification;
+
 const USAGE: &str = "\
 places-map-compiler: build and inspect Places map packages (.placesmap)
 
@@ -827,15 +831,31 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
             let source_path = std::path::Path::new(source.as_str());
             let package_path = std::path::Path::new(&package);
             if command == "verify-project" {
-                let reports = compiler::verify_project(source_path, package_path, &asset_root)?;
+                let project = compiler::verify_project(source_path, package_path, &asset_root)?;
                 if options.json {
-                    print_json(&reports)?;
+                    print_json(&project)?;
                 } else {
-                    for report in &reports {
+                    let status = if !project.integrity_valid {
+                        "invalid"
+                    } else if project.current {
+                        "current"
+                    } else {
+                        "stale"
+                    };
+                    println!("{status} project {package}");
+                    for difference in &project.source_differences {
+                        println!("  {difference}");
+                    }
+                    for report in &project.members {
                         print_verify_report(report, true);
                     }
                 }
-                for report in &reports {
+                if options.require_current
+                    && let Some(difference) = project.source_differences.first()
+                {
+                    return Err(CliError::Failure(format!("{package}: {difference}")));
+                }
+                for report in &project.members {
                     require_current(report, options.require_current, true)?;
                 }
             } else {
