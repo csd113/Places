@@ -369,17 +369,20 @@ fn project_is_current(
     if index.places_version != crate::engine::package::release::PLACES_VERSION {
         return Ok(false);
     }
-    if index.project != *inputs.folder.manifest() || index.sources.len() != inputs.files.len() {
-        return Ok(false);
+    let differences = super::verification::compare_project_sources(
+        &mut reader,
+        &index,
+        &inputs.files,
+        &mut BTreeMap::new(),
+    )?;
+    if let Some(corrupt) = differences
+        .iter()
+        .find(|difference| difference.is_corrupt())
+    {
+        return Err(corrupt.to_string());
     }
-    for (path, bytes) in &inputs.files {
-        progress::check_cancelled()?;
-        let Some(record) = index.sources.get(path) else {
-            return Ok(false);
-        };
-        if reader.read_blob(record, project::MAX_SOURCE_BYTES)? != *bytes {
-            return Ok(false);
-        }
+    if !differences.is_empty() {
+        return Ok(false);
     }
     for member in &inputs.folder.manifest().levels {
         progress::check_cancelled()?;

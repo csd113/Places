@@ -133,8 +133,9 @@ The runtime decoder lives in
 A complete project export is described by
 [`ProjectPackage`](../src/engine/package/project.rs). It adds a `project.json`
 index, shared content-addressed records, a member map for each level, and exact
-editable sources. The game can select one member; the compiler can recover the
-sources.
+editable sources. The game can select one member. The compiler can recover the
+sources and [check their exact paths and bytes](MAP_COMPILER.md#project-verification)
+independently of each member's prepared lighting.
 
 The current format constants are:
 
