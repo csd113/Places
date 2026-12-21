@@ -174,6 +174,8 @@ for glassware, the calibration weight, door and signal rails. Its
 adapted CC0 parts and the wall, ceiling and floor sheets. The editor saves
 [logic connections](EDITOR.md#logic-and-linked-exits) as event bindings.
 The [engine](ENGINE.md#trigger-occupancy-and-logic) evaluates those bindings.
+Its [project checks](../src/engine/project/links.rs) resolve named exits
+against every member's saved markers and latches before export.
 The game checks [named arrivals](GAME.md#named-arrivals) before installing a
 member of a [complete project](MAP_COMPILER.md#project-builds-and-exports).
 The compiler and package reader use `event-logic-v1` for these new semantics.

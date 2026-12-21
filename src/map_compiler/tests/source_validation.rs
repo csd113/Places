@@ -38,6 +38,101 @@ fn project_snapshot(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// The sequence and binding name different arrivals, so skipping either traversal
+// would let one of the edits through. No compiled payload needs to be prepared.
+#[test]
+fn linked_exits_resolve_after_all_members_even_without_retaining_levels() -> Result<(), String> {
+    use super::super::{BuildRequest, distribution, verify_project};
+
+    let fixture = Fixture::new()?;
+    let project = fixture.0.join("project");
+    let mut author = Document::create(&project, "entry", "Linked exits")?;
+    let mut entry = author.raw().clone();
+    author.add_level("Second")?;
+    let fields = entry.as_object_mut().ok_or("Missing entry object")?;
+    drop(fields.insert("transitions".into(), json!(["second"])));
+    drop(fields.insert("logic_nodes".into(), json!([{
+        "id":"powered","kind":"latch","bindings":[{"on":"object_state","key":"on",
+        "actions":[{"action":"change_level","level":{"id":"second","marker":"gate","flags":["powered"]}}]}]
+    }])));
+    drop(fields.insert("sequences".into(), json!([{"id":"travel","steps":[
+        {"step":"action","action":{"action":"change_level","level":{"id":"second","marker":"dock"}}},
+        {"step":"action","action":{"action":"change_level","level":"second"}}
+    ]}])));
+    let source = project.join("levels/entry.json");
+    write(&source, &encode(&entry)?)?;
+    drop(read_source(&source, None)?);
+    let destination = project.join("levels/second.json");
+    let mut second = author.raw().clone();
+    let targets = second.as_object_mut().ok_or("Missing second object")?;
+    let gate = json!({"id":"gate","x":1_u32,"z":1_u32});
+    let dock = json!({"id":"dock","x":2_u32,"z":2_u32});
+    drop(targets.insert("arrivals".into(), json!([gate, dock])));
+    drop(targets.insert(
+        "logic_nodes".into(),
+        json!([{"id":"powered","kind":"latch"}]),
+    ));
+
+    let request = BuildRequest {
+        source: project.clone(),
+        project_level: None,
+        out: super::project_archive::project_for_publication(&fixture.0)?,
+        asset_root: crate::engine::paths::assets()?.into(),
+        variants: vec![crate::engine::quality::LightmapQuality::Off],
+        workers: 1,
+        force: false,
+        compact: false,
+        capture_probes: false,
+    };
+    let previous = read(&request.out)?;
+    let mut manifest = crate::engine::package::project::inspect(&request.out)?
+        .ok_or("Missing previous project")?
+        .project;
+    for _ in 0..2_usize {
+        write(
+            &project.join(crate::engine::project::MANIFEST_NAME),
+            &serde_json::to_vec(&manifest).map_err(|error| error.to_string())?,
+        )?;
+        write(&destination, &encode(&second)?)?;
+        project_snapshot(&project)?;
+        for (pointer, edit, missing) in [
+            ("/arrivals/0/id", json!("renamed"), "gate"),
+            ("/arrivals", json!([gate]), "dock"),
+            ("/logic_nodes", json!([]), "powered"),
+            ("/logic_nodes/0/kind", json!("any"), "powered"),
+        ] {
+            let mut changed = second.clone();
+            *changed
+                .pointer_mut(pointer)
+                .ok_or("Missing destination field")? = edit;
+            let mut bytes = encode(&changed)?;
+            if missing == "dock" {
+                // Cross the 4 MiB retention limit with whitespace, not a large scene.
+                bytes.resize(4 * 1024 * 1024 + 1, b' ');
+            }
+            write(&destination, &bytes)?;
+            drop(read_source(&project, Some("second"))?);
+            let reject_link = |error: Option<String>| -> Result<(), String> {
+                let message = error.ok_or_else(|| format!("Accepted broken link to {missing}"))?;
+                for name in ["entry", "second", missing] {
+                    assert!(message.contains(name), "missing {name} in {message}");
+                }
+                Ok(())
+            };
+            reject_link(project_snapshot(&project).err())?;
+            reject_link(distribution::export(&request).err())?;
+            reject_link(verify_project(&project, &request.out, &request.asset_root).err())?;
+            assert_eq!(
+                read(&request.out)?,
+                previous,
+                "failed export replaced a package"
+            );
+        }
+        manifest.levels.reverse();
+    }
+    Ok(())
+}
+
 #[test]
 fn shared_level_source_checks_preserve_unknown_data_and_reject_invalid_input() -> Result<(), String>
 {

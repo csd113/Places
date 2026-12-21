@@ -9,21 +9,40 @@ use crate::engine::level::{ActionDef, EventBindingDef, LevelDef, SpawnDef};
 pub(crate) const MAX_LOGIC_NODES: usize = 256;
 pub(crate) const CAPABILITY: &str = "event-logic-v1";
 
+/// Named exits can be nested in any event binding or a sequence step.
+pub(crate) fn linked_exits(level: &LevelDef) -> impl Iterator<Item = &Destination> {
+    level
+        .all_bindings()
+        .into_iter()
+        .flatten()
+        .flat_map(|binding| &binding.actions)
+        .chain(
+            level
+                .sequences
+                .iter()
+                .flat_map(|sequence| &sequence.steps)
+                .flat_map(super::sequences::SequenceStepDef::actions),
+        )
+        .filter_map(|action| {
+            if let ActionDef::ChangeLevel {
+                level:
+                    destination @ Destination::Marker {
+                        id: _,
+                        marker: _,
+                        flags: _,
+                    },
+            } = action
+            {
+                Some(destination)
+            } else {
+                None
+            }
+        })
+}
+
 /// Members without the new semantics keep their existing package contract.
 pub(crate) fn required(level: &LevelDef) -> bool {
     use crate::engine::level::{EventKindName, TriggerFilterDef};
-    let linked = |action: &ActionDef| {
-        matches!(
-            action,
-            ActionDef::ChangeLevel {
-                level: Destination::Marker {
-                    id: _,
-                    marker: _,
-                    flags: _
-                }
-            }
-        )
-    };
     !level.logic_nodes.is_empty()
         || !level.arrivals.is_empty()
         || level.volumes.iter().any(|volume| {
@@ -39,19 +58,7 @@ pub(crate) fn required(level: &LevelDef) -> bool {
             .props
             .iter()
             .any(|prop| prop.model == super::volumes::PRESSURE_PLATE)
-        || (!level.transitions.is_empty()
-            && (level
-                .all_bindings()
-                .into_iter()
-                .flatten()
-                .flat_map(|binding| &binding.actions)
-                .any(linked)
-                || level
-                    .sequences
-                    .iter()
-                    .flat_map(|sequence| &sequence.steps)
-                    .flat_map(super::sequences::SequenceStepDef::actions)
-                    .any(linked)))
+        || (!level.transitions.is_empty() && linked_exits(level).next().is_some())
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

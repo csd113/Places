@@ -876,7 +876,9 @@ with a unique name, floor X/Z and facing. Add a latch in each map
 for each flag you want to keep, using the same ID on both sides. On the
 departure map wire `enter_volume` to `exit`, select the target level and
 marker, and list the latch IDs on the next page, separated by commas. A blank
-list transfers nothing. Use [Export complete project](MAP_COMPILER.md#project-builds-and-exports)
+list transfers nothing. Wiring checks the saved destination. If you rename
+a marker or change a latch later, `check-project` and export identify the
+broken link and both maps. Use [Export complete project](MAP_COMPILER.md#project-builds-and-exports)
 and test travel in the native player.
 
 ## Laboratory kit

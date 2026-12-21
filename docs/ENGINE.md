@@ -274,6 +274,11 @@ An optional `arrivals` list holds up to 128 unique marker IDs with floor X/Z
 and yaw in degrees. The `level` of a `change_level` action accepts either the
 existing map ID string or an object with `id`, `marker` and optional `flags`.
 Only the named latch values travel, with at most 32 distinct IDs per exit.
+The [project validator](../src/engine/project/links.rs) records arrival IDs,
+logic node IDs and kinds, and named exits from bindings and sequence steps.
+It resolves the links after reading all members, even when the bounded
+snapshot has already released a parsed level. Editor wiring uses the same
+destination check. Standalone validation checks only local declarations.
 The [game checks the receiving member](GAME.md#named-arrivals) before commit.
 
 ### Arched passage shading
