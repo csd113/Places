@@ -5,11 +5,41 @@ use super::{DecodeBudget, Reservation, enter};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+/// Per-request counters include scoped variant workers and exclude parallel tests.
+#[derive(Default)]
+pub struct PackageReads {
+    semantics: AtomicU64,
+    catalogs: AtomicU64,
+    meshes: AtomicU64,
+}
+
+impl PackageReads {
+    pub fn entry(&self, name: &str) {
+        if name == "semantics.json" {
+            let _prior = self.semantics.fetch_add(1, Ordering::Relaxed);
+        } else if std::path::Path::new(name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("mesh"))
+        {
+            let _prior = self.meshes.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn catalog(&self) {
+        let _prior = self.catalogs.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn snapshot(&self) -> [u64; 3] {
+        [&self.semantics, &self.catalogs, &self.meshes].map(|count| count.load(Ordering::Relaxed))
+    }
+}
+
 #[test]
 fn shared_reservations_refuse_overflow_and_release_on_drop() -> Result<(), String> {
     let budget = Arc::new(DecodeBudget {
         cancelled: Arc::new(AtomicBool::new(false)),
         decoded: AtomicU64::new(0),
+        reads: PackageReads::default(),
         refused: AtomicBool::new(false),
         reserved: AtomicU64::new(0),
         limit: 1024,
@@ -107,6 +137,7 @@ fn nested_semantic_allocations_refuse_without_losing_outer_cancellation() {
     let budget = Arc::new(DecodeBudget {
         cancelled: Arc::new(AtomicBool::new(false)),
         decoded: AtomicU64::new(0),
+        reads: PackageReads::default(),
         refused: AtomicBool::new(false),
         reserved: AtomicU64::new(0),
         limit: 4096,

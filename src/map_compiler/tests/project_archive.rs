@@ -1,6 +1,6 @@
 //! Essential project-cache regression: non-entry provenance must resolve through
 //! the project record view, and a cache seed must verify its bytes. Two tiny
-//! manifests and placeholder records require no assets, world bake or GPU.
+//! manifests and one-triangle records require no assets, atlas solve or GPU.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -69,10 +69,29 @@ fn write_keyed_fixture(
         .map_err(|e| e.to_string())?;
         let blob = hash::blob_name(&inputs, ".record");
         drop(blobs.insert(blob.clone(), inputs.clone()));
-        let prepared = hash::blob_name(&[], ".fixture");
-        let common = hash::blob_name(&[], ".record");
-        drop(blobs.insert(common.clone(), Vec::new()));
-        let mut inner = serde_json::json!({"schema":"places-map","package_format":crate::engine::package::FORMAT_VERSION,"package_id":index.project.id,"package_version":index.project.package_version,"places_version":index.places_version,"id":id,"name":id,"lighting_fingerprint":keys.map_or("stage", |cache| cache.stage),"entries":[{"name":"build-inputs.json","role":"compiler-inputs","bytes":inputs.len(),"sha256":hash::sha256_hex(&inputs)},{"name":prepared,"role":"","bytes":0_u32,"sha256":hash::sha256_hex(&[])}],"variants":[{"lightmap_quality":"off","quality_profile":"low","entries":{"mesh":prepared,"props":prepared,"lighting":prepared,"collision":prepared,"navigation":prepared}}]});
+        let mut records = BTreeMap::from([("build-inputs.json".to_owned(), blob)]);
+        let (mut entries, variants) = prepared_records(
+            if id == "second" {
+                chartless
+            } else {
+                Chartless::Absent
+            },
+            &mut records,
+            &mut blobs,
+        )?;
+        entries.push(crate::engine::package::PackageEntry {
+            name: "build-inputs.json".into(),
+            role: "compiler-inputs".into(),
+            bytes: u64::try_from(inputs.len()).map_err(|e| e.to_string())?,
+            sha256: hash::sha256_hex(&inputs),
+        });
+        let mut inner = serde_json::json!({
+            "schema":"places-map","package_format":crate::engine::package::FORMAT_VERSION,
+            "package_id":index.project.id,"package_version":index.project.package_version,
+            "places_version":index.places_version,"id":id,"name":id,
+            "lighting_fingerprint":keys.map_or("stage", |cache| cache.stage),
+            "entries":entries,"variants":variants
+        });
         if let Some(cache) = keys {
             let manifest_fields = inner.as_object_mut().ok_or("expected manifest object")?;
             drop(manifest_fields.insert(
@@ -80,29 +99,13 @@ fn write_keyed_fixture(
                 serde_json::json!(cache.package),
             ));
         }
-        let mut alternate = BTreeMap::new();
-        if id == "second" && !matches!(chartless, Chartless::Absent) {
-            add_chartless(
-                &mut inner,
-                &mut alternate,
-                &mut blobs,
-                &prepared,
-                matches!(chartless, Chartless::AtlasReference),
-            )?;
-        }
         let inner_bytes = serde_json::to_vec(&inner).map_err(|e| e.to_string())?;
         let inner_blob = hash::blob_name(&inner_bytes, ".record");
         drop(blobs.insert(inner_blob.clone(), inner_bytes));
+        drop(records.insert("manifest.json".into(), inner_blob));
         index.levels.push(project::ProjectMap {
             id: id.into(),
-            records: BTreeMap::from([
-                ("manifest.json".into(), inner_blob),
-                ("build-inputs.json".into(), blob),
-                (prepared, common),
-            ])
-            .into_iter()
-            .chain(alternate)
-            .collect(),
+            records,
         });
     }
     let package = root.join("project.placesmap");
@@ -136,70 +139,82 @@ fn write_keyed_fixture(
     Ok((package, index))
 }
 
-fn add_chartless(
-    manifest: &mut serde_json::Value,
+fn prepared_records(
+    chartless: Chartless,
     records: &mut BTreeMap<String, String>,
     blobs: &mut BTreeMap<String, Vec<u8>>,
-    other: &str,
-    samples_atlas: bool,
-) -> Result<(), String> {
-    use crate::engine::render::{
-        LevelMesh, LevelMeshBatches, LevelMeshRange, SurfaceKey, SurfaceKind, Vertex,
+) -> Result<
+    (
+        Vec<crate::engine::package::PackageEntry>,
+        Vec<crate::engine::package::Variant>,
+    ),
+    String,
+> {
+    use crate::engine::package::{
+        self, PackageEntry, Variant, VariantEntries, collision, lighting, mesh, props,
     };
+    use crate::engine::render::Vertex;
 
-    let vertices = vec![
-        if samples_atlas {
-            Vertex::lightmapped([0.0, 0.0, 0.0], [1.0; 4], [0.0; 2], [0; 2], 0)
-        } else {
-            Vertex::new([0.0, 0.0, 0.0], [1.0; 4], [0.0; 2])
-        },
-        Vertex::new([0.0, 0.0, 1.0], [1.0; 4], [0.0; 2]),
-        Vertex::new([1.0, 0.0, 0.0], [1.0; 4], [0.0; 2]),
-    ];
-    let mesh = LevelMesh {
-        ranges: vec![LevelMeshRange {
-            key: SurfaceKey::new(SurfaceKind::Floor, 0),
-            vertices,
-            indices: vec![0, 1, 2],
-            bounds: crate::engine::spatial::Aabb {
-                min: [0.0; 3],
-                max: [1.0, 0.0, 1.0],
-            },
-        }],
-        batches: LevelMeshBatches::default(),
-        vertex_count: 3,
-        index_count: 3,
-    };
-    let entries = manifest
-        .get_mut("entries")
-        .and_then(serde_json::Value::as_array_mut)
-        .ok_or("Missing fixture entries")?;
-    let mut insert = |bytes: Vec<u8>, suffix: &str, role: &str| {
+    let mut entries = Vec::new();
+    let mut insert = |role: &str, bytes: Vec<u8>| {
         let physical = hash::blob_name(&bytes, ".record");
-        let logical = hash::blob_name(&bytes, suffix);
-        entries.push(serde_json::json!({
-            "name":logical, "role":role, "bytes":bytes.len(), "sha256":hash::sha256_hex(&bytes)
-        }));
-        drop(records.insert(logical.clone(), physical.clone()));
+        let name = hash::blob_name(&bytes, &format!(".{role}"));
+        entries.push(PackageEntry {
+            name: name.clone(),
+            role: role.into(),
+            bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            sha256: hash::sha256_hex(&bytes),
+        });
+        drop(records.insert(name.clone(), physical.clone()));
         drop(blobs.insert(physical, bytes));
-        logical
+        name
     };
-    let mesh_record = insert(
-        crate::engine::package::mesh::write_mesh(&mesh)?,
-        ".mesh",
-        "mesh",
-    );
-    let props = insert(
-        crate::engine::package::props::write_props(&[])?,
-        ".props",
-        "props",
-    );
-    manifest.get_mut("variants").and_then(serde_json::Value::as_array_mut).ok_or("Missing fixture variants")?.push(serde_json::json!({
-        "lightmap_quality":"full", "quality_profile":"full",
-        "lightmap_failure":crate::engine::package::NO_LIGHTMAP_CHARTS,
-        "entries":{"mesh":mesh_record,"props":props,"lighting":other,"collision":other,"navigation":other}
-    }));
-    Ok(())
+    let level = crate::engine::level::LevelDef::from_json(
+        r#"{"schema":"places-level","format_version":1,"id":"tiny","name":"Tiny","spawn":{"x":1,"z":1}}"#,
+    ).map_err(|error| error.to_string())?;
+    let collision = collision::CompiledCollision::from_level(&level);
+    let (navigation, _) =
+        super::super::bake_navigation_with_collision(&level, &collision, 1, &mut Vec::new())?;
+    let mut triangle = super::prepared_package::triangle();
+    let mut prepared = VariantEntries {
+        mesh: insert("mesh", mesh::write_mesh(&triangle)?),
+        props: insert("props", props::write_props(&[])?),
+        lighting: insert(
+            "lighting",
+            lighting::write_lighting(&crate::engine::lighting::LevelLighting::bake(&level))?,
+        ),
+        collision: insert("collision", collision::write_collision(&collision)?),
+        navigation: insert("navigation", navigation),
+        static_light_off: None,
+        lightmaps: None,
+        lightmaps_meta: None,
+        irradiance: None,
+        probes: Vec::new(),
+    };
+    let mut variants = vec![Variant {
+        lightmap_quality: "off".into(),
+        quality_profile: "low".into(),
+        lightmap_failure: None,
+        entries: prepared.clone(),
+    }];
+    if !matches!(chartless, Chartless::Absent) {
+        if matches!(chartless, Chartless::AtlasReference) {
+            let vertex = triangle
+                .ranges
+                .first_mut()
+                .and_then(|range| range.vertices.first_mut())
+                .ok_or("Missing triangle")?;
+            *vertex = Vertex::lightmapped(vertex.pos, vertex.color, vertex.uv, [0; 2], 0);
+            prepared.mesh = insert("mesh", mesh::write_mesh(&triangle)?);
+        }
+        variants.push(Variant {
+            lightmap_quality: "full".into(),
+            quality_profile: "full".into(),
+            lightmap_failure: Some(package::NO_LIGHTMAP_CHARTS.into()),
+            entries: prepared,
+        });
+    }
+    Ok((entries, variants))
 }
 
 fn reused_qualities(
@@ -277,7 +292,7 @@ fn chartless_currentness_reserves_parsed_mesh_memory() -> Result<(), String> {
     {
         let _scope = enter(Some(DecodeBudget::with_test_limit(bytes)));
         drop(reader.read_blob(&variant.entries.mesh, MAX_BINARY_BYTES)?);
-        let reason = world::validate_cached_lighting(&mut reader, variant)
+        let reason = world::validate_cached_lighting(&mut reader, &selected, variant)
             .err()
             .ok_or("Chartless parsing ignored the scoped reservation")?;
         assert!(reason.contains("Map memory budget exceeded"), "{reason}");
@@ -302,8 +317,7 @@ fn project_provenance_and_cache_seed_select_and_verify_exact_records() -> Result
     );
     super::super::verify_declared_entries(&package, &selected)?;
     // Prepared reuse must select the same non-entry virtual member, too. This
-    // protects metadata-only builds with no standalone cache; placeholder
-    // records exercise selection/integrity only, with no solve or GPU.
+    // protects metadata-only builds with no standalone cache or lighting solve.
     let selected_level = crate::engine::level::LevelDef::from_json(r#"{"schema":"places-level","format_version":1,"id":"second","name":"Second","spawn":{"x":1,"z":1},"rooms":[{"width":2,"depth":2,"height":3}]}"#).map_err(|error|error.to_string())?;
     let (variants, prepared) = super::super::reuse_prepared_lighting(
         &package,
@@ -319,7 +333,6 @@ fn project_provenance_and_cache_seed_select_and_verify_exact_records() -> Result
         "selected export records must seed prepared reuse without changing the export"
     );
     // A parsed provenance record must agree with the requested producer/mode.
-    // Reuse this existing sub-KiB archive: no added bake, assets or large fixture.
     let mut changed_inputs = inputs.clone();
     changed_inputs.capture_probes = !inputs.capture_probes;
     assert!(!super::super::preparation_inputs_match(

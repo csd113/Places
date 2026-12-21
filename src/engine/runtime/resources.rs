@@ -58,6 +58,8 @@ pub struct DecodeBudget {
     limit: u64,
     scan_limits: Option<(Instant, Duration, u64)>,
     #[cfg(test)]
+    pub(crate) reads: tests::PackageReads,
+    #[cfg(test)]
     measured_usage: Option<u64>,
 }
 impl DecodeBudget {
@@ -69,6 +71,8 @@ impl DecodeBudget {
             reserved: AtomicU64::new(0),
             limit: cpu_budget(),
             scan_limits: None,
+            #[cfg(test)]
+            reads: tests::PackageReads::default(),
             #[cfg(test)]
             measured_usage: None,
         })
@@ -86,6 +90,8 @@ impl DecodeBudget {
             reserved: AtomicU64::new(0),
             limit: cpu_budget(),
             scan_limits: Some((Instant::now(), time, decoded)),
+            #[cfg(test)]
+            reads: tests::PackageReads::default(),
             #[cfg(test)]
             measured_usage: None,
         })
@@ -106,6 +112,7 @@ impl DecodeBudget {
             reserved: AtomicU64::new(0),
             limit,
             scan_limits: None,
+            reads: tests::PackageReads::default(),
             measured_usage: Some(0),
         })
     }

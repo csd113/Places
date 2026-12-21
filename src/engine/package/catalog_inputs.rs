@@ -42,19 +42,23 @@ impl CatalogInputs {
         index.collect(level, catalog)
     }
 
-    pub(super) fn matches_installed(
+    /// Return the exact typed catalog used to check this installation. Runtime
+    /// placement and materials can then share it without another file lookup.
+    pub(super) fn verified_catalog(
         &self,
         level: &LevelDef,
         bytes: &[u8],
         recorded_raw_sha256: &str,
-    ) -> Result<bool, String> {
-        if Self::for_level(level, bytes)? == *self {
-            return Ok(true);
+    ) -> Result<Option<AssetCatalog>, String> {
+        let catalog = AssetCatalog::from_json_str(catalog_text(bytes)?)?;
+        if Self::for_validated_catalog(level, bytes, &catalog)? == *self {
+            return Ok(Some(catalog));
         }
         // Legacy closures omitted normalized and implicit lookups. Accept
         // a legacy match here only with the exact original catalog bytes.
-        Ok(super::hash::sha256_hex(bytes) == recorded_raw_sha256
-            && Self::collect(level, bytes, None)? == *self)
+        let legacy = super::hash::sha256_hex(bytes) == recorded_raw_sha256
+            && Self::collect(level, bytes, None)? == *self;
+        Ok(legacy.then_some(catalog))
     }
 
     fn collect(

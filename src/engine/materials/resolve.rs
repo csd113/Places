@@ -132,10 +132,16 @@ impl MaterialTable {
     /// renderer always uses [`resolve_materials`] so every entry has an image.
     #[must_use]
     pub fn logical(level: &LevelDef, catalog: &AssetCatalog, pack: Option<&PackMaterials>) -> Self {
-        let mut entries: Vec<ResolvedMaterial> = Vec::new();
-        for id in referenced_material_ids(level) {
-            entries.push(describe_material(&id, catalog, pack));
-        }
+        let ids = referenced_material_ids(level);
+        Self::from_ids(ids.iter().map(String::as_str), catalog, pack)
+    }
+
+    fn from_ids<'a>(
+        ids: impl Iterator<Item = &'a str>,
+        catalog: &AssetCatalog,
+        pack: Option<&PackMaterials>,
+    ) -> Self {
+        let entries: Vec<_> = ids.map(|id| describe_material(id, catalog, pack)).collect();
         let mut by_id = HashMap::new();
         for (index, entry) in entries.iter().enumerate() {
             // `u32` holds any table a level can build: `MAX_LEVEL_MATERIALS`
@@ -1044,7 +1050,45 @@ fn resolve_materials_with_budget(
     cache: &mut TextureCache,
     max_texture_bytes: usize,
 ) -> Result<MaterialTable, String> {
-    let mut table = MaterialTable::logical(level, catalog, pack);
+    resolve_table(
+        MaterialTable::logical(level, catalog, pack),
+        catalog,
+        pack,
+        asset_root,
+        cache,
+        max_texture_bytes,
+    )
+}
+
+/// Resolve only a prepared prop's override images, without building a second
+/// semantic level or decoding the architecture textures on the prop worker.
+pub fn resolve_prop_materials<'a>(
+    ids: impl Iterator<Item = &'a str>,
+    catalog: &AssetCatalog,
+    root: &Path,
+) -> Result<MaterialTable, String> {
+    let mut seen = HashSet::new();
+    let distinct = ids
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && seen.insert(*id));
+    resolve_table(
+        MaterialTable::from_ids(distinct, catalog, None),
+        catalog,
+        None,
+        Some(root),
+        &mut TextureCache::new(),
+        crate::engine::level::MAX_LEVEL_TEXTURE_BYTES,
+    )
+}
+
+fn resolve_table(
+    mut table: MaterialTable,
+    catalog: &AssetCatalog,
+    pack: Option<&PackMaterials>,
+    asset_root: Option<&Path>,
+    cache: &mut TextureCache,
+    max_texture_bytes: usize,
+) -> Result<MaterialTable, String> {
     let missing = Arc::new(missing_texture());
     // Catalog images are independent files, so decode them ahead of the
     // serial pass with a bounded worker pool. The pass below re-reads the same

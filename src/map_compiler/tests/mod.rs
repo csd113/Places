@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 mod navigation;
 mod navigation_cache;
+pub mod prepared_package;
 mod project_archive;
 mod project_spool;
 mod publication;

@@ -26,6 +26,10 @@ use crate::game::CollisionWorld;
 #[path = "../tests/loader_maintenance.rs"]
 mod maintenance_tests;
 
+#[cfg(test)]
+#[path = "../tests/package_preparation.rs"]
+mod package_preparation;
+
 /// Where one preparation stands, for the loading screen and the load trace.
 ///
 /// `Reading` spans the level's own assets *and* its compiled variant: the two
@@ -838,39 +842,37 @@ fn prepare_world(
             }
             let original = std::mem::replace(&mut entry.path, canonical.clone());
             installation = Some((original, canonical));
-            manager.refresh_catalog();
             let key = PackageKey::for_entry(&entry, request.lightmaps)?;
             identity.check_revision(&key.revision)?;
             let reusable = reusable_records(&key, builds, identities);
             // Validate semantics/catalog/dependencies once per request. Both
             // consumers use this snapshot; the variant reader still checks its
             // freshly opened archive's manifest and every payload hash.
-            let opened = key.revision.open_level(&entry.path, &entry.id)?;
-            let loaded = if reusable.is_some() {
-                manager.load_opened_level(&entry, opened)?
+            let inputs = key.revision.open_for_play(&entry.path, &entry.id)?;
+            let pixels = if reusable.is_some() {
+                manager.resolve_opened_level(&entry, &inputs)?
             } else {
-                ensure_variant_supported(&entry, &opened.manifest, key.quality)?;
-                let manifest = opened.manifest.clone();
+                ensure_variant_supported(&entry, &inputs.opened().manifest, key.quality)?;
                 // The level's texture pixels and the compiled variant come from
                 // different files and caches, so read them concurrently: a load
                 // pays the longer half instead of their sum. Phase::Reading
                 // spans both halves; the Geometry boundary follows the join.
-                let (loaded, variant) = std::thread::scope(|scope| {
+                let (resolution, variant) = std::thread::scope(|scope| {
                     let budget = crate::engine::resources::current();
                     let reader = scope.spawn(|| {
                         let _variant_scope = crate::engine::resources::enter(budget);
-                        key.revision
-                            .load_variant(&entry.path, &manifest, key.quality, assets)
+                        inputs.load_variant(&entry.path, key.quality, assets)
                     });
-                    let loaded = manager.load_opened_level(&entry, opened);
-                    (loaded, reader.join())
+                    let pixels = manager.resolve_opened_level(&entry, &inputs);
+                    (pixels, reader.join())
                 });
                 // A failed level keeps its own error; the variant read reports
                 // only when the level itself was readable.
-                let loaded_level = loaded?;
+                let resolved = resolution?;
                 prefetched_variant = Some(joined_variant(variant)?);
-                loaded_level
+                resolved
             };
+            let loaded = pixels.assemble(entry, inputs.into_opened())?;
             planned = Some((key, reusable));
             loaded
         }
@@ -1258,10 +1260,9 @@ fn load_entry_variant(
 ) -> Result<crate::engine::package::world::LoadedVariant, String> {
     match entry.source_type {
         LevelSourceType::Bundled | LevelSourceType::Installed => {
-            let opened = key.revision.open_level(&entry.path, &entry.id)?;
-            ensure_variant_supported(entry, &opened.manifest, key.quality)?;
-            key.revision
-                .load_variant(&entry.path, &opened.manifest, key.quality, assets)
+            let inputs = key.revision.open_for_play(&entry.path, &entry.id)?;
+            ensure_variant_supported(entry, &inputs.opened().manifest, key.quality)?;
+            inputs.load_variant(&entry.path, key.quality, assets)
         }
     }
 }
