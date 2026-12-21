@@ -593,6 +593,9 @@ impl App {
     }
 
     pub(super) fn activate(&mut self, action: Action, window: &Window) -> Result<(), String> {
+        if self.bake_feedback_action(action, window) {
+            return Ok(());
+        }
         if self.runtime_active() || self.runtime_preparing() {
             if matches!(action, Action::Stop | Action::Cancel) {
                 self.stop_runtime();
@@ -1580,13 +1583,13 @@ impl App {
                     )
                 );
             }
-            if let Some(outcome) = job.poll() {
-                let output = job.output().to_path_buf();
+            if let Some(outcome) = job.poll()
+                && let Some(finished) = self.compile.take()
+            {
                 let samples = matches!(outcome, BuildOutcome::Failed(_))
-                    .then(|| job.locations())
+                    .then(|| finished.locations())
                     .flatten();
-                self.compile = None;
-                self.finish_build(outcome, &output);
+                self.finish_build(outcome, &finished);
                 if let Some(locations) = samples
                     && let Some(failure) = &mut self.operation_failure
                 {
@@ -1596,7 +1599,8 @@ impl App {
         }
     }
 
-    fn finish_build(&mut self, outcome: BuildOutcome, output: &Path) {
+    fn finish_build(&mut self, outcome: BuildOutcome, job: &CompileJob) {
+        let output = job.output();
         let project_operation = self.project_operation.take();
         let kind = project_operation.as_ref().map_or(
             OperationKind::FinalBuild,
@@ -1634,7 +1638,7 @@ impl App {
                 if matches!(project_operation, Some(super::projects::Operation::Export)) {
                     self.remember_export_failure(output, &error);
                 }
-                self.finish_build_issue(kind, Issue::Failed, output, error);
+                self.finish_build_issue(kind, Issue::Failed, job, error);
             }
             BuildOutcome::Unconfirmed { error, cancelling } => {
                 let (issue, reason) = if cancelling {
@@ -1653,7 +1657,7 @@ impl App {
                 if matches!(project_operation, Some(super::projects::Operation::Export)) {
                     self.remember_export_failure(output, &message);
                 }
-                self.finish_build_issue(kind, issue, output, message);
+                self.finish_build_issue(kind, issue, job, message);
             }
             BuildOutcome::Cancelled => {
                 let saved = if kind.saves_before_compile() {
@@ -1670,22 +1674,12 @@ impl App {
         &mut self,
         kind: OperationKind,
         issue: Issue,
-        output: &Path,
+        job: &CompileJob,
         error: String,
     ) {
         crate::engine::logging::warn(&error);
         self.status = format!("{} {}.", kind.label(), issue.label());
-        let message = if kind.publishes_package() {
-            format!(
-                "{error}\nPackage destination\n{}\nSource saves completed before compilation.",
-                output.display()
-            )
-        } else if kind.saves_before_compile() {
-            format!("{error}\nSource saves completed before compilation.")
-        } else {
-            error
-        };
-        self.retain_operation_issue(kind, issue, message);
+        self.retain_operation_issue(kind, issue, error, Some(job));
     }
 }
 

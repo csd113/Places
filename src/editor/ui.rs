@@ -87,6 +87,9 @@ pub(super) enum Action {
     ProjectSelect(usize),
     ProjectCheck,
     ProjectMigrate,
+    BuildDetails,
+    CopyBuildError,
+    ExportBuildLog,
     OperationDetails,
     OperationPage(bool),
     OperationFocus(usize),
@@ -498,11 +501,10 @@ fn rounded_rect(
 }
 
 pub(super) fn feedback_height(app: &App) -> Option<f32> {
-    if app.compile.is_some() {
-        Some(bake_progress::HEIGHT)
-    } else {
-        app.viewport.local_progress().map(|_| 30.0)
-    }
+    app.compile
+        .as_ref()
+        .map(bake_progress::height)
+        .or_else(|| app.viewport.local_progress().map(|_| 30.0))
 }
 
 pub(super) fn build(app: &App) -> (Vec<Vertex>, Vec<Hit>) {

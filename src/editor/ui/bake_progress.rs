@@ -1,194 +1,322 @@
-//! Current-pass feedback. A full track completes one counted pass, never the job.
+//! One stage at a time. Only the compiler's terminal event can confirm publication.
+use crate::editor::{App, process::CompileJob};
 use crate::engine::render::Vertex;
+use crate::map_compiler::events::Work;
 
-use super::{ACCENT, Action, Hit, INK, MUTED, PANEL, button, rect, text};
-use crate::editor::App;
+use super::{ACCENT, Action, Hit, INK, LINE, MUTED, PANEL, button, dock, rect, text, text_px};
+
+const ACTIVE: [f32; 4] = [1.0, 0.76, 0.18, 1.0];
+
+pub(super) fn height(job: &CompileJob) -> f32 {
+    let base = if job.details_open { 67.0 } else { 36.0 };
+    if warning(job).is_some() {
+        base + 10.0
+    } else {
+        base
+    }
+}
+
+fn warning(job: &CompileJob) -> Option<&str> {
+    job.diagnostics().lines().rev().find(|line| {
+        line.starts_with("warning:")
+            || line.starts_with("Warning:")
+            || line.contains("device error:")
+            || line.contains("GPU failure:")
+    })
+}
 
 pub(super) fn draw(app: &App, vertices: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
-    let Some(job) = &app.compile else {
-        return;
+    let Some(job) = &app.compile else { return };
+    let height = height(job);
+    let top = 272.0 - height;
+    let width = 480.0 + app.viewport.layout().right_offset();
+    rect(vertices, [0.0, top, width, height], PANEL);
+    rect(vertices, [0.0, top, width, 0.5], LINE);
+
+    let progress = job.progress();
+    let title = if job.cancelling() {
+        "Stopping safely".into()
+    } else {
+        progress.map_or_else(|| "Starting compiler".into(), |p| stage_title(&p.stage))
     };
-    // Keep feedback and cancellation visible above popups without blocking editing.
-    rect(
-        vertices,
-        [
-            0.0,
-            272.0 - HEIGHT,
-            480.0 + app.viewport.layout().right_offset(),
-            HEIGHT,
-        ],
-        PANEL,
-    );
+    text(vertices, &title, 5.0, top + 5.0, INK, 64);
+    let work = progress
+        .and_then(|p| p.work.as_ref())
+        .filter(|_| !job.cancelling());
+    let measured = work.and_then(measure);
+    let count = measured.as_ref().map_or("", |(_, label)| label.as_str());
+    let count_x = (475.0 - crate::game::ui::text_width(count, 0.5)).max(239.0);
+    context(app, job, vertices, top + 16.0, count_x - 6.0);
+
+    let first = (vertices.len(), hits.len());
     let elapsed = job.elapsed().as_secs();
     text(
         vertices,
-        &format!("{}:{:02}  /  {}", elapsed / 60, elapsed % 60, job.scope()),
-        5.0,
-        235.0,
-        INK,
-        if app.popup.is_some() { 102 } else { 117 },
+        &format!("Elapsed {}:{:02}", elapsed / 60, elapsed % 60),
+        302.0,
+        top + 5.0,
+        MUTED,
+        16,
     );
-    if app.popup.is_some() {
-        button(
-            vertices,
-            hits,
-            [421.0, 234.0, 53.0, 8.0],
-            if job.cancelling() {
-                "Stopping..."
-            } else {
-                "Cancel"
-            },
-            Action::Cancel,
-            !job.cancelling(),
-        );
-    }
-    location(app, job, vertices);
-    let progress = job.progress();
-    let stage = progress.map_or_else(
-        || "Starting compiler / opening saved source".into(),
-        |p| {
-            format!(
-                "{} / {} / {}",
-                p.stage,
-                if p.variant.is_empty() {
-                    "shared"
-                } else {
-                    &p.variant
-                },
-                p.source
-            )
+    text_px(
+        vertices,
+        count,
+        count_x,
+        top + 16.0,
+        ACCENT,
+        475.0 - count_x,
+    );
+    button(
+        vertices,
+        hits,
+        [373.0, top + 2.5, 42.0, 12.0],
+        if job.details_open { "Hide" } else { "Details" },
+        Action::BuildDetails,
+        true,
+    );
+    button(
+        vertices,
+        hits,
+        [419.0, top + 2.5, 56.0, 12.0],
+        if job.cancelling() {
+            "Stopping..."
+        } else {
+            "Cancel build"
         },
+        Action::Cancel,
+        !job.cancelling(),
     );
-    text(vertices, &stage, 5.0, 244.0, INK, 133);
-    rect(vertices, [5.0, 254.0, 260.0, 5.0], [0.16, 0.22, 0.27, 1.0]);
-    draw_bar(job, vertices, elapsed);
-}
+    dock::anchor_right(
+        app,
+        vertices.get_mut(first.0..).unwrap_or_default(),
+        hits.get_mut(first.1..).unwrap_or_default(),
+    );
 
-fn draw_bar(job: &crate::editor::process::CompileJob, vertices: &mut Vec<Vertex>, elapsed: u64) {
-    let progress = job.progress();
-    let measured_work = progress
-        .and_then(|p| p.work.as_ref())
-        .filter(|w| w.total > 0 && w.completed < w.total);
-    let detail = if let Some(work) = measured_work {
-        // Integer scaling keeps even maximum protocol counts bounded and avoids
-        // lossy usize-to-float conversions. Only the final pixel width is f32.
-        let completed = u128::try_from(work.completed.min(work.total)).unwrap_or(u128::MAX);
-        let total = u128::try_from(work.total).unwrap_or(u128::MAX);
-        let scaled = completed
-            .saturating_mul(1000)
-            .checked_div(total)
-            .unwrap_or(0);
-        let fraction = f32::from(u16::try_from(scaled).unwrap_or(1000)) / 1000.0;
-        rect(vertices, [5.0, 254.0, 260.0 * fraction, 5.0], ACCENT);
-        format!(
-            "{}% of pass   {}/{} {}",
-            scaled / 10,
-            work.completed,
-            work.total,
-            work.unit
-        )
+    let track = width - 10.0;
+    let y = top + 27.0;
+    rect(vertices, [5.0, y, track, 4.0], LINE);
+    if let Some((fraction, _)) = measured {
+        rect(vertices, [5.0, y, track * fraction, 4.0], ACCENT);
     } else {
-        // An animated segment explicitly conveys an unmeasured stage, not a
-        // percentage, ETA, or a completed publication.
         let phase = (job.elapsed().as_secs_f32() * 0.7).fract();
         rect(
             vertices,
-            [phase.mul_add(218.0, 5.0), 254.0, 42.0, 5.0],
+            [phase.mul_add(track - 42.0, 5.0), y, 42.0, 4.0],
             ACCENT,
         );
-        progress
-            .and_then(|p| p.work.as_ref())
-            .filter(|w| w.total > 0)
-            .map_or_else(
-                || format!("Working   /   {elapsed}s elapsed"),
-                |w| format!("{}/{} {}   /   pass done", w.total, w.total, w.unit),
-            )
-    };
-    text(
-        vertices,
-        if job.cancelling() {
-            "Cancelling safely / awaiting compiler"
+    }
+    if job.details_open {
+        details(job, vertices, top + 35.0);
+    }
+    if let Some(message) = warning(job) {
+        let warning = if job.details_open {
+            message
         } else {
-            &detail
-        },
-        273.0,
-        254.0,
-        MUTED,
-        57,
-    );
+            "Compiler warning. Open Details to review."
+        };
+        text(vertices, warning, 5.0, 261.0, super::ERROR, 117);
+    }
 }
 
-pub(super) const HEIGHT: f32 = 39.0;
-const ACTIVE: [f32; 4] = [1.0, 0.76, 0.18, 1.0];
-
-fn location(app: &App, job: &crate::editor::process::CompileJob, vertices: &mut Vec<Vertex>) {
-    use crate::engine::progress::BakeStep;
-    let (step, area) = if job.cancelling() {
-        ("Stopping build", "Waiting for compiler".into())
-    } else if let Some(live) = job.activity() {
-        let step = match live.step {
-            BakeStep::Direct => "Baking direct light",
-            BakeStep::Reflected => "Baking reflected light",
-            BakeStep::Filter => "Smoothing light",
-            BakeStep::Water => "Checking water depth",
-            BakeStep::ProbeActivation => "Checking probe positions",
-            BakeStep::ProbeTrace => "Baking light probes",
-        };
-        let area = match app.document.as_ref() {
-            Some(doc) if doc.matches_bake(&live.level, &live.hash) => area_label(live, doc),
-            Some(doc) if doc.level_id() == live.level => "Saved version / map edited".into(),
-            _ => format!("Level {}", live.level),
-        };
-        (step, area)
-    } else if let Some(p) = job.progress() {
-        unscoped(&p.stage)
+fn context(app: &App, job: &CompileJob, v: &mut Vec<Vertex>, y: f32, right: f32) {
+    use crate::editor::operation_feedback::Kind;
+    let kind = app.project_operation.as_ref().map_or(
+        Kind::FinalBuild,
+        crate::editor::projects::Operation::feedback_kind,
+    );
+    let mut label = if kind == Kind::Export {
+        "Export"
     } else {
-        ("Starting compiler", "Waiting for work".into())
-    };
-    let x = 5.0 + crate::game::ui::text_width(step, 0.5);
-    text(vertices, step, 5.0, 263.0, INK, 40);
-    // The editor font is ASCII only. Keep the separator out of the glyph run.
-    rect(vertices, [x + 2.5, 265.5, 1.8, 1.8], MUTED);
-    text(
-        vertices,
-        &area,
-        x + 8.0,
-        263.0,
-        if job.activity().is_some() {
-            ACTIVE
+        kind.label()
+    }
+    .to_owned();
+    if let Some(p) = job.progress() {
+        if let Some(doc) = &app.document
+            && let Some((_, id)) = p.source.rsplit_once(" / ")
+            && let Ok(member) = doc.manifest().level(Some(id))
+        {
+            let name = if member.display_name.trim().is_empty() {
+                id
+            } else {
+                &member.display_name
+            };
+            label.push_str("  /  ");
+            label.push_str(&crate::game::ui::fit_text(name, 92.0, 0.5));
+        }
+        match p.variant.as_str() {
+            "full" => label.push_str("  /  Full"),
+            "static" => label.push_str("  /  Static"),
+            "medium" => label.push_str("  /  Medium"),
+            _ => {}
+        }
+    }
+    text_px(v, &label, 5.0, y, MUTED, right - 5.0);
+    if let Some(live) = job.activity()
+        && let Some(doc) = &app.document
+    {
+        let area = if doc.matches_bake(&live.level, &live.hash) {
+            area_label(live, doc)
+        } else if doc.level_id() == live.level {
+            "Saved version / map edited".into()
         } else {
-            MUTED
-        },
-        100,
-    );
+            return;
+        };
+        let x = 13.0 + crate::game::ui::text_width(&label, 0.5);
+        if right - x >= 28.0 {
+            text_px(v, &area, x, y, ACTIVE, right - x);
+        }
+    }
 }
 
-fn unscoped(stage: &str) -> (&'static str, String) {
-    let step = match stage {
-        "compressing and publishing archive" => return ("Packing level", "Whole map".into()),
-        "hashing records and validating manifest" => {
-            return ("Checking level package", "Whole map".into());
-        }
-        "preparing geometry and lightmap layout" => {
-            return ("Preparing lighting layout", "Whole map".into());
-        }
-        "base direct visibility" | "switched direct visibility" => "Preparing direct light",
-        "choosing irradiance probe phase on GPU" => "Finding probe positions",
-        "assembling switchable lightmap atlases" => "Packing lighting textures",
-        "capturing reflection probes" | "encoding reflection probes" => "Preparing reflections",
-        "preparing surface albedo on GPU" => "Reading surface colors",
-        "checking current package integrity" => {
-            return ("Checking saved build", "Whole map".into());
-        }
-        _ if stage.contains("reading and checking") || stage.starts_with("Checking ") => {
-            "Checking lighting"
-        }
-        _ if stage.starts_with("Diffuse bounce") => "Preparing reflected light",
-        _ if stage.contains("probe") => "Preparing light probes",
-        _ if stage.contains("post tile") => "Preparing light smoothing",
-        _ => "Preparing build",
+fn details(job: &CompileJob, v: &mut Vec<Vertex>, y: f32) {
+    let scope = job.lighting_selection().map_or_else(
+        || job.scope().to_owned(),
+        |selection| format!("{selection}    {}", job.scope()),
+    );
+    text(v, &scope, 5.0, y, MUTED, 117);
+    if let Some(p) = job.progress() {
+        let raw = format!("{}  /  {}  {}", p.source, p.variant, p.stage);
+        text(v, &raw, 5.0, y + 10.0, INK, 117);
+        let detail = p.work.as_ref().map_or_else(
+            || "No work total reported".into(),
+            |w| format!("{}/{} {}", w.completed, w.total, w.unit),
+        );
+        text(v, &detail, 5.0, y + 20.0, MUTED, 117);
+    } else {
+        text(
+            v,
+            "Waiting for the first compiler update",
+            5.0,
+            y + 10.0,
+            MUTED,
+            117,
+        );
+    }
+}
+
+fn grouped(n: usize) -> String {
+    let mut s = n.to_string();
+    for i in (1..s.len()).rev().skip(2).step_by(3) {
+        s.insert(i, ',');
+    }
+    s
+}
+
+fn measure(work: &Work) -> Option<(f32, String)> {
+    if work.total == 0 || work.completed > work.total || work.unit.trim().is_empty() {
+        return None;
+    }
+    let scaled = u128::try_from(work.completed)
+        .ok()?
+        .checked_mul(1000)?
+        .checked_div(u128::try_from(work.total).ok()?)?;
+    let fraction = f32::from(u16::try_from(scaled).ok()?) / 1000.0;
+    let units = if work.unit == "receivers" {
+        "surface points"
+    } else {
+        &work.unit
     };
-    (step, "Location unavailable".into())
+    let count = format!(
+        "Stage {}%   {} of {} {units}",
+        scaled / 10,
+        grouped(work.completed),
+        grouped(work.total)
+    );
+    Some((fraction, count))
+}
+
+// Pass order lives in the stage field. Work counts are independent, and
+// repeat for each lighting layer. Tiles and batches are never pass numbers.
+fn stage_title(stage: &str) -> String {
+    let checking = stage.strip_suffix(" / reading and checking lighting");
+    let label = checking.unwrap_or(stage);
+    if let Some(order) = label
+        .strip_prefix("Diffuse bounce ")
+        .or_else(|| label.strip_prefix("shared bounce "))
+    {
+        let action = if checking.is_some() {
+            "Checking indirect light"
+        } else {
+            "Baking indirect light"
+        };
+        return ordinal(order).map_or_else(
+            || action.to_owned(),
+            |(n, m)| format!("{action}   Pass {n} of {m}"),
+        );
+    }
+    if let Some(tile) = label.strip_prefix("RTX lightmap post tile ") {
+        return ordinal(tile).map_or_else(
+            || "Smoothing lightmaps".into(),
+            |(n, m)| format!("Smoothing lightmaps   Tile {n} of {m}"),
+        );
+    }
+    match stage {
+        "base direct visibility" => "Baking direct light",
+        "switched direct visibility" => "Baking switchable lights",
+        "building base receivers" | "building switched receivers" => "Preparing lighting surfaces",
+        "choosing irradiance probe phase on GPU"
+        | "Preparing base probe activation"
+        | "Preparing switched probe activation" => "Finding light probe positions",
+        "Tracing base irradiance probes" | "solving irradiance probes" => "Baking light probes",
+        "Tracing switched irradiance probes" => "Baking switchable light probes",
+        "Checking base probe coverage" | "Checking switched probe coverage" => {
+            "Checking light probes"
+        }
+        "Compressing base irradiance probes" | "Compressing switched irradiance probes" => {
+            "Packing light probes"
+        }
+        "preparing geometry and lightmap layout" => "Preparing geometry and lighting",
+        "resolving capture materials" => "Preparing materials for reflections",
+        "preparing surface albedo on GPU" => "Reading surface colors",
+        "preparing chart receiver water on GPU" => "Checking water depth",
+        "testing wall-shadow chart density on GPU" => "Checking wall shadow detail",
+        "assembling switchable lightmap atlases" => "Packing lighting textures",
+        "initializing reflection capture device" | "uploading prepared reflection scene" => {
+            "Preparing reflections"
+        }
+        "capturing reflection probes" => "Capturing reflections",
+        "prefiltering and reading reflection faces" => "Filtering reflections",
+        "encoding reflection probes" => "Packing reflections",
+        "checking current package integrity" | "checking reusable prepared records" => {
+            "Checking saved build"
+        }
+        "reusing verified geometry, lighting, probes and collision" => {
+            "Reusing verified build data"
+        }
+        "encoding prepared records and Static circuit state" | "sharing prepared prop records" => {
+            "Packing level data"
+        }
+        "hashing records and validating manifest" => "Checking level package",
+        "compressing and publishing archive" | "Compressing and writing package" => {
+            "Writing package"
+        }
+        "checking source snapshot and publishing project" => {
+            "Checking sources and publishing project"
+        }
+        _ if stage.starts_with("Full ") => "Preparing lighting",
+        _ if stage.contains("Final Build sibling for ") => "Checking saved level build",
+        _ if stage.starts_with("streaming ") || stage.starts_with("spooled ") => {
+            "Collecting level data"
+        }
+        _ if stage.starts_with("base bounce ") || stage.starts_with("switched bounce ") => {
+            "Baking indirect light"
+        }
+        "" => "Waiting for compiler",
+        _ => {
+            let mut name = stage.to_owned();
+            if let Some(first) = name.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            return name;
+        }
+    }
+    .into()
+}
+
+fn ordinal(order: &str) -> Option<(usize, usize)> {
+    let (n, m) = order.split_once('/')?;
+    let pair = (n.parse().ok()?, m.parse().ok()?);
+    (pair.0 > 0 && pair.0 <= pair.1).then_some(pair)
 }
 
 fn area_label(
@@ -237,3 +365,7 @@ fn area_label(
     }
     area
 }
+
+#[cfg(test)]
+#[path = "../tests/bake_progress.rs"]
+mod tests;

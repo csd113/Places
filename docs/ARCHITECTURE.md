@@ -60,6 +60,11 @@ The script checker and the test use the same [snapshot routine](../src/editor/do
 Once the renderer finishes reading the snapshot, the editor hands it to the
 test session. The editable document and undo history stay in the editor.
 
+For [builds and exports](EDITOR.md#saving-and-building), the
+[editor footer](../src/editor/ui/bake_progress.rs) displays stage-local work
+from compiler events. The [error log](../src/editor/operation_feedback/error_log.rs)
+belongs to the retained failure and stays independent of later build receipts.
+
 ## Dependency direction
 
 For Zombie Horde, the [editor](EDITOR.md#zombie-horde-progression) authors

@@ -237,17 +237,18 @@ next to the active value so you can correct it and retry.
 
 Build Map saves all dirty levels and compiles the selected source to its sibling
 `.placesmap`. One job runs at a time. Save is unavailable during compilation;
-further edits remain in memory. The footer shows a real **current-pass** progress
-bar with the source, variant, stage and elapsed job time. For counted work,
-the percentage and completed/total units refer only to the named pass. Check
-the bounce number, probe layer or package stage when the unit changes. At a
-pass boundary the footer shows the finished count. While the compiler has no
-reliable total, the named step stays visible with a moving indicator and elapsed
-time. The editor shows success only after the compiler confirms publication
-and exits successfully.
+further edits remain in memory. The footer names the current job, level,
+lighting variant and stage. **Elapsed** measures the whole job. The bar,
+**Stage** percentage and work count apply to the named stage only. Surface
+points count receivers. Probe work can count batches or individual probes.
+**Pass 1 of 2** describes the current indirect lighting bounce sequence.
+Another lighting layer can start its own sequence. Without a measured total
+the indicator moves across the track while the stage name stays visible.
+**Details** shows the backend selection, compiler stage and original counters.
+Success requires confirmed publication and a successful compiler exit.
 
-During a Full GPU bake, the line below the bar identifies the current work
-and area. Amber outlines mark the rooms in submitted batches. Dots show a
+During a Full GPU bake, the footer also identifies the active area when known.
+Amber outlines mark the rooms in submitted batches. Dots show a
 sample of the actual surface or probe positions. Multiple rooms can appear
 together, and the CPU can prepare the next tile while the previous one finishes.
 The guides leave the selection and camera alone. Editing the source, changing
@@ -256,14 +257,13 @@ levels, cancelling or ending the build clears them.
 The editor uses a printable room name when the saved room has one. Otherwise
 it shows the room number and, for a single room, its dimensions. Shared edges
 and exterior surfaces can appear as mixed geometry. A sample label means
-that additional areas may be active. **Whole map** is reserved for global
-steps such as packing. **Location unavailable** means there is no reliable
-current region. Short batches can finish between updates.
+that additional areas may be active. The area is omitted without a matching
+current location. Short batches can finish between updates.
 
-The scope line distinguishes the selected level (including a stale-row build,
+**Details** distinguishes the selected level (including a stale-row build,
 which keeps other level outputs) from complete-project export, validation and
-source recovery. Complete-project operations identify each current member in the
-stage line. Feedback and Cancel remain visible above editor popups. Cancel requests
+source recovery. Feedback and **Cancel build** remain visible above editor
+popups. Cancel requests
 safe cooperative shutdown with a bounded kill/reap fallback; the job stays active
 until the compiler is reaped. A job stopped before publication preserves any
 existing package. If the compiler cannot confirm completion, the editor keeps
@@ -286,6 +286,13 @@ last failed build are recorded separately under the Places user-data
 `editor-build-failure.json`. They include the launch selection and last
 observed progress, the reported failure and available device details. The
 receipts stay local.
+
+After a build, export or package update fails, **Error details** keeps that
+run's error and any affected samples. **Copy log** copies a text report and
+**Export Error Log...** opens the system save dialog. Choose a new `.txt`
+filename. The editor refuses to replace a file. Cancelling keeps the details
+open. The report uses the displayed failure, its last compiler update and
+relevant diagnostics captured for that job. Nothing is sent automatically.
 
 For a GPU coverage failure, open **Error details**. When individual writes
 can be checked, up to six **Focus** rows show world coordinates in metres,

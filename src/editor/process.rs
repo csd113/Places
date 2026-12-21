@@ -110,6 +110,7 @@ pub struct CompileJob {
     )>,
     diagnostics: String,
     finished: bool,
+    pub(super) details_open: bool,
     retain_receipt: bool,
     lighting_selection: Option<String>,
     scope: String,
@@ -184,6 +185,7 @@ impl CompileJob {
             progress: None,
             diagnostics: String::new(),
             finished: false,
+            details_open: false,
             retain_receipt: operation == "export-project",
             lighting_selection: preferences.map(Preferences::selection),
             scope: match operation {
@@ -256,6 +258,7 @@ impl CompileJob {
             progress: None,
             diagnostics: String::new(),
             finished: false,
+            details_open: false,
             retain_receipt: true,
             lighting_selection: preferences.map(Preferences::selection),
             scope: format!("Current level: {level} / other level outputs kept"),
@@ -271,6 +274,10 @@ impl CompileJob {
     #[must_use]
     pub fn scope(&self) -> &str {
         &self.scope
+    }
+
+    pub(super) fn lighting_selection(&self) -> Option<&str> {
+        self.lighting_selection.as_deref()
     }
 
     #[must_use]
@@ -341,12 +348,13 @@ impl CompileJob {
                 cancelling: _,
             } = &mut result
         {
-            error.insert_str(
-                0,
-                &format!(
-                    "Last progress on {} / {} {}\n",
-                    progress.source, progress.variant, progress.stage
-                ),
+            // A sampled update can precede the failing stage. Keep the
+            // compiler's terminal cause first in Error details and retries.
+            use std::fmt::Write as _;
+            let _last = write!(
+                error,
+                "\nLast progress on {} / {} {}",
+                progress.source, progress.variant, progress.stage
             );
         }
         self.finished = true;
