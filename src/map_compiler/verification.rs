@@ -3,8 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use super::publication::ProjectInputs;
 use crate::engine::package::{PackageReader, archive, hash, project as package_project, world};
-use crate::engine::project::{ProjectFolder, ProjectManifest};
+use crate::engine::project::ProjectManifest;
 
 use super::{
     AssetInputs, LightmapQuality, Manifest, VerifyReport, check_cached_lighting,
@@ -88,7 +89,8 @@ pub fn verify_project(
     asset_root: &Path,
 ) -> Result<Vec<VerifyReport>, String> {
     crate::engine::paths::configure_assets(asset_root)?;
-    let folder = ProjectFolder::open(source)?;
+    let (inputs, mut members) = ProjectInputs::capture(source, |_, _| true)?;
+    let folder = &inputs.folder;
     let (mut reader, project_index) = PackageReader::new_indexed(archive::open_file(package)?)
         .map_err(|error| error.to_string())?;
     let index = project_index.ok_or("verify-project requires a compiled project package")?;
@@ -109,7 +111,7 @@ pub fn verify_project(
         .iter()
         .map(|level| {
             progress::check_cancelled()?;
-            let snapshot = project::read_member(&folder, Some(&level.id))?;
+            let snapshot = inputs.member(Some(&level.id), &mut members)?;
             let member = package_project::select_index(&mut reader, &index, Some(&level.id))?;
             let manifest = world::read_manifest(&mut reader)?;
             context.member(snapshot, manifest, &mut reader, |archive, manifest_ref| {

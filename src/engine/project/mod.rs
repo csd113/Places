@@ -5,6 +5,7 @@ mod assets;
 pub(crate) mod flicker;
 mod folder;
 mod json;
+pub(crate) mod links;
 pub(crate) mod metadata;
 mod path;
 pub(crate) mod source;

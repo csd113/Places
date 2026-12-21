@@ -2,8 +2,12 @@
 //! Composite bindings remain editable in the existing event inspector.
 use super::{Draft, Field, Tool, flag, number, text};
 use crate::editor::document::{Document, gameplay, objects, record_array_mut};
-use crate::engine::entities::{logic::LogicKind, volumes::PRESSURE_PLATE};
+use crate::engine::entities::{
+    logic::{Destination, LogicKind},
+    volumes::PRESSURE_PLATE,
+};
 use crate::engine::level::LevelDef;
+use crate::engine::project::links::ArrivalTargets;
 use serde_json::{Value, json};
 
 pub(super) fn node_fields() -> Vec<Field> {
@@ -320,34 +324,21 @@ fn action(doc: &Document, record: &Value) -> Result<Value, String> {
             if target == doc.level_id() {
                 return Err("Choose another map for the exit".into());
             }
-            let marker = value(record, "marker");
             let (_, _, destination) = doc.project().read_level(Some(target))?;
-            if !destination
-                .arrivals
-                .iter()
-                .any(|arrival| arrival.id == marker)
-            {
-                return Err(format!("Missing arrival marker '{marker}' in '{target}'"));
-            }
-            let mut level = json!({"id":target,"marker":marker});
-            if !value(record, "flags").is_empty() {
-                let flags: Vec<_> = value(record, "flags").split(',').map(str::trim).collect();
-                for flag in &flags {
-                    if !destination
-                        .logic_nodes
-                        .iter()
-                        .any(|node| node.kind == LogicKind::Latch && node.id == *flag)
-                    {
-                        return Err(format!("Missing latch '{flag}' in '{target}'"));
-                    }
-                }
-                drop(
-                    level
-                        .as_object_mut()
-                        .ok_or("Invalid level")?
-                        .insert("flags".into(), json!(flags)),
-                );
-            }
+            let flags = value(record, "flags");
+            let level = Destination::Marker {
+                id: target.into(),
+                marker: value(record, "marker").into(),
+                flags: if flags.is_empty() {
+                    Vec::new()
+                } else {
+                    flags
+                        .split(',')
+                        .map(|flag| flag.trim().to_owned())
+                        .collect()
+                },
+            };
+            ArrivalTargets::from(&destination).validate(doc.level_id(), &level)?;
             json!({"action":"change_level","level":level})
         }
         _ => return Err("Use > to choose a supported action".into()),

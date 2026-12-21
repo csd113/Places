@@ -152,6 +152,37 @@ impl Fixture {
     }
 }
 
+#[test]
+fn editable_linked_exits_are_checked_even_with_valid_compiled_members() -> Result<(), String> {
+    let mut fixture = fixture_with_menu_policy(true)?;
+    project::validate(&fixture.write()?, &|| Ok(()))?;
+    let source = fixture
+        .index
+        .sources
+        .get_mut(&ProjectPath::new("levels/entry.json".into())?)
+        .ok_or("Missing editable member")?;
+    let mut editable: serde_json::Value =
+        serde_json::from_slice(fixture.blobs.get(source).ok_or("Missing source bytes")?)
+            .map_err(|error| error.to_string())?;
+    drop(editable.as_object_mut().ok_or("Invalid member")?.insert(
+        "sequences".into(), serde_json::json!([{"id":"return","steps":[
+            {"step":"action","action":{"action":"change_level","level":{"id":"second","marker":"dock"}}}
+        ]}])
+    ));
+    *source = blob(
+        &mut fixture.blobs,
+        serde_json::to_vec(&editable).map_err(|error| error.to_string())?,
+    );
+    let error = project::validate(&fixture.write()?, &|| Ok(()))
+        .err()
+        .ok_or("Broken editable exit was admitted")?;
+    assert!(
+        error.contains("entry") && error.contains("second") && error.contains("dock"),
+        "{error}"
+    );
+    Ok(())
+}
+
 fn check_default_menu(fixture: &Fixture) -> Result<(), String> {
     use crate::engine::loader::LevelManager;
     let manager = LevelManager::with_paths(

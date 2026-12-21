@@ -6,7 +6,8 @@ use std::path::Path;
 use super::{MAX_SOURCE_BYTES, source_limit, validate_thumbnail};
 use crate::engine::level::LevelDef;
 use crate::engine::project::{
-    LevelSource, MANIFEST_NAME, ProjectFolder, ProjectManifest, ProjectPath, read_bounded_file,
+    LevelSource, MANIFEST_NAME, ProjectFolder, ProjectManifest, ProjectPath, links::ProjectLinks,
+    read_bounded_file,
 };
 
 pub type SourceFiles = BTreeMap<ProjectPath, Vec<u8>>;
@@ -82,6 +83,7 @@ impl CapturedSources {
         let mut inputs = Capture::default();
         inputs.insert(ProjectPath::new(MANIFEST_NAME.into())?, manifest_bytes)?;
         let mut members = BTreeMap::new();
+        let mut links = ProjectLinks::default();
         let mut audio = BTreeSet::new();
         let mut retained = 0_usize;
         for record in &manifest.levels {
@@ -109,6 +111,7 @@ impl CapturedSources {
                 script_text(module_bytes, path)
             })?;
             crate::engine::scripting::check_level(&level)?;
+            links.record(&record.id, &level);
             audio.extend(
                 crate::engine::loader::authored_audio_references(&level)
                     .into_iter()
@@ -135,6 +138,7 @@ impl CapturedSources {
                 ));
             }
         }
+        links.validate(check)?;
         for path in manifest
             .thumbnail
             .iter()

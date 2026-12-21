@@ -9,7 +9,9 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::{PackageReader, hash};
-use crate::engine::project::{MANIFEST_NAME, ProjectFolder, ProjectManifest, ProjectPath};
+use crate::engine::project::{
+    MANIFEST_NAME, ProjectFolder, ProjectManifest, ProjectPath, links::ProjectLinks,
+};
 
 mod snapshot;
 pub use snapshot::snapshot;
@@ -461,6 +463,7 @@ fn validate_sources<R: Read + Seek>(
             .iter()
             .map(|path| path.as_str().to_string()),
     );
+    let mut links = ProjectLinks::default();
     for record in &index.project.levels {
         check()?;
         let bytes = files
@@ -479,6 +482,7 @@ fn validate_sources<R: Read + Seek>(
         for destination in &level.transitions {
             let _declared = index.project.level(Some(destination))?;
         }
+        links.record(&record.id, &level);
         let _inserted = expected.insert(record.source.as_str().to_string());
         validate_mode_source(&level, &files, &mut expected)?;
         expected.extend(
@@ -518,6 +522,7 @@ fn validate_sources<R: Read + Seek>(
         };
         validate_runtime_rules(&compiled, &level)?;
     }
+    links.validate(check)?;
     if expected
         .iter()
         .map(String::as_str)

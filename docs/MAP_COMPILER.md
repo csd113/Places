@@ -195,9 +195,12 @@ Existing maps without these features retain their previous requirements.
 For [named arrivals](GAME.md#named-arrivals), distribute the complete
 project export. A single member with transitions cannot be imported on its
 own. The compiler retains the marker and latch selection in the member's
-semantics and embeds each level's menu thumbnail. The editor checks the
-selected target when a link is authored. The game checks it again at
-travel time in case the destination changed.
+semantics and embeds each level's menu thumbnail. `check-project`,
+`export-project` and `verify-project` resolve named exits against the saved
+destination markers and latches in one bounded project capture. Broken links
+identify both members and the missing marker or invalid flag before bake
+or reuse. Editable source admission also checks links inside the archive.
+The game checks arrival clearance and cargo at travel time.
 
 For the [Signal Lab project](../maps/projects/signal-lab/places.project.json)
 on an Apple silicon Mac, require full Metal transport and verify both members
