@@ -76,7 +76,7 @@ bundled editor or import a map exported for 0.15.0.
 
 Desktop builds target macOS arm64 (Metal) and Windows x64 (Vulkan).
 Ordinary play on Windows does not require ray queries. The repository pins
-[Rust 1.100.1](rust-toolchain.toml). Install Git, rustup and the native
+[Rust 1.101.0](rust-toolchain.toml). Install Git, rustup and the native
 dependencies for your platform.
 
 - **macOS** — Install the Xcode Command Line Tools and run
