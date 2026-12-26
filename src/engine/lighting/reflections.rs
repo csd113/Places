@@ -1,5 +1,7 @@
 //! Reflected-radiance source eligibility, ordering and geometry-derived routing.
 
+pub mod refresh;
+
 use crate::engine::materials::{MaterialReflection, ReflectionMode};
 use crate::engine::spatial::Aabb;
 
@@ -9,7 +11,7 @@ pub const MAX_REFLECTION_PROBES: usize = 2;
 /// How far apart two probe-reflective surfaces may be and still share a probe,
 /// in metres.
 ///
-/// A probe is baked at a point and reads convincingly within roughly a room of
+/// A probe captures a local view and reads convincingly within roughly a room of
 /// it, so this is the size of a large room: two polished floors in one hall
 /// share a probe, and the same material in the next hall gets its own.
 const PROBE_CLUSTER_RADIUS_M: f32 = 12.0;
@@ -396,9 +398,9 @@ pub fn nearest_visible_plane(
     best.map(|(_, _, index)| index)
 }
 
-/// The nearest baked probe to the camera, by squared distance.
+/// The nearest resident probe to the camera, by squared distance.
 ///
-/// Ties keep the earlier probe in bake order, which is the deterministic
+/// Ties keep the earlier probe in routing order, which is the deterministic
 /// tie-break the draw path has always used.
 #[must_use]
 pub fn nearest_probe(positions: &[[f32; 3]], camera: [f32; 3]) -> Option<usize> {
@@ -417,15 +419,13 @@ pub fn nearest_probe(positions: &[[f32; 3]], camera: [f32; 3]) -> Option<usize> 
     best.map(|(_, index)| index)
 }
 
-/// How far above its reflective geometry a probe is baked, in metres.
-///
-/// The reference's own lift: a floor's centroid is *on* the floor, and a
-/// cubemap baked in a surface sees nothing.
+/// Eye height for local cube captures above the centroid of the
+/// reflective floor geometry, in metres.
 pub const PROBE_LIFT_M: f32 = 1.2;
 
-/// Where one probe bakes: the routing's centroid lifted off the surface.
+/// Lift the world-space capture origin off its receiving surface.
 #[must_use]
-pub fn probe_bake_position(point: [f32; 3]) -> [f32; 3] {
+pub fn probe_capture_position(point: [f32; 3]) -> [f32; 3] {
     [point[0], point[1] + PROBE_LIFT_M, point[2]]
 }
 

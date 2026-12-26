@@ -290,11 +290,19 @@ fn same_output_file(source: &Path, output: Option<&FileIdentity>) -> Result<bool
 
 pub(super) fn check_map_destination(out: &Path, id: &str, package_id: &str) -> Result<(), String> {
     if out.exists() {
-        let previous = super::inspect(out)?;
-        if crate::engine::package::project::inspect(out)?.is_some()
-            || previous.id != id
-            || previous.package_id != package_id
-        {
+        let (previous_id, previous_owner) = match super::inspect(out) {
+            Ok(previous) => {
+                if crate::engine::package::project::inspect(out)?.is_some() {
+                    return Err(
+                        "Build would overwrite another map/project; choose another filename".into(),
+                    );
+                }
+                (previous.id, previous.package_id)
+            }
+            Err(error) => crate::engine::package::project::previous_output(out)
+                .map_err(|previous| format!("{error} (previous map check: {previous})"))?,
+        };
+        if previous_id != id || previous_owner != package_id {
             return Err(
                 "Build would overwrite another map/project; choose another filename".into(),
             );

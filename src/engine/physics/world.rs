@@ -2871,7 +2871,7 @@ impl Runtime {
         }
     }
 
-    fn transient_item_count(&self) -> usize {
+    const fn transient_item_count(&self) -> usize {
         self.break_fragment_count
             .saturating_add(self.pistol_casings.len())
     }

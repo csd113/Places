@@ -69,7 +69,6 @@ pub(super) struct Failure {
     pub kind: Kind,
     pub issue: Issue,
     pub message: String,
-    pub locations: Option<Box<crate::map_compiler::events::Locations>>,
     log: Option<error_log::Log>,
     lines: Vec<String>,
     page: usize,
@@ -84,21 +83,12 @@ impl Failure {
             message,
             lines,
             log,
-            locations: None,
             page: 0,
         }
     }
 
-    const fn rows(&self) -> usize {
-        if self.locations.is_some() {
-            7
-        } else {
-            PAGE_ROWS
-        }
-    }
-
     const fn page_count(&self) -> usize {
-        self.lines.len().div_ceil(self.rows())
+        self.lines.len().div_ceil(PAGE_ROWS)
     }
 
     const fn next_page(&self) -> bool {
@@ -108,7 +98,7 @@ impl Failure {
 
 impl App {
     // Reading build feedback must leave any in-progress edit or popup alone.
-    pub(super) fn bake_feedback_action(
+    pub(super) fn build_feedback_action(
         &mut self,
         action: Action,
         window: &sdl3::video::Window,
@@ -151,7 +141,6 @@ impl App {
         mut message: String,
         job: Option<&CompileJob>,
     ) {
-        self.viewport.clear_bake_marker();
         let log = kind
             .publishes_package()
             .then(|| error_log::Log::capture(self, kind, issue, &message, job));
@@ -172,62 +161,16 @@ impl App {
     }
 
     pub(super) fn clear_operation_failure(&mut self, kind: Kind) {
-        if self.operation_failure.as_ref().is_some_and(|failure| {
-            failure.kind == kind || (kind.publishes_package() && failure.locations.is_some())
-        }) {
-            self.viewport.clear_bake_marker();
+        if self
+            .operation_failure
+            .as_ref()
+            .is_some_and(|failure| failure.kind == kind)
+        {
             self.operation_failure = None;
             if matches!(self.popup, Some(Popup::OperationDetails)) {
                 self.popup = None;
             }
         }
-    }
-
-    pub(super) fn focus_bake_sample(&mut self, index: usize) {
-        let Some(locations) = self
-            .operation_failure
-            .as_ref()
-            .and_then(|f| f.locations.as_ref())
-        else {
-            return;
-        };
-        let Some(point) = locations.coverage.samples.get(index) else {
-            return;
-        };
-        let Some(doc) = &self.document else {
-            return;
-        };
-        if !doc.matches_bake(&locations.level, &locations.level_hash)
-            || !self.viewport.document_scene_ready()
-        {
-            self.status = format!(
-                "Open the unchanged saved level {} and wait for the scene before focusing.",
-                locations.level
-            );
-            self.popup = None;
-            return;
-        }
-        self.selected = point.triangle.map_or_else(
-            || {
-                point
-                    .room
-                    .filter(|&room| room < doc.level().rooms.len())
-                    .map(super::document::ObjectId::Room)
-            },
-            |triangle| self.viewport.surface_owner(triangle),
-        );
-        let label = self
-            .selected
-            .and_then(|id| doc.objects().iter().find(|object| object.id == id))
-            .map_or("location only", |o| o.label.as_str());
-        self.viewport.select(self.selected);
-        self.viewport
-            .frame_bake_sample(point.position, point.triangle);
-        self.status = format!(
-            "{} #{} at {:.3?} m / {label} / affected location, cause unknown",
-            point.pass, point.index, point.position
-        );
-        self.popup = None;
     }
 
     pub(super) fn open_operation_details(&mut self) {
@@ -246,7 +189,6 @@ impl App {
         {
             retry.error = None;
         }
-        self.viewport.clear_bake_marker();
         self.operation_failure = None;
         self.popup = None;
     }
@@ -282,48 +224,11 @@ pub(super) fn draw_details(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) 
     for (row, line) in failure
         .lines
         .iter()
-        .skip(failure.page.saturating_mul(failure.rows()))
-        .take(failure.rows())
+        .skip(failure.page.saturating_mul(PAGE_ROWS))
+        .take(PAGE_ROWS)
         .enumerate()
     {
         ui::text(v, line, 34.0, row_y(63.0, row), ui::INK, 116);
-    }
-    if let Some(locations) = &failure.locations {
-        ui::text(
-            v,
-            &format!(
-                "Affected samples in {} / click to focus / cause unknown",
-                locations.level
-            ),
-            34.0,
-            128.0,
-            ui::ACCENT,
-            110,
-        );
-        for (i, p) in locations.coverage.samples.iter().enumerate() {
-            let room = p.room.map_or_else(String::new, |index| {
-                format!(" Room{}", index.saturating_add(1))
-            });
-            let surface = p
-                .surface
-                .map_or_else(String::new, |t| format!(" triangle {t}"));
-            let label = format!(
-                "Focus  {} #{}  {:.2?} m{room}{surface}",
-                p.pass, p.index, p.position
-            );
-            ui::popup_button(
-                v,
-                hits,
-                [
-                    34.0,
-                    f32::from(u8::try_from(i).unwrap_or(0)).mul_add(11.5, 138.0),
-                    412.0,
-                    10.5,
-                ],
-                &label,
-                Action::OperationFocus(i),
-            );
-        }
     }
     if failure.page_count() > 1 {
         for (x, label, forward, enabled) in [

@@ -222,7 +222,9 @@ impl App {
                     let settings = draft.settings()?;
                     doc.apply_flicker(draft.id, &settings, command == Command::Replace)?;
                     draft.config = settings;
-                    self.status="Flicker applied. Build Map and open it in the player with Full lighting. Existing scripts kept.".into();
+                    self.status =
+                        "Flicker applied. Use Test Map to see the effect. Existing scripts kept."
+                            .into();
                 }
                 draft.expected = doc.raw().clone();
                 draft.set_dirty(false);
@@ -420,7 +422,7 @@ fn draw_glow(d: &Draft, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     );
     ui::text(
         v,
-        "The room's baked illumination does not flicker. Existing actual controls stay intact.",
+        "Glow changes the visible face only. Circuit power stays unchanged.",
         8.0,
         89.0,
         ui::MUTED,
@@ -501,7 +503,7 @@ fn draw_illumination(d: &Draft, doc: &Document, v: &mut Vec<Vertex>, hits: &mut 
     );
     ui::text(
         v,
-        "Full: existing Power when on, zero when off. No partial room-light dimmer.",
+        "On uses the authored power. Off switches the light and its face together.",
         8.0,
         166.0,
         ui::MUTED,
@@ -509,7 +511,7 @@ fn draw_illumination(d: &Draft, doc: &Document, v: &mut Vec<Vertex>, hits: &mut 
     );
     ui::text(
         v,
-        "Static holds authored state unless its circuit has prepared Static switching.",
+        "Use Test Map to check the timing with gameplay switches and scripts.",
         8.0,
         176.0,
         ui::MUTED,

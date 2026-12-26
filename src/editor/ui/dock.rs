@@ -58,7 +58,7 @@ pub(super) fn shell(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         v.get_mut(first_vertex..).unwrap_or_default(),
         hits.get_mut(first_hit..).unwrap_or_default(),
     );
-    if app.compile.is_some() || app.viewport.local_progress().is_some() {
+    if app.compile.is_some() {
         return;
     }
     let footer_vertex = v.len();
@@ -78,10 +78,18 @@ fn toolbar(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         crate::editor::Document::editor_title,
     );
     text(v, &title, 122.0, 4.0, INK, 29);
-    let saved_start = v.len();
-    if app.compile.is_none() {
-        text(v, &app.bake_preferences.selection(), 244.0, 4.0, ACCENT, 36);
+    if app.document.is_some() {
+        let quality = app.viewport.lighting_quality().label();
+        button(
+            v,
+            hits,
+            [257.0, 2.0, 114.0, 11.0],
+            &format!("Lighting  {quality}  >"),
+            Action::PreviewQuality,
+            !app.viewport.is_preparing() && app.compile.is_none(),
+        );
     }
+    let saved_start = v.len();
     text(
         v,
         if app.has_unsaved_changes() {
@@ -206,7 +214,7 @@ fn left(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     let open = app.document.is_some();
     primary_tools(app, v, hits);
     super::library::draw_dock(app, v, hits);
-    if app.compile.is_some() || app.viewport.local_progress().is_some() {
+    if app.compile.is_some() {
         return;
     }
     button(
@@ -367,9 +375,9 @@ fn footer(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
             276.0,
             98.0,
             if app.viewport.environment_preview() {
-                "View: authored".into()
+                "Authored lighting".into()
             } else {
-                "View: inspect".into()
+                "Neutral inspection".into()
             },
             Action::EnvironmentPreview,
         ),
@@ -427,8 +435,8 @@ pub(in crate::editor) fn help(v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         "Ctrl/Cmd S save / Z undo / Shift Z redo / D duplicate",
         "Arrows move / Page Up-Down height / R rotate / +/- scale",
         "Tab / Shift Tab focus / Enter activate / Esc cancel",
-        "Test Map runs the unsaved level with approximate lighting.",
-        "Build Map saves edits and bakes the selected map.",
+        "Test Map runs the unsaved level with live lighting.",
+        "Build Map saves edits and builds the selected map.",
         "Open Map Folder opens the map or package folder.",
         "Project/Export > packages every level and editable sources.",
     ]

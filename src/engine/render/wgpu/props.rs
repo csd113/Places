@@ -1,17 +1,8 @@
-//! Prepared props as shared source buffers or independent fallback batches.
+//! Upload props as instanced source meshes or independent batches.
 //!
-//! The neutral interface supplies world-space geometry and independent baked
-//! lighting. Exact canonical admission exposes a shared source model and its
-//! placements; this module uploads that shape once, separate RGBA32F lighting,
-//! transforms and required static UV visibility. Compatible material ranges
-//! merge automatically while each placement keeps its own culling bounds.
-//! Unsupported topology and sorted blends retain individual batch buffers.
-//!
-//! Model sheets stay in the existing bounded texture cache. Resolved texture,
-//! material and emission-controller identity governs draw compatibility;
-//! controls update existing material uniforms. Shared geometry and draw merging
-//! are independent mechanisms, and reflection/emission/shadow passes use the
-//! same source shape without sharing another placement's baked colours.
+//! Sharing keeps model-space vertices and indices resident once. Each
+//! placement retains its own transform, bounds, tint, coverage and shading.
+//! The GPU resolves light sources and shadow visibility at draw time.
 
 use std::sync::Arc;
 
@@ -62,6 +53,8 @@ pub struct PropDraw {
     /// True when the submesh's material emits; the emissive pass draws exactly
     /// these.
     pub emissive: bool,
+    /// Non-occluding decorative batches are still visible to every camera.
+    pub casts_shadow: bool,
 }
 
 /// What one level's prop upload produced, as plain counters.
@@ -69,7 +62,7 @@ pub struct PropDraw {
 pub struct PropGpuStats {
     pub vertex_bytes: usize,
     pub index_bytes: usize,
-    pub lighting_instance_bytes: u64,
+    pub instance_bytes: u64,
     pub cullable_draws: usize,
     pub canonical_meshes: usize,
     pub canonical_vertices: usize,
@@ -189,14 +182,13 @@ impl PropMaterialIdentity {
 /// upload cannot change deduplication, ordering, or accounting.
 pub struct PropUpload {
     cursor: Option<staged::BatchCursor>,
-    wrote: bool,
+    queued_bytes: u64,
     deadline: Option<std::time::Instant>,
     props: WgpuProps,
     identities: Vec<PropMaterialIdentity>,
     skip_models: Vec<String>,
     image_keys: std::collections::HashMap<(String, usize), ImageIdentity>,
     level: QualityLevel,
-    lighting_level: QualityLevel,
     shared_plans: std::collections::HashMap<
         *const crate::engine::props::LoadedPropAsset,
         super::prop_instances::Plan,
@@ -207,52 +199,6 @@ pub struct PropUpload {
 struct ImageIdentity {
     image: Arc<crate::engine::loader::RawImage>,
     key: String,
-}
-
-/// Visibility is consumed only by fluorescent primitives. OR their referenced
-/// vertices so shared indices retain coverage, independently of lighting quality.
-pub(super) fn pack_prop_vertices(
-    batch: &PropMeshBatch,
-    mut visibility: impl FnMut(&crate::engine::render::Vertex) -> [f32; 4],
-) -> Vec<WorldVertex> {
-    let mut receivers = Vec::new();
-    for part in batch
-        .submeshes
-        .iter()
-        .filter(|part| part.response.fluorescence.strength > 0.0)
-    {
-        if receivers.is_empty() {
-            receivers.resize(batch.vertices.len(), false);
-        }
-        let referenced = usize::try_from(part.first_index).ok().and_then(|start| {
-            let end = start.checked_add(usize::try_from(part.index_count).ok()?)?;
-            batch.indices.get(start..end)
-        });
-        let Some(indices) = referenced else {
-            // Invalid draw metadata retains the previous conservative coverage.
-            receivers.fill(true);
-            break;
-        };
-        for index in indices {
-            let Some(receiver) = receivers.get_mut(usize::from(*index)) else {
-                receivers.fill(true);
-                break;
-            };
-            *receiver = true;
-        }
-    }
-    batch
-        .vertices
-        .iter()
-        .enumerate()
-        .map(|(index, vertex)| {
-            let mut gpu = WorldVertex::from(vertex);
-            if receivers.get(index).copied().unwrap_or(false) {
-                gpu.uv_visibility = visibility(&vertex);
-            }
-            gpu
-        })
-        .collect()
 }
 
 /// Bounds and distinct referenced vertices of one immutable primitive range.
@@ -293,7 +239,6 @@ impl PropUpload {
     pub(crate) fn new(
         skip_models: &[String],
         level: QualityLevel,
-        lighting_level: QualityLevel,
         batches: &[PropMeshBatch],
     ) -> Self {
         let mut shared_plans = std::collections::HashMap::<_, super::prop_instances::Plan>::new();
@@ -302,16 +247,9 @@ impl PropUpload {
                 let plan = shared_plans
                     .entry(super::prop_instances::identity(shared))
                     .or_default();
-                plan.vertices = plan
-                    .vertices
-                    .saturating_add(u64::try_from(batch.vertices.len()).unwrap_or(u64::MAX));
                 plan.instances = plan
                     .instances
                     .saturating_add(u64::try_from(shared.placements.len()).unwrap_or(u64::MAX));
-                plan.reactive |= batch
-                    .submeshes
-                    .iter()
-                    .any(|s| s.response.fluorescence.strength > 0.0);
             }
         }
         Self {
@@ -329,10 +267,9 @@ impl PropUpload {
             skip_models: skip_models.to_vec(),
             image_keys: std::collections::HashMap::new(),
             level,
-            lighting_level,
             shared_plans,
             cursor: None,
-            wrote: false,
+            queued_bytes: 0,
             deadline: None,
         }
     }
@@ -391,6 +328,7 @@ impl PropUpload {
             index_start,
             index_count,
             vertex_count: draw_vertex_count,
+            casts_shadow: batch.casts_static_lighting,
             bounds,
             texture,
             material,
@@ -411,7 +349,6 @@ impl PropUpload {
         let cache = &mut *ctx.cache;
         let material_layout = ctx.material_layout;
         let level = self.level;
-        let lighting_level = self.lighting_level;
         let WgpuProps {
             stats: _,
             chunks: _,
@@ -471,7 +408,7 @@ impl PropUpload {
                         emission: record,
                         alpha: submesh.alpha,
                         response: submesh.response,
-                        response_enabled: lighting_level.draws_surface_response(),
+                        response_enabled: true,
                     },
                 );
                 materials.push(gpu);
@@ -584,10 +521,8 @@ impl WgpuProps {
                     .stats
                     .canonical_instances
                     .saturating_add(canonical.bounds.len());
-                self.stats.lighting_instance_bytes = self
-                    .stats
-                    .lighting_instance_bytes
-                    .saturating_add(canonical.bytes());
+                self.stats.instance_bytes =
+                    self.stats.instance_bytes.saturating_add(canonical.bytes());
             }
         }
         self.stats.chunks = self.chunks.len();
@@ -602,6 +537,17 @@ impl WgpuProps {
             "[prop-storage] {}",
             serde_json::to_string(&self.stats).unwrap_or_default()
         ));
+    }
+
+    /// Each fixture owns its diffuser materials, including initially dark ones.
+    pub fn set_face_radiance(&mut self, queue: &wgpu::Queue, controller: u32, color: [f32; 3]) {
+        if let Some(controls) = self.emission_controls.get(&controller) {
+            for control in controls {
+                if let Some(material) = self.materials.get_mut(control.material) {
+                    material.write_face_radiance(queue, color);
+                }
+            }
+        }
     }
 
     /// Configure a prepared owner's already-emissive slots without changing artwork.

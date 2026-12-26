@@ -1,6 +1,6 @@
 //! Import regressions use tiny discovery-only packages with empty prepared
 //! records. They exercise filesystem publication without baking a map, loading
-//! textures, decoding world variants or allocating native resources.
+//! textures, decoding geometry or allocating native resources.
 
 use super::Scratch;
 use std::fs;
@@ -8,9 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::engine::loader::LevelManager;
 use crate::engine::package::archive::{PendingEntry, write_archive};
-use crate::engine::package::{
-    FORMAT_VERSION, Manifest, PackageEntry, Variant, VariantEntries, hash,
-};
+use crate::engine::package::{FORMAT_VERSION, Manifest, PackageEntry, WorldEntries, hash};
 
 impl Scratch {
     fn path(&self, directory: &str) -> Result<PathBuf, String> {
@@ -66,7 +64,7 @@ fn write_target_fixture(
         name: "semantics.json".to_owned(),
         bytes: semantics,
     }];
-    for role in ["mesh", "props", "lighting", "collision", "navigation"] {
+    for role in ["mesh", "props", "collision", "navigation"] {
         pending.push(PendingEntry {
             name: format!("{role}.bin"),
             bytes: Vec::new(),
@@ -97,27 +95,15 @@ fn write_target_fixture(
         presentation: crate::engine::level::PresentationLocks::default(),
         created_by: String::new(),
         compiler_fingerprint: String::new(),
-        lighting_fingerprint: None,
         required_capabilities: Vec::new(),
         dependencies: Vec::new(),
         entries,
-        variants: vec![Variant {
-            lightmap_quality: "off".to_owned(),
-            quality_profile: "low".to_owned(),
-            lightmap_failure: None,
-            entries: VariantEntries {
-                static_light_off: None,
-                mesh: "mesh.bin".to_owned(),
-                props: "props.bin".to_owned(),
-                lighting: "lighting.bin".to_owned(),
-                collision: "collision.bin".to_owned(),
-                navigation: "navigation.bin".to_owned(),
-                lightmaps: None,
-                lightmaps_meta: None,
-                irradiance: None,
-                probes: Vec::new(),
-            },
-        }],
+        world: WorldEntries {
+            mesh: "mesh.bin".to_owned(),
+            props: "props.bin".to_owned(),
+            collision: "collision.bin".to_owned(),
+            navigation: "navigation.bin".to_owned(),
+        },
     };
     pending.push(PendingEntry {
         name: "manifest.json".to_owned(),
@@ -455,38 +441,28 @@ fn check_older_target_update(
     Ok(())
 }
 
-// Protects import's actual stream-bound dispatch, including the supported atlas
-// range above 512 MiB and smaller runtime-specific caps. A tiny Stored ZIP has
-// only its declared length patched; allowed sizes reach framing/truncation
-// rejection, never a large allocation or bake. This catches policy drift that
-// ordinary small valid packages and pure limit-table assertions cannot expose.
+// Use a small archive with an oversized declared length. Import must refuse
+// the record before allocating or attempting to decode the payload.
 #[test]
 fn ordinary_import_integrity_uses_runtime_typed_entry_bounds() -> Result<(), String> {
     use crate::engine::package;
     let fixture = Scratch::new()?;
     let path = fixture.0.join("typed-bounds.placesmap");
     for (role, bound) in [
-        ("lightmaps", package::MAX_LIGHTMAP_ATLAS_BYTES),
         ("mesh", package::MAX_BINARY_BYTES),
         ("props", package::MAX_BINARY_BYTES),
         ("collision", package::MAX_COLLISION_BYTES),
         ("navigation", package::MAX_NAVIGATION_BYTES),
-        ("lighting", package::MAX_LIGHTING_BYTES),
         ("semantics", package::MAX_SEMANTICS_BYTES),
         ("materials", package::MAX_MATERIALS_BYTES),
-        ("lightmaps-meta", package::MAX_LIGHTMAP_METADATA_BYTES),
-        ("probes-meta", package::MAX_MATERIALS_BYTES),
         ("compiler-inputs", package::MAX_MANIFEST_BYTES),
         (
             "props-shared",
             package::shared_props::MAX_SHARED_PROPS_SEGMENT_BYTES,
         ),
         ("texture", package::MAX_TEXTURE_BYTES),
-        ("irradiance", package::MAX_ENTRY_BYTES),
-        ("probes", package::MAX_ENTRY_BYTES),
-        ("opaque", package::MAX_ENTRY_BYTES),
     ] {
-        write_size_sentinel(&path, "sentinel.bin", role, bound.saturating_add(1), false)?;
+        write_size_sentinel(&path, "sentinel.bin", role, bound.saturating_add(1))?;
         let error = package::world::validate_import(&path)
             .err()
             .ok_or("Oversized entry accepted")?;
@@ -495,46 +471,23 @@ fn ordinary_import_integrity_uses_runtime_typed_entry_bounds() -> Result<(), Str
             "{role} must enforce its runtime bound before reading: {error}"
         );
     }
-    for role in ["lightmaps", ""] {
-        write_size_sentinel(
-            &path,
-            "sentinel.bin",
-            role,
-            package::MAX_BINARY_BYTES.saturating_add(1),
-            true,
-        )?;
-        let error = package::world::validate_import(&path)
-            .err()
-            .ok_or("Truncated atlas accepted")?;
-        assert!(
-            !error.contains("(limit "),
-            "supported atlas size must reach bounded framing checks even without a role label: {error}"
-        );
-    }
     write_size_sentinel(
         &path,
         "semantics.json",
         "mesh",
         package::MAX_SEMANTICS_BYTES.saturating_add(1),
-        false,
     )?;
     let error = package::world::validate_import(&path)
         .err()
         .ok_or("Oversized semantics accepted")?;
     assert!(
-        error.contains(&format!("(limit {})", package::MAX_SEMANTICS_BYTES)),
-        "fixed semantic ownership cannot be widened by a misleading role: {error}"
+        error.contains("but is referenced as semantics"),
+        "A misleading role cannot reclassify a mandatory record: {error}"
     );
     Ok(())
 }
 
-fn write_size_sentinel(
-    path: &Path,
-    name: &str,
-    role: &str,
-    declared: u64,
-    atlas: bool,
-) -> Result<(), String> {
+fn write_size_sentinel(path: &Path, name: &str, role: &str, declared: u64) -> Result<(), String> {
     use std::io::Write as _;
     let original = write_fixture(path, "typed_bounds")?;
     let mut reader = crate::engine::package::PackageReader::new(std::io::Cursor::new(original))
@@ -562,21 +515,6 @@ fn write_size_sentinel(
         name: name.into(),
         bytes: Vec::new(),
     });
-    if atlas {
-        let variant = manifest.variants.first_mut().ok_or("Missing variant")?;
-        variant.entries.lightmaps = Some(name.into());
-        variant.entries.lightmaps_meta = Some("atlas-meta.bin".into());
-        manifest.entries.push(PackageEntry {
-            name: "atlas-meta.bin".into(),
-            role: "lightmaps-meta".into(),
-            bytes: 0,
-            sha256: hash::sha256_hex(&[]),
-        });
-        pending.push(PendingEntry {
-            name: "atlas-meta.bin".into(),
-            bytes: Vec::new(),
-        });
-    }
     pending.push(PendingEntry {
         name: "manifest.json".into(),
         bytes: manifest.to_json()?,

@@ -68,16 +68,13 @@ pub fn members(level: &LevelDef, index: usize, circuit: bool) -> Result<Vec<usiz
         .iter()
         .any(|p| p.switch_group.as_ref() == Some(group))
     {
-        return Err("This circuit includes prop lights. Use a fixture-only circuit for prepared illumination flicker.".into());
+        return Err("This circuit includes prop lights. The flicker controller needs a fixture-only circuit.".into());
     }
     let members: Vec<_> = lights
         .iter()
         .enumerate()
         .filter_map(|(i, light)| (light.switch_group.as_ref() == Some(group)).then_some(i))
         .collect();
-    if members.len() > 8 {
-        return Err("A flicker circuit supports at most eight fixtures".into());
-    }
     if members
         .iter()
         .filter_map(|i| lights.get(*i))
@@ -95,6 +92,27 @@ fn records(raw: &Value) -> impl Iterator<Item = (usize, &Value)> {
         .flatten()
         .enumerate()
         .filter_map(|(index, light)| light.get("editor_flicker").map(|meta| (index, meta)))
+}
+
+/// Scan the other controllers once, even when a single switch owns many fixtures.
+#[must_use]
+pub fn overlaps(
+    raw: &Value,
+    owner: Option<usize>,
+    requested: &std::collections::BTreeSet<&str>,
+) -> bool {
+    records(raw).any(|(index, meta)| {
+        Some(index) != owner
+            && meta.pointer("/settings/enabled").and_then(Value::as_bool) == Some(true)
+            && meta
+                .get("members")
+                .and_then(Value::as_array)
+                .is_some_and(|ids| {
+                    ids.iter()
+                        .filter_map(Value::as_str)
+                        .any(|id| requested.contains(id))
+                })
+    })
 }
 
 pub(super) fn validate(raw: &Value, level: &LevelDef) -> Result<(), String> {

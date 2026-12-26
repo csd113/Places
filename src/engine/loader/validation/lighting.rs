@@ -3,58 +3,7 @@
 use crate::engine::level::LevelDef;
 
 fn validate_light_circuits(level: &LevelDef) -> Result<(), String> {
-    let controlled_props = level.props.iter().any(|prop| {
-        prop.light_control()
-            .is_some_and(|control| control.switchable)
-    });
-    if controlled_props
-        || level
-            .ceiling_lights
-            .iter()
-            .any(|fixture| fixture.switch_group.is_some())
-    {
-        let fixture_sources = level
-            .ceiling_lights
-            .iter()
-            .filter(|fixture| fixture.switchable)
-            .fold(0_usize, |count, fixture| {
-                count.saturating_add(fixture.baked_source_count())
-            });
-        let sources = level
-            .props
-            .iter()
-            .filter(|prop| {
-                prop.light_control()
-                    .is_some_and(|control| control.switchable)
-            })
-            .fold(fixture_sources, |count, prop| {
-                count.saturating_add(prop.lights.iter().filter(|light| light.enabled).count())
-            });
-        if sources > crate::engine::lighting::probes::MAX_RUNTIME_PROBE_LIGHTS {
-            validate_large_panel_circuit(level, controlled_props, sources)?;
-        }
-    }
-    let static_members: Vec<_> = level
-        .ceiling_lights
-        .iter()
-        .filter(|fixture| fixture.static_switch == crate::engine::level::StaticSwitchMode::Prepared)
-        .collect();
-    if let Some(first) = static_members.first()
-        && (static_members.len() > 8
-            || first.switch_group.is_none()
-            || static_members.iter().any(|fixture| {
-                !fixture.enabled
-                    || !fixture.switchable
-                    || fixture.hold_in_static
-                    || fixture.switch_group != first.switch_group
-            })
-            || level.ceiling_lights.iter().any(|fixture| {
-                fixture.switch_group == first.switch_group
-                    && fixture.static_switch != crate::engine::level::StaticSwitchMode::Prepared
-            }))
-    {
-        return Err("Static switching supports one initially enabled circuit with one to eight switchable members, all opting in and without hold_in_static".to_string());
-    }
+    let mut states = std::collections::BTreeMap::new();
     for (i, light) in level.ceiling_lights.iter().enumerate() {
         if let Some(group) = light.switch_group.as_deref() {
             if !light.switchable || group.trim().is_empty() || group.len() > 64 {
@@ -62,72 +11,28 @@ fn validate_light_circuits(level: &LevelDef) -> Result<(), String> {
                     "Ceiling light {i} switch_group needs a switchable fixture and a nonempty name of at most 64 bytes"
                 ));
             }
-            if level.ceiling_lights.iter().take(i).any(|other| {
-                other.switch_group.as_deref() == Some(group)
-                    && (other.enabled != light.enabled
-                        || other.hold_in_static != light.hold_in_static)
-            }) {
+            if states
+                .insert(group, light.enabled)
+                .is_some_and(|enabled| enabled != light.enabled)
+            {
                 return Err(format!(
-                    "Ceiling light {i} switch_group members must share enabled and hold_in_static states"
+                    "Ceiling light {i} switch_group members must share initial power"
                 ));
             }
         }
     }
-    validate_prop_light_circuits(level)?;
+    validate_prop_light_circuits(level, states)?;
     validate_power_switches(level)?;
     Ok(())
 }
 
-fn validate_large_panel_circuit(
-    level: &LevelDef,
-    controlled_props: bool,
-    sources: usize,
+/// A circuit has one initial power state, independent of graphics quality.
+fn validate_prop_light_circuits<'a>(
+    level: &'a LevelDef,
+    mut states: std::collections::BTreeMap<&'a str, bool>,
 ) -> Result<(), String> {
-    use crate::engine::{electrical_panel::MAX_CIRCUIT_SOURCES, level::StaticSwitchMode};
-    let mut members = level
-        .ceiling_lights
-        .iter()
-        .filter(|fixture| fixture.switchable);
-    let group = members
-        .next()
-        .and_then(|fixture| fixture.switch_group.as_deref());
-    let one_full_panel = !controlled_props
-        && level.requires_full_lighting
-        && group.is_some_and(|id| {
-            level.props.iter().any(|prop| {
-                prop.electrical_panel.is_some() && prop.light_switch.as_deref() == Some(id)
-            })
-        })
-        && level
-            .ceiling_lights
-            .iter()
-            .filter(|fixture| fixture.switchable)
-            .all(|fixture| {
-                fixture.switch_group.as_deref() == group
-                    && fixture.static_switch != StaticSwitchMode::Prepared
-            });
-    if !one_full_panel || sources > MAX_CIRCUIT_SOURCES {
-        return Err(format!(
-            "Light circuits support up to eight switched light sources, or one Full-only electrical panel circuit with up to {MAX_CIRCUIT_SOURCES} fixture sources"
-        ));
-    }
-    Ok(())
-}
-
-/// Prop members reuse fixture circuits and retain their fixed Static hold.
-fn validate_prop_light_circuits(level: &LevelDef) -> Result<(), String> {
     let panel_circuits: std::collections::BTreeSet<_> =
         crate::engine::electrical_panel::circuit_names(level).collect();
-    let mut states = level
-        .ceiling_lights
-        .iter()
-        .filter_map(|fixture| {
-            fixture
-                .switch_group
-                .as_deref()
-                .map(|group| (group, (fixture.enabled, fixture.hold_in_static)))
-        })
-        .collect::<std::collections::BTreeMap<_, _>>();
     for (index, prop) in level.props.iter().enumerate() {
         let Some(group) = prop.switch_group.as_deref() else {
             continue;
@@ -147,10 +52,10 @@ fn validate_prop_light_circuits(level: &LevelDef) -> Result<(), String> {
                 "Prop {index} switch_group needs a nonempty name of at most 64 bytes"
             ));
         }
-        let state = (control.enabled, true);
+        let state = control.enabled;
         if states.get(group).is_some_and(|other| *other != state) {
             return Err(format!(
-                "Prop {index} switch_group members must share enabled and hold_in_static states"
+                "Prop {index} switch_group members must share initial power"
             ));
         }
         let _previous = states.insert(group, state);
@@ -161,18 +66,6 @@ fn validate_prop_light_circuits(level: &LevelDef) -> Result<(), String> {
 /// Ceiling/wall fixture position, intensity, colour and mounting height.
 pub(super) fn validate_ceiling_lights(level: &LevelDef) -> Result<(), String> {
     validate_light_circuits(level)?;
-    if level
-        .ceiling_lights
-        .iter()
-        .filter(|light| light.ultraviolet > 0.0)
-        .count()
-        > crate::engine::render::MAX_BLACKLIGHTS
-    {
-        return Err(
-            "At most four ultraviolet fixtures may be authored, including disabled fixtures"
-                .to_string(),
-        );
-    }
     for (i, light) in level.ceiling_lights.iter().enumerate() {
         if !light.ultraviolet.is_finite() || !(0.0..=8.0).contains(&light.ultraviolet) {
             return Err(format!(
@@ -283,7 +176,7 @@ pub(super) fn validate_prop_lights(level: &LevelDef) -> Result<(), String> {
         level
             .ceiling_lights
             .iter()
-            .map(crate::engine::level::LightFixtureDef::baked_source_count)
+            .map(crate::engine::level::LightFixtureDef::source_count)
             .chain(level.props.iter().map(|prop| prop.lights.len())),
     )?;
     for (i, prop) in level.props.iter().enumerate() {
@@ -325,19 +218,6 @@ fn validate_power_switches(level: &LevelDef) -> Result<(), String> {
             {
                 return Err(format!(
                     "Prop {index} circuit switch needs a fixed enabled interactable and an existing fixture circuit"
-                ));
-            }
-            if !level.requires_full_lighting
-                && level
-                    .ceiling_lights
-                    .iter()
-                    .filter(|fixture| fixture.switch_group.as_deref() == Some(group))
-                    .any(|fixture| {
-                        fixture.static_switch != crate::engine::level::StaticSwitchMode::Prepared
-                    })
-            {
-                return Err(format!(
-                    "Prop {index} circuit switch requires Full lighting or exact prepared Static switching"
                 ));
             }
         }

@@ -141,7 +141,7 @@ impl CampaignProgress {
     }
 
     #[must_use]
-    pub fn count(&self) -> usize {
+    pub const fn count(&self) -> usize {
         self.completed.len()
     }
 }

@@ -2,7 +2,6 @@
 use super::super as gpu;
 use super::WgpuRenderer;
 use crate::engine::{
-    lighting::entity_receivers::{EntitySpatialLightingContext, entity_lighting},
     quality::QualityLevel,
     render::common::dynamic::{DynamicId, DynamicScene},
     rules::pistol,
@@ -105,58 +104,11 @@ impl WgpuRenderer {
             );
             view.tint = pose.arm_tint.map(f32::to_bits);
         }
-        if pistol {
-            self.sync_pistol_view_lighting(&mut view, pose.eye.to_array());
-        } else {
-            let _arm_receiver =
-                view.scene
-                    .set_lighting_receiver(view.arm, Some(pose.eye.to_array()), None);
-            let _main_receiver =
-                view.scene
-                    .set_lighting_receiver(view.main, Some(pose.eye.to_array()), None);
-            let _lighting = view.scene.update_with_field(
-                0.0,
-                self.dynamic_lighting.as_ref(),
-                self.dynamic_field.as_deref(),
-            );
-            let environment = self.entity_environment();
-            view.gpu
-                .sync_with_blacklight(&self.queue, &view.scene, &environment, None, None, None);
-        }
+        view.gpu
+            .sync_geometry(&self.queue, &view.scene, &self.level_environment());
         view.visible = true;
         self.tool_view = Some(view);
         Ok(())
-    }
-
-    fn sync_pistol_view_lighting(&self, view: &mut ToolView, eye: [f32; 3]) {
-        let level_lighting = self.dynamic_lighting.as_ref();
-        let field = self.dynamic_field.as_deref();
-        let spatial = level_lighting.and_then(|lighting| {
-            EntitySpatialLightingContext::new(
-                lighting,
-                field,
-                self.dynamic_transport.as_deref(),
-                self.dynamic_visibility_error
-                    .is_none()
-                    .then_some(self.dynamic_visibility.as_entity_occluders()),
-            )
-            .sample_camera_receiver(eye)
-        });
-        let (centre, anchors) = spatial.as_ref().map_or_else(
-            || {
-                (
-                    level_lighting.map(|lighting| entity_lighting(lighting, field, eye)),
-                    None,
-                )
-            },
-            |(centre, anchors)| (Some(*centre), Some(anchors)),
-        );
-        let environment = self
-            .entity_environment()
-            .with_entity_lighting(centre)
-            .with_spatial_lighting(anchors);
-        view.gpu
-            .sync_camera_owned(&self.queue, &view.scene, &environment);
     }
 
     pub(super) fn tool_geometry_bytes(&self) -> u64 {
@@ -264,7 +216,7 @@ impl WgpuRenderer {
             .iter()
             .map(gpu::reflections::ProbeCube::view)
             .collect();
-        let environment = self.entity_environment();
+        let environment = self.level_environment();
         WgpuDynamic::upload(
             &mut DynamicUploadContext {
                 device: &self.device,
@@ -273,14 +225,12 @@ impl WgpuRenderer {
                 material_layout: &self.material_layout,
                 environment_layout: &self.environment_layout,
                 caustics: &self.caustics,
-                lightmaps: &self.lightmaps,
                 environment,
                 probes: &probes,
                 planar: &self.planar_fallback_view,
                 probe_fallback: &self.probe_fallback_view,
                 planar_fallback: &self.planar_fallback_view,
                 level: self.quality,
-                lighting_level: self.lighting_quality,
             },
             scene,
             previous,
@@ -313,17 +263,9 @@ impl WgpuRenderer {
         let frame = view.gpu.diagnostic_uniform(1)?;
         let slide = view.gpu.diagnostic_uniform(2)?;
         let magazine = view.gpu.diagnostic_uniform(3)?;
-        let shared = [frame, slide, magazine].into_iter().all(|part| {
-            part.entity_irradiance.map(f32::to_bits) == arm.entity_irradiance.map(f32::to_bits)
-                && part.entity_anchors == arm.entity_anchors
-                && part.entity_direct == arm.entity_direct
-        });
         Some(serde_json::json!({
-            "shared": shared,
-            "spatial": arm.entity_bounds_min[3] > 0.5,
-            "indirect": arm.entity_anchors[0].irradiance,
-            "centre_irradiance": arm.entity_irradiance,
-            "direct_strengths": arm.entity_direct.map(|source| source.color_strength[3]),
+            "models": [arm.model, frame.model, slide.model, magazine.model],
+            "runtime_sources": self.live.is_some(),
         }))
     }
 
@@ -357,17 +299,31 @@ impl WgpuRenderer {
             return WorldDrawTotals::default();
         };
         let tool_frame = (*frame).with_occlusion(None, false);
+        let Some((_, details)) = post.opaque_views(true) else {
+            return WorldDrawTotals::default();
+        };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("places-first-person-tool"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
+            color_attachments: &[
+                Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                }),
+                Some(wgpu::RenderPassColorAttachment {
+                    view: details,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Discard,
+                    },
+                }),
+            ],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &depth.view,
                 depth_ops: Some(wgpu::Operations {
@@ -383,11 +339,12 @@ impl WgpuRenderer {
         pipeline.encode_view_tool(
             &mut pass,
             WorldEncodeInputs {
+                handheld: false,
                 refraction: false,
                 geometry: world,
                 textures,
                 materials,
-                environment: environment.bind_group_for_probe(self.active_probe),
+                environment: environment.bind_group(),
                 props: None,
                 dynamic: Some(&view.gpu),
                 characters: None,

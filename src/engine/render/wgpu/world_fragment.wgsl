@@ -8,7 +8,7 @@ fn editor_ceiling_hidden(in: VsOut) -> bool {
         dot(in.world_normal, camera.position - in.world_position) <= 0.0);
 }
 
-fn shade(in: VsOut, front_facing: bool, cutout: bool) -> Shaded {
+fn shade(in: VsOut, front_facing: bool, cutout: bool, screen: bool) -> Shaded {
     // Derivatives stay outside volume-dependent flow control. Transform fluid
     // metres into this material's actual world UV frame, preserving its tiling.
     let uv_dx = dpdx(in.uv); let uv_dy = dpdy(in.uv);
@@ -41,36 +41,34 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool) -> Shaded {
         discard;
     }
     let normals = surface_normals(in, front_facing, selected_water);
-    posed_fragment_normal = self_shadow_bias_normal(in, normals.material);
     let normal = normals.material;
-    // The baked light term plus the frame's attached lights. The dynamic term
-    // is additive and never modifies `surface_light`, so every lightmap and
-    // baked-occlusion result survives; with no attached lights it is exactly
-    // zero. No baked energy is clipped before material evaluation.
-    let beam = flashlight_term(normal, normals.receiver, in.world_position);
-    let receiver_normal = select(vec3<f32>(0.0), normals.geometric, front_facing);
-    let selected = caustic_volume(in.world_position, receiver_normal);
-    let modulation = caustic_modulation(in.world_position, selected, dpdx(in.world_position.xz * 0.45), dpdy(in.world_position.xz * 0.45), beam, caustic_receiver_light(in, selected));
-    let contact_visibility = movable_contact_visibility(in, normal);
-    let baked = surface_light(in, normal) * contact_visibility;
-    let attached = dynamic_light_term(normal, in.world_position);
-    let view = normalize(camera.position - in.world_position);
-    var incident = baked + attached + beam;
-    if (water_blend_pass && in.water_surface > 0.5
-        && environment.lightmap_enabled * (1.0 - step(254.5, in.lightmap_page)) <= 0.5) {
-        // Vertex-lit water already contains incident energy in its colour.
-        // The neutral fallback factor is not incident light for its sheen.
-        incident = baked * in.color.rgb + attached + beam;
+    let view = unit_direction_or_zero(camera.position - in.world_position);
+    // The author can inspect pigment and relief in an unpowered room.
+    // Keep cutout, alpha and cutaway coverage, with no indirect or SSR input.
+    if camera.view_mode < 0.0 {
+        if dot(camera.clip_plane, vec4<f32>(in.world_position, 1.0)) < 0.0 || editor_ceiling_hidden(in) { discard; }
+        var studio: Shaded;
+        studio.alpha = alpha;
+        let tint = in.color.rgb;
+        studio.color = base_linear * material.albedo_tint.rgb * tint * inspection_light(normal,view);
+        return studio;
     }
+    let direct = direct_lighting(in.world_position, normals.receiver, normal, view);
+    let indirect = indirect_lighting(in.world_position,normals.receiver,normal);
+    let back = dot(normal, in.world_normal) < 0.0;
+    let access = select(in.self_ambient.xz, in.self_ambient.yw, back);
+    let body = mix(1.0, saturate(access.x), saturate(access.y));
+    let incident = direct.diffuse + indirect.energy * body;
     var water_reflectance = 0.0;
     if (water_blend_pass && in.water_surface > 0.5) { water_reflectance = water_fresnel(normal, view); }
-    let sheen = surface_sheen(in, normal, view, incident, water_reflectance);
-    let reflection = surface_reflection(in, normal, view, water_reflectance);
+    let sheen = direct.specular;
+    let local = screen && material.reflection_mode == 1u;
+    var reflection = vec3<f32>(0.0);
+    if !local && probe_view.controls.x != 1u {
+        reflection = surface_reflection(in, normal, view, water_reflectance);
+    }
     let emission = surface_emission(in, base_linear);
-    // Baked vertex colour already carries static illumination. Realtime
-    // sources multiply the independent unlit material factor instead.
-    var lit = lit_linear(base_linear * material.albedo_tint.rgb, in.color.rgb, baked, material.emission_vertex)
-        + lit_linear(base_linear * material.albedo_tint.rgb, in.caustics_albedo, attached + beam, material.emission_vertex);
+    var lit = lit_linear(base_linear * material.albedo_tint.rgb, in.color.rgb, incident, material.emission_vertex);
     let ribbed = (material.flags & MATERIAL_FLAG_RIBBED_GLASS) != 0u;
     let glass_optics = ribbed_glass_displacement_pixels > 0.0 && water_presentation.controls.x > 0.0
         && (ribbed || material.glass_frosting > 0.0);
@@ -81,13 +79,33 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool) -> Shaded {
         let veil = select(0.28 * material.glass_frosting, 0.18, material.glass_frosting < 0.0);
         lit += vec3<f32>(diffuse_luma * veil);
     }
-    let focused = lit_linear(base_linear * material.albedo_tint.rgb, in.caustics_albedo, modulation * contact_visibility, material.emission_vertex);
+    let modulation = caustic_modulation(in.world_position, direct.water, pos_dx*0.45, pos_dy*0.45, direct.focused);
+    let focused = lit_linear(base_linear * material.albedo_tint.rgb, in.color.rgb, modulation, material.emission_vertex);
     let pigment = base_linear * material.uv_tint.rgb;
-    let fluorescence = ultraviolet_response(in, normal, pigment);
-    let color = fogged(max(lit + focused, vec3<f32>(0.0)) + sheen + reflection + emission + fluorescence, in.world_position);
+    let fluorescence = ultraviolet_response(in, direct.ultraviolet, pigment);
+    let fog = atmosphere(in.world_position);
+    let weather = storm_transmission(camera.position, in.world_position);
+    let radiance = max(lit + focused, vec3<f32>(0.0)) + sheen + reflection + emission + fluorescence;
     var out: Shaded;
-    out.color = storm_fog(camera.position, in.world_position, color);
+    out.color = mix(storm_color(), mix(radiance, fog.rgb, fog.a), weather);
     out.alpha = alpha;
+    if screen {
+        // Give contact occlusion only the indirect share of the pixel.
+        // Store linear response in a perceptual encoding to retain low
+        // authored strengths. Specular never receives diffuse occlusion.
+        let transmission = weather * (1.0 - fog.a);
+        let diffuse = lit_linear(base_linear * material.albedo_tint.rgb, in.color.rgb,
+            indirect.energy * body, material.emission_vertex);
+        let y = vec3<f32>(0.2126, 0.7152, 0.0722);
+        out.ambient_fraction = saturate(dot(y, diffuse) * transmission / max(0.00001, dot(y, out.color)));
+        var response = vec3<f32>(0.0);
+        if local {
+            let weight = reflection_surface_weight(normal, view, material.roughness, false, 0.0);
+            response = material.reflection_strength * (weight * transmission);
+        }
+        out.receiver = vec2<u32>(pack2x16unorm(probe_oct(normal)),
+            pack4x8unorm(vec4<f32>(sqrt(saturate(response)), material.roughness)));
+    }
     if (water_blend_pass && in.water_surface > 0.5 && water_presentation.controls.y > 0.5) {
         let water = water_composite(in, normal, view, out.color - reflection, reflection, alpha, water_reflectance, selected_water);
         out.color = water.rgb;
@@ -104,18 +122,37 @@ fn shade(in: VsOut, front_facing: bool, cutout: bool) -> Shaded {
     return out;
 }
 
+struct ScreenReceiver {
+    @location(0) radiance: vec4<f32>,
+    @location(1) material: vec2<u32>,
+};
+
+fn receiver_sample(sample: Shaded) -> ScreenReceiver {
+    return ScreenReceiver(vec4<f32>(sample.color, sample.ambient_fraction), sample.receiver);
+}
+
+@fragment
+fn fs_receiver(in: VsOut, @builtin(front_facing) front_facing: bool) -> ScreenReceiver {
+    return receiver_sample(shade(in, front_facing, false, true));
+}
+
+@fragment
+fn fs_receiver_cutout(in: VsOut, @builtin(front_facing) front_facing: bool) -> ScreenReceiver {
+    return receiver_sample(shade(in, front_facing, true, true));
+}
+
 // The opaque and translucent fragment stage for the sRGB surface (the direct
 // path): output linear RGB for hardware encoding.
 @fragment
 fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
-    let shaded = shade(in, front_facing, false);
+    let shaded = shade(in, front_facing, false, false);
     return vec4<f32>(shaded.color, shaded.alpha);
 }
 
 // The alpha-tested fragment stage for the sRGB surface.
 @fragment
 fn fs_cutout(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
-    let shaded = shade(in, front_facing, true);
+    let shaded = shade(in, front_facing, true, false);
     return vec4<f32>(shaded.color, shaded.alpha);
 }
 
@@ -124,19 +161,20 @@ fn fs_cutout(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(
 // directly so blending, filtering and capture readbacks stay in linear light.
 @fragment
 fn fs_main_raw(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
-    let shaded = shade(in, front_facing, false);
+    let shaded = shade(in, front_facing, false, false);
     return vec4<f32>(target_color(shaded.color), shaded.alpha);
 }
 
 // The alpha-tested fragment stage for a raw target.
 @fragment
 fn fs_cutout_raw(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
-    let shaded = shade(in, front_facing, true);
+    let shaded = shade(in, front_facing, true, false);
     return vec4<f32>(target_color(shaded.color), shaded.alpha);
 }
 
 // The emissive pass stores linear HDR radiance without a display curve.
 fn emissive_only(in: VsOut, cutout: bool) -> vec4<f32> {
+    if probe_view.controls.x >= 2u {return vec4<f32>(0.0);}
     let base = textureSample(base_texture, base_sampler, in.uv);
     let alpha = base.a * in.color.a * material.opacity * environment.opacity;
     if (cutout && alpha < material.alpha_cutoff) {
@@ -145,7 +183,7 @@ fn emissive_only(in: VsOut, cutout: bool) -> vec4<f32> {
     // The returned alpha includes instance opacity; straight-alpha blending
     // scales bloom once. The attached-light term is deliberately absent here.
     let transmission = (1.0 - atmosphere(in.world_position).a) * storm_transmission(camera.position, in.world_position);
-    let emission = surface_emission(in, base.rgb) * transmission;
+    let emission = surface_emission(in, base.rgb) * transmission * select(1.0, 0.0, camera.view_mode < 0.0);
     if (dot(camera.clip_plane, vec4<f32>(in.world_position, 1.0)) < 0.0) { discard; }
     if (editor_ceiling_hidden(in)) { discard; }
     return vec4<f32>(emission, alpha);

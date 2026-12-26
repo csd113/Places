@@ -510,7 +510,6 @@ fn settings_layout(
             setting.kind == SettingsRowKind::Value(SettingsValue::RealCharacterSelfShadows);
         let row_adjustable = matches!(setting.kind, SettingsRowKind::Value(_));
         let enabled = match setting.kind {
-            SettingsRowKind::Value(SettingsValue::Reflections) => settings.lightmaps_enabled(),
             SettingsRowKind::Value(SettingsValue::VisualStyle) => {
                 ui.map_presentation.visual_style.is_none()
             }
@@ -1124,12 +1123,7 @@ fn description(
                     SettingsValue::Filtering => {
                         "Clarity of textures viewed at a distance or angle."
                     }
-                    SettingsValue::Reflections if !settings.lightmaps_enabled() => {
-                        "Select Full lighting to adjust reflections."
-                    }
-                    SettingsValue::Lightmaps => {
-                        "Static or Full lighting; keeps your texture preferences."
-                    }
+                    SettingsValue::Lighting => "Shadow detail, bounced light and contact shading.",
                     SettingsValue::Reflections => "Reflected surroundings on shiny surfaces.",
                     SettingsValue::RealCharacterSelfShadows => {
                         "Realtime body and mouth self shadows. Major performance hit; floor shadows stay enabled."
@@ -1598,7 +1592,9 @@ pub(super) fn loading(ui: &UiState, _version: &str) -> Vec<Vertex> {
     );
     // Stage completion, not an estimate of elapsed time. Decoding and the final
     // GPU fence have unknown duration; they never acquire invented percentages.
-    let right = (f32::from(ui.loading_step.min(7)) / 7.0).mul_add(240.0, 120.0);
+    let right = (f32::from(ui.loading_step.min(super::LOADING_STEPS))
+        / f32::from(super::LOADING_STEPS))
+    .mul_add(240.0, 120.0);
     if right > 120.0 {
         add_rect(
             &mut vertices,
@@ -1609,7 +1605,7 @@ pub(super) fn loading(ui: &UiState, _version: &str) -> Vec<Vertex> {
             [0.83, 0.78, 0.55],
         );
     }
-    if ui.loading_step < 7 {
+    if ui.loading_step < super::LOADING_STEPS {
         // Travelling activity has no percentage meaning. The solid completed
         // portion above changes only when a real preparation milestone finishes.
         let travel = (348.0 - right).max(0.0);

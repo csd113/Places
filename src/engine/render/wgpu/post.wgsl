@@ -211,7 +211,7 @@ fn fs_blur(in: QuadOut) -> @location(0) vec4<f32> {
 }
 
 // Exposure and the existing shoulder operate on linear HDR scene radiance.
-// The grade remains a presentation-space choice. It is never stored in lightmaps.
+// The grade is applied only at presentation.
 fn resolve_color(in: QuadOut) -> vec3<f32> {
     var uv = in.uv;
     let size = vec2<f32>(textureDimensions(source_texture));

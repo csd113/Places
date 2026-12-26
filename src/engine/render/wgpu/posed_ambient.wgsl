@@ -1,9 +1,19 @@
 struct AmbientVertex { position_root: vec4<f32>, normal_scale: vec4<f32>, rotation: vec4<f32>, reach: vec4<f32> };
-@group(0) @binding(0) var<storage,read> posed_visibility_nodes:array<VisibilityNode>;
-@group(0) @binding(1) var<storage,read> posed_visibility_triangles:array<VisibilityTriangle>;
+@group(0) @binding(0) var<storage,read> actors:array<VisibilityNode>;
+@group(0) @binding(1) var<storage,read> posed_faces:array<VisibilityTriangle>;
 @group(0) @binding(2) var<storage,read> ambient_vertices:array<AmbientVertex>;
 @group(0) @binding(3) var<storage,read_write> ambient_results:array<vec4<f32>>;
 @group(0) @binding(4) var<uniform> ambient_count:vec4<u32>;
+
+@group(0) @binding(5) var<storage,read> posed_materials:array<vec4<u32>>;
+
+fn trace_word(instance: u32, index: u32) -> vec4<u32> {
+    return posed_materials[index];
+}
+
+fn posed_rotate(rotation:vec4<f32>,value:vec3<f32>) -> vec3<f32> {
+    return value+2.0*cross(rotation.xyz,cross(rotation.xyz,value)+rotation.w*value);
+}
 
 var<workgroup> visible_front:array<f32,64>;
 var<workgroup> visible_back:array<f32,64>;

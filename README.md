@@ -104,7 +104,7 @@ the absolute path of that directory.
    The room starts with a floor, a ceiling and a light. Choose **Wall** and
    click two points along the far edge of the floor. Choose **Test Map** to
    walk up to the wall before saving. Press **Esc** to return to editing.
-2. Choose **Build Map** for finished lighting. When it completes, click
+2. Choose **Build Map** to prepare the player package. When it completes, click
    **Open Map Folder** to find the `.placesmap` beside the level source.
 3. In `places`, choose **Explore → Import file**, select the `.placesmap`,
    then open the map in **Explore**.
@@ -113,7 +113,7 @@ the absolute path of that directory.
 
 To share all levels and their editable sources, use **Project/Export →
 Export complete project**. See [saving and building](docs/EDITOR.md#saving-and-building)
-for lighting options and [installation](docs/INSTALLATION.md) for import paths.
+for export options and [installation](docs/INSTALLATION.md) for import paths.
 
 ## Controls
 

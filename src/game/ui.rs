@@ -140,7 +140,7 @@ pub enum SettingsValue {
     Blood,
     Reflections,
     RealCharacterSelfShadows,
-    Lightmaps,
+    Lighting,
     Vsync,
     Filtering,
     WindowMode,
@@ -264,6 +264,9 @@ impl JoinDialog {
         )
     }
 }
+
+/// Reading, geometry, collision, characters, visibility and GPU installation.
+pub(super) const LOADING_STEPS: u8 = 6;
 
 /// Menu selection state across screens.
 #[derive(Debug, Clone, Default)]
@@ -528,7 +531,7 @@ fn ui_signature(
     settings.bloom_enabled().hash(&mut hasher);
     settings.anti_aliasing.hash(&mut hasher);
     settings.reflection_quality().hash(&mut hasher);
-    settings.lightmap_quality().hash(&mut hasher);
+    settings.lighting_quality().hash(&mut hasher);
     settings.quality_level().hash(&mut hasher);
     settings.use_low_quality_lighting.hash(&mut hasher);
     settings.real_character_self_shadows.hash(&mut hasher);
@@ -960,11 +963,11 @@ fn selector_with_map_lock(value: &str, locked: bool) -> String {
 /// True when any Graphics option is pinned by a startup override, so the
 /// Graphics legend can explain the marker.
 #[must_use]
-pub fn any_graphics_override(settings: &Settings) -> bool {
+pub const fn any_graphics_override(settings: &Settings) -> bool {
     settings.quality_overridden()
         || settings.bloom_overridden()
-        || (!settings.use_low_quality_lighting && settings.lightmap_quality_overridden())
-        || (settings.lightmaps_enabled() && settings.reflection_quality_overridden())
+        || settings.lighting_quality_overridden()
+        || settings.reflection_quality_overridden()
         || settings.vsync_overridden()
 }
 
@@ -1139,10 +1142,10 @@ fn graphics_rows(
         &mut rows,
         "Lighting",
         selector_with_override(
-            settings.lightmap_quality().label(),
-            settings.lightmap_quality_overridden() && !settings.use_low_quality_lighting,
+            settings.lighting_quality().label(),
+            settings.lighting_quality_overridden(),
         ),
-        SettingsRowKind::Value(SettingsValue::Lightmaps),
+        SettingsRowKind::Value(SettingsValue::Lighting),
     );
     push_row(&mut rows, "Back", String::new(), SettingsRowKind::Back);
     rows
@@ -1172,14 +1175,10 @@ fn advanced_graphics_rows(
     push_row(
         rows,
         "Reflections",
-        if settings.lightmaps_enabled() {
-            selector_with_override(
-                settings.reflection_quality().label(),
-                settings.reflection_quality_overridden(),
-            )
-        } else {
-            "Off (Static lighting)".to_string()
-        },
+        selector_with_override(
+            settings.reflection_quality().label(),
+            settings.reflection_quality_overridden(),
+        ),
         SettingsRowKind::Value(SettingsValue::Reflections),
     );
 }
@@ -1419,17 +1418,13 @@ fn adjust_value(
         SettingsValue::PlayerColour => adjust_player_colour(ui_state, settings, direction),
         SettingsValue::Bloom => adjust_bloom(ui_state, settings),
         SettingsValue::Reflections => {
-            if !settings.lightmaps_enabled() {
-                ui_state.set_status("Select Full lighting to change reflections", false);
-                return;
-            }
             let next = Settings::reflection_quality_step(settings.reflection_quality(), direction);
             if settings.set_reflection_quality(next) {
                 ui_state.set_status(format!("Reflections: {}", next.label()), false);
             }
         }
         SettingsValue::RealCharacterSelfShadows => adjust_self_shadows(ui_state, settings),
-        SettingsValue::Lightmaps => adjust_lightmaps(ui_state, settings, direction),
+        SettingsValue::Lighting => adjust_lighting(ui_state, settings, direction),
         SettingsValue::Vsync => {
             let next = settings.toggle_vsync();
             ui_state.set_status(format!("VSync {}", on_off(next).to_lowercase()), false);
@@ -1520,7 +1515,7 @@ fn map_controls_setting(ui_state: &mut UiState, value: SettingsValue) -> bool {
         | SettingsValue::Vsync
         | SettingsValue::Reflections
         | SettingsValue::RealCharacterSelfShadows
-        | SettingsValue::Lightmaps
+        | SettingsValue::Lighting
         | SettingsValue::WindowMode
         | SettingsValue::Resolution
         | SettingsValue::Monitor
@@ -1555,9 +1550,9 @@ fn adjust_blood(ui_state: &mut UiState, settings: &mut Settings) {
 }
 
 /// Selects the lighting path without changing texture preferences.
-fn adjust_lightmaps(ui_state: &mut UiState, settings: &mut Settings, direction: i32) {
-    let next = Settings::lightmap_quality_step(settings.lightmap_quality(), direction);
-    if settings.set_lightmap_quality(next) {
+fn adjust_lighting(ui_state: &mut UiState, settings: &mut Settings, direction: i32) {
+    let next = Settings::quality_step(settings.lighting_quality(), direction);
+    if settings.set_lighting_quality(next) {
         ui_state.set_status(format!("Lighting: {}", next.label()), false);
     }
 }

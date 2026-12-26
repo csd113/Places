@@ -1,10 +1,9 @@
 //! One editor starter with a single crate supplies real semantics, provenance,
 //! collision and navigation. Only the prepared records under test are replaced.
-//! Static preparation needs neither an atlas solve nor a graphics device.
+//! These tiny fixtures exercise a single world through both admission paths.
 use super::Fixture;
 use crate::editor::document::Document;
 use crate::engine::package::{self, PackageEntry, hash, mesh, props, world};
-use crate::engine::quality::LightmapQuality;
 use crate::engine::render::{
     LevelMesh, LevelMeshBatches, LevelMeshRange, SurfaceKey, SurfaceKind, Vertex,
 };
@@ -72,25 +71,15 @@ impl Package {
             project_level: Some("entry".into()),
             out: self.path.clone(),
             asset_root: crate::engine::paths::assets()?.into(),
-            variants: vec![LightmapQuality::Off],
             workers: 1,
             force: true,
             compact: false,
-            capture_probes: true,
         })?;
         Ok(())
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub enum Full {
-    Chartless,
-    MeshAtlas,
-    PropAtlas,
-    Failed,
-}
-
-pub struct Records {
+struct Records {
     manifest: Manifest,
     entries: BTreeMap<String, Vec<u8>>,
     batches: Vec<crate::engine::render::PropMeshBatch>,
@@ -102,13 +91,12 @@ impl Records {
         let manifest = world::read_manifest(&mut reader)?;
         let mut entries = BTreeMap::new();
         for entry in &manifest.entries {
-            let bytes = compiler::read_declared_entry(&mut reader, &manifest, entry)?;
+            let bytes = compiler::read_declared_entry(&mut reader, entry)?;
             drop(entries.insert(entry.name.clone(), bytes));
         }
-        let variant = manifest.variant("off").ok_or("Missing Static")?;
         let batches = props::read_props(&package::shared_props::read_record(
             &mut reader,
-            &variant.entries.props,
+            &manifest.world.props,
         )?)?;
         Ok(Self {
             manifest,
@@ -131,47 +119,14 @@ impl Records {
         name
     }
 
-    pub fn full(mut self, path: &Path, case: Full) -> Result<(), String> {
-        let mut batches = std::mem::take(&mut self.batches);
-        let mut mesh = triangle();
-        let receiver = match case {
-            Full::MeshAtlas => mesh
-                .ranges
-                .first_mut()
-                .and_then(|range| range.vertices.first_mut()),
-            Full::PropAtlas => batches
-                .first_mut()
-                .and_then(|batch| batch.vertices.make_mut().first_mut()),
-            Full::Chartless | Full::Failed => None,
-        };
-        if matches!(case, Full::MeshAtlas | Full::PropAtlas) {
-            let vertex = receiver.ok_or("Missing receiver")?;
-            *vertex = Vertex::lightmapped(vertex.pos, vertex.color, vertex.uv, [0; 2], 0);
-        }
-        let mut variant = self
-            .manifest
-            .variant("off")
-            .ok_or("Missing Static")?
-            .clone();
-        variant.lightmap_quality = "full".into();
-        variant.quality_profile = "full".into();
-        variant.lightmap_failure = Some(
-            if matches!(case, Full::Failed) {
-                "worker failed"
-            } else {
-                package::NO_LIGHTMAP_CHARTS
-            }
-            .into(),
-        );
-        variant.entries.mesh = self.add("mesh", mesh::write_mesh(&mesh)?);
-        variant.entries.props = self.add("props", props::write_props(&batches)?);
-        self.manifest.variants = vec![variant];
-        self.write(path)
-    }
-
-    fn enlarge(&mut self, alternate: bool, geometry: Geometry) -> Result<String, String> {
-        // Keep the other bank well below the requested charge. The real crate
-        // and fixture share a larger factored stream in the untouched control.
+    fn enlarge(&mut self, geometry: Geometry) -> Result<String, String> {
+        // Replacing a world record must also remove the old declaration.
+        let old = self.manifest.world.clone();
+        self.manifest
+            .entries
+            .retain(|entry| entry.name != old.props && entry.name != old.mesh);
+        drop(self.entries.remove(&old.mesh));
+        drop(self.entries.remove(&old.props));
         let mut batch = self.batches.pop().ok_or("Missing prop batch")?;
         let range = triangle().ranges.pop().ok_or("Missing triangle")?;
         batch.vertices = range.vertices.into();
@@ -181,36 +136,24 @@ impl Records {
         let part = batch.submeshes.first_mut().ok_or("Missing submesh")?;
         part.first_index = 0;
         part.index_count = 3;
-        let small = self.add("props", props::write_props(std::slice::from_ref(&batch))?);
-        let name = match geometry {
-            Geometry::Mesh => {
-                let mut mesh = triangle();
-                let face = mesh.ranges.pop().ok_or("Missing triangle")?;
-                mesh.ranges = vec![face; 256];
-                mesh.vertex_count = 3 * 256;
-                mesh.index_count = 3 * 256;
-                self.add("mesh", mesh::write_mesh(&mesh)?)
-            }
-            Geometry::Props => {
-                let bytes = props::write_props(&vec![batch; 256])?;
-                self.add("props", bytes)
-            }
+        let mut mesh = triangle();
+        if matches!(geometry, Geometry::Mesh) {
+            let face = mesh.ranges.pop().ok_or("Missing triangle")?;
+            mesh.ranges = vec![face; 256];
+            mesh.vertex_count = 3 * 256;
+            mesh.index_count = 3 * 256;
+        }
+        let count = if matches!(geometry, Geometry::Props) {
+            256
+        } else {
+            1
         };
-        let entries = &mut self.manifest.variants.first_mut().ok_or("Static")?.entries;
-        let state = entries
-            .static_light_off
-            .as_mut()
-            .ok_or("Missing alternate")?;
-        entries.props.clone_from(&small);
-        state.props = small;
-        let target = match (alternate, geometry) {
-            (true, Geometry::Mesh) => &mut state.mesh,
-            (true, Geometry::Props) => &mut state.props,
-            (false, Geometry::Mesh) => &mut entries.mesh,
-            (false, Geometry::Props) => &mut entries.props,
-        };
-        target.clone_from(&name);
-        Ok(name)
+        self.manifest.world.mesh = self.add("mesh", mesh::write_mesh(&mesh)?);
+        self.manifest.world.props = self.add("props", props::write_props(&vec![batch; count])?);
+        Ok(match geometry {
+            Geometry::Mesh => self.manifest.world.mesh.clone(),
+            Geometry::Props => self.manifest.world.props.clone(),
+        })
     }
 
     // Stored records isolate the parser reservation from the Zstd window.
@@ -237,50 +180,43 @@ enum Geometry {
 }
 
 #[test]
-fn prepared_package_switchable_banks_reserve_before_parsing() -> Result<(), String> {
+fn prepared_world_reserves_before_parsing() -> Result<(), String> {
     use crate::engine::props::PropAssets;
     use crate::engine::resources::{DecodeBudget, enter};
 
     let fixture = Package::new(Scene::Circuit)?;
-    let path = fixture.path.with_file_name("switchable.placesmap");
-    for alternate in [false, true] {
-        for geometry in [Geometry::Mesh, Geometry::Props] {
-            let mut records = Records::read(&fixture.path)?;
-            let name = records.enlarge(alternate, geometry)?;
-            records.write(&path)?;
-            let opened = world::open(&path)?;
-            let mut reader = compiler::open_package(&path)?;
-            let size = reader.entry_size(&name)?;
-            {
-                let _scope = enter(Some(DecodeBudget::with_test_limit(size)));
-                drop(reader.read_blob(&name, package::MAX_BINARY_BYTES)?);
-            }
-            let variant = opened.manifest.variant("off").ok_or("Missing Static")?;
-            for play in [true, false] {
-                let mut check = |limit| {
-                    let _scope = enter(Some(DecodeBudget::with_test_limit(limit)));
-                    if play {
-                        let loaded = world::load_variant(
-                            &path,
-                            &opened.manifest,
-                            LightmapQuality::Off,
-                            &mut PropAssets::default(),
-                        )?;
-                        assert!(loaded.static_light_off.is_some());
-                        Ok(())
-                    } else {
-                        world::validate_cached_lighting(&mut reader, &opened.manifest, variant)
-                    }
-                };
-                let reason = check(size)
-                    .err()
-                    .ok_or("Parser skipped the requested reservation")?;
-                assert!(
-                    reason.contains(&format!("allocation {} bytes", size.saturating_mul(2))),
-                    "alternate={alternate} play={play} {geometry:?} {reason}"
-                );
-                check(64 * 1024 * 1024)?;
-            }
+    let path = fixture.path.with_file_name("world.placesmap");
+    for geometry in [Geometry::Mesh, Geometry::Props] {
+        let mut records = Records::read(&fixture.path)?;
+        let name = records.enlarge(geometry)?;
+        records.write(&path)?;
+        let opened = world::open(&path)?;
+        let mut reader = compiler::open_package(&path)?;
+        let size = reader.entry_size(&name)?;
+        {
+            let _scope = enter(Some(DecodeBudget::with_test_limit(size)));
+            drop(reader.read_blob(&name, package::MAX_BINARY_BYTES)?);
+        }
+        for play in [true, false] {
+            let mut check = |limit| {
+                let _scope = enter(Some(DecodeBudget::with_test_limit(limit)));
+                if play {
+                    let loaded =
+                        world::load_world(&path, &opened.manifest, &mut PropAssets::default())?;
+                    assert!(!loaded.props.is_empty());
+                    Ok(())
+                } else {
+                    world::prepared::inspect(&mut reader, &opened.manifest)
+                }
+            };
+            let reason = check(size)
+                .err()
+                .ok_or("Parser skipped the requested reservation")?;
+            assert!(
+                reason.contains(&format!("allocation {} bytes", size.saturating_mul(2))),
+                "play={play} {geometry:?} {reason}"
+            );
+            check(64 * 1024 * 1024)?;
         }
     }
     Ok(())
@@ -305,124 +241,13 @@ pub(super) fn triangle() -> LevelMesh {
     }
 }
 
-fn check_admission(
-    path: &Path,
-    quality: LightmapQuality,
-    failure: Option<&str>,
-    inspectable: bool,
-) -> Result<(), String> {
-    let opened = world::open(path)?;
-    let manifest = &opened.manifest;
-    let inputs = compiler::read_build_inputs(path, manifest)?;
-    let validation = compiler::validate(path).err();
-    let current = compiler::verify_prepared_entries(path, manifest).err();
-    let reuse = compiler::reuse_prepared_lighting(
-        path,
-        manifest
-            .lighting_fingerprint
-            .as_deref()
-            .ok_or("Missing fingerprint")?,
-        &opened.level,
-        &[quality],
-        &inputs,
-        &mut Vec::new(),
-    )
-    .err();
-    let play = world::load_variant(
-        path,
-        manifest,
-        quality,
-        &mut crate::engine::props::PropAssets::load_default(),
-    )
-    .err();
-    assert_eq!(reuse.is_some(), failure.is_some(), "reuse {reuse:?}");
-    for (name, result, expected) in [
-        ("validate", validation, failure.filter(|_| !inspectable)),
-        ("currentness", current, failure),
-        ("Play", play, failure),
-    ] {
-        assert!(
-            match (&result, expected) {
-                (None, None) => true,
-                (Some(error), Some(reason)) => error.contains(reason),
-                _ => false,
-            },
-            "{name} returned {result:?}, expected {expected:?}"
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn prepared_package_chartless_agreement() -> Result<(), String> {
-    let fixture = Package::new(Scene::Ordinary)?;
-    let path = fixture.path.with_file_name("full.placesmap");
-    for case in [
-        Full::Chartless,
-        Full::Failed,
-        Full::MeshAtlas,
-        Full::PropAtlas,
-    ] {
-        Records::read(&fixture.path)?.full(&path, case)?;
-        let error = match case {
-            Full::Chartless => None,
-            Full::Failed => Some("worker failed"),
-            Full::MeshAtlas | Full::PropAtlas => Some("references an atlas"),
-        };
-        check_admission(
-            &path,
-            LightmapQuality::Full,
-            error,
-            matches!(case, Full::Failed),
-        )?;
-    }
-    Ok(())
-}
-
-#[test]
-fn switchable_state_rejects_invalid_fixture_and_model_references() -> Result<(), String> {
-    let fixture = Package::new(Scene::Circuit)?;
-    check_admission(&fixture.path, LightmapQuality::Off, None, false)?;
-    let path = fixture.path.with_file_name("changed.placesmap");
-    let mut edited = Records::read(&fixture.path)?;
-    edited
-        .manifest
-        .variants
-        .first_mut()
-        .and_then(|variant| variant.entries.static_light_off.as_mut())
-        .ok_or("Missing alternate state")?
-        .fixtures = vec![98];
-    edited.write(&path)?;
-    check_admission(&path, LightmapQuality::Off, Some("missing fixture"), false)?;
-
-    let mut changed = Records::read(&fixture.path)?;
-    let mut batch = changed.batches.pop().ok_or("Missing prop batch")?;
-    batch.model = "shared/props/unexpected.glb".into();
-    let name = changed.add("props", props::write_props(&[batch])?);
-    changed
-        .manifest
-        .variants
-        .first_mut()
-        .and_then(|variant| variant.entries.static_light_off.as_mut())
-        .ok_or("Missing alternate state")?
-        .props = name;
-    changed.write(&path)?;
-    check_admission(&path, LightmapQuality::Off, Some("unexpected model"), false)
-}
-
 #[test]
 fn writer_capabilities_admit_shared_geometry_and_protect_level_features() -> Result<(), String> {
     let fixture = Package::new(Scene::Circuit)?;
     let opened = world::open(&fixture.path)?;
     let reader = compiler::open_package(&fixture.path)?;
     let manifest = opened.manifest;
-    for name in [
-        "zip-zstd-v1",
-        "geometry",
-        "props-shared-streams",
-        "static-light-state-v1",
-        "light-circuits-v1",
-    ] {
+    for name in ["zip-zstd-v1", "geometry", "props", "light-circuits-v1"] {
         assert!(
             manifest
                 .required_capabilities
@@ -442,11 +267,77 @@ fn writer_capabilities_admit_shared_geometry_and_protect_level_features() -> Res
             .ok_or("Missing semantic capability was accepted")?;
         assert!(error.contains(name), "{error}");
     }
-    let mut no_state = manifest;
-    no_state
-        .required_capabilities
-        .retain(|flag| flag != "static-light-state-v1");
-    assert!(no_state.validate(reader.names()).is_err());
+    assert_eq!(manifest.package_format, 3);
+    assert_eq!(
+        manifest
+            .required_capabilities
+            .iter()
+            .any(|capability| capability == "props-shared-streams"),
+        manifest.world.props.ends_with(".props.recipe")
+    );
+    assert!(manifest.entries.iter().all(|entry| matches!(
+        entry.role.as_str(),
+        "compiler-inputs"
+            | "semantics"
+            | "materials"
+            | "mesh"
+            | "props"
+            | "props-shared"
+            | "collision"
+            | "navigation"
+            | "texture"
+    )));
+    let mut switched = manifest.clone();
+    switched.world.props.clone_from(&manifest.world.mesh);
+    assert!(switched.validate(reader.names()).is_err());
+    let mut extra = serde_json::to_value(&manifest).map_err(|e| e.to_string())?;
+    drop(
+        extra
+            .as_object_mut()
+            .ok_or("manifest")?
+            .insert("variants".into(), json!([])),
+    );
+    assert!(serde_json::from_value::<Manifest>(extra).is_err());
+    Ok(())
+}
+
+#[test]
+fn cache_and_verification_reject_inconsistent_gameplay_records() -> Result<(), String> {
+    let fixture = Package::new(Scene::Circuit)?;
+    let request = BuildRequest {
+        source: fixture.fixture.0.join("project"),
+        project_level: Some("entry".into()),
+        out: fixture.path.clone(),
+        asset_root: crate::engine::paths::assets()?.into(),
+        workers: 1,
+        force: false,
+        compact: false,
+    };
+    assert!(!compiler::build(&request)?.rebuilt);
+    for reason in ["semantics differ", "player-tools-v1"] {
+        let mut records = Records::read(&fixture.path)?;
+        if reason == "player-tools-v1" {
+            records
+                .manifest
+                .required_capabilities
+                .retain(|name| name != reason);
+        } else {
+            records.manifest.name.push_str(" (stale)");
+        }
+        records.write(&fixture.path)?;
+        let report = compiler::verify(&request.source, &fixture.path, &request.asset_root)?;
+        assert!(
+            !report.current
+                && report
+                    .differences
+                    .iter()
+                    .any(|message| message.contains(reason)),
+            "{:?}",
+            report.differences
+        );
+        assert!(compiler::build(&request)?.rebuilt);
+        assert!(compiler::verify(&request.source, &fixture.path, &request.asset_root)?.current);
+    }
     Ok(())
 }
 
@@ -493,14 +384,14 @@ fn standalone_inspection_reads_geometry_once_and_checks_unused_records() -> Resu
     assert_eq!(budget.reads.snapshot(), [1, 0, 1]);
 
     let mut records = Records::read(&fixture.path)?;
-    let name = "other.json";
+    let name = hash::blob_name(b"{}", ".webp");
     records.manifest.entries.push(PackageEntry {
-        name: name.into(),
-        role: String::new(),
+        name: name.clone(),
+        role: "texture".into(),
         bytes: 2,
         sha256: hash::sha256_hex(b"{}"),
     });
-    drop(records.entries.insert(name.into(), b"[]".to_vec()));
+    drop(records.entries.insert(name.clone(), b"[]".to_vec()));
     records.write(&fixture.path)?;
     let manifest = world::inspect(&fixture.path)?;
     for error in [
@@ -509,44 +400,9 @@ fn standalone_inspection_reads_geometry_once_and_checks_unused_records() -> Resu
     ] {
         let message = error.ok_or("Unused damaged record passed integrity")?;
         assert!(
-            message.contains(name) && message.contains("hash"),
+            message.contains(&name) && message.contains("hash"),
             "{message}"
         );
     }
-    Ok(())
-}
-
-#[test]
-fn cancelling_inspection_before_props_releases_the_entire_budget() -> Result<(), String> {
-    use crate::engine::resources::{self, DecodeBudget};
-    use std::sync::{Arc, atomic::Ordering};
-    // The project fixture uses a bounded 16 MiB Zstd window.
-    const LIMIT: u64 = 32 * 1024 * 1024;
-
-    let fixture = Fixture::new()?;
-    let path = super::project_archive::project_for_publication(&fixture.0)?;
-    let mut reader = compiler::open_package(&path)?;
-    let manifest = world::read_manifest(&mut reader)?;
-    let variant = manifest.variant("off").ok_or("Missing Static")?;
-    let budget = DecodeBudget::with_test_limit(LIMIT);
-    let _scope = resources::enter(Some(Arc::clone(&budget)));
-    let error = world::prepared::inspect_with(
-        &mut reader,
-        &manifest,
-        variant,
-        |_| budget.cancelled.store(true, Ordering::Release),
-        |_, _| (),
-    )
-    .err()
-    .ok_or("Inspection ignored cancellation")?;
-    assert!(error.contains("cancelled"), "{error}");
-    assert_eq!(
-        budget.decoded.load(Ordering::Acquire),
-        reader.entry_size(&variant.entries.mesh)?
-    );
-    budget.cancelled.store(false, Ordering::Release);
-    drop(resources::allocation(
-        usize::try_from(LIMIT).map_err(|e| e.to_string())?,
-    )?);
     Ok(())
 }

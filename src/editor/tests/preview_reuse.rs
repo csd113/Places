@@ -12,36 +12,30 @@ fn preview_reuse_obeys_source_material_input_and_cancel_dependencies() -> Result
         crate::engine::materials::MaterialTable::logical(&level, catalog.assets(), None);
     let mut reuse = reuse::Reuse::default();
     let (initial, initial_reuse, _) =
-        reuse.build(&level, &catalog, &mut assets, &materials, false, "inputs")?;
+        reuse.build(&level, &catalog, &mut assets, &materials, "inputs")?;
     assert!(!initial_reuse, "first preparation must compute its data");
     level.name = "renamed".into();
     let (renamed, metadata_reuse, _) =
-        reuse.build(&level, &catalog, &mut assets, &materials, false, "inputs")?;
+        reuse.build(&level, &catalog, &mut assets, &materials, "inputs")?;
     assert!(
         metadata_reuse && Arc::ptr_eq(&initial, &renamed),
         "metadata must share immutable prepared geometry"
     );
     level.walls.first_mut().ok_or("missing wall")?.x = 0.2_f32;
     let (moved, wall_reuse, props) =
-        reuse.build(&level, &catalog, &mut assets, &materials, false, "inputs")?;
+        reuse.build(&level, &catalog, &mut assets, &materials, "inputs")?;
     assert!(
         !wall_reuse && props && !Arc::ptr_eq(&initial, &moved),
         "a wall edit must rebuild architecture while retaining unaffected Inspect props"
     );
     let (_, environment_reuse, _) =
-        reuse.build(&level, &catalog, &mut assets, &materials, true, "inputs")?;
+        reuse.build(&level, &catalog, &mut assets, &materials, "inputs")?;
     assert!(
-        !environment_reuse,
-        "Environment must not reuse studio-lit output"
+        environment_reuse,
+        "Inspect and environment share the same unlit geometry"
     );
-    let (_, input_reuse, _) = reuse.build(
-        &level,
-        &catalog,
-        &mut assets,
-        &materials,
-        true,
-        "changed bytes",
-    )?;
+    let (_, input_reuse, _) =
+        reuse.build(&level, &catalog, &mut assets, &materials, "changed bytes")?;
     assert!(
         !input_reuse,
         "model/input changes must invalidate prepared output"
@@ -53,26 +47,13 @@ fn preview_reuse_obeys_source_material_input_and_cancel_dependencies() -> Result
         ));
         assert!(
             reuse
-                .build(
-                    &level,
-                    &catalog,
-                    &mut assets,
-                    &materials,
-                    true,
-                    "unpublished"
-                )
+                .build(&level, &catalog, &mut assets, &materials, "unpublished")
                 .is_err(),
             "cancelled preparation must not commit cache data"
         );
     }
-    let (_, retained_reuse, _) = reuse.build(
-        &level,
-        &catalog,
-        &mut assets,
-        &materials,
-        true,
-        "changed bytes",
-    )?;
+    let (_, retained_reuse, _) =
+        reuse.build(&level, &catalog, &mut assets, &materials, "changed bytes")?;
     assert!(
         retained_reuse,
         "cancellation must retain the prior complete cache owner"
@@ -91,18 +72,79 @@ fn display_owner_is_collectible(
     // Exercise the oversized-scene ownership policy without allocating a large map.
     let displayed = reuse.display_owner_only().ok_or("missing optional owner")?;
     let (shared, live_reuse, _) =
-        reuse.build(level, catalog, assets, materials, true, "changed bytes")?;
+        reuse.build(level, catalog, assets, materials, "changed bytes")?;
     assert!(
         live_reuse && Arc::ptr_eq(&displayed, &shared),
         "an oversized live display must still reuse its exact prepared build"
     );
     drop(shared);
     drop(displayed);
-    let (_, expired_reuse, _) =
-        reuse.build(level, catalog, assets, materials, true, "changed bytes")?;
+    let (_, expired_reuse, _) = reuse.build(level, catalog, assets, materials, "changed bytes")?;
     assert!(
         !expired_reuse,
         "a cancelled undisplayed large result must expire and recompute"
+    );
+    Ok(())
+}
+
+#[test]
+fn lamp_changes_reuse_geometry_only_when_mounts_and_sources_match() -> Result<(), String> {
+    let mut level = LevelDef::from_json(
+        r#"{
+        "schema":"places-level","format_version":1,"id":"relight","name":"Relight",
+        "spawn":{"x":0,"z":0},"rooms":[{"width":4,"depth":4,"height":3}],
+        "ceiling_lights":[{"fixture":"core:fluorescent_panel_01","x":1,"z":1,"emission":0}],
+        "props":[{"model":"core:chair","x":2,"z":2,"lights":[{"shape":"point"}]}]
+    }"#,
+    )
+    .map_err(|error| error.to_string())?;
+    let installed = Stamp::new(&level, true, super::super::EditorPreview::Document)?;
+    assert!(
+        !installed.can_relight(installed),
+        "a reload must recheck assets"
+    );
+    let draft = Stamp::new(&level, true, super::super::EditorPreview::Draft)?;
+    assert!(
+        installed.can_relight(draft),
+        "apply keeps the published draft"
+    );
+    let catalog = PropCatalog::builtin();
+    let materials =
+        crate::engine::materials::MaterialTable::logical(&level, catalog.assets(), None);
+    let mut assets = PropAssets::with_root(std::env::temp_dir().join("places-no-preview-assets"));
+    let mut reuse = reuse::Reuse::default();
+    let (initial, _, _) = reuse.build(&level, &catalog, &mut assets, &materials, "inputs")?;
+    let fixture = level.ceiling_lights.first_mut().ok_or("missing fixture")?;
+    fixture.emission = Some(1.5);
+    fixture.range = Some(4.0);
+    fixture.enabled = false;
+    level
+        .props
+        .first_mut()
+        .and_then(|p| p.lights.first_mut())
+        .ok_or("missing point")?
+        .intensity = Some(0.2);
+    let edited = Stamp::new(&level, true, super::super::EditorPreview::Document)?;
+    assert!(edited.can_relight(installed));
+    assert!(
+        !Stamp::new(&level, false, super::super::EditorPreview::Document)?.can_relight(installed)
+    );
+    let (shared, _, _) = reuse.build(&level, &catalog, &mut assets, &materials, "inputs")?;
+    assert!(Arc::ptr_eq(&initial, &shared));
+
+    level.ceiling_lights.first_mut().ok_or("missing fixture")?.x = 2.5;
+    assert!(!Stamp::new(&level, true, super::super::EditorPreview::Document)?.can_relight(edited));
+    let (moved, _, _) = reuse.build(&level, &catalog, &mut assets, &materials, "inputs")?;
+    assert!(!Arc::ptr_eq(&moved.mesh, &shared.mesh));
+    let moved_key = Stamp::new(&level, true, super::super::EditorPreview::Document)?;
+    level
+        .props
+        .first_mut()
+        .ok_or("missing prop")?
+        .lights
+        .clear();
+    assert!(
+        !Stamp::new(&level, true, super::super::EditorPreview::Document)?.can_relight(moved_key)
     );
     Ok(())
 }
@@ -111,43 +153,35 @@ fn display_owner_is_collectible(
 /// architecture COW cannot mutate the previously displayed scene. One tiny
 /// untextured room; under 1 MiB, milliseconds, no shipped map/GPU/transport.
 #[test]
-fn environment_reuse_requires_exact_lighting_and_architecture_dependencies() -> Result<(), String> {
+fn environment_reuse_tracks_fallbacks_and_architecture() -> Result<(), String> {
     let mut level = LevelDef::from_json(r#"{"schema":"places-level","format_version":1,"id":"environment-cache","name":"tiny","spawn":{"x":0,"z":0},"rooms":[{"width":2,"depth":2,"height":3}],"props":[{"model":"missing","x":1,"z":1,"occludes":false,"shadow_only":true}]}"#).map_err(|error|error.to_string())?;
     let catalog = PropCatalog::builtin();
     let mut assets = PropAssets::with_root(std::env::temp_dir().join("places-no-preview-assets"));
     let mut reuse = reuse::Reuse::default();
     let materials =
         crate::engine::materials::MaterialTable::logical(&level, catalog.assets(), None);
-    let (initial, _, _) = reuse.build(&level, &catalog, &mut assets, &materials, true, "same")?;
+    let (initial, _, _) = reuse.build(&level, &catalog, &mut assets, &materials, "same")?;
     let original = crate::engine::package::mesh::write_mesh(&initial.mesh)?;
     // Keep the exact owner count and X/Z grid while moving hidden geometry.
     // Becoming visible must then emit a fresh fallback in the architecture.
     level.props.first_mut().ok_or("missing prop")?.y = 0.25_f32;
-    let (hidden, _, _) = reuse.build(&level, &catalog, &mut assets, &materials, true, "same")?;
+    let (hidden, _, _) = reuse.build(&level, &catalog, &mut assets, &materials, "same")?;
     assert!(
         Arc::ptr_eq(&initial.mesh, &hidden.mesh),
         "unchanged architecture must share its allocation"
     );
     let added = level.props.first().ok_or("missing prop")?.clone();
     level.props.push(added);
-    let (appended, _, _) = reuse.build(&level, &catalog, &mut assets, &materials, true, "same")?;
+    let (appended, _, _) = reuse.build(&level, &catalog, &mut assets, &materials, "same")?;
     assert!(
         Arc::ptr_eq(&hidden.mesh, &appended.mesh),
         "trailing empty ownership must not invalidate equivalent sampling"
     );
     level.props.first_mut().ok_or("missing prop")?.shadow_only = false;
-    let (fallback, _, _) = reuse.build(&level, &catalog, &mut assets, &materials, true, "same")?;
+    let (fallback, _, _) = reuse.build(&level, &catalog, &mut assets, &materials, "same")?;
     assert!(
         !Arc::ptr_eq(&initial.mesh, &fallback.mesh),
         "new fallback geometry must invalidate architecture"
-    );
-    assert_eq!(
-        reuse
-            .metrics
-            .get("equivalent_lighting")
-            .and_then(serde_json::Value::as_bool),
-        Some(true),
-        "a nonoccluding fallback does not change lighting"
     );
     assert_eq!(
         crate::engine::package::mesh::write_mesh(&initial.mesh)?,
@@ -156,20 +190,12 @@ fn environment_reuse_requires_exact_lighting_and_architecture_dependencies() -> 
     );
     level.props.clear();
     level.global_illuminators.push(serde_json::from_value(serde_json::json!({"id":"sun","kind":"sun","direction":[0_i32,-1_i32,0_i32],"color":[1_i32,1_i32,1_i32],"intensity":0.5_f32})).map_err(|error|error.to_string())?);
-    let (changed, _, _) = reuse.build(&level, &catalog, &mut assets, &materials, true, "same")?;
-    assert_eq!(
-        reuse
-            .metrics
-            .get("equivalent_lighting")
-            .and_then(serde_json::Value::as_bool),
-        Some(false),
-        "a global source must reject all previous lit output"
-    );
+    let (changed, _, _) = reuse.build(&level, &catalog, &mut assets, &materials, "same")?;
     assert!(!Arc::ptr_eq(&fallback.mesh, &changed.mesh));
     let weak = Arc::downgrade(&changed);
     drop(changed);
     level.id = "different-world".into();
-    let _next = reuse.build(&level, &catalog, &mut assets, &materials, true, "same")?;
+    let _next = reuse.build(&level, &catalog, &mut assets, &materials, "same")?;
     assert!(
         weak.upgrade().is_none(),
         "inactive-world cache owners must be released"

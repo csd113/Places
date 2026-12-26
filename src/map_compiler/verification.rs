@@ -11,11 +11,9 @@ use crate::engine::package::{PackageReader, archive, hash, project as package_pr
 use crate::engine::project::{ProjectManifest, ProjectPath};
 
 use super::{
-    AssetInputs, LightmapQuality, Manifest, VerifyReport, check_cached_lighting,
-    collect_dependencies, fingerprint, lighting_stage_fingerprint, open_package,
-    package_fingerprint, package_input_differences, prepare_build_inputs, probe_inputs_match,
-    progress, project, read_build_inputs_from, validate_appearance_textures,
-    verify_non_variant_entries,
+    AssetInputs, Manifest, VerifyReport, build_inputs, collect_dependencies, fingerprint,
+    open_package, package_fingerprint, package_input_differences, progress, project,
+    read_build_inputs_from, validate_appearance_textures, verify_non_world_entries,
 };
 
 /// Recomputes the build fingerprint of `source` and compares it with a package.
@@ -36,7 +34,7 @@ pub fn verify_selected(
 ) -> Result<VerifyReport, String> {
     crate::engine::paths::configure_assets(asset_root)?;
     let assets = AssetInputs::read(crate::engine::paths::assets()?)?;
-    let report = verify_selected_with_assets(source, selected, package, &assets, true)?;
+    let report = verify_selected_with_assets(source, selected, package, &assets)?;
     assets.check()?;
     Ok(report)
 }
@@ -46,14 +44,12 @@ pub(super) fn verify_selected_with_assets(
     selected: Option<&str>,
     package: &Path,
     assets: &AssetInputs,
-    capture_probes: bool,
 ) -> Result<VerifyReport, String> {
     let _asset_scope = assets.scope();
     verify_snapshot(
         source,
         package,
         assets,
-        capture_probes,
         project::read_source(source, selected)?,
     )
 }
@@ -62,7 +58,6 @@ pub(super) fn verify_snapshot(
     source: &Path,
     package: &Path,
     assets: &AssetInputs,
-    capture_probes: bool,
     snapshot: project::SourceSnapshot,
 ) -> Result<VerifyReport, String> {
     let _asset_scope = assets.scope();
@@ -79,9 +74,8 @@ pub(super) fn verify_snapshot(
         source,
         package,
         assets,
-        capture_probes,
     }
-    .member(snapshot, manifest, &mut reader, verify_non_variant_entries)
+    .member(snapshot, manifest, &mut reader, verify_non_world_entries)
 }
 
 /// Project freshness includes recoverable sources that do not affect a playable member.
@@ -204,7 +198,6 @@ pub fn verify_project(
         source,
         package,
         assets: &assets,
-        capture_probes: true,
     };
     let reports: Vec<_> = folder
         .manifest()
@@ -265,7 +258,6 @@ struct Verification<'a> {
     source: &'a Path,
     package: &'a Path,
     assets: &'a AssetInputs,
-    capture_probes: bool,
 }
 
 impl Verification<'_> {
@@ -279,36 +271,18 @@ impl Verification<'_> {
         let mut level = snapshot.level;
         let mut warnings = Vec::new();
         let catalog = self.assets.catalog();
-        super::prepare_level(&mut level, catalog.assets(), None);
-        let _stitched_sections = super::source::stitch_wall_sections(&mut level);
-        crate::engine::project::validate_level_assets(&level, catalog.assets())?;
+        super::admit_build_level(&mut level, catalog)?;
         let dependencies = collect_dependencies(&level, self.assets, &mut warnings)?;
         validate_appearance_textures(&level, catalog, self.assets.root())?;
-        let variants: Vec<LightmapQuality> = manifest
-            .variants
-            .iter()
-            .filter_map(|variant| match variant.lightmap_quality.as_str() {
-                "off" => Some(LightmapQuality::Off),
-                "medium" => Some(LightmapQuality::Medium),
-                "full" => Some(LightmapQuality::Full),
-                _ => None,
-            })
-            .collect();
         let previous = read_build_inputs_from(reader, &manifest);
-        let mut build_inputs = prepare_build_inputs(
+        let build_inputs = build_inputs(
             &level,
             self.assets,
-            &dependencies,
             &snapshot.source_hash,
-            self.capture_probes,
+            previous.as_ref().is_ok_and(|inputs| inputs.compact),
         )?;
-        // Verification compares the original build intent, independent of the caller's backend.
-        build_inputs.full_bake_backend = previous
-            .as_ref()
-            .ok()
-            .and_then(|record| record.full_bake_backend.clone());
         let current_fingerprint = package_fingerprint(
-            &fingerprint(&build_inputs.source_sha256, &variants, &dependencies),
+            &fingerprint(&build_inputs.source_sha256, &dependencies),
             &build_inputs,
         );
         let mut differences = warnings
@@ -320,7 +294,6 @@ impl Verification<'_> {
             &manifest,
             &build_inputs,
             &dependencies,
-            &variants,
             &current_fingerprint,
         ));
         if manifest.package_id != snapshot.package_id
@@ -328,7 +301,7 @@ impl Verification<'_> {
         {
             differences.push("package release metadata differs from authored source".into());
         }
-        let integrity = check_cached_lighting(reader, &manifest)
+        let integrity = world::prepared::inspect(reader, &manifest)
             .and_then(|()| verify_hashes(reader, &manifest));
         let integrity_valid = integrity.is_ok()
             && !differences.iter().any(|reason| {
@@ -337,30 +310,25 @@ impl Verification<'_> {
         if let Err(error) = integrity {
             differences.push(format!("package integrity failed: {error}"));
         }
-        let prepared = lighting_stage_fingerprint(
-            &level,
-            &variants,
-            &dependencies,
-            &build_inputs,
-            self.assets,
-        )?;
-        let prepared_reusable = integrity_valid
-            && manifest.lighting_fingerprint.as_deref() == Some(&prepared)
-            && previous.is_ok_and(|record| {
-                super::preparation_inputs_match(&record, &build_inputs)
-                    && manifest.variants.iter().all(|variant| {
-                        probe_inputs_match(&record, &build_inputs, &variant.entries.probes)
-                    })
+        if differences.is_empty() {
+            let admission = super::check_prepared_source(&manifest, &level).and_then(|()| {
+                if reader.has_view() {
+                    world::validate_semantics(reader, &manifest, &level)
+                } else {
+                    world::validate_member_semantics(&manifest, &level)
+                }
             });
+            if let Err(reason) = admission {
+                differences.push(reason);
+            }
+        }
         let current = differences.is_empty();
         let status = if !integrity_valid {
             "invalid"
         } else if current {
             "current"
-        } else if prepared_reusable {
-            "refresh"
         } else {
-            "bake"
+            "rebuild"
         }
         .into();
         Ok(VerifyReport {
@@ -372,7 +340,6 @@ impl Verification<'_> {
             current,
             differences,
             integrity_valid,
-            bake_required: !prepared_reusable,
             status,
         })
     }
@@ -390,7 +357,7 @@ fn verify_project_entries<'a>(
             .records
             .get(&entry.name)
             .ok_or_else(|| format!("Package entry '{}' has no physical record", entry.name))?;
-        let limit = manifest.entry_read_limit(entry);
+        let limit = entry.read_limit();
         if entry.bytes > limit {
             return Err(format!(
                 "package entry '{physical}' declares {} bytes (limit {limit})",

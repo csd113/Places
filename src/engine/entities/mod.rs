@@ -3890,9 +3890,7 @@ impl EntityWorld {
         if !light.switchable {
             warn_once(
                 "light-not-switchable",
-                "[entities] `set_light` names a light that is not switchable; a \
-                 non-switchable light is baked once and never changes"
-                    .to_string(),
+                "[entities] `set_light` needs a switchable light target".to_string(),
             );
             return false;
         }
@@ -3903,15 +3901,6 @@ impl EntityWorld {
         if let Some(entry) = self.components.lights.get_mut(handle) {
             entry.enabled = on;
             entry.dirty = true;
-        }
-        if light.fixture.is_none() {
-            warn_once(
-                "prop-light-state",
-                format!(
-                    "[entities] light `{id}` has no prepared switchable layers: its state and \
-                     emission change, the baked illumination does not"
-                ),
-            );
         }
         let _event_queued = self.emit_state(&id, "light", StateValue::Bool(on), None, depth);
         true
@@ -4522,7 +4511,7 @@ impl EntityWorld {
             warn_once(
                 "despawn-static",
                 format!(
-                    "[entities] `{}` is baked static geometry and cannot be despawned",
+                    "[entities] `{}` is fixed geometry and cannot be despawned",
                     id.as_deref().unwrap_or("entity")
                 ),
             );

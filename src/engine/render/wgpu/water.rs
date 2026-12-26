@@ -113,10 +113,6 @@ pub fn surface_bounds(vertices: &[super::world::WorldVertex], indices: &[u16]) -
 }
 
 impl Interactions {
-    pub const fn has_water(&self) -> bool {
-        !self.surfaces.is_empty()
-    }
-
     pub fn install(&mut self, level: &LevelDef) {
         let volumes = WaterVolumes::from_level(level);
         let surfaces = volumes

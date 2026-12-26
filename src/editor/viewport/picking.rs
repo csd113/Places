@@ -40,62 +40,6 @@ impl PickObject {
         }
     }
 
-    /// Require the actual triangle, or a complete coplanar wall/column face
-    /// match. Proximity to a light or a prop's bounding box is insufficient.
-    pub(super) fn matches_surface(&self, points: [[f32; 3]; 3]) -> bool {
-        let corners = points.map(Vec3::from_array);
-        let tolerance = 0.0001;
-        let contains = |bounds: Aabb| {
-            corners.iter().all(|p| {
-                p.cmpge(Vec3::from_array(bounds.min.map(|v| v - tolerance)))
-                    .all()
-                    && p.cmple(Vec3::from_array(bounds.max.map(|v| v + tolerance)))
-                        .all()
-            })
-        };
-        if !contains(self.bounds) {
-            return false;
-        }
-        // Picking and lighting can use opposite winding or split the same
-        // floor rectangle at different diagonals. Check the actual terrain,
-        // including region and ramp precedence, rather than just a room box.
-        if matches!(
-            self.id,
-            ObjectId::Room(_) | ObjectId::Ramp(_) | ObjectId::FloorRegion(_)
-        ) {
-            return corners.iter().all(|p| {
-                let origin = Vec3::new(p.x, p.y + 1.0, p.z);
-                self.triangles.iter().any(|tri| {
-                    ray_triangle(origin, Vec3::NEG_Y, *tri)
-                        .is_some_and(|d| (d - 1.0).abs() <= tolerance)
-                })
-            });
-        }
-        if self.triangles.iter().any(|tri| {
-            corners
-                .iter()
-                .all(|a| tri.iter().any(|b| a.abs_diff_eq(*b, tolerance)))
-        }) {
-            return true;
-        }
-        matches!(self.id, ObjectId::Wall(_) | ObjectId::Column(_))
-            && self.boxes.iter().any(|bounds| {
-                contains(*bounds)
-                    && bounds
-                        .min
-                        .into_iter()
-                        .zip(bounds.max)
-                        .enumerate()
-                        .any(|(axis, planes)| {
-                            <[f32; 2]>::from(planes).into_iter().any(|plane| {
-                                points.iter().all(|p| {
-                                    p.get(axis).is_some_and(|v| (v - plane).abs() <= tolerance)
-                                })
-                            })
-                        })
-            })
-    }
-
     pub fn distance(&self, origin: Vec3, direction: Vec3) -> Option<f32> {
         let _bounds_hit = ray_box(origin, direction, self.bounds)?;
         self.boxes
@@ -132,7 +76,7 @@ pub(super) fn objects(
     level: &LevelDef,
     catalog: &PropCatalog,
     assets: &mut PropAssets,
-    lighting: &crate::engine::lighting::LevelLighting,
+    lighting: &crate::engine::lighting::FixturePlacement,
 ) -> Vec<PickObject> {
     let mut result = terrain_objects(level);
     let surfaces = LevelSurfaces::new(level);
@@ -302,7 +246,7 @@ fn gameplay_objects(
     level: &LevelDef,
     catalog: &PropCatalog,
     assets: &mut PropAssets,
-    lighting: &crate::engine::lighting::LevelLighting,
+    lighting: &crate::engine::lighting::FixturePlacement,
     result: &mut Vec<PickObject>,
 ) {
     fixture_objects(level, catalog, assets, lighting, result);
@@ -390,7 +334,7 @@ fn fixture_objects(
     level: &LevelDef,
     catalog: &PropCatalog,
     assets: &mut PropAssets,
-    lighting: &crate::engine::lighting::LevelLighting,
+    lighting: &crate::engine::lighting::FixturePlacement,
     result: &mut Vec<PickObject>,
 ) {
     for (index, fixture) in level.ceiling_lights.iter().enumerate() {

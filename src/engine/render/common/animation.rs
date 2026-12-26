@@ -9,12 +9,8 @@
 //! flicker  an occasional, bounded stutter: a failing tube or ballast
 //! ```
 //!
-//! Three properties keep it in the Places register:
-//!
-//! * **Emission only.** An animation scales the additive emissive term. It
-//!   never touches the baked light, the albedo, the alpha or the geometry, so a
-//!   flickering panel keeps lighting the room exactly as it was baked to: the
-//!   bake is static by design, and this is a surface effect.
+//! Material animations leave circuit power, light intensity, coverage
+//! and geometry untouched. A gameplay script can also switch power.
 //! * **Deterministic.** Both shapes are pure functions of elapsed seconds, so
 //!   the same clock reading always produces the same image and the first frame
 //!   is always the authored brightness. The renderer advances that clock from

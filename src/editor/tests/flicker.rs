@@ -196,6 +196,22 @@ fn invoke(world: &mut EntityWorld, path: &ProjectPath, handler: &str) {
 #[test]
 fn flicker_generated_handlers_use_real_circuit_dispatch_and_reset() -> Result<(), String> {
     let (_fixture, mut doc) = project()?;
+    // Extend the shared circuit beyond the old layer limit. Legacy switches
+    // stay in the source and do not change the live flicker phase.
+    let before = doc.raw().clone();
+    let mut expanded = before.clone();
+    let lights = expanded
+        .get_mut("ceiling_lights")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or("lights")?;
+    for i in 3..=10_u8 {
+        lights.push(
+            json!({"id":format!("member_{i}"),"fixture":"core:fluorescent_panel_01",
+            "x": f32::from(i)*0.5_f32,"z": 2.0_f32,"switchable":true,"switch_group":"pair",
+            "static_switch":"prepared","hold_in_static":false}),
+        );
+    }
+    doc.apply_authoring_edit(&before, expanded)?;
     let settings = Flicker {
         enabled: true,
         circuit: true,
@@ -221,6 +237,15 @@ fn flicker_generated_handlers_use_real_circuit_dispatch_and_reset() -> Result<()
     }
     assert!(!light(&world, "pair_a")?);
     assert!(!light(&world, "pair_b")?);
+    assert!(!light(&world, "member_10")?);
+    assert_eq!(
+        doc.raw().pointer("/ceiling_lights/10/static_switch"),
+        Some(&json!("prepared"))
+    );
+    assert_eq!(
+        doc.raw().pointer("/ceiling_lights/10/hold_in_static"),
+        Some(&json!(false))
+    );
     assert!(
         light(&world, "solo")?,
         "same asset outside circuit stays on"

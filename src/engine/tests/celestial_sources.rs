@@ -40,7 +40,7 @@ fn celestial_position_and_light_share_one_round_trippable_direction() -> Result<
         assert_eq!(
             incoming,
             source.source_direction(),
-            "visible position and bake must use the same sign and normalization"
+            "visible position and light must use the same sign and normalization"
         );
         let angles = source.celestial_angles();
         let reconstructed = GlobalIlluminatorDef::direction_from_angles(angles[0], angles[1])?;
@@ -56,17 +56,15 @@ fn celestial_position_and_light_share_one_round_trippable_direction() -> Result<
         assert_eq!(reopened.direction, source.direction);
         assert_eq!(reopened.visual_texture(), Some("core:celestial_sun"));
     }
-    let stage_key = |level: &crate::engine::level::LevelDef| {
-        crate::map_compiler::lighting_fingerprint_with_revision(
-            level,
-            &[crate::engine::quality::LightmapQuality::Off],
-            &[],
-            1,
-        )
+    let resolved = |level: &crate::engine::level::LevelDef| {
+        level
+            .global_illuminators
+            .first()
+            .and_then(DirectionalLight::from_definition)
     };
     let mut level = crate::engine::level::LevelDef::from_json(r#"{"schema":"places-level","format_version":1,"id":"celestial_key","name":"Celestial key","spawn":{"x":0,"z":0}}"#).map_err(|error| error.to_string())?;
     level.global_illuminators.push(source.clone());
-    let original_key = stage_key(&level)?;
+    let original_key = resolved(&level);
     level
         .global_illuminators
         .first_mut()
@@ -74,8 +72,8 @@ fn celestial_position_and_light_share_one_round_trippable_direction() -> Result<
         .visual = None;
     assert_eq!(
         original_key,
-        stage_key(&level)?,
-        "background-only controls must not rebake stored light"
+        resolved(&level),
+        "background-only controls leave the global source unchanged"
     );
     level
         .global_illuminators
@@ -84,7 +82,7 @@ fn celestial_position_and_light_share_one_round_trippable_direction() -> Result<
         .direction = [0.0, -1.0, 0.0];
     assert_ne!(
         original_key,
-        stage_key(&level)?,
+        resolved(&level),
         "moving the real source still invalidates lighting"
     );
     source.direction = [f32::MAX, -f32::MAX, 1.0];
@@ -93,7 +91,7 @@ fn celestial_position_and_light_share_one_round_trippable_direction() -> Result<
     source.bake = false;
     assert!(
         source.validate().is_err(),
-        "a visible source may not silently have no illumination bake"
+        "the authored participation flag is required for a visible source"
     );
     assert!(GlobalIlluminatorDef::direction_from_angles(f32::NAN, 30.0).is_err());
     assert!(GlobalIlluminatorDef::direction_from_angles(30.0, 91.0).is_err());

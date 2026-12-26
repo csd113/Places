@@ -328,7 +328,6 @@ fn check_ragdoll_capture_interrupt(
 #[test]
 fn reset_restores_authored_glow_for_both_posed_actors() -> Result<(), String> {
     use crate::engine::entity::{EntityFrame, GlowCue};
-    use crate::engine::lighting::LevelLighting;
     use crate::engine::loader::PropCatalog;
     use crate::engine::props::PropAssets;
     use crate::engine::render::CharacterScene;
@@ -346,7 +345,6 @@ fn reset_restores_authored_glow_for_both_posed_actors() -> Result<(), String> {
         &level,
         &PropCatalog::load_default(),
         &mut PropAssets::load_default(),
-        &LevelLighting::default(),
     );
     let glow_cues = |frames: &[EntityFrame]| -> Vec<(String, Option<GlowCue>)> {
         frames

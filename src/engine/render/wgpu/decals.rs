@@ -41,14 +41,23 @@ use crate::engine::spatial::Aabb;
 pub const DECAL_SHADER_SRC: &str = concat!(
     include_str!("storm.wgsl"),
     "\n",
-    super::posed_visibility::posed_query_source!(),
+    include_str!("posed_visibility_layout.wgsl"),
+    include_str!("../../lighting/tracing.wgsl"),
+    include_str!("../../lighting/posed_traversal.wgsl"),
+    include_str!("../../lighting/tracing_scene.wgsl"),
     include_str!("attached_lights.wgsl"),
     include_str!("../../lighting/attached_light_visibility.wgsl"),
     include_str!("../../lighting/flashlight_visibility.wgsl"),
-    include_str!("../../lighting/attached_light_response.wgsl"),
+    include_str!("../../lighting/cabin.wgsl"),
     "\n",
     include_str!("decals.wgsl"),
-    include_str!("../../lighting/prepared_decal_light.wgsl"),
+    include_str!("lighting/lights.wgsl"),
+    include_str!("lighting/emitter.wgsl"),
+    include_str!("lighting/direct.wgsl"),
+    include_str!("../../lighting/probe_grid.wgsl"),
+    include_str!("lighting/indirect.wgsl"),
+    include_str!("../../lighting/probe_sampling.wgsl"),
+    include_str!("../../lighting/world_diffuse.wgsl"),
     include_str!("atmosphere.wgsl"),
     "\n",
     include_str!("caustics.wgsl"),
@@ -241,7 +250,7 @@ pub struct DecalPipeline {
     lighting_visibility_bound: Option<(u64, u32, u64)>,
     /// The last uploaded camera state, so a still camera writes nothing.
     uploaded: Option<Box<DecalCamera>>,
-    uploaded_lights: Option<Box<super::world::DynamicLightsUniform>>,
+    uploaded_lights: Option<Box<super::world::BeamUniform>>,
 }
 
 #[repr(C)]
@@ -343,7 +352,27 @@ fn build_decal_pipeline(
     pipeline_layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
     blend: bool,
+    receivers: bool,
 ) -> wgpu::RenderPipeline {
+    // Preserve the opaque receiver normal and ambient fraction underneath
+    // coplanar overlays while sampling their visible pigment in reflections.
+    let color = Some(wgpu::ColorTargetState {
+        format,
+        blend: blend.then_some(BLEND_DECAL_STATE),
+        write_mask: if receivers {
+            wgpu::ColorWrites::COLOR
+        } else {
+            wgpu::ColorWrites::ALL
+        },
+    });
+    let targets: &[Option<wgpu::ColorTargetState>] = if receivers {
+        &[
+            color,
+            Some(super::screen::target(wgpu::ColorWrites::empty())),
+        ]
+    } else {
+        &[color]
+    };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(if blend {
             "places-wgpu-decal-blend"
@@ -394,13 +423,7 @@ fn build_decal_pipeline(
                 constants: &super::surface::color_target_constants(format),
                 ..Default::default()
             },
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                // Cut-out decals are opaque-with-discard: the reference never
-                // enables blending for them. The soft-edge variant blends.
-                blend: if blend { Some(BLEND_DECAL_STATE) } else { None },
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets,
         }),
         multiview_mask: None,
         cache: None,
@@ -438,7 +461,6 @@ fn caustics_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             },
-            storage(10, 16),
         ],
     })
 }
@@ -467,10 +489,6 @@ fn caustics_binding(
                     cache.sampler(super::texture::SamplerPolicy::RepeatLow),
                 ),
             },
-            wgpu::BindGroupEntry {
-                binding: 10,
-                resource: caustics.sample_buffer.as_entire_binding(),
-            },
         ],
     })
 }
@@ -487,7 +505,7 @@ pub(super) struct DecalPrograms {
 }
 
 impl DecalPrograms {
-    pub(super) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    pub(super) fn new(device: &wgpu::Device, format: wgpu::TextureFormat, receivers: bool) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("places-wgpu-decal-shader"),
             source: wgpu::ShaderSource::Wgsl(DECAL_SHADER_SRC.into()),
@@ -511,8 +529,10 @@ impl DecalPrograms {
             ],
             immediate_size: 0,
         });
-        let pipeline = build_decal_pipeline(device, format, &pipeline_layout, &shader, false);
-        let blend_pipeline = build_decal_pipeline(device, format, &pipeline_layout, &shader, true);
+        let pipeline =
+            build_decal_pipeline(device, format, &pipeline_layout, &shader, false, receivers);
+        let blend_pipeline =
+            build_decal_pipeline(device, format, &pipeline_layout, &shader, true, receivers);
         Self {
             pipeline,
             blend_pipeline,
@@ -616,7 +636,7 @@ impl DecalPipeline {
     pub fn update_light_uniform(
         &mut self,
         queue: &wgpu::Queue,
-        uniform: &super::world::DynamicLightsUniform,
+        uniform: &super::world::BeamUniform,
     ) {
         if self.uploaded_lights.as_deref() != Some(uniform) {
             queue.write_buffer(&self.lights_buffer, 0, bytemuck::bytes_of(uniform));
@@ -1220,8 +1240,8 @@ fn fit_sheet(
 ) -> std::borrow::Cow<'_, RawImage> {
     if level == QualityLevel::Ultra {
         let edge = super::texture::ultra_texture_edge_budget(source, device_max);
-        return source.downscaled_dimensions(edge).map_or_else(
-            || std::borrow::Cow::Borrowed(source),
+        return source.downscaled_dimensions(edge).map_or(
+            std::borrow::Cow::Borrowed(source),
             |(width, height)| {
                 std::borrow::Cow::Owned(crate::engine::materials::color::resize_color(
                     source, width, height,

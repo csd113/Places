@@ -27,8 +27,8 @@ impl GlassOptics {
         let ribbed = key.kind == SurfaceKind::Wall && ribbed_material == Some(key.material);
         Self {
             ribbed,
-            frosting: key.frosting.map_or_else(
-                || if ribbed { -1.0 } else { 0.0 },
+            frosting: key.frosting.map_or(
+                if ribbed { -1.0 } else { 0.0 },
                 crate::engine::level::GlassFrosting::unit,
             ),
         }

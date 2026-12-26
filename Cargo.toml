@@ -49,7 +49,6 @@ serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 # compiler and the player's package reader.
 sha2 = "0.11.3"
 # The desktop renderer uses Metal on macOS and Vulkan on Linux and Windows.
-# Windows offline lightmapping can open a separate Vulkan ray-query device.
 # GLES, WebGPU and WebGL stay off. The world, decal, post and UI use WGSL.
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs", "zstd"] }
@@ -164,10 +163,6 @@ strip = true
 # C-unwind callbacks. Abort mode terminates at that foreign-unwind boundary.
 panic = "unwind"
 
-# Keep offline preparation and numerical developer tools usable in debug builds.
-# The player loads solved packages; it never fills a lightmap atlas at startup.
-# Historical source-preparation measurements found opt-level = 0 dominated by
-# numeric atlas loops. Level 1 retains debug information and assertions; release
-# remains the performance reference for deliberate map/compiler campaigns.
+# Keep native geometry and simulation work usable with debug assertions.
 [profile.dev]
 opt-level = 1

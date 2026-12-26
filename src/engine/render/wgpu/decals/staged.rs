@@ -247,32 +247,6 @@ impl DecalUpload {
         Ok(false)
     }
 
-    /// Both banks belong to this exact transaction and use the same sheet order.
-    pub fn reuse_sheets(&mut self, other: &WgpuDecals) {
-        if !self.value.sheets.is_empty() || other.external_sheets != self.sheet_ids.len() {
-            return;
-        }
-        let shared: Option<Vec<_>> = other
-            .sheets
-            .iter()
-            .map(|sheet| match sheet {
-                DecalSheet::Cached(texture) => Some(DecalSheet::Cached(Arc::clone(texture))),
-                DecalSheet::Owned {
-                    _texture: _,
-                    _view: _,
-                    low: _,
-                    medium: _,
-                    high: _,
-                    resident_bytes: _,
-                } => None,
-            })
-            .collect();
-        if let Some(sheets) = shared {
-            self.value.sheets = sheets;
-            self.diagnostics = other.stats.diagnostic_sheets;
-        }
-    }
-
     pub const fn wrote_upload(&self) -> bool {
         self.wrote
     }

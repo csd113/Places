@@ -418,7 +418,7 @@ impl FrameLoop<'_> {
                 height: _,
             }
             | crate::game::app::actions::Action::Quality { level: _ }
-            | crate::game::app::actions::Action::Lightmaps { quality: _ }
+            | crate::game::app::actions::Action::Lighting { quality: _ }
             | crate::game::app::actions::Action::LowLighting { enabled: _ }
             | crate::game::app::actions::Action::CausticsSource {
                 id: _,

@@ -1,10 +1,31 @@
-//! Opaque receiver topology is built once per asset and refitted to every pose.
+//! Character topology is built once per asset and refitted to every pose.
 //! Degenerate faces remain in the topology so later deformation can revive them.
-use super::transport::runtime_visibility::{Node, Triangle};
 use glam::Vec3;
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Node {
+    pub minimum: [f32; 3],
+    pub first: u32,
+    pub maximum: [f32; 3],
+    pub count: u32,
+    /// Next node after this entire subtree; nodes are stored in preorder.
+    pub escape: u32,
+    pub ready: u32,
+    pub padding: [u32; 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Triangle {
+    pub a_solid: [f32; 4],
+    pub edge0: [f32; 4],
+    pub edge1: [f32; 4],
+}
 
 #[derive(Clone)]
 struct Face {
+    primitive: usize,
     indices: [u16; 3],
     center: Vec3,
     minimum: Vec3,
@@ -30,7 +51,7 @@ impl Topology {
         primitives: impl Iterator<Item = Result<&'a [[u16; 3]], String>>,
     ) -> Result<Self, String> {
         let mut faces = Vec::new();
-        for primitive in primitives {
+        for (part, primitive) in primitives.enumerate() {
             for triangle in primitive? {
                 let [a, b, c] = *triangle;
                 #[expect(
@@ -39,6 +60,7 @@ impl Topology {
                 )]
                 let center = (point(points, a)? + point(points, b)? + point(points, c)?) / 3.0;
                 faces.push(Face {
+                    primitive: part,
                     indices: [a, b, c],
                     center,
                     minimum: point(points, a)?
@@ -56,16 +78,34 @@ impl Topology {
         }
         let mut result = Self {
             nodes,
-            triangles: Vec::with_capacity(faces.len()),
+            triangles: vec![
+                Triangle {
+                    a_solid: [0.0; 4],
+                    edge0: [0.0; 4],
+                    edge1: [0.0; 4],
+                };
+                faces.len()
+            ],
             faces,
         };
         result.refit(points)?;
         Ok(result)
     }
 
+    /// Visit the original primitive and corners in traversal order. The two
+    /// spare edge components retain immutable material data across pose refits.
+    pub fn paint(
+        &mut self,
+        mut surface: impl FnMut(usize, [u16; 3]) -> Result<[f32; 2], String>,
+    ) -> Result<(), String> {
+        for (face, target) in self.faces.iter().zip(&mut self.triangles) {
+            [target.edge0[3], target.edge1[3]] = surface(face.primitive, face.indices)?;
+        }
+        Ok(())
+    }
+
     pub fn refit(&mut self, points: &[Vec3]) -> Result<(), String> {
-        self.triangles.clear();
-        for face in &self.faces {
+        for (face, target) in self.faces.iter().zip(&mut self.triangles) {
             let [ia, ib, ic] = face.indices;
             let a = point(points, ia)?;
             let b = point(points, ib)?;
@@ -75,11 +115,9 @@ impl Topology {
                 reason = "Finite vertex differences have no integer overflow or panic path"
             )]
             let (e0, e1) = (b - a, c - a);
-            self.triangles.push(Triangle {
-                a_solid: [a.x, a.y, a.z, 1.0],
-                edge0: [e0.x, e0.y, e0.z, 0.0],
-                edge1: [e1.x, e1.y, e1.z, 0.0],
-            });
+            target.a_solid = [a.x, a.y, a.z, 1.0];
+            target.edge0[..3].copy_from_slice(&e0.to_array());
+            target.edge1[..3].copy_from_slice(&e1.to_array());
         }
         for index in (0..self.nodes.len()).rev() {
             let node = *self.nodes.get(index).ok_or("Missing refit node")?;

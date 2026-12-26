@@ -1,42 +1,14 @@
-//! True material emission: how bright a surface *reads*.
+//! Material emission controls how bright the surface appears.
 //!
-//! Emission is a material property and nothing else. A surface that emits
-//! strongly is drawn bright even when the room's baked illumination is dark,
-//! and it does **not** illuminate anything around it. Environmental
-//! illumination is always produced by a generic light source
-//! ([`crate::engine::lighting::LightSource`]) that some visible object owns; an
-//! emissive material never creates, scales or implies one.
-//!
-//! The two numbers are therefore authored separately and can differ freely:
-//!
-//! ```text
-//!     arcade screen:  emission 2.4 (bright pixels)   light: none
-//!     vending machine: emission 0.8 (front panel)    light: subtle, 0.15, blue
-//!     EXIT sign:      emission 3.0 (bright face)     light: none
-//! ```
-//!
-//! Representation
-//! --------------
-//! [`MaterialEmission`] is the whole emission contract: an RGB colour, a scalar
-//! intensity and an optional mask texture. The resolved colour
-//! ([`MaterialEmission::effective_color`]) is `color * intensity`, which is the
-//! value a renderer uploads; the mask selects *where* on the surface emission
-//! applies. Emission is combined with baked illumination by the fragment
-//! shader as an additive term, so an old material with [`MaterialEmission::NONE`]
-//! is arithmetically unchanged.
-//!
-//! This struct is deliberately the place later material work grows:
-//! `albedo`, `normal`, `specular`, `roughness` and `opacity` belong beside it
-//! as their own fields, not inside an emission-specific side channel.
+//! Linear colour, strength and optional texture masks feed the HDR material
+//! pass. A separate emitter supplies direct illumination. Indirect transport
+//! can also pick up eligible emissive surfaces at a ray hit. Fixture faces
+//! retain their own fitted texture and controllable radiance.
 
 /// Largest accepted emissive colour channel.
 pub const MAX_EMISSION_COLOR: f32 = 1.0;
 
-/// Largest accepted emissive intensity multiplier.
-///
-/// Emission is additive on top of the baked light, so a very high value simply
-/// saturates the surface to the brightest the framebuffer can show. The cap
-/// keeps malformed or over-enthusiastic assets from producing infinities.
+/// Largest authored emissive intensity multiplier.
 pub const MAX_EMISSION_INTENSITY: f32 = 8.0;
 
 /// Emissive intensity used when a material authors an emissive colour but no

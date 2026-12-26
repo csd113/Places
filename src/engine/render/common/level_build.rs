@@ -1,133 +1,42 @@
-//! The level-geometry entry points.
-//!
-//! These are the functions the game and the audits call: each one builds the
-//! static mesh (and, where asked, the prop batches) from a level, a catalog and
-//! a material table, with the lighting baked exactly once per level load.
+//! Prepare one set of unlit surface and prop geometry for all runtime qualities.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-
-use super::geometry::{LevelMeshPreparation, build_level_geometry_mesh_with_fixture_models};
-use super::props::{
-    FixtureModelAdmissions, PropDraws, PropLightingMode, PropMeshBatch, build_prop_batches,
-    build_prop_batches_with_fixtures, plan_prop_draws,
-};
+use super::geometry::build_level_geometry_mesh_with_fixture_models;
+use super::preview_cache::{PreviewDependencies, PreviewReuse, PropReuse, finish_dependencies};
+use super::props::{PropMeshBatch, build_prop_batches, plan_prop_draws};
 use super::{
-    LevelDef, LevelLighting, LevelMesh, LevelSurfaces, LightmapBuildOptions, MaterialTable,
-    PropDef, build_level_geometry_mesh,
+    LevelDef, LevelMesh, LevelSurfaces, MaterialTable, PropDef, build_level_geometry_mesh,
 };
-use crate::engine::lighting::BakeConfig;
-use crate::engine::lighting::lightmap::{
-    Chart, LevelLightmaps, LightmapAtlas, LightmapCache, LightmapConfig, LightmapFailure,
-    LightmapMode, LightmapPatch, LightmapPlan, LightmapStats, check_fill_cancelled, write_page_png,
-};
-use crate::engine::lighting::probes::ProbeField;
-use crate::engine::lighting::studio_preview::illuminate_preview_vertices;
-use crate::engine::lighting::transport::MAX_TRANSPORT_WORKERS;
+use crate::engine::lighting::FixturePlacement;
+use crate::engine::loader::PropCatalog;
+use crate::engine::props::PropAssets;
+use std::sync::Arc;
+use std::time::Instant;
 
-/// Builds the level mesh with real prop geometry where possible, plus one
-/// batched draw per distinct prop model.
-///
-/// Props whose model is missing, malformed or simply absent from the catalogue
-/// still emit their catalogue-sized placeholder box into
-/// `LevelMesh::batches.prop_batch`, so a broken asset degrades visibly instead
-/// of vanishing, and never crashes or loops (failures are cached by
-/// [`crate::engine::props::PropAssets`]).
+/// Build the same indexed meshes used by the compiler with logical materials.
 pub fn build_level_geometry_with_assets(
     level: &LevelDef,
     catalog: &crate::engine::loader::PropCatalog,
     assets: &mut crate::engine::props::PropAssets,
 ) -> (LevelMesh, Vec<PropMeshBatch>) {
     let materials = logical_materials(level);
-    let (mesh, batches, _lighting) = build_level_geometry_with_assets_and_lighting_and_materials(
-        level, catalog, assets, &materials,
-    );
-    (mesh, batches)
-}
-
-/// [`build_level_geometry_with_assets`], also returning the baked lighting that
-/// was folded into the vertex colours.
-///
-/// The lighting is baked exactly once here, at level load, and passed to both
-/// the world geometry and the prop instancing so the whole level shares one
-/// consistent set of room baselines, fixture pools and opening blends.
-pub fn build_level_geometry_with_assets_and_lighting(
-    level: &LevelDef,
-    catalog: &crate::engine::loader::PropCatalog,
-    assets: &mut crate::engine::props::PropAssets,
-) -> (LevelMesh, Vec<PropMeshBatch>, LevelLighting) {
-    let materials = logical_materials(level);
-    build_level_geometry_with_assets_and_lighting_and_materials(level, catalog, assets, &materials)
-}
-
-/// [`build_level_geometry_with_assets_and_lighting`] with an explicitly
-/// resolved material table.
-///
-/// The renderer uses this with the level's loaded table (including pack
-/// materials and decoded images); tests and the lighting audit use the
-/// catalog-only wrapper above.
-pub fn build_level_geometry_with_assets_and_lighting_and_materials(
-    level: &LevelDef,
-    catalog: &crate::engine::loader::PropCatalog,
-    assets: &mut crate::engine::props::PropAssets,
-    materials: &MaterialTable,
-) -> (LevelMesh, Vec<PropMeshBatch>, LevelLighting) {
-    let (mesh, batches, lighting, _) =
-        build_level_geometry_timed(level, catalog, assets, materials);
-    (mesh, batches, lighting)
+    let (build, _, _) = prepare_geometry(level, catalog, assets, &materials, None);
+    (Arc::unwrap_or_clone(build.mesh), build.batches)
 }
 
 /// Stage-by-stage timings for one level build, in milliseconds.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct BuildTimings {
-    pub lighting_millis: f64,
+    pub placement_millis: f64,
     pub props_millis: f64,
     pub surfaces_millis: f64,
 }
 
-/// Keep the quality's density and gutters while bounding its page count
-/// by the actual base and switchable groups the compiler will serialize.
-fn with_prepared_page_budget(
-    mut options: LightmapBuildOptions,
-    level: &LevelDef,
-    lighting: &LevelLighting,
-) -> LightmapBuildOptions {
-    if options.mode == LightmapMode::On {
-        let switchable =
-            crate::engine::lighting::switchable::SwitchableSources::from_level(level, lighting)
-                .groups
-                .len();
-        options.config.max_pages = options.config.max_pages.min(
-            crate::engine::package::lightmaps::preparation_page_limit(
-                options.config.page_edge,
-                switchable,
-            ),
-        );
-    }
-    options
-}
-
-/// One exact optional vertex-lit off state, prepared by the compiler.
-pub struct StaticLightState {
-    pub fixtures: Vec<usize>,
-    pub mesh: LevelMesh,
-    pub batches: Vec<PropMeshBatch>,
-}
-
-/// Everything one level preparation produced. Intentional Static and a
-/// successful chartless scene omit the atlas. Failures return before staging.
+/// Structural data retained with each loaded level.
 pub struct LevelBuild {
     pub mesh: Arc<LevelMesh>,
     pub batches: Vec<PropMeshBatch>,
-    pub static_light_off: Option<Arc<StaticLightState>>,
-    pub lighting: LevelLighting,
+    pub placement: FixturePlacement,
     pub timings: BuildTimings,
-    pub lightmaps: Option<Arc<LevelLightmaps>>,
-    /// The prepared irradiance field moving objects sample, when this build
-    /// produced one.
-    pub probes: Option<Arc<crate::engine::lighting::probes::ProbeField>>,
-    /// Wall-clock cost of filling and packing the atlas, in milliseconds.
-    pub lightmap_millis: f64,
 }
 
 impl LevelBuild {
@@ -142,11 +51,7 @@ impl LevelBuild {
         let mut expanded = 0_usize;
         let mut index_bytes = 0_usize;
         let mut image_bytes = 0_usize;
-        for batch in self.batches.iter().chain(
-            self.static_light_off
-                .iter()
-                .flat_map(|state| &state.batches),
-        ) {
+        for batch in &self.batches {
             if vertices.insert(batch.vertices.identity()) {
                 shared_instances = shared_instances.saturating_add(
                     batch
@@ -171,77 +76,39 @@ impl LevelBuild {
                 }
             }
         }
-        let architecture = std::iter::once(self.mesh.as_ref())
-            .chain(self.static_light_off.iter().map(|state| &state.mesh))
-            .flat_map(|mesh| &mesh.ranges)
-            .fold(0_usize, |bytes, range| {
-                bytes
-                    .saturating_add(allocation_bytes(&range.vertices))
-                    .saturating_add(allocation_bytes(&range.indices))
-            });
-        let mut atlas_bytes = 0_usize;
-        let mut materialized_pages = 0_usize;
-        let mut page_count = 0_usize;
-        let mut chart_bytes = 0_usize;
-        if let Some(maps) = &self.lightmaps {
-            chart_bytes = allocation_bytes(&maps.charts);
-            atlas_bytes = maps.retained_pixel_bytes();
-            for page in maps
-                .pages
-                .iter()
-                .chain(maps.switchable.iter().flat_map(|group| &group.pages))
-            {
-                page_count = page_count.saturating_add(1);
-                materialized_pages =
-                    materialized_pages.saturating_add(usize::from(page.texels.is_materialized()));
-            }
-        }
-        serde_json::json!({"prop_canonical_instances":shared_instances,"canonical_source_scope":"source geometry is shared with the model-cache charge, not duplicated here","architecture_bytes":architecture,"prop_vertex_bytes":prop_bytes,"prop_expanded_equivalent_bytes":expanded,"prop_index_bytes":index_bytes,"prop_image_bytes":image_bytes,"lightmap_pixel_bytes":atlas_bytes,"lightmap_chart_bytes":chart_bytes,"lightmap_pages":page_count,"lightmap_materialized_pages":materialized_pages,"switchable_lightmap_groups":self.lightmaps.as_ref().map_or(0, |maps| maps.switchable.len()),"static_alternate":self.static_light_off.is_some(),"lighting_bytes":self.lighting.retained_heap_bytes(),"irradiance_bytes":self.probes.as_ref().map_or(0, |field| allocation_bytes(&field.probes).saturating_add(field.local_direct.as_ref().map_or(0, |direct| allocation_bytes(&direct.probes).saturating_add(allocation_bytes(&direct.light_indices)))).saturating_add(field.switchable_indirect.iter().fold(allocation_bytes(&field.switchable_indirect), |bytes, group| bytes.saturating_add(allocation_bytes(&group.probes))))),"scope":"Unique CPU batch allocations within this build. Images may also be shared with material/model owners; do not add those again. Excludes GPU and transient decoding."})
+        let architecture = self.mesh.ranges.iter().fold(0_usize, |bytes, range| {
+            bytes
+                .saturating_add(allocation_bytes(&range.vertices))
+                .saturating_add(allocation_bytes(&range.indices))
+        });
+        serde_json::json!({
+            "prop_canonical_instances":shared_instances,
+            "architecture_bytes":architecture,
+            "prop_vertex_bytes":prop_bytes,
+            "prop_expanded_equivalent_bytes":expanded,
+            "prop_index_bytes":index_bytes,
+            "prop_image_bytes":image_bytes,
+            "placement_bytes":self.placement.retained_heap_bytes(),
+            "scope":"Unique CPU batch allocations. Shared images can overlap the model and material cache charges. Excludes GPU and transient decoding."
+        })
     }
 
     /// Conservative retained data size. Shared images are counted once within
-    /// this build; shared atlases across cache entries may be counted twice.
+    /// this build and may also be owned by another cache.
     #[must_use]
     pub fn retained_bytes(&self) -> usize {
         let mut bytes = std::mem::size_of::<Self>()
             .saturating_add(std::mem::size_of::<LevelMesh>())
             .saturating_add(std::mem::size_of::<usize>().saturating_mul(2))
-            .saturating_add(std::mem::size_of::<usize>().saturating_mul(2))
             .saturating_add(allocation_bytes(&self.mesh.ranges))
             .saturating_add(allocation_bytes(&self.batches))
-            .saturating_add(self.lighting.retained_heap_bytes());
+            .saturating_add(self.placement.retained_heap_bytes());
         for range in &self.mesh.ranges {
             bytes = bytes
                 .saturating_add(allocation_bytes(&range.vertices))
                 .saturating_add(allocation_bytes(&range.indices));
         }
         let mut images = std::collections::HashSet::new();
-        if let Some(state) = &self.static_light_off {
-            bytes = bytes
-                .saturating_add(std::mem::size_of_val(state.as_ref()))
-                .saturating_add(allocation_bytes(&state.fixtures))
-                .saturating_add(allocation_bytes(&state.mesh.ranges))
-                .saturating_add(allocation_bytes(&state.batches));
-            for range in &state.mesh.ranges {
-                bytes = bytes
-                    .saturating_add(allocation_bytes(&range.vertices))
-                    .saturating_add(allocation_bytes(&range.indices));
-            }
-            for batch in &state.batches {
-                bytes = bytes.saturating_add(
-                    std::mem::size_of::<Vec<super::Vertex>>()
-                        .saturating_mul(2)
-                        .saturating_add(std::mem::size_of::<usize>().saturating_mul(4)),
-                );
-                bytes = bytes
-                    .saturating_add(batch.model.capacity())
-                    .saturating_add(batch.vertices.retained_bytes())
-                    .saturating_add(allocation_bytes(&batch.indices))
-                    .saturating_add(allocation_bytes(&batch.submeshes))
-                    .saturating_add(allocation_bytes(&batch.source_primitives))
-                    .saturating_add(allocation_bytes(&batch.textures));
-            }
-        }
         for batch in &self.batches {
             bytes = bytes.saturating_add(
                 std::mem::size_of::<Vec<super::Vertex>>()
@@ -264,19 +131,6 @@ impl LevelBuild {
                 }
             }
         }
-        if let Some(atlas) = &self.lightmaps {
-            bytes = bytes
-                .saturating_add(std::mem::size_of_val(atlas.as_ref()))
-                .saturating_add(std::mem::size_of::<usize>().saturating_mul(2))
-                .saturating_add(allocation_bytes(&atlas.pages))
-                .saturating_add(allocation_bytes(&atlas.charts))
-                .saturating_add(allocation_bytes(&atlas.switchable))
-                .saturating_add(atlas.cache_key.capacity());
-            bytes = bytes.saturating_add(atlas.retained_pixel_bytes());
-            for contribution in &atlas.switchable {
-                bytes = bytes.saturating_add(allocation_bytes(&contribution.pages));
-            }
-        }
         bytes
     }
 }
@@ -286,223 +140,127 @@ const fn allocation_bytes<T>(values: &Vec<T>) -> usize {
     values.capacity().saturating_mul(std::mem::size_of::<T>())
 }
 
-/// [`build_level_geometry_with_assets_and_lighting`], also reporting how the
-/// build time splits between the lighting bake, prop instancing and static
-/// surface emission.
-///
-/// Kept separate from the untimed entry point so the timing does not change what
-/// the normal load path does.
-pub fn build_level_geometry_timed(
+/// Prepare validated, renderer-independent records for publication. The
+/// caller resolves materials and fingerprints dependencies before entering.
+pub fn prepare_compiled_level_geometry(
     level: &LevelDef,
-    catalog: &crate::engine::loader::PropCatalog,
-    assets: &mut crate::engine::props::PropAssets,
+    catalog: &PropCatalog,
+    assets: &mut PropAssets,
     materials: &MaterialTable,
-) -> (LevelMesh, Vec<PropMeshBatch>, LevelLighting, BuildTimings) {
-    let (lighting, draws, lighting_millis, admission_millis) =
-        bake_for_draws(level, catalog, assets, materials, BakeConfig::HARD, false);
-    let props_started = std::time::Instant::now();
-    let batches = build_prop_batches(
-        level,
-        catalog,
-        assets,
-        &lighting,
-        materials,
-        &draws,
-        (PropLightingMode::Vertex, None),
-    );
-    let fallbacks = draws.fallbacks(level);
-    let props_millis = admission_millis + elapsed_millis(props_started);
-
-    let surfaces_started = std::time::Instant::now();
-    let fixture_controls = fixture_model_controls(&batches, level.ceiling_lights.len());
-    let mesh = build_level_geometry_mesh_with_fixture_models(
-        level,
-        catalog,
-        &fallbacks,
-        &lighting,
-        materials,
-        None,
-        &fixture_controls,
-    );
-    let surfaces_millis = surfaces_started.elapsed().as_secs_f64() * 1_000.0_f64;
-
-    (
-        mesh,
-        batches,
-        lighting,
-        BuildTimings {
-            lighting_millis,
-            props_millis,
-            surfaces_millis,
-        },
-    )
+) -> Result<LevelBuild, String> {
+    crate::engine::progress::check_cancelled()?;
+    let (build, _, _) = prepare_geometry(level, catalog, assets, materials, None);
+    crate::engine::progress::check_cancelled()?;
+    Ok(build)
 }
 
-/// Prepares an inspection view through the ordinary geometry and asset path.
-///
-/// Authoring needs readable surfaces before lights have been placed. This
-/// applies a neutral studio fill to the shared vertex albedo after the cheap
-/// vertex preparation; it never solves lightmaps or captures reflection probes.
-/// The returned world uses the ordinary staged renderer upload unchanged.
+/// Full, uncached preparation for editor preview verification.
 pub fn build_authoring_preview(
     level: &LevelDef,
-    catalog: &crate::engine::loader::PropCatalog,
-    assets: &mut crate::engine::props::PropAssets,
+    catalog: &PropCatalog,
+    assets: &mut PropAssets,
     materials: &MaterialTable,
 ) -> LevelBuild {
-    authoring_preview(level, catalog, assets, materials, true)
-}
-
-/// Prepares the editor's cutaway with authored vertex lighting and atmosphere.
-/// This is the bounded interactive preview; Play uses the compiled transport.
-pub fn build_authoring_environment_preview(
-    level: &LevelDef,
-    catalog: &crate::engine::loader::PropCatalog,
-    assets: &mut crate::engine::props::PropAssets,
-    materials: &MaterialTable,
-) -> LevelBuild {
-    authoring_preview(level, catalog, assets, materials, false)
-}
-
-fn authoring_preview(
-    level: &LevelDef,
-    catalog: &crate::engine::loader::PropCatalog,
-    assets: &mut crate::engine::props::PropAssets,
-    materials: &MaterialTable,
-    neutral: bool,
-) -> LevelBuild {
-    authoring_preview_parts(
+    prepare_geometry(
         level,
         catalog,
         assets,
         materials,
-        neutral,
-        false,
-        super::preview_cache::PreviewReuse::default(),
+        Some(PreviewReuse::default()),
     )
     .0
 }
 
-/// Reuses immutable editor parts only after their exact dependencies match.
+/// Reuse the preceding preview's immutable mesh and unchanged model batches.
 pub fn build_authoring_preview_reusing(
     level: &LevelDef,
-    catalog: &crate::engine::loader::PropCatalog,
-    assets: &mut crate::engine::props::PropAssets,
+    catalog: &PropCatalog,
+    assets: &mut PropAssets,
     materials: &MaterialTable,
-    neutral: bool,
-    reuse: super::preview_cache::PreviewReuse<'_>,
-) -> (LevelBuild, bool, super::preview_cache::PreviewDependencies) {
-    authoring_preview_parts(level, catalog, assets, materials, neutral, true, reuse)
+    reuse: PreviewReuse<'_>,
+) -> (LevelBuild, bool, PreviewDependencies) {
+    prepare_geometry(level, catalog, assets, materials, Some(reuse))
 }
 
-fn authoring_preview_parts(
+fn prepare_geometry(
     level: &LevelDef,
-    catalog: &crate::engine::loader::PropCatalog,
-    assets: &mut crate::engine::props::PropAssets,
+    catalog: &PropCatalog,
+    assets: &mut PropAssets,
     materials: &MaterialTable,
-    neutral: bool,
-    optimize: bool,
-    reuse: super::preview_cache::PreviewReuse<'_>,
-) -> (LevelBuild, bool, super::preview_cache::PreviewDependencies) {
-    let (lighting, draws, lighting_millis, admission_millis) =
-        bake_for_draws(level, catalog, assets, materials, BakeConfig::HARD, false);
-    let mut lighting_record = crate::engine::package::binary::Writer::new();
-    let record_valid = lighting
-        .write_preview_identity(&mut lighting_record)
-        .is_ok();
-    let equivalent_lighting = record_valid
-        && reuse
-            .previous
-            .is_some_and(|(_, old)| old.lighting == lighting_record.as_slice());
-    let mut prop_reuse = super::preview_cache::PropReuse::new(
+    preview: Option<PreviewReuse<'_>>,
+) -> (LevelBuild, bool, PreviewDependencies) {
+    let started = Instant::now();
+    let placement = FixturePlacement::new(level);
+    let placement_millis = elapsed_millis(started);
+    let props_started = Instant::now();
+    let reuse = preview.unwrap_or_default();
+    let mut prop_reuse = PropReuse::new(
         reuse
             .previous
-            .filter(|_| neutral || equivalent_lighting)
             .map(|(build, old)| (old.batches.as_slice(), build.batches.as_slice())),
     );
-    let props_started = std::time::Instant::now();
     let (mut batches, fallbacks) = reuse.inspect.map_or_else(
         || {
-            let options = if optimize {
-                let mode = if neutral {
-                    PropLightingMode::Preview
-                } else {
-                    PropLightingMode::Vertex
-                };
-                (mode, Some(&mut prop_reuse))
-            } else {
-                (PropLightingMode::Vertex, None)
-            };
+            let surfaces = LevelSurfaces::new(level);
+            let draws = plan_prop_draws(level, catalog, assets, &surfaces, materials);
             let batches = build_prop_batches(
-                level, catalog, assets, &lighting, materials, &draws, options,
+                level,
+                catalog,
+                assets,
+                &placement,
+                materials,
+                &draws,
+                preview.map(|_| &mut prop_reuse),
             );
             (batches, draws.fallbacks(level))
         },
         |previous| (previous.to_vec(), Vec::new()),
     );
+    if preview.is_some()
+        && reuse.inspect.is_none()
+        && let Err(error) = super::canonical_props::share_canonical_props(
+            &mut batches,
+            level,
+            catalog,
+            assets,
+            &placement,
+        )
+    {
+        crate::engine::logging::info(format_args!("[props] preview sharing interrupted: {error}"));
+    }
     let complete_props = fallbacks.is_empty();
-    let props_millis = admission_millis + elapsed_millis(props_started);
-    let surfaces_started = std::time::Instant::now();
+    let props_millis = elapsed_millis(props_started);
+    let surfaces_started = Instant::now();
     let reusable_mesh = reuse.previous.filter(|(build, _)| {
-        equivalent_lighting
-            && reuse.same_architecture
+        reuse.same_architecture
             && complete_props
             && fixture_model_identity(&batches, level.ceiling_lights.len())
                 == fixture_model_identity(&build.batches, level.ceiling_lights.len())
     });
     let reused_mesh = reusable_mesh.is_some();
-    let fixture_controls = fixture_model_controls(&batches, level.ceiling_lights.len());
-    let mut mesh = reusable_mesh.map_or_else(
+    let mesh = reusable_mesh.map_or_else(
         || {
+            let controls = fixture_model_controls(&batches, level.ceiling_lights.len());
             Arc::new(build_level_geometry_mesh_with_fixture_models(
-                level,
-                catalog,
-                &fallbacks,
-                &lighting,
-                materials,
-                None,
-                &fixture_controls,
+                level, catalog, &fallbacks, &placement, materials, &controls,
             ))
         },
         |(build, _)| Arc::clone(&build.mesh),
     );
     let timings = BuildTimings {
-        lighting_millis,
+        placement_millis,
         props_millis,
-        surfaces_millis: surfaces_started.elapsed().as_secs_f64() * 1_000.0,
+        surfaces_millis: elapsed_millis(surfaces_started),
     };
-    finish_authoring_preview(
-        level,
-        catalog,
-        assets,
-        &lighting,
-        &mut mesh,
-        &mut batches,
-        PreviewFinish {
-            neutral,
-            reused_mesh,
-            inspect_props: reuse.inspect.is_some(),
-            reused_indices: &prop_reuse.reused_indices,
-        },
-    );
     (
         LevelBuild {
             mesh,
             batches,
-            static_light_off: None,
-            lighting,
+            placement,
             timings,
-            lightmaps: None,
-            probes: None,
-            lightmap_millis: 0.0,
         },
         complete_props,
-        super::preview_cache::finish_dependencies(
-            reuse,
-            record_valid.then(|| lighting_record.into_bytes()),
-            prop_reuse,
-            (reused_mesh, equivalent_lighting),
-        ),
+        finish_dependencies(reuse, prop_reuse, reused_mesh),
     )
 }
 
@@ -526,550 +284,9 @@ fn fixture_model_controls(batches: &[PropMeshBatch], count: usize) -> Vec<u32> {
         .collect()
 }
 
-#[derive(Clone, Copy)]
-struct PreviewFinish<'a> {
-    neutral: bool,
-    reused_mesh: bool,
-    inspect_props: bool,
-    reused_indices: &'a [usize],
-}
-fn finish_authoring_preview(
-    level: &LevelDef,
-    catalog: &crate::engine::loader::PropCatalog,
-    assets: &mut crate::engine::props::PropAssets,
-    lighting: &LevelLighting,
-    mesh: &mut Arc<LevelMesh>,
-    batches: &mut [PropMeshBatch],
-    options: PreviewFinish<'_>,
-) {
-    // Keep the actual ceiling mesh, lighting and roof ownership. The editor's
-    // material flag presents its underside only; export/player remain two-sided.
-    if !options.reused_mesh {
-        let editable_mesh = Arc::make_mut(mesh);
-        if options.neutral {
-            for range in &mut editable_mesh.ranges {
-                illuminate_preview_vertices(&mut range.vertices);
-            }
-        }
-    }
-    if options.neutral && !options.inspect_props {
-        // Cached prop batches already contain their final studio colours.
-        for (index, batch) in batches.iter_mut().enumerate() {
-            if !options.reused_indices.contains(&index) {
-                illuminate_preview_vertices(batch.vertices.make_mut().as_mut_slice());
-            }
-        }
-    }
-    if let Err(error) =
-        super::canonical_props::share_canonical_props(batches, level, catalog, assets, lighting)
-    {
-        crate::engine::logging::info(format_args!("[props] preview sharing interrupted: {error}"));
-    }
-}
-
-/// A finished CPU level build that may still owe its lightmap fill.
-///
-/// The loader prepares lighting, props, and the plan-stamped mesh on its
-/// worker before completing the cancellable per-texel fill. `fill` is `None`
-/// exactly when the build is complete — a cache hit, [`LightmapMode::Off`], or
-/// a completed preparation with no atlas requested.
-pub struct PreparedLightmapBuild {
-    /// The mesh (stamped with the lightmap plan when one was asked for), the
-    /// prop batches, the baked lighting and the stage timings.
-    pub build: LevelBuild,
-    /// The fill a cache miss still owes, or `None` when the build is complete.
-    pub fill: Option<LightmapFillRequest>,
-}
-
-/// A pure, `Send`-safe description of one lightmap fill.
-///
-/// It carries everything the transport solve reads and nothing else: the
-/// prebuilt static scene and its acceleration structure, the atlas
-/// configuration, the plan's charts and page count, the switchable lights whose
-/// contributions need their own layer sets, the solve budget, and the
-/// deterministic content key the result must be cached under. The loader
-/// executes the request on its preparation worker while the renderer keeps
-/// drawing the resident world.
-#[derive(Clone, Debug)]
-pub struct LightmapFillRequest {
-    /// Density, page budget and padding the plan packed against.
-    pub config: LightmapConfig,
-    /// Every chart of the finished plan, paired with its patch, in plan order.
-    pub charts: Vec<(LightmapPatch, Chart)>,
-    /// Pages the plan's packer opened.
-    pub page_count: usize,
-    /// Deterministic content key of the inputs this fill describes.
-    pub content_key: String,
-    /// The static scene and light sources the solve evaluates.
-    pub transport: Arc<crate::engine::lighting::transport::TransportScene>,
-    /// Tap counts, bounce count and sample budget.
-    pub options: crate::engine::lighting::transport::SolveOptions,
-    /// Bake the irradiance field moving objects sample at runtime.
-    pub probe_bake: bool,
-}
-
-/// One finished fill: the atlas and the prepared moving-object field.
-#[derive(Debug)]
-pub struct LightmapFillProduct {
-    /// The assembled HDR atlas.
-    pub lightmaps: LevelLightmaps,
-    /// The prepared irradiance field, when the request asked for one. Probe
-    /// rooms are unassigned until the compiler labels them.
-    pub probes: Option<ProbeField>,
-}
-
-/// What one lightmap fill produced.
-#[derive(Debug)]
-pub enum LightmapFillOutcome {
-    /// The atlas was filled. The prepared probe field is included when requested.
-    Filled(Box<LightmapFillProduct>),
-    /// The fill failed. Its candidate must be discarded.
-    Failed(LightmapFailure),
-    /// A newer request superseded this one; the result must never activate.
-    Cancelled,
-}
-
-/// Fills one request on the worker, with cancellation polled by the
-/// solver and atlas assembly, reported as [`LightmapFillOutcome::Cancelled`]
-/// when the flag is set.
-pub fn fill_lightmaps_cancellable(
-    request: &LightmapFillRequest,
-    cancel: &AtomicBool,
-) -> LightmapFillOutcome {
-    match bake_request_with_workers(request, Some(cancel), runtime_fill_workers()) {
-        Ok(lightmaps) if !cancel.load(Ordering::Relaxed) => {
-            LightmapFillOutcome::Filled(Box::new(lightmaps))
-        }
-        Ok(_) => LightmapFillOutcome::Cancelled,
-        Err(_) if cancel.load(Ordering::Relaxed) => LightmapFillOutcome::Cancelled,
-        Err(failure) => LightmapFillOutcome::Failed(failure),
-    }
-}
-
-/// Process-wide atlas-fill worker override, set once by the offline compiler
-/// from its `--workers` allocation.
-///
-/// `0` means "derive from available parallelism". The value is clamped to the
-/// transport solve's own 1..=[`MAX_TRANSPORT_WORKERS`] bound, and `1` selects
-/// the serial reference path.
-static FILL_WORKERS: AtomicUsize = AtomicUsize::new(0);
-
-/// Overrides the atlas-fill worker count for this process.
-///
-/// The offline compiler calls this with its `--workers` value so a tool run
-/// honours the shared CPU allocation; `1` forces the serial reference path.
-/// Values above the transport solve's bound are clamped. The same value caps
-/// nested preparation work (for example level texture decode) through
-/// [`crate::engine::perf::set_prepare_workers`], so one command never exceeds its one
-/// shared budget.
-pub fn set_fill_workers(workers: usize) {
-    FILL_WORKERS.store(workers.clamp(1, MAX_TRANSPORT_WORKERS), Ordering::Relaxed);
-    crate::engine::perf::set_prepare_workers(workers);
-}
-
-/// Inline bakes remain serial. The runtime loader owns the
-/// only outer preparation worker; leave one logical CPU for UI/event handling.
-fn runtime_fill_workers() -> usize {
-    let override_workers = FILL_WORKERS.load(Ordering::Relaxed);
-    if override_workers > 0 {
-        return override_workers;
-    }
-    if let Ok(value) = std::env::var("PLACES_TOOL_WORKERS")
-        && let Ok(requested @ 1..=MAX_TRANSPORT_WORKERS) = value.parse::<usize>()
-    {
-        return requested;
-    }
-    let available = std::thread::available_parallelism().map_or(1, |count| {
-        count
-            .get()
-            .saturating_sub(1)
-            .clamp(1, MAX_TRANSPORT_WORKERS)
-    });
-    if std::env::var("PLACES_BENCH").as_deref() == Ok("1")
-        && let Ok(value) = std::env::var("PLACES_LIGHTMAP_WORKERS")
-    {
-        if let Ok(requested @ 1..=MAX_TRANSPORT_WORKERS) = value.parse::<usize>() {
-            return requested.min(available);
-        }
-        crate::engine::logging::warn(
-            "PLACES_LIGHTMAP_WORKERS must be a worker count from 1 to 12; using available workers",
-        );
-    }
-    available
-}
-
-fn bake_request_with_workers(
-    request: &LightmapFillRequest,
-    cancel: Option<&AtomicBool>,
-    workers: usize,
-) -> Result<LightmapFillProduct, LightmapFailure> {
-    let started = std::time::Instant::now();
-    let options = crate::engine::lighting::transport::SolveOptions {
-        workers,
-        ..request.options
-    };
-    crate::engine::logging::info(format_args!(
-        "[lightmaps] transport workers={} charts={} bounces={} taps={}",
-        options.workers.clamp(1, MAX_TRANSPORT_WORKERS),
-        request.charts.len(),
-        options.bounces,
-        options.taps_per_axis
-    ));
-    // Every chart is validated before the solver walks it: an out-of-page or
-    // absurdly large rectangle is a named failure, never a huge allocation.
-    LightmapAtlas::validate_layout_cancellable(
-        &request.config,
-        request.page_count,
-        &request.charts,
-        cancel,
-    )?;
-    let solve = request.transport.solve_with_probes(
-        &request.charts,
-        options,
-        cancel,
-        request.probe_bake,
-    )?;
-    let solution = solve.solution;
-    crate::engine::logging::info(format_args!(
-        "[lightmap-work] triangles={} texels={} direct_rays={} bounce_rays={} cache_cells={}",
-        request.transport.triangle_count(),
-        solution
-            .charts
-            .iter()
-            .map(|chart| chart.texels.len())
-            .fold(0usize, usize::saturating_add),
-        solution.direct_rays,
-        solution.bounce_rays,
-        solution.cache_cells
-    ));
-    let atlas_started = std::time::Instant::now();
-    crate::engine::progress::stage("assembling lightmap atlases");
-    let (atlas, switchable) = LightmapAtlas::assemble_solution(
-        &request.config,
-        request.page_count,
-        &request.charts,
-        solution,
-        cancel,
-    )?;
-    crate::engine::logging::info(format_args!(
-        "[lightmap-timing] atlas_assembly_ms={:.3}",
-        elapsed_millis(atlas_started)
-    ));
-    let mut texels = 0usize;
-    check_fill_cancelled(cancel)?;
-    let mut charts = Vec::with_capacity(request.charts.len());
-    for &(patch, chart) in &request.charts {
-        check_fill_cancelled(cancel)?;
-        let width = usize::try_from(chart.width).unwrap_or(0);
-        let height = usize::try_from(chart.height).unwrap_or(0);
-        texels = texels.saturating_add(width.saturating_mul(height));
-        charts.push((patch, chart));
-    }
-    let edge = usize::try_from(request.config.page_edge).unwrap_or(0);
-    let stats = LightmapStats {
-        charts: request.charts.len(),
-        pages: atlas.page_count(),
-        texels,
-        page_texels: atlas.page_count().saturating_mul(edge).saturating_mul(edge),
-        bake_millis: elapsed_millis(started),
-        cache_hit: false,
-    };
-    Ok(LightmapFillProduct {
-        lightmaps: LevelLightmaps {
-            pages: atlas.into_pages(),
-            charts,
-            stats,
-            cache_key: request.content_key.clone(),
-            padding: request.config.padding,
-            switchable,
-        },
-        probes: solve.probes,
-    })
-}
-
-/// Prepares scene geometry and, for Full, the work for a separate atlas fill.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one cohesive prepare-and-decide pass"
-)]
-fn prepare_level_geometry_scoped(
-    level: &LevelDef,
-    catalog: &crate::engine::loader::PropCatalog,
-    assets: &mut crate::engine::props::PropAssets,
-    materials: &MaterialTable,
-    mut options: LightmapBuildOptions,
-    cache: Option<&mut LightmapCache>,
-    preview_scope: Option<[f32; 4]>,
-) -> Result<PreparedLightmapBuild, LightmapFailure> {
-    let (lighting, draws, lighting_millis, admission_millis) =
-        bake_for_draws(level, catalog, assets, materials, options.bake, true);
-    options = with_prepared_page_budget(options, level, &lighting);
-
-    let props_started = std::time::Instant::now();
-    let fixtures = FixtureModelAdmissions::prepare(level, catalog, assets, &lighting, &draws);
-    let fallbacks = draws.fallbacks(level);
-    let mut props_millis = admission_millis + elapsed_millis(props_started);
-
-    let mut plan = preview_scope.map_or_else(
-        || LightmapPlan::new(options.config),
-        |bounds| LightmapPlan::new(options.config).with_preview_scope(bounds),
-    );
-    let surfaces_started = std::time::Instant::now();
-    let make_mesh = |layout: &mut LightmapPlan| {
-        build_level_geometry_mesh_with_fixture_models(
-            level,
-            catalog,
-            &fallbacks,
-            &lighting,
-            materials,
-            Some(layout),
-            fixtures.controls(),
-        )
-    };
-    let mut mesh = make_mesh(&mut plan);
-    let surfaces_millis = elapsed_millis(surfaces_started);
-    let receivers_started = std::time::Instant::now();
-    let mut receivers = build_prop_batches_with_fixtures(
-        level,
-        catalog,
-        assets,
-        &lighting,
-        materials,
-        &draws,
-        (PropLightingMode::Lightmap(&mut plan), None),
-        &fixtures,
-    );
-    let key = lightmap_content_key(level, &lighting, options);
-    let cached = cache.and_then(|lightmap_cache| lightmap_cache.get(&key));
-    let mut prepared_geometry = None;
-    if options.solve.taps_per_axis >= 3 && preview_scope.is_none() && !plan.failed() {
-        let emitters =
-            crate::engine::lighting::switchable::prepare_emitters(level, &lighting).sources;
-        let detailed_walls =
-            crate::engine::lighting::lightmap::wall_detail::charts_with_shadow_edges(
-                || {
-                    if cached.is_some() || plan.charts().is_empty() {
-                        return super::light_transport::build_shadow_scene(
-                            level, &mesh, &receivers, materials,
-                        );
-                    }
-                    let (scene, stats) = super::light_transport::transport_geometry(
-                        level, &mesh, &receivers, materials, &lighting, true,
-                    )?;
-                    let shared = Arc::new(scene);
-                    prepared_geometry = Some((Arc::clone(&shared), stats));
-                    Some(shared)
-                },
-                &emitters,
-                plan.charts(),
-                options.config,
-            )?;
-        if !detailed_walls.is_empty() {
-            let detailed_count = detailed_walls.len();
-            let mut refined_plan =
-                LightmapPlan::new(options.config).with_detailed_walls(detailed_walls);
-            let refined_mesh = make_mesh(&mut refined_plan);
-            if !refined_plan.failed() && refined_plan.page_count() <= plan.page_count() {
-                let refined_receivers = build_prop_batches_with_fixtures(
-                    level,
-                    catalog,
-                    assets,
-                    &lighting,
-                    materials,
-                    &draws,
-                    (PropLightingMode::Lightmap(&mut refined_plan), None),
-                    &fixtures,
-                );
-                if !refined_plan.failed() && refined_plan.page_count() <= plan.page_count() {
-                    crate::engine::logging::info(format_args!(
-                        "[lightmaps] increased receiver density on {detailed_count} wall charts"
-                    ));
-                    crate::engine::lighting::transport::rtx_bake::note_wall_refinement();
-                    if prepared_geometry.is_some()
-                        && !super::light_transport::same_casters(
-                            &mesh,
-                            &refined_mesh,
-                            &receivers,
-                            &refined_receivers,
-                        )
-                    {
-                        prepared_geometry = None;
-                    }
-                    mesh = refined_mesh;
-                    plan = refined_plan;
-                    receivers = refined_receivers;
-                }
-            }
-        }
-    }
-    let batches = if plan.failed() { Vec::new() } else { receivers };
-    props_millis += elapsed_millis(receivers_started);
-
-    let mut build = LevelBuild {
-        static_light_off: None,
-        mesh: Arc::new(mesh),
-        batches,
-        lighting,
-        timings: BuildTimings {
-            lighting_millis,
-            props_millis,
-            surfaces_millis,
-        },
-        lightmaps: None,
-        probes: None,
-        lightmap_millis: 0.0,
-    };
-    let mut fill: Option<LightmapFillRequest> = None;
-    // Report invisible slivers the plan skipped: the level kept its whole
-    // lightmap, but the author should still know the geometry is there.
-    let slivers = plan.slivers_skipped();
-    if slivers > 0 {
-        crate::engine::logging::warn_once(
-            format!("lightmap-slivers:{}", level.id),
-            format!(
-                "[lightmaps] '{}' left {} sub-texel sliver quad(s) vertex-lit",
-                level.id, slivers
-            ),
-        );
-    }
-    if let Some(plan_failure) = plan.failure() {
-        return Err(plan_failure);
-    }
-    {
-        // This transient key covers source/settings/solver inputs, not
-        // resolved catalog, PNG or GLB bytes. A caller retaining this cache
-        // must keep those inputs immutable or clear it after an asset edit.
-        // The compiler starts a fresh cache per build; its package/stage
-        // fingerprints cover resolved resources. The player consumes those
-        // prepared packages and verifies installed dependency hashes.
-        if let Some(atlas) = cached {
-            build.lightmaps = Some(atlas);
-        } else {
-            let scene_started = std::time::Instant::now();
-            let prepared = if let Some((shared, stats)) = prepared_geometry {
-                let geometry = Arc::try_unwrap(shared)
-                    .map_err(|_still_shared| LightmapFailure::TransportScene)?;
-                super::light_transport::finish_transport(
-                    level,
-                    &build.lighting,
-                    plan.charts(),
-                    geometry,
-                    stats,
-                )
-            } else {
-                super::light_transport::build_transport_scene(
-                    level,
-                    &build.mesh,
-                    &build.batches,
-                    materials,
-                    &build.lighting,
-                    plan.charts(),
-                )
-            };
-            match prepared.and_then(|(scene, stats)| {
-                scene
-                    .with_chart_sample_density(plan.sample_densities().to_vec())
-                    .map(|sampled_scene| (sampled_scene, stats))
-            }) {
-                Some((transport, scene_stats)) => {
-                    crate::engine::logging::info(format_args!(
-                        "[lightmaps] transport scene triangles={} ({} skipped) emitters={} ({} switchable)",
-                        scene_stats.triangles,
-                        scene_stats.skipped_triangles,
-                        scene_stats.emitters,
-                        scene_stats.switchable_emitters
-                    ));
-                    fill = Some(LightmapFillRequest {
-                        config: options.config,
-                        charts: plan.charts().to_vec(),
-                        page_count: plan.page_count(),
-                        content_key: key,
-                        transport: Arc::new(transport),
-                        options: options.solve,
-                        probe_bake: true,
-                    });
-                }
-                None => {
-                    return Err(LightmapFailure::TransportScene);
-                }
-            }
-            crate::engine::logging::info(format_args!(
-                "[lightmap-timing] transport_scene_and_targets_ms={:.3}",
-                elapsed_millis(scene_started)
-            ));
-        }
-    }
-
-    Ok(PreparedLightmapBuild { build, fill })
-}
-
-/// Source/settings identity for a transient atlas cache and compiler metadata.
-///
-/// Resolved catalog, image and model bytes belong to the compiler's package
-/// identity, not this helper. Manual persistent-cache callers must retain
-/// immutable resolved inputs or clear the cache when those resources change.
-/// A decoded prepared lighting record lets the compiler refresh this metadata
-/// after a display/navigation edit without repeating transport.
-#[must_use]
-pub fn lightmap_content_key(
-    level: &LevelDef,
-    lighting: &LevelLighting,
-    options: LightmapBuildOptions,
-) -> String {
-    with_prepared_page_budget(options, level, lighting).content_key(level, lighting)
-}
-
 /// Milliseconds since `started`.
 fn elapsed_millis(started: std::time::Instant) -> f64 {
     started.elapsed().as_secs_f64() * 1000.0
-}
-
-/// Writes every atlas page of a fresh bake under `target/diagnostics/atlases/`
-/// when `PLACES_DUMP_LIGHTMAPS=1` is set in the environment.
-///
-/// A developer dump, not a shipping path; the write failure is a one-line
-/// diagnostic because there is no logger here to route it through.
-fn dump_lightmaps_if_requested(level: &LevelDef, lightmaps: &LevelLightmaps) {
-    if !crate::engine::lighting::transport::diagnostics::atlas_dump_requested() {
-        return;
-    }
-    let id: String = level
-        .id
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let level_id = if id.is_empty() {
-        "level".to_string()
-    } else {
-        id
-    };
-    let Ok(paths) = crate::engine::paths::user() else {
-        return;
-    };
-    let dir = paths.cache.join("diagnostics/atlases");
-    for (index, page) in lightmaps.pages.iter().enumerate() {
-        let path = dir.join(format!("{level_id}_page{index}.png"));
-        if let Err(error) = write_page_png(page, &path) {
-            crate::engine::logging::warn_once(
-                format!("lightmap-page:{}", path.display()),
-                format!("[lightmaps] cannot write {}: {error}", path.display()),
-            );
-        }
-    }
-}
-
-/// Writes every atlas page of `lightmaps` under `target/diagnostics/atlases/`
-/// when `PLACES_DUMP_LIGHTMAPS=1` is set.
-///
-/// The compiler uses the same developer dump for every freshly filled atlas.
-pub fn dump_lightmaps_for_level(level: &LevelDef, lightmaps: &LevelLightmaps) {
-    dump_lightmaps_if_requested(level, lightmaps);
 }
 
 /// What the renderer is doing about a graphics change, for a cheap status hint.
@@ -1102,9 +319,6 @@ pub fn shipped_asset_catalog() -> &'static crate::engine::assets::AssetCatalog {
 
 /// The logical material table for a level, resolved through the shipped
 /// catalog with no image decoding.
-///
-/// Geometry only needs each material's index, tiling and tint, so the tests and
-/// the lighting audit can build meshes without touching the filesystem.
 #[must_use]
 pub fn logical_materials(level: &LevelDef) -> MaterialTable {
     MaterialTable::logical(level, shipped_asset_catalog(), None)
@@ -1151,166 +365,13 @@ pub fn build_level_geometry_with_catalog_and_materials(
     catalog: &crate::engine::loader::PropCatalog,
     materials: &MaterialTable,
 ) -> LevelMesh {
-    let lighting = LevelLighting::bake(level);
-    // The asset-less path draws every prop as its placeholder box, but a
-    // floating prop has no static box: its geometry lives in the dynamic
-    // scene's float lane, so drawing a box on the basin floor would disagree
-    // with the drawn float and leak into the vertex-lit parity checks.
+    let placement = FixturePlacement::new(level);
+    // The asset-less path draws placeholders. Floating props belong exclusively
+    // to the dynamic scene.
     let fallbacks: Vec<&PropDef> = level
         .props
         .iter()
         .filter(|prop| prop.float.is_none())
         .collect();
-    build_level_geometry_mesh(level, catalog, &fallbacks, &lighting, materials)
-}
-
-fn bake_for_draws(
-    level: &LevelDef,
-    catalog: &crate::engine::loader::PropCatalog,
-    assets: &mut crate::engine::props::PropAssets,
-    materials: &MaterialTable,
-    config: BakeConfig,
-    lightmapped: bool,
-) -> (LevelLighting, PropDraws, f64, f64) {
-    let started = std::time::Instant::now();
-    let surfaces = LevelSurfaces::new(level);
-    let draws = plan_prop_draws(level, catalog, assets, &surfaces, materials, lightmapped);
-    let admission_millis = elapsed_millis(started);
-    let lighting_started = std::time::Instant::now();
-    let lighting = LevelLighting::bake_with_prop_draws(level, config, Some(&draws));
-    (
-        lighting,
-        draws,
-        elapsed_millis(lighting_started),
-        admission_millis,
-    )
-}
-
-fn prepare_static_level<'a>(
-    level: &'a LevelDef,
-    catalog: &crate::engine::loader::PropCatalog,
-    assets: &mut crate::engine::props::PropAssets,
-    materials: &'a MaterialTable,
-) -> (LevelBuild, LevelMeshPreparation<'a>, PropDraws) {
-    let (lighting, draws, lighting_millis, admission_millis) =
-        bake_for_draws(level, catalog, assets, materials, BakeConfig::HARD, false);
-
-    let geometry_started = std::time::Instant::now();
-    let preparation = LevelMeshPreparation::new(level, materials, false);
-    let geometry_millis = elapsed_millis(geometry_started);
-    let (mesh, batches, mut timings) =
-        prepare_static_receivers(&preparation, catalog, assets, &lighting, &draws);
-    timings.props_millis += admission_millis;
-    timings.lighting_millis = lighting_millis;
-    timings.surfaces_millis += geometry_millis;
-    let build = LevelBuild {
-        static_light_off: None,
-        mesh: Arc::new(mesh),
-        batches,
-        lighting,
-        timings,
-        lightmaps: None,
-        probes: None,
-        lightmap_millis: 0.0,
-    };
-    (build, preparation, draws)
-}
-
-fn prepare_static_receivers(
-    preparation: &LevelMeshPreparation<'_>,
-    catalog: &crate::engine::loader::PropCatalog,
-    assets: &mut crate::engine::props::PropAssets,
-    lighting: &LevelLighting,
-    draws: &PropDraws,
-) -> (LevelMesh, Vec<PropMeshBatch>, BuildTimings) {
-    let props_started = std::time::Instant::now();
-    let batches = build_prop_batches(
-        preparation.level,
-        catalog,
-        assets,
-        lighting,
-        preparation.materials,
-        draws,
-        (PropLightingMode::Vertex, None),
-    );
-    let fallbacks = draws.fallbacks(preparation.level);
-    let props_millis = elapsed_millis(props_started);
-    let surfaces_started = std::time::Instant::now();
-    let fixture_controls = fixture_model_controls(&batches, preparation.level.ceiling_lights.len());
-    let mesh = preparation.emit(catalog, &fallbacks, lighting, None, &fixture_controls);
-    let timings = BuildTimings {
-        props_millis,
-        surfaces_millis: elapsed_millis(surfaces_started),
-        ..BuildTimings::default()
-    };
-    (mesh, batches, timings)
-}
-
-/// Prepare one offline lighting product. Static can include an authored
-/// alternate without preparing the scene a second time or doing GPU work.
-pub fn prepare_compiled_level_geometry(
-    level: &LevelDef,
-    catalog: &crate::engine::loader::PropCatalog,
-    assets: &mut crate::engine::props::PropAssets,
-    materials: &MaterialTable,
-    options: LightmapBuildOptions,
-    cache: &mut LightmapCache,
-) -> Result<PreparedLightmapBuild, String> {
-    if options.mode == LightmapMode::On {
-        return prepare_level_geometry_scoped(
-            level,
-            catalog,
-            assets,
-            materials,
-            options,
-            Some(cache),
-            None,
-        )
-        .map_err(|failure| format!("lighting preparation failed: {}", failure.name()));
-    }
-    let (mut build, preparation, draws) = prepare_static_level(level, catalog, assets, materials);
-    let state_started = std::time::Instant::now();
-    if let Some(circuit) = build.lighting.prepare_static_circuit(level)? {
-        let (mesh, batches, _) =
-            prepare_static_receivers(&preparation, catalog, assets, &circuit.unpowered, &draws);
-        build.static_light_off = Some(Arc::new(StaticLightState {
-            fixtures: circuit.fixtures,
-            mesh,
-            batches,
-        }));
-        crate::engine::logging::info(format_args!(
-            "[compiler-state] shared_visibility_bytes={} static_off_prepare_ms={:.3}",
-            build.lighting.shared_visibility_bytes(),
-            elapsed_millis(state_started)
-        ));
-    }
-    Ok(PreparedLightmapBuild { build, fill: None })
-}
-
-/// Prepares a private bounded receiver plan with complete scene geometry.
-pub fn prepare_local_lightmap_geometry(
-    level: &LevelDef,
-    catalog: &crate::engine::loader::PropCatalog,
-    assets: &mut crate::engine::props::PropAssets,
-    materials: &MaterialTable,
-    options: LightmapBuildOptions,
-    bounds: [f32; 4],
-) -> Result<PreparedLightmapBuild, LightmapFailure> {
-    let mut prepared = prepare_level_geometry_scoped(
-        level,
-        catalog,
-        assets,
-        materials,
-        options,
-        None,
-        Some(bounds),
-    )?;
-    // Transport already owns the source albedo. Light the uncharted draw
-    // vertices with the ordinary fallback used when no probe field is present.
-    crate::engine::lighting::prop_receivers::relight_probe_props(
-        &mut prepared.build.batches,
-        &prepared.build.lighting,
-        None,
-    );
-    Ok(prepared)
+    build_level_geometry_mesh(level, catalog, &fallbacks, &placement, materials)
 }

@@ -12,17 +12,14 @@ use crate::engine::level::GlassFrosting;
 
 /// Authoring/build-time vertex: exact floats, easy to reason about and to audit.
 ///
-/// This is what the level builder, the lighting audit and every test work with.
-/// The renderer converts it to its GPU vertex layout exactly once, when a mesh
-/// is uploaded.
+/// Converted once to the device vertex layout when a mesh is uploaded.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vertex {
     pub pos: [f32; 3],
+    /// Linear RGB material modulation and coverage. A luminous fixture uses
+    /// the same modulation for its sheet. Power is bound separately at draw time.
     pub color: [f32; 4],
-    /// Neutral material/vertex RGB before any baked illumination. Focused
-    /// source light uses this factor independently of the ordinary lit colour.
-    pub caustics_albedo: [f32; 3],
     pub uv: [f32; 2],
     /// Geometric normal of the surface this vertex belongs to, unit length.
     ///
@@ -37,32 +34,13 @@ pub struct Vertex {
     /// surface's `v` direction. Needed so a mirrored UV layout flips the normal
     /// map instead of tilting it the wrong way.
     pub handedness: f32,
-    /// Lightmap atlas coordinates, one 16-bit fixed-point value per axis
-    /// covering the chart's slice of its atlas page.
-    ///
-    /// A vertex that is not lightmapped carries [`LIGHTMAP_NONE`] in
-    /// [`Vertex::lightmap_page`] and the shader ignores these coordinates, so
-    /// the two lighting paths share one buffer.
-    pub lightmap: [u16; 2],
-    /// Lightmap atlas page this vertex samples, or [`LIGHTMAP_NONE`] for the
-    /// historical vertex-lit path.
-    pub lightmap_page: u8,
 }
-
-/// Lightmap page sentinel meaning "this vertex is not lightmapped".
-///
-/// The shader treats any page at or above this value as "sample no lightmap and
-/// use the vertex colour's baked light instead", which is what makes the
-/// fallback per-vertex rather than per-draw.
-pub const LIGHTMAP_NONE: u8 = u8::MAX;
 
 /// Sentinel normal marking a vertex whose normal must be resolved from its
 /// coincident neighbours instead of from its own faces.
 ///
-/// A round body (a pillar or an arc wall) is emitted one segment per quad, and
-/// each segment carries its own lightmap chart, so adjacent segments cannot
-/// share a vertex: the chart coordinates differ. Marking the body's vertices
-/// with this sentinel lets [`finish_indexed_mesh`] average every coincident
+/// Curved bodies have UV seams and may straddle spatial cells. This
+/// sentinel lets [`finish_indexed_mesh`] average every coincident
 /// vertex's geometric normal *across ranges* (a body can straddle spatial
 /// cells), which is what turns the segment ring into one smooth radial
 /// surface. No sentinel ever reaches a draw call — every frame is resolved
@@ -71,8 +49,6 @@ pub const LIGHTMAP_NONE: u8 = u8::MAX;
 pub const SMOOTH_NORMAL: [f32; 3] = [0.0; 3];
 
 impl Vertex {
-    /// A vertex with no lightmap coordinates: the historical vertex-lit vertex.
-    ///
     /// Used as a struct-update base (`..Vertex::UNLIT`) so a call site only
     /// names the attributes it cares about. The default frame points along +Z
     /// with +X as its tangent, which is only ever a placeholder: every range
@@ -81,52 +57,21 @@ impl Vertex {
     pub const UNLIT: Self = Self {
         pos: [0.0; 3],
         color: [1.0; 4],
-        caustics_albedo: [1.0; 3],
         uv: [0.0; 2],
         normal: [0.0, 0.0, 1.0],
         tangent: [1.0, 0.0, 0.0],
         handedness: 1.0,
-        lightmap: [0; 2],
-        lightmap_page: LIGHTMAP_NONE,
     };
 
-    /// A vertex-lit vertex with the given position, shade and tile UV.
+    /// A vertex with the given position, linear colour and tile UV.
     #[must_use]
     pub const fn new(pos: [f32; 3], color: [f32; 4], uv: [f32; 2]) -> Self {
         Self {
             pos,
             color,
-            caustics_albedo: [color[0], color[1], color[2]],
             uv,
             ..Self::UNLIT
         }
-    }
-
-    /// A lightmapped vertex: its colour carries the surface tint and its baked
-    /// light comes from the atlas.
-    #[must_use]
-    pub const fn lightmapped(
-        pos: [f32; 3],
-        color: [f32; 4],
-        uv: [f32; 2],
-        lightmap: [u16; 2],
-        page: u8,
-    ) -> Self {
-        Self {
-            pos,
-            color,
-            caustics_albedo: [color[0], color[1], color[2]],
-            uv,
-            lightmap,
-            lightmap_page: page,
-            ..Self::UNLIT
-        }
-    }
-
-    /// True when this vertex samples the lightmap atlas.
-    #[must_use]
-    pub const fn is_lightmapped(&self) -> bool {
-        self.lightmap_page != LIGHTMAP_NONE
     }
 }
 
@@ -322,6 +267,8 @@ pub struct SurfaceKey {
     pub shine: Option<SurfaceShine>,
     /// Per-pane frost override. Only glazing emits this field.
     pub frosting: Option<GlassFrosting>,
+    /// If false, this geometry is drawn but never placed in a lighting caster pass.
+    pub occludes: bool,
 }
 
 impl SurfaceKey {
@@ -333,6 +280,7 @@ impl SurfaceKey {
             material,
             shine: None,
             frosting: None,
+            occludes: true,
         }
     }
 
@@ -348,7 +296,22 @@ impl SurfaceKey {
             material,
             shine,
             frosting: None,
+            occludes: true,
         }
+    }
+
+    /// Retain the authored caster flag even where adjacent surfaces share a material.
+    #[must_use]
+    pub const fn with_occlusion(self, occludes: bool) -> Self {
+        Self { occludes, ..self }
+    }
+
+    /// Fitted lenses are the endpoints of analytic sources. Their plain
+    /// metal housings still block rays. A decal follows its supporting face.
+    pub(in crate::engine::render) const fn casts_shadow(self) -> bool {
+        self.occludes
+            && !matches!(self.kind, SurfaceKind::Decal)
+            && !(matches!(self.kind, SurfaceKind::Light) && self.has_material())
     }
 
     /// Adds an opening pane's frost override to its material key.
@@ -527,10 +490,7 @@ impl LevelMesh {
         out
     }
 
-    /// Every vertex the mesh holds, in range order.
-    ///
-    /// Only for tests and the lighting audit, which check that no baked colour or
-    /// position is out of range anywhere in the level.
+    /// Enumerate the mesh's vertices in range order.
     #[must_use]
     pub fn all_vertices(&self) -> Vec<Vertex> {
         let mut out = Vec::with_capacity(self.vertex_count);
@@ -604,7 +564,13 @@ pub fn finish_indexed_mesh(
             continue;
         }
         let mut vertices = range.vertices;
-        compute_surface_frames(&mut vertices, &range.indices, ranges.len(), &mut smooth);
+        compute_surface_frames(
+            &mut vertices,
+            &range.indices,
+            ranges.len(),
+            &mut smooth,
+            false,
+        );
         let index_len = i32::try_from(range.indices.len()).unwrap_or(i32::MAX);
         let span_end = virtual_index.saturating_add(index_len);
         if let Some(slot) = spans.get_mut(key.kind.index()) {
@@ -642,13 +608,12 @@ pub fn finish_indexed_mesh(
     }
 }
 
+/// Normal-mapped props use their authored or generated flat normals.
+pub(super) fn prop_surface_frames(vertices: &mut [Vertex], indices: &[u16]) {
+    compute_surface_frames(vertices, indices, 0, &mut Vec::new(), true);
+}
+
 /// Computes the per-vertex geometric frame of one indexed range.
-///
-/// The mesh builder emits *geometry* (positions, colours, UVs, lightmap
-/// coordinates); the frame — normal, tangent and bitangent sign — is derived
-/// here from the range's own triangles, so every surface family gets a correct
-/// frame without a single emitter knowing about normals, and a future emitter
-/// cannot forget one.
 ///
 /// * **Normal** is the area-weighted average of the adjacent triangle normals.
 ///   The builder emits each quad with its own four vertices, so a planar quad
@@ -671,6 +636,7 @@ fn compute_surface_frames(
     indices: &[u16],
     range: usize,
     smooth: &mut Vec<SmoothVertex>,
+    authored_normals: bool,
 ) {
     let count = vertices.len();
     let mut normals = vec![[0.0f32; 3]; count];
@@ -730,7 +696,7 @@ fn compute_surface_frames(
     }
 
     for (index, vertex) in vertices.iter_mut().enumerate() {
-        if vertex.normal == SMOOTH_NORMAL {
+        if !authored_normals && vertex.normal == SMOOTH_NORMAL {
             // Defer: the final normal is the average over coincident ring
             // vertices, which is only known once every range is accumulated.
             // Each vertex contributes its *own* flat face direction as a unit
@@ -753,7 +719,11 @@ fn compute_surface_frames(
             continue;
         }
         let (normal, tangent, handedness) = resolve_frame(
-            normals.get(index).copied().unwrap_or_default(),
+            if authored_normals && vertex.normal != SMOOTH_NORMAL {
+                vertex.normal
+            } else {
+                normals.get(index).copied().unwrap_or_default()
+            },
             tangents.get(index).copied().unwrap_or_default(),
             bitangents.get(index).copied().unwrap_or_default(),
         );
@@ -787,8 +757,7 @@ fn position_key(position: [f32; 3]) -> [u32; 3] {
 /// in every range of the mesh.
 ///
 /// A round body's ring position is produced once by the emitter and reused by
-/// both segments that meet there, so the coincident vertices differ only in
-/// their lightmap chart. Summing the raw normals of exactly those vertices
+/// both segments that meet there. Summing the raw normals of those vertices
 /// gives the area-weighted ring normal (the two segments' flat normals average
 /// to the radial one), while a box corner — whose coincident faces meet at a
 /// large angle and which never carries the sentinel — stays faceted. Tangent

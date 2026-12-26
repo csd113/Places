@@ -7,23 +7,14 @@ use std::sync::Arc;
 use super::{MaterialTable, PackMaterials, RawImage, TextureCache};
 use crate::engine::level::LevelDef;
 
-/// One fixture family's visible face, decoded and ready to upload.
-///
-/// A fixture's mesh is generated in code, but what that mesh shows is ordinary
-/// external artwork: a catalogued fixture names its own PNG sheet, and a level
-/// pack may ship one for a `pack:` fixture id. Attribution is per family, so a
-/// level that mixes an office panel with a pool downlight resolves two sheets.
+/// One face slot and its decoded artwork. Equal sheets share image data.
 #[derive(Clone, Debug)]
 pub struct ResolvedFixtureSheet {
     /// Family the sheet draws.
     pub kind: crate::engine::lighting::FixtureKind,
     /// Fixture-face material index this entry fills.
-    ///
-    /// A family sheet fills its family's slot; a switchable fixture's own face
-    /// fills its private slot after
-    /// [`crate::engine::level::FIXTURE_SWITCHABLE_MATERIAL_BASE`].
     pub slot: u32,
-    /// Session-unique decode/dedupe key: the catalog PNG path, or the pack's own
+    /// Session-unique decode/dedupe key: the catalog image path, or the pack's own
     /// `pack:<namespace>:<path>` key.
     pub key: String,
     /// Where the sheet came from; decides its GPU lifetime.
@@ -34,15 +25,13 @@ pub struct ResolvedFixtureSheet {
 
 /// Resolves the visible-face sheets of the fixture families a level places.
 ///
-/// Built-in fixtures resolve the PNG their catalog entry names, exactly like an
+/// Built-in fixtures resolve the image their catalog entry names, exactly like an
 /// external decal sheet: the catalog owns the file, this decodes it through the
-/// shared session cache and the standard PNG loader. A `pack:` fixture id uses
+/// shared session cache and the standard image loader. A `pack:` fixture id uses
 /// the pack's own sheet for its family instead, so a level pack can still
 /// restyle a built-in fixture without touching the catalog.
 ///
-/// Shared faces use [`crate::engine::lighting::FixtureKind::index`], with the first
-/// shared light deciding its family sheet. Switched and animated faces use
-/// private slots matching the geometry. A missing sheet draws the white
+/// Each slot follows the fixture ordinal. A missing sheet draws the white
 /// fallback with the fixture's authored emission; a named sheet that cannot be
 /// read or decoded logs the fixture id and falls back in the same way.
 ///
@@ -63,7 +52,7 @@ pub fn resolve_fixture_sheets(
     let mut texture_bytes = materials.decoded_texture_bytes();
     let root = crate::engine::assets::resolve_asset_root();
     // Decode the distinct fixture sheets ahead of the serial pass, exactly like
-    // a level's own materials: each family's sheet is one independent PNG, and
+    // a level's own materials: each family's sheet is one independent image, and
     // a level with many fixtures of one family then pays its decode once.
     if let Some(asset_root) = root.as_deref() {
         let references: Vec<(String, String)> = level
@@ -74,24 +63,10 @@ pub fn resolve_fixture_sheets(
             .collect();
         cache.prefetch_catalog(asset_root, &references);
     }
-    // Resolve shared family sheets and private switched/animated faces at the
-    // exact material indices the geometry emitter assigns them.
-    let mut family_sheets: Vec<Option<ResolvedFixtureSheet>> =
-        vec![None; crate::engine::lighting::FixtureKind::ALL.len()];
-    let mut private_sheets: Vec<ResolvedFixtureSheet> = Vec::new();
+    let mut sheets = Vec::new();
     for (fixture_index, light) in level.ceiling_lights.iter().enumerate() {
         let kind = crate::engine::lighting::fixture_profile(&light.fixture).kind;
-        let private_face = crate::engine::level::fixture_face_uses_private_material(level, light);
-        let slot =
-            crate::engine::level::fixture_face_material_index(fixture_index, private_face, kind);
-        if !private_face
-            && kind != crate::engine::lighting::FixtureKind::BlacklightTube
-            && family_sheets
-                .get(usize::try_from(slot).unwrap_or(usize::MAX))
-                .is_some_and(Option::is_some)
-        {
-            continue;
-        }
+        let slot = crate::engine::level::fixture_face_material_index(fixture_index);
         let source = match resolve_fixture_sheet(
             &light.fixture,
             kind,
@@ -119,22 +94,10 @@ pub fn resolve_fixture_sheets(
             texture_bytes = texture_bytes.saturating_add(sheet.image.rgba.len());
             crate::engine::materials::check_texture_bytes(texture_bytes)?;
         }
-        if private_face || kind == crate::engine::lighting::FixtureKind::BlacklightTube {
-            if let Some(sheet) = source {
-                private_sheets.push(sheet);
-            }
-        } else if source.is_some() {
-            // The shared family sheet: first authored fixture of the family wins.
-            if let Some(existing) =
-                family_sheets.get_mut(usize::try_from(slot).unwrap_or(usize::MAX))
-                && existing.is_none()
-            {
-                *existing = source;
-            }
+        if let Some(sheet) = source {
+            sheets.push(sheet);
         }
     }
-    let mut sheets: Vec<ResolvedFixtureSheet> = family_sheets.into_iter().flatten().collect();
-    sheets.extend(private_sheets);
     Ok(sheets)
 }
 

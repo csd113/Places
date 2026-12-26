@@ -292,12 +292,8 @@ fn exit_contact_gate(prop: PropDef, variant: &str, cue: PoseCue) -> Result<(), S
     let level = exit_level(prop)?;
     let catalog = crate::engine::loader::PropCatalog::load_default();
     let mut assets = crate::engine::props::PropAssets::load_default();
-    let mut scene = crate::engine::render::CharacterScene::spawn_characters(
-        &level,
-        &catalog,
-        &mut assets,
-        &crate::engine::lighting::LevelLighting::default(),
-    );
+    let mut scene =
+        crate::engine::render::CharacterScene::spawn_characters(&level, &catalog, &mut assets);
     let instance_id = format!("review_hollow_metal_exit_{variant}");
     let _updated = scene.update(
         0.0,
@@ -314,21 +310,6 @@ fn exit_contact_gate(prop: PropDef, variant: &str, cue: PoseCue) -> Result<(), S
         }],
     );
     let visual = scene.character(&instance_id).ok_or("posed exit visual")?;
-    let contacts: Vec<_> = visual
-        .contact_subject_bounds(visual.posed_bounds())
-        .collect();
-    assert_eq!(
-        contacts.len(),
-        if variant == "single" { 3 } else { 4 },
-        "only two jambs and actual leaves ground; threshold/hardware do not double-darken the floor"
-    );
-    assert!(
-        contacts.iter().all(|bounds| !(bounds.min[0] < 0.0
-            && bounds.max[0] > 0.0
-            && bounds.min[2] < 0.0
-            && bounds.max[2] > 0.0)),
-        "no broad fake contact beneath the empty aperture"
-    );
     assert!(
         visual.posed_bounds().min[2] < -0.9,
         "visual really follows open leaf beyond closed-frame bounds"

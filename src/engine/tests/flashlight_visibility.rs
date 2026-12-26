@@ -13,6 +13,7 @@ use crate::engine::{
 
 struct Pose {
     revision: u64,
+    appearance: u64,
     local_x: f32,
     transform: Mat4,
 }
@@ -30,7 +31,7 @@ fn describe(pose: &Pose) -> PosedBlocker<'_> {
             max: [4.0; 3],
         },
         model: pose.transform,
-        textures: &[],
+        appearance: pose.appearance,
     }
 }
 
@@ -39,16 +40,17 @@ fn flashlight_batch_preserves_self_exclusion_and_refreshes_after_pose_and_placem
     let mut cache = PosedVisibilityCache::default();
     let mut pose = Pose {
         revision: 1,
+        appearance: 0,
         local_x: 0.0,
         transform: Mat4::IDENTITY,
     };
     let mut check = |current: &Pose, expected: f32| {
         let mut batch = cache.batch(std::iter::once((1, current)), describe);
-        let build = |active: &Pose, _: &[_]| {
+        let build = |active: &Pose| {
             let x = active.local_x;
             let triangle =
                 TransportTriangle::new([x, -1.0, -1.0], [x, 1.0, -1.0], [x, 0.0, 1.0], [0.5; 3])?;
-            TransportScene::new(vec![triangle], Vec::new())
+            TransportScene::new(vec![triangle])
         };
         let from = [-1.0, 0.0, 0.0];
         let to = [1.0, 0.0, 0.0];
@@ -72,7 +74,8 @@ fn flashlight_batch_preserves_self_exclusion_and_refreshes_after_pose_and_placem
     pose.revision = 2;
     pose.local_x = 2.0;
     check(&pose, 1.0);
-    pose.revision = 3;
+    // A material change invalidates coverage without an animation tick.
+    pose.appearance = 1;
     pose.local_x = 0.0;
     check(&pose, 0.0);
 }

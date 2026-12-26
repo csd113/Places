@@ -104,19 +104,27 @@ impl<R: Read + Seek> PackageReader<R> {
     /// # Errors
     /// Returns an error when the input is malformed, out of bounds or unsupported.
     pub fn new(input: R) -> Result<Self, OpenError> {
-        Self::open(input, false).map(|(reader, _)| reader)
+        Self::open(input, None).map(|(reader, _)| reader)
     }
 
     /// Retains the validated index when the caller will verify the complete project.
     pub(crate) fn new_indexed(
         input: R,
     ) -> Result<(Self, Option<project::ProjectPackage>), OpenError> {
-        Self::open(input, true)
+        Self::open(input, Some(project::SourceAdmission::Playable))
+    }
+
+    /// The only opening mode which can accept older member metadata. Keep
+    /// mandatory project validation even for large multi-member archives.
+    pub(super) fn for_source_recovery(
+        input: R,
+    ) -> Result<(Self, Option<project::ProjectPackage>), OpenError> {
+        Self::open(input, Some(project::SourceAdmission::EditorRecovery))
     }
 
     fn open(
         input: R,
-        inspect_project: bool,
+        admission: Option<project::SourceAdmission>,
     ) -> Result<(Self, Option<project::ProjectPackage>), OpenError> {
         let read_trace = std::env::var_os("PLACES_LOAD_TRACE")
             .map(|_| std::sync::Arc::new(read_trace::Counters::default()));
@@ -141,8 +149,12 @@ impl<R: Read + Seek> PackageReader<R> {
             view: None,
             project_ids: None,
         };
-        let project = if inspect_project || directory.requires_project_validation {
-            project::read_index_metadata(&mut opened).map_err(OpenError::NotArchive)?
+        let project = if admission.is_some() || directory.requires_project_validation {
+            project::read_index_for(
+                &mut opened,
+                admission.unwrap_or(project::SourceAdmission::Playable),
+            )
+            .map_err(OpenError::NotArchive)?
         } else {
             None
         };

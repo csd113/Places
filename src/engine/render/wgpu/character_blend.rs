@@ -104,9 +104,7 @@ fn batch_binding(ctx: &CharacterUploadContext<'_>, environments: &wgpu::Buffer) 
         ctx.device,
         &layout(ctx.device),
         environments,
-        ctx.lightmaps,
-        ctx.cache.sampler(SamplerPolicy::ClampLinear),
-        ctx.probe_fallback,
+        [ctx.probe_fallback; 2],
         ctx.planar_fallback,
         ctx.cache.sampler(SamplerPolicy::ClampLinear),
         ctx.caustics,
@@ -560,7 +558,6 @@ impl WgpuCharacters {
         serde_json::json!({
             "blend_copied_bytes": self.blend_batches.iter().fold(0u64, |sum, batch| sum.saturating_add(batch.copied_bytes)),
             "blend_environment_uploads": self.blend_batches.iter().fold(0u64, |sum, batch| sum.saturating_add(batch.environment_uploads)),
-            "uv_receiver_samples": self.characters.iter().fold(0usize, |sum, actor| sum.saturating_add(actor.uv_receiver.samples())),
         })
     }
 
@@ -603,14 +600,13 @@ pub(in crate::engine::render::wgpu) fn shader_source() -> Option<String> {
         super::super::diagnostics::world_shader_source(super::super::world::WORLD_SHADER_SRC);
     #[cfg(not(feature = "visual-diagnostics"))]
     let shared: std::borrow::Cow<'static, str> = super::super::world::WORLD_SHADER_SRC.into();
-    let ordinary = super::super::world::without_posed_shading(shared);
-    let compact = without_opaque_accessibility(ordinary.as_ref())?;
+    let compact = without_opaque_accessibility(shared.as_ref())?;
     let base = compact.as_str();
     for marker in [
         "var<uniform> environment: Environment;",
         "    @location(12) @interpolate(flat) water_node_hint: u32,",
         "fn vs_main(vertex: WorldVertex, @builtin(vertex_index) vertex_index: u32) -> VsOut { return world_vertex(vertex, vertex_index); }",
-        "mix(material.emission_color, in.color.rgb, material.emission_vertex)",
+        "let color = material.emission_color *",
         "fn fs_main(",
         "fn fs_main_raw(",
         "fn fs_emission_blend(",
@@ -629,8 +625,8 @@ pub(in crate::engine::render::wgpu) fn shader_source() -> Option<String> {
     source = source.replace("    @location(12) @interpolate(flat) water_node_hint: u32,", "    @location(12) @interpolate(flat) water_node_hint: u32,\n    @location(13) @interpolate(flat) blend_actor: u32,\n    @location(14) blend_emission: vec3<f32>,");
     source = source.replace("fn vs_main(vertex: WorldVertex, @builtin(vertex_index) vertex_index: u32) -> VsOut { return world_vertex(vertex, vertex_index); }", "fn vs_main(vertex: WorldVertex, @builtin(vertex_index) vertex_index: u32, @location(11) actor: u32, @location(12) emission: vec3<f32>) -> VsOut { blend_actor = actor; var out = world_vertex(vertex, vertex_index); out.blend_actor = actor; out.blend_emission = emission; return out; }");
     source = source.replace(
-        "mix(material.emission_color, in.color.rgb, material.emission_vertex)",
-        "mix(in.blend_emission, in.color.rgb, material.emission_vertex)",
+        "let color = material.emission_color *",
+        "let color = in.blend_emission *",
     );
     for name in [
         "fs_main",

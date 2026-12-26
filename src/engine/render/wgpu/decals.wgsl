@@ -18,7 +18,7 @@ struct Camera {
     // World-space eye for fog and realtime lighting; CameraUniform prefix.
     position: vec3<f32>,
     // Explicit tail padding so the struct starts with 80 bytes, 16-byte aligned.
-    _padding: f32,
+    view_mode: f32,
     // World-space capture half-space; zero for ordinary/probe/UI views.
     clip_plane: vec4<f32>,
     storm: Storm,
@@ -46,11 +46,8 @@ struct WorldVertex {
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) color: vec4<f32>,
-    @location(6) lightmap_uv: vec2<f32>,
-    @location(7) lightmap_page: f32,
     @location(4) tangent: vec3<f32>,
     @location(5) handedness: f32,
-    @location(9) caustics_albedo: vec3<f32>,
 };
 
 struct VsOut {
@@ -59,7 +56,6 @@ struct VsOut {
     @location(1) color: vec4<f32>,
     @location(2) world_position: vec3<f32>,
     @location(3) world_normal: vec3<f32>,
-    @location(4) caustics_albedo: vec3<f32>,
 };
 
 @vertex
@@ -71,14 +67,26 @@ fn vs_main(vertex: WorldVertex) -> VsOut {
     out.color = vertex.color;
     out.world_position = vertex.position;
     out.world_normal = vertex.normal;
-    out.caustics_albedo = vertex.caustics_albedo;
     return out;
 }
 
+fn excluded_root() -> u32 { return 0u; }
+fn direct_optics() -> vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+
 fn decal_light(in: VsOut) -> vec3<f32> {
-    return prepared_decal_light(
-        in.world_position, in.world_normal, in.color.rgb, in.caustics_albedo, camera.position,
-    );
+    let dy = dpdy(in.world_position);
+    let dx = dpdx(in.world_position);
+    let view = normalize(camera.position - in.world_position);
+    var normal = select(in.world_normal, cross(dy, dx), dot(in.world_normal, in.world_normal) < 1e-10);
+    normal /= max(length(normal), 1e-6);
+    if dot(normal, view) < 0.0 { normal = -normal; }
+    if camera.view_mode < 0.0 {
+        return in.color.rgb * inspection_light(normal,view);
+    }
+    let direct = direct_lighting(in.world_position, normal, normal, view);
+    let indirect = indirect_lighting(in.world_position,normal,normal);
+    let focused = caustic_modulation(in.world_position, direct.water, dx.xz*0.45, dy.xz*0.45, direct.focused);
+    return in.color.rgb * max(vec3<f32>(0.0),direct.diffuse + indirect.energy + focused);
 }
 
 // The IEC 61966-2-1 transfer functions, the same two `world.wgsl` carries.

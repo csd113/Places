@@ -7,9 +7,14 @@ use crate::engine::materials::{AlphaMode, MaterialAlpha, MaterialEmission, Mater
 
 #[test]
 fn blend_batch_preserves_each_emission_and_refuses_incompatible_bindings() -> Result<(), String> {
+    let shader = super::shader_source().ok_or("missing compatible BLEND shader")?;
     assert!(
-        super::shader_source().is_some(),
-        "the current production shader must enable compatible BLEND batching"
+        shader.contains("in.blend_emission"),
+        "read each primitive's radiance"
+    );
+    assert!(
+        !shader.contains("material.emission_color"),
+        "the first actor's uniform must not colour other emitters"
     );
     let primitive = PropSubmesh {
         double_sided: false,

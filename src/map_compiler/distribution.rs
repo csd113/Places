@@ -11,10 +11,7 @@ use crate::engine::project::ProjectFolder;
 use super::project::SourceSnapshot;
 use super::project_spool::ProjectSpool;
 use super::publication::ProjectInputs;
-use super::{
-    AssetInputs, BuildReport, BuildRequest, LightingBakeBackend, ProjectMemberLighting,
-    full_bake_backend_key, progress,
-};
+use super::{AssetInputs, BuildReport, BuildRequest, progress};
 
 pub(super) fn operation_report(request: &BuildRequest) -> BuildReport {
     BuildReport {
@@ -22,15 +19,12 @@ pub(super) fn operation_report(request: &BuildRequest) -> BuildReport {
         out: request.out.display().to_string(),
         rebuilt: true,
         reuse_reason: String::new(),
-        variants: Vec::new(),
         bytes: 0,
         millis: 0.0,
         warnings: Vec::new(),
         fingerprint: String::new(),
-        variant_stats: Vec::new(),
         phases: Vec::new(),
         cache_decisions: Vec::new(),
-        project_full_lighting: Vec::new(),
     }
 }
 
@@ -57,8 +51,6 @@ fn export_inner(
     expected_index: Option<&str>,
 ) -> Result<BuildReport, String> {
     let started = std::time::Instant::now();
-    let backend = super::select_bake_backend(request)?;
-    let full_bake_backend = full_bake_backend_key(request, backend);
     let assets = AssetInputs::read(crate::engine::paths::assets()?)?;
     let _asset_scope = assets.scope();
     progress::stage("validating complete project sources");
@@ -67,32 +59,17 @@ fn export_inner(
         .project()
         .ok_or("Expected captured project sources")?;
     let folder = &inputs.folder;
-    check_destination(&request.out, &folder.manifest().id, expected_index)?;
+    let reusable = check_destination(&request.out, &folder.manifest().id, expected_index)?;
     publication_guard.check()?;
     let check_publication = || publication_guard.check_assets(&assets);
-    if !request.force
-        && request.out.exists()
-        && project_is_current(request, inputs, &members, &assets, full_bake_backend)?
-    {
+    if !request.force && reusable && project_is_current(request, inputs, &members, &assets)? {
         check_publication()?;
-        return current_project_report(
-            request,
-            folder,
-            started,
-            expected_index,
-            full_bake_backend.is_some(),
-        );
+        return current_project_report(request, started, expected_index);
     }
     let staging = archive::OwnedStaging::reserve(&request.out)?;
     let result = (|| {
-        let (index, blobs, report) = stage_members(
-            request,
-            inputs,
-            &mut members,
-            &assets,
-            &staging,
-            full_bake_backend,
-        )?;
+        let (index, blobs, report) =
+            stage_members(request, inputs, &mut members, &assets, &staging, reusable)?;
         let publication = progress::BuildScope::start(&request.source, Some("project export"));
         progress::stage("checking source snapshot and publishing project");
         staging.with_path(|root| {
@@ -111,7 +88,7 @@ fn stage_members(
     members: &mut CapturedMembers,
     assets: &AssetInputs,
     staging: &archive::OwnedStaging,
-    full_bake_backend: Option<&str>,
+    reusable: bool,
 ) -> Result<(project::ProjectPackage, ProjectSpool, BuildReport), String> {
     let folder = &inputs.folder;
     let mut blobs = ProjectSpool::new_owned(staging)?;
@@ -119,16 +96,12 @@ fn stage_members(
     let mut last_report = None;
     let mut warnings = Vec::new();
     let mut cache_decisions = Vec::new();
-    let mut project_full_lighting = Vec::new();
     for level in &folder.manifest().levels {
         progress::check_cancelled()?;
         #[cfg(unix)]
         staging.check()?;
         let snapshot = inputs.member(Some(&level.id), members)?;
-        if !request.force
-            && request.out.exists()
-            && member_current(request, snapshot.clone(), assets, full_bake_backend)
-        {
+        if !request.force && reusable && member_current(request, snapshot.clone(), assets) {
             #[cfg(unix)]
             staging.check()?;
             index
@@ -136,9 +109,8 @@ fn stage_members(
                 .push(spool_current(request, &level.id, &mut blobs)?);
             cache_decisions.push(package_cache_hit(
                 &level.id,
-                "Verified current member compressed records reused; no seed/recompression or bake",
+                "Verified current compressed member records reused",
             ));
-            project_full_lighting.extend(full_bake_backend.map(|_| reused_lighting(&level.id)));
             last_report = Some(operation_report(request));
             continue;
         }
@@ -157,35 +129,18 @@ fn stage_members(
                 &level.id,
                 "Verified current Final Build sibling reused",
             ));
-            project_full_lighting.extend(full_bake_backend.map(|_| reused_lighting(&level.id)));
-            let mut report = operation_report(request);
-            report.variants = request
-                .variants
-                .iter()
-                .map(|quality| quality.name().into())
-                .collect();
-            last_report = Some(report);
+            last_report = Some(operation_report(request));
             continue;
         }
         let built = staging.with_path(|root| {
             let output = root.join(format!("{}.placesmap", level.id));
-            build_staged(request, &output, snapshot, staging, assets)
+            build_staged(request, &output, snapshot, staging, assets, reusable)
         })?;
         warnings.extend(built.warnings.iter().cloned());
         cache_decisions.extend(built.cache_decisions.iter().cloned().map(|mut decision| {
             decision.stage = format!("{}/{}", level.id, decision.stage);
             decision
         }));
-        if let Some(backend) = built.full_bake_backend() {
-            let stats = built.full_bake_stats();
-            project_full_lighting.push(ProjectMemberLighting {
-                level: level.id.clone(),
-                backend,
-                transport: stats.and_then(|variant| variant.rtx_bake.clone()),
-                reflection_prefilter: stats
-                    .map_or_default(|variant| variant.reflection_prefilter.clone()),
-            });
-        }
         last_report = Some(built);
         #[cfg(unix)]
         staging.check()?;
@@ -196,17 +151,7 @@ fn stage_members(
     let mut report = last_report.ok_or("Project has no levels")?;
     report.warnings = warnings;
     report.cache_decisions = cache_decisions;
-    report.project_full_lighting = project_full_lighting;
     Ok((index, blobs, report))
-}
-
-fn reused_lighting(id: &str) -> ProjectMemberLighting {
-    ProjectMemberLighting {
-        level: id.to_owned(),
-        backend: LightingBakeBackend::Reused,
-        transport: None,
-        reflection_prefilter: Vec::new(),
-    }
 }
 
 fn capture_export(
@@ -220,10 +165,8 @@ fn capture_export(
 
 fn current_project_report(
     request: &BuildRequest,
-    folder: &ProjectFolder,
     started: std::time::Instant,
     expected_index: Option<&str>,
-    full: bool,
 ) -> Result<BuildReport, String> {
     let mut report = operation_report(request);
     report.fingerprint = expected_index.unwrap_or_default().into();
@@ -234,14 +177,6 @@ fn current_project_report(
         .map_err(|error| error.to_string())?
         .len();
     report.millis = started.elapsed().as_secs_f64() * 1_000.0_f64;
-    if full {
-        report.project_full_lighting = folder
-            .manifest()
-            .levels
-            .iter()
-            .map(|level| reused_lighting(&level.id))
-            .collect();
-    }
     Ok(report)
 }
 
@@ -303,7 +238,7 @@ fn spool_current(
     let mut reader = super::open_package(&request.out)?;
     project::select(&mut reader, Some(id))?;
     let manifest = super::read_manifest(&mut reader)?;
-    super::check_cached_lighting(&mut reader, &manifest)?;
+    crate::engine::package::world::prepared::inspect(&mut reader, &manifest)?;
     spool_records(&mut reader, id, blobs)
 }
 
@@ -323,36 +258,14 @@ fn spool_records(
     })
 }
 
-fn member_current(
-    request: &BuildRequest,
-    snapshot: SourceSnapshot,
-    assets: &AssetInputs,
-    full_bake_backend: Option<&str>,
-) -> bool {
+fn member_current(request: &BuildRequest, snapshot: SourceSnapshot, assets: &AssetInputs) -> bool {
     let id = snapshot.level.id.clone();
-    super::verification::verify_snapshot(
-        &request.source,
-        &request.out,
-        assets,
-        request.capture_probes,
-        snapshot,
-    )
-    .is_ok_and(|report| report.current)
-        && crate::engine::package::world::inspect_level(&request.out, &id).is_ok_and(|manifest| {
-            if (request.compact || full_bake_backend.is_some())
-                && !super::read_build_inputs(&request.out, &manifest).is_ok_and(|inputs| {
-                    (!request.compact || inputs.compact)
-                        && inputs.full_bake_backend.as_deref() == full_bake_backend
-                })
-            {
-                return false;
-            }
-            manifest
-                .variants
-                .iter()
-                .map(|variant| variant.lightmap_quality.as_str())
-                .eq(request.variants.iter().map(|quality| quality.name()))
-        })
+    super::verification::verify_snapshot(&request.source, &request.out, assets, snapshot)
+        .is_ok_and(|report| report.current)
+        && (!request.compact
+            || crate::engine::package::world::inspect_level(&request.out, &id)
+                .and_then(|manifest| super::read_build_inputs(&request.out, &manifest))
+                .is_ok_and(|inputs| inputs.compact))
 }
 
 fn project_is_current(
@@ -360,7 +273,6 @@ fn project_is_current(
     inputs: &ProjectInputs,
     members: &CapturedMembers,
     assets: &AssetInputs,
-    full_bake_backend: Option<&str>,
 ) -> Result<bool, String> {
     let mut reader = super::open_package(&request.out)?;
     let Some(index) = project::read_index_metadata(&mut reader)? else {
@@ -396,7 +308,7 @@ fn project_is_current(
             level.clone().into_level(bytes, &inputs.files)?,
             bytes,
         )?;
-        if !member_current(request, snapshot, assets, full_bake_backend) {
+        if !member_current(request, snapshot, assets) {
             return Ok(false);
         }
     }
@@ -447,12 +359,13 @@ fn build_staged(
     snapshot: SourceSnapshot,
     staging: &archive::OwnedStaging,
     assets: &AssetInputs,
+    reusable: bool,
 ) -> Result<BuildReport, String> {
     let level = snapshot.level.id.clone();
     let mut selected = request.clone();
     selected.project_level = Some(level.clone());
     selected.out = out.into();
-    let rejected = if request.force {
+    let rejected = if request.force || !reusable {
         None
     } else {
         super::project_cache::seed(&request.out, &level, out).err()
@@ -471,34 +384,41 @@ fn build_staged(
     Ok(report)
 }
 
+/// An existing package is eligible for reuse only when every member
+/// supports ordinary runtime admission. Older editable projects can be
+/// replaced after identity and integrity checks, but never seed a build.
 fn check_destination(
     output: &std::path::Path,
     id: &str,
     expected_index: Option<&str>,
-) -> Result<(), String> {
-    if let Some(expected) = expected_index {
-        let (index, actual) = project::editor_package_index(output)
-            .map_err(|error| format!("Cannot update the opened package: {error}"))?;
-        if expected != actual || index.project.id != id {
-            return Err("The opened package changed outside the editor; original retained. Reopen it before updating.".into());
-        }
-        return Ok(());
-    }
+) -> Result<bool, String> {
     if output.extension().is_none_or(|e| e != "placesmap") {
         return Err("Project export requires a .placesmap output".into());
     }
-    if output.symlink_metadata().is_ok() {
-        let metadata = output.symlink_metadata().map_err(|e| e.to_string())?;
-        if !metadata.is_file() || metadata.file_type().is_symlink() {
-            return Err("Export refuses nonregular/symlink output".into());
+    match output.symlink_metadata() {
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {}
+        Ok(_) => return Err("Export refuses nonregular/symlink output".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && expected_index.is_none() => {
+            return Ok(false);
         }
-        let previous = project::inspect(output)?
-            .ok_or("Export would overwrite an ordinary map; choose another filename")?;
-        if previous.project.id != id {
-            return Err("Export would overwrite another project; choose another filename".into());
-        }
+        Err(error) => return Err(format!("Cannot check project export target: {error}")),
     }
-    Ok(())
+    let current = project::inspect(output);
+    if matches!(current, Ok(None)) {
+        return Err("Export would overwrite an ordinary map, choose another filename".into());
+    }
+    if expected_index.is_some() || current.is_err() {
+        let (index, actual) = project::editor_package_index(output, &progress::check_cancelled)
+            .map_err(|error| format!("Cannot update the opened package: {error}"))?;
+        if expected_index.is_some_and(|expected| expected != actual) || index.project.id != id {
+            return Err("The opened package changed outside the editor. Original retained. Reopen it before updating.".into());
+        }
+        return Ok(current.is_ok());
+    }
+    if current?.is_none_or(|previous| previous.project.id != id) {
+        return Err("Export would overwrite another project, choose another filename".into());
+    }
+    Ok(true)
 }
 
 pub(super) fn package_entries(
@@ -562,7 +482,6 @@ fn publish(
     report.out = request.out.display().to_string();
     report.bytes = fs::metadata(&request.out).map_err(|e| e.to_string())?.len();
     report.fingerprint = fingerprint;
-    report.variant_stats.clear();
     report.phases.clear();
     report.rebuilt = true;
     report.millis = started.elapsed().as_secs_f64() * 1_000.0_f64;

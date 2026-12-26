@@ -1,14 +1,9 @@
 //! One bounded CPU worker that decodes compiled map packages; SDL and GPU
 //! installation remain owned by the frame loop.
 //!
-//! The player performs no static preparation. A request names a package and a
-//! lightmap quality; the worker resolves the level's texture *pixels* through
-//! the installed content bundle and decodes the package's prepared records
-//! (geometry, prop batches, baked lighting, lightmap atlas, collision, probe
-//! captures) concurrently, then hands the frame loop a world it can install.
-//! Geometry emission, the lighting bake, chart planning, atlas filling, probe
-//! capture and static collision derivation all happen offline in
-//! `places-map-compiler`.
+//! Texture and material resolution can overlap decoding the single world.
+//! Collision and navigation are prepared by the map compiler. The worker
+//! builds the ray acceleration structure from validated geometry at load.
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, mpsc};
@@ -16,9 +11,8 @@ use std::thread::JoinHandle;
 
 use crate::engine::loader::{LevelEntry, LevelManager, LevelSourceType, LoadedLevel};
 use crate::engine::package::collision::CompiledCollision;
-use crate::engine::package::world::{PackageRevision, ProbeCaptures};
+use crate::engine::package::world::PackageRevision;
 use crate::engine::props::PropAssets;
-use crate::engine::quality::LightmapQuality;
 use crate::engine::render::{CharacterScene, LevelBuild};
 use crate::game::CollisionWorld;
 
@@ -32,22 +26,18 @@ mod package_preparation;
 
 /// Where one preparation stands, for the loading screen and the load trace.
 ///
-/// `Reading` spans the level's own assets *and* its compiled variant: the two
-/// come from different files and caches and are read concurrently, so the
-/// variant's read/decode overlaps the material and texture resolution. The
-/// `Geometry` boundary is published once both halves are done, before the
-/// records are assembled into an installable world.
+/// Reading overlaps geometry decoding with resolution of material images.
+/// Geometry marks the join point before installation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Phase {
     Queued = 0,
     Reading = 1,
     Geometry = 2,
-    Lightmaps = 3,
-    Collision = 4,
-    Characters = 5,
-    Visibility = 6,
-    Ready = 7,
+    Collision = 3,
+    Characters = 4,
+    Visibility = 5,
+    Ready = 6,
 }
 impl Phase {
     const fn as_byte(self) -> u8 {
@@ -55,11 +45,10 @@ impl Phase {
             Self::Queued => 0,
             Self::Reading => 1,
             Self::Geometry => 2,
-            Self::Lightmaps => 3,
-            Self::Collision => 4,
-            Self::Characters => 5,
-            Self::Visibility => 6,
-            Self::Ready => 7,
+            Self::Collision => 3,
+            Self::Characters => 4,
+            Self::Visibility => 5,
+            Self::Ready => 6,
         }
     }
 
@@ -67,11 +56,10 @@ impl Phase {
         match value {
             1 => Self::Reading,
             2 => Self::Geometry,
-            3 => Self::Lightmaps,
-            4 => Self::Collision,
-            5 => Self::Characters,
-            6 => Self::Visibility,
-            7 => Self::Ready,
+            3 => Self::Collision,
+            4 => Self::Characters,
+            5 => Self::Visibility,
+            6 => Self::Ready,
             _ => Self::Queued,
         }
     }
@@ -123,9 +111,7 @@ pub enum Source {
     /// One discovered package, with the content identity captured when this
     /// request value was created.
     Entry(LevelEntry, SourceIdentity),
-    /// A world whose definition and materials must be reused (graphics-only
-    /// changes, e.g. a lightmap quality switch). The package is re-read from
-    /// its recorded location.
+    /// The resident definition and materials for a change in texture budget.
     Retained(Box<LoadedLevel>, SourceIdentity),
 }
 impl Source {
@@ -201,10 +187,9 @@ impl Source {
     }
 }
 
-/// One decoded package variant plus the level it belongs to.
+/// A package, member identity and current gameplay inputs.
 pub struct Request {
     pub source: Source,
-    pub lightmaps: LightmapQuality,
     pub cargo: super::elevator_cargo::Visit,
     /// Pins a session-owned package while any worker may open it.
     pub(super) temporary_archive: Option<Arc<crate::engine::package::archive::SessionArchive>>,
@@ -253,20 +238,13 @@ impl PreparedLease {
             .build
             .batches
             .iter()
-            .chain(
-                self.records
-                    .build
-                    .static_light_off
-                    .iter()
-                    .flat_map(|state| &state.batches),
-            )
             .flat_map(|batch| &batch.textures)
         {
             if unique.insert(Arc::as_ptr(image)) {
                 bytes = bytes.saturating_add(image.rgba.capacity());
             }
         }
-        serde_json::json!({"material_fixture_bytes":loaded_bytes,"material_fixture_prop_unique_bytes":bytes,"unique_images":unique.len(),"additional_bytes_beyond_loaded_materials":bytes.saturating_sub(loaded_bytes),"scope":"Unique source RGBA allocations across the loaded material table, fixture sheets and both prop banks. Model caches/other owners may share these same images; do not add their image counters again. GPU fitted mip chains are separate."})
+        serde_json::json!({"material_fixture_bytes":loaded_bytes,"material_fixture_prop_unique_bytes":bytes,"unique_images":unique.len(),"additional_bytes_beyond_loaded_materials":bytes.saturating_sub(loaded_bytes),"scope":"Unique source RGBA allocations across the loaded material table, fixture sheets and the prop batches. Model caches/other owners may share these same images; do not add their image counters again. GPU fitted mip chains are separate."})
     }
 
     pub fn memory_breakdown(&self) -> serde_json::Value {
@@ -304,8 +282,6 @@ pub struct PreparedWorld {
     pub physical: Option<super::item_runtime::PreparedItems>,
     pub characters: CharacterScene,
     pub assets: PropAssets,
-    pub lightmaps: LightmapQuality,
-    pub probes: ProbeCaptures,
     pub lease: PreparedLease,
 }
 
@@ -575,23 +551,22 @@ impl<I, O> Drop for Worker<I, O> {
     }
 }
 
-/// One file revision and quality whose prepared records were decoded together.
+/// The snapshot against which all prepared records were decoded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PackageKey {
     revision: PackageRevision,
-    quality: LightmapQuality,
 }
 
 impl PackageKey {
-    fn for_entry(entry: &LevelEntry, quality: LightmapQuality) -> Result<Self, String> {
+    fn for_entry(entry: &LevelEntry) -> Result<Self, String> {
         let (revision, _) = PackageRevision::inspect_entry(entry)?;
-        Ok(Self { revision, quality })
+        Ok(Self { revision })
     }
 
     fn check_loaded(&self, loaded: &LoadedLevel) -> Result<(), String> {
         if loaded.package_identity.as_deref() != Some(self.revision.manifest_sha256()) {
             return Err(
-                "Map package changed since its level was read; reload the map before changing lighting"
+                "Map package changed since its level was read; reload the map before changing settings"
                     .to_string(),
             );
         }
@@ -599,48 +574,22 @@ impl PackageKey {
     }
 }
 
-/// One decoded package variant retained by the worker cache.
+/// One decoded world retained by the worker cache.
 struct PreparedRecords {
     build: Arc<LevelBuild>,
     collision: CompiledCollision,
     /// Validated immutable navigation and region statistics, shared by installs.
     navigation: crate::engine::nav::NavMesh,
-    probes: ProbeCaptures,
 }
 
 impl PreparedRecords {
     fn retained_bytes(&self) -> usize {
-        let probe_bytes = [&self.probes.medium, &self.probes.full]
-            .into_iter()
-            .flatten()
-            .map(|capture| {
-                let bytes = std::mem::size_of::<crate::engine::package::world::ProbeCapture>()
-                    .saturating_add(std::mem::size_of::<usize>().saturating_mul(2))
-                    .saturating_add(allocation_bytes(&capture.points))
-                    .saturating_add(allocation_bytes(&capture.chains));
-                capture.chains.iter().fold(bytes, |sum, chain| {
-                    chain.iter().fold(
-                        sum.saturating_add(allocation_bytes(chain)),
-                        |chain_bytes, faces| {
-                            faces.iter().fold(chain_bytes, |face_bytes, face| {
-                                face_bytes.saturating_add(allocation_bytes(face))
-                            })
-                        },
-                    )
-                })
-            })
-            .fold(0_usize, usize::saturating_add);
         std::mem::size_of::<Self>()
             .saturating_add(std::mem::size_of::<usize>().saturating_mul(2))
             .saturating_add(self.build.retained_bytes())
             .saturating_add(self.collision.retained_heap_bytes())
             .saturating_add(self.navigation.retained_heap_bytes())
-            .saturating_add(probe_bytes)
     }
-}
-
-const fn allocation_bytes<T>(values: &Vec<T>) -> usize {
-    values.capacity().saturating_mul(std::mem::size_of::<T>())
 }
 
 /// Small worker-owned LRU. Eviction releases only the cache's Arc; a displayed
@@ -769,7 +718,9 @@ fn reusable_records(
         .retain(|(previous, _, _)| previous.revision.allows_reuse(&key.revision));
     builds.get(key).or_else(|| {
         identities.iter().find_map(|(previous, records)| {
-            (previous.quality == key.quality && previous.revision.allows_reuse(&key.revision))
+            previous
+                .revision
+                .allows_reuse(&key.revision)
                 .then(|| records.upgrade())
                 .flatten()
         })
@@ -777,9 +728,9 @@ fn reusable_records(
 }
 
 /// Propagates a worker-panic join failure as an ordinary preparation error.
-fn joined_variant(
-    joined: std::thread::Result<Result<crate::engine::package::world::LoadedVariant, String>>,
-) -> Result<crate::engine::package::world::LoadedVariant, String> {
+fn joined_world(
+    joined: std::thread::Result<Result<crate::engine::package::world::LoadedWorld, String>>,
+) -> Result<crate::engine::package::world::LoadedWorld, String> {
     joined.map_err(|payload| {
         format!(
             "level preparation worker panicked: {}",
@@ -819,11 +770,11 @@ fn prepare_world(
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    // An installable entry's variant cache key is known before the read, so a
-    // repeated load can skip the compiled-variant read entirely.
+    // An installable entry's world cache key is known before the read, so a
+    // repeated load can skip the compiled-world read entirely.
     let mut planned: Option<(PackageKey, Option<Arc<PreparedRecords>>)> = None;
-    // The variant records, already read while the level's own assets resolved.
-    let mut prefetched_variant: Option<crate::engine::package::world::LoadedVariant> = None;
+    // The world records, already read while the level's own assets resolved.
+    let mut prefetched_world: Option<crate::engine::package::world::LoadedWorld> = None;
     let prepare_physical = matches!(&request.source, Source::Entry(_, _));
     let mut installation = None;
     let mut loaded = match request.source {
@@ -842,34 +793,33 @@ fn prepare_world(
             }
             let original = std::mem::replace(&mut entry.path, canonical.clone());
             installation = Some((original, canonical));
-            let key = PackageKey::for_entry(&entry, request.lightmaps)?;
+            let key = PackageKey::for_entry(&entry)?;
             identity.check_revision(&key.revision)?;
             let reusable = reusable_records(&key, builds, identities);
             // Validate semantics/catalog/dependencies once per request. Both
-            // consumers use this snapshot; the variant reader still checks its
+            // consumers use this snapshot; the world reader still checks its
             // freshly opened archive's manifest and every payload hash.
             let inputs = key.revision.open_for_play(&entry.path, &entry.id)?;
             let pixels = if reusable.is_some() {
                 manager.resolve_opened_level(&entry, &inputs)?
             } else {
-                ensure_variant_supported(&entry, &inputs.opened().manifest, key.quality)?;
-                // The level's texture pixels and the compiled variant come from
+                // The level's texture pixels and the compiled world come from
                 // different files and caches, so read them concurrently: a load
                 // pays the longer half instead of their sum. Phase::Reading
                 // spans both halves; the Geometry boundary follows the join.
-                let (resolution, variant) = std::thread::scope(|scope| {
+                let (resolution, world) = std::thread::scope(|scope| {
                     let budget = crate::engine::resources::current();
                     let reader = scope.spawn(|| {
-                        let _variant_scope = crate::engine::resources::enter(budget);
-                        inputs.load_variant(&entry.path, key.quality, assets)
+                        let _world_scope = crate::engine::resources::enter(budget);
+                        inputs.load_world(&entry.path, assets)
                     });
                     let pixels = manager.resolve_opened_level(&entry, &inputs);
                     (pixels, reader.join())
                 });
-                // A failed level keeps its own error; the variant read reports
+                // A failed level keeps its own error; the world read reports
                 // only when the level itself was readable.
                 let resolved = resolution?;
-                prefetched_variant = Some(joined_variant(variant)?);
+                prefetched_world = Some(joined_world(world)?);
                 resolved
             };
             let loaded = pixels.assemble(entry, inputs.into_opened())?;
@@ -878,12 +828,6 @@ fn prepare_world(
         }
         Source::Retained(loaded, _) => *loaded,
     };
-    if loaded.level.requires_full_lighting && request.lightmaps != LightmapQuality::Full {
-        return Err(format!(
-            "{} requires Full lighting for its authored circuits. Choose Lightmaps: Full and open the map again.",
-            loaded.level.name
-        ));
-    }
     // The injected delay runs on both sides of the read so a test script can
     // coordinate an in-place package edit *after* the worker has read the
     // original bytes; that is the in-flight content-change race the request
@@ -903,7 +847,7 @@ fn prepare_world(
     let (key, reusable) = if let Some(planned_build) = planned {
         planned_build
     } else {
-        let key = PackageKey::for_entry(&loaded.entry, request.lightmaps)?;
+        let key = PackageKey::for_entry(&loaded.entry)?;
         let reusable = reusable_records(&key, builds, identities);
         (key, reusable)
     };
@@ -911,13 +855,12 @@ fn prepare_world(
     // manifest, including retained worlds used for graphics-only changes.
     key.check_loaded(&loaded)?;
     crate::engine::logging::info(format_args!(
-        "[loading] package identity level={} variant={} sha256={} source={}",
+        "[loading] package identity level={} sha256={} source={}",
         loaded.level.id,
-        request.lightmaps.name(),
         key.revision.manifest_sha256(),
         loaded.entry.path.display()
     ));
-    // Variant decoding synchronizes model ownership on cache misses. Hits also
+    // World decoding synchronizes model ownership on cache misses. Hits also
     // release unrelated models and retain only this request's dependency hashes.
     if reusable.is_some() {
         let (current, requested_manifest) = PackageRevision::inspect_entry(&loaded.entry)?;
@@ -929,44 +872,30 @@ fn prepare_world(
     let cache_hit = reusable.is_some();
     let records = if let Some(records) = reusable {
         crate::engine::logging::info(format_args!(
-            "[loading] compiled-cache hit level={} variant={}",
+            "[loading] compiled-cache hit level={}",
             loaded.level.id,
-            request.lightmaps.name()
         ));
         records
     } else {
         crate::engine::logging::info(format_args!(
-            "[loading] compiled-cache miss level={} variant={}",
+            "[loading] compiled-cache miss level={}",
             loaded.level.id,
-            request.lightmaps.name()
         ));
-        let variant = match prefetched_variant {
-            Some(variant) => variant,
-            None => load_entry_variant(&loaded.entry, &key, assets)?,
+        let world = match prefetched_world {
+            Some(world) => world,
+            None => load_entry_world(&loaded.entry, &key, assets)?,
         };
-        if !request.lightmaps.is_off() {
-            crate::engine::package::world::validate_probe_captures(
-                &variant.mesh,
-                &loaded.materials,
-                &variant.probes,
-            )?;
-        }
         let build = Arc::new(LevelBuild {
-            static_light_off: variant.static_light_off,
-            mesh: Arc::new(variant.mesh),
-            batches: variant.props,
-            lighting: variant.lighting,
+            mesh: Arc::new(world.mesh),
+            batches: world.props,
+            placement: crate::engine::lighting::FixturePlacement::new(&loaded.level),
             timings: crate::engine::render::BuildTimings::default(),
-            lightmaps: variant.lightmaps,
-            probes: variant.irradiance,
-            lightmap_millis: 0.0,
         });
         let records = Arc::new(PreparedRecords {
             build,
-            collision: variant.collision,
-            navigation: crate::engine::nav::NavMesh::from_record(variant.navigation)
+            collision: world.collision,
+            navigation: crate::engine::nav::NavMesh::from_record(world.navigation)
                 .map_err(|error| format!("navigation record: {error}"))?,
-            probes: variant.probes,
         });
         if control.cancelled.load(Ordering::Relaxed) {
             return Ok(None);
@@ -1015,13 +944,8 @@ fn prepare_world(
             assets,
         )?;
     }
-    let characters = CharacterScene::spawn_characters_with_field(
-        &loaded.level,
-        loaded.catalog.as_ref(),
-        assets,
-        &records.build.lighting,
-        records.build.probes.as_deref(),
-    );
+    let characters =
+        CharacterScene::spawn_characters(&loaded.level, loaded.catalog.as_ref(), assets);
     crate::game::zombie_horde::validate_character_capacity(
         &loaded.level,
         characters.characters().len(),
@@ -1044,12 +968,10 @@ fn prepare_world(
         return Ok(None);
     }
     let mut timer = crate::engine::perf::loading::StageTimer::new("prepare");
-    let transport = crate::engine::render::prepare_runtime_transport(&loaded, &records.build);
-    timer.step("runtime-visibility");
     let geometry = crate::engine::render::PreparedGeometry::new(&loaded, &records.build, false)?;
+    let transport = Some(Arc::clone(&geometry.transport));
     timer.step("world-pack-occlusion");
-    let caustics =
-        crate::engine::render::PreparedCaustics::prepare(&loaded.level, &records.build.lighting);
+    let caustics = crate::engine::render::PreparedCaustics::prepare(&loaded.level);
     timer.step("caustics");
     crate::engine::resources::checkpoint()?;
     let _ready_admission = crate::engine::resources::allocation(0)?;
@@ -1078,8 +1000,6 @@ fn prepare_world(
         physical,
         characters,
         assets: assets.clone(),
-        lightmaps: request.lightmaps,
-        probes: records.probes.clone(),
         lease: PreparedLease {
             records,
             transport: transport_probe,
@@ -1247,58 +1167,16 @@ impl Loader {
     }
 }
 
-/// Decodes one package variant from its discovered disk path.
-///
-/// A package that does not declare the requested variant cannot serve it at
-/// any quality, so the error is the actionable one: it names the package, the
-/// variant it lacks and the variants it has, so the player can pick a
-/// supported Lightmaps setting instead of only seeing the load fail.
-fn load_entry_variant(
+/// Decode the same prepared records for every graphics configuration.
+fn load_entry_world(
     entry: &LevelEntry,
     key: &PackageKey,
     assets: &mut PropAssets,
-) -> Result<crate::engine::package::world::LoadedVariant, String> {
+) -> Result<crate::engine::package::world::LoadedWorld, String> {
     match entry.source_type {
         LevelSourceType::Bundled | LevelSourceType::Installed => {
             let inputs = key.revision.open_for_play(&entry.path, &entry.id)?;
-            ensure_variant_supported(entry, &inputs.opened().manifest, key.quality)?;
-            inputs.load_variant(&entry.path, key.quality, assets)
+            inputs.load_world(&entry.path, assets)
         }
     }
-}
-
-/// The actionable error for a package that cannot serve `quality`.
-///
-/// `Ok(())` when the variant exists. The message names the package, the
-/// missing variant and every variant the package does provide, including the
-/// compiler command that would add it, because an unsupported selection is a
-/// content fact the player has to be told about — never a reason to silently
-/// rewrite the selection.
-fn ensure_variant_supported(
-    entry: &LevelEntry,
-    manifest: &crate::engine::package::manifest::Manifest,
-    quality: LightmapQuality,
-) -> Result<(), String> {
-    if manifest.variant(quality.name()).is_some() {
-        return Ok(());
-    }
-    let available: Vec<&str> = manifest
-        .variants
-        .iter()
-        .map(|variant| variant.lightmap_quality.as_str())
-        .collect();
-    let available_variants = if available.is_empty() {
-        "none".to_string()
-    } else {
-        available.join(", ")
-    };
-    Err(format!(
-        "package '{}' ({}) has no '{}' lightmap variant; it provides {}. \
-         Choose a Lighting setting it provides, or rebuild it with \
-         'places-map-compiler build <source> --variants off,full'",
-        manifest.id,
-        entry.path.display(),
-        quality.name(),
-        available_variants
-    ))
 }

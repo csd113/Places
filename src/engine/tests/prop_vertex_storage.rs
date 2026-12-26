@@ -12,13 +12,10 @@ fn immutable_vertices_keep_every_bit_without_materializing_and_edit_independentl
         .map(|index| Vertex {
             pos: [f32::from(index), -0.0, 1.0],
             color: [32.25, f32::from_bits(1), 0.0, 0.375],
-            caustics_albedo: [0.125, 0.25, 0.5],
             uv: [f32::from(index % 4), -0.0],
             normal: [0.0, 1.0, 0.0],
             tangent: [1.0, 0.0, -0.0],
             handedness: -1.0,
-            lightmap: [index, u16::MAX],
-            lightmap_page: u8::MAX,
         })
         .collect();
     let expected: Vec<_> = source.iter().copied().map(vertex_bits).collect();

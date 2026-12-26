@@ -1,45 +1,9 @@
-//! The static world: Places geometry as a wgpu mesh and pipeline, textured with
-//! the base-colour path, the material system and the baked lighting.
+//! Static geometry, indexed world passes and the shared lighting shader.
 //!
-//! This module uploads the renderer-neutral [`LevelMesh`] the engine builds.
-//! Its draw set is every Floor, Ceiling, Wall, fixture Light and placeholder
-//! `PropFallback` range — ramps, stairs, half walls, columns, archways,
-//! guardrails, thresholds and baseboards all arrive as one of the three
-//! architectural families — packed into 16-bit-indexable vertex/index buffer
-//! pairs; decals and resolved props are drawn by their own modules. One draw is
-//! issued per packed range, with the same per-range frustum test the reference
-//! applied.
-//!
-//! Each range's [`MaterialIndex`] resolves to one base texture:
-//!
-//! * the draw set includes the material-defined cut-out and translucent
-//!   architectural ranges alongside the opaque ones;
-//! * each draw carries the range's [`SurfaceShine`] override and its
-//!   [`BatchPass`]; the neutral [`resolve_surface_material`] folds the material
-//!   table, the override and the quality level into one
-//!   [`ResolvedSurfaceMaterial`], which the [`WorldMaterials`] cache turns into
-//!   one GPU uniform and bind group per distinct identity;
-//! * normal maps are interned through the [`TextureCache`] under the
-//!   `DataLinear` semantic, with the reference's white fallback and fetch gate;
-//! * opaque, cut-out and translucent draws are submitted in the reference's
-//!   order, translucent draws sorted back to front per frame;
-//! * the WGSL evaluates material and light in linear HDR.
-//!
-//! Lighting is the reference's:
-//!
-//! * the vertex-lit build stores the material factor multiplied by the baked
-//!   light in the vertex colour, so the uploaded colour carries every room
-//!   baseline, fixture pool, opening blend and static-occluder shadow the bake
-//!   produced; the lightmap-atlas build instead reconstructs the light from the
-//!   prepared HDR layer pairs at the material normal and leaves
-//!   the vertex colour at the unlit material factor;
-//! * the camera uniform carries the world-space eye, the fragment stage
-//!   computes the reference's view-dependent sheen, and `lit + sheen` is
-//!   accumulated in linear HDR before the presentation stage. See `docs/RENDERER.md`.
-//!
-//! Props, dynamics, fixture emission, decals, the reflection captures and the
-//! planar mirror extend the same upload and shader; see the world shader's own
-//! fragment assembly.
+//! Geometry is packed into 16-bit addressable chunks. Each draw resolves a
+//! material, textures, coverage and pipeline state. Opaque and cutout passes
+//! write depth. Translucent ranges and actors share a back-to-front order.
+//! All evaluate current scene lighting and emission in linear HDR.
 //!
 //! Coordinate convention (one place, documented, tested):
 //!
@@ -67,17 +31,12 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec4};
 use wgpu::util::DeviceExt;
 
-#[cfg(test)]
-#[path = "../../tests/elevator_light.rs"]
-mod elevator_light_tests;
-
 use super::material::WorldMaterials;
 use super::surface::DEPTH_FORMAT;
 use super::texture::{
     CacheOutcome, GpuTexture, TextureCache, TextureFiltering, TextureKey, TextureSemantic,
     TextureUploadRequest,
 };
-use crate::engine::lighting::entity_receivers::{EntityDirectLight, EntityLightingAnchor};
 use crate::engine::materials::{MaterialTable, ResolvedTexture, TextureOrigin};
 use crate::engine::quality::QualityLevel;
 use crate::engine::render::RenderCamera;
@@ -88,7 +47,6 @@ use crate::engine::render::common::mesh::{
     LevelMesh, LevelMeshRange, MaterialIndex, SurfaceKey, SurfaceKind, SurfaceShine, Vertex,
 };
 use crate::engine::render::common::view::DrawableSize;
-use crate::engine::render::common::{DynamicLightSet, MAX_DYNAMIC_LIGHTS};
 use crate::engine::render::common::{MeshChunk, MeshPacker};
 use crate::engine::spatial::{Aabb, Frustum};
 
@@ -96,28 +54,31 @@ use crate::engine::spatial::{Aabb, Frustum};
 pub const WORLD_SHADER_SRC: &str = concat!(
     include_str!("storm.wgsl"),
     "\n",
-    super::posed_visibility::posed_query_source!(),
+    include_str!("posed_visibility_layout.wgsl"),
+    include_str!("../../lighting/tracing.wgsl"),
+    include_str!("../../lighting/posed_traversal.wgsl"),
+    include_str!("../../lighting/tracing_scene.wgsl"),
     include_str!("attached_lights.wgsl"),
     include_str!("../../lighting/attached_light_visibility.wgsl"),
     include_str!("../../lighting/flashlight_visibility.wgsl"),
     include_str!("../../lighting/flashlight_caster.wgsl"),
-    include_str!("../../lighting/attached_light_response.wgsl"),
+    include_str!("../../lighting/cabin.wgsl"),
     "\n",
     include_str!("world.wgsl"),
-    include_str!("../../lighting/world_receiver_sampling.wgsl"),
-    include_str!("../../lighting/world_pose_visibility.wgsl"),
-    include_str!("../../lighting/world_entity_light.wgsl"),
-    include_str!("../../lighting/world_contact_shadows.wgsl"),
-    include_str!("../../lighting/world_surface_light.wgsl"),
+    include_str!("lighting/lights.wgsl"),
+    include_str!("lighting/emitter.wgsl"),
+    include_str!("lighting/direct.wgsl"),
+    include_str!("../../lighting/probe_grid.wgsl"),
+    include_str!("lighting/indirect.wgsl"),
+    include_str!("../../lighting/probe_sampling.wgsl"),
     include_str!("../../lighting/world_diffuse.wgsl"),
     include_str!("world_material.wgsl"),
-    include_str!("../../lighting/world_sheen.wgsl"),
     include_str!("../../lighting/world_reflection_weight.wgsl"),
+    include_str!("../../lighting/reflections/sampling.wgsl"),
     include_str!("world_reflection_capture.wgsl"),
     include_str!("../../lighting/world_emission.wgsl"),
     include_str!("world_shaded.wgsl"),
     include_str!("../../lighting/world_ultraviolet.wgsl"),
-    include_str!("../../lighting/caustic_receiver.wgsl"),
     include_str!("world_fragment.wgsl"),
     include_str!("atmosphere.wgsl"),
     "\n",
@@ -132,51 +93,17 @@ pub const WORLD_SHADER_SRC: &str = concat!(
 
 // Group declarations are validated against device limits even if an entry point
 // is unused. Five-group devices must never receive the instance shader module.
-fn world_shader_source(instanced: bool, posed: bool) -> std::borrow::Cow<'static, str> {
+pub(super) fn world_shader_source(instanced: bool) -> std::borrow::Cow<'static, str> {
     #[cfg(feature = "visual-diagnostics")]
     let mut source = super::diagnostics::world_shader_source(WORLD_SHADER_SRC);
     #[cfg(not(feature = "visual-diagnostics"))]
     let mut source: std::borrow::Cow<'static, str> = WORLD_SHADER_SRC.into();
-    source = source
-        .replace(
-            super::posed_visibility::posed_query_source!(),
-            super::posed_visibility::query_source(),
-        )
-        .into();
-    if !posed {
-        source = without_posed_shading(source);
-    }
     if instanced {
         source
             .to_mut()
             .push_str(include_str!("prop_instances.wgsl"));
     }
     source
-}
-
-/// Ordinary architecture/props and all-BLEND batches cannot own an opaque posed
-/// range. Specialize their programs so inactive ray traversal does not consume
-/// fragment resources. The same material, world visibility and baked light stay.
-pub(super) fn without_posed_shading(
-    mut source: std::borrow::Cow<'static, str>,
-) -> std::borrow::Cow<'static, str> {
-    if super::posed_visibility::diagnostic_mode() != "shared-program" {
-        for name in ["DIRECT", "RESIDUAL", "FALLBACK"] {
-            source = source
-                .replace(
-                    &format!("const POSED_{name}_ENABLED:bool = true;"),
-                    &format!("const POSED_{name}_ENABLED:bool = false;"),
-                )
-                .into();
-        }
-    }
-    source
-}
-
-/// Shared modules; only the posed receiver program contains self-visibility.
-pub struct WorldShaders {
-    ordinary: wgpu::ShaderModule,
-    posed: wgpu::ShaderModule,
 }
 
 /// Name of the world vertex entry point.
@@ -204,37 +131,7 @@ pub const WORLD_ATTRIB_UV: u32 = 2;
 pub const WORLD_ATTRIB_COLOR: u32 = 3;
 pub const WORLD_ATTRIB_TANGENT: u32 = 4;
 pub const WORLD_ATTRIB_HANDEDNESS: u32 = 5;
-/// Lightmap atlas UV, the reference's `a_lightmap_uv` (two normalized u16).
-pub const WORLD_ATTRIB_LIGHTMAP_UV: u32 = 6;
-/// Lightmap page byte as a float, the reference's `a_lightmap_page`.
-pub const WORLD_ATTRIB_LIGHTMAP_PAGE: u32 = 7;
-pub const WORLD_ATTRIB_UV_VISIBILITY: u32 = 8;
-
-/// One GPU world vertex: the material frame, the lit colour and the lightmap
-/// coordinates.
-///
-/// The faithful carry of the renderer-neutral `Vertex` fields the material and
-/// lighting stages consume: world position, geometric frame (normal, UV-u
-/// tangent and bitangent sign), world-space tiling UV, the material/vertex-lit
-/// colour, and the lightmap atlas address.
-///
-/// The colour is uploaded as `Float32x4`, preserving its linear RGB factor and
-/// straight alpha. In the atlas build it is the material factor
-/// (`tint × directional face shade`) with no baked light; in the vertex-lit
-/// build it also carries HDR bake values without byte quantisation or clipping.
-///
-/// The lightmap pair matches the reference's *exact* attribute types in both of
-/// its vertex layouts: `lightmap_uv` is the vertex's two 16-bit fixed-point
-/// coordinates, uploaded as `Unorm16x2` so the hardware expands them to
-/// `[0, 1]` exactly as `glVertexAttribPointer(..., GL_UNSIGNED_SHORT,
-/// normalized=true)` does, and `lightmap_page` is the plain page byte carried
-/// as a float (`0..=254` select the prepared page pair, `255` is
-/// `LIGHTMAP_NONE`) exactly as the un-normalized `GL_UNSIGNED_BYTE` attribute
-/// reached the reference shader.
-///
-/// `#[repr(C)]` + `Pod` make the 104-byte GPU stride explicit. Visibility is
-/// appended here, leaving the prepared neutral vertex format unchanged;
-/// the unit tests pin every offset and the vertex-buffer layout.
+/// World attributes shared by opaque, translucent, skinned and shadow passes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct WorldVertex {
@@ -244,21 +141,12 @@ pub struct WorldVertex {
     pub normal: [f32; 3],
     /// World-space tiling UV, one repeat per material tiling period.
     pub uv: [f32; 2],
-    /// Linear RGBA factor, including HDR lighting in the vertex-lit fallback.
+    /// Linear RGBA material factor.
     pub color: [f32; 4],
-    /// Lightmap atlas UV in 16-bit fixed point, or zero for an unlightmapped
-    /// vertex (whose page byte is `LIGHTMAP_NONE`).
-    pub lightmap_uv: [u16; 2],
-    /// The lightmap page byte as a float; [`LIGHTMAP_NONE`] when unlightmapped.
-    pub lightmap_page: f32,
     /// Unit UV-u tangent, orthogonalised against the normal.
     pub tangent: [f32; 3],
     /// Bitangent sign: `cross(normal, tangent) * handedness` is UV-v.
     pub handedness: f32,
-    /// Four immutable static UV visibility fractions; moving objects use anchors.
-    pub uv_visibility: [f32; 4],
-    /// Neutral material factor, independent of vertex-baked illumination.
-    pub caustics_albedo: [f32; 3],
     /// Static water tag: zero is dry; one is uncached water; larger exact
     /// integers add a one-based node hint. The vertex shader restores the
     /// original 0/1 coverage before interpolation, without adding mesh bytes.
@@ -272,12 +160,8 @@ impl From<&Vertex> for WorldVertex {
             normal: vertex.normal,
             uv: vertex.uv,
             color: vertex.color,
-            lightmap_uv: vertex.lightmap,
-            lightmap_page: f32::from(vertex.lightmap_page),
             tangent: vertex.tangent,
             handedness: vertex.handedness,
-            uv_visibility: [0.0; 4],
-            caustics_albedo: vertex.caustics_albedo,
             water_surface: 0.0,
         }
     }
@@ -289,17 +173,13 @@ impl From<Vertex> for WorldVertex {
     }
 }
 
-const WORLD_VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 11] = wgpu::vertex_attr_array![
+const WORLD_VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
     WORLD_ATTRIB_POSITION => Float32x3,
     WORLD_ATTRIB_NORMAL => Float32x3,
     WORLD_ATTRIB_UV => Float32x2,
     WORLD_ATTRIB_COLOR => Float32x4,
-    WORLD_ATTRIB_LIGHTMAP_UV => Unorm16x2,
-    WORLD_ATTRIB_LIGHTMAP_PAGE => Float32,
     WORLD_ATTRIB_TANGENT => Float32x3,
     WORLD_ATTRIB_HANDEDNESS => Float32,
-    WORLD_ATTRIB_UV_VISIBILITY => Float32x4,
-    9 => Float32x3,
     10 => Float32,
 ];
 
@@ -452,7 +332,7 @@ pub fn prepare_world_frame(camera: RenderCamera, render_size: DrawableSize) -> W
 /// ```text
 /// offset  0  view_projection  mat4x4<f32>  64 bytes
 /// offset 64  position         vec3<f32>    12 bytes
-/// offset 76  diagnostic_selector f32 (WGSL `_padding`)
+/// offset 76  view_mode f32
 /// ------------------------------------------------ 80 bytes, align 16
 /// ```
 ///
@@ -468,9 +348,8 @@ pub struct CameraUniform {
     pub view_projection: [[f32; 4]; 4],
     /// World-space eye position, the reference's `u_camera_pos`.
     pub position: [f32; 3],
-    /// Reserved alignment lane; the development shader consumes it as a
-    /// selector. Production WGSL retains the `_padding` spelling and zero.
-    pub diagnostic_selector: f32,
+    /// Negative for neutral editor inspection, zero for normal play.
+    pub view_mode: f32,
     /// World half-space retained by a planar capture; zero disables clipping.
     pub clip_plane: [f32; 4],
 }
@@ -482,7 +361,7 @@ impl CameraUniform {
         Self {
             view_projection: matrix.to_cols_array_2d(),
             position: [eye.x, eye.y, eye.z],
-            diagnostic_selector: 0.0,
+            view_mode: 0.0,
             clip_plane: [0.0; 4],
         }
     }
@@ -494,11 +373,20 @@ impl CameraUniform {
         self
     }
 
-    /// Uses the otherwise unread padding lane for the development selector.
+    /// Apply the neutral authoring view to the editor camera only.
+    #[must_use]
+    pub const fn with_inspection(mut self, inspect: bool) -> Self {
+        self.view_mode = if inspect { -1.0 } else { 0.0 };
+        self
+    }
+
+    /// Positive selectors are reserved for development diagnostics.
     #[cfg(feature = "visual-diagnostics")]
     #[must_use]
     fn with_visual_diagnostic(mut self, mode: super::diagnostics::VisualDiagnosticMode) -> Self {
-        self.diagnostic_selector = f32::from(mode.code());
+        if mode.code() != 0 {
+            self.view_mode = f32::from(mode.code());
+        }
         self
     }
 }
@@ -510,30 +398,18 @@ pub const CAMERA_UNIFORM_SIZE: u64 = super::buffer_element_bytes::<CameraUniform
 /// reads.
 ///
 /// Bit comparison rather than `==` keeps the predicate exact (a one-ULP camera
-/// change still updates the buffer). The development shader additionally reads
-/// the selector in the padding lane; the production shader never reads it.
+/// change still updates the buffer), including switches with a stationary eye.
 fn camera_uniform_same_bits(left: &CameraUniform, right: &CameraUniform) -> bool {
     let bits = |matrix: [[f32; 4]; 4]| matrix.map(|column| column.map(f32::to_bits));
-    let camera_matches = bits(left.view_projection) == bits(right.view_projection)
+    bits(left.view_projection) == bits(right.view_projection)
         && left.position.map(f32::to_bits) == right.position.map(f32::to_bits)
-        && left.clip_plane.map(f32::to_bits) == right.clip_plane.map(f32::to_bits);
-    #[cfg(feature = "visual-diagnostics")]
-    {
-        camera_matches && left.diagnostic_selector.to_bits() == right.diagnostic_selector.to_bits()
-    }
-    #[cfg(not(feature = "visual-diagnostics"))]
-    {
-        camera_matches
-    }
+        && left.clip_plane.map(f32::to_bits) == right.clip_plane.map(f32::to_bits)
+        && left.view_mode.to_bits() == right.view_mode.to_bits()
 }
 
 /// True when `next` must be written over `previous`.
 ///
-/// The predicate compares the *value* the shader reads — the view-projection
-/// and the eye — and the feature-only diagnostic selector. A still camera must
-/// not touch the buffer, and any change to a consumed field must reach the shader
-/// (the sheen is view-dependent, so an eye that
-/// moved while the matrix rounding stayed equal still has to be uploaded).
+/// A still camera and unchanged presentation mode need no buffer write.
 #[must_use]
 pub fn camera_uniform_changed(previous: Option<CameraUniform>, next: CameraUniform) -> bool {
     previous.is_none_or(|previous_uniform| !camera_uniform_same_bits(&previous_uniform, &next))
@@ -591,144 +467,12 @@ impl FogRegionUniform {
     }
 }
 
-/// Packed source shared by the practical-light and blacklight uniform arrays.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable, serde::Serialize)]
-pub struct EntityDirectLightUniform {
-    pub position_range: [f32; 4],
-    pub color_strength: [f32; 4],
-    pub extent_falloff: [f32; 4],
-    pub taps: [[f32; 4]; 4],
-}
-
-impl EntityDirectLightUniform {
-    const ZERO: Self = Self::from_light(EntityDirectLight::ZERO);
-
-    const fn from_light(light: EntityDirectLight) -> Self {
-        Self {
-            position_range: light.position_range,
-            color_strength: light.color_strength,
-            extent_falloff: light.extent_falloff,
-            taps: light.taps,
-        }
-    }
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable, serde::Serialize)]
-pub struct EntityLightingAnchorUniform {
-    pub irradiance: [f32; 4],
-    pub moment: [f32; 4],
-    pub visibility: [[f32; 4]; 8],
-    pub attenuation: [f32; 4],
-}
-
-impl EntityLightingAnchorUniform {
-    const ZERO: Self = Self {
-        irradiance: [0.0; 4],
-        moment: [0.0; 4],
-        visibility: [[0.0; 4]; 8],
-        attenuation: [1.0, 1.0, 1.0, 0.0],
-    };
-
-    const fn from_anchor(anchor: EntityLightingAnchor) -> Self {
-        Self {
-            irradiance: anchor.irradiance,
-            moment: anchor.moment,
-            visibility: anchor.visibility,
-            attenuation: anchor.attenuation,
-        }
-    }
-}
-
-/// Environment buffer layout shared with the WGSL receiver struct.
-#[repr(C, align(16))]
-#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct BlacklightReceiverUniform {
-    pub bounds_min: [f32; 4],
-    pub bounds_extent: [f32; 4],
-    pub visibility: [[f32; crate::engine::lighting::ultraviolet::MAX_BLACKLIGHTS]; 8],
-}
-
-impl BlacklightReceiverUniform {
-    const ZERO: Self =
-        Self::from_receiver(crate::engine::lighting::ultraviolet::BlacklightReceiver::ZERO);
-
-    const fn from_receiver(
-        receiver: crate::engine::lighting::ultraviolet::BlacklightReceiver,
-    ) -> Self {
-        Self {
-            bounds_min: receiver.bounds_min,
-            bounds_extent: receiver.bounds_extent,
-            visibility: receiver.visibility,
-        }
-    }
-}
-
-impl From<crate::engine::lighting::ultraviolet::BlacklightReceiver> for BlacklightReceiverUniform {
-    fn from(receiver: crate::engine::lighting::ultraviolet::BlacklightReceiver) -> Self {
-        Self::from_receiver(receiver)
-    }
-}
-
-/// The frame/level environment uniform: the baked-light switch and scale, the
-/// lightmap selection, the fog constants and regional volumes, and the active
-/// planar mirror's projection and plane.
-///
-/// WGSL layout, pinned by tests:
-///
-/// ```text
-/// offset   0  light_scale        vec3<f32>    12 bytes
-/// offset  12  lightmap_enabled   f32
-/// offset  16  fog_color          vec3<f32>    12 bytes
-/// offset  28  fog_density        f32
-/// offset  32  fog_reference_y    f32
-/// offset  36  fog_height_gain    f32
-/// offset  40  lightmap_page_count     u32      4 bytes
-/// offset  44  lightmap_switchable     u32      4 bytes
-/// offset  48  planar_matrix      mat4x4<f32>  64 bytes
-/// offset 112  planar_plane       vec4<f32>    16 bytes
-/// offset 128  model              mat4x4<f32>  64 bytes
-/// offset 192  opacity            f32
-/// offset 196  tail_padding       vec3<f32>    12 bytes (never read)
-/// offset 208  fog_region_count   u32          4 bytes
-/// offset 212  fog_region_padding [u32; 3]     12 bytes (never read)
-/// offset 224  fog_regions        [FogRegion; 16]  1024 bytes, 64 each
-/// offset 1248 entity_irradiance   [f32; 4]     16 bytes
-/// offset 1264 entity_moment       [f32; 4]     16 bytes
-/// offset 1280 storm               Storm       1568 bytes
-/// offset 2848 normal_model        [vec4; 3]       48 bytes
-/// offset 2896 entity_bounds_min   vec4            16 bytes
-/// offset 2912 entity_bounds_extent vec4           16 bytes
-/// offset 2928 entity_anchors      [Anchor; 8]   1408 bytes
-/// offset 4336 entity_direct       [Source; 8]    896 bytes
-/// offset 5232 contact_shadows     [Shadow; 8]    512 bytes
-/// offset 5744 contact_shadow_count vec4<u32>      16 bytes
-/// offset 5760 blacklights          [Source; 4]    448 bytes
-/// offset 6208 uv_receiver          Receiver       160 bytes
-/// offset 6368 caustics_receiver    Receiver       160 bytes
-/// ------------------------------------------------------ 6528 bytes, align 16
-/// ```
-///
-/// Every field is the reference's own frame uniform: `u_light_scale`,
-/// `u_lightmap_enabled`, the four fog uniforms, `u_planar_matrix` and
-/// `u_planar_plane`; `model` is the dynamic path's per-object matrix, the two
-/// lightmap words are the prepared HDR atlas's addressing — the pages in one
-/// layer group, the switchable groups' count and live on/off mask, and the
-/// resident probe chain's top mip level (`0..=7`, bits 16..=19) — and
-/// `opacity` is the per-instance fade multiplier the character path installs
-/// (`1.0` for the static world and every prop, so static output is unchanged);
-/// the regional fog block is the level's authored volumes, bounded by the
-/// live count word. The struct is 6528 bytes on the wire and in Rust
-/// (`ENVIRONMENT_UNIFORM_SIZE`). `#[repr(C, align(16))]` makes the Rust layout
-/// the WGSL uniform layout explicitly; the unit tests pin it.
+/// Group 3, binding 0, mirrored by `Environment` in world.wgsl.
+/// Transforms and actor offsets vary per draw. Direct and indirect lighting
+/// are shared by all surfaces through the live scene buffers.
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct EnvironmentUniform {
-    /// The reference's `u_light_scale`; `1` for static geometry.
-    pub light_scale: [f32; 3],
-    /// The reference's `u_lightmap_enabled`.
-    pub lightmap_enabled: f32,
     /// The reference's `u_fog_color`.
     pub fog_color: [f32; 3],
     /// The reference's `u_fog_density`.
@@ -737,12 +481,10 @@ pub struct EnvironmentUniform {
     pub fog_reference_y: f32,
     /// The reference's `u_fog_height_gain`.
     pub fog_height_gain: f32,
-    /// Pages per lightmap layer group: `LevelLightmaps::pages.len()`.
-    pub lightmap_page_count: u32,
-    /// Packed switchable state: bits 0..=3 the group count, bits 8..=11 the
-    /// enabled mask (bit `g` set when group `g` is on), bits 16..=19 the
-    /// resident probe chain's top mip level (`0` while probes have one level).
-    pub lightmap_switchable: u32,
+    /// Current actor's visibility root, or zero for non-actors.
+    pub posed_root: f32,
+    /// One-based offset into current posed vertex accessibility.
+    pub posed_ambient_base: f32,
     /// The reference's `u_planar_matrix`: the mirrored view-projection, or the
     /// identity when no plane is active.
     pub planar_matrix: [[f32; 4]; 4],
@@ -758,84 +500,31 @@ pub struct EnvironmentUniform {
     /// clamped fade opacity here, which the shader multiplies into the fragment
     /// alpha. Straight-alpha scene and bloom blending apply that coverage once.
     pub opacity: f32,
-    /// Explicit tail padding so the 16-byte alignment is part of the struct
-    /// (WGSL pads a uniform struct to its alignment the same way) and the
-    /// `Pod` derive sees no implicit padding. Never read.
-    pub tail_padding: [f32; 3],
     /// Number of valid entries in [`Self::fog_regions`], `0..=MAX_FOG_REGIONS`.
     /// The quality preset decides how many authored regions are uploaded; the
     /// shader loop is bounded by this word, so a preset change is a uniform
     /// write with no rebuild.
     pub fog_region_count: u32,
-    /// Explicit padding so the fixed region array starts at its 16-byte
-    /// alignment without implicit padding. Never read.
-    pub fog_region_padding: [u32; 3],
+    pub fog_region_padding: [u32; 2],
     /// The level's regional fog volumes, the live ones first in authoring
     /// order. Every unused slot is [`FogRegionUniform::ZERO`], so a shader that
     /// read past `fog_region_count` would add no fog.
     pub fog_regions: [FogRegionUniform; crate::engine::level::MAX_FOG_REGIONS],
-    /// Linear entity irradiance; w enables the probe material path.
-    pub entity_irradiance: [f32; 4],
-    /// Signed linear first moment; reserved w is zero.
-    pub entity_moment: [f32; 4],
     pub storm: crate::engine::render::common::storm::StormUniform,
     /// Padded columns of the inverse-transpose model matrix.
     pub normal_model: [[f32; 4]; 3],
-    /// Model-space interpolation bounds; minimum.w enables spatial lighting.
-    pub entity_bounds_min: [f32; 4],
-    pub entity_bounds_extent: [f32; 4],
-    pub entity_anchors: [EntityLightingAnchorUniform; 8],
-    pub entity_direct: [EntityDirectLightUniform; 8],
-    pub contact_shadows: [crate::engine::render::common::dynamic_lights::ContactShadowUniform; 8],
-    pub contact_shadow_count: [u32; 4],
-    pub blacklights: [EntityDirectLightUniform; 4],
-    pub uv_receiver: BlacklightReceiverUniform,
-    /// Self-excluded focused light for a moving receiver.
-    pub caustics_receiver: super::caustics::CausticsReceiver,
 }
 
 impl EnvironmentUniform {
-    /// The static-world value: unit light scale, the atlas switch, the level's
-    /// fog, no active mirror and the identity model.
-    ///
-    /// The lightmap selection starts empty; [`Self::with_lightmaps`] installs
-    /// the resident pages and switchable groups.
-    /// Adds local ultraviolet sources without changing any visible light field.
     #[must_use]
-    pub fn with_blacklights(
-        mut self,
-        sources: &crate::engine::lighting::ultraviolet::BlacklightSet,
-        lighting: Option<&crate::engine::lighting::LevelLighting>,
-    ) -> Self {
-        self.blacklights = sources
-            .descriptors(lighting)
-            .map(EntityDirectLightUniform::from_light);
-        self
-    }
-
-    /// UV excitation follows enabled UV strength, independently of visible light.
-    #[must_use]
-    pub fn has_active_blacklights(&self) -> bool {
-        self.blacklights
-            .iter()
-            .any(|source| source.color_strength[3] > 0.0)
-    }
-
-    #[must_use]
-    pub const fn new(
-        light_scale: [f32; 3],
-        lightmap_enabled: bool,
-        fog: crate::engine::render::common::atmosphere::FogState,
-    ) -> Self {
+    pub const fn new(fog: crate::engine::render::common::atmosphere::FogState) -> Self {
         Self {
-            light_scale,
-            lightmap_enabled: if lightmap_enabled { 1.0 } else { 0.0 },
             fog_color: fog.color,
             fog_density: fog.density,
             fog_reference_y: fog.reference_y,
             fog_height_gain: fog.height_gain,
-            lightmap_page_count: 0,
-            lightmap_switchable: 0,
+            posed_root: 0.0,
+            posed_ambient_base: 0.0,
             planar_matrix: Mat4::IDENTITY.to_cols_array_2d(),
             planar_plane: [0.0, 0.0, 1.0, 0.0],
             model: Mat4::IDENTITY.to_cols_array_2d(),
@@ -845,22 +534,9 @@ impl EnvironmentUniform {
                 [0.0, 0.0, 1.0, 0.0],
             ],
             opacity: 1.0,
-            tail_padding: [0.0; 3],
             fog_region_count: 0,
-            fog_region_padding: [0; 3],
+            fog_region_padding: [0; 2],
             fog_regions: [FogRegionUniform::ZERO; crate::engine::level::MAX_FOG_REGIONS],
-            entity_irradiance: [0.0; 4],
-            entity_moment: [0.0; 4],
-            entity_bounds_min: [0.0; 4],
-            entity_bounds_extent: [0.0; 4],
-            entity_anchors: [EntityLightingAnchorUniform::ZERO; 8],
-            entity_direct: [EntityDirectLightUniform::ZERO; 8],
-            contact_shadows:
-                [crate::engine::render::common::dynamic_lights::ContactShadowUniform::ZERO; 8],
-            contact_shadow_count: [0; 4],
-            blacklights: [EntityDirectLightUniform::ZERO; 4],
-            uv_receiver: BlacklightReceiverUniform::ZERO,
-            caustics_receiver: super::caustics::CausticsReceiver::ZERO,
             storm: crate::engine::render::common::storm::StormUniform {
                 color_density: [0.0; 4],
                 count: [0; 4],
@@ -873,81 +549,18 @@ impl EnvironmentUniform {
         }
     }
 
-    /// Installs the same environmental payload for rigid and animated models.
-    #[must_use]
-    pub fn with_entity_lighting(
-        mut self,
-        sample: Option<crate::engine::render::common::light_transport::EntityLighting>,
-    ) -> Self {
-        self.entity_irradiance = [0.0, 0.0, 0.0, -1.0];
-        self.entity_moment = [0.0; 4];
-        self.light_scale =
-            sample.map_or([crate::engine::lighting::AMBIENT_LEVEL; 3], |s| s.display);
-        if let Some(texel) = sample.and_then(|s| s.prepared) {
-            self.light_scale = [1.0; 3];
-            let [red, green, blue] = texel.irradiance;
-            let [x, y, z] = texel.direction;
-            self.entity_irradiance = [red, green, blue, 1.0];
-            self.entity_moment = [x, y, z, 0.0];
-        }
-        self
-    }
-
-    /// Installs residual probes and selected practical lights together. A
-    /// legacy/Low entity explicitly clears the previous spatial payload.
-    #[must_use]
-    pub fn with_spatial_lighting(
-        mut self,
-        spatial: Option<&crate::engine::render::common::light_transport::EntitySpatialLighting>,
-    ) -> Self {
-        self.entity_bounds_min = [0.0; 4];
-        self.entity_bounds_extent = [0.0; 4];
-        self.entity_anchors = [EntityLightingAnchorUniform::ZERO; 8];
-        self.entity_direct = [EntityDirectLightUniform::ZERO; 8];
-        if let Some(value) = spatial {
-            self.entity_bounds_min = value.bounds_min;
-            self.entity_bounds_extent = value.bounds_extent;
-            self.entity_anchors = value.anchors.map(EntityLightingAnchorUniform::from_anchor);
-            self.entity_direct = value.direct.map(EntityDirectLightUniform::from_light);
-        }
-        self
-    }
-
     /// Selects this receiving character's current opaque posed geometry.
     #[must_use]
     pub const fn with_posed_visibility_root(mut self, root: f32) -> Self {
-        // The spare extent lane selects only this receiver's posed BVH range.
         // Zero disables it; a negative root records unavailable geometry.
-        self.entity_bounds_extent[3] = root;
+        self.posed_root = root;
         self
     }
 
     /// Vertex accessibility base plus one; zero preserves the fragment fallback.
     #[must_use]
     pub const fn with_posed_ambient_base(mut self, base: f32) -> Self {
-        self.tail_padding[0] = base;
-        self
-    }
-
-    #[must_use]
-    pub const fn with_posed_direct_base(mut self, base: f32) -> Self {
-        self.tail_padding[1] = base;
-        self
-    }
-
-    /// Installs the frame's bounded opaque movable grounding subjects.
-    #[must_use]
-    pub fn with_contact_shadows(
-        mut self,
-        shadows: &[crate::engine::render::common::dynamic_lights::ContactShadowUniform],
-    ) -> Self {
-        self.contact_shadows =
-            [crate::engine::render::common::dynamic_lights::ContactShadowUniform::ZERO; 8];
-        let count = shadows.len().min(self.contact_shadows.len());
-        self.contact_shadow_count = [u32::try_from(count).unwrap_or(0), 0, 0, 0];
-        for (slot, shadow) in self.contact_shadows.iter_mut().zip(shadows) {
-            *slot = *shadow;
-        }
+        self.posed_ambient_base = base;
         self
     }
 
@@ -973,39 +586,6 @@ impl EnvironmentUniform {
         for (slot, region) in self.fog_regions.iter_mut().zip(regions.iter().take(count)) {
             *slot = FogRegionUniform::new(region);
         }
-        self
-    }
-
-    /// The same environment with the resident lightmap selection installed.
-    ///
-    /// `page_count` is the pages in every layer group (base and switchable);
-    /// `switchable_count` and `switchable_mask` are packed into the one
-    /// switchable word at the four bits the shader reads, so a count beyond the
-    /// atlas's representable groups can never make the shader loop past the
-    /// layers it holds.
-    #[must_use]
-    pub const fn with_lightmaps(
-        mut self,
-        page_count: u32,
-        switchable_count: u32,
-        switchable_mask: u32,
-    ) -> Self {
-        self.lightmap_page_count = page_count;
-        self.lightmap_switchable =
-            (switchable_count & 0x000F) | ((switchable_mask & 0x000F) << 8_i32);
-        self
-    }
-
-    /// The same environment with the resident probe chain's top mip level
-    /// installed (bits 16..=19 of the switchable word).
-    ///
-    /// Zero is the live-capture case: the probes carry only level 0 and the
-    /// shader keeps its two-tap rough fallback. A packaged chain passes its
-    /// highest level, so `roughness * max_mip` selects a prefiltered level.
-    #[must_use]
-    pub const fn with_probe_mips(mut self, max_mip: u32) -> Self {
-        self.lightmap_switchable =
-            (self.lightmap_switchable & 0x0000_FFFF) | ((max_mip & 0x000F) << 16_i32);
         self
     }
 
@@ -1049,164 +629,31 @@ impl EnvironmentUniform {
 /// Bytes one environment uniform occupies.
 pub const ENVIRONMENT_UNIFORM_SIZE: u64 = super::buffer_element_bytes::<EnvironmentUniform>();
 
-/// One GPU attached light, including optional analytic cabin visibility.
-///
-/// The neutral [`crate::engine::render::common::dynamic_lights::DynamicLight`] keeps a
-/// key for replacement; the key never reaches the shader, so the GPU value
-/// carries the light and its optional manufactured enclosure, without identity.
+/// Projection of the local beam's dedicated depth map. Both beams' actual
+/// radiometry and membership live in the common source buffer.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
-pub struct GpuDynamicLight {
-    /// World-space position, in metres.
-    pub position: [f32; 3],
-    /// The falloff window's radius, in metres, strictly positive.
-    pub radius: f32,
-    /// Linear colour factor, each channel `0..=1`.
-    pub color: [f32; 3],
-    /// Additive intensity.
-    pub intensity: f32,
-    pub enclosure_origin_gap: [f32; 4],
-    pub enclosure_right_enabled: [f32; 4],
-    pub enclosure_bounds: [f32; 4],
-    pub enclosure_portal: [f32; 4],
-    pub enclosure_doors: [f32; 4],
-}
-
-impl GpuDynamicLight {
-    #[must_use]
-    pub fn new(light: &crate::engine::render::common::DynamicLight) -> Self {
-        let mut result = Self {
-            position: light.position.into(),
-            radius: light.radius,
-            color: light.color,
-            intensity: light.intensity,
-            ..Self::zeroed()
-        };
-        if let Some(enclosure) = light.enclosure {
-            use crate::engine::elevator::{
-                CABIN_DOOR_Z, DEPTH, DOOR_HEIGHT, HEIGHT, LANDING_DOOR_Z, WIDTH,
-            };
-            use crate::engine::render::common::elevators::{LEAF_SURFACE_BACK, LEAF_SURFACE_FRONT};
-            let (sin, cos) = enclosure.rotation_degrees.to_radians().sin_cos();
-            result.enclosure_origin_gap = [
-                enclosure.origin.x,
-                enclosure.origin.y,
-                enclosure.origin.z,
-                enclosure.half_gap,
-            ];
-            result.enclosure_right_enabled = [cos, -sin, 1.0, 0.0];
-            // Both finished frame faces meet their wall planes: cabin Z=.36,
-            // hall Z=0. The clear rebate is .688 m either side of the sill.
-            result.enclosure_bounds = [WIDTH * 0.5, HEIGHT, DEPTH, 0.360];
-            let jamb = crate::engine::lighting::elevator::JAMB_CLEAR_HALF_WIDTH;
-            result.enclosure_portal = [jamb, 0.012, DOOR_HEIGHT, jamb];
-            result.enclosure_doors = [
-                CABIN_DOOR_Z + LEAF_SURFACE_BACK,
-                CABIN_DOOR_Z + LEAF_SURFACE_FRONT,
-                if enclosure.landing_doors {
-                    LANDING_DOOR_Z + LEAF_SURFACE_BACK
-                } else {
-                    CABIN_DOOR_Z + LEAF_SURFACE_BACK
-                },
-                if enclosure.landing_doors {
-                    LANDING_DOOR_Z + LEAF_SURFACE_FRONT
-                } else {
-                    CABIN_DOOR_Z + LEAF_SURFACE_FRONT
-                },
-            ];
-        }
-        result
-    }
-}
-
-/// The one shadowed attached spotlight, packed alongside the existing lights.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
-pub struct GpuFlashlight {
+pub struct BeamUniform {
     pub view_projection: [[f32; 4]; 4],
     pub position_range: [f32; 4],
-    pub color_strength: [f32; 4],
-    pub direction_inner: [f32; 4],
-    pub outer_enabled: [f32; 4],
 }
 
-impl GpuFlashlight {
-    #[must_use]
-    pub fn new(candidate: Option<crate::engine::render::common::Flashlight>) -> Self {
-        let Some(light) = candidate.filter(|value| value.is_well_formed()) else {
+impl BeamUniform {
+    pub fn new(beam: Option<crate::engine::render::common::Flashlight>) -> Self {
+        let Some(light) = beam.filter(|source| source.is_well_formed()) else {
             return Self::zeroed();
         };
-        let [red, green, blue] = light.color;
         Self {
             view_projection: super::flashlight::flashlight_frame(light)
                 .view_projection
                 .to_cols_array_2d(),
-            position_range: [
-                light.position.x,
-                light.position.y,
-                light.position.z,
-                light.range,
-            ],
-            color_strength: [red, green, blue, light.intensity],
-            direction_inner: [
-                light.direction.x,
-                light.direction.y,
-                light.direction.z,
-                light.inner_cos,
-            ],
-            outer_enabled: [light.outer_cos, 1.0, 0.0, 0.0],
+            position_range: light.position.extend(light.range).to_array(),
         }
-    }
-}
-
-/// The group-4 uniform: a live count, three padding words and the fixed
-/// [`MAX_DYNAMIC_LIGHTS`]-entry light array.
-///
-/// WGSL layout, pinned by tests: `count: u32` then three pad words (16 bytes),
-/// then `array<DynamicLight, 8>` at a 112-byte stride. Every unused slot is
-/// zero, so a shader that read past `count` would add nothing.
-#[repr(C, align(16))]
-#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
-pub struct DynamicLightsUniform {
-    /// Number of valid entries in `lights`, `0..=MAX_DYNAMIC_LIGHTS`.
-    pub count: u32,
-    /// Explicit padding so the array starts at offset 16 (the struct's align).
-    pub padding: [u32; 3],
-    /// The frame's attached lights, the live ones first in insertion order.
-    pub lights: [GpuDynamicLight; MAX_DYNAMIC_LIGHTS],
-    pub flashlight: GpuFlashlight,
-    /// The peer's beam. It shares the cone response but uses a conservative
-    /// static-visibility test instead of the local shadow map.
-    pub remote_flashlight: GpuFlashlight,
-}
-
-impl DynamicLightsUniform {
-    /// Packs the shared light state once for all render targets.
-    #[must_use]
-    pub fn with_flashlights<'a>(
-        lights: impl IntoIterator<Item = &'a crate::engine::render::common::DynamicLight>,
-        flashlight: Option<crate::engine::render::common::Flashlight>,
-        remote_flashlight: Option<crate::engine::render::common::Flashlight>,
-    ) -> Self {
-        let mut uniform = Self::zeroed();
-        uniform.flashlight = GpuFlashlight::new(flashlight);
-        uniform.remote_flashlight = GpuFlashlight::new(remote_flashlight);
-        for (slot, light) in uniform.lights.iter_mut().zip(lights) {
-            *slot = GpuDynamicLight::new(light);
-            uniform.count = uniform.count.saturating_add(1);
-        }
-        uniform
-    }
-
-    /// Packs one frame's light set; every unused slot stays zero.
-    #[must_use]
-    pub fn new(lights: &DynamicLightSet) -> Self {
-        Self::with_flashlights(lights.lights(), None, None)
     }
 }
 
 /// Bytes one dynamic-lights uniform occupies.
-pub const DYNAMIC_LIGHTS_UNIFORM_SIZE: u64 = super::buffer_element_bytes::<DynamicLightsUniform>();
+pub const BEAM_UNIFORM_SIZE: u64 = super::buffer_element_bytes::<BeamUniform>();
 
 fn world_camera_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1293,7 +740,7 @@ pub fn dynamic_lights_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGrou
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(DYNAMIC_LIGHTS_UNIFORM_SIZE),
+                    min_binding_size: wgpu::BufferSize::new(BEAM_UNIFORM_SIZE),
                 },
                 count: None,
             },
@@ -1313,12 +760,43 @@ pub fn dynamic_lights_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGrou
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                 count: None,
             },
-            readonly_storage_entry(3, wgpu::ShaderStages::FRAGMENT, 48),
-            readonly_storage_entry(4, wgpu::ShaderStages::FRAGMENT, 48),
+            readonly_storage_entry(3, wgpu::ShaderStages::FRAGMENT, 16),
+            readonly_storage_entry(4, wgpu::ShaderStages::FRAGMENT, 16),
             readonly_storage_entry(5, wgpu::ShaderStages::FRAGMENT, 48),
             readonly_storage_entry(6, wgpu::ShaderStages::FRAGMENT, 48),
+            readonly_storage_entry(8, wgpu::ShaderStages::FRAGMENT, 96),
+            readonly_storage_entry(9, wgpu::ShaderStages::FRAGMENT, 16),
+            readonly_storage_entry(7, wgpu::ShaderStages::VERTEX, 16),
+            readonly_storage_entry(10, wgpu::ShaderStages::FRAGMENT, super::lighting::MIN_BYTES),
+            readonly_storage_entry(11, wgpu::ShaderStages::FRAGMENT, 4),
             wgpu::BindGroupLayoutEntry {
-                binding: 8,
+                binding: 13,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 14,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(super::lighting::VIEW_BYTES),
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 15,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 12,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Depth,
@@ -1327,15 +805,11 @@ pub fn dynamic_lights_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGrou
                 },
                 count: None,
             },
-            readonly_storage_entry(9, wgpu::ShaderStages::FRAGMENT, 144),
-            readonly_storage_entry(7, wgpu::ShaderStages::VERTEX, 16),
         ],
     })
 }
 
-/// The group-3 bind group layout: environment uniform, the lightmap page array
-/// and its sampler, the probe cubemap, the planar mirror image and the
-/// reflection sampler.
+/// The group-3 layout exposes transforms, fog, reflection images and lighting resources.
 ///
 /// Created once per renderer and shared by every world pipeline rebuild, so a
 /// changed surface format never invalidates an environment binding.
@@ -1378,26 +852,7 @@ fn environment_layout_with_buffer(
                 },
                 count: None,
             },
-            // One `texture_2d_array` of layer pairs: the vertex's page byte and
-            // the uniform's group counts select a logical pair. Binding 2
-            // maps it to immutable physical storage for every world pipeline.
-            texture(1, wgpu::TextureViewDimension::D2Array),
-            wgpu::BindGroupLayoutEntry {
-                binding: 2,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(super::lightmap::PAIR_LOOKUP_BYTES),
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 3,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
+            texture(1, wgpu::TextureViewDimension::Cube),
             texture(4, wgpu::TextureViewDimension::Cube),
             texture(5, wgpu::TextureViewDimension::D2),
             wgpu::BindGroupLayoutEntry {
@@ -1411,16 +866,6 @@ fn environment_layout_with_buffer(
                 count: None,
             },
             texture(8, wgpu::TextureViewDimension::D2),
-            wgpu::BindGroupLayoutEntry {
-                binding: 10,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(16),
-                },
-                count: None,
-            },
             wgpu::BindGroupLayoutEntry {
                 binding: 9,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1439,10 +884,7 @@ fn environment_layout_with_buffer(
 
 /// Builds one group-3 bind group from the environment's textures and uniform.
 ///
-/// Every input is a view the caller keeps alive: the lightmap page array, the
-/// probe cubemap and the planar mirror image. Fallback views keep every binding
-/// complete when a resource is absent; the shader's switches decide whether
-/// they are read at all.
+/// The live view has both local cubes. Capture passes use fallback images.
 #[must_use]
 #[expect(
     clippy::too_many_arguments,
@@ -1452,9 +894,7 @@ pub fn environment_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     uniform: &wgpu::Buffer,
-    lightmaps: &super::lightmap::LightmapAtlas,
-    lightmap_sampler: &wgpu::Sampler,
-    probe: &wgpu::TextureView,
+    [probe, other]: [&wgpu::TextureView; 2],
     planar: &wgpu::TextureView,
     reflection_sampler: &wgpu::Sampler,
     caustics: &super::caustics::Caustics,
@@ -1470,15 +910,7 @@ pub fn environment_bind_group(
             },
             wgpu::BindGroupEntry {
                 binding: 1,
-                resource: wgpu::BindingResource::TextureView(lightmaps.view()),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: lightmaps.lookup().as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: wgpu::BindingResource::Sampler(lightmap_sampler),
+                resource: wgpu::BindingResource::TextureView(other),
             },
             wgpu::BindGroupEntry {
                 binding: 4,
@@ -1503,10 +935,6 @@ pub fn environment_bind_group(
             wgpu::BindGroupEntry {
                 binding: 9,
                 resource: wgpu::BindingResource::Sampler(caustics_sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 10,
-                resource: caustics.sample_buffer.as_entire_binding(),
             },
         ],
     })
@@ -1591,6 +1019,8 @@ pub struct WorldDraw {
     pub shine: Option<SurfaceShine>,
     /// Per-pane diffusion override, copied from the prepared range.
     pub frosting: Option<crate::engine::level::GlassFrosting>,
+    /// Whether the authored surface participates in lighting visibility.
+    occludes: bool,
     /// Index of the renderer-neutral mesh range this draw came from.
     ///
     /// Keeps the range's reflection-plane identity available at material
@@ -1608,6 +1038,7 @@ impl WorldDraw {
             material: self.material,
             shine: self.shine,
             frosting: self.frosting,
+            occludes: self.occludes,
         }
     }
 }
@@ -1644,9 +1075,7 @@ pub struct WorldGeometryStats {
 /// GPU-free so the draw set's coverage and counts are unit-testable: the
 /// returned packer holds exactly the chunks the upload will turn into buffers,
 /// and every [`WorldDraw`] addresses one placement of one selected range. The
-/// neutral [`MeshPacker`] retains the reference chunking. Reactive architecture
-/// alone gains a bounded visibility-sampling grid, interpolating existing
-/// attributes without adding prepared charts; ordinary ranges remain unchanged.
+/// neutral [`MeshPacker`] retains the original triangle boundaries.
 /// An index is always 16-bit and a range can split across chunk buffers without
 /// re-basing at draw time. An empty draw set produces no chunks or draws.
 #[must_use]
@@ -1661,40 +1090,13 @@ pub fn pack_world_ranges(
             continue;
         }
         let pass = range_pass(range, materials);
-        let reactive = matches!(
-            range.key.kind,
-            SurfaceKind::Floor | SurfaceKind::Ceiling | SurfaceKind::Wall
-        ) && usize::try_from(range.key.material)
-            .ok()
-            .and_then(|slot| materials.responses.get(slot))
-            .is_some_and(|response| response.fluorescence.strength > 0.0);
-        if reactive {
-            for &[first, next, end] in range.indices.as_chunks::<3>().0 {
-                let (Some(a), Some(b), Some(c)) = (
-                    range.vertices.get(usize::from(first)),
-                    range.vertices.get(usize::from(next)),
-                    range.vertices.get(usize::from(end)),
-                ) else {
-                    continue;
-                };
-                let (vertices, indices) = super::uv_receivers::subdivide_triangle([*a, *b, *c]);
-                append_world_draws(
-                    &mut draws,
-                    packer.push(&vertices, &indices),
-                    range,
-                    range_index,
-                    pass,
-                );
-            }
-        } else {
-            append_world_draws(
-                &mut draws,
-                packer.push(&range.vertices, &range.indices),
-                range,
-                range_index,
-                pass,
-            );
-        }
+        append_world_draws(
+            &mut draws,
+            packer.push(&range.vertices, &range.indices),
+            range,
+            range_index,
+            pass,
+        );
     }
     (packer, draws)
 }
@@ -1730,6 +1132,7 @@ fn append_world_draws(
             material: range.key.material,
             shine: range.key.shine,
             frosting: range.key.frosting,
+            occludes: range.key.occludes,
             range: range_index,
             pass,
         });
@@ -1834,7 +1237,6 @@ impl WorldUpload {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        visibility: Option<crate::engine::lighting::ultraviolet::BlacklightVisibility<'_>>,
         water_source: Option<(&crate::engine::level::LevelDef, &MaterialTable)>,
     ) -> bool {
         if self.water_hints.is_none() {
@@ -1855,11 +1257,7 @@ impl WorldUpload {
                 .get(self.vertices.len()..end)
                 .unwrap_or_default()
             {
-                let mut gpu = WorldVertex::from(vertex);
-                if let Some(context) = visibility {
-                    gpu.uv_visibility = context.vertex(vertex.pos, vertex.normal);
-                }
-                self.vertices.push(gpu);
+                self.vertices.push(WorldVertex::from(vertex));
             }
             if began.elapsed() >= std::time::Duration::from_millis(4) {
                 return false;
@@ -1980,38 +1378,6 @@ impl WgpuWorldGeometry {
         std::mem::take(&mut self.glass_surfaces)
     }
 
-    /// Uploads the world draw set of one renderer-neutral static mesh.
-    #[cfg(feature = "visual-diagnostics")]
-    #[must_use]
-    pub fn upload(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        mesh: &LevelMesh,
-        materials: &MaterialRenderState,
-    ) -> Self {
-        Self::upload_with_blacklight(device, queue, mesh, materials, None, None, false)
-    }
-
-    #[cfg(feature = "visual-diagnostics")]
-    #[must_use]
-    pub fn upload_with_blacklight(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        mesh: &LevelMesh,
-        materials: &MaterialRenderState,
-        visibility: Option<crate::engine::lighting::ultraviolet::BlacklightVisibility<'_>>,
-        water_source: Option<(
-            &crate::engine::level::LevelDef,
-            &crate::engine::materials::MaterialTable,
-        )>,
-        editor_cutaway: bool,
-    ) -> Self {
-        let mut upload = WorldUpload::new(mesh, materials, editor_cutaway);
-        while !upload.advance(device, queue, visibility, water_source) {}
-        upload.finish()
-    }
-
-    /// The uploaded draw ranges, in draw order.
     #[must_use]
     pub fn draws(&self) -> &[WorldDraw] {
         &self.draws
@@ -2783,7 +2149,19 @@ fn build_world_pipeline(
     variant: WorldPipelineVariant,
 ) -> wgpu::RenderPipeline {
     let shadow = format == DEPTH_FORMAT;
-    let fragment_entry = if shadow {
+    // Only the main opaque pass produces screen-space inputs. Reflected
+    // projections reverse winding, and transparent draws use forward shading.
+    let receiver = format == super::postprocess::SCENE_FORMAT
+        && raw_target
+        && front_face == wgpu::FrontFace::Ccw
+        && variant.depth_write;
+    let fragment_entry = if receiver {
+        if variant.fragment_entry == WORLD_CUTOUT_FRAGMENT_ENTRY {
+            "fs_receiver_cutout"
+        } else {
+            "fs_receiver"
+        }
+    } else if shadow {
         if variant.blend.is_some() {
             "fs_shadow_blend"
         } else if variant.fragment_entry.contains("cutout") {
@@ -2796,12 +2174,18 @@ fn build_world_pipeline(
     } else {
         variant.fragment_entry
     };
-    let color_targets = [Some(wgpu::ColorTargetState {
+    let color = Some(wgpu::ColorTargetState {
         format,
         blend: variant.blend,
         write_mask: wgpu::ColorWrites::ALL,
-    })];
-    let targets = if shadow { &[][..] } else { &color_targets[..] };
+    });
+    let targets: &[Option<wgpu::ColorTargetState>] = if shadow {
+        &[]
+    } else if receiver {
+        &[color, Some(super::screen::target(wgpu::ColorWrites::ALL))]
+    } else {
+        &[color]
+    };
     let fragment_constants = world_fragment_constants(format, variant);
     let instance_constants: [(&str, f64); 1] = [(
         "prop_kind",
@@ -3192,55 +2576,6 @@ fn build_model_pipelines(
     }
 }
 
-/// Per-primitive opaque/cutout/translucent material contracts remain ordinary;
-/// only receivers with an actual opaque posed range use these fragment programs.
-struct PosedReceiverPipelines {
-    models: ModelPipelines,
-    cutout: wgpu::RenderPipeline,
-    translucent: wgpu::RenderPipeline,
-}
-impl PosedReceiverPipelines {
-    fn new(
-        device: &wgpu::Device,
-        layout: &wgpu::PipelineLayout,
-        shader: &wgpu::ShaderModule,
-        format: wgpu::TextureFormat,
-        state: (wgpu::FrontFace, bool),
-    ) -> Option<Self> {
-        if format == DEPTH_FORMAT {
-            return None;
-        }
-        let models = build_model_pipelines(device, layout, shader, format, state);
-        let [_, mut cutout, mut translucent, _, _, _] = world_pipeline_variants(false);
-        cutout.shader_kind = WorldShaderKind::Model;
-        translucent.shader_kind = WorldShaderKind::Model;
-        let build = |variant| {
-            build_world_pipeline(device, layout, shader, format, state.0, state.1, variant)
-        };
-        Some(Self {
-            models,
-            cutout: build(cutout),
-            translucent: build(translucent),
-        })
-    }
-    const fn select(
-        &self,
-        pass: BatchPass,
-        double_sided: bool,
-        reflected: Option<bool>,
-    ) -> &wgpu::RenderPipeline {
-        match entity_cull_mode(pass, double_sided, reflected) {
-            EntityCullMode::Regular => &self.models.opaque_culled,
-            EntityCullMode::Reflected => &self.models.opaque_culled_reflected,
-            EntityCullMode::TwoSided => match pass {
-                BatchPass::Opaque => &self.models.opaque,
-                BatchPass::Cutout => &self.cutout,
-                BatchPass::Translucent => &self.translucent,
-            },
-        }
-    }
-}
-
 /// Immutable device/layout snapshot for the existing character worker. It
 /// owns no map, surface, upload queue or SDL state.
 #[derive(PartialEq)]
@@ -3277,7 +2612,6 @@ impl CharacterBlendPreparation {
 /// Immutable programs/layouts shared only by identical target/raster families.
 /// Cameras, lighting bindings, water and sorting remain private to each view.
 struct WorldPrograms {
-    posed_receivers: Option<PosedReceiverPipelines>,
     character_blend: std::sync::OnceLock<Option<[wgpu::RenderPipeline; 2]>>,
     front_face: wgpu::FrontFace,
     raw_target: bool,
@@ -3329,7 +2663,7 @@ pub struct WorldPipeline {
     lighting_visibility_bound: Option<(u64, u32, u64)>,
     /// The last uploaded camera state, so a still camera writes nothing.
     uploaded: Option<CameraUniform>,
-    uploaded_lights: Option<Box<DynamicLightsUniform>>,
+    uploaded_lights: Option<Box<BeamUniform>>,
     transparent_scratch: std::cell::RefCell<Vec<TransparentEntry>>,
     #[cfg(feature = "visual-diagnostics")]
     visual_diagnostic: super::diagnostics::VisualDiagnosticMode,
@@ -3337,24 +2671,13 @@ pub struct WorldPipeline {
 impl WorldPipeline {
     /// One validated shader module shared by all four target/raster sets.
     /// It is dropped after construction; no process/global shader cache is added.
-    pub(super) fn shader(device: &wgpu::Device) -> WorldShaders {
-        let module = |posed| {
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(if posed {
-                    "places-wgpu-posed-receiver-shader"
-                } else {
-                    "places-wgpu-world-shader"
-                }),
-                source: wgpu::ShaderSource::Wgsl(world_shader_source(
-                    device.limits().max_bind_groups >= 6,
-                    posed,
-                )),
-            })
-        };
-        WorldShaders {
-            ordinary: module(false),
-            posed: module(true),
-        }
+    pub(super) fn shader(device: &wgpu::Device) -> wgpu::ShaderModule {
+        device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("places-wgpu-world-shader"),
+            source: wgpu::ShaderSource::Wgsl(world_shader_source(
+                device.limits().max_bind_groups >= 6,
+            )),
+        })
     }
 
     /// Builds one world pipeline set with explicit raster state.
@@ -3372,7 +2695,7 @@ impl WorldPipeline {
     )] // one pipeline set's full raster state, all explicit
     pub fn with_state(
         device: &wgpu::Device,
-        shaders: &WorldShaders,
+        shader: &wgpu::ShaderModule,
         format: wgpu::TextureFormat,
         texture_layout: &wgpu::BindGroupLayout,
         material_layout: &wgpu::BindGroupLayout,
@@ -3381,7 +2704,6 @@ impl WorldPipeline {
         cull_opaque: bool,
         raw_target: bool,
     ) -> Self {
-        let shader = &shaders.ordinary;
         let bind_group_layout = world_camera_bind_group_layout(device);
         // Group 4 is the frame's attached-light array: created with the
         // pipeline set and shared by every variant, so binding it is one call
@@ -3402,13 +2724,6 @@ impl WorldPipeline {
             device,
             &pipeline_layout,
             shader,
-            format,
-            (front_face, raw_target),
-        );
-        let posed_receivers = PosedReceiverPipelines::new(
-            device,
-            &pipeline_layout,
-            &shaders.posed,
             format,
             (front_face, raw_target),
         );
@@ -3443,7 +2758,6 @@ impl WorldPipeline {
         Self::from_programs(
             device,
             std::sync::Arc::new(WorldPrograms {
-                posed_receivers,
                 character_blend: std::sync::OnceLock::new(),
                 front_face,
                 raw_target,
@@ -3556,6 +2870,15 @@ impl WorldPipeline {
                 )
             });
         }
+    }
+
+    pub(super) fn copy_camera(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &wgpu::Buffer,
+        offset: u64,
+    ) {
+        encoder.copy_buffer_to_buffer(source, offset, &self.camera_buffer, 0, CAMERA_UNIFORM_SIZE);
     }
 
     fn camera_buffer(device: &wgpu::Device) -> wgpu::Buffer {
@@ -3691,7 +3014,7 @@ impl WorldPipeline {
     }
 
     /// Uploads only changed light state, including transitions to an empty set.
-    pub fn update_light_uniform(&mut self, queue: &wgpu::Queue, uniform: &DynamicLightsUniform) {
+    pub fn update_light_uniform(&mut self, queue: &wgpu::Queue, uniform: &BeamUniform) {
         if self.uploaded_lights.as_deref() != Some(uniform) {
             queue.write_buffer(&self.lights_buffer, 0, bytemuck::bytes_of(uniform));
             *self
@@ -3798,29 +3121,16 @@ impl WorldPipeline {
     /// comparison is by the packed uniform, which keeps a still camera's frame
     /// from touching the buffer at all. See [`camera_uniform_changed`], which
     /// the test below exercises directly.
-    pub fn upload_camera(&mut self, queue: &wgpu::Queue, view_projection: Mat4, eye: glam::Vec3) {
-        self.upload_clipped_camera(queue, view_projection, eye, [0.0; 4]);
-    }
-
-    /// Planar-only world clipping; ordinary uploads reset the half-space.
-    pub fn upload_clipped_camera(
-        &mut self,
-        queue: &wgpu::Queue,
-        view_projection: Mat4,
-        eye: glam::Vec3,
-        clip_plane: [f32; 4],
-    ) {
+    pub fn upload_camera(&mut self, queue: &wgpu::Queue, camera: CameraUniform) {
         #[cfg(feature = "visual-diagnostics")]
-        let uniform =
-            CameraUniform::new(view_projection, eye).with_visual_diagnostic(self.visual_diagnostic);
+        let uniform = camera.with_visual_diagnostic(self.visual_diagnostic);
         #[cfg(not(feature = "visual-diagnostics"))]
-        let uniform = CameraUniform::new(view_projection, eye);
-        let clipped_uniform = uniform.with_clip_plane(clip_plane);
-        if !camera_uniform_changed(self.uploaded, clipped_uniform) {
+        let uniform = camera;
+        if !camera_uniform_changed(self.uploaded, uniform) {
             return;
         }
-        queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&clipped_uniform));
-        self.uploaded = Some(clipped_uniform);
+        queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
+        self.uploaded = Some(uniform);
     }
 
     /// Selects a development view for this pipeline's next camera upload.
@@ -3833,12 +3143,7 @@ impl WorldPipeline {
     #[cfg(feature = "visual-diagnostics")]
     #[must_use]
     pub fn uploaded_visual_selector(&self) -> Option<f32> {
-        self.uploaded.map(|uniform| uniform.diagnostic_selector)
-    }
-
-    /// Clears transient lights during an offline reflection bake.
-    pub fn update_lights(&mut self, queue: &wgpu::Queue, lights: &DynamicLightSet) {
-        self.update_light_uniform(queue, &DynamicLightsUniform::new(lights));
+        self.uploaded.map(|uniform| uniform.view_mode)
     }
 }
 
@@ -3848,7 +3153,7 @@ pub(super) fn create_dynamic_lights_binding(
 ) -> (wgpu::Buffer, wgpu::BindGroup, wgpu::Sampler) {
     let lights_buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("places-wgpu-world-lights"),
-        size: DYNAMIC_LIGHTS_UNIFORM_SIZE,
+        size: BEAM_UNIFORM_SIZE,
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -3861,7 +3166,7 @@ pub(super) fn create_dynamic_lights_binding(
         min_filter: wgpu::FilterMode::Linear,
         ..Default::default()
     });
-    let visibility = super::lighting_visibility::StaticVisibility::new(device, None);
+    let visibility = super::lighting_visibility::StaticVisibility::new(device);
     let lights_bind_group = dynamic_lights_binding(
         device,
         layout,
@@ -3899,11 +3204,11 @@ pub(super) fn dynamic_lights_binding(
             },
             wgpu::BindGroupEntry {
                 binding: 3,
-                resource: visibility.nodes.as_entire_binding(),
+                resource: visibility.scene.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 4,
-                resource: visibility.triangles.as_entire_binding(),
+                resource: visibility.rigid.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 5,
@@ -3915,15 +3220,39 @@ pub(super) fn dynamic_lights_binding(
             },
             wgpu::BindGroupEntry {
                 binding: 8,
-                resource: wgpu::BindingResource::TextureView(&visibility.posed.depth.view),
+                resource: visibility.instances.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 9,
-                resource: visibility.posed.depth.samples.as_entire_binding(),
+                resource: visibility.posed.materials.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 7,
                 resource: visibility.posed.ambient.output.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 10,
+                resource: visibility.live.lights.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 11,
+                resource: visibility.live.clusters.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 12,
+                resource: wgpu::BindingResource::TextureView(&visibility.live.depth),
+            },
+            wgpu::BindGroupEntry {
+                binding: 13,
+                resource: wgpu::BindingResource::TextureView(&visibility.live.volume.pool),
+            },
+            wgpu::BindGroupEntry {
+                binding: 14,
+                resource: visibility.live.volume.info.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 15,
+                resource: wgpu::BindingResource::Sampler(&visibility.live.volume.sampler),
             },
         ],
     })
@@ -3935,13 +3264,15 @@ pub(super) fn dynamic_lights_binding(
 /// geometry, textures and materials of different levels by mistake.
 #[derive(Clone, Copy)]
 pub struct WorldEncodeInputs<'a> {
+    /// Include flashlight-only silhouettes for this beam's depth view.
+    pub handheld: bool,
     /// The level's uploaded geometry.
     pub geometry: &'a WgpuWorldGeometry,
     /// The level's per-draw base textures.
     pub textures: &'a WorldTextures,
     /// The level's per-draw materials.
     pub materials: &'a WorldMaterials,
-    /// The frame/level environment binding (lightmaps, fog, reflections).
+    /// The frame and instance environment binding.
     pub environment: &'a wgpu::BindGroup,
     /// The level's uploaded prop batches, drawn between the static opaque and
     /// cut-out passes exactly like the reference body order.
@@ -4272,15 +3603,8 @@ impl WorldPipeline {
         totals
     }
 
-    /// Encodes the dynamic submeshes that belong to one draw pass.
-    ///
-    /// One draw per object per primitive, culled by the object's world bounds
-    /// (the reference culls the dynamic path the same way). Each object binds
-    /// its own group-3 environment, which carries its model matrix and its
-    /// per-frame baked-light probe; the material and texture come from the
-    /// shared mesh and the object's own material slots. `emission_only` is the
-    /// emissive pass; `wanted` selects the alpha class, so a blended dynamic
-    /// primitive draws in the shared translucent order, with depth writes off.
+    /// Select the dynamic pipeline for the material's alpha class and pass.
+    /// Each instance binds its placement and the same live environment as the world.
     fn bind_dynamic_pipeline<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
@@ -4346,6 +3670,9 @@ impl WorldPipeline {
                 continue;
             };
             let object = submission.object;
+            if self.programs.format == DEPTH_FORMAT && !dynamic.occludes(object) {
+                continue;
+            }
             let group = submission.group;
             if group.is_none() && inputs.cull && !inputs.frame.visible(&submission.bounds) {
                 continue;
@@ -4483,12 +3810,6 @@ impl WorldPipeline {
         let (wanted, emission) = state;
         let sided = characters.submesh_double_sided(character, submesh);
         let reflected = characters.culling_reflected(character);
-        if !emission
-            && characters.has_posed_visibility(character)
-            && let Some(pipelines) = &self.programs.posed_receivers
-        {
-            return pipelines.select(wanted, sided, reflected);
-        }
         self.entity_pipeline_for(wanted, emission, sided, reflected)
     }
 
@@ -4571,7 +3892,7 @@ impl WorldPipeline {
             }
             let Some((vertex_buffer, index_buffer, first_index, index_count)) =
                 selection.span.map_or_else(
-                    || characters.geometry(character, submesh, depth),
+                    || characters.geometry(character, submesh, depth, inputs.handheld),
                     |span| {
                         characters
                             .transparent_geometry(character)
@@ -4661,9 +3982,8 @@ impl WorldPipeline {
         totals
     }
 
-    /// Draw emission without albedo, lightmaps or reflection colour. Fog and
-    /// storm transmission attenuate it once. Transparent surfaces share scene
-    /// order and coverage, including nonemitters that cover emission behind them.
+    /// Isolate emitted radiance for bloom. Fog, storm transmission and
+    /// non-emitting foreground coverage still attenuate it.
     pub fn encode_emissive<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
@@ -4737,6 +4057,9 @@ impl WorldPipeline {
             .filter(|draw| draw.pass == wanted)
         {
             if draw.index_count == 0 {
+                continue;
+            }
+            if self.programs.format == DEPTH_FORMAT && !draw.casts_shadow {
                 continue;
             }
             let emissive = props
@@ -4835,7 +4158,9 @@ impl WorldPipeline {
             let Some(draw) = geometry.draws.get(vertex_index) else {
                 continue;
             };
-            if draw.index_count == 0 {
+            if draw.index_count == 0
+                || (self.programs.format == DEPTH_FORMAT && !draw.surface_key().casts_shadow())
+            {
                 continue;
             }
             if inputs.cull

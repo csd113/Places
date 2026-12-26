@@ -1,10 +1,8 @@
-//! Explicit developer parity/latency campaign; never automatic tests or baking.
+//! Explicit developer parity and latency comparison against uncached geometry.
 use super::{LevelBuild, LevelDef, PropAssets, PropCatalog, TextureCache, prepare, reuse, timing};
-use crate::engine::render::{build_authoring_environment_preview, build_authoring_preview};
+use crate::engine::render::build_authoring_preview;
 
-fn identity(build: &LevelBuild) -> Result<(String, String, String), String> {
-    let mut lighting = crate::engine::package::binary::Writer::new();
-    build.lighting.write_compiled(&mut lighting)?;
+fn identity(build: &LevelBuild) -> Result<(String, String), String> {
     Ok((
         crate::engine::package::hash::sha256_hex(&crate::engine::package::mesh::write_mesh(
             &build.mesh,
@@ -12,7 +10,6 @@ fn identity(build: &LevelBuild) -> Result<(String, String, String), String> {
         crate::engine::package::hash::sha256_hex(&crate::engine::package::props::write_props(
             &build.batches,
         )?),
-        crate::engine::package::hash::sha256_hex(lighting.as_slice()),
     ))
 }
 
@@ -50,32 +47,25 @@ pub(in crate::editor) fn run(original: &LevelDef) -> Result<serde_json::Value, S
         let level = edited_level(original, case)?;
         let prepared = prepare(
             level,
-            super::Preview::Edit { environment },
+            super::Preview::Edit {
+                environment,
+                kind: super::super::EditorPreview::Document,
+            },
             &catalog,
             &mut assets,
             &mut textures,
             &mut reuse,
         )?;
-        // The candidate now replaces the old display; the fresh legacy oracle
-        // needs only the current candidate alive, avoiding a third full build.
+        // Release the previous display before constructing the uncached reference.
         drop(displayed.take());
         let cpu_start = timing::cpu_ms();
         let started = std::time::Instant::now();
-        let reference = if environment {
-            build_authoring_environment_preview(
-                &prepared.loaded.level,
-                &catalog,
-                &mut assets,
-                &prepared.loaded.materials,
-            )
-        } else {
-            build_authoring_preview(
-                &prepared.loaded.level,
-                &catalog,
-                &mut assets,
-                &prepared.loaded.materials,
-            )
-        };
+        let reference = build_authoring_preview(
+            &prepared.loaded.level,
+            &catalog,
+            &mut assets,
+            &prepared.loaded.materials,
+        );
         let baseline_wall_ms = started.elapsed().as_secs_f64() * 1_000.0_f64;
         let baseline_thread_cpu_ms = cpu_start
             .zip(timing::cpu_ms())
@@ -87,10 +77,12 @@ pub(in crate::editor) fn run(original: &LevelDef) -> Result<serde_json::Value, S
                 "Preview parity mismatch in {case}: reference {expected:?}, prepared {actual:?}"
             ));
         }
-        rows.push(serde_json::json!({"case":case,"environment":environment,"baseline_build_wall_ms":baseline_wall_ms,"baseline_build_thread_cpu_ms":baseline_thread_cpu_ms,"candidate":prepared.metrics,"mesh_sha256":actual.0,"props_sha256":actual.1,"lighting_sha256":actual.2,"exact":true}));
+        rows.push(serde_json::json!({"case":case,"environment":environment,"baseline_build_wall_ms":baseline_wall_ms,"baseline_build_thread_cpu_ms":baseline_thread_cpu_ms,"candidate":prepared.metrics,"mesh_sha256":actual.0,"props_sha256":actual.1,"exact":true}));
         drop(displayed.replace(prepared));
     }
-    Ok(serde_json::json!({"level":original.id,"rows":rows,"all_exact":true,"no_gpu_or_bake":true}))
+    Ok(
+        serde_json::json!({"level":original.id,"rows":rows,"all_exact":true,"cpu_geometry_only":true}),
+    )
 }
 
 fn edited_level(original: &LevelDef, case: &str) -> Result<LevelDef, String> {

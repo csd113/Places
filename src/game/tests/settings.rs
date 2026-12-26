@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::engine::input::canonical_key_name;
-use crate::engine::quality::{LightmapQuality, QualityLevel, ReflectionQuality};
+use crate::engine::quality::{QualityLevel, ReflectionQuality};
 use crate::game::settings::{KeyBindings, Settings};
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
@@ -56,8 +56,8 @@ fn partial_settings_and_failed_saves_preserve_player_choices()
         "partial settings retain quality"
     );
     assert_eq!(
-        settings.lightmap_quality(),
-        LightmapQuality::Full,
+        settings.lighting_quality(),
+        QualityLevel::High,
         "lighting is independent of textures"
     );
     assert_eq!(
@@ -226,7 +226,7 @@ fn presentation_choices_preserve_independent_quality_and_master_zero()
             "changing graphics presets preserves the audio mode"
         );
     }
-    let _lighting_changed = settings.set_lightmap_quality(LightmapQuality::Full);
+    let _lighting_changed = settings.set_lighting_quality(QualityLevel::High);
     let _filtering_changed = settings.set_texture_filtering("high");
     let quality = settings.graphics_spec();
     for style in [
@@ -274,7 +274,7 @@ fn character_self_shadow_opt_in_persists_and_defaults_off() -> Result<(), Box<dy
         assert!(!settings.set_real_character_self_shadows(enabled));
         assert!(!settings.take_pending_apply().graphics);
         let _quality_changed = settings.set_quality(QualityLevel::Low);
-        let _lighting_changed = settings.set_lightmap_quality(LightmapQuality::Off);
+        let _lighting_changed = settings.set_lighting_quality(QualityLevel::Low);
         let _reflections_changed = settings.set_reflection_quality(ReflectionQuality::Off);
         assert_eq!(settings.real_character_self_shadows, enabled);
         settings.save_to_path(&path)?;
@@ -283,6 +283,35 @@ fn character_self_shadow_opt_in_persists_and_defaults_off() -> Result<(), Box<dy
     }
     settings.restore_defaults();
     assert!(!settings.real_character_self_shadows);
+    Ok(())
+}
+
+#[test]
+fn lighting_presets_migrate_without_selecting_geometry_or_reflections()
+-> Result<(), serde_json::Error> {
+    use crate::game::bench::{GraphicsChange, parse_graphics_change};
+    let mut settings: Settings =
+        serde_json::from_str(r#"{"lightmaps":"off","reflections":"full","quality":"ultra"}"#)?;
+    assert_eq!(settings.lighting_quality(), QualityLevel::Low);
+    for preset in QualityLevel::ALL {
+        let _override = settings.set_use_low_quality_lighting(true);
+        let _apply = settings.set_lighting_quality(preset);
+        let saved = serde_json::to_value(&settings)?;
+        assert!(saved.get("lightmaps").is_none());
+        assert_eq!(
+            saved.get("lighting").and_then(serde_json::Value::as_str),
+            Some(preset.name())
+        );
+        let loaded = serde_json::from_value::<Settings>(saved)?;
+        assert_eq!(loaded.graphics_spec().lighting, preset);
+        assert_eq!(loaded.graphics_spec().quality, QualityLevel::Ultra);
+        assert_eq!(loaded.graphics_spec().reflections, ReflectionQuality::Full);
+        assert_eq!(
+            parse_graphics_change(&format!("lighting={}", preset.name())),
+            Some(GraphicsChange::Lighting(preset))
+        );
+    }
+    assert!(parse_graphics_change("lighting=invalid").is_none());
     Ok(())
 }
 

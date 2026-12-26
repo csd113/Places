@@ -2,7 +2,7 @@
 //! baked colour must not duplicate identical position/UV streams. Two synthetic
 //! triangles roundtrip the real PMP1 writer. Tiny independent wire fixtures
 //! protect v1 compatibility, all accepted strides and hostile plane boundaries.
-//! No assets, GPU or map baking. The one real chunk-boundary run crosses the 65,536-vertex tile boundary with 5.1 MiB
+//! No assets, GPU or map baking. The one real chunk-boundary run crosses the 65,536-vertex tile boundary with 4 MiB
 //! of original data (under 16 MiB total); other fixtures use a few KiB.
 
 use crate::engine::materials::{MaterialAlpha, MaterialEmission, MaterialResponse};
@@ -11,10 +11,9 @@ use crate::engine::render::{PropMeshBatch, PropSubmeshBatch, Vertex};
 use crate::engine::spatial::Aabb;
 
 use super::{
-    ATTRIBUTE_VERSION, COLOR_BYTES, MAGIC, PREFIX_VERSION, PREVIOUS_SHUFFLE_VERTICES,
-    SHARED_PROPS_CHUNK_BYTES, SHARED_PROPS_RECIPE_VERSION, SHUFFLE_VERTICES, SHUFFLED_VERSION,
-    Writer, attribute_widths, factor_props, hash, read_recipe, reconstruct_props, u32_from_usize,
-    u64_from_usize,
+    ATTRIBUTE_VERSION, COLOR_BYTES, MAGIC, SHARED_PROPS_CHUNK_BYTES, SHARED_PROPS_RECIPE_VERSION,
+    SHUFFLE_VERTICES, Writer, attribute_widths, factor_props, hash, read_recipe, reconstruct_props,
+    u32_from_usize, u64_from_usize,
 };
 
 fn triangle(color: [f32; 4]) -> PropMeshBatch {
@@ -22,7 +21,6 @@ fn triangle(color: [f32; 4]) -> PropMeshBatch {
         model: "models/attribute-sharing.glb".into(),
         light_control: None,
         casts_static_lighting: true,
-        pending_probe_lighting: false,
         textures: Vec::new(),
         source_primitives: Vec::new(),
         submeshes: vec![PropSubmeshBatch {
@@ -51,7 +49,7 @@ fn triangle(color: [f32; 4]) -> PropMeshBatch {
 }
 
 #[test]
-fn changed_baked_color_shares_exact_position_uv_and_preserves_pmp_bytes() -> Result<(), String> {
+fn changed_material_color_shares_exact_position_uv_and_preserves_pmp_bytes() -> Result<(), String> {
     let first = props::write_props(&[triangle([0.2, 0.3, 0.4, 1.0])])?;
     let second = props::write_props(&[triangle([0.8, 0.7, 0.6, 1.0])])?;
     let single = factor_props(&[&first])?;
@@ -109,11 +107,7 @@ fn wire_fixture_count(version: u16, stride: usize, count: usize) -> Result<WireF
         .checked_mul(stride)
         .ok_or("fixture length overflows")?;
     let original: Vec<u8> = (0u8..=250).cycle().take(bytes).collect();
-    let widths = if version == PREFIX_VERSION {
-        [36, 0, 0, stride.saturating_sub(36)]
-    } else {
-        attribute_widths(stride)
-    };
+    let widths = attribute_widths(stride);
     let mut segment = Vec::new();
     let mut locations = Vec::new();
     let mut references = Vec::new();
@@ -122,12 +116,8 @@ fn wire_fixture_count(version: u16, stride: usize, count: usize) -> Result<WireF
         let end = start.saturating_add(width);
         if width != 0 {
             let mut plane = Vec::new();
-            if version >= SHUFFLED_VERSION {
-                let tile_count = if version == SHUFFLED_VERSION {
-                    PREVIOUS_SHUFFLE_VERTICES
-                } else {
-                    SHUFFLE_VERTICES
-                };
+            if version == SHARED_PROPS_RECIPE_VERSION {
+                let tile_count = SHUFFLE_VERTICES;
                 for tile in original.chunks(stride.saturating_mul(tile_count)) {
                     for lane in start..end {
                         for vertex in tile.chunks_exact(stride) {
@@ -182,14 +172,9 @@ fn wire_fixture_count(version: u16, stride: usize, count: usize) -> Result<WireF
 }
 
 #[test]
-fn shared_recipe_v1_and_v2_preserve_every_supported_vertex_stride() -> Result<(), String> {
-    for version in [
-        PREFIX_VERSION,
-        ATTRIBUTE_VERSION,
-        SHUFFLED_VERSION,
-        SHARED_PROPS_RECIPE_VERSION,
-    ] {
-        for stride in [43usize, 45, 55, 57, 69, 81] {
+fn shared_recipes_preserve_every_supported_vertex_stride() -> Result<(), String> {
+    for version in [ATTRIBUTE_VERSION, SHARED_PROPS_RECIPE_VERSION] {
+        for stride in [38usize, 40, 64] {
             let fixture = wire_fixture(version, stride)?;
             let recipe = read_recipe(&fixture.recipe)?;
             assert_eq!(recipe.version(), version);
@@ -206,14 +191,14 @@ fn shared_recipe_v1_and_v2_preserve_every_supported_vertex_stride() -> Result<()
 #[test]
 fn attribute_recipe_refuses_wrong_plane_lengths_truncation_and_payload_hash() -> Result<(), String>
 {
-    let boundary = wire_fixture_count(SHARED_PROPS_RECIPE_VERSION, 81, 65_537)?;
+    let boundary = wire_fixture_count(SHARED_PROPS_RECIPE_VERSION, 64, 65_537)?;
     let boundary_recipe = read_recipe(&boundary.recipe)?;
     assert_eq!(
         reconstruct_props(&boundary_recipe, &[&boundary.segment])?,
         boundary.original,
         "position, colour and tail cursors retain exact bytes across chunk boundaries"
     );
-    let fixture = wire_fixture(SHARED_PROPS_RECIPE_VERSION, 81)?;
+    let fixture = wire_fixture(SHARED_PROPS_RECIPE_VERSION, 64)?;
     let mut wrong_length = fixture.recipe.clone();
     let end = fixture.first_chunk_length.saturating_add(4);
     wrong_length

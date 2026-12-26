@@ -1,9 +1,4 @@
-//! Emitted light colour.
-//!
-//! Every value in the baked model is a three-channel [`LightColor`], accumulated
-//! per channel; a fixture emits the colour it authors rather than one global
-//! tint. The type is serialised as a plain three-element JSON array so level
-//! files stay terse and editable.
+//! Linear colour of an authored light.
 
 use serde::{Deserialize, Serialize};
 
@@ -11,19 +6,7 @@ use serde::{Deserialize, Serialize};
 /// fractions of full output, so 1.0 is the natural ceiling.
 pub const MAX_LIGHT_COLOR: f32 = 1.0;
 
-/// Emitted colour of one ceiling fixture, or of the ambient fill.
-///
-/// Channels are linear fractions in `[0, 1]`: `[1, 0, 0]` is pure red,
-/// `[1, 1, 1]` is neutral white and `[0, 0, 0]` emits nothing. The type is
-/// serialised as a plain three-element JSON array so level files stay terse and
-/// editable:
-///
-/// ```json
-/// { "fixture": "core:fluorescent_panel_01", "x": 4.0, "z": 4.0, "color": [1.0, 0.55, 0.2] }
-/// ```
-///
-/// Values are sanitised, never trusted: see [`LightColor::sanitized`] and
-/// [`crate::engine::loader::validate_level`].
+/// Linear RGB, serialized as a three-element array.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(from = "[f32; 3]", into = "[f32; 3]")]
 pub struct LightColor {
@@ -33,22 +16,10 @@ pub struct LightColor {
 }
 
 impl LightColor {
-    /// No output.
-    pub const BLACK: Self = Self::rgb(0.0, 0.0, 0.0);
-
-    /// Neutral channel maximum, used for greyscale helpers in tests.
-    pub const WHITE: Self = Self::rgb(1.0, 1.0, 1.0);
-
     /// Builds a colour from three channel values (no sanitising).
     #[must_use]
     pub const fn rgb(r: f32, g: f32, b: f32) -> Self {
         Self { r, g, b }
-    }
-
-    /// The same colour on all three channels.
-    #[must_use]
-    pub const fn grey(value: f32) -> Self {
-        Self::rgb(value, value, value)
     }
 
     /// The three channels as an array, in RGB order.
@@ -57,33 +28,10 @@ impl LightColor {
         [self.r, self.g, self.b]
     }
 
-    /// One channel by index (`0 = r`, `1 = g`, `2 = b`).
-    #[must_use]
-    pub const fn channel(self, index: usize) -> f32 {
-        match index {
-            0 => self.r,
-            1 => self.g,
-            _ => self.b,
-        }
-    }
-
-    /// Perceptual luminance (Rec. 709 weights) used for logging and for tests
-    /// that reason about overall brightness rather than colour.
-    #[must_use]
-    pub fn luminance(self) -> f32 {
-        0.2126f32.mul_add(self.r, 0.7152f32.mul_add(self.g, 0.0722 * self.b))
-    }
-
     /// Brightest channel, for diagnostics and bounded-accumulation reasoning.
     #[must_use]
     pub const fn max_channel(self) -> f32 {
         self.r.max(self.g).max(self.b)
-    }
-
-    /// Dimmest channel.
-    #[must_use]
-    pub const fn min_channel(self) -> f32 {
-        self.r.min(self.g).min(self.b)
     }
 
     /// True when every channel is finite.
@@ -106,7 +54,7 @@ impl LightColor {
     /// `NaN` becomes zero (an undefined colour must not become a bright one),
     /// `+inf` saturates at the legal maximum and `-inf` emits nothing; finite
     /// out-of-range channels clamp at the legal bound rather than wrapping,
-    /// exactly like [`sanitize_intensity`].
+    /// as for [`super::sanitize_intensity`].
     #[must_use]
     pub fn sanitized(self) -> Self {
         Self {
@@ -115,46 +63,10 @@ impl LightColor {
             b: sanitize_channel(self.b),
         }
     }
-
-    /// Component-wise sum. The caller is responsible for clamping the result;
-    /// this deliberately does not saturate, so callers can decide the bound.
-    #[must_use]
-    pub fn plus(self, other: Self) -> Self {
-        Self {
-            r: self.r + other.r,
-            g: self.g + other.g,
-            b: self.b + other.b,
-        }
-    }
-
-    /// Linear mix towards `other`; `t = 0` keeps `self`, `t = 1` returns
-    /// `other`. Non-finite `t` keeps `self`.
-    #[must_use]
-    pub fn mix(self, other: Self, t: f32) -> Self {
-        if !t.is_finite() {
-            return self;
-        }
-        let fraction = t.clamp(0.0, 1.0);
-        Self {
-            r: (other.r - self.r).mul_add(fraction, self.r),
-            g: (other.g - self.g).mul_add(fraction, self.g),
-            b: (other.b - self.b).mul_add(fraction, self.b),
-        }
-    }
-
-    /// Component-wise clamp to `[low, high]`.
-    #[must_use]
-    pub const fn clamped(self, low: f32, high: f32) -> Self {
-        Self {
-            r: self.r.clamp(low, high),
-            g: self.g.clamp(low, high),
-            b: self.b.clamp(low, high),
-        }
-    }
 }
 
 /// One sanitised light-colour channel: finite values clamp into
-/// `[0, MAX_LIGHT_COLOR]`, non-finite values become zero.
+/// `[0, MAX_LIGHT_COLOR]`. NaN emits nothing.
 fn sanitize_channel(value: f32) -> f32 {
     if value.is_nan() {
         return 0.0;

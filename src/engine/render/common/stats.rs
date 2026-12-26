@@ -68,7 +68,7 @@ impl GpuTiming {
 }
 
 /// Cost and shape of the last level build, split by stage so a hardware run can
-/// tell an expensive geometry bake from an expensive prop instancing pass.
+/// tell expensive geometry preparation from an expensive prop instancing pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LevelBuildStats {
     /// Distinct vertices in the static level mesh (floors, ceilings, walls, fixtures).
@@ -91,28 +91,14 @@ pub struct LevelBuildStats {
     pub vbo_bytes: usize,
     /// Bytes resident in index buffers.
     pub index_bytes: usize,
-    /// Wall-clock cost of the last level build (geometry + lighting bake), in ms.
+    /// Time spent installing this level, in ms.
     pub build_millis: f64,
-    /// Time spent baking the static lighting, in ms.
-    pub lighting_millis: f64,
-    /// Time spent resolving, transforming and lit-shading every placed prop, in ms.
+    /// Time spent resolving fixture volumes and mounts, in ms.
+    pub placement_millis: f64,
+    /// Time spent resolving and transforming placed props, in ms.
     pub props_millis: f64,
     /// Time spent emitting and spatially bucketing the static surfaces, in ms.
     pub surfaces_millis: f64,
-    /// Summary of the baked static lighting.
-    pub lighting: crate::engine::lighting::LightingSummary,
-    /// Lightmap atlas pages resident on the GPU.
-    pub lightmap_pages: usize,
-    /// Page texels uploaded, including gutters and unused page space.
-    pub lightmap_texels: usize,
-    /// Charts the lightmap bake filled.
-    pub lightmap_charts: usize,
-    /// Chart data texels the fill pass wrote, i.e. the light samples this level
-    /// actually evaluated. Smaller than [`Self::lightmap_texels`], which counts
-    /// whole pages including gutters and unused space.
-    pub lightmap_chart_texels: usize,
-    /// Time spent filling and packing the lightmap atlas, in ms.
-    pub lightmap_millis: f64,
 }
 
 /// Source geometry in one family, before/after the main view's conservative

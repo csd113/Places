@@ -296,6 +296,8 @@ fn attachment_payload(
     target_bytes(scene, SCENE_FORMAT)
         .saturating_add(target_bytes(scene, DEPTH_FORMAT))
         .saturating_add(target_bytes(scene, EMISSIVE_FORMAT))
+        .saturating_add(target_bytes(scene, super::screen::FORMAT))
+        .saturating_add(super::screen::VIEW_BYTES)
         .saturating_add(target_bytes(bloom, BLOOM_FORMAT).saturating_mul(2))
         .saturating_add(target_bytes(presented, PRESENTED_FORMAT))
         .saturating_add(if aa {
@@ -372,6 +374,7 @@ impl PostLayouts {
 /// two forms: the *raw* form preserves encoded display values, while the sRGB
 /// *surface* form decodes them before the hardware encode.
 struct PostPipelines {
+    screen: wgpu::RenderPipeline,
     resolve_raw: wgpu::RenderPipeline,
     present_raw: wgpu::RenderPipeline,
     linear_present_raw: wgpu::RenderPipeline,
@@ -395,6 +398,7 @@ impl PostPipelines {
             source: wgpu::ShaderSource::Wgsl(POST_SHADER_SRC.into()),
         });
         Self {
+            screen: super::screen::pipeline(device),
             resolve_raw: build_pass_pipeline(
                 device,
                 "places-wgpu-resolve-raw",
@@ -521,6 +525,7 @@ const fn quad_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
 
 /// Every size-dependent post target and binding, rebuilt as one unit.
 struct PostTargets {
+    receivers: super::screen::Receivers,
     /// Kept for ownership; the view references it.
     scene_texture: wgpu::Texture,
     scene_view: wgpu::TextureView,
@@ -816,8 +821,31 @@ impl PostProcess {
 
     /// The scene colour target, for the world body's main pass.
     #[must_use]
-    pub fn scene_view(&self) -> Option<&wgpu::TextureView> {
-        self.targets.as_ref().map(|targets| &targets.scene_view)
+    pub(super) fn opaque_views(
+        &self,
+        installed: bool,
+    ) -> Option<(&wgpu::TextureView, &wgpu::TextureView)> {
+        let target = self.targets.as_ref()?;
+        // First use of the HDR scratch. Both the later refraction snapshot
+        // and the subsequent bloom pass overwrite it after composition.
+        let color = if installed {
+            &target.emissive_view
+        } else {
+            &target.scene_view
+        };
+        Some((color, &target.receivers.details))
+    }
+
+    pub(super) fn compose_lighting(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        input: &super::screen::Frame<'_>,
+    ) {
+        if let Some(targets) = &self.targets {
+            targets
+                .receivers
+                .compose(&self.pipelines.screen, &targets.scene_view, encoder, input);
+        }
     }
 
     pub fn resolved_scene_view(&self) -> Option<&wgpu::TextureView> {
@@ -1406,6 +1434,12 @@ impl PostProcess {
         let present_bind = self.present_bind(device, source_view);
         let presented_present_bind = self.present_bind(device, &presented_view);
         PostTargets {
+            receivers: super::screen::Receivers::new(
+                device,
+                scene_size,
+                &emissive_view,
+                &depth_view,
+            ),
             scene_texture,
             scene_view,
             _depth_texture: depth_texture,
@@ -1476,7 +1510,7 @@ fn encode_fullscreen(
 }
 
 /// Creates one colour or depth target texture and its default view.
-fn create_target_texture(
+pub(super) fn create_target_texture(
     device: &wgpu::Device,
     label: &str,
     size: DrawableSize,

@@ -1,18 +1,30 @@
 //! Bounded prop upload units. No partially assembled prop set is published.
+use super::super::{
+    buffer_element_bytes, material::MATERIAL_UNIFORM_SIZE, prop_instances::Instance,
+    texture::PREPARED_COPY_BYTES,
+};
 use super::{
     CacheOutcome, ImageIdentity, PropChunk, PropMeshBatch, PropUpload, TextureCache, TextureClass,
-    TextureOrigin, WORLD_VERTEX_STRIDE, WorldVertex, pack_prop_vertices, prop_draw_geometry,
+    TextureOrigin, WORLD_VERTEX_STRIDE, WorldVertex, prop_draw_geometry,
 };
 use crate::engine::spatial::Aabb;
 use std::sync::Arc;
 
 const VERTEX_SLICE: usize = 4096;
-const VISIBILITY_SLICE: usize = 256;
 const INDEX_SLICE: usize = 4096;
-const GEOMETRY_SLICES: usize = 4;
+const INSTANCE_SLICE: usize = 2048;
+
+const INSTANCE_STRIDE: u64 = buffer_element_bytes::<Instance>();
+
+// Share a fence between small prop writes. Keep space for the largest single
+// step before starting another one. Image strips keep their own submission.
+const MAX_STEP: u64 = PREPARED_COPY_BYTES / 4;
 const _: () = assert!(
-    GEOMETRY_SLICES * VERTEX_SLICE * std::mem::size_of::<WorldVertex>() <= 2 * 1024 * 1024,
-    "a prop geometry submission must fit in the 2 MiB transfer window"
+    buffer_element_bytes::<[WorldVertex; VERTEX_SLICE]>() <= MAX_STEP
+        && buffer_element_bytes::<[u32; INDEX_SLICE]>() <= MAX_STEP
+        && buffer_element_bytes::<[Instance; INSTANCE_SLICE]>() <= MAX_STEP
+        && MATERIAL_UNIFORM_SIZE <= MAX_STEP,
+    "one prop upload step must fit the reserved part of the transfer window"
 );
 
 pub(super) struct Context<'a> {
@@ -20,7 +32,6 @@ pub(super) struct Context<'a> {
     pub queue: &'a wgpu::Queue,
     pub cache: &'a mut TextureCache,
     pub material_layout: &'a wgpu::BindGroupLayout,
-    pub visibility: Option<crate::engine::lighting::ultraviolet::BlacklightVisibility<'a>>,
     pub staged: bool,
 }
 
@@ -35,13 +46,9 @@ pub(super) struct BatchCursor {
     prepared: Option<super::super::texture::PreparedImage>,
     pub chunk: Option<usize>,
     pub instances: std::ops::Range<u32>,
-    color_offset: u32,
     vertex: usize,
     source_vertex: Option<usize>,
     source_index: Option<usize>,
-    receiver_part: usize,
-    receiver_index: usize,
-    receivers: Option<Vec<bool>>,
     pub part: usize,
     scan_part: usize,
     prepared_bounds: Vec<(Aabb, u32)>,
@@ -52,14 +59,13 @@ pub(super) struct BatchCursor {
 }
 
 impl PropUpload {
-    pub(crate) fn advance_batch_with_blacklight(
+    pub(crate) fn advance_staged_batch(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         cache: &mut TextureCache,
         material_layout: &wgpu::BindGroupLayout,
         batch: &PropMeshBatch,
-        visibility: Option<crate::engine::lighting::ultraviolet::BlacklightVisibility<'_>>,
     ) -> Result<bool, String> {
         self.advance_batch(
             &mut Context {
@@ -67,7 +73,6 @@ impl PropUpload {
                 queue,
                 cache,
                 material_layout,
-                visibility,
                 staged: true,
             },
             batch,
@@ -100,7 +105,9 @@ impl PropUpload {
             if self.advance_unit(ctx, batch, &mut cursor)? {
                 return Ok(true);
             }
-            if cursor.waiting || (ctx.staged && self.wrote) || std::time::Instant::now() >= deadline
+            if cursor.waiting
+                || (ctx.staged && self.queued_bytes > PREPARED_COPY_BYTES.saturating_sub(MAX_STEP))
+                || std::time::Instant::now() >= deadline
             {
                 self.cursor = Some(cursor);
                 return Ok(false);
@@ -115,6 +122,10 @@ impl PropUpload {
         cursor: &mut BatchCursor,
     ) -> Result<bool, String> {
         if cursor.texture < batch.textures.len() {
+            if ctx.staged && cursor.prepared.is_some() && self.queued_bytes > 0 {
+                cursor.waiting = true;
+                return Ok(false);
+            }
             self.advance_texture(ctx, batch, cursor)?;
             // An installed sheet flushes alone; pending CPU mips can overlap
             // independent bounded geometry/bounds work without another owner.
@@ -129,7 +140,7 @@ impl PropUpload {
         } else if let Some((bounds, vertices)) = cursor.prepared_bounds.get(cursor.part).copied() {
             self.append_part(ctx, batch, cursor, bounds, vertices);
             cursor.part = cursor.part.saturating_add(1);
-            self.wrote = true;
+            self.queued_bytes = self.queued_bytes.saturating_add(MATERIAL_UNIFORM_SIZE);
         } else {
             return Ok(true);
         }
@@ -142,20 +153,10 @@ impl PropUpload {
         batch: &PropMeshBatch,
         cursor: &mut BatchCursor,
     ) -> bool {
-        if cursor.receiver_part < batch.submeshes.len() {
-            advance_receivers(batch, cursor);
-        } else if cursor.chunk.is_none() {
+        if cursor.chunk.is_none() {
             self.begin_geometry(ctx, batch, cursor);
         } else if self.upload_geometry_slice(ctx, batch, cursor) {
-            for _ in 1..GEOMETRY_SLICES {
-                if self
-                    .deadline
-                    .is_some_and(|limit| std::time::Instant::now() >= limit)
-                    || !self.upload_geometry_slice(ctx, batch, cursor)
-                {
-                    break;
-                }
-            }
+            return true;
         } else if let Some(part) = batch.submeshes.get(cursor.scan_part) {
             let prepared = if part.index_count == 0 {
                 Some((batch.bounds, 0))
@@ -176,14 +177,41 @@ impl PropUpload {
         true
     }
 
-    // Keep texture strips, instance buffers and material writes in their own
-    // submission. Up to four 4096-vertex slices fit in one 2 MiB copy window.
+    fn charge_copy(&mut self, items: usize, stride: u64) {
+        let count = u64::try_from(items).unwrap_or(u64::MAX);
+        self.queued_bytes = self
+            .queued_bytes
+            .saturating_add(count.saturating_mul(stride));
+    }
+
     fn upload_geometry_slice(
         &mut self,
         ctx: &Context<'_>,
         batch: &PropMeshBatch,
         cursor: &mut BatchCursor,
     ) -> bool {
+        if let Some(shared) = batch.vertices.shared()
+            && let Some(storage) = cursor
+                .chunk
+                .and_then(|slot| self.props.chunks.get_mut(slot))
+                .and_then(|chunk| chunk.shared.as_mut())
+        {
+            let offset = cursor.instances.end.saturating_sub(cursor.instances.start);
+            let first = usize::try_from(offset).unwrap_or(usize::MAX);
+            let last = first
+                .saturating_add(INSTANCE_SLICE)
+                .min(shared.placements.len());
+            if let Some(records) = shared
+                .placements
+                .get(first..last)
+                .filter(|records| !records.is_empty())
+            {
+                let appended = storage.append_slice(ctx.queue, records);
+                cursor.instances.end = appended.end;
+                self.charge_copy(records.len(), INSTANCE_STRIDE);
+                return true;
+            }
+        }
         if let Some(start) = cursor.source_index {
             let indices = if self
                 .props
@@ -211,7 +239,8 @@ impl PropUpload {
                 );
             }
             cursor.source_index = (end < indices.len()).then_some(end);
-            self.wrote = true;
+            // Packed u16 indices allow one padding word at the tail.
+            self.charge_copy(end.saturating_sub(start), 4);
         } else if cursor.source_vertex.is_some() {
             self.upload_source(ctx, batch, cursor);
         } else if cursor.vertex < batch.vertices.len() {
@@ -274,11 +303,11 @@ impl PropUpload {
             {
                 Some(CacheOutcome::Reused) => {}
                 Some(CacheOutcome::Uploaded) => {
-                    self.wrote = true;
+                    self.queued_bytes = PREPARED_COPY_BYTES;
                     cursor.uploaded = !cursor.mask;
                 }
                 None => {
-                    self.wrote = true;
+                    self.queued_bytes = PREPARED_COPY_BYTES;
                     cursor.prepared = Some(prepared);
                 }
             }
@@ -358,7 +387,9 @@ impl PropUpload {
     ) {
         if cursor.uploaded || matches!(outcome, CacheOutcome::Uploaded) {
             self.props.stats.texture_uploads = self.props.stats.texture_uploads.saturating_add(1);
-            self.wrote = true;
+            if matches!(outcome, CacheOutcome::Uploaded) {
+                self.queued_bytes = PREPARED_COPY_BYTES;
+            }
         } else {
             self.props.stats.texture_cache_hits =
                 self.props.stats.texture_cache_hits.saturating_add(1);
@@ -406,15 +437,13 @@ impl PropUpload {
             };
             if let Some(storage) = props
                 .chunks
-                .get_mut(index)
-                .and_then(|chunk| chunk.shared.as_mut())
+                .get(index)
+                .and_then(|chunk| chunk.shared.as_ref())
             {
-                cursor.color_offset = storage.next_vertex;
-                cursor.instances = storage.begin_append(
-                    ctx.queue,
-                    shared,
-                    u32::try_from(batch.vertices.len()).unwrap_or(u32::MAX),
-                );
+                // The source upload and instance slices supply every attribute.
+                cursor.vertex = batch.vertices.len();
+                let first = u32::try_from(storage.bounds.len()).unwrap_or(u32::MAX);
+                cursor.instances = first..first;
             }
             cursor.chunk = Some(index);
         } else {
@@ -445,7 +474,6 @@ impl PropUpload {
         props.stats.batches = props.stats.batches.saturating_add(1);
         props.stats.vertices = props.stats.vertices.saturating_add(batch.vertices.len());
         props.stats.indices = props.stats.indices.saturating_add(batch.indices.len());
-        self.wrote = true;
     }
 
     fn upload_vertices(
@@ -454,83 +482,25 @@ impl PropUpload {
         batch: &PropMeshBatch,
         cursor: &mut BatchCursor,
     ) {
-        let reactive = cursor.receivers.is_some();
         let end = cursor
             .vertex
-            .saturating_add(if reactive {
-                VISIBILITY_SLICE
-            } else {
-                VERTEX_SLICE
-            })
+            .saturating_add(VERTEX_SLICE)
             .min(batch.vertices.len());
         let Some(chunk) = cursor.chunk.and_then(|slot| self.props.chunks.get(slot)) else {
             return;
         };
-        if let Some(storage) = &chunk.shared {
-            if let Some(shared) = batch.vertices.shared() {
-                let colors: Vec<_> = shared.colors_range(cursor.vertex..end).collect();
-                let offset = u64::from(cursor.color_offset)
-                    .saturating_add(u64::try_from(cursor.vertex).unwrap_or(u64::MAX))
-                    .saturating_mul(16);
-                let visibility = reactive.then(|| {
-                    (cursor.vertex..end)
-                        .map(|index| {
-                            batch
-                                .vertices
-                                .get(index)
-                                .filter(|_| {
-                                    cursor
-                                        .receivers
-                                        .as_ref()
-                                        .and_then(|flags| flags.get(index))
-                                        .copied()
-                                        .unwrap_or(false)
-                                })
-                                .map_or([0.0; 4], |vertex| {
-                                    ctx.visibility
-                                        .map_or([0.0; 4], |v| v.vertex(vertex.pos, vertex.normal))
-                                })
-                        })
-                        .collect::<Vec<_>>()
-                });
-                storage.write_slice(ctx.queue, offset, &colors, visibility.as_deref());
-            }
-        } else {
-            let vertices: Vec<_> = if cursor.vertex == 0 && end == batch.vertices.len() {
-                pack_prop_vertices(batch, |vertex| {
-                    ctx.visibility
-                        .map_or([0.0; 4], |v| v.vertex(vertex.pos, vertex.normal))
-                })
-            } else {
-                (cursor.vertex..end)
-                    .filter_map(|index| batch.vertices.get(index).map(|v| (index, v)))
-                    .map(|(index, vertex)| {
-                        let mut gpu = WorldVertex::from(vertex);
-                        if cursor
-                            .receivers
-                            .as_ref()
-                            .and_then(|flags| flags.get(index))
-                            .copied()
-                            .unwrap_or(false)
-                        {
-                            gpu.uv_visibility = ctx
-                                .visibility
-                                .map_or([0.0; 4], |v| v.vertex(vertex.pos, vertex.normal));
-                        }
-                        gpu
-                    })
-                    .collect()
-            };
-            ctx.queue.write_buffer(
-                &chunk.vertex_buffer,
-                u64::try_from(cursor.vertex)
-                    .unwrap_or(u64::MAX)
-                    .saturating_mul(WORLD_VERTEX_STRIDE),
-                bytemuck::cast_slice(&vertices),
-            );
-        }
+        let vertices: Vec<_> = (cursor.vertex..end)
+            .filter_map(|index| batch.vertices.get(index).map(WorldVertex::from))
+            .collect();
+        ctx.queue.write_buffer(
+            &chunk.vertex_buffer,
+            u64::try_from(cursor.vertex)
+                .unwrap_or(u64::MAX)
+                .saturating_mul(WORLD_VERTEX_STRIDE),
+            bytemuck::cast_slice(&vertices),
+        );
+        self.charge_copy(end.saturating_sub(cursor.vertex), WORLD_VERTEX_STRIDE);
         cursor.vertex = end;
-        self.wrote = true;
     }
 
     fn upload_source(
@@ -561,7 +531,6 @@ impl PropUpload {
                     pos: v.pos,
                     normal: v.normal.unwrap_or([0.0; 3]),
                     uv: v.uv,
-                    caustics_albedo: [v.color[0], v.color[1], v.color[2]],
                     ..crate::engine::render::Vertex::UNLIT
                 })
             })
@@ -574,7 +543,7 @@ impl PropUpload {
             bytemuck::cast_slice(&vertices),
         );
         cursor.source_vertex = (end < shared.asset.model.vertices.len()).then_some(end);
-        self.wrote = true;
+        self.charge_copy(end.saturating_sub(start), WORLD_VERTEX_STRIDE);
     }
 
     pub(in crate::engine::render::wgpu) fn has_prepared_strip(&self) -> bool {
@@ -584,7 +553,7 @@ impl PropUpload {
     }
 
     pub(crate) fn take_upload_work(&mut self) -> bool {
-        std::mem::take(&mut self.wrote)
+        std::mem::take(&mut self.queued_bytes) > 0
     }
 }
 
@@ -597,41 +566,6 @@ fn source_image_key(
         cache.cached_model_image_key(image).unwrap_or_default()
     } else {
         cache.model_image_key(image)
-    }
-}
-
-fn advance_receivers(batch: &PropMeshBatch, cursor: &mut BatchCursor) {
-    let Some(part) = batch.submeshes.get(cursor.receiver_part) else {
-        return;
-    };
-    if part.response.fluorescence.strength <= 0.0 {
-        cursor.receiver_part = cursor.receiver_part.saturating_add(1);
-        return;
-    }
-    let receivers = cursor
-        .receivers
-        .get_or_insert_with(|| vec![false; batch.vertices.len()]);
-    let start = usize::try_from(part.first_index).unwrap_or(usize::MAX);
-    let count = usize::try_from(part.index_count).unwrap_or(usize::MAX);
-    let end = cursor.receiver_index.saturating_add(INDEX_SLICE).min(count);
-    if let Some(indices) = batch
-        .indices
-        .get(start.saturating_add(cursor.receiver_index)..start.saturating_add(end))
-    {
-        for index in indices {
-            if let Some(flag) = receivers.get_mut(usize::from(*index)) {
-                *flag = true;
-            } else {
-                receivers.fill(true);
-            }
-        }
-    } else {
-        receivers.fill(true);
-    }
-    cursor.receiver_index = end;
-    if end == count {
-        cursor.receiver_part = cursor.receiver_part.saturating_add(1);
-        cursor.receiver_index = 0;
     }
 }
 

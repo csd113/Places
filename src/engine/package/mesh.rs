@@ -6,7 +6,7 @@
 //! magic         4 bytes  "PMW1"
 //! version       u16      [`MESH_RECORD_VERSION`]
 //! range_count   u32
-//! batches       6 x i32  floor, ceiling, wall, light, prop, decal (indices)
+//! batches       6 x (i32, i32)  start and count for each surface family
 //! vertex_count  u32      declared total, must equal the summed range counts
 //! index_count   u32      declared total
 //! ranges        range_count x range
@@ -17,24 +17,22 @@
 //!   kind        u8       0 floor, 1 ceiling, 2 wall, 3 light, 4 prop fallback, 5 decal
 //!   material    u32      level material index, or 0xFFFFFFFF for a bare family
 //!   shine       u8       0 = none, 1..=101 = Some(whole percent 0..=100)
-//!   frosting    u8       v2 only: 0 = none, 1..=101 = whole percent 0..=100
+//!   frosting    u8       0 = none, 1..=101 = whole percent 0..=100
+//!   occludes    u8       0 for visible-only geometry, 1 for casters
 //!   bounds_min  f32 x 3
 //!   bounds_max  f32 x 3
-//!   vertices    u32 count, then count x 81-byte vertex
+//!   vertices    u32 count, then count x 64-byte vertex
 //!   indices     u32 count, then count x u16
 //! ```
 //!
 //! ```text
-//! vertex (81 bytes):
+//! vertex (64 bytes):
 //!   pos            f32 x 3
 //!   color          f32 x 4
 //!   uv             f32 x 2
 //!   normal         f32 x 3   (0,0,0 is the smooth-normal sentinel)
 //!   tangent        f32 x 3
 //!   handedness     f32
-//!   lightmap       u16 x 2
-//!   lightmap_page  u8        (0xFF is LIGHTMAP_NONE)
-//!   caustics_albedo f32 x 3  (neutral factor before baked illumination)
 //! ```
 
 use crate::engine::level::GlassFrosting;
@@ -47,9 +45,9 @@ use crate::engine::spatial::Aabb;
 use super::binary::{Reader, Writer, finite3, finite4};
 use super::{MAX_MESH_INDICES, MAX_MESH_MATERIALS, MAX_MESH_RANGES, MAX_MESH_VERTICES};
 
-/// Current mesh record version. Version 1 remains readable for existing packages.
-pub const MESH_RECORD_VERSION: u16 = 2;
-const LEGACY_MESH_RECORD_VERSION: u16 = 1;
+/// World mesh with material frames and explicit shadow participation.
+pub const MESH_RECORD_VERSION: u16 = 4;
+pub(super) const VERTEX_BYTES: usize = 64;
 
 /// Magic identifying a mesh record.
 pub const MESH_MAGIC: [u8; 4] = *b"PMW1";
@@ -67,12 +65,7 @@ pub fn write_mesh(mesh: &LevelMesh) -> Result<Vec<u8>, String> {
         .map_err(|error| format!("mesh has too many ranges: {error}"))?;
     let mut writer = Writer::with_capacity(mesh.ranges.len().saturating_mul(64));
     writer.bytes(&MESH_MAGIC);
-    let has_frosting = mesh.ranges.iter().any(|range| range.key.frosting.is_some());
-    writer.u16(if has_frosting {
-        MESH_RECORD_VERSION
-    } else {
-        LEGACY_MESH_RECORD_VERSION
-    });
+    writer.u16(MESH_RECORD_VERSION);
     writer.u32(ranges);
     let batches = mesh.batches;
     for range in [
@@ -93,7 +86,7 @@ pub fn write_mesh(mesh: &LevelMesh) -> Result<Vec<u8>, String> {
     writer.u32(vertex_count);
     writer.u32(index_count);
     for range in &mesh.ranges {
-        write_range(&mut writer, range, has_frosting)?;
+        write_range(&mut writer, range)?;
     }
     Ok(writer.into_bytes())
 }
@@ -108,8 +101,7 @@ pub fn read_mesh(bytes: &[u8]) -> Result<LevelMesh, String> {
         return Err("mesh record has the wrong magic".to_string());
     }
     let version = reader.u16()?;
-    let has_frosting = version == MESH_RECORD_VERSION;
-    if !has_frosting && version != LEGACY_MESH_RECORD_VERSION {
+    if version != MESH_RECORD_VERSION {
         return Err(format!(
             "mesh record version {version} is not supported (this build reads {MESH_RECORD_VERSION})"
         ));
@@ -134,8 +126,8 @@ pub fn read_mesh(bytes: &[u8]) -> Result<LevelMesh, String> {
     }
     // Every range needs one vertex plus its fixed headers. Prove that these
     // bytes exist before an untrusted count reserves a large range vector.
-    let vertex_width = 81_usize;
-    let range_header = if has_frosting { 39 } else { 38 };
+    let vertex_width = VERTEX_BYTES;
+    let range_header = 40;
     reader.require_items(
         range_count,
         vertex_width.saturating_add(range_header),
@@ -149,7 +141,6 @@ pub fn read_mesh(bytes: &[u8]) -> Result<LevelMesh, String> {
             &mut reader,
             declared_vertices.saturating_sub(vertices),
             declared_indices.saturating_sub(indices),
-            has_frosting,
         )?;
         vertices = vertices.saturating_add(u64::try_from(range.vertices.len()).unwrap_or(u64::MAX));
         indices = indices.saturating_add(u64::try_from(range.indices.len()).unwrap_or(u64::MAX));
@@ -206,11 +197,7 @@ pub fn read_mesh(bytes: &[u8]) -> Result<LevelMesh, String> {
     })
 }
 
-fn write_range(
-    writer: &mut Writer,
-    range: &LevelMeshRange,
-    has_frosting: bool,
-) -> Result<(), String> {
+fn write_range(writer: &mut Writer, range: &LevelMeshRange) -> Result<(), String> {
     writer.u8(surface_kind_code(range.key.kind));
     writer.u32(range.key.material);
     match range.key.shine {
@@ -223,13 +210,12 @@ fn write_range(
             writer.u8(value);
         }
     }
-    if has_frosting {
-        let code = range
-            .key
-            .frosting
-            .map_or(0, |frosting| frosting.percent().saturating_add(1));
-        writer.u8(code);
-    }
+    let code = range
+        .key
+        .frosting
+        .map_or(0, |frosting| frosting.percent().saturating_add(1));
+    writer.u8(code);
+    writer.bool(range.key.occludes);
     writer.f32_3(range.bounds.min);
     writer.f32_3(range.bounds.max);
     let vertex_count = u32::try_from(range.vertices.len())
@@ -246,7 +232,6 @@ fn read_range(
     reader: &mut Reader<'_>,
     declared_vertices: u64,
     declared_indices: u64,
-    has_frosting: bool,
 ) -> Result<LevelMeshRange, String> {
     let kind_code = reader.u8()?;
     let kind = surface_kind_from_code(kind_code)?;
@@ -269,15 +254,12 @@ fn read_range(
         }
         Some(SurfaceShine::from_percent(percent))
     };
-    let frosting = if has_frosting {
-        reader
-            .u8()?
-            .checked_sub(1)
-            .map(GlassFrosting::try_from)
-            .transpose()?
-    } else {
-        None
-    };
+    let frosting = reader
+        .u8()?
+        .checked_sub(1)
+        .map(GlassFrosting::try_from)
+        .transpose()?;
+    let occludes = reader.bool()?;
     if frosting.is_some() && (kind != SurfaceKind::Wall || material == MATERIAL_NONE) {
         return Err("Mesh frosting requires a wall material".into());
     }
@@ -301,7 +283,7 @@ fn read_range(
     }
     let range_vertex_count = usize::try_from(vertex_count)
         .map_err(|error| format!("mesh range vertex count is too large: {error}"))?;
-    let vertex_width = 81_usize;
+    let vertex_width = VERTEX_BYTES;
     reader.require_items(range_vertex_count, vertex_width, "mesh range vertex count")?;
     let mut vertices = Vec::with_capacity(range_vertex_count);
     for _ in 0..range_vertex_count {
@@ -319,7 +301,9 @@ fn read_range(
         return Err("mesh range index count is not a multiple of three".to_string());
     }
     Ok(LevelMeshRange {
-        key: SurfaceKey::with_shine(kind, material, shine).with_frosting(frosting),
+        key: SurfaceKey::with_shine(kind, material, shine)
+            .with_frosting(frosting)
+            .with_occlusion(occludes),
         vertices,
         indices,
         bounds: Aabb {
@@ -329,7 +313,7 @@ fn read_range(
     })
 }
 
-/// Writes one neutral vertex in the documented 81-byte layout.
+/// Writes one neutral vertex in the documented 64-byte layout.
 pub(crate) fn write_vertex(writer: &mut Writer, vertex: &Vertex) {
     writer.f32_3(vertex.pos);
     writer.f32_4(vertex.color);
@@ -339,14 +323,9 @@ pub(crate) fn write_vertex(writer: &mut Writer, vertex: &Vertex) {
     writer.f32_3(vertex.normal);
     writer.f32_3(vertex.tangent);
     writer.f32(vertex.handedness);
-    for component in vertex.lightmap {
-        writer.u16(component);
-    }
-    writer.u8(vertex.lightmap_page);
-    writer.f32_3(vertex.caustics_albedo);
 }
 
-/// Reads one current 81-byte vertex.
+/// Reads one current 64-byte vertex.
 pub(crate) fn read_vertex(reader: &mut Reader<'_>) -> Result<Vertex, String> {
     let pos = reader.f32_3()?;
     let color = reader.f32_4()?;
@@ -354,28 +333,19 @@ pub(crate) fn read_vertex(reader: &mut Reader<'_>) -> Result<Vertex, String> {
     let normal = reader.f32_3()?;
     let tangent = reader.f32_3()?;
     let handedness = reader.f32()?;
-    let lightmap = [reader.u16()?, reader.u16()?];
-    let lightmap_page = reader.u8()?;
-    let caustics_albedo = reader.f32_3()?;
     if !finite3(pos) || !finite4(color) || !finite3(normal) || !finite3(tangent) {
         return Err("vertex has a non-finite component".to_string());
     }
-    if !uv.iter().all(|component| component.is_finite())
-        || !handedness.is_finite()
-        || !finite3(caustics_albedo)
-    {
+    if !uv.iter().all(|component| component.is_finite()) || !handedness.is_finite() {
         return Err("vertex has a non-finite component".to_string());
     }
     Ok(Vertex {
         pos,
         color,
-        caustics_albedo,
         uv,
         normal,
         tangent,
         handedness,
-        lightmap,
-        lightmap_page,
     })
 }
 

@@ -78,8 +78,7 @@ const fn menu_next(index: usize, len: usize) -> usize {
     if next < len { next } else { 0 }
 }
 
-/// Prints what the level's props and baked lighting cost: decoded models,
-/// texture memory, draw calls, level-build time and the baked room baselines.
+/// Logs the loaded models, world geometry and draw counts.
 ///
 /// Developer telemetry: only printed when `PLACES_VERBOSE` is set.
 // Startup CLI output that has no logger to route through.
@@ -104,12 +103,12 @@ fn log_prop_usage(renderer: &Renderer) {
     let batches = renderer.static_batch_family_breakdown();
     println!(
         "[level] {} static vertices, {} prop vertices, {} prop draw call(s), built in {:.1} ms \
-         (lighting {:.1} + props {:.1} + surfaces {:.1})",
+         (placement {:.1} + props {:.1} + surfaces {:.1})",
         level.static_vertices,
         level.prop_vertices,
         level.prop_draws,
         level.build_millis,
-        level.lighting_millis,
+        level.placement_millis,
         level.props_millis,
         level.surfaces_millis
     );
@@ -123,27 +122,6 @@ fn log_prop_usage(renderer: &Renderer) {
         batches[4],
         batches[5],
         level.prop_draws
-    );
-    println!(
-        "[lighting] baked {} room(s) / {} baseline area(s) from {} fixture(s): {} wall + {} slab + {} prop blocker(s), baselines {:.2}..{:.2} (avg {:.2})",
-        level.lighting.rooms,
-        level.lighting.zones,
-        level.lighting.lights,
-        level.lighting.walls,
-        level.lighting.blockers.saturating_sub(level.lighting.walls),
-        level.lighting.props,
-        level.lighting.min_baseline,
-        level.lighting.max_baseline,
-        level.lighting.average_baseline
-    );
-    println!(
-        "[lightmaps] {} page(s), {} chart(s), {} chart texels, {} page texels ({} KiB), filled in {:.1} ms",
-        level.lightmap_pages,
-        level.lightmap_charts,
-        level.lightmap_chart_texels,
-        level.lightmap_texels,
-        level.lightmap_texels.saturating_mul(16) / 1024,
-        level.lightmap_millis
     );
     log_dynamic_scene(renderer);
 }
@@ -164,7 +142,7 @@ fn log_dynamic_scene(renderer: &Renderer) {
     }
     let (doors, doors_drawn) = renderer.door_render_counts();
     println!(
-        "[dynamic] {} object(s): {} draw call(s), {} vertices (the demonstration path; never part of the static bake); doors: {doors_drawn}/{doors}",
+        "[dynamic] {} object(s): {} draw call(s), {} vertices in the moving scene, doors: {doors_drawn}/{doors}",
         renderer.dynamic_scene().len(),
         renderer.dynamic_scene().draw_count(),
         renderer.dynamic_scene().vertex_count()
@@ -490,15 +468,9 @@ fn create_renderer(
     let mut renderer = Renderer::new_pumped(window, pump)
         .map_err(|e| format!("Failed to initialize the renderer: {e}"))?;
     perf::startup_mark("renderer device");
-    // The requested graphics configuration is recorded before the first level
-    // upload, so the load itself bakes the right atlas, fits the right texture
-    // budgets and creates the right reflection targets. The quality level, the
-    // Lightmaps and the Reflections setting are independent (see
-    // `docs/RENDERER.md` Â§12), so `Low + Lightmaps Full` loads a Full atlas
-    // even though the overall level is Low.
+    // Admit the first world with the player's independent graphics budgets.
     renderer.set_quality(settings.quality_level());
     renderer.set_lighting_quality(settings.lighting_quality());
-    renderer.set_lightmap_quality(settings.lightmap_quality());
     renderer.set_reflection_quality(settings.reflection_quality());
     // Bloom and Texture Filtering are independent player preferences too (with
     // their `PLACES_*` startup overrides already folded in). Filtering is
@@ -844,7 +816,7 @@ struct FrameLoop<'a> {
     spawn_pos: &'a mut Vec3,
     spawn_yaw: &'a mut f32,
     /// The level definition currently uploaded to the renderer, kept so a live
-    /// quality or lightmap change can rebuild its GPU resources without
+    /// texture quality change can rebuild its GPU resources without
     /// re-reading the file and without touching the game's player state.
     current_level: &'a mut Option<loader::LoadedLevel>,
     /// What the windowing backend reports: actual window state, used by the
@@ -880,9 +852,6 @@ struct FrameLoop<'a> {
     /// Retains only the exact source/identity, never a second prepared world.
     retry_source: Option<loading::Source>,
     load_generation: u64,
-    /// Lightmap quality the in-flight preparation was requested with, so an
-    /// equivalent request can reuse it and a changed quality cannot.
-    load_lightmaps: quality::LightmapQuality,
     load_return_state: AppState,
     load_phase: Option<loading::Phase>,
     /// An explicitly requested startup map keeps input gated during preparation.
@@ -1046,7 +1015,7 @@ impl FrameLoop<'_> {
     fn record_periodic_journal_context(&mut self, state: AppState) {
         // The support journal bounds each record. Keep the periodic context
         // useful without collecting and serializing a whole world first.
-        let (renderer_level, renderer_quality, renderer_lightmaps) =
+        let (renderer_level, renderer_quality, renderer_lighting) =
             self.renderer.installed_identity();
         let detail = serde_json::json!({
             "snapshot_scope": "periodic_journal",
@@ -1058,10 +1027,8 @@ impl FrameLoop<'_> {
             "physics": {"held": self.items.world.held()},
             "quality": self.settings.quality_level().name(),
             "lighting": self.settings.lighting_quality().name(),
-            "lightmaps": self.settings.lightmap_quality().name(),
             "renderer_quality": renderer_quality.name(),
-            "renderer_lighting": self.renderer.graphics_applied().lighting.name(),
-            "renderer_lightmaps": renderer_lightmaps.name(),
+            "renderer_lighting": renderer_lighting.name(),
             "gpu_timing": format!("{:?}", self.renderer.gpu_timing()),
             "window_focused": self.window_focused,
             "transition_frozen": self.renderer.transition_frozen(),
@@ -1154,9 +1121,7 @@ impl FrameLoop<'_> {
         self.poll_local_multiplayer();
         self.advance_loading();
         self.poll_map_import();
-        // An asynchronous graphics transition (an uncached lightmap fill) can
-        // finish on any frame, so the subtle status hint is refreshed every
-        // frame; it is two enum checks when nothing is in flight.
+        // Both staged texture uploads and shadow preparation can finish on any frame.
         self.refresh_graphics_status_hint();
         self.refresh_display_status();
         self.update_display_confirmation();
@@ -1189,9 +1154,8 @@ impl FrameLoop<'_> {
         // physical collider read the same angle, so a door can never stop the
         // player where it is not drawn.
         self.sync_mechanisms();
-        // Fixture switches are gameplay state too: hand the renderer any state
-        // that changed this frame (usually none) so it can re-light the
-        // affected charts and scale the fixture's own face emission.
+        // Send changed circuit states to the renderer so source power and
+        // fixture emission follow the same gameplay frame.
         let guest_fixtures = self.shared_role() == Some(game::multiplayer::Role::Guest);
         if !guest_fixtures {
             self.sync_fixture_state();
@@ -1204,9 +1168,7 @@ impl FrameLoop<'_> {
             self.sync_fixture_state();
         }
         self.reconcile_cinematic_input();
-        // Advance the dynamic objects (the demonstration drum and any other
-        // spawned object) once per frame: transform only, never a geometry or
-        // lightmap rebuild.
+        // Publish dynamic transforms once per frame.
         self.update_world_presentation();
         self.publish_frame_camera();
         self.update_audio_mix();
@@ -2152,7 +2114,7 @@ impl FrameLoop<'_> {
             // failure of the same configuration must not hold it back, and a
             // re-selection repairs a renderer that holds an older one.
             self.failed_graphics = None;
-            self.schedule_graphics_transition();
+            self.request_renderer_graphics();
         }
         // State-driven: even with nothing pending, the requested configuration
         // may differ from what the renderer holds (a commit that delivered an
@@ -2273,33 +2235,23 @@ impl FrameLoop<'_> {
             .record("graphics_cancelled", self.load_generation, "");
     }
 
-    /// Applies every changed graphics setting as one transaction, or schedules
-    /// the preparation it needs.
-    ///
-    /// The renderer records the requested configuration; this hands over the
-    /// level already resident and lets the renderer diff it against what is
-    /// applied. Filtering and Bloom cost no resource work, a quality change
-    /// re-fits the retained build, a Reflections change retires or creates the
-    /// probe/planar resources, and a Lightmaps change rebuilds the CPU level
-    /// once and fills an uncached atlas on a worker while the previous world
-    /// keeps rendering. The game world â€” player position, camera, pause state,
-    /// the `Game` struct â€” is not touched: this is a renderer reconfiguration,
-    /// not a level load.
+    /// Texture changes need the existing staged upload path. Lighting and
+    /// reflections can change in place, keeping current world state.
     fn schedule_graphics_transition(&mut self) {
         // Any explicit schedule is a fresh attempt at the current request.
         self.failed_graphics = None;
-        self.request_renderer_graphics();
+        if self.renderer.graphics_requested() != self.requested_graphics() {
+            self.request_renderer_graphics();
+        }
         self.schedule_requested_graphics();
     }
 
     /// Publishes the selected configuration after a failed request may have
     /// restored the renderer's request to its previous resident configuration.
     fn request_renderer_graphics(&mut self) {
-        let lightmaps = self.requested_graphics().lightmaps;
         self.renderer.set_quality(self.settings.quality_level());
         self.renderer
             .set_lighting_quality(self.settings.lighting_quality());
-        self.renderer.set_lightmap_quality(lightmaps);
         self.renderer
             .set_reflection_quality(self.settings.reflection_quality());
         self.renderer
@@ -2312,7 +2264,19 @@ impl FrameLoop<'_> {
     }
 
     fn schedule_requested_graphics(&mut self) {
-        if self.load_intent.is_none() && self.renderer.apply_frame_graphics() {
+        let applied = self.load_intent.is_none()
+            && match self.renderer.apply_frame_graphics() {
+                Ok(applied) => applied,
+                Err(error) => {
+                    self.failed_graphics = Some(self.requested_graphics());
+                    self.renderer.abort_graphics_request();
+                    self.ui_state.set_status(error.clone(), true);
+                    self.trace
+                        .record("settings_rejected", self.load_generation, &error);
+                    return;
+                }
+            };
+        if applied {
             self.trace.record(
                 "settings_applied",
                 self.load_generation,
@@ -2320,14 +2284,18 @@ impl FrameLoop<'_> {
                     "quality": self.settings.quality_level().name(),
                     "lighting": self.settings.lighting_quality().name(),
                     "use_low_quality_lighting": self.settings.use_low_quality_lighting,
-                "real_character_self_shadows": self.settings.real_character_self_shadows,
-                    "lightmaps": self.requested_graphics().lightmaps.name(),
+                    "real_character_self_shadows": self.settings.real_character_self_shadows,
                     "reflections": self.settings.reflection_quality().name(),
                     "bloom": self.settings.bloom_enabled(),
                     "filtering": self.requested_graphics().filtering,
                 })
                 .to_string(),
             );
+            return;
+        }
+        if self.load_intent.is_none() && !self.renderer.graphics_transition_status().is_idle() {
+            // A dense replacement atlas is filling while the current one
+            // remains visible. Reconcile again after the next drawn frame.
             return;
         }
         let source = self.load_source.clone().or_else(|| {
@@ -2353,7 +2321,6 @@ impl FrameLoop<'_> {
                 "lighting": self.settings.lighting_quality().name(),
                 "use_low_quality_lighting": self.settings.use_low_quality_lighting,
                 "real_character_self_shadows": self.settings.real_character_self_shadows,
-                "lightmaps": self.requested_graphics().lightmaps.name(),
                 "reflections": self.settings.reflection_quality().name(),
                 "bloom": self.settings.bloom_enabled(),
                 "filtering": self.requested_graphics().filtering,
@@ -2365,7 +2332,7 @@ impl FrameLoop<'_> {
 
     /// Keeps the one-line "Applying ..." hint in step with the renderer.
     ///
-    /// An uncached lightmap quality change fills on a worker while the previous
+    /// A texture quality change prepares new resources while the previous
     /// world keeps rendering; the game loop stays interactive, so a subtle
     /// status line is the only feedback the settings screen needs. The hint is
     /// shown only when nothing else is being reported, and it is cleared only
@@ -2411,8 +2378,8 @@ impl FrameLoop<'_> {
                     let _ = self.settings.set_texture_filtering(name);
                 }
             }
-            bench::GraphicsChange::Lightmaps(quality) => {
-                let _ = self.settings.set_lightmap_quality(quality);
+            bench::GraphicsChange::Lighting(quality) => {
+                let _ = self.settings.set_lighting_quality(quality);
             }
             bench::GraphicsChange::Reflections(quality) => {
                 let _ = self.settings.set_reflection_quality(quality);
@@ -3404,10 +3371,9 @@ impl FrameLoop<'_> {
                     self.settings.request_graphics_reapply();
                 }
             }
-            actions::Action::Lightmaps { quality } => {
-                if let Some(lightmap_quality) = quality::LightmapQuality::parse(&quality) {
-                    let _lightmap_quality_changed =
-                        self.settings.set_lightmap_quality(lightmap_quality);
+            actions::Action::Lighting { quality } => {
+                if let Some(level) = quality::QualityLevel::parse(&quality) {
+                    let _changed = self.settings.set_lighting_quality(level);
                 }
             }
             actions::Action::LowLighting { enabled } => {
@@ -4536,8 +4502,7 @@ impl FrameLoop<'_> {
         self.retry_source = None;
         self.close_console();
         self.close_local_chat();
-        // An outstanding preparation for the same world and effective lightmap
-        // quality is promoted so a partial install keeps its progress.
+        // Promote an outstanding preparation for this world without losing progress.
         // A request for different content still replaces it.
         if self.checkpoints.resume.is_none() && self.reuse_outstanding_preparation(&source, intent)
         {
@@ -4555,7 +4520,6 @@ impl FrameLoop<'_> {
                 entry.path.display()
             ),
         );
-        let lightmaps = self.requested_graphics().lightmaps;
         let cargo = match self.cargo_visit(&source) {
             Ok(visit) => visit,
             Err(problem) => {
@@ -4568,7 +4532,6 @@ impl FrameLoop<'_> {
         };
         let request = loading::Request {
             source: source.clone(),
-            lightmaps,
             cargo,
             temporary_archive: self.multiplayer.temporary_for(&entry.path),
         };
@@ -4585,7 +4548,6 @@ impl FrameLoop<'_> {
                 {
                     self.renderer.freeze_transition();
                 }
-                self.renderer.set_lightmap_quality(lightmaps);
                 if self.load_intent.is_none() {
                     self.load_return_state = self.game.app_state();
                 }
@@ -4594,7 +4556,6 @@ impl FrameLoop<'_> {
                 self.load_generation = id;
                 self.load_intent = Some(intent);
                 self.load_source = Some(source);
-                self.load_lightmaps = lightmaps;
                 self.load_phase = None;
                 self.ui_state.loading_step = 0;
                 if self.game.app_state() == AppState::Playing {
@@ -4648,25 +4609,17 @@ impl FrameLoop<'_> {
     /// True when the request already being prepared covers `source` exactly.
     ///
     /// A staged GPU install may only be reused while the configuration it
-    /// recorded is still the requested one: the install uploads with the
-    /// configuration snapshot it took when staging started, so a selection made
-    /// meanwhile must supersede it instead of being coalesced into it. The
-    /// lightmap variant is part of that snapshot but is also carried by the
-    /// loader request, so it is checked separately while the CPU preparation is
-    /// still running.
+    /// recorded still matches the requested texture budget. Frame settings
+    /// reconcile in place after commit. CPU preparation is quality independent.
     fn reuse_outstanding_preparation(
         &mut self,
         source: &loading::Source,
         intent: LoadIntent,
     ) -> bool {
-        if self.load_intent.is_none() || self.load_lightmaps != self.requested_graphics().lightmaps
-        {
-            return false;
-        }
         if self
             .renderer
             .staged_graphics()
-            .is_some_and(|staged| staged != self.requested_graphics())
+            .is_some_and(|staged| staged.quality != self.requested_graphics().quality)
         {
             return false;
         }
@@ -4844,15 +4797,6 @@ impl FrameLoop<'_> {
                     };
                     self.trace
                         .record("cpu_ready", id, &prepared.loaded.level.id);
-                    if prepared.lightmaps != self.requested_graphics().lightmaps {
-                        if let Some(source) = self.load_source.clone()
-                            && self.try_request_load(source, intent)
-                            && self.multiplayer.presence.travel == Some(id)
-                        {
-                            self.multiplayer.presence.travel = Some(self.load_generation);
-                        }
-                        return;
-                    }
                     let Some((resumed, checkpoint)) =
                         self.prepare_resume_or_report(id, &mut prepared)
                     else {
@@ -4876,11 +4820,9 @@ impl FrameLoop<'_> {
                         physical,
                         characters,
                         assets,
-                        probes,
                         lease,
                         preparation_millis: _,
                         cache_hit: _,
-                        lightmaps: _,
                     } = prepared;
                     // Recovery can restore the renderer's requested settings
                     // while the player's selection remains intact. A fresh
@@ -4892,20 +4834,22 @@ impl FrameLoop<'_> {
                     {
                         Ok(world) => world,
                         Err(error) => {
-                            self.recover_from_admission_failure(id, intent, error);
+                            match error {
+                                crate::engine::resources::InstallError::Budget(budget) => {
+                                    self.recover_from_admission_failure(id, intent, budget);
+                                }
+                                crate::engine::resources::InstallError::Limit(message) => {
+                                    self.recover_from_preparation_failure(id, &message);
+                                }
+                            }
                             return;
                         }
                     };
-                    admitted.install_precompiled(
-                        characters,
-                        matches!(intent, LoadIntent::Graphics),
-                        probes,
-                    );
+                    admitted.install(characters, matches!(intent, LoadIntent::Graphics));
                     if physical.is_some() {
                         self.renderer.stage_item_sheets();
                     }
                     self.renderer.set_prepared_caustics(caustics);
-                    self.renderer.set_prepared_transport(transport.clone());
                     let campaign = self.take_resume_binding();
                     self.pending_commit = Some(PendingCommit {
                         cargo,
@@ -4941,7 +4885,6 @@ impl FrameLoop<'_> {
         intent: LoadIntent,
         prepared: &loading::PreparedWorld,
     ) -> Result<(), String> {
-        self.renderer.check_prepared_atlas(&prepared.build)?;
         self.check_shared_admission(
             id,
             intent,
@@ -4987,10 +4930,9 @@ impl FrameLoop<'_> {
         self.trace.record("preparation_result", id, &serde_json::json!({
             "level": prepared.loaded.level.id, "wall_ms": prepared.preparation_millis,
             "cache_hit": prepared.cache_hit,
-            "lighting_ms": if prepared.cache_hit { 0.0_f64 } else { prepared.build.timings.lighting_millis },
+            "placement_ms": if prepared.cache_hit { 0.0_f64 } else { prepared.build.timings.placement_millis },
             "props_ms": if prepared.cache_hit { 0.0_f64 } else { prepared.build.timings.props_millis },
             "surfaces_ms": if prepared.cache_hit { 0.0_f64 } else { prepared.build.timings.surfaces_millis },
-            "atlas_ms": if prepared.cache_hit { 0.0_f64 } else { prepared.build.lightmap_millis },
             "retained_bytes": prepared.lease.retained_bytes(),
         }).to_string());
     }
@@ -5009,7 +4951,6 @@ impl FrameLoop<'_> {
                     loading::Phase::Queued => "Waiting for previous preparation",
                     loading::Phase::Reading => "Reading level and assets",
                     loading::Phase::Geometry => "Assembling compiled world",
-                    loading::Phase::Lightmaps => "Decoding lightmaps",
                     loading::Phase::Collision => "Decoding collision",
                     loading::Phase::Characters => "Preparing characters",
                     loading::Phase::Visibility => "Preparing visibility",
@@ -5018,11 +4959,10 @@ impl FrameLoop<'_> {
                 let completed = match active_phase {
                     loading::Phase::Queued | loading::Phase::Reading => 0,
                     loading::Phase::Geometry => 1,
-                    loading::Phase::Lightmaps => 2,
-                    loading::Phase::Collision => 3,
-                    loading::Phase::Characters => 4,
-                    loading::Phase::Visibility => 5,
-                    loading::Phase::Ready => 6,
+                    loading::Phase::Collision => 2,
+                    loading::Phase::Characters => 3,
+                    loading::Phase::Visibility => 4,
+                    loading::Phase::Ready => 5,
                 };
                 self.ui_state.loading_step = self.ui_state.loading_step.max(completed);
                 self.trace.record("loading_progress", self.load_generation, &serde_json::json!({"completed":self.ui_state.loading_step,"decoded_bytes":self.loader.decoded_bytes()}).to_string());
@@ -5107,7 +5047,7 @@ impl FrameLoop<'_> {
     }
 
     fn notify_upload(&mut self) -> Result<(), String> {
-        self.ui_state.loading_step = self.ui_state.loading_step.max(6);
+        self.ui_state.loading_step = self.ui_state.loading_step.max(5);
         if let (Some(actions), Some(pending)) = (&self.actions, &self.pending_commit) {
             actions.notify(&format!("upload:{}", pending.loaded.level.id))
         } else {
@@ -5244,7 +5184,7 @@ impl FrameLoop<'_> {
     }
 
     fn record_world_snapshot(&mut self, event: &str) {
-        let (renderer_level, renderer_quality, renderer_lightmaps) =
+        let (renderer_level, renderer_quality, renderer_lighting) =
             self.renderer.installed_identity();
         let position = self.game.player_position.to_array();
         let doors = self.script_door_snapshot();
@@ -5264,9 +5204,8 @@ impl FrameLoop<'_> {
             "player_yaw": self.game.player_yaw, "player_pitch": self.game.player_pitch,
             "lighting": self.settings.lighting_quality().name(),
             "use_low_quality_lighting": self.settings.use_low_quality_lighting,
-            "lightmaps": self.settings.lightmap_quality().name(), "reflections": self.settings.reflection_quality().name(),
-            "renderer_quality": renderer_quality.name(), "renderer_lightmaps": renderer_lightmaps.name(),
-            "renderer_lighting": self.renderer.graphics_applied().lighting.name(),
+            "reflections": self.settings.reflection_quality().name(),
+            "renderer_quality": renderer_quality.name(), "renderer_lighting": renderer_lighting.name(),
             "bloom": self.settings.bloom_enabled(), "window_focused": self.window_focused,
             "console_last": self.console.latest_message(), "console_scroll": self.console.scroll_offset(),
             "console_open": self.console.is_open(), "console_enabled": self.settings.developer_console, "noclip": self.game.noclip_enabled(),
@@ -5666,7 +5605,7 @@ impl FrameLoop<'_> {
             self.ready_frames = 0;
             self.ready_seconds = 0.0;
         }
-        // A commit or a graphics rebuild re-bakes the authored fixture states;
+        // Installing a new scene restores the authored initial fixture states.
         // push the run's live switch states again so a rebuild can never
         // silently turn a switched-off light back on. An unchanged state is a
         // comparison and no GPU work.
@@ -5703,7 +5642,7 @@ impl FrameLoop<'_> {
         self.clear_loading_inputs(matches!(intent, LoadIntent::Graphics));
         self.game.reset_timing();
         self.apply_launch_overrides(intent, resuming_checkpoint);
-        self.ui_state.loading_step = 7;
+        self.ui_state.loading_step = ui::LOADING_STEPS;
         install_timer.step("finalize");
         self.trace_world("world_committed");
         self.trace.record("ready", id, "");
@@ -6494,7 +6433,7 @@ impl FrameLoop<'_> {
 /// process is really running with, not what the saved file says.
 fn log_effective_settings(settings: &Settings) {
     logging::event(format!(
-        "[settings] quality {} (saved {}){} | lighting {} | bloom {} | reflections {}{} | lightmaps {}{} | vsync {} | filtering {} | window {} {}",
+        "[settings] quality {} (saved {}){} | lighting {}{} | bloom {} | reflections {}{} | vsync {} | filtering {} | window {} {}",
         settings.quality_level().name(),
         settings.quality,
         if settings.quality_overridden() {
@@ -6503,15 +6442,14 @@ fn log_effective_settings(settings: &Settings) {
             ""
         },
         settings.lighting_quality().name(),
-        on_off(settings.bloom_enabled()),
-        settings.reflection_quality().name(),
-        if settings.reflection_quality_overridden() {
+        if settings.lighting_quality_overridden() {
             " [startup override]"
         } else {
             ""
         },
-        settings.lightmap_quality().name(),
-        if settings.lightmap_quality_overridden() {
+        on_off(settings.bloom_enabled()),
+        settings.reflection_quality().name(),
+        if settings.reflection_quality_overridden() {
             " [startup override]"
         } else {
             ""
@@ -6824,7 +6762,6 @@ fn run_player(
         editor_launch: None,
         checkpoints: checkpoints::Session::default(),
         campaign: crate::game::campaign::CampaignSave::default(),
-        load_lightmaps: settings.lightmap_quality(),
         diagnostic_tick: Instant::now(),
         diagnostic_state: None,
         window: &mut window,

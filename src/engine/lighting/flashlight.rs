@@ -4,8 +4,8 @@ use glam::Vec3;
 
 use super::attached_lights::{MAX_DYNAMIC_LIGHT_INTENSITY, MAX_DYNAMIC_LIGHT_RADIUS};
 use super::transport::TransportScene;
-use crate::engine::{loader::RawImage, spatial::Aabb};
-use std::{collections::HashMap, sync::Arc};
+use crate::engine::spatial::Aabb;
+use std::collections::HashMap;
 
 /// A handheld spotlight sharing the attached-light material term. The beam is
 /// renderer neutral; gameplay samples the same angular and distance response.
@@ -116,7 +116,7 @@ pub fn camera_attached_light(
 /// Resident acceleration data for one character birth, built only when a
 /// gameplay ray overlaps its current bounds.
 struct CharacterVisibility {
-    key: (usize, u64, u32),
+    key: (usize, u64, u64, u32),
     present: bool,
     scene: Option<TransportScene>,
 }
@@ -129,7 +129,7 @@ pub struct PosedBlocker<'a> {
     pub revision: u64,
     pub bounds: Aabb,
     pub model: glam::Mat4,
-    pub textures: &'a [Arc<RawImage>],
+    pub appearance: u64,
 }
 
 struct BatchBlocker<'a, T> {
@@ -181,7 +181,7 @@ impl PosedVisibilityCache {
     pub fn transmittance<T>(
         &mut self,
         batch: &mut PosedVisibilityBatch<'_, T>,
-        build_scene: impl Fn(&T, &[Arc<RawImage>]) -> Option<TransportScene>,
+        build_scene: impl Fn(&T) -> Option<TransportScene>,
         from: [f32; 3],
         to: [f32; 3],
         excluded: Option<&str>,
@@ -201,17 +201,22 @@ impl PosedVisibilityCache {
             {
                 continue;
             }
-            let key = (blocker.asset, blocker.revision, blocker.opacity.to_bits());
+            let key = (
+                blocker.asset,
+                blocker.revision,
+                blocker.appearance,
+                blocker.opacity.to_bits(),
+            );
             let cache = self
                 .0
                 .entry(entry.birth)
                 .or_insert_with(|| CharacterVisibility {
                     key,
                     present: false,
-                    scene: build_scene(entry.character, blocker.textures),
+                    scene: build_scene(entry.character),
                 });
             if cache.key != key {
-                cache.scene = build_scene(entry.character, blocker.textures);
+                cache.scene = build_scene(entry.character);
                 cache.key = key;
             }
             let Some(scene) = cache.scene.as_ref() else {

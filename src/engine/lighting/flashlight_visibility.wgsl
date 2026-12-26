@@ -1,6 +1,6 @@
 
 fn flashlight_visibility(world_position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>) -> f32 {
-    let light = dynamic_lights.flashlight;
+    let light = local_beam;
     // A small geometric normal bias removes self acne without changing the
     // surrounding darkness. The comparison footprint is bounded in texels.
     let receiver = world_position + normal * (0.002 + 0.004 * (1.0 - max(dot(normal, direction), 0.0)));

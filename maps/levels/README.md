@@ -27,8 +27,9 @@ outside release discovery; their retained purposes are documented there too.
 
 In the editor, open the project and use **Project/Export → Export complete project**
 to prepare an updated distribution. The export retains every sub-map, declared
-script, thumbnail and exact editable source. To check an existing export without
-rebaking, validate it against the current assets and verify every project member:
+script, thumbnail and exact editable source. Format 3 members share one prepared
+world across lighting tiers. Re-export older projects in the editor. To check
+an export, validate its installed assets and verify every project member.
 
 ```sh
 ./target/release/places-map-compiler validate assets/levels/environments.placesmap --asset-root assets
@@ -53,4 +54,4 @@ The player discovers compiled packages in `assets/levels/`; user imports live
 in the writable state root's `levels/`. JSON is authoring input. All `.placesmap`
 output is ignored by Git. [Regression fixtures](../../tests/fixtures/levels/README.md)
 retain focused movement, geometry, entity, lighting and capacity controls outside
-the distribution; ordinary CI never bakes a full map.
+the distribution. Ordinary CI requires no full-map build.

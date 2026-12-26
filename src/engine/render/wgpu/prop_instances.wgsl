@@ -1,11 +1,9 @@
 
 // Only the canonical entry point reads these independent instance resources.
 struct PropInstance {
-    model: mat4x4<f32>, normal: mat4x4<f32>, tint: vec4<f32>, lighting: vec4<u32>,
+    model: mat4x4<f32>, normal: mat4x4<f32>, tint: vec3<f32>, rigid: u32,
 };
 @group(5) @binding(0) var<storage, read> prop_instances: array<PropInstance>;
-@group(5) @binding(1) var<storage, read> prop_colors: array<vec4<f32>>;
-@group(5) @binding(2) var<storage, read> prop_uv_visibility: array<vec4<f32>>;
 
 override prop_kind: u32 = 0u;
 
@@ -14,7 +12,7 @@ fn vs_prop_instance(vertex: WorldVertex, @builtin(vertex_index) vertex_index: u3
     @builtin(instance_index) instance_index: u32) -> VsOut {
     let instance = prop_instances[instance_index];
     let world = instance.model * vec4<f32>(vertex.position, 1.0);
-    if (prop_kind == 2u || (prop_kind == 0u && instance.lighting.w != 0u)) {
+    if (prop_kind == 2u || (prop_kind == 0u && instance.rigid != 0u)) {
         var rigid = vertex;
         rigid.position = world.xyz;
         rigid.normal = (instance.normal * vec4<f32>(vertex.normal, 0.0)).xyz;
@@ -33,9 +31,6 @@ fn vs_prop_instance(vertex: WorldVertex, @builtin(vertex_index) vertex_index: u3
     // This admitted historical indexed route has a world-axis tangent. Split
     // triangle tangent frames are deliberately kept on their established path.
     placed.tangent = vec3<f32>(1.0, 0.0, 0.0);
-    let address = instance.lighting.x + vertex_index;
-    placed.color = prop_colors[address];
-    placed.caustics_albedo = vertex.caustics_albedo * instance.tint.xyz;
-    if (instance.lighting.z != 0u) { placed.uv_visibility = prop_uv_visibility[address]; }
+    placed.color = vertex.color * vec4<f32>(instance.tint, 1.0);
     return world_vertex(placed, vertex_index);
 }

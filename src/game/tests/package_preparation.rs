@@ -1,11 +1,11 @@
 //! Exercise the real CPU Play worker through world readiness. No window,
 //! GPU installation or renderer loop is needed for these archive contracts.
 use super::{
-    BuildCache, Control, LevelEntry, LevelManager, LevelSourceType, LightmapQuality, PackageKey,
-    PreparedRecords, PreparedWorld, PropAssets, Request, Source, prepare_world,
+    BuildCache, Control, LevelEntry, LevelManager, LevelSourceType, PackageKey, PreparedRecords,
+    PreparedWorld, PropAssets, Request, Source, prepare_world,
 };
 use crate::game::app::elevator_cargo::{Ledger, Visit};
-use crate::map_compiler::prepared_package::{Full, Package, Records, Scene};
+use crate::map_compiler::prepared_package::{Package, Scene};
 use std::collections::VecDeque;
 use std::fs;
 use std::path::Path;
@@ -32,7 +32,7 @@ impl Player {
         }
     }
 
-    fn load(&mut self, path: &Path, lightmaps: LightmapQuality) -> Result<PreparedWorld, String> {
+    fn load(&mut self, path: &Path) -> Result<PreparedWorld, String> {
         let entry = LevelEntry {
             id: "entry".into(),
             name: "Reader test".into(),
@@ -43,7 +43,6 @@ impl Player {
         };
         let request = Request {
             source: Source::entry(entry),
-            lightmaps,
             cargo: Visit {
                 ledger: Ledger::default(),
                 transfer: None,
@@ -71,34 +70,6 @@ impl Player {
 }
 
 #[test]
-fn play_admits_only_genuine_chartless_geometry() -> Result<(), String> {
-    let fixture = Package::new(Scene::Ordinary)?;
-    let mut player = Player::new(&fixture.path);
-    let path = fixture.path.with_file_name("full.placesmap");
-    for case in [
-        Full::Chartless,
-        Full::MeshAtlas,
-        Full::PropAtlas,
-        Full::Failed,
-    ] {
-        Records::read(&fixture.path)?.full(&path, case)?;
-        let result = player.load(&path, LightmapQuality::Full);
-        if matches!(case, Full::Chartless) {
-            assert!(!result?.cache_hit);
-        } else {
-            let reason = result.err().ok_or("Accepted invalid Full variant")?;
-            let expected = if matches!(case, Full::Failed) {
-                "worker failed"
-            } else {
-                "references an atlas"
-            };
-            assert!(reason.contains(expected), "{case:?} {reason}");
-        }
-    }
-    Ok(())
-}
-
-#[test]
 fn play_rechecks_same_path_and_reuses_prepared_materials() -> Result<(), String> {
     let fixture = Package::new(Scene::Ordinary)?;
     let mut player = Player::new(&fixture.path);
@@ -109,7 +80,7 @@ fn play_rechecks_same_path_and_reuses_prepared_materials() -> Result<(), String>
         }
         for repeat in [false, true] {
             crate::engine::logging::info(format!("[fixture] load {scene:?} repeat={repeat}"));
-            let world = player.load(&fixture.path, LightmapQuality::Off)?;
+            let world = player.load(&fixture.path)?;
             assert_eq!(world.cache_hit, repeat && cfg!(unix));
             let crate_batch = world
                 .build
@@ -168,11 +139,11 @@ fn play_rechecks_same_path_and_reuses_prepared_materials() -> Result<(), String>
         .map_err(|error| error.to_string())?;
     fs::rename(replacement, &fixture.path).map_err(|error| error.to_string())?;
     let error = inputs
-        .load_variant(&fixture.path, LightmapQuality::Off, &mut player.assets)
+        .load_world(&fixture.path, &mut player.assets)
         .err()
         .ok_or("Reused checked inputs for a replaced file")?;
     assert!(error.contains("changed during loading"), "{error}");
-    let reopened = player.load(&fixture.path, LightmapQuality::Off)?;
+    let reopened = player.load(&fixture.path)?;
     assert!(!reopened.cache_hit);
     assert_eq!(reopened.loaded.package_identity, previous);
     Ok(())

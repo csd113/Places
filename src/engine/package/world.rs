@@ -1,35 +1,20 @@
 //! Player-side compiled package loading.
 //!
 //! The player opens a package, reads its manifest and validated semantics once
-//! for discovery and material resolution, then reads exactly one quality
-//! variant's prepared records for installation. Nothing here emits geometry,
-//! bakes light, plans charts or captures reflections: the records are the
-//! compiler's finished products, decoded under the package's own bounds.
-//!
-//! Reflection captures are required for a variant that renders reflections:
-//! the player uploads the compiler's cubemaps instead of rendering its own.
-//! A package built without the GPU capture step is refused with an actionable
-//! error rather than silently rendering without reflections.
+//! for discovery and material resolution. Every preset installs the same
+//! geometry, collision and navigation. Lighting is evaluated by the renderer.
 
 use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::engine::assets::AssetCatalog;
 use crate::engine::level::LevelDef;
-use crate::engine::lighting::LevelLighting;
-use crate::engine::lighting::lightmap::LevelLightmaps;
 use crate::engine::loader::PropCatalog;
-use crate::engine::materials::MaterialTable;
 use crate::engine::package::collision::CompiledCollision;
-use crate::engine::package::ktx2::{self, Ktx2Rgba16f};
-use crate::engine::package::manifest::{Manifest, ProbePayload, Variant};
-use crate::engine::package::{
-    MAX_ENTRY_BYTES, MAX_MATERIALS_BYTES, MAX_SEMANTICS_BYTES, PackageReader,
-};
-use crate::engine::quality::LightmapQuality;
+use crate::engine::package::{MAX_SEMANTICS_BYTES, Manifest, PackageReader};
 use crate::engine::render::{LevelMesh, PropMeshBatch};
 
 pub(crate) mod prepared;
@@ -67,88 +52,18 @@ pub(crate) struct PlayInputs<'a> {
     catalog: Arc<PropCatalog>,
 }
 
-/// One prepared quality variant, decoded and ready for installation.
-pub struct LoadedVariant {
-    pub static_light_off: Option<Arc<crate::engine::render::StaticLightState>>,
-    /// The lightmap quality this variant answers.
-    pub lightmap_quality: LightmapQuality,
+/// Renderer-independent world decoded for installation.
+pub struct LoadedWorld {
     /// Prepared static geometry.
     pub mesh: LevelMesh,
     /// Prepared static prop batches, with textures attached from the catalog
     /// models the manifest identifies.
     pub props: Vec<PropMeshBatch>,
-    /// The compiler's baked lighting.
-    pub lighting: LevelLighting,
-    /// Prepared lightmap atlas, absent for the vertex-lit variant or a
-    /// recorded fill fallback.
-    pub lightmaps: Option<Arc<LevelLightmaps>>,
-    /// The prepared irradiance field for moving objects, when the variant has
-    /// one.
-    pub irradiance: Option<Arc<crate::engine::lighting::probes::ProbeField>>,
     /// Compiled static collision.
     pub collision: CompiledCollision,
-    /// The baked navigation grid this variant was compiled with.
+    /// Prepared navigation grid.
     pub navigation: crate::engine::package::navigation::NavGrid,
-    /// Prepared reflection probe captures, keyed by face size.
-    pub probes: ProbeCaptures,
 }
-
-/// Reflection probe captures for both runtime face sizes.
-#[derive(Clone, Debug, Default)]
-pub struct ProbeCaptures {
-    /// 48-texel captures (Reflections Medium).
-    pub medium: Option<Arc<ProbeCapture>>,
-    /// 64-texel captures (Reflections Full).
-    pub full: Option<Arc<ProbeCapture>>,
-}
-
-impl ProbeCaptures {
-    /// True when both runtime face sizes are present.
-    #[must_use]
-    pub const fn complete(&self) -> bool {
-        self.medium.is_some() && self.full.is_some()
-    }
-
-    /// The capture for one face size.
-    #[must_use]
-    pub fn for_face_size(&self, face_edge: u32) -> Option<&ProbeCapture> {
-        match face_edge {
-            crate::engine::render::PROBE_FACE_SIZE_MEDIUM => self.medium.as_deref(),
-            crate::engine::render::PROBE_FACE_SIZE_FULL => self.full.as_deref(),
-            _ => None,
-        }
-    }
-}
-
-/// One face-size set of probe captures.
-#[derive(Clone, Debug)]
-pub struct ProbeCapture {
-    /// Base face edge in texels.
-    pub face_edge: u32,
-    /// Mip levels every probe chain carries, base level first.
-    pub levels: u32,
-    /// Probe positions, in routing order.
-    pub points: Vec<[f32; 3]>,
-    /// One mip chain per probe, in routing order: level 0 first, six RGBA8
-    /// faces per level, each level's faces sized `(face_edge >> level)`.
-    pub chains: Vec<Vec<[Vec<u8>; 6]>>,
-}
-
-/// Positions record of one probe payload.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ProbePositions {
-    /// Record version.
-    pub record_version: u16,
-    /// Face edge this payload was captured at.
-    pub face_edge: u32,
-    /// Mip levels every probe chain in this payload carries.
-    pub levels: u32,
-    /// Probe positions in routing order.
-    pub points: Vec<[f32; 3]>,
-}
-
-/// Current pre-release probe positions version; superseded layouts require recompilation.
-pub const PROBE_POSITIONS_VERSION: u16 = 1;
 
 /// Opens a package and reads its manifest and semantics.
 ///
@@ -298,7 +213,7 @@ pub(crate) fn validate_import_file(file: &mut File) -> Result<(), String> {
     for entry in &manifest.entries {
         let (bytes, digest) = reader.copy_entry_to(
             &entry.name,
-            manifest.entry_read_limit(entry),
+            entry.read_limit(),
             &mut std::io::sink(),
             &|| crate::engine::resources::checkpoint(),
         )?;
@@ -388,6 +303,22 @@ pub(crate) fn validate_semantics_for_project(
     level: &LevelDef,
     permits_project_level: impl Fn(&str) -> bool,
 ) -> Result<(), String> {
+    if level
+        .transitions
+        .iter()
+        .any(|id| !permits_project_level(id))
+    {
+        return Err("Level transitions require the complete project package and project-transitions-v1 capability; use Export project or Build+Play".into());
+    }
+    validate_member_semantics(manifest, level)
+}
+
+/// Compiler reuse also checks a detached member before its siblings are
+/// assembled. Only the enclosing project can admit transition destinations.
+pub(crate) fn validate_member_semantics(
+    manifest: &Manifest,
+    level: &LevelDef,
+) -> Result<(), String> {
     use crate::engine::level::zombie_horde;
     if manifest.id != level.id {
         return Err("Package manifest and semantic level IDs disagree".into());
@@ -398,15 +329,13 @@ pub(crate) fn validate_semantics_for_project(
                 .into(),
         );
     }
-    for destination in &level.transitions {
-        if !permits_project_level(destination)
-            || !manifest
-                .required_capabilities
-                .iter()
-                .any(|capability| capability == "project-transitions-v1")
-        {
-            return Err("Level transitions require the complete project package and project-transitions-v1 capability; use Export project or Build+Play".into());
-        }
+    if !level.transitions.is_empty()
+        && !manifest
+            .required_capabilities
+            .iter()
+            .any(|capability| capability == "project-transitions-v1")
+    {
+        return Err("Level transitions require the complete project package and project-transitions-v1 capability; use Export project or Build+Play".into());
     }
     crate::engine::loader::validate_level(level)?;
     zombie_horde::validate_playable(level)?;
@@ -474,7 +403,6 @@ pub(crate) fn validate_semantics_for_project(
     validate_required_capabilities(level, manifest)?;
     validate_shadow_only(level, manifest)?;
     validate_item_receipts(level, manifest)?;
-    validate_lighting_requirement(level, manifest)?;
     crate::engine::scripting::validate_package_sources(level, &manifest.required_capabilities)
 }
 
@@ -503,28 +431,6 @@ pub(crate) fn validate_item_receipts(level: &LevelDef, manifest: &Manifest) -> R
             .any(|capability| capability == "item-receipts-v1")
     {
         return Err("Centre/settled item receipts require item-receipts-v1 capability".into());
-    }
-    Ok(())
-}
-
-/// Required presentation policy is semantic; never accept a package whose
-/// prepared variants cannot satisfy it, or let older hosts ignore the policy.
-pub(crate) fn validate_lighting_requirement(
-    level: &LevelDef,
-    manifest: &Manifest,
-) -> Result<(), String> {
-    if level.requires_full_lighting
-        && (!manifest.variants.iter().any(|variant| {
-            variant.lightmap_quality == "full"
-                && variant.entries.lightmaps.is_some()
-                && variant.entries.lightmaps_meta.is_some()
-                && variant.lightmap_failure.is_none()
-        }) || !manifest
-            .required_capabilities
-            .iter()
-            .any(|capability| capability == "full-lighting-v1"))
-    {
-        return Err("This map requires a prepared Full lighting atlas and full-lighting-v1 capability; rebuild its package with Full lighting (vertex fallback is unavailable for this map)".into());
     }
     Ok(())
 }
@@ -983,67 +889,59 @@ impl PlayInputs<'_> {
         self.opened
     }
 
-    pub(crate) fn load_variant(
+    pub(crate) fn load_world(
         &self,
         path: &Path,
-        quality: LightmapQuality,
         assets: &mut crate::engine::props::PropAssets,
-    ) -> Result<LoadedVariant, String> {
+    ) -> Result<LoadedWorld, String> {
         read_package_file(path, Some(&self.revision.file), |file| {
             let mut reader = PackageReader::new(file).map_err(|error| error.to_string())?;
-            decode_named_variant(
+            decode_world(
                 &mut reader,
                 &self.opened.manifest,
-                quality,
                 assets,
                 Some((&self.opened.level, &self.catalog)),
             )
         })
-        .map(|(variant, _)| variant)
+        .map(|(world, _)| world)
     }
 }
 
-/// Reads one quality variant and attaches its prop textures from the catalog.
+/// Reads the world and attaches its prop textures from the catalog.
 ///
 /// # Errors
-///
-/// Returns an error when the variant is not declared, any record fails to
-/// decode or validate, a declared probe payload is missing, or the variant's
-/// reflection captures are incomplete.
-pub fn load_variant(
+/// Returns an error if the package changed or a prepared record is invalid.
+pub fn load_world(
     path: &Path,
     manifest: &Manifest,
-    quality: LightmapQuality,
     assets: &mut crate::engine::props::PropAssets,
-) -> Result<LoadedVariant, String> {
+) -> Result<LoadedWorld, String> {
     let file = super::archive::open_file(path)?;
     let mut reader = PackageReader::new(file).map_err(|error| error.to_string())?;
-    decode_named_variant(&mut reader, manifest, quality, assets, None)
+    decode_world(&mut reader, manifest, assets, None)
 }
 
-/// Reads one quality variant of an in-memory package.
+/// Reads a world from an in-memory package.
 ///
 /// # Errors
 ///
-/// Returns the same errors as [`load_variant`].
-pub fn load_variant_bytes(
+/// Returns the same errors as [`load_world`].
+pub fn load_world_bytes(
     bytes: &[u8],
     manifest: &Manifest,
-    quality: LightmapQuality,
     assets: &mut crate::engine::props::PropAssets,
-) -> Result<LoadedVariant, String> {
+) -> Result<LoadedWorld, String> {
     let mut reader = package_reader(bytes)?;
-    decode_named_variant(&mut reader, manifest, quality, assets, None)
+    decode_world(&mut reader, manifest, assets, None)
 }
 
-fn decode_named_variant<R: std::io::Read + std::io::Seek>(
+fn decode_world<R: std::io::Read + std::io::Seek>(
     reader: &mut PackageReader<R>,
     manifest: &Manifest,
-    quality: LightmapQuality,
     assets: &mut crate::engine::props::PropAssets,
     inputs: Option<(&LevelDef, &PropCatalog)>,
-) -> Result<LoadedVariant, String> {
-    // Semantics and variants can be read in separate operations. The archive
+) -> Result<LoadedWorld, String> {
+    // Semantics and geometry can be read in separate operations. The archive
     // opened for this operation must still be the one those semantics name;
     // check before dependency synchronization can mutate the asset cache.
     super::project::select(reader, Some(&manifest.id))?;
@@ -1054,12 +952,6 @@ fn decode_named_variant<R: std::io::Read + std::io::Seek>(
             manifest.id
         ));
     }
-    let name = quality.name();
-    let variant = manifest
-        .variant(name)
-        .ok_or_else(|| format!("package '{}' has no '{name}' variant", manifest.id))?;
-    validate_playable_lighting(variant)
-        .map_err(|error| format!("package '{}' variant '{name}': {error}", manifest.id))?;
     // Manifest-only callers have no borrowed snapshot. Admit their semantic
     // inputs once when an installed asset tree is available.
     let standalone = if inputs.is_none() && assets.root().is_some() {
@@ -1072,39 +964,11 @@ fn decode_named_variant<R: std::io::Read + std::io::Seek>(
     };
     let semantics = inputs.or_else(|| standalone.as_ref().map(|(level, catalog)| (level, catalog)));
     assets.synchronize_dependencies(&manifest.dependencies);
-    decode_variant(reader, variant, quality, assets, manifest, semantics)
-}
-
-/// Failed artifacts remain inspectable through the manifest. A player must
-/// refuse them before attaching prepared data to the next world.
-pub(crate) fn validate_playable_lighting(variant: &Variant) -> Result<(), String> {
-    let Some(failure) = variant.lightmap_failure.as_deref() else {
-        return Ok(());
-    };
-    if failure == super::NO_LIGHTMAP_CHARTS
-        && variant.lightmap_quality != LightmapQuality::Off.name()
-        && variant.entries.lightmaps.is_none()
-        && variant.entries.lightmaps_meta.is_none()
-    {
-        return Ok(());
-    }
-    Err(format!(
-        "prepared lighting failed ({failure}); re-export this map"
-    ))
-}
-
-/// Cache hits must be both structurally valid and playable.
-pub(crate) fn validate_cached_lighting<R: std::io::Read + std::io::Seek>(
-    reader: &mut PackageReader<R>,
-    manifest: &Manifest,
-    variant: &Variant,
-) -> Result<(), String> {
-    validate_playable_lighting(variant)?;
-    prepared::inspect(reader, manifest, variant)
+    decode_records(reader, assets, manifest, semantics)
 }
 
 /// Reattaches texture allocations for compiled material variants. Only semantic
-/// catalog references are resolved here; geometry and lighting stay prepared.
+/// catalog references are resolved here. The geometry stays prepared.
 fn material_variant_textures(
     semantics: Option<(&LevelDef, &PropCatalog)>,
     assets: &mut crate::engine::props::PropAssets,
@@ -1210,28 +1074,15 @@ fn trace_prop_parse(props: &[PropMeshBatch], encoded_bytes: usize) {
     }
 }
 
-fn share_prepared_props(
-    props: &mut [PropMeshBatch],
-    semantics: Option<(&LevelDef, &PropCatalog)>,
-    assets: &mut crate::engine::props::PropAssets,
-    lighting: &LevelLighting,
-) -> Result<(), String> {
-    if let Some((level, catalog)) = semantics {
-        crate::engine::render::share_canonical_props(props, level, catalog, assets, lighting)?;
-    }
-    Ok(())
-}
-
-fn decode_variant<R: std::io::Read + std::io::Seek>(
+fn decode_records<R: std::io::Read + std::io::Seek>(
     reader: &mut PackageReader<R>,
-    variant: &Variant,
-    quality: LightmapQuality,
     assets: &mut crate::engine::props::PropAssets,
     manifest: &Manifest,
     semantics: Option<(&LevelDef, &PropCatalog)>,
-) -> Result<LoadedVariant, String> {
-    let mut records = prepared::Reader::new(reader, manifest, variant, "variant")?;
-    let (mesh, mut props) = records.primary(std::convert::identity)?;
+) -> Result<LoadedWorld, String> {
+    let mut records = prepared::Reader::new(reader, manifest, "world")?;
+    let mesh = records.mesh()?;
+    let mut props = records.props()?;
     let variant_textures = material_variant_textures(semantics, assets, &props)?;
     assets.prepare_textures(
         props
@@ -1241,290 +1092,21 @@ fn decode_variant<R: std::io::Read + std::io::Seek>(
     )?;
     attach_prop_textures(&mut props, assets, &variant_textures);
     records.timer.step("prop-textures");
-    let lighting = records.lighting()?;
-    share_prepared_props(&mut props, semantics, assets, &lighting)?;
+    if let Some((level, catalog)) = semantics {
+        let mounts = crate::engine::lighting::FixturePlacement::new(level);
+        crate::engine::render::share_canonical_props(&mut props, level, catalog, assets, &mounts)?;
+    }
     records.timer.step("prop-canonical-sharing");
-    let static_light_off = match &variant.entries.static_light_off {
-        Some(state) => {
-            let mut textures = std::collections::BTreeMap::new();
-            for source in &props {
-                let _first = textures
-                    .entry(source.model.as_str())
-                    .or_insert(&source.textures);
-            }
-            let (off_mesh, mut batches) =
-                records.alternate(state, &lighting, std::convert::identity, |batch| {
-                    let Some(images) = textures.get(batch.model.as_str()) else {
-                        return false;
-                    };
-                    batch.textures.clone_from(images);
-                    true
-                })?;
-            drop(textures);
-            share_prepared_props(&mut batches, semantics, assets, &lighting)?;
-            Some(Arc::new(crate::engine::render::StaticLightState {
-                fixtures: state.fixtures.clone(),
-                mesh: off_mesh,
-                batches,
-            }))
-        }
-        None => None,
-    };
     let collision = records.collision()?;
     let navigation = records.navigation()?;
-    records.timer.step("lighting-collision-nav");
-    let lightmaps = records.lightmaps()?.map(Arc::new);
-    records.timer.step("lightmaps");
-    let irradiance = records.irradiance(&lighting)?.map(Arc::new);
-    records.timer.step("irradiance");
-    let probes = read_probes(records.archive, manifest, variant)?;
-    records.timer.step("reflection-probes");
+    records.timer.step("collision-nav");
     crate::engine::progress::check_cancelled()?;
-    Ok(LoadedVariant {
-        static_light_off,
-        lightmap_quality: quality,
+    Ok(LoadedWorld {
         mesh,
         props,
-        lighting,
-        lightmaps,
-        irradiance,
         collision,
         navigation,
-        probes,
     })
-}
-
-fn validate_probe_references(
-    field: &crate::engine::lighting::probes::ProbeField,
-    rooms: usize,
-    lights: usize,
-) -> Result<(), String> {
-    for probe in &field.probes {
-        if probe.room >= 0_i32 && usize::try_from(probe.room).map_or(true, |room| room >= rooms) {
-            return Err(format!(
-                "irradiance probe references missing room {}",
-                probe.room
-            ));
-        }
-    }
-    for source in field.runtime_direct_lights() {
-        if usize::try_from(*source).map_or(true, |index| index >= lights) {
-            return Err(format!(
-                "irradiance probe references missing direct source {source}"
-            ));
-        }
-    }
-    for plane in &field.switchable_indirect {
-        if usize::try_from(plane.light_index).map_or(true, |index| index >= lights) {
-            return Err(format!(
-                "irradiance probe references missing switched indirect source {}",
-                plane.light_index
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn read_probes<R: std::io::Read + std::io::Seek>(
-    reader: &mut PackageReader<R>,
-    manifest: &Manifest,
-    variant: &Variant,
-) -> Result<ProbeCaptures, String> {
-    let mut captures = ProbeCaptures::default();
-    for payload in &variant.entries.probes {
-        let positions = read_probe_positions(reader, manifest, payload)?;
-        let mut chains = Vec::with_capacity(payload.cubemaps.len());
-        for cubemap in &payload.cubemaps {
-            let image = read_cubemap(reader, cubemap, payload)?;
-            chains.push(split_cube_levels(&image, payload.face_edge)?);
-        }
-        let capture = ProbeCapture {
-            face_edge: payload.face_edge,
-            levels: payload.levels,
-            points: positions.points,
-            chains,
-        };
-        if payload.face_edge == crate::engine::render::PROBE_FACE_SIZE_MEDIUM {
-            captures.medium = Some(Arc::new(capture));
-        } else {
-            captures.full = Some(Arc::new(capture));
-        }
-    }
-    Ok(captures)
-}
-
-fn read_probe_positions<R: std::io::Read + std::io::Seek>(
-    reader: &mut PackageReader<R>,
-    manifest: &Manifest,
-    payload: &ProbePayload,
-) -> Result<ProbePositions, String> {
-    crate::engine::progress::check_cancelled()?;
-    if !matches!(
-        payload.face_edge,
-        crate::engine::render::PROBE_FACE_SIZE_MEDIUM | crate::engine::render::PROBE_FACE_SIZE_FULL
-    ) {
-        return Err(format!("unsupported probe face edge {}", payload.face_edge));
-    }
-    let positions_bytes =
-        read_named_entry(reader, manifest, &payload.positions, MAX_MATERIALS_BYTES)?;
-    let positions = serde_json::from_slice(&positions_bytes)
-        .map_err(|error| format!("probe positions record is not valid JSON: {error}"))?;
-    validate_positions_record(&positions, payload)?;
-    Ok(positions)
-}
-
-/// Validates one positions record against the manifest payload it belongs to.
-///
-/// Only the current prepared HDR mip-chain schema is accepted.
-fn validate_positions_record(
-    positions: &ProbePositions,
-    payload: &ProbePayload,
-) -> Result<(), String> {
-    if positions.record_version != PROBE_POSITIONS_VERSION {
-        return Err(format!(
-            "probe positions record version {} is not supported",
-            positions.record_version
-        ));
-    }
-    if positions.face_edge != payload.face_edge || positions.levels != payload.levels {
-        return Err("probe positions record does not match its payload".to_string());
-    }
-    if positions.points.is_empty() {
-        return Err("probe positions record has no points".to_string());
-    }
-    if u32::try_from(positions.points.len()).unwrap_or(u32::MAX) != payload.count {
-        return Err("probe positions count does not match the manifest".to_string());
-    }
-    for point in &positions.points {
-        if !point.iter().all(|value| value.is_finite()) {
-            return Err("probe position is non-finite".to_string());
-        }
-    }
-    Ok(())
-}
-
-/// Verify the cube shape before the runtime splits any faces for installation.
-fn read_cubemap<R: std::io::Read + std::io::Seek>(
-    reader: &mut PackageReader<R>,
-    name: &str,
-    payload: &ProbePayload,
-) -> Result<Ktx2Rgba16f, String> {
-    crate::engine::progress::check_cancelled()?;
-    let bytes = reader.read_blob(name, MAX_ENTRY_BYTES)?;
-    let image = ktx2::read_rgba16f(&bytes)?;
-    if image.faces != 6
-        || image.layers != 0
-        || image.edge != payload.face_edge
-        || u32::try_from(image.levels.len()).unwrap_or(u32::MAX) != payload.levels
-    {
-        return Err(format!(
-            "probe cubemap '{name}' does not match its declared shape"
-        ));
-    }
-    Ok(image)
-}
-
-/// Split each level of a checked capture into six face buffers.
-fn split_cube_levels(image: &Ktx2Rgba16f, face_edge: u32) -> Result<Vec<[Vec<u8>; 6]>, String> {
-    let mut chain = Vec::with_capacity(image.levels.len());
-    for (level, data) in image.levels.iter().enumerate() {
-        let level_index = u32::try_from(level)
-            .map_err(|error| format!("probe mip level is too large: {error}"))?;
-        let level_edge = face_edge
-            .checked_shr(level_index)
-            .filter(|edge| *edge > 0)
-            .ok_or_else(|| format!("probe cubemap has no mip level {level}"))?;
-        let face_bytes = usize::try_from(level_edge)
-            .map_err(|error| format!("probe face edge is too large: {error}"))?
-            .checked_mul(
-                usize::try_from(level_edge)
-                    .map_err(|error| format!("probe face edge is too large: {error}"))?,
-            )
-            .and_then(|value| value.checked_mul(8))
-            .ok_or_else(|| "probe face size overflows".to_string())?;
-        if data.len() != face_bytes.saturating_mul(6) {
-            return Err(format!(
-                "probe cubemap level {level} holds {} bytes, expected {}",
-                data.len(),
-                face_bytes.saturating_mul(6)
-            ));
-        }
-        let mut faces: Vec<Vec<u8>> = Vec::with_capacity(6);
-        for face in data.chunks_exact(face_bytes) {
-            faces.push(face.to_vec());
-        }
-        chain.push(faces.try_into().map_err(|incomplete_faces: Vec<Vec<u8>>| {
-            format!(
-                "probe cubemap holds {} faces instead of six",
-                incomplete_faces.len()
-            )
-        })?);
-    }
-    Ok(chain)
-}
-
-/// Validates packaged captures against the emitted geometry and materials.
-///
-/// The player never captures probes, so a mismatched or incomplete payload is
-/// a load error: installing the world without its reflections would silently
-/// change what the level looks like.
-///
-/// # Errors
-///
-/// Returns an error when the routing expects probes and either face size is
-/// absent, or the captured points do not match the routing's probe points.
-pub fn validate_probe_captures(
-    mesh: &LevelMesh,
-    materials: &MaterialTable,
-    probes: &ProbeCaptures,
-) -> Result<(), String> {
-    let state = crate::engine::render::MaterialRenderState::from_table(materials);
-    let routing = crate::engine::render::routing_from_mesh(
-        mesh,
-        &state.reflections,
-        materials.entries().len(),
-    );
-    if routing.probe_points.is_empty() {
-        return Ok(());
-    }
-    if !probes.complete() {
-        return Err(format!(
-            "package is missing its reflection captures ({} probe point(s)); \
-             rebuild it with the probe capture step",
-            routing.probe_points.len()
-        ));
-    }
-    for (face_edge, capture) in [
-        (
-            crate::engine::render::PROBE_FACE_SIZE_MEDIUM,
-            probes.medium.as_ref(),
-        ),
-        (
-            crate::engine::render::PROBE_FACE_SIZE_FULL,
-            probes.full.as_ref(),
-        ),
-    ] {
-        let Some(resident_capture) = capture else {
-            return Err("package is missing a reflection capture face size".to_string());
-        };
-        if resident_capture.face_edge != face_edge
-            || resident_capture.points.len() != routing.probe_points.len()
-        {
-            return Err("reflection capture shape does not match the emitted geometry".to_string());
-        }
-        for (captured, expected) in resident_capture.points.iter().zip(&routing.probe_points) {
-            let close = captured
-                .iter()
-                .zip(expected.iter())
-                .all(|(a, b)| (a - b).abs() <= 1.0e-3);
-            if !close {
-                return Err(
-                    "reflection capture positions do not match the emitted geometry".to_string(),
-                );
-            }
-        }
-    }
-    Ok(())
 }
 
 fn read_named_entry<R: std::io::Read + std::io::Seek>(

@@ -1,15 +1,14 @@
-//! Exact, cross-quality sharing of prepared prop record bytes.
+//! Exact sharing and compression of prepared prop record bytes.
 //!
 //! PPS1 recipes retain every original PMP1 byte. They split each serialized
-//! vertex into exact position, colour, UV and remaining lighting/frame planes,
+//! vertex into exact position, colour, UV and frame/material planes,
 //! then reference content-interned 65,520-byte chunks. Raw headers,
 //! palettes and ordered indices use the same chunk store. Chunks are packed into
 //! bounded segments; segment identities and the reconstructed record identity
 //! are checked before the existing PMP1 decoder sees the result.
 //!
 //! Reconstruction allocates one output record and traverses borrowed segment
-//! slices. It never concatenates whole vertex attribute planes. Version 1's
-//! combined position/colour/UV prefix remains readable.
+//! slices. It never concatenates whole vertex attribute planes.
 
 use std::collections::{HashMap, HashSet};
 
@@ -20,7 +19,7 @@ pub(crate) use staging::{StagedProps, StagedSegment, factor_props_staged};
 use sha2::{Digest, Sha256};
 
 use super::binary::{Reader, Writer};
-use super::{MAX_BINARY_BYTES, MAX_ENTRIES, MAX_PROP_BATCHES, MAX_TOTAL_BYTES, MAX_VARIANTS, hash};
+use super::{MAX_BINARY_BYTES, MAX_ENTRIES, MAX_PROP_BATCHES, MAX_TOTAL_BYTES, hash};
 
 /// Largest interned chunk, matching the exact factoring experiment.
 pub const SHARED_PROPS_CHUNK_BYTES: usize = 65_520;
@@ -30,14 +29,11 @@ pub const MAX_SHARED_PROPS_SEGMENT_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_SHARED_PROPS_RECIPE_BYTES: u64 = 64 * 1024 * 1024;
 
 const MAGIC: [u8; 4] = *b"PPS1";
-/// Current exact attribute-plane recipe version; version 1 remains readable.
+/// The compiler compares shuffled and unshuffled attribute streams.
 pub const SHARED_PROPS_RECIPE_VERSION: u16 = 4;
 const VERSION: u16 = SHARED_PROPS_RECIPE_VERSION;
-const PREFIX_VERSION: u16 = 1;
 const ATTRIBUTE_VERSION: u16 = 2;
-const SHUFFLED_VERSION: u16 = 3;
 const SHUFFLE_VERTICES: usize = 65_536;
-const PREVIOUS_SHUFFLE_VERTICES: usize = 256;
 const PREFIX_BYTES: usize = 36;
 const POSITION_BYTES: usize = 12;
 const COLOR_BYTES: usize = 16;
@@ -82,7 +78,7 @@ pub struct PropsRecipe {
 }
 
 impl PropsRecipe {
-    /// Validated recipe revision, including version 1 records retained by reuse.
+    /// Recipe revision selects plain or shuffled attribute planes.
     #[must_use]
     pub const fn version(&self) -> u16 {
         self.version
@@ -291,12 +287,12 @@ impl<'a> ChunkStore<'a> {
 ///
 /// Only a single bounded chunk staging buffer is used for a vertex plane. The
 /// caller retains the original records; the returned physical segment bytes are
-/// the unique stored content, rather than another complete copy per quality.
+/// the unique stored content shared between the supplied records.
 /// The archive writer must additionally charge its other entries against the
 /// existing aggregate and entry-count caps.
 ///
 /// # Errors
-/// Rejects invalid original PMP1 data, unsupported versions, too many qualities,
+/// Rejects invalid PMP1 data, unsupported revisions, excessive record counts,
 /// hash collisions, or physical/recipe storage beyond the package bounds.
 pub fn factor_props(records: &[&[u8]]) -> Result<FactoredProps, String> {
     factor_props_with_version(records, VERSION)
@@ -332,8 +328,9 @@ fn factor_props_into(
     if !matches!(version, ATTRIBUTE_VERSION | VERSION) {
         return Err("Unsupported shared prop writer version".into());
     }
-    if records.is_empty() || records.len() > MAX_VARIANTS {
-        return Err("shared props require a bounded nonempty quality record set".to_string());
+    // Bound memory for bulk callers independently of the archive entry cap.
+    if records.is_empty() || records.len() > 4 {
+        return Err("shared props require one to four records".to_string());
     }
     let mut store = ChunkStore::new(storage, check);
     let mut recipes = Vec::with_capacity(records.len());
@@ -571,10 +568,7 @@ fn read_recipe_checked(bytes: &[u8]) -> Result<PropsRecipe, RecipeReadError> {
             .into());
     }
     let version = reader.u16()?;
-    if !matches!(
-        version,
-        PREFIX_VERSION | ATTRIBUTE_VERSION | SHUFFLED_VERSION | VERSION
-    ) {
+    if !matches!(version, ATTRIBUTE_VERSION | VERSION) {
         return Err("shared props recipe has an unsupported version"
             .to_string()
             .into());
@@ -595,14 +589,13 @@ fn read_recipe_checked(bytes: &[u8]) -> Result<PropsRecipe, RecipeReadError> {
             total.checked_add(segment.bytes)
         })
         .and_then(|total| {
-            let tile = if version == SHUFFLED_VERSION {
-                PREVIOUS_SHUFFLE_VERTICES
-            } else if version == VERSION {
+            let tile = if version == VERSION {
                 SHUFFLE_VERTICES
             } else {
                 0
             };
-            total.checked_add(u64_from_usize(tile.saturating_mul(45)).ok()?)
+            let tail = super::mesh::VERTEX_BYTES.saturating_sub(PREFIX_BYTES);
+            total.checked_add(u64_from_usize(tile.saturating_mul(tail)).ok()?)
         })
         .and_then(|total| {
             u64::try_from(bytes.len())
@@ -622,7 +615,7 @@ fn read_recipe_checked(bytes: &[u8]) -> Result<PropsRecipe, RecipeReadError> {
     let mut expanded = 0_u64;
     let mut used = vec![false; chunks.len()];
     for _ in 0..part_count {
-        let part = read_part(&mut reader, &chunks, version)?;
+        let part = read_part(&mut reader, &chunks)?;
         expanded = expanded
             .checked_add(u64_from_usize(part.bytes()?)?)
             .filter(|total| *total <= expanded_bytes)
@@ -732,11 +725,7 @@ const fn attribute_widths(stride: usize) -> [usize; 4] {
     ]
 }
 
-fn read_part(
-    reader: &mut Reader<'_>,
-    chunks: &[ChunkLocation],
-    version: u16,
-) -> Result<Part, String> {
+fn read_part(reader: &mut Reader<'_>, chunks: &[ChunkLocation]) -> Result<Part, String> {
     match reader.u8()? {
         0 => {
             let bytes = reader.u64()?;
@@ -752,7 +741,7 @@ fn read_part(
         1 => {
             let stride = usize::from(reader.u8()?);
             let count = usize_from_u32(reader.u32()?)?;
-            if !matches!(stride, 43 | 45 | 69 | 55 | 57 | 81)
+            if !matches!(stride, 38 | 40 | super::mesh::VERTEX_BYTES)
                 || count == 0
                 || u64_from_usize(count)? > super::MAX_PROP_BATCH_VERTICES
             {
@@ -764,11 +753,7 @@ fn read_part(
             if u64_from_usize(run_bytes)? > MAX_BINARY_BYTES {
                 return Err("shared prop vertex part exceeds the expanded record limit".to_string());
             }
-            let widths = if version == PREFIX_VERSION {
-                [PREFIX_BYTES, 0, 0, stride.saturating_sub(PREFIX_BYTES)]
-            } else {
-                attribute_widths(stride)
-            };
+            let widths = attribute_widths(stride);
             let mut streams: [Vec<u32>; 4] = std::array::from_fn(|_| Vec::new());
             for (width, stream) in widths.iter().zip(&mut streams) {
                 let bytes = count
@@ -853,18 +838,14 @@ pub fn reconstruct_props(recipe: &PropsRecipe, segments: &[&[u8]]) -> Result<Vec
                     .streams
                     .each_ref()
                     .map(|stream| ChunkCursor::new(recipe, segments, stream));
-                if recipe.version >= SHUFFLED_VERSION {
+                if recipe.version == VERSION {
                     restore_shuffled(
                         &mut output,
                         &mut cursors,
                         *count,
                         *stride,
                         planes.widths,
-                        if recipe.version == SHUFFLED_VERSION {
-                            PREVIOUS_SHUFFLE_VERTICES
-                        } else {
-                            SHUFFLE_VERTICES
-                        },
+                        SHUFFLE_VERTICES,
                     )?;
                 } else {
                     for _ in 0..*count {

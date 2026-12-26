@@ -1,5 +1,4 @@
-// Scalar output preserves the WorldVertex wire layout, including its
-// packed lightmap field. Only position/normal change; every other byte survives.
+// Only position and normal change. The material frame survives.
 const WORLD_VERTEX_WORDS: u32 = __WORLD_VERTEX_WORDS__u;
 
 struct SkinVertex {

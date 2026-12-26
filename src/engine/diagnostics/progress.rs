@@ -12,14 +12,9 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 
 /// A front end's adapter for preparation feedback and cancellation.
 pub(crate) trait Reporter: Send + Sync {
-    fn stage(&self, label: &str, unit: &'static str);
-    fn current_work(&self, total: usize) -> Option<Arc<Counter>>;
+    fn stage(&self, label: &str);
     fn start_work(&self, label: &str, total: usize, unit: &'static str) -> Option<Arc<Counter>>;
     fn refresh(&self);
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    fn submissions(&self) -> Option<Arc<Submissions>> {
-        None
-    }
     fn cancellation_flag(&self) -> Arc<AtomicBool>;
 }
 
@@ -76,73 +71,9 @@ pub(crate) fn check_cancelled() -> Result<(), String> {
 }
 
 pub(crate) fn stage(label: impl AsRef<str>) {
-    stage_with_unit(label.as_ref(), "receivers");
-}
-
-pub(crate) fn stage_with_unit(label: &str, unit: &'static str) {
     if let Some(reporter) = active() {
-        reporter.stage(label, unit);
+        reporter.stage(label.as_ref());
     }
-}
-
-/// The dispatch type is independent of the stage being prepared on the host.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) enum BakeStep {
-    Direct,
-    Reflected,
-    Filter,
-    Water,
-    ProbeActivation,
-    ProbeTrace,
-}
-
-/// Positions belong to submitted rows. Only validated probe phases supply
-/// explicit room indices. Surface membership is resolved by the observer.
-pub(crate) struct Batch {
-    pub step: BakeStep,
-    pub points: Vec<([f32; 3], Option<usize>)>,
-}
-
-#[derive(Default)]
-pub(crate) struct Submissions(Mutex<Vec<std::sync::Weak<Batch>>>);
-
-impl Submissions {
-    pub(crate) fn snapshot(&self) -> Vec<Arc<Batch>> {
-        self.0.lock().map_or_else(
-            |_| Vec::new(),
-            |batches| {
-                batches
-                    .iter()
-                    .filter_map(std::sync::Weak::upgrade)
-                    .collect()
-            },
-        )
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    pub(crate) fn submit(&self, data: Batch) -> Arc<Batch> {
-        let batch = Arc::new(data);
-        if let Ok(mut batches) = self.0.lock() {
-            batches.retain(|entry| entry.strong_count() > 0);
-            batches.push(Arc::downgrade(&batch));
-        }
-        batch
-    }
-}
-
-/// Hold the returned ticket until the existing wait or readback. Dropping it
-/// on error or cancellation also removes the dispatch from future snapshots.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-#[must_use]
-pub(crate) fn submitted(
-    step: BakeStep,
-    points: impl Iterator<Item = ([f32; 3], Option<usize>)>,
-) -> Option<Arc<Batch>> {
-    let submissions = active()?.submissions()?;
-    Some(submissions.submit(Batch {
-        step,
-        points: points.collect(),
-    }))
 }
 
 /// Completed items in one pass; the observer owns the human-readable view.
@@ -156,10 +87,6 @@ pub(crate) struct Counter {
 pub(crate) struct Work(pub(crate) Option<Arc<Counter>>);
 
 impl Work {
-    pub(crate) fn current(total: usize) -> Self {
-        Self(active().and_then(|reporter| reporter.current_work(total)))
-    }
-
     pub(crate) fn start(label: &str, total: usize, unit: &'static str) -> Self {
         Self(active().and_then(|reporter| reporter.start_work(label, total, unit)))
     }

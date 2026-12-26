@@ -71,7 +71,6 @@ fn fixture_with_menu_policy(entry_only: bool) -> Result<Fixture, String> {
         manifest_blob,
     );
     let prepared = b"placeholder; discovery must not decode geometry".to_vec();
-    let prepared_name = hash::blob_name(&prepared, ".fixture");
     let shared_blob = blob(&mut blobs, prepared.clone());
     for id in ["entry", "second"] {
         let mut source = serde_json::json!({"schema":"places-level","format_version":1_u32,"id":id,"name":id,"spawn":{"x":1_u32,"z":1_u32},"rooms":[{"width":2_u32,"depth":2_u32,"height":2.5_f32,"editor_instance_id":"stable_room"}],"editor_placement_intent":{"version":1_u32,"ignores":[]},"future_setting":{"preserved":true}});
@@ -97,18 +96,31 @@ fn fixture_with_menu_policy(entry_only: bool) -> Result<Fixture, String> {
         } else {
             Vec::new()
         };
-        let inner = serde_json::json!({"schema":"places-map","package_format":crate::engine::package::FORMAT_VERSION,"package_id":index.project.id,"package_version":index.project.package_version,"places_version":index.places_version,"id":id,"name":id,"required_capabilities":capabilities,"entries":[{"name":"semantics.json","role":"semantics","bytes":source_bytes.len(),"sha256":hash::sha256_hex(&source_bytes)},{"name":prepared_name,"role":"","bytes":prepared.len(),"sha256":hash::sha256_hex(&prepared)}],"variants":[{"lightmap_quality":"off","quality_profile":"low","entries":{"mesh":prepared_name,"props":prepared_name,"lighting":prepared_name,"collision":prepared_name,"navigation":prepared_name}}]});
+        let mut entries = vec![
+            serde_json::json!({"name":"semantics.json","role":"semantics","bytes":source_bytes.len(),"sha256":hash::sha256_hex(&source_bytes)}),
+        ];
+        let mut records = BTreeMap::from([("semantics.json".into(), semantics)]);
+        let mut world = BTreeMap::new();
+        for role in ["mesh", "props", "collision", "navigation"] {
+            let name = hash::blob_name(&prepared, &format!(".{role}"));
+            entries.push(serde_json::json!({"name":name,"role":role,"bytes":prepared.len(),"sha256":hash::sha256_hex(&prepared)}));
+            drop(records.insert(name.clone(), shared_blob.clone()));
+            drop(world.insert(role, name));
+        }
+        let inner = serde_json::json!({
+            "schema":"places-map","package_format":crate::engine::package::FORMAT_VERSION,
+            "package_id":index.project.id,"package_version":index.project.package_version,
+            "places_version":index.places_version,"id":id,"name":id,"required_capabilities":capabilities,
+            "entries":entries, "world":world
+        });
         let inner_blob = blob(
             &mut blobs,
             serde_json::to_vec(&inner).map_err(|e| e.to_string())?,
         );
+        drop(records.insert("manifest.json".into(), inner_blob));
         index.levels.push(project::ProjectMap {
             id: id.into(),
-            records: BTreeMap::from([
-                ("manifest.json".into(), inner_blob),
-                ("semantics.json".into(), semantics),
-                (prepared_name.clone(), shared_blob.clone()),
-            ]),
+            records,
         });
     }
     Ok(Fixture { root, index, blobs })
@@ -1061,8 +1073,13 @@ fn owned_staging_does_not_descend_into_an_unrecorded_directory() -> Result<(), S
 // but neither player admission nor normal package validation is relaxed.
 #[test]
 fn editor_recovers_previous_target_without_admitting_it_to_player() -> Result<(), String> {
+    check_editor_recovery("0.13.1", false)?;
+    check_editor_recovery(crate::engine::package::release::PLACES_VERSION, true)
+}
+
+fn check_editor_recovery(places: &str, previous_format: bool) -> Result<(), String> {
     let mut fixture = fixture_with_menu_policy(true)?;
-    fixture.index.places_version = "0.13.1".into();
+    fixture.index.places_version = places.into();
     for member in &mut fixture.index.levels {
         let previous = member
             .records
@@ -1076,15 +1093,20 @@ fn editor_recovers_previous_target_without_admitting_it_to_player() -> Result<()
                 .ok_or("Missing manifest bytes")?,
         )
         .map_err(|error| error.to_string())?;
-        drop(
-            manifest
-                .as_object_mut()
-                .ok_or("Expected a manifest object")?
-                .insert(
-                    "places_version".into(),
-                    fixture.index.places_version.clone().into(),
-                ),
-        );
+        let fields = manifest
+            .as_object_mut()
+            .ok_or("Expected a manifest object")?;
+        drop(fields.insert("places_version".into(), places.into()));
+        if previous_format {
+            drop(fields.insert("package_format".into(), 2_u32.into()));
+            let world = fields.remove("world").ok_or("Missing fixture world")?;
+            drop(fields.insert(
+                "variants".into(),
+                serde_json::json!([
+                    {"lightmap_quality":"off","quality_profile":"low","entries":world}
+                ]),
+            ));
+        }
         let manifest_bytes = serde_json::to_vec(&manifest).map_err(|error| error.to_string())?;
         drop(member.records.insert(
             "manifest.json".into(),
@@ -1097,9 +1119,16 @@ fn editor_recovers_previous_target_without_admitting_it_to_player() -> Result<()
     assert!(world::open_level(&archive, "second").is_err());
     assert!(project::validate(&archive, &|| Ok(())).is_err());
 
+    assert_eq!(
+        project::recovery_project_id(&archive)?,
+        fixture.index.project.id
+    );
     let recovered = fixture.root.join("opened");
     let fingerprint = project::recover_for_editor(&archive, &recovered, &|| Ok(()))?;
-    assert_eq!(project::editor_package_index(&archive)?.1, fingerprint);
+    assert_eq!(
+        project::editor_package_index(&archive, &|| Ok(()))?.1,
+        fingerprint
+    );
     for (path, record) in &fixture.index.sources {
         let bytes = fs::read(recovered.join(path.as_str())).map_err(|error| error.to_string())?;
         assert_eq!(

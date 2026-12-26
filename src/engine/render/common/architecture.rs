@@ -15,32 +15,27 @@
 //! * UVs are world-space at the material's `tile_metres`, exactly like a floor,
 //!   a ceiling or a wall face, so trim and architecture share the tiling of the
 //!   surfaces they stand against;
-//! * static surfaces are stamped into the lightmap atlas through
-//!   [`super::stamp_lightmap_quad`]; only the vertex-lit fallback samples the bake per
-//!   corner, exactly like the wall emitter.
+//! * contact clipping removes surfaces hidden by adjoining solids.
 //!
-//! The pieces that physically exist are also the pieces collision and the
-//! lighting bake read ([`LevelDef::architecture_solids`]), so a wall that is
-//! drawn is solid and occludes: the emitters must never invent an extra face
-//! outside that volume, and must never skip a face inside it.
+//! Collision boxes derive from the same level primitives. Shadows use
+//! the emitted surface triangles, including cutouts.
 //!
 //! [`LevelDef::architecture_solids`]: crate::engine::level::LevelDef::architecture_solids
 
+use super::contact::PatchKind;
 use super::geometry::{EmitContext, WALL_BOTTOM_GRADIENT, WALL_TOP_GRADIENT};
 use super::{
-    GridLightmap, LitSurface, MaterialSlot, SMOOTH_NORMAL, SurfaceKey, Vertex,
-    WALL_COINCIDENCE_EPS, WALL_FACE_EAST_MULT, WALL_FACE_NORTH_MULT, WALL_FACE_SOUTH_MULT,
-    WALL_FACE_WEST_MULT, add_quad, emit_lit_surface_grid, lit_surface_grid, shade, tiled_uv,
-    wall_volume_contains,
+    MaterialSlot, SMOOTH_NORMAL, SurfaceGrid, SurfaceKey, Vertex, WALL_COINCIDENCE_EPS,
+    WALL_FACE_EAST_MULT, WALL_FACE_NORTH_MULT, WALL_FACE_SOUTH_MULT, WALL_FACE_WEST_MULT, add_quad,
+    emit_surface_grid, tiled_uv, wall_volume_contains,
 };
 use crate::engine::level::construction::{RailBand, RailGeometry, rail_neighbors, rail_runs};
+use crate::engine::level::surface_cells;
 use crate::engine::level::{
     ArcWallDef, ArchwayDef, BaseboardDef, BaseboardUvProjection, ColumnDef, GuardrailDef,
     HalfWallDef, LevelDef, LevelSurfaces, MaterialRef, PillarDef, RampDef, StairDef, ThresholdDef,
     VoidWallDef, WallAxis, axis_positions, round_point,
 };
-use crate::engine::lighting::light_grid_cells;
-use crate::engine::lighting::lightmap::PatchKind;
 use crate::engine::spatial::SpatialBuckets;
 
 /// Shade multiplier of a horizontal face looking up (a cap or a tread).
@@ -197,7 +192,7 @@ enum FaceShading {
 }
 
 /// Cross section of the continuous inner surface, including the straight legs.
-/// The mesh still uses planar facets for winding, charts and occlusion.
+/// The mesh uses planar facets for winding and occlusion.
 #[derive(Clone, Copy)]
 struct VaultProfile {
     axis: WallAxis,
@@ -299,8 +294,7 @@ impl PassageFrame {
         }
     }
 
-    /// One longitudinal sheet. Only the lightmap chart's span budget may
-    /// split it along the run. The explicit normal follows the facet itself.
+    /// One longitudinal sheet.
     fn sheet(
         self,
         context: &EmitContext<'_, '_>,
@@ -319,42 +313,38 @@ impl PassageFrame {
             WallAxis::Z => [rise, -width, 0.0],
         });
         let vertical = width.abs() <= f32::EPSILON;
-        let max_span = context
-            .lightmap
-            .map_or(f32::INFINITY, |lightmap| lightmap.max_span_m);
-        for (start, end) in super::split_span(self.run[0], self.run[1], max_span) {
-            let mut points = [
-                self.point(start, a, y0),
-                self.point(end, a, y0),
-                self.point(end, b, y1),
-                self.point(start, b, y1),
-            ];
-            let [u0, u1] = across_uv;
-            let mut uv = [
-                tiled_uv(start, u0, self.tile),
-                tiled_uv(end, u0, self.tile),
-                tiled_uv(end, u1, self.tile),
-                tiled_uv(start, u1, self.tile),
-            ];
-            let mut top = [y0 > y1, y0 > y1, y1 > y0, y1 > y0];
-            orient(&mut points, &mut uv, &mut top, normal);
-            emit_face_inner(
-                context,
-                buckets,
-                scratch,
-                ArchitectureFace {
-                    points,
-                    uv,
-                    top,
-                    normal,
-                    vertical,
-                    up: false,
-                    key: self.key,
-                    kind: PatchKind::Wall,
-                },
-                self.shading,
-            );
-        }
+        let [start, end] = self.run;
+        let mut points = [
+            self.point(start, a, y0),
+            self.point(end, a, y0),
+            self.point(end, b, y1),
+            self.point(start, b, y1),
+        ];
+        let [u0, u1] = across_uv;
+        let mut uv = [
+            tiled_uv(start, u0, self.tile),
+            tiled_uv(end, u0, self.tile),
+            tiled_uv(end, u1, self.tile),
+            tiled_uv(start, u1, self.tile),
+        ];
+        let mut top = [y0 > y1, y0 > y1, y1 > y0, y1 > y0];
+        orient(&mut points, &mut uv, &mut top, normal);
+        emit_face_inner(
+            context,
+            buckets,
+            scratch,
+            ArchitectureFace {
+                points,
+                uv,
+                top,
+                normal,
+                vertical,
+                up: false,
+                key: self.key,
+                kind: PatchKind::Wall,
+            },
+            self.shading,
+        );
     }
 }
 
@@ -637,33 +627,10 @@ fn emit_face_inner(
         let factor = if face.vertical { gradient } else { 1.0 };
         tint.map(|channel| (channel * mult * factor).min(1.0))
     });
-    let lightmapped = context.vertex_colors_are_material_only();
-    let colors: [[f32; 3]; 4] = if lightmapped {
-        base
-    } else {
-        std::array::from_fn(|index| {
-            let point = face.points.get(index).copied().unwrap_or_default();
-            let corner_base = base.get(index).copied().unwrap_or_default();
-            shade(
-                corner_base,
-                context.lighting.sample(point[0], point[1], point[2]).plus(
-                    context.lighting.global_surface_light(
-                        point,
-                        normals.get(index).copied().unwrap_or(face.normal),
-                    ),
-                ),
-            )
-        })
-    };
     scratch.clear();
-    // A face whose two consecutive corners coincide is really a triangle (a
-    // ramp's side skirt that lands flush on a floor has no height at one end).
-    // Reorder it into the quad form the mesh pipeline expects, with the
-    // repeated corner last: the index pass then drops the zero-area second
-    // triangle instead of storing it, and the lightmap chart stays a valid
-    // frame over the triangle's own corners.
-    let (points, quad_colors, uv) = fold_triangle_to_quad(face.points, colors, face.uv);
-    let (_, quad_albedo, _) = fold_triangle_to_quad(face.points, base, face.uv);
+    // Consecutive coincident corners reduce the quad to a triangle. Avoid
+    // emitting a degenerate second primitive at the end of a ramp.
+    let (points, quad_colors, uv) = fold_triangle_to_quad(face.points, base, face.uv);
     add_quad(
         scratch,
         [
@@ -673,10 +640,6 @@ fn emit_face_inner(
             (points[3], quad_colors[3], uv[3]),
         ],
     );
-    let [a, b, c, d] = quad_albedo;
-    for (vertex, albedo) in scratch.iter_mut().zip([a, b, c, a, c, d]) {
-        vertex.caustics_albedo = albedo;
-    }
     if !matches!(shading, FaceShading::Flat) {
         // `scratch` was cleared above, so these are exactly this quad's six
         // vertices: mark the whole quad for ring-averaged normals.
@@ -684,27 +647,7 @@ fn emit_face_inner(
             vertex.normal = SMOOTH_NORMAL;
         }
     }
-    let room = if context.lightmapped() && !context.room_per_texel {
-        let centre = [
-            (face.points[0][0] + face.points[1][0] + face.points[2][0] + face.points[3][0]) * 0.25,
-            (face.points[0][1] + face.points[1][1] + face.points[2][1] + face.points[3][1]) * 0.25,
-            (face.points[0][2] + face.points[1][2] + face.points[2][2] + face.points[3][2]) * 0.25,
-        ];
-        context
-            .lighting
-            .room_index_at_height(centre[0], centre[1], centre[2])
-    } else {
-        None
-    };
-    super::contact::stamp(
-        context.contacts,
-        context.lightmap,
-        scratch,
-        0,
-        face.kind,
-        room,
-        context.trim_owner,
-    );
+    super::contact::clip_quad(context.contacts, scratch, 0, face.kind, context.trim_owner);
     buckets.add_quads(face.key, scratch);
 }
 
@@ -851,7 +794,7 @@ fn emit_ramp(
     {
         return;
     }
-    let Some((room_index, room)) = context.surfaces.ramp_room(ramp) else {
+    let Some((_, room)) = context.surfaces.ramp_room(ramp) else {
         return;
     };
     let room_floor = if room.floor_y.is_finite() {
@@ -861,9 +804,7 @@ fn emit_ramp(
     };
     let key = floor_key(context, ramp.floor_ref());
     let tile = context.materials.tile_metres(key);
-    emit_ramp_surface(
-        context, buckets, scratch, ramp, room_floor, room_index, key, tile,
-    );
+    emit_ramp_surface(context, buckets, scratch, ramp, room_floor, key, tile);
     // The sides and the ends are closed down to whatever floor they actually
     // meet, so a ramp on a raised platform is never a floating slab.
     let edge_key = wall_key(context, ramp.edge_ref());
@@ -878,55 +819,34 @@ fn emit_ramp(
 
 /// The ramp's sloped top surface, sampled on the same height function the
 /// walkable model answers with.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one surface's frame and material"
-)] // one surface's frame and material
 fn emit_ramp_surface(
     context: &EmitContext<'_, '_>,
     buckets: &mut SpatialBuckets<SurfaceKey>,
     scratch: &mut Vec<Vertex>,
     ramp: &RampDef,
     room_floor: f32,
-    room_index: usize,
     key: SurfaceKey,
     tile: f32,
 ) {
     let (x0, x1, z0, z1) = ramp.bounds();
     let y_at = |x: f32, z: f32| room_floor + ramp.offset_at(x, z);
-    let cells_x = light_grid_cells(ramp.width.abs());
-    let cells_z = light_grid_cells(ramp.depth.abs());
+    let cells_x = surface_cells(ramp.width.abs());
+    let cells_z = surface_cells(ramp.depth.abs());
     let xs = axis_positions(x0, x1 - x0, cells_x);
     let zs = axis_positions(z0, z1 - z0, cells_z);
-    let colors = lit_surface_grid(
-        context.lighting,
-        room_index,
-        &xs,
-        &zs,
-        y_at,
-        Some(context.materials.tint(key)),
-        context.vertex_colors_are_material_only(),
-        false,
-    );
     scratch.clear();
-    emit_lit_surface_grid(
+    emit_surface_grid(
         scratch,
         &xs,
         &zs,
-        &colors,
-        LitSurface {
-            caustics_albedo: context.materials.tint(key),
+        SurfaceGrid {
+            tint: context.materials.tint(key),
             y_at,
             ceiling: false,
             region: None,
         },
         |x, z| tiled_uv(x, z, tile),
-        GridLightmap {
-            kind: PatchKind::Floor,
-            room: Some(room_index),
-            lightmap: context.lightmap,
-            contacts: Some(context.contacts),
-        },
+        Some(context.contacts),
     );
     buckets.add_quads(key, scratch);
 }
@@ -1948,14 +1868,8 @@ fn emit_column(
     emit_box(context, buckets, scratch, (boxed.min, boxed.max), keys);
 }
 
-/// Emits one void wall box: each authored face as an ordinary material
-/// surface.
-///
-/// The faces come from [`VoidWallDef::faces`], so the winding, the normal and
-/// the inward/outward/both choice are exactly the contract the unit tests pin.
-/// Every face is stamped into the lightmap atlas through the shared emitter,
-/// so a void wall shades, fogs and bakes like the wall it stands in for; it is
-/// never a fade, a black overlay or a second code path.
+/// Emit each authored void-wall face with ordinary material and occlusion
+/// semantics. The enclosing slab remains solid.
 fn emit_void_wall(
     context: &EmitContext<'_, '_>,
     buckets: &mut SpatialBuckets<SurfaceKey>,
@@ -2015,7 +1929,7 @@ fn emit_void_wall(
                 normal,
                 vertical,
                 up,
-                key,
+                key: key.with_occlusion(piece.occludes),
                 kind,
             },
         );
@@ -2035,19 +1949,9 @@ struct RoundKeys {
     end: SurfaceKey,
 }
 
-/// Emits one data-authored arc wall: its two curved faces, its ring caps and
-/// its radial ends.
-///
-/// The piece is drawn exactly as [`crate::engine::level::ArcWallDef::collision_boxes`]
-/// interprets it: the same resolved segment count, the same inner/outer radii,
-/// the same base and the same per-segment top. Each segment is a whole quad, so
-/// winding, lightmap charts and the baked shading follow the ordinary face
-/// rules; the two curved faces are emitted as smooth faces whose ring positions
-/// are shared between adjacent segments, so the frame pass resolves one
-/// continuous radial normal along the sweep. The caps and radial ends stay
-/// flat-shaded. UVs are world-scale: `u` is the arc length travelled along each
-/// face's own circumference and `v` is height, so a texture never stretches
-/// around the sweep.
+/// Emit an arc wall with inner and outer faces, ring caps and end faces.
+/// Share angular samples across seams and advance texture coordinates with
+/// distance along the sweep.
 #[expect(
     clippy::too_many_lines,
     reason = "one curved solid's full face set, kept in one place"
@@ -2089,10 +1993,8 @@ fn emit_arc_wall(
         .is_some_and(|height| height.is_finite() && height > 0.0);
     let full_ring = piece.is_full_ring();
     let count = f32::from(u16::try_from(segments).unwrap_or(u16::MAX));
-    // One position per segment boundary, resolved once and reused by both
-    // segments that meet there, so the two vertices of a boundary are
-    // bit-identical in position (each still carries its own lightmap chart).
-    // A full ring closes on its first position, wrapping exactly at its seam.
+    // Reuse each boundary position on both adjacent segments. Close the
+    // last segment on the first position to keep the seam exact.
     let ring_len = usize::try_from(segments)
         .unwrap_or(0)
         .saturating_add(usize::from(!full_ring))
@@ -2428,11 +2330,8 @@ fn emit_pillar(
     let tile = context.materials.tile_metres(body_key);
     let cap_tile = context.materials.tile_metres(cap_key);
     let count = f32::from(u16::try_from(segments).unwrap_or(u16::MAX));
-    // One ring position per rendered segment vertex, resolved once and reused
-    // by both segments that meet there. The two vertices are otherwise
-    // separate (each carries its own lightmap chart), but they are bit-identical
-    // in position, which is exactly what lets the frame pass average their
-    // normals into one smooth radial frame.
+    // Share positions across segment boundaries. Coincident vertices can
+    // carry distinct texture coordinates and a continuous radial normal.
     let ring: Vec<(f32, f32)> = (0..segments)
         .map(|index| {
             let index_f = f32::from(u16::try_from(index).unwrap_or(u16::MAX));
@@ -3751,7 +3650,6 @@ fn emit_baseboard(
 ) {
     let context = &EmitContext {
         trim_owner: Some(index),
-        room_per_texel: true,
         ..*parent_context
     };
     if !board.length.is_finite()
@@ -3885,10 +3783,8 @@ fn emit_baseboard(
             continue;
         }
         let cap_normal = [0.0, if up { 1.0 } else { -1.0 }, 0.0];
-        // Keep a parallelogram cap in one chart. Triangulating it creates unused
-        // chart regions beyond each triangle and introduces a diagonal lighting
-        // interpolation boundary across an otherwise continuous strip.
-        // Irregular clipped pieces still need the triangle fan below.
+        // Keep a parallelogram cap as one continuous quad. Irregular clipped
+        // pieces still need the triangle fan below.
         for piece in &cap_pieces {
             if let [p0, p1, p2, p3] = piece.as_slice() {
                 let parallelogram = p0

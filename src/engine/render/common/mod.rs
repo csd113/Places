@@ -1,12 +1,10 @@
-use std::cell::RefCell;
-
+use crate::engine::level::wall_segments;
 use crate::engine::level::{
     FloorPatchDef, LevelDef, LevelSurfaces, MaterialRef, PropDef, RoomDef, RoomFloorGrid, WallAxis,
     WallDef, WallSlice,
 };
-use crate::engine::lighting::lightmap::{LightmapPlan, PatchKind};
-use crate::engine::lighting::{LevelLighting, LightColor, wall_light_segments};
 use crate::engine::materials::{MaterialTable, ResolvedMaterial};
+use contact::PatchKind;
 
 pub mod animation;
 pub mod architecture;
@@ -19,7 +17,6 @@ pub mod contact;
 pub mod decals;
 pub mod doors;
 pub mod dynamic;
-pub mod dynamic_lights;
 pub mod dynamic_visibility;
 pub mod effects;
 pub(in crate::engine::render) mod electrical_panels;
@@ -47,14 +44,8 @@ mod structure;
 pub mod view;
 pub mod water;
 
-pub use crate::engine::lighting::attached_lights::{
-    DynamicLight, DynamicLightSet, MAX_DYNAMIC_LIGHTS,
-};
+pub use crate::engine::lighting::attached_lights::{DynamicLight, DynamicLightSet};
 pub use crate::engine::lighting::flashlight::Flashlight;
-pub use crate::engine::lighting::preparation::LightmapBuildOptions;
-pub use crate::engine::lighting::reflection_probe::{
-    MAX_PROBE_MIPS, mip_levels_for, prefilter_hdr_cube,
-};
 pub use animation::{
     AnimationEffect, EmissionAnimation, MAX_ANIMATION_DEPTH, MAX_FLICKER_HZ, MAX_PULSE_HZ,
 };
@@ -66,30 +57,26 @@ pub use character::{
 };
 pub use decals::{
     DECAL_ALPHA_CUTOFF, DECAL_EXTERNAL_BASE, DECAL_MATERIALS, DECAL_POLYGON_OFFSET,
-    DECAL_SURFACE_OFFSET_M, DECAL_TEST_MATERIAL, blend_decal_range_indices,
-    decal_external_sheet_ids, decal_material_slot, decal_sheet_index, decal_uv_rect,
-    decal_uv_rect_full, relight_blend_decal_ranges,
+    DECAL_SURFACE_OFFSET_M, DECAL_TEST_MATERIAL, decal_external_sheet_ids, decal_material_slot,
+    decal_sheet_index, decal_uv_rect, decal_uv_rect_full,
 };
 pub use dynamic::{
     DEMO_DRUM_ID, DEMO_MACHINE_ID, DEMO_SPIN_DEGREES_PER_SECOND, DynamicId, DynamicMesh,
     DynamicObject, DynamicScene, DynamicSubmesh, DynamicUpdate, MAX_DYNAMIC_MESHES,
-    MAX_DYNAMIC_OBJECTS, MAX_RUNTIME_DYNAMIC_OBJECTS, PROBE_EPSILON_M,
+    MAX_DYNAMIC_OBJECTS, MAX_RUNTIME_DYNAMIC_OBJECTS,
 };
 use fixtures::{add_flush_mount_fixture, add_panel_fixture, add_round_fixture, add_wall_fixture};
 use geometry::build_level_geometry_mesh;
 pub use level_build::{
-    BuildTimings, GraphicsTransition, LevelBuild, StaticLightState,
-    build_authoring_environment_preview, build_authoring_preview, build_level_geometry,
-    build_level_geometry_timed, build_level_geometry_with_assets,
-    build_level_geometry_with_assets_and_lighting,
-    build_level_geometry_with_assets_and_lighting_and_materials, build_level_geometry_with_catalog,
+    BuildTimings, GraphicsTransition, LevelBuild, build_authoring_preview, build_level_geometry,
+    build_level_geometry_with_assets, build_level_geometry_with_catalog,
     build_level_geometry_with_catalog_and_materials, build_level_geometry_with_materials,
     logical_materials,
 };
 pub use mesh::{
-    BatchRange, LIGHTMAP_NONE, LevelMesh, LevelMeshBatches, LevelMeshRange, MATERIAL_NONE,
-    MaterialIndex, MaterialSlot, SMOOTH_NORMAL, SurfaceKey, SurfaceKind, SurfaceShine, Vertex,
-    dequantize_unit, spatial_cell_grid,
+    BatchRange, LevelMesh, LevelMeshBatches, LevelMeshRange, MATERIAL_NONE, MaterialIndex,
+    MaterialSlot, SMOOTH_NORMAL, SurfaceKey, SurfaceKind, SurfaceShine, Vertex, dequantize_unit,
+    spatial_cell_grid,
 };
 pub use mesh::{MeshChunk, MeshPacker, finish_indexed_mesh};
 pub use props::{PropMeshBatch, PropSubmeshBatch};
@@ -211,7 +198,6 @@ fn add_quad_flat(
     color: [f32; 3],
     [uv0, uv1, uv2, uv3]: [[f32; 2]; 4],
 ) {
-    let first = vertices.len();
     add_quad(
         vertices,
         [
@@ -221,25 +207,10 @@ fn add_quad_flat(
             (p3, color, uv3),
         ],
     );
-    for vertex in vertices.get_mut(first..).into_iter().flatten() {
-        vertex.caustics_albedo = color;
-    }
 }
 
-/// Distance a wall face is probed away from the wall when sampling baked
-/// lighting, so the face is lit by the room it looks into rather than by
-/// whichever room the boundary point happens to fall in. The bake resolves the
-/// face's room with the same probe (`lighting::WALL_FACE_PROBE_M`).
-const LIGHT_FACE_PROBE_M: f32 = crate::engine::lighting::WALL_FACE_PROBE_M;
-
-/// Multiplies one shaded colour by the baked illumination colour, per channel.
-fn shade(base: [f32; 3], light: LightColor) -> [f32; 3] {
-    [
-        (base[0] * light.r).max(0.0),
-        (base[1] * light.g).max(0.0),
-        (base[2] * light.b).max(0.0),
-    ]
-}
+/// Capture adjacent sections when testing wall slab contacts.
+const WALL_CONTACT_MARGIN_M: f32 = 0.25;
 
 /// Converts a renderer count (segment, vertex or pixel index) to `f32`.
 ///
@@ -252,19 +223,6 @@ fn shade(base: [f32; 3], light: LightColor) -> [f32; 3] {
 )] // counts are < 2^24, where f32 is exact
 const fn count_to_f32(value: usize) -> f32 {
     value as f32
-}
-
-/// Baked brightness sampled at each of four quad corners.
-fn lit_corners(base: [f32; 3], points: [[f32; 3]; 4], lighting: &LevelLighting) -> [[f32; 3]; 4] {
-    let normal = quad_normal(points);
-    points.map(|point| {
-        shade(
-            base,
-            lighting
-                .sample(point[0], point[1], point[2])
-                .plus(lighting.global_surface_light(point, normal)),
-        )
-    })
 }
 
 fn quad_normal(points: [[f32; 3]; 4]) -> [f32; 3] {
@@ -281,85 +239,10 @@ fn quad_normal(points: [[f32; 3]; 4]) -> [f32; 3] {
         .to_array()
 }
 
-/// A plan shared with the emitters through the emit context.
-///
-/// The builder owns the plan and lends it as a [`RefCell`] so a `&EmitContext`
-/// can stamp quads without threading `&mut` through every emitter signature.
-/// Every stamp borrows for the length of one quad via `try_borrow_mut` and
-/// never holds a borrow across another stamp.
-pub type SharedLightmapPlan<'p> = RefCell<&'p mut LightmapPlan>;
-
-/// The lightmap state one emitter needs: the shared plan, when the build is
-/// lightmapped, plus the longest chart span its merges may produce.
-///
-/// `Copy`, so an emitter can take it by value out of the emit context and hand
-/// it to a nested helper without borrowing anything. `plan: None` is the
-/// historical vertex-lit path, where the emitters must compute exactly the
-/// colours and vertices they always did.
-#[derive(Clone, Copy)]
-pub struct LightmapEmit<'a> {
-    /// The plan to stamp quads into; `None` means vertex-lit.
-    pub plan: Option<&'a SharedLightmapPlan<'a>>,
-    /// Longest merged quad, in metres, a lightmapped build may emit.
-    pub max_span_m: f32,
-}
-
-impl LightmapEmit<'_> {
-    /// True when this build bakes light into an atlas.
-    pub const fn is_on(&self) -> bool {
-        self.plan.is_some()
-    }
-}
-
-/// Stamps the six vertices of one just-emitted quad with a lightmap chart.
-///
-/// `first` is the index of the quad's first vertex and `corners` are its four
-/// corners in the emitter's own winding (`u = p0 -> p1`, `v = p0 -> p3`). A
-/// `None` lightmap is the historical vertex-lit path and does nothing at all.
-pub fn stamp_lightmap_quad(
-    lightmap: Option<LightmapEmit<'_>>,
-    vertices: &mut [Vertex],
-    first: usize,
-    kind: PatchKind,
-    corners: [[f32; 3]; 4],
-    room: Option<usize>,
-) {
-    let Some(plan) = lightmap.and_then(|wall_lightmap| wall_lightmap.plan) else {
-        return;
-    };
-    let Ok(mut borrowed_plan) = plan.try_borrow_mut() else {
-        return;
-    };
-    let _ = borrowed_plan.stamp_emitted(vertices, first, kind, corners, room);
-}
-
-use crate::engine::spatial::split_span;
-
-/// Splits a `(a0, a1, b0, b1)` rectangle into tiles no larger than `max_span`
-/// on either axis. The whole rectangle is returned unchanged when `max_span`
-/// is not finite, which is the vertex-lit fallback.
-pub fn split_rect(rect: (f32, f32, f32, f32), max_span: f32) -> Vec<(f32, f32, f32, f32)> {
-    if !max_span.is_finite() {
-        return vec![rect];
-    }
-    let (a0, a1, b0, b1) = rect;
-    let mut out = Vec::new();
-    for (sa0, sa1) in split_span(a0, a1, max_span) {
-        for (sb0, sb1) in split_span(b0, b1, max_span) {
-            out.push((sa0, sa1, sb0, sb1));
-        }
-    }
-    out
-}
-
 /// One wall face parallel to the wall's length axis, ready to emit as a strip
 /// of quads.
 ///
-/// The face is split along its length (bounded by
-/// `lighting::MAX_WALL_LIGHT_SEGMENTS`) so baked fixture pools and doorway
-/// blends vary along it; a single quad would smear them across the whole wall.
-/// `top_at` gives the face's top edge at a length offset, so a wall running up
-/// a gable slope follows the real ceiling instead of stepping.
+/// Sample the top edge so walls follow roof profiles.
 ///
 /// UVs are world-space at the material's `tile_metres` period, and are
 /// oriented so the image reads the way it was authored from the side the face
@@ -373,8 +256,6 @@ struct WallFaceStrip<'a, Y: Fn(f32) -> f32, S: Fn(f32, f32) -> [f32; 3]> {
     axis: WallAxis,
     /// World position of the face across the wall's thickness.
     face: f32,
-    /// Outward normal, `-1.0` or `1.0` across the thickness.
-    normal: f32,
     /// World start of the face along the length axis.
     l0: f32,
     /// World end of the face along the length axis.
@@ -391,13 +272,8 @@ struct WallFaceStrip<'a, Y: Fn(f32) -> f32, S: Fn(f32, f32) -> [f32; 3]> {
     reversed: bool,
     /// Whether `u` is negated so the face reads unmirrored from its own side.
     flip_u: bool,
-    lighting: &'a LevelLighting,
     contacts: &'a contact::Contacts,
-    /// Room resolved by the parent geometry, shared by its doorway fragments.
-    room: Option<usize>,
     tile_metres: f32,
-    /// `None` is the historical vertex-lit path.
-    lightmap: Option<LightmapEmit<'a>>,
 }
 
 impl<Y: Fn(f32) -> f32, S: Fn(f32, f32) -> [f32; 3]> WallFaceStrip<'_, Y, S> {
@@ -409,45 +285,15 @@ impl<Y: Fn(f32) -> f32, S: Fn(f32, f32) -> [f32; 3]> WallFaceStrip<'_, Y, S> {
         }
     }
 
-    /// The vertex colour at one edge: the baked sample on the historical path,
-    /// the plain shaded base when the atlas carries the light.
-    fn color(&self, at: f32, y: f32, base: [f32; 3], face_room: Option<usize>) -> [f32; 3] {
-        if self.lightmap.is_some_and(|lightmap| lightmap.is_on()) {
-            // The atlas carries the baked light; the vertex colour is the
-            // material tint and the face's directional shade only.
-            return base;
-        }
-        let probe = match self.axis {
-            WallAxis::X => [at, y, self.normal.mul_add(LIGHT_FACE_PROBE_M, self.face)],
-            WallAxis::Z => [self.normal.mul_add(LIGHT_FACE_PROBE_M, self.face), y, at],
-        };
-        shade(
-            base,
-            self.lighting
-                .sample_face(face_room, probe[0], probe[1], probe[2])
-                .plus(self.lighting.global_surface_light(
-                    probe,
-                    match self.axis {
-                        WallAxis::X => [0.0, 0.0, self.normal],
-                        WallAxis::Z => [self.normal, 0.0, 0.0],
-                    },
-                )),
-        )
-    }
-
     /// World-space tile UV of a point, at the face's own V reference.
     fn uv(&self, v_ref: f32, at: f32, y: f32) -> [f32; 2] {
         let u = if self.flip_u { -at } else { at };
         tiled_uv(u, v_ref - y, self.tile_metres)
     }
 
-    /// Samples the lighting once per segment boundary.
-    ///
-    /// Adjacent segments share a corner, so each boundary is sampled exactly
-    /// once (a 2x saving) and a merged strip keeps a single value at every
-    /// surviving edge.
-    fn boundaries(&self, face_room: Option<usize>) -> Vec<WallBoundary> {
-        let segments = usize::try_from(wall_light_segments((self.l1 - self.l0).abs())).unwrap_or(1);
+    /// Adjacent segments share the same height and colour at the boundary.
+    fn boundaries(&self) -> Vec<WallBoundary> {
+        let segments = usize::try_from(wall_segments((self.l1 - self.l0).abs())).unwrap_or(1);
         let boundary_count = segments.saturating_add(1);
         let mut boundaries: Vec<WallBoundary> = Vec::with_capacity(boundary_count);
         for boundary in 0..boundary_count {
@@ -462,8 +308,8 @@ impl<Y: Fn(f32) -> f32, S: Fn(f32, f32) -> [f32; 3]> WallFaceStrip<'_, Y, S> {
                 at,
                 top,
                 bottom,
-                self.color(at, bottom, (self.shade_at)(at, bottom), face_room),
-                self.color(at, top, (self.shade_at)(at, top), face_room),
+                (self.shade_at)(at, bottom),
+                (self.shade_at)(at, top),
             ));
         }
         boundaries
@@ -471,15 +317,10 @@ impl<Y: Fn(f32) -> f32, S: Fn(f32, f32) -> [f32; 3]> WallFaceStrip<'_, Y, S> {
 
     /// Emits the face's merged lighting runs as quads.
     fn emit(&self, vertices: &mut Vec<Vertex>) {
-        let face_room = self.room;
-        // All sill/header fragments retain the same parent texture phase.
         let uv_v_ref = self.uv_v_ref;
-        let segments = usize::try_from(wall_light_segments((self.l1 - self.l0).abs())).unwrap_or(1);
-        let boundaries = self.boundaries(face_room);
-        let max_span_m = self
-            .lightmap
-            .map_or(f32::INFINITY, |lightmap| lightmap.max_span_m);
-        for (start, end) in merge_light_runs(&boundaries, segments, max_span_m) {
+        let segments = usize::try_from(wall_segments((self.l1 - self.l0).abs())).unwrap_or(1);
+        let boundaries = self.boundaries();
+        for (start, end) in merge_wall_runs(&boundaries, segments) {
             let (first_index, second_index) = if self.reversed {
                 (end, start)
             } else {
@@ -529,15 +370,7 @@ impl<Y: Fn(f32) -> f32, S: Fn(f32, f32) -> [f32; 3]> WallFaceStrip<'_, Y, S> {
                     ),
                 ],
             );
-            contact::stamp(
-                self.contacts,
-                self.lightmap,
-                vertices,
-                first,
-                PatchKind::Wall,
-                face_room,
-                None,
-            );
+            contact::clip_quad(self.contacts, vertices, first, PatchKind::Wall, None);
         }
     }
 }
@@ -547,29 +380,24 @@ impl<Y: Fn(f32) -> f32, S: Fn(f32, f32) -> [f32; 3]> WallFaceStrip<'_, Y, S> {
     clippy::too_many_arguments,
     reason = "one emitter per face; see `WallFaceStrip`"
 )] // one emitter per face; see `WallFaceStrip`
-fn add_wall_length_face<'a>(
+fn add_wall_length_face(
     vertices: &mut Vec<Vertex>,
     axis: WallAxis,
     l0: f32,
     l1: f32,
     face: f32,
-    normal: f32,
     bottom: [f32; 2],
     top_at: impl Fn(f32) -> f32,
     uv_v_ref: f32,
     shade_at: impl Fn(f32, f32) -> [f32; 3],
     reversed: bool,
     flip_u: bool,
-    lighting: &'a LevelLighting,
-    contacts: &'a contact::Contacts,
-    room: Option<usize>,
+    contacts: &contact::Contacts,
     tile_metres: f32,
-    lightmap: Option<LightmapEmit<'a>>,
 ) {
     let strip = WallFaceStrip {
         axis,
         face,
-        normal,
         l0,
         l1,
         bottom,
@@ -578,11 +406,8 @@ fn add_wall_length_face<'a>(
         shade_at,
         reversed,
         flip_u,
-        lighting,
         contacts,
-        room,
         tile_metres,
-        lightmap,
     };
     strip.emit(vertices);
 }
@@ -596,29 +421,19 @@ type WallBoundary = (f32, f32, f32, [f32; 3], [f32; 3]);
 /// Returns the surviving `(start, end)` boundary index pairs, each covering one
 /// emitted quad. Adjacent segments share a corner, so every boundary is sampled
 /// once and a merged strip keeps a single value at each surviving edge.
-///
-/// `max_span_m` caps how long one merged quad may become: lightmapped builds
-/// pass the chart budget so every emitted face fits one atlas chart, while the
-/// vertex-lit fallback passes an infinite span and merges exactly as it always
-/// did. The cap is checked on the run's own far boundary, including the face's
-/// last boundary, so a run can never grow past it; a run always covers at least
-/// one segment.
-fn merge_light_runs(
-    boundaries: &[WallBoundary],
-    segments: usize,
-    max_span_m: f32,
-) -> Vec<(usize, usize)> {
+fn merge_wall_runs(boundaries: &[WallBoundary], segments: usize) -> Vec<(usize, usize)> {
     let matches_run =
         |reference: &WallBoundary, candidate: &WallBoundary| {
-            (candidate.0 - reference.0).abs() <= max_span_m
-                && reference.3.iter().zip(&candidate.3).all(
-                    |(reference_channel, candidate_channel)| {
-                        (candidate_channel - reference_channel).abs() <= LIGHT_GRID_MERGE_EPS
-                    },
-                )
+            reference
+                .3
+                .iter()
+                .zip(&candidate.3)
+                .all(|(reference_channel, candidate_channel)| {
+                    (candidate_channel - reference_channel).abs() <= TINT_MERGE_EPS
+                })
                 && reference.4.iter().zip(&candidate.4).all(
                     |(reference_channel, candidate_channel)| {
-                        (candidate_channel - reference_channel).abs() <= LIGHT_GRID_MERGE_EPS
+                        (candidate_channel - reference_channel).abs() <= TINT_MERGE_EPS
                     },
                 )
                 && (candidate.1 - reference.1).abs() <= HEIGHT_MERGE_EPS
@@ -662,7 +477,7 @@ fn merge_light_runs(
 const WALL_COINCIDENCE_EPS: f32 = 1e-3;
 
 /// Current pre-release geometry revision; superseded layouts require recompilation.
-pub const GEOMETRY_REVISION: u32 = 14;
+pub const GEOMETRY_REVISION: u32 = 17;
 
 /// One material run of a coalesced wall group: a rectangle in the group's own
 /// (length, height) space over which the visible material is constant.
@@ -978,19 +793,16 @@ pub(in crate::engine::render) fn wall_layout<'a>(
     level: &'a LevelDef,
     surfaces: &LevelSurfaces<'_>,
     materials: &MaterialLookup<'_>,
-    connect_sections: bool,
 ) -> WallLayout<'a> {
     let default_wall = level.defaults.wall_ref();
     let walls = &level.walls;
     let slabs: Vec<Option<WallSlab>> = walls.iter().map(|wall| wall_slab(wall, surfaces)).collect();
-    // Connecting touching sections is safe only on the atlas path: the
-    // vertex-lit path must retain its original lighting interpolation grid.
     let joins: Vec<_> = walls
         .iter()
         .zip(&slabs)
         .enumerate()
         .map(|(index, (wall, slab_option))| {
-            if !connect_sections || wall.openings.iter().any(|opening| opening.shape.is_arch()) {
+            if wall.openings.iter().any(|opening| opening.shape.is_arch()) {
                 return None;
             }
             let slab = slab_option.as_ref()?;
@@ -1011,7 +823,7 @@ pub(in crate::engine::render) fn wall_layout<'a>(
             })
         })
         .collect();
-    let groups = wall_groups(&slabs, connect_sections.then_some(joins.as_slice()));
+    let groups = wall_groups(&slabs, Some(joins.as_slice()));
 
     let mut units: Vec<WallUnit<'a>> = Vec::with_capacity(groups.len());
     for group in groups {
@@ -1098,8 +910,8 @@ fn wall_join_rooms(level: &LevelDef, slab: &WallSlab) -> Option<Vec<usize>> {
         };
         along.1 > slab.length.0
             && along.0 < slab.length.1
-            && across.1 >= slab.thickness.0 - LIGHT_FACE_PROBE_M
-            && across.0 <= slab.thickness.1 + LIGHT_FACE_PROBE_M
+            && across.1 >= slab.thickness.0 - WALL_CONTACT_MARGIN_M
+            && across.0 <= slab.thickness.1 + WALL_CONTACT_MARGIN_M
     };
     // These profiles can change strict height ownership along a face even
     // inside one room. Keep their original sections instead of inferring it.
@@ -1132,8 +944,8 @@ fn wall_join_rooms(level: &LevelDef, slab: &WallSlab) -> Option<Vec<usize>> {
         };
         if along.1 <= slab.length.0
             || along.0 >= slab.length.1
-            || across.1 < slab.thickness.0 - LIGHT_FACE_PROBE_M
-            || across.0 > slab.thickness.1 + LIGHT_FACE_PROBE_M
+            || across.1 < slab.thickness.0 - WALL_CONTACT_MARGIN_M
+            || across.0 > slab.thickness.1 + WALL_CONTACT_MARGIN_M
         {
             continue;
         }
@@ -1994,21 +1806,12 @@ fn interval_symmetric_difference(left: &[(f32, f32)], right: &[(f32, f32)]) -> V
     merge_intervals(difference)
 }
 
-/// Emits a vertical quad spanning a wall's thickness at a fixed offset along
-/// the wall's length axis: a wall end cap or an opening reveal.
-///
-/// `at` is the world coordinate along the length axis and `thickness` the
-/// world span of the wall across it. `facing_positive` selects which way along
-/// the length axis the face looks: an end cap at the wall's start faces the
-/// negative direction, one at its end the positive direction, and a reveal
-/// faces into the opening it belongs to. `corners` are the shaded colours of
-/// the four quad corners in `(t0, t1, t1, t0)` corner order, so a reveal
-/// between two rooms can carry each side's baked light through the door rather
-/// than falling back to ambient in the middle of the wall. UVs follow the wall
-/// face convention (horizontal world coordinate, then Y).
+/// Wall end cap or opening reveal oriented along the length axis.
+/// The four corners supply per-vertex material colour. UVs follow
+/// horizontal world distance and height.
 #[expect(
     clippy::too_many_arguments,
-    reason = "One wall-cross quad keeps orientation, thickness, corners, material and lighting inputs explicit."
+    reason = "Wall cross sections need orientation, thickness, corners and material."
 )]
 fn add_wall_cross_quad(
     vertices: &mut Vec<Vertex>,
@@ -2021,15 +1824,11 @@ fn add_wall_cross_quad(
     contacts: &contact::Contacts,
     corners: [[f32; 3]; 4],
     tile_metres: f32,
-    lightmap: Option<LightmapEmit<'_>>,
-    room: Option<usize>,
 ) {
     let (t0, t1) = thickness;
     let [top_low, top_high] = top;
     let uv_top = top_low.max(top_high);
-    // The four corners are supplied in the order (low thickness, high
-    // thickness) at the bottom, then the same two at the top, and each keeps
-    // its own baked colour.
+    // Start at the low-thickness bottom edge and wind around the section.
     let (a, b, c, d) = match axis {
         // Length runs along X, so the cross section lies in the Z/Y plane.
         WallAxis::X => (
@@ -2067,32 +1866,16 @@ fn add_wall_cross_quad(
             (order[3].0, order[3].1, uv(order[3].0)),
         ],
     );
-    contact::stamp(
-        contacts,
-        lightmap,
-        vertices,
-        first,
-        PatchKind::Wall,
-        room,
-        None,
-    );
+    contact::clip_quad(contacts, vertices, first, PatchKind::Wall, None);
 }
 
-/// Per-face shading multipliers for a prop box, in the prop's local space.
-/// The top face is brightest and the bottom darkest, so unlit props still read
-/// as solid boxes.
-const PROP_FACE_SHADES: [f32; 6] = [1.00, 0.62, 0.90, 0.80, 0.74, 0.86];
-
-/// Emits one fully rotated box for a prop: six quads tinted with the catalog
-/// colour and the baked lighting sampled at each corner, ready to be drawn with
-/// the unshaded white texture.
+/// Emit the catalogued fallback box with its authored colour.
 fn add_prop_box(
     vertices: &mut Vec<Vertex>,
     prop: &PropDef,
     size: [f32; 3],
     color: [f32; 3],
     base_y: f32,
-    lighting: &LevelLighting,
 ) {
     let half_w = size[0] * 0.5;
     let span_rise = prop
@@ -2112,16 +1895,6 @@ fn add_prop_box(
             origin.x + relative.x,
             origin.y + relative.y,
             origin.z + relative.z,
-        ]
-    };
-    let shaded = |mult: f32, point: [f32; 3], normal: [f32; 3]| -> [f32; 3] {
-        let light = lighting
-            .sample(point[0], point[1], point[2])
-            .plus(lighting.global_surface_light(point, normal));
-        [
-            (color[0] * mult * light.r).min(1.0),
-            (color[1] * mult * light.g).min(1.0),
-            (color[2] * mult * light.b).min(1.0),
         ]
     };
 
@@ -2166,16 +1939,14 @@ fn add_prop_box(
     ];
     let uvs = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
 
-    for (face, shade_mult) in faces.iter().zip(PROP_FACE_SHADES) {
+    for face in &faces {
         let points = [
             corner(face[0].0, face[0].1, face[0].2),
             corner(face[1].0, face[1].1, face[1].2),
             corner(face[2].0, face[2].1, face[2].2),
             corner(face[3].0, face[3].1, face[3].2),
         ];
-        let normal = quad_normal(points);
-        let colors = points.map(|point| shaded(shade_mult, point, normal));
-        let first = vertices.len();
+        let colors = [color; 4];
         add_quad(
             vertices,
             [
@@ -2185,9 +1956,6 @@ fn add_prop_box(
                 (points[3], colors[3], uvs[3]),
             ],
         );
-        for vertex in vertices.get_mut(first..).into_iter().flatten() {
-            vertex.caustics_albedo = color.map(|channel| channel * shade_mult);
-        }
     }
 }
 
@@ -2203,15 +1971,6 @@ const WALL_FACE_EAST_MULT: f32 = 0.94;
 /// Ceiling surfaces carry this tint so a ceiling panel is dimmer than the
 /// fixture it hangs from. Decals on a ceiling use it too, for the same reason.
 const CEILING_TINT: [f32; 3] = [0.72, 0.72, 0.70];
-
-/// Distance a wall decal is probed away from its wall when sampling baked
-/// lighting. Matching [`LIGHT_FACE_PROBE_M`] means a decal reads with exactly
-/// the illumination of the wall face it is printed on.
-pub const DECAL_WALL_LIGHT_PROBE_M: f32 = LIGHT_FACE_PROBE_M;
-/// Distance a floor or ceiling decal is probed away from its plane. The floor
-/// and ceiling grids sample on the plane itself, so this only needs to clear
-/// the boundary the plane sits on, not a whole wall thickness.
-pub const DECAL_HORIZONTAL_LIGHT_PROBE_M: f32 = 0.05;
 
 /// The four world-space corners of a decal quad, in winding order.
 ///
@@ -2303,37 +2062,6 @@ pub const fn decal_surface_tint(surface: crate::engine::level::DecalSurface) -> 
     [mult, mult, mult]
 }
 
-/// The decal-surface tint for one emitted quad's geometric normal.
-///
-/// `add_quad` gives every decal vertex its surface frame, and a decal's
-/// authored `surface` is exactly the outward normal of that frame, so the
-/// shading tint can be recovered from the normal after the mesh is assembled
-/// (the prepared relight pass does this). A normal outside the horizontal
-/// band is resolved to the wall face it points at.
-#[must_use]
-pub fn decal_tint_for_normal(normal: [f32; 3]) -> [f32; 3] {
-    use crate::engine::level::DecalSurface;
-    if normal[1] > 0.5 {
-        return decal_surface_tint(DecalSurface::Floor);
-    }
-    if normal[1] < -0.5 {
-        return decal_surface_tint(DecalSurface::Ceiling);
-    }
-    if normal[2].abs() >= normal[0].abs() {
-        decal_surface_tint(if normal[2] < 0.0 {
-            DecalSurface::WallNorth
-        } else {
-            DecalSurface::WallSouth
-        })
-    } else {
-        decal_surface_tint(if normal[0] < 0.0 {
-            DecalSurface::WallWest
-        } else {
-            DecalSurface::WallEast
-        })
-    }
-}
-
 /// Emits one decal as a lit quad carrying the shared decal sheet.
 ///
 /// The quad is placed in two steps, and every decal a level authors goes
@@ -2356,7 +2084,6 @@ fn add_decal_quad(
     vertices: &mut Vec<Vertex>,
     decal: &crate::engine::level::DecalDef,
     surfaces: &LevelSurfaces<'_>,
-    lighting: &LevelLighting,
     uv: [[f32; 2]; 4],
     rotation_degrees: f32,
 ) {
@@ -2393,21 +2120,8 @@ fn add_decal_quad(
         let lifted = glam::Vec3::from(*point) + normal * DECAL_SURFACE_OFFSET_M;
         *point = lifted.to_array();
     }
-    let probe = if decal.surface.is_horizontal() {
-        DECAL_HORIZONTAL_LIGHT_PROBE_M
-    } else {
-        DECAL_WALL_LIGHT_PROBE_M
-    };
     let tint = decal_surface_tint(decal.surface);
-    let colors = points.map(|point| {
-        let sample = glam::Vec3::from(point) + normal * probe;
-        shade(
-            tint,
-            lighting
-                .sample(sample.x, sample.y, sample.z)
-                .plus(lighting.global_surface_light(sample.to_array(), normal.to_array())),
-        )
-    });
+    let colors = [tint; 4];
     let first = vertices.len();
     add_quad(
         vertices,
@@ -2419,7 +2133,6 @@ fn add_decal_quad(
         ],
     );
     for vertex in vertices.get_mut(first..).into_iter().flatten() {
-        vertex.caustics_albedo = tint;
         vertex.color[3] *= decal.opacity;
     }
 }
@@ -2468,45 +2181,8 @@ fn room_is_tessellatable(room: &crate::engine::level::RoomDef) -> bool {
         && room.depth > 0.0
 }
 
-/// Colour difference below which adjacent baked-lighting cells may be merged
-/// into a single quad.
-///
-/// 1/512 is under half of one 8-bit colour step (1/255), so a merged surface is
-/// indistinguishable on screen from the per-cell surface it replaces, while
-/// surfaces that carry no lighting gradient (unlit rooms, rooms far from every
-/// fixture, the flanks of large rooms) collapse back to one quad per region.
-const LIGHT_GRID_MERGE_EPS: f32 = 1.0 / 512.0;
-
-/// True when every corner of the grid rectangle spanning cells
-/// `ix0..=ix1` × `iz0..=iz1` is within [`LIGHT_GRID_MERGE_EPS`] of `reference`.
-fn grid_rect_is_uniform(
-    colors: &[[f32; 3]],
-    row_len: usize,
-    ix0: usize,
-    ix1: usize,
-    iz0: usize,
-    iz1: usize,
-    reference: [f32; 3],
-) -> bool {
-    if row_len == 0 {
-        return true;
-    }
-    let width = ix1.saturating_sub(ix0).saturating_add(2);
-    let height = iz1.saturating_sub(iz0).saturating_add(2);
-    colors
-        .chunks(row_len)
-        .skip(iz0)
-        .take(height)
-        .flat_map(|row| row.iter().skip(ix0).take(width))
-        .all(|color| {
-            color
-                .iter()
-                .zip(&reference)
-                .all(|(channel, reference_channel)| {
-                    (channel - reference_channel).abs() <= LIGHT_GRID_MERGE_EPS
-                })
-        })
-}
+/// Preserve material colour differences across trimmed wall runs.
+const TINT_MERGE_EPS: f32 = 1.0 / 512.0;
 
 /// Height tolerance within which a merged surface counts as planar, in metres.
 const HEIGHT_MERGE_EPS: f32 = 1e-4;
@@ -2554,11 +2230,9 @@ fn grid_rect_is_planar(
     true
 }
 
-/// One lit surface to emit: where it sits, which way it faces, and which
-/// material region of its grid this call covers.
-struct LitSurface<'a, Y: Fn(f32, f32) -> f32> {
-    /// Material factor before vertex lighting is folded into the colours.
-    caustics_albedo: [f32; 3],
+/// One material region of a floor, ramp or ceiling.
+struct SurfaceGrid<'a, Y: Fn(f32, f32) -> f32> {
+    tint: [f32; 3],
     /// World Y of the surface at a grid corner. A flat floor returns a
     /// constant; a ceiling built on a gable profile returns the profile height,
     /// so the mesh conforms to the same function lighting and collision use.
@@ -2579,28 +2253,17 @@ struct LitSurface<'a, Y: Fn(f32, f32) -> f32> {
 struct GridMerger<'a, Y: Fn(f32, f32) -> f32> {
     xs: &'a [f32],
     zs: &'a [f32],
-    colors: &'a [[f32; 3]],
     /// Cells already emitted, or outside the selected region.
     covered: Vec<bool>,
     cells_x: usize,
     cells_z: usize,
-    row_len: usize,
     y_at: &'a Y,
-    /// Longest merged quad, in metres; infinite on the vertex-lit path.
-    max_span_m: f32,
 }
 
 impl<'a, Y: Fn(f32, f32) -> f32> GridMerger<'a, Y> {
     /// Creates the merge state, marking every cell outside `region` covered so
     /// a growing rectangle stops at the label boundary.
-    fn new(
-        xs: &'a [f32],
-        zs: &'a [f32],
-        colors: &'a [[f32; 3]],
-        region: Option<(u32, &[u32])>,
-        y_at: &'a Y,
-        max_span_m: f32,
-    ) -> Self {
+    fn new(xs: &'a [f32], zs: &'a [f32], region: Option<(u32, &[u32])>, y_at: &'a Y) -> Self {
         let cells_x = xs.len().saturating_sub(1);
         let cells_z = zs.len().saturating_sub(1);
         let mut covered = vec![false; cells_x.saturating_mul(cells_z)];
@@ -2612,30 +2275,20 @@ impl<'a, Y: Fn(f32, f32) -> f32> GridMerger<'a, Y> {
         Self {
             xs,
             zs,
-            colors,
             covered,
             cells_x,
             cells_z,
-            row_len: xs.len(),
             y_at,
-            max_span_m,
         }
     }
 
     /// Grows the largest rectangle starting at `(ix, iz)`, marks its cells
     /// covered and returns its inclusive `(ix, ix1, iz, iz1)` bounds.
-    ///
-    /// Growth stops where a corner's colour leaves
-    /// [`LIGHT_GRID_MERGE_EPS`], where the surface stops being planar, where
-    /// the region boundary is reached, or where the rectangle would exceed the
-    /// lightmap chart span.
+    /// Stop at region boundaries or changes in slope.
     fn grow(&mut self, ix: usize, iz: usize) -> Option<(usize, usize, usize, usize)> {
         if cell_is_covered(&self.covered, self.cells_x, ix, iz) {
             return None;
         }
-        let reference = *self
-            .colors
-            .get(iz.saturating_mul(self.row_len).saturating_add(ix))?;
         let mut ix1 = ix;
         while ix1.saturating_add(1) < self.cells_x
             && region_free(
@@ -2646,15 +2299,6 @@ impl<'a, Y: Fn(f32, f32) -> f32> GridMerger<'a, Y> {
                 iz,
                 iz,
             )
-            && grid_rect_is_uniform(
-                self.colors,
-                self.row_len,
-                ix,
-                ix1.saturating_add(1),
-                iz,
-                iz,
-                reference,
-            )
             && grid_rect_is_planar(
                 self.xs,
                 self.zs,
@@ -2664,11 +2308,6 @@ impl<'a, Y: Fn(f32, f32) -> f32> GridMerger<'a, Y> {
                 iz,
                 iz,
             )
-            && self
-                .xs
-                .get(ix1.saturating_add(2))
-                .zip(self.xs.get(ix))
-                .is_none_or(|(candidate, start)| candidate - start <= self.max_span_m)
         {
             ix1 = ix1.saturating_add(1);
         }
@@ -2682,15 +2321,6 @@ impl<'a, Y: Fn(f32, f32) -> f32> GridMerger<'a, Y> {
                 iz,
                 iz1.saturating_add(1),
             )
-            && grid_rect_is_uniform(
-                self.colors,
-                self.row_len,
-                ix,
-                ix1,
-                iz,
-                iz1.saturating_add(1),
-                reference,
-            )
             && grid_rect_is_planar(
                 self.xs,
                 self.zs,
@@ -2700,11 +2330,6 @@ impl<'a, Y: Fn(f32, f32) -> f32> GridMerger<'a, Y> {
                 iz,
                 iz1.saturating_add(1),
             )
-            && self
-                .zs
-                .get(iz1.saturating_add(2))
-                .zip(self.zs.get(iz))
-                .is_none_or(|(candidate, start)| candidate - start <= self.max_span_m)
         {
             iz1 = iz1.saturating_add(1);
         }
@@ -2722,33 +2347,17 @@ impl<'a, Y: Fn(f32, f32) -> f32> GridMerger<'a, Y> {
     }
 }
 
-#[derive(Clone, Copy)]
-struct GridLightmap<'a> {
-    kind: PatchKind,
-    room: Option<usize>,
-    lightmap: Option<LightmapEmit<'a>>,
-    contacts: Option<&'a contact::Contacts>,
-}
-
-/// Emits one lit floor or ceiling from a precomputed corner-colour grid.
-///
-/// Cells are greedily merged along X and then Z while every corner of the
-/// candidate rectangle stays within [`LIGHT_GRID_MERGE_EPS`] and the surface
-/// stays planar over it, so uniform regions cost one quad instead of up to
-/// `MAX_LIGHT_GRID_CELLS`² of them. The surviving corners keep their exact
-/// sampled colours and heights; UVs stay world-space, so merging is invisible
-/// to texturing.
-fn emit_lit_surface_grid(
+/// Merge coplanar cells without spanning holes or material boundaries.
+fn emit_surface_grid(
     vertices: &mut Vec<Vertex>,
     xs: &[f32],
     zs: &[f32],
-    colors: &[[f32; 3]],
-    surface: LitSurface<'_, impl Fn(f32, f32) -> f32>,
+    surface: SurfaceGrid<'_, impl Fn(f32, f32) -> f32>,
     uv: impl Fn(f32, f32) -> [f32; 2],
-    stamp: GridLightmap<'_>,
+    contacts: Option<&contact::Contacts>,
 ) {
-    let LitSurface {
-        caustics_albedo,
+    let SurfaceGrid {
+        tint,
         y_at,
         ceiling,
         region,
@@ -2758,12 +2367,7 @@ fn emit_lit_surface_grid(
     if cells_x == 0 || cells_z == 0 {
         return;
     }
-    let first = vertices.len();
-    let max_span_m = stamp
-        .lightmap
-        .map_or(f32::INFINITY, |lightmap| lightmap.max_span_m);
-    let mut merger = GridMerger::new(xs, zs, colors, region, &y_at, max_span_m);
-    let row_len = xs.len();
+    let mut merger = GridMerger::new(xs, zs, region, &y_at);
 
     for iz in 0..cells_z {
         for ix in 0..cells_x {
@@ -2776,128 +2380,26 @@ fn emit_lit_surface_grid(
             let (Some(&az), Some(&bz)) = (zs.get(iz), zs.get(iz1.saturating_add(1))) else {
                 continue;
             };
-            let row = iz.saturating_mul(row_len);
-            let next_row = iz1.saturating_add(1).saturating_mul(row_len);
-            let column = ix1.saturating_add(1);
-            let (Some(&c00), Some(&c10), Some(&c11), Some(&c01)) = (
-                colors.get(row.saturating_add(ix)),
-                colors.get(row.saturating_add(column)),
-                colors.get(next_row.saturating_add(column)),
-                colors.get(next_row.saturating_add(ix)),
-            ) else {
-                continue;
-            };
-            // Winding is the project convention: a face's front side is the
-            // side its normal points to (right-hand rule over p0 -> p1 -> p2),
-            // and every world face is wound to point *out* of the solid. So a
-            // floor faces +Y and a ceiling faces -Y (a gable slope's normal tilts
-            // but its vertical component keeps the same sign). Culling is off
-            // today, but collision, decals and a future cull-enabled build all
-            // read this convention.
-            let (xz, corner_colors) = if ceiling {
-                (
-                    [[ax, az], [bx, az], [bx, bz], [ax, bz]],
-                    [c00, c10, c11, c01],
-                )
+            let xz = if ceiling {
+                [[ax, az], [bx, az], [bx, bz], [ax, bz]]
             } else {
-                (
-                    [[ax, bz], [bx, bz], [bx, az], [ax, az]],
-                    [c01, c11, c10, c00],
-                )
+                [[ax, bz], [bx, bz], [bx, az], [ax, az]]
             };
-            emit_grid_quad(vertices, xz, corner_colors, &y_at, &uv, stamp);
+            let first = vertices.len();
+            add_quad(
+                vertices,
+                xz.map(|[x, z]| ([x, y_at(x, z), z], tint, uv(x, z))),
+            );
+            if let Some(index) = contacts {
+                let kind = if ceiling {
+                    PatchKind::Ceiling
+                } else {
+                    PatchKind::Floor
+                };
+                contact::clip_quad(index, vertices, first, kind, None);
+            }
         }
     }
-    for vertex in vertices.get_mut(first..).into_iter().flatten() {
-        vertex.caustics_albedo = caustics_albedo;
-    }
-}
-
-/// Emits one merged grid rectangle: its `(x, z)` corners in winding order and
-/// the four shaded corner colours, with world height and UVs derived here.
-fn emit_grid_quad(
-    vertices: &mut Vec<Vertex>,
-    xz: [[f32; 2]; 4],
-    corner_colors: [[f32; 3]; 4],
-    y_at: &impl Fn(f32, f32) -> f32,
-    uv: &impl Fn(f32, f32) -> [f32; 2],
-    stamp: GridLightmap<'_>,
-) {
-    let GridLightmap {
-        kind,
-        room,
-        lightmap,
-        contacts,
-    } = stamp;
-    let points = xz.map(|[x, z]| [x, y_at(x, z), z]);
-    let first = vertices.len();
-    add_quad(
-        vertices,
-        [
-            (points[0], corner_colors[0], uv(points[0][0], points[0][2])),
-            (points[1], corner_colors[1], uv(points[1][0], points[1][2])),
-            (points[2], corner_colors[2], uv(points[2][0], points[2][2])),
-            (points[3], corner_colors[3], uv(points[3][0], points[3][2])),
-        ],
-    );
-    if let Some(index) = contacts {
-        contact::stamp(index, lightmap, vertices, first, kind, room, None);
-    } else {
-        stamp_lightmap_quad(lightmap, vertices, first, kind, points, room);
-    }
-}
-
-/// Samples a `(cells_x + 1) x (cells_z + 1)` corner grid of baked colours.
-///
-/// The surface height is supplied per corner, so a recessed floor region or a
-/// gable slope is lit by the baked illumination at its real world position.
-///
-/// With `lightmapped` set the baked light moves to the atlas and a corner's
-/// colour is the material tint alone (white when there is none), so the
-/// fragment stage's `texture x vertex colour x lightmap` still multiplies the
-/// surface by exactly the tint and the light it always did.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "shared floor/ramp/ceiling grid, including its orientation"
-)] // shared floor/ramp/ceiling grid, including its orientation
-fn lit_surface_grid(
-    lighting: &LevelLighting,
-    room_index: usize,
-    xs: &[f32],
-    zs: &[f32],
-    y_at: impl Fn(f32, f32) -> f32,
-    tint: Option<[f32; 3]>,
-    lightmapped: bool,
-    ceiling: bool,
-) -> Vec<[f32; 3]> {
-    let mut colors = Vec::with_capacity(xs.len().saturating_mul(zs.len()));
-    if lightmapped {
-        colors.resize(xs.len().saturating_mul(zs.len()), tint.unwrap_or([1.0; 3]));
-        return colors;
-    }
-    for z in zs {
-        for x in xs {
-            let y = y_at(*x, *z);
-            let sign = if ceiling { -1.0 } else { 1.0 };
-            let normal = glam::Vec3::new(
-                sign * (y_at(*x - 0.01, *z) - y_at(*x + 0.01, *z)) / 0.02,
-                sign,
-                sign * (y_at(*x, *z - 0.01) - y_at(*x, *z + 0.01)) / 0.02,
-            )
-            .normalize_or_zero();
-            let light = lighting
-                .sample_in_room(room_index, *x, y, *z)
-                .plus(lighting.global_surface_light([*x, y, *z], normal.to_array()));
-            colors.push(tint.map_or([light.r, light.g, light.b], |material_tint| {
-                [
-                    material_tint[0] * light.r,
-                    material_tint[1] * light.g,
-                    material_tint[2] * light.b,
-                ]
-            }));
-        }
-    }
-    colors
 }
 
 /// True when `(x, z)` lies inside a floor patch's rectangle.
@@ -3036,8 +2538,6 @@ struct SkirtFace {
     low: f32,
     high: f32,
     key: SurfaceKey,
-    /// Resolve before coalescing so changing a span cannot change its owner.
-    room: Option<usize>,
 }
 
 /// Corner shades of a transition face: the low corners take the darker shade
@@ -3056,39 +2556,12 @@ fn skirt_corner_shades(tint: [f32; 3], mult: f32) -> [[f32; 3]; 4] {
     [bottom_shade, bottom_shade, top_shade, top_shade]
 }
 
-/// Samples the baked illumination at each corner of a transition face.
-fn skirt_corner_colors(
-    base: [[f32; 3]; 4],
-    points: [[f32; 3]; 4],
-    lighting: &LevelLighting,
-) -> [[f32; 3]; 4] {
-    let normal = quad_normal(points);
-    std::array::from_fn(|index| {
-        // `index` is always < 4: both arrays have exactly four corners.
-        let corner_base = base.get(index).copied().unwrap_or_default();
-        let point = points.get(index).copied().unwrap_or_default();
-        shade(
-            corner_base,
-            lighting
-                .sample(point[0], point[1], point[2])
-                .plus(lighting.global_surface_light(point, normal)),
-        )
-    })
-}
-
-/// Emits one transition face as a lit quad carrying `key`'s material.
-///
-/// A lightmapped face whose span exceeds one chart is tiled into several quads,
-/// each with its own chart; the vertex-lit fallback passes an infinite
-/// `max_span_m` and emits exactly the historical single quad (positions and UVs
-/// unchanged, bit for bit).
+/// Emits one vertical transition between floor regions.
 fn emit_skirt_face(
     buckets: &mut crate::engine::spatial::SpatialBuckets<SurfaceKey>,
     scratch: &mut Vec<Vertex>,
     materials: &MaterialLookup<'_>,
-    lighting: &LevelLighting,
     face: SkirtFace,
-    lightmap: Option<LightmapEmit<'_>>,
 ) {
     let SkirtFace {
         axis,
@@ -3098,7 +2571,6 @@ fn emit_skirt_face(
         low,
         high,
         key,
-        room,
     } = face;
     if high - low <= HEIGHT_MERGE_EPS {
         return;
@@ -3109,56 +2581,23 @@ fn emit_skirt_face(
         (WallAxis::X, false) => WALL_FACE_WEST_MULT,
         (WallAxis::X, true) => WALL_FACE_EAST_MULT,
     };
-    let base = skirt_corner_shades(materials.tint(key), mult);
-    let lightmapped = lightmap.is_some_and(|wall_lightmap| wall_lightmap.is_on());
-    let max_span_m = lightmap.map_or(f32::INFINITY, |wall_lightmap| wall_lightmap.max_span_m);
-
-    for (span_start, span_end) in split_span(span.0, span.1, max_span_m) {
-        for (tile_low, tile_high) in split_span(low, high, max_span_m) {
-            if tile_high - tile_low <= HEIGHT_MERGE_EPS {
-                continue;
-            }
-            let points = skirt_points(
-                axis,
-                positive,
-                at,
-                (span_start, span_end),
-                tile_low,
-                tile_high,
-            );
-            let colors = if lightmapped && tile_low <= low && tile_high >= high {
-                base
-            } else if lightmapped {
-                points.map(|point| {
-                    let fraction = ((point[1] - low) / (high - low)).clamp(0.0, 1.0);
-                    std::array::from_fn(|channel| {
-                        let bottom = base[0].get(channel).copied().unwrap_or_default();
-                        let top = base[2].get(channel).copied().unwrap_or_default();
-                        (top - bottom).mul_add(fraction, bottom)
-                    })
-                })
-            } else {
-                skirt_corner_colors(base, points, lighting)
-            };
-            let uv = |point: [f32; 3]| match axis {
-                WallAxis::X => materials.uv(key, point[2], high - point[1]),
-                WallAxis::Z => materials.uv(key, point[0], high - point[1]),
-            };
-            scratch.clear();
-            let first = scratch.len();
-            add_quad(
-                scratch,
-                [
-                    (points[0], colors[0], uv(points[0])),
-                    (points[1], colors[1], uv(points[1])),
-                    (points[2], colors[2], uv(points[2])),
-                    (points[3], colors[3], uv(points[3])),
-                ],
-            );
-            stamp_lightmap_quad(lightmap, scratch, first, PatchKind::Skirt, points, room);
-            buckets.add_quads(key, scratch);
-        }
-    }
+    let colors = skirt_corner_shades(materials.tint(key), mult);
+    let points = skirt_points(axis, positive, at, span, low, high);
+    let uv = |point: [f32; 3]| match axis {
+        WallAxis::X => materials.uv(key, point[2], high - point[1]),
+        WallAxis::Z => materials.uv(key, point[0], high - point[1]),
+    };
+    scratch.clear();
+    add_quad(
+        scratch,
+        [
+            (points[0], colors[0], uv(points[0])),
+            (points[1], colors[1], uv(points[1])),
+            (points[2], colors[2], uv(points[2])),
+            (points[3], colors[3], uv(points[3])),
+        ],
+    );
+    buckets.add_quads(key, scratch);
 }
 
 /// Whether a ramp replaces the flat carrier in this exact floor cell.
@@ -3218,18 +2657,7 @@ fn emit_floor_skirts(
     context: &geometry::EmitContext<'_, '_>,
     belts: &[crate::engine::escalator::Lane],
 ) {
-    let geometry::EmitContext {
-        level,
-        lighting,
-        materials,
-        lightmap,
-        contacts: _,
-        trim_owner: _,
-        room_per_texel: _,
-        surfaces: _,
-        coverages: _,
-    } = *context;
-    let mut faces = floor_skirt_faces(room, grid, level, materials);
+    let mut faces = floor_skirt_faces(room, grid, context.level, context.materials);
     // The actual tread and landing plate close this break. Retain the deck
     // skirt on both flanks, but not across the moving lane itself.
     faces.retain(|face| {
@@ -3239,19 +2667,9 @@ fn emit_floor_skirts(
         };
         !belts.iter().any(|lane| lane.covers_crest_face(x, z))
     });
-    for face in &mut faces {
-        let (x, z) = match face.axis {
-            WallAxis::X => (face.at, f32::midpoint(face.span.0, face.span.1)),
-            WallAxis::Z => (f32::midpoint(face.span.0, face.span.1), face.at),
-        };
-        face.room = lighting.room_index_at_height(x, f32::midpoint(face.low, face.high), z);
-    }
-    if lightmap.is_some_and(|value| value.is_on()) {
-        faces = merge_skirt_faces(faces);
-    }
     let mut scratch = Vec::new();
-    for face in faces {
-        emit_skirt_face(buckets, &mut scratch, materials, lighting, face, lightmap);
+    for face in merge_skirt_faces(faces) {
+        emit_skirt_face(buckets, &mut scratch, context.materials, face);
     }
 }
 
@@ -3342,7 +2760,6 @@ fn floor_skirt_faces(
                     low: y.min(other),
                     high: y.max(other),
                     key,
-                    room: None,
                 });
             }
 
@@ -3378,7 +2795,6 @@ fn floor_skirt_faces(
                     low: y.min(other),
                     high: y.max(other),
                     key,
-                    room: None,
                 });
             }
         }
@@ -3386,9 +2802,8 @@ fn floor_skirt_faces(
     faces
 }
 
-/// Coalesce only identical coplanar atlas receivers. Heights and room/material
-/// ownership are exact keys; a positive gap, step, corner or hole stays split.
-/// Static bypasses this pass to preserve its baked-vertex interpolation.
+/// Coalesce only coplanar faces with identical heights, orientation,
+/// room and material. Gaps, steps, corners and holes stay split.
 fn merge_skirt_faces(mut faces: Vec<SkirtFace>) -> Vec<SkirtFace> {
     faces.sort_by(|a, b| {
         u8::from(a.axis == WallAxis::Z)
@@ -3398,7 +2813,6 @@ fn merge_skirt_faces(mut faces: Vec<SkirtFace>) -> Vec<SkirtFace> {
             .then_with(|| a.low.total_cmp(&b.low))
             .then_with(|| a.high.total_cmp(&b.high))
             .then_with(|| a.key.cmp(&b.key))
-            .then_with(|| a.room.cmp(&b.room))
             .then_with(|| a.span.0.total_cmp(&b.span.0))
     });
     let mut merged: Vec<SkirtFace> = Vec::with_capacity(faces.len());
@@ -3410,7 +2824,6 @@ fn merge_skirt_faces(mut faces: Vec<SkirtFace>) -> Vec<SkirtFace> {
             && last.low.to_bits() == face.low.to_bits()
             && last.high.to_bits() == face.high.to_bits()
             && last.key == face.key
-            && last.room == face.room
             && last.span.1.total_cmp(&face.span.0).is_eq()
         {
             last.span.1 = face.span.1;

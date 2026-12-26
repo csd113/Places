@@ -39,19 +39,6 @@ fn reflection_probe_mip(roughness: f32, max_mip: f32) -> f32 {
     return clamp(roughness * max_mip, 0.0, max_mip);
 }
 
-// A live capture has a single mip, unlike an offline packaged probe.
-fn live_probe_uses_broad_tap(max_mip: f32, roughness: f32) -> bool {
-    return max_mip < 0.5 && roughness > 0.15;
-}
-
-fn live_probe_broad_direction(reflected: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
-    return normalize(mix(reflected, normal, vec3<f32>(0.5)));
-}
-
-fn live_probe_mix(sharp: vec3<f32>, broad: vec3<f32>, roughness: f32) -> vec3<f32> {
-    return mix(sharp, broad, vec3<f32>(roughness));
-}
-
 fn water_reflection_strength(strength: vec3<f32>) -> vec3<f32> {
     return clamp(strength * 6.0, vec3<f32>(0.0), vec3<f32>(0.95));
 }

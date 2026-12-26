@@ -7,7 +7,7 @@ use glam::Vec3;
 
 use super::build_level_geometry_mesh;
 use crate::engine::level::{LevelDef, WalkableFloor};
-use crate::engine::lighting::{LevelLighting, Visibility};
+use crate::engine::lighting::FixturePlacement;
 use crate::engine::loader::PropCatalog;
 use crate::engine::materials::MaterialTable;
 
@@ -82,13 +82,21 @@ fn ramp_replaces_carrier_and_meets_region_without_a_landing_lip() -> Result<(), 
                 "ramp side closure must face the lower walking surface for raised and recessed slopes"
             );
         }
-        let visibility = Visibility::build(&level, &[]);
+        let visibility = crate::engine::render::test_surface_scene(&level)?;
+        // At z=2 the walking surface is y=3+rise/2. The floor was removed at
+        // y=3, while the raised ramp still has a real structural underside.
+        let above = [1.5_f32, 3.1_f32, 2.0_f32];
+        let below = [1.5_f32, 2.9_f32, 2.0_f32];
         assert!(
-            !visibility.occludes_anywhere(
-                [1.5_f32, 3.5_f32, 2.0_f32],
-                [1.5_f32, rise.mul_add(0.4_f32, 3.0_f32), 2.0_f32]
-            ),
-            "removed carrier floor must not remain as an invisible source-visibility shadow lid"
+            !visibility.occluded(above, below) && !visibility.occluded(below, above),
+            "no carrier can remain at the room floor datum"
+        );
+        let slope_y = rise.mul_add(0.5_f32, 3.0_f32);
+        let start = [1.5, 4.0, 2.0];
+        assert!(
+            !visibility.occluded(start, [1.5, slope_y + 0.1, 2.0])
+                && visibility.occluded(start, [1.5, slope_y - 0.1, 2.0]),
+            "source visibility must stop at the walking surface"
         );
     }
     Ok(())
@@ -281,7 +289,7 @@ fn triangles_for(level: &LevelDef) -> Vec<[Vec3; 3]> {
         level,
         &PropCatalog::builtin(),
         &[],
-        &LevelLighting::default(),
+        &FixturePlacement::new(level),
         &MaterialTable::default(),
     );
     mesh.ranges

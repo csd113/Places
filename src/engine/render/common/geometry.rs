@@ -4,26 +4,23 @@
 //! a scratch buffer per material run and split into spatial batches on the way
 //! into the mesh, so the emitting code itself is free of grid awareness.
 
-use std::cell::RefCell;
-
 use super::architecture::{ArchitectureFace, emit_face};
 
+use super::contact::PatchKind;
 use super::{
-    DECAL_EXTERNAL_BASE, GridLightmap, LIGHT_FACE_PROBE_M, LevelDef, LevelLighting, LevelMesh,
-    LevelSurfaces, LightmapEmit, LitSurface, MaterialIndex, MaterialLookup, MaterialSlot,
-    MaterialTable, PropDef, SurfaceKey, SurfaceKind, Vertex, WALL_COINCIDENCE_EPS,
-    WALL_FACE_EAST_MULT, WALL_FACE_NORTH_MULT, WALL_FACE_SOUTH_MULT, WALL_FACE_WEST_MULT, WallAxis,
-    WallCoverage, WallUnit, add_decal_quad, add_flush_mount_fixture, add_panel_fixture,
-    add_prop_box, add_quad, add_round_fixture, add_wall_cross_quad, add_wall_fixture,
-    add_wall_length_face, cross_section_covered, decal_sheet_index, decal_uv_rect,
-    decal_uv_rect_full, emit_floor_skirts, emit_lit_surface_grid, finish_indexed_mesh,
+    DECAL_EXTERNAL_BASE, LevelDef, LevelMesh, LevelSurfaces, MaterialIndex, MaterialLookup,
+    MaterialSlot, MaterialTable, PropDef, SurfaceGrid, SurfaceKey, SurfaceKind, Vertex,
+    WALL_COINCIDENCE_EPS, WALL_FACE_EAST_MULT, WALL_FACE_NORTH_MULT, WALL_FACE_SOUTH_MULT,
+    WALL_FACE_WEST_MULT, WallAxis, WallCoverage, WallUnit, add_decal_quad, add_flush_mount_fixture,
+    add_panel_fixture, add_prop_box, add_quad, add_round_fixture, add_wall_cross_quad,
+    add_wall_fixture, add_wall_length_face, cross_section_covered, decal_sheet_index,
+    decal_uv_rect, decal_uv_rect_full, emit_floor_skirts, emit_surface_grid, finish_indexed_mesh,
     floor_surfaces, flush_wall_run, horizontal_solid_covered, interval_symmetric_difference,
-    lit_corners, lit_surface_grid, quad_normal, room_is_tessellatable, shade, spatial_cell_grid,
-    split_rect, stamp_lightmap_quad, subtract_rectangles, tiled_uv, wall_face_covered, wall_layout,
-    wall_vertical_extent,
+    quad_normal, room_is_tessellatable, spatial_cell_grid, subtract_rectangles, tiled_uv,
+    wall_face_covered, wall_layout, wall_vertical_extent,
 };
 use crate::engine::level::{MaterialRef, RoomDef, WallDef, WallSlice, construction::WindowFace};
-use crate::engine::lighting::lightmap::{LightmapPlan, PatchKind};
+use crate::engine::lighting::FixturePlacement;
 use crate::engine::spatial::SpatialBuckets;
 
 #[cfg(test)]
@@ -47,208 +44,84 @@ pub struct EmitContext<'a, 's> {
     pub contacts: &'s super::contact::Contacts,
     pub trim_owner: Option<usize>,
     pub surfaces: &'s LevelSurfaces<'a>,
-    pub lighting: &'a LevelLighting,
+    pub placement: &'a FixturePlacement,
     pub materials: &'a MaterialLookup<'a>,
     /// Every authored wall's solid volume, so a wall face an abutting wall
     /// already covers is never emitted underneath it.
     pub coverages: &'s [WallCoverage],
-    /// The lightmap state: the plan when this build is lightmapped plus the
-    /// chart-span cap, or `None` for the historical vertex-lit path, where
-    /// every emitter must compute exactly the colours and vertices it always
-    /// did.
-    pub lightmap: Option<LightmapEmit<'s>>,
-    /// Leave each lightmapped face's room hint unset so the bake resolves the
-    /// room per texel. Long trim runs can cross several rooms, and one hint
-    /// from the face centre would light their visible segments from whichever
-    /// room the footprint fallback happened to choose.
-    pub room_per_texel: bool,
-}
-
-impl EmitContext<'_, '_> {
-    /// True when this build bakes light into an atlas instead of vertex colours.
-    pub const fn lightmapped(&self) -> bool {
-        self.lightmap.is_some()
-    }
-
-    /// True when vertex colours carry the material factor alone (tint ×
-    /// directional face shade) because the atlas carries the baked light.
-    ///
-    /// Every colour decision must use this; geometry shaping (chart-span caps,
-    /// merge runs) must keep using [`Self::lightmapped`] so a build without a
-    /// plan merges exactly like the historical vertex-lit path.
-    pub const fn vertex_colors_are_material_only(&self) -> bool {
-        self.lightmap.is_some()
-    }
 }
 
 pub fn build_level_geometry_mesh(
     level: &LevelDef,
     catalog: &crate::engine::loader::PropCatalog,
     fallback_props: &[&PropDef],
-    lighting: &LevelLighting,
+    placement: &FixturePlacement,
     materials: &MaterialTable,
-) -> LevelMesh {
-    build_level_geometry_mesh_with_lightmaps(
-        level,
-        catalog,
-        fallback_props,
-        lighting,
-        materials,
-        None,
-    )
-}
-
-/// [`build_level_geometry_mesh`] with a lightmap plan the emitters stamp.
-///
-/// With `lightmaps: None` lighting is baked into vertex colours. With a plan
-/// every static floor, ceiling, wall and skirt quad is
-/// stamped with a chart and its vertex colour is reduced to material tint and
-/// directional face shade; the plan records one patch per quad for the fill
-/// pass. All ordinary fixture housings use the same charts; luminous fixture
-/// faces, prop placeholder boxes and decals remain separate.
-pub fn build_level_geometry_mesh_with_lightmaps(
-    level: &LevelDef,
-    catalog: &crate::engine::loader::PropCatalog,
-    fallback_props: &[&PropDef],
-    lighting: &LevelLighting,
-    materials: &MaterialTable,
-    lightmaps: Option<&mut LightmapPlan>,
 ) -> LevelMesh {
     build_level_geometry_mesh_with_fixture_models(
         level,
         catalog,
         fallback_props,
-        lighting,
+        placement,
         materials,
-        lightmaps,
         &[],
     )
 }
 
-/// Resolved fixture GLBs replace their procedural fallback only after a model
-/// was admitted. Asset-less tooling and failed model loads keep visible bodies.
 pub(super) fn build_level_geometry_mesh_with_fixture_models(
     level: &LevelDef,
     catalog: &crate::engine::loader::PropCatalog,
     fallback_props: &[&PropDef],
-    lighting: &LevelLighting,
+    placement: &FixturePlacement,
     materials: &MaterialTable,
-    lightmaps: Option<&mut LightmapPlan>,
     fixture_controls: &[u32],
 ) -> LevelMesh {
-    LevelMeshPreparation::new(level, materials, lightmaps.is_some()).emit(
+    let surfaces = LevelSurfaces::new(level);
+    let lookup = MaterialLookup::new(materials);
+    let walls = wall_layout(level, &surfaces, &lookup);
+    let contacts = super::contact::Contacts::new(level, &surfaces);
+    let context = EmitContext {
+        level,
+        contacts: &contacts,
+        trim_owner: None,
+        surfaces: &surfaces,
+        placement,
+        materials: &lookup,
+        coverages: &walls.coverages,
+    };
+    // Emitters still write whole quads into one scratch buffer; the bucket
+    // builder splits each run by spatial cell on the way into the mesh. That
+    // keeps the emitting code free of any grid awareness.
+    let mut scratch: Vec<Vertex> = Vec::new();
+    let mut buckets = SpatialBuckets::<SurfaceKey>::with_grid(spatial_cell_grid(level));
+
+    // 1. Floors (and the water surfaces that share their family), 2. ceilings,
+    //    3. walls, 4. fixtures, 5. prop fallbacks and 6. decals, in the order
+    //    they are drawn.
+    emit_floors(&context, &mut buckets, &mut scratch, surfaces.rooms());
+    super::structure::emit(&context, &mut buckets, &mut scratch);
+    // One translucent surface quad per authored water volume, in the floor
+    // family: the material's `blend` contract puts it in the sorted
+    // translucent pass, and the volume's opacity rides in the vertex alpha.
+    super::water::emit_water(&context, &mut buckets, &mut scratch);
+    emit_ceilings(&context, &mut buckets, &mut scratch, surfaces.rooms());
+    emit_walls(&context, &walls.units, &mut buckets, &mut scratch);
+    super::architecture::emit_architecture(&context, &mut buckets, &mut scratch);
+    emit_glass_panes(&context, &mut buckets, &mut scratch);
+    emit_fixtures(&context, &mut buckets, &mut scratch, fixture_controls);
+    emit_prop_fallbacks(
+        &context,
         catalog,
         fallback_props,
-        lighting,
-        lightmaps,
-        fixture_controls,
-    )
+        &mut buckets,
+        &mut scratch,
+    );
+    emit_decals(&context, catalog, &mut buckets, &mut scratch);
+
+    finish_indexed_mesh(buckets)
 }
 
-/// Lighting-independent inputs retained while emitting one or more receiver
-/// states. Vertex-lit states may choose different merges and index buffers.
-pub(super) struct LevelMeshPreparation<'a> {
-    pub level: &'a LevelDef,
-    pub materials: &'a MaterialTable,
-    pub surfaces: LevelSurfaces<'a>,
-    lookup: MaterialLookup<'a>,
-    walls: super::WallLayout<'a>,
-    contacts: super::contact::Contacts,
-}
-
-impl<'a> LevelMeshPreparation<'a> {
-    pub fn new(level: &'a LevelDef, materials: &'a MaterialTable, lightmapped: bool) -> Self {
-        let surfaces = LevelSurfaces::new(level);
-        let lookup = MaterialLookup::new(materials);
-        let walls = wall_layout(level, &surfaces, &lookup, lightmapped);
-        let contacts = super::contact::Contacts::new(level, &surfaces);
-        Self {
-            level,
-            materials,
-            surfaces,
-            lookup,
-            walls,
-            contacts,
-        }
-    }
-
-    pub fn emit(
-        &self,
-        catalog: &crate::engine::loader::PropCatalog,
-        fallback_props: &[&PropDef],
-        lighting: &LevelLighting,
-        lightmaps: Option<&mut LightmapPlan>,
-        fixture_controls: &[u32],
-    ) -> LevelMesh {
-        let level = self.level;
-        // The plan is lent to the emit context as a `RefCell` so the emitters can
-        // stamp quads through `&EmitContext` without an extra `&mut` parameter on
-        // every function; `plan_cell` outlives `context` in this scope.
-        let max_span_m = lightmaps
-            .as_ref()
-            .map_or(f32::INFINITY, |plan| plan.max_chart_span_m());
-        let plan_cell: Option<RefCell<&mut LightmapPlan>> = lightmaps.map(RefCell::new);
-        let lightmap = plan_cell.as_ref().map(|cell| LightmapEmit {
-            plan: Some(cell),
-            max_span_m,
-        });
-        let context = EmitContext {
-            level,
-            contacts: &self.contacts,
-            trim_owner: None,
-            surfaces: &self.surfaces,
-            lighting,
-            materials: &self.lookup,
-            coverages: &self.walls.coverages,
-            lightmap,
-            room_per_texel: false,
-        };
-        // Emitters still write whole quads into one scratch buffer; the bucket
-        // builder splits each run by spatial cell on the way into the mesh. That
-        // keeps the emitting code free of any grid awareness.
-        let mut scratch: Vec<Vertex> = Vec::new();
-        let mut buckets = SpatialBuckets::<SurfaceKey>::with_grid(spatial_cell_grid(level));
-
-        // 1. Floors (and the water surfaces that share their family), 2. ceilings,
-        //    3. walls, 4. fixtures, 5. prop fallbacks and 6. decals, in the order
-        //    they are drawn.
-        emit_floors(&context, &mut buckets, &mut scratch, self.surfaces.rooms());
-        super::structure::emit(&context, &mut buckets, &mut scratch);
-        // One translucent surface quad per authored water volume, in the floor
-        // family: the material's `blend` contract puts it in the sorted
-        // translucent pass, and the volume's opacity rides in the vertex alpha.
-        super::water::emit_water(&context, &mut buckets, &mut scratch);
-        emit_ceilings(&context, &mut buckets, &mut scratch, self.surfaces.rooms());
-        emit_walls(&context, &self.walls.units, &mut buckets, &mut scratch);
-        // Generic architectural pieces: ramps, staircases, half walls, columns,
-        // archways, guardrails, thresholds and baseboards. They are static
-        // surfaces like the walls above, so they join the same build and the same
-        // lightmap atlas.
-        super::architecture::emit_architecture(&context, &mut buckets, &mut scratch);
-        emit_glass_panes(&context, &mut buckets, &mut scratch);
-        emit_fixtures(&context, &mut buckets, &mut scratch, fixture_controls);
-        emit_prop_fallbacks(
-            &context,
-            catalog,
-            fallback_props,
-            &mut buckets,
-            &mut scratch,
-        );
-        emit_decals(&context, catalog, &mut buckets, &mut scratch);
-
-        finish_indexed_mesh(buckets)
-    }
-}
-
-/// Step 1: the baked-lighting grid over every room's floor.
-///
-/// The grid is sampled once per corner and greedily merged wherever the
-/// lighting is effectively flat (unlit rooms and the far flanks of large rooms
-/// therefore stay one or two quads). The cell count is bounded by
-/// `lighting::MAX_LIGHT_GRID_CELLS`, and UVs keep mapping world space at the
-/// material's tiling period, so the checkered carpet and any replacement tile
-/// map identically.
-///
+/// Emit floors with the material's world-space tiling period.
 /// A room that carries floor patches or floor regions is cut at their edges and
 /// emitted one material/height surface at a time, so a damp patch has an exact
 /// edge and a recess sits at its real elevation without a second overlapping
@@ -312,36 +185,20 @@ fn emit_floors(
         for (label, surface) in floor_surfaces.iter().enumerate() {
             let y = room.floor_y + surface.offset;
             let tint = context.materials.tint(surface.key);
-            let colors = lit_surface_grid(
-                context.lighting,
-                room_index,
-                &grid.xs,
-                &grid.zs,
-                |_, _| y,
-                Some(tint),
-                context.vertex_colors_are_material_only(),
-                false,
-            );
             let tile = context.materials.tile_metres(surface.key);
             scratch.clear();
-            emit_lit_surface_grid(
+            emit_surface_grid(
                 scratch,
                 &grid.xs,
                 &grid.zs,
-                &colors,
-                LitSurface {
-                    caustics_albedo: tint,
+                SurfaceGrid {
+                    tint,
                     y_at: |_, _| y,
                     ceiling: false,
                     region: Some((u32::try_from(label).unwrap_or(u32::MAX), &labels)),
                 },
                 |x, z| tiled_uv(x, z, tile),
-                GridLightmap {
-                    kind: PatchKind::Floor,
-                    room: Some(room_index),
-                    lightmap: context.lightmap,
-                    contacts: Some(context.contacts),
-                },
+                Some(context.contacts),
             );
             buckets.add_quads(surface.key, scratch);
         }
@@ -352,10 +209,7 @@ fn emit_floors(
     }
 }
 
-/// Clip hidden ceiling strips out of the lightmap chart domain. A room's
-/// authored rectangle extends underneath perimeter walls; interpolating their
-/// buried texels into the visible ceiling creates a false dark edge. Keep only
-/// proven solid coverage (including real opening slices), never low walls.
+/// Clip hidden strips where solid wall sections reach the ceiling.
 /// Sloped roofs additionally require a terminal ceiling-bounded wall slice
 /// whose actual roof owner is this room, matching the wall-face emitter.
 fn exposed_ceiling_rectangles(
@@ -363,9 +217,6 @@ fn exposed_ceiling_rectangles(
     room: &RoomDef,
 ) -> Vec<(f32, f32, f32, f32)> {
     let bounds = room.bounds();
-    if !context.lightmapped() {
-        return vec![bounds];
-    }
     let mut covered = Vec::new();
     for coverage in context.coverages {
         for &solid in &coverage.solids {
@@ -502,7 +353,7 @@ fn covered_ceiling_rectangle(
 
 /// One ceiling lattice with a shared exposed-region label. Wall cuts remain
 /// exact, but adjoining clear cells can merge across artificial subtraction
-/// cuts instead of each doorway projecting a separate chart across the roof.
+/// cuts without fragmenting the roof mesh at each doorway.
 fn ceiling_surface_grid(
     context: &EmitContext<'_, '_>,
     room: &RoomDef,
@@ -532,9 +383,6 @@ fn ceiling_surface_grid(
     (columns, rows, labels)
 }
 
-/// Step 2: the ceiling batch, using the same grid and lighting sample as the
-/// floor, with the fixture panels themselves drawn brighter by the light batch.
-///
 /// Ceilings carry no patches, only the room's ceiling material and its ceiling
 /// profile; a gable is emitted as two real slopes meeting at the ridge, never
 /// as a hidden flat plane above a decorative prop.
@@ -544,7 +392,7 @@ fn emit_ceilings(
     scratch: &mut Vec<Vertex>,
     rooms: &[RoomDef],
 ) {
-    for (room_index, room) in rooms.iter().enumerate() {
+    for room in rooms {
         if !room_is_tessellatable(room) {
             continue;
         }
@@ -562,24 +410,13 @@ fn emit_ceilings(
         let (xs, zs, labels) = ceiling_surface_grid(context, room);
         scratch.clear();
         let ceiling_at = |x: f32, z: f32| room.ceiling_y_at(x, z);
-        let colors = lit_surface_grid(
-            context.lighting,
-            room_index,
-            &xs,
-            &zs,
-            ceiling_at,
-            Some(context.materials.tint(ceiling_key)),
-            context.vertex_colors_are_material_only(),
-            true,
-        );
         let tile = context.materials.tile_metres(ceiling_key);
-        emit_lit_surface_grid(
+        emit_surface_grid(
             scratch,
             &xs,
             &zs,
-            &colors,
-            LitSurface {
-                caustics_albedo: context.materials.tint(ceiling_key),
+            SurfaceGrid {
+                tint: context.materials.tint(ceiling_key),
                 y_at: ceiling_at,
                 ceiling: true,
                 region: Some((1, &labels)),
@@ -592,12 +429,7 @@ fn emit_ceilings(
                 let (local_x, local_z) = room.ceiling_tile_local(x, z);
                 tiled_uv(local_x, local_z, tile)
             },
-            GridLightmap {
-                kind: PatchKind::Ceiling,
-                room: Some(room_index),
-                lightmap: context.lightmap,
-                contacts: Some(context.contacts),
-            },
+            Some(context.contacts),
         );
         buckets.add_quads(ceiling_key, scratch);
     }
@@ -652,9 +484,6 @@ struct WallState<'a> {
     wall_base: f32,
     /// Parent wall's top before openings split its material gradient.
     wall_top: f32,
-    /// Parent room used when a doorway fragment lies beyond the adjoining
-    /// room's vertical volume (for example a tall room's corridor lintel).
-    room: Option<usize>,
     /// The wall's solid Y profile, in length order.
     slices: Vec<WallSlice>,
 }
@@ -702,7 +531,6 @@ fn emit_wall_unit(
         t1,
         wall_base,
         wall_top,
-        room: wall_parent_room(context.level, wall, wall_base, wall_top),
         slices,
     };
     // Cursor into `scratch` for the current face's quads; see `flush_wall_run`.
@@ -879,10 +707,7 @@ fn emit_wall_slice(
     let follows_ceiling = ceiling_bounded
         && slice_top >= profile_top(slice.start).max(profile_top(slice.end)) - WALL_COINCIDENCE_EPS;
 
-    // Faces parallel to the length axis: north/south for X-axis walls,
-    // west/east for Z-axis walls. Each face is a strip of quads so the baked
-    // lighting varies along the wall. `flip_u` makes each face read unmirrored
-    // from the side its normal points into.
+    // Emit both long wall faces with correctly oriented texture coordinates.
     let faces = wall_faces(state.axis, state.t0, state.t1);
     for (face_index, face) in faces.into_iter().enumerate() {
         let uv_v_ref = wall_texture_v_reference(context, state, face.position, owner_offset);
@@ -1040,9 +865,8 @@ fn emit_wall_length_face(
     }
 
     // A perpendicular partition can cover an entire length-face strip. Such
-    // a strip has no visible room-facing surface and must not acquire its own
-    // chart or room hint. Partial-height overlaps remain unchanged here so
-    // their authored face gradient and sloped ceiling profile are preserved.
+    // a strip has no room-facing surface. Keep partial-height overlaps to
+    // preserve their authored face gradients and sloped ceiling profiles.
     let intervals = if state.wall.height.is_some() {
         let axis = match state.axis {
             WallAxis::X => WallAxis::Z,
@@ -1100,37 +924,20 @@ fn emit_wall_face_segment(
     top_at: impl Fn(f32) -> f32,
     uv_v_ref: f32,
 ) {
-    let mid = f32::midpoint(left, right);
-    let y = f32::midpoint(bottom[0].min(bottom[1]), top_at(mid));
-    let side = strip.normal.mul_add(LIGHT_FACE_PROBE_M, strip.face);
-    let (x, z) = match state.axis {
-        WallAxis::X => (mid, side),
-        WallAxis::Z => (side, mid),
-    };
-    // A lintel above a low corridor belongs to its tall parent room, not to
-    // the corridor selected by a two-dimensional doorway probe.
-    let room = context
-        .lighting
-        .room_index_strict_at_height(x, y, z)
-        .or(state.room);
     add_wall_length_face(
         scratch,
         state.axis,
         left,
         right,
         strip.face,
-        strip.normal,
         bottom,
         top_at,
         uv_v_ref,
         |at, sample_y| wall_material_shade(context, state, strip, at, sample_y),
         strip.reversed,
         strip.flip_u,
-        context.lighting,
         context.contacts,
-        room,
         context.materials.tile_metres(strip.key),
-        context.lightmap,
     );
 }
 
@@ -1611,80 +1418,42 @@ fn emit_wall_slice_cap(
         (0.85, WALL_BOTTOM_GRADIENT)
     };
     let tile = context.materials.tile_metres(key);
-    // A lightmapped cap larger than one chart is tiled; the vertex-lit fallback
-    // gets the original rectangle back unchanged (see `split_rect`).
-    let max_span_m = context
-        .lightmap
-        .map_or(f32::INFINITY, |lightmap| lightmap.max_span_m);
-    for (a0, a1, b0, b1) in split_rect(rect, max_span_m) {
-        // `rect` is in the cap's own `(along the wall, across its thickness)`
-        // space, so the along axis is a local offset from the wall's length
-        // origin exactly as [`WallSlice`] is for the length faces. Translate it
-        // before anything reads a world coordinate: an untranslated cap is
-        // shifted by the wall's origin, which leaves a gap at one jamb and a
-        // buried overhang at the other on every wall whose min corner is not
-        // zero.
-        let (along0, along1) = match state.axis {
-            WallAxis::X => (state.origin_x + a0, state.origin_x + a1),
-            WallAxis::Z => (state.origin_z + a0, state.origin_z + a1),
-        };
-        let [y0, y1] = if up {
-            [slice.top; 2]
-        } else {
-            [slice.bottom_at(a0), slice.bottom_at(a1)]
-        };
-        let points = wall_cap_points(state.axis, up, [along0, along1], [b0, b1], [y0, y1]);
-        let base_color = scaled_wall_color(context.materials, key, mult, grad);
-        let lightmapped = context.vertex_colors_are_material_only();
-        let colors = if lightmapped {
-            [base_color; 4]
-        } else {
-            lit_corners(base_color, points, context.lighting)
-        };
-        let room = if context.lightmapped() {
-            let (center_x, center_z) = match state.axis {
-                WallAxis::X => (f32::midpoint(along0, along1), f32::midpoint(b0, b1)),
-                WallAxis::Z => (f32::midpoint(b0, b1), f32::midpoint(along0, along1)),
-            };
-            // Exposed caps can sit above a low neighbour or outside every
-            // room footprint. Keep real air-volume ownership where it exists,
-            // then retain the complete wall's established parent like its
-            // length faces do; a footprint-only fallback would steal a lintel.
-            context
-                .lighting
-                .room_index_strict_at_height(center_x, y, center_z)
-                .or(state.room)
-        } else {
-            None
-        };
-        let uv = |point: [f32; 3]| match state.axis {
-            WallAxis::X => tiled_uv(point[0], point[2], tile),
-            WallAxis::Z => tiled_uv(point[2], point[0], tile),
-        };
-        let first = scratch.len();
-        add_quad(
-            scratch,
-            [
-                (points[0], colors[0], uv(points[0])),
-                (points[1], colors[1], uv(points[1])),
-                (points[2], colors[2], uv(points[2])),
-                (points[3], colors[3], uv(points[3])),
-            ],
-        );
-        super::contact::stamp(
-            context.contacts,
-            context.lightmap,
-            scratch,
-            first,
-            PatchKind::Wall,
-            room,
-            None,
-        );
-        for vertex in scratch.get_mut(first..).into_iter().flatten() {
-            vertex.caustics_albedo = base_color;
-        }
-        flush_wall_run(buckets, scratch, cursor, key);
-    }
+    let (a0, a1, b0, b1) = rect;
+    // `rect` is in the cap's own `(along the wall, across its thickness)`
+    // space, so the along axis is a local offset from the wall's length
+    // origin exactly as [`WallSlice`] is for the length faces. Translate it
+    // before anything reads a world coordinate: an untranslated cap is
+    // shifted by the wall's origin, which leaves a gap at one jamb and a
+    // buried overhang at the other on every wall whose min corner is not
+    // zero.
+    let along = match state.axis {
+        WallAxis::X => [state.origin_x + a0, state.origin_x + a1],
+        WallAxis::Z => [state.origin_z + a0, state.origin_z + a1],
+    };
+    let [y0, y1] = if up {
+        [slice.top; 2]
+    } else {
+        [slice.bottom_at(a0), slice.bottom_at(a1)]
+    };
+    let points = wall_cap_points(state.axis, up, along, [b0, b1], [y0, y1]);
+    let base_color = scaled_wall_color(context.materials, key, mult, grad);
+    let colors = [base_color; 4];
+    let uv = |point: [f32; 3]| match state.axis {
+        WallAxis::X => tiled_uv(point[0], point[2], tile),
+        WallAxis::Z => tiled_uv(point[2], point[0], tile),
+    };
+    let first = scratch.len();
+    add_quad(
+        scratch,
+        [
+            (points[0], colors[0], uv(points[0])),
+            (points[1], colors[1], uv(points[1])),
+            (points[2], colors[2], uv(points[2])),
+            (points[3], colors[3], uv(points[3])),
+        ],
+    );
+    super::contact::clip_quad(context.contacts, scratch, first, PatchKind::Wall, None);
+    flush_wall_run(buckets, scratch, cursor, key);
 }
 
 const fn wall_cap_points(
@@ -1882,48 +1651,6 @@ fn emit_wall_cross_sections(
     }
 }
 
-/// The room a cross-section edge's face opens into, via the same inboard probe
-/// [`sample_cross_edge`] samples from.
-fn cross_edge_room(
-    context: &EmitContext<'_, '_>,
-    state: &WallState<'_>,
-    inboard: f32,
-    side: f32,
-    side_normal: f32,
-) -> Option<usize> {
-    let (px, pz, nx, nz) = match state.axis {
-        WallAxis::X => (inboard, side, 0.0, side_normal),
-        WallAxis::Z => (side, inboard, side_normal, 0.0),
-    };
-    context.lighting.face_room(px, pz, nx, nz)
-}
-
-/// Samples the baked light for one edge of a cross-section quad, from the room
-/// that edge's face opens into.
-fn sample_cross_edge(
-    context: &EmitContext<'_, '_>,
-    state: &WallState<'_>,
-    inboard: f32,
-    side: f32,
-    side_normal: f32,
-    y: f32,
-) -> crate::engine::lighting::LightColor {
-    let room = cross_edge_room(context, state, inboard, side, side_normal);
-    let probe = side_normal.mul_add(LIGHT_FACE_PROBE_M, side);
-    match state.axis {
-        WallAxis::X => context.lighting.sample_face(room, inboard, y, probe).plus(
-            context
-                .lighting
-                .global_surface_light([inboard, y, probe], [0.0, 0.0, side_normal]),
-        ),
-        WallAxis::Z => context.lighting.sample_face(room, probe, y, inboard).plus(
-            context
-                .lighting
-                .global_surface_light([probe, y, inboard], [side_normal, 0.0, 0.0]),
-        ),
-    }
-}
-
 /// One cross-section top corner, following the same roof as the length face.
 fn wall_cross_top(
     context: &EmitContext<'_, '_>,
@@ -2017,25 +1744,12 @@ fn emit_wall_cross_quad(
         return;
     }
     let owner_offset = cross_span_owner_offset(state, &boundary, span, right_covers);
-    let inward = if right_covers { 1.0 } else { -1.0 };
-    let inboard = f32::mul_add(inward, LIGHT_FACE_PROBE_M, at);
     let key = state
         .unit
         .run_at(boundary.position, f32::midpoint(bottom, top))
         .map_or(state.wall_key, |run| run.body);
     let tile = context.materials.tile_metres(key);
-    let lightmapped = context.vertex_colors_are_material_only();
-    for face @ (across_low, across_high, _, _) in exposed {
-        let (low_side, low_normal, high_side, high_normal) =
-            nearest_cross_sides(state, across_low, across_high);
-        // One room hint for every tile of this reveal: the room its lower edge
-        // opens into (the higher side is the fallback when that is ambiguous).
-        let room = if context.lightmapped() {
-            cross_edge_room(context, state, inboard, low_side, low_normal)
-                .or_else(|| cross_edge_room(context, state, inboard, high_side, high_normal))
-        } else {
-            None
-        };
+    for face in exposed {
         for (across0, across1, face_bottom, face_top) in cross_section_tiles(context, face, jamb) {
             let top_low_y = wall_cross_top(context, state, at, across0, face_top, owner_offset);
             let top_high_y = wall_cross_top(context, state, at, across1, face_top, owner_offset);
@@ -2061,22 +1775,7 @@ fn emit_wall_cross_quad(
             let bottom_shade =
                 scaled_wall_color(context.materials, key, mult, WALL_BOTTOM_GRADIENT);
             let top_shade = scaled_wall_color(context.materials, key, mult, WALL_TOP_GRADIENT);
-            let corners = if lightmapped {
-                [bottom_shade, bottom_shade, top_shade, top_shade]
-            } else {
-                let (bottom_low, bottom_high, top_low, top_high) = (
-                    sample_cross_edge(context, state, inboard, low_side, low_normal, face_bottom),
-                    sample_cross_edge(context, state, inboard, high_side, high_normal, face_bottom),
-                    sample_cross_edge(context, state, inboard, low_side, low_normal, top_low_y),
-                    sample_cross_edge(context, state, inboard, high_side, high_normal, top_high_y),
-                );
-                [
-                    shade(bottom_shade, bottom_low),
-                    shade(bottom_shade, bottom_high),
-                    shade(top_shade, top_high),
-                    shade(top_shade, top_low),
-                ]
-            };
+            let corners = [bottom_shade, bottom_shade, top_shade, top_shade];
             *cursor = scratch.len();
             add_wall_cross_quad(
                 scratch,
@@ -2089,8 +1788,6 @@ fn emit_wall_cross_quad(
                 context.contacts,
                 corners,
                 tile,
-                context.lightmap,
-                room,
             );
             flush_wall_run(buckets, scratch, cursor, key);
         }
@@ -2105,11 +1802,8 @@ fn cross_section_tiles(
     rect: (f32, f32, f32, f32),
     jamb: Option<(WallAxis, f32)>,
 ) -> Vec<(f32, f32, f32, f32)> {
-    let max_span = context
-        .lightmap
-        .map_or(f32::INFINITY, |lightmap| lightmap.max_span_m);
     let Some((axis, at)) = jamb else {
-        return split_rect(rect, max_span);
+        return vec![rect];
     };
     let (lo, hi, bottom, top) = rect;
     let edge = match axis {
@@ -2134,34 +1828,8 @@ fn cross_section_tiles(
     cuts.sort_by(f32::total_cmp);
     cuts.dedup_by(|a, b| (*a - *b).abs() <= WALL_COINCIDENCE_EPS);
     cuts.array_windows()
-        .flat_map(|&[a, b]| split_rect((a, b, bottom, top), max_span))
+        .map(|&[a, b]| (a, b, bottom, top))
         .collect()
-}
-
-/// The wall faces a cross-section rectangle's two across edges sit on, as
-/// `(side, outward normal)` pairs for the low and high edge.
-///
-/// A rectangle that still spans the whole wall uses both faces, exactly like an
-/// unsplit cross-section. A rectangle left by subtracting an abutting wall's
-/// footprint is anchored on one face, and its cut edge is sampled from that same
-/// face, which is the surface it actually borders.
-fn nearest_cross_sides(
-    state: &WallState<'_>,
-    across_low: f32,
-    across_high: f32,
-) -> (f32, f32, f32, f32) {
-    let middle = f32::midpoint(state.t0, state.t1);
-    let low = if across_low <= middle {
-        (state.t0, -1.0)
-    } else {
-        (state.t1, 1.0)
-    };
-    let high = if across_high >= middle {
-        (state.t1, 1.0)
-    } else {
-        (state.t0, -1.0)
-    };
-    (low.0, low.1, high.0, high.1)
 }
 
 /// Step 4: the light fixture batch.
@@ -2169,18 +1837,9 @@ fn nearest_cross_sides(
 /// A fixture's family comes from its catalog id (see
 /// `lighting::fixture_profile`): the office panel hangs just below its room's
 /// ceiling, a round downlight sits in the same plane, and a wall luminaire
-/// mounts at its authored world height. The luminous face is texture-first:
-/// its visible colour is the sheet's RGB multiplied by the source colour, and
-/// the vertex emission carries the fixture's **emissive** strength — by
-/// default the same intensity the bake casts into the room, but separately
-/// authorable (and independent of `enabled`) so a face can read bright while
-/// its light stays dim or absent. Housing remains an ordinary material.
-///
-/// A light batch carries the family's fixture-sheet slot
-/// ([`crate::engine::lighting::FixtureKind::index`]) so the renderer binds the PNG that
-/// catalog declares as that fixture's visible face. Fluorescent housing binds
-/// the ordinary brushed-metal surface material and baked receiver lighting,
-/// with zero emission. Other fixture housings keep their authored bare key.
+/// mounts at its authored world height. Faces carry only a neutral mask.
+/// The renderer supplies the authored colour and independent emission through
+/// the fixture's material slot. The housing keeps its ordinary surface.
 fn emit_fixtures(
     context: &EmitContext<'_, '_>,
     buckets: &mut SpatialBuckets<SurfaceKey>,
@@ -2203,24 +1862,9 @@ fn emit_fixtures(
         let (half_w, half_d) =
             crate::engine::lighting::fixture_half_extents_for(profile.kind, light.rotation_degrees);
 
-        // The luminous face's emission is driven by the fixture's authored
-        // emissive strength, which defaults to its light intensity but can be
-        // authored independently: a fixture may read fully bright while casting
-        // its dim light, or glow while casting nothing at all (`enabled: false`).
-        // This value never becomes illumination — the bake reads `intensity()`.
-        let emission = light.emission_intensity();
-        // The same source tint reaches the diffuser and the room. The sheet
-        // retains its fitted artwork; separate housing vertices remain untinted.
-        let tint = light.emitted_color();
-        let face_emission = [tint.r * emission, tint.g * emission, tint.b * emission];
-        // The bake and the mesh share one resolver, so the drawn panel can
-        // never sit at a different height from the light plane it casts: a
-        // ceiling fixture without an authored `y` hangs below the lowest
-        // ceiling point it covers (a gable fixture near the eave and one near
-        // the ridge both clear the slope), and a fixture that authors a world
-        // `y` — a wall sconce, or a ceiling fixture on a chosen storey of a
-        // stacked building — mounts exactly there.
-        let y = context.lighting.fixture_y_for(light);
+        // Placement and the analytic source share the same mount resolver.
+        let face_emission = [1.0; 3];
+        let y = context.placement.fixture_y_for(light);
 
         match profile.kind {
             crate::engine::lighting::FixtureKind::FluorescentPanel => {
@@ -2272,54 +1916,14 @@ fn emit_fixtures(
                 );
             }
         }
-        // The luminous faces bind the family's sheet, independently from the
-        // housing's ordinary metal material or the other families' bare body.
-        // Switchable and animated fixtures get private face slots, so their
-        // response never changes another authored asset in the same family.
-        let sheet = crate::engine::level::fixture_face_material_index(
-            fixture_index,
-            crate::engine::level::fixture_face_uses_private_material(context.level, light),
-            profile.kind,
-        );
+        let sheet = crate::engine::level::fixture_face_material_index(fixture_index);
         buckets.add_quads(SurfaceKey::new(SurfaceKind::Light, sheet), scratch);
         if profile.kind == crate::engine::lighting::FixtureKind::FluorescentPanel {
             emit_panel_housing(context, buckets, &mut housing);
         } else {
-            emit_bare_fixture_housing(context, buckets, &mut housing);
+            buckets.add_quads(SurfaceKey::bare(SurfaceKind::Light), &housing);
         }
     }
-}
-
-/// Keep each bare body's authored shade while receiving ordinary lighting.
-/// Only the separately textured luminous faces carry vertex emission.
-fn emit_bare_fixture_housing(
-    context: &EmitContext<'_, '_>,
-    buckets: &mut SpatialBuckets<SurfaceKey>,
-    housing: &mut [Vertex],
-) {
-    for quad in housing.as_chunks_mut::<6>().0 {
-        let [corner_a, corner_b, corner_c, _, _, corner_d] = *quad;
-        let points = [corner_a.pos, corner_b.pos, corner_c.pos, corner_d.pos];
-        let [r, g, b, _] = corner_a.color;
-        let albedo = [r, g, b];
-        let colors = if context.vertex_colors_are_material_only() {
-            [albedo; 4]
-        } else {
-            lit_corners(albedo, points, context.lighting)
-        };
-        let [ca, cb, cc, cd] = colors;
-        for (vertex, color) in quad.iter_mut().zip([ca, cb, cc, ca, cc, cd]) {
-            vertex.color = [color[0], color[1], color[2], 1.0];
-            vertex.caustics_albedo = albedo;
-        }
-        let room = context.lighting.room_index_at_height(
-            f32::midpoint(corner_a.pos[0], corner_c.pos[0]),
-            f32::midpoint(corner_a.pos[1], corner_c.pos[1]),
-            f32::midpoint(corner_a.pos[2], corner_c.pos[2]),
-        );
-        stamp_lightmap_quad(context.lightmap, quad, 0, PatchKind::Wall, points, room);
-    }
-    buckets.add_quads(SurfaceKey::bare(SurfaceKind::Light), housing);
 }
 
 /// Routes existing troffer body geometry through the ordinary metal material,
@@ -2334,21 +1938,13 @@ fn emit_panel_housing(
         MaterialRef::id(crate::engine::level::FLUORESCENT_PANEL_HOUSING_MATERIAL),
     );
     for quad in housing.as_chunks_mut::<6>().0 {
-        // add_quad_flat emits a,b,c,a,c,d. Reuse the ordinary baked receiver
-        // sample and physical texture repeat on each face.
+        // The quad uses a,b,c,a,c,d winding and physical texture repeat.
         let [corner_a, corner_b, corner_c, _, _, corner_d] = *quad;
         let points = [corner_a.pos, corner_b.pos, corner_c.pos, corner_d.pos];
         let normal = quad_normal(points);
         let tint = context.materials.tint(key);
-        let colors = if context.vertex_colors_are_material_only() {
-            [tint; 4]
-        } else {
-            lit_corners(tint, points, context.lighting)
-        };
-        let [ca, cb, cc, cd] = colors;
-        for (vertex, color) in quad.iter_mut().zip([ca, cb, cc, ca, cc, cd]) {
-            vertex.color = [color[0], color[1], color[2], 1.0];
-            vertex.caustics_albedo = tint;
+        for vertex in quad {
+            vertex.color = [tint[0], tint[1], tint[2], 1.0];
             let [x, y, z] = vertex.pos;
             vertex.uv = if normal[1].abs() > 0.5 {
                 context.materials.uv(key, x, z)
@@ -2358,17 +1954,6 @@ fn emit_panel_housing(
                 context.materials.uv(key, x, y)
             };
         }
-        let center = [
-            f32::midpoint(corner_a.pos[0], corner_c.pos[0]),
-            f32::midpoint(corner_a.pos[1], corner_c.pos[1]),
-            f32::midpoint(corner_a.pos[2], corner_c.pos[2]),
-        ];
-        let room = context
-            .lighting
-            .room_index_at_height(center[0], center[1], center[2]);
-        // This is fixture body geometry in the wall material family, not an
-        // architectural floor or ceiling surface even on a horizontal flange.
-        stamp_lightmap_quad(context.lightmap, quad, 0, PatchKind::Wall, points, room);
     }
     buckets.add_quads(key, housing);
 }
@@ -2390,9 +1975,6 @@ fn emit_panel_housing(
 /// A pane is emitted once per authored opening. Two coincident walls that the
 /// wall emitter coalesces into one would each emit their own pane; author a
 /// wall once, as everywhere else in the format.
-///
-/// Prepared panes receive wall charts in the HDR atlas. The vertex-lit fallback
-/// samples the four corners and folds that lighting into their vertex colour.
 fn emit_glass_panes(
     context: &EmitContext<'_, '_>,
     buckets: &mut SpatialBuckets<SurfaceKey>,
@@ -2465,29 +2047,8 @@ fn emit_glass_panes(
             let uv1 = tiled_uv(u_far, opening.sill, tile);
             let uv2 = tiled_uv(u_far, opening.sill + opening.height, tile);
             let uv3 = tiled_uv(u_near, opening.sill + opening.height, tile);
-            // The pane is a *wall* surface: a lightmapped build stamps it into
-            // its own chart (so per-texel baked light crosses the pane, exactly
-            // as it crosses the wall around it) and the vertex colour is the
-            // material tint alone. The vertex-lit fallback bakes the light into
-            // the corners as it does everywhere else.
-            let lightmapped = context.vertex_colors_are_material_only();
-            let colours = if lightmapped {
-                [tint; 4]
-            } else {
-                lit_corners(tint, [p0, p1, p2, p3], context.lighting)
-            };
-            let room = if context.lightmapped() {
-                let centre_x = 0.25 * (p0[0] + p1[0] + p2[0] + p3[0]);
-                let centre_y = 0.25 * (p0[1] + p1[1] + p2[1] + p3[1]);
-                let centre_z = 0.25 * (p0[2] + p1[2] + p2[2] + p3[2]);
-                context
-                    .lighting
-                    .room_index_at_height(centre_x, centre_y, centre_z)
-            } else {
-                None
-            };
+            let colours = [tint; 4];
             scratch.clear();
-            let first = scratch.len();
             add_quad(
                 scratch,
                 [
@@ -2496,14 +2057,6 @@ fn emit_glass_panes(
                     (p2, colours[2], uv2),
                     (p3, colours[3], uv3),
                 ],
-            );
-            stamp_lightmap_quad(
-                context.lightmap,
-                scratch,
-                first,
-                PatchKind::Wall,
-                [p0, p1, p2, p3],
-                room,
             );
             buckets.add_quads(key.with_frosting(opening.glass_frosting), scratch);
         }
@@ -2542,10 +2095,13 @@ fn emit_prop_fallbacks(
         }
         scratch.clear();
         let base_y = context.surfaces.floor_y_at(prop.x, prop.z).unwrap_or(0.0);
-        add_prop_box(scratch, prop, size, entry.color, base_y, context.lighting);
+        add_prop_box(scratch, prop, size, entry.color, base_y);
         // Whole run, not per quad: a placeholder box straddling a cell boundary
         // must stay one draw range, like the real prop geometry it stands in for.
-        buckets.add_run(SurfaceKey::bare(SurfaceKind::PropFallback), scratch);
+        buckets.add_run(
+            SurfaceKey::bare(SurfaceKind::PropFallback).with_occlusion(prop.occludes),
+            scratch,
+        );
     }
 }
 
@@ -2577,7 +2133,6 @@ fn emit_decals(
             scratch,
             decal,
             context.surfaces,
-            context.lighting,
             uv,
             context.level.ceiling_decal_rotation(decal),
         );

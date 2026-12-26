@@ -10,13 +10,12 @@
 //! Texture Filtering selects shared Low/Medium/High world samplers requesting
 //! 4x/8x/16x anisotropy with linear magnification, minification and mip filtering.
 //! Unsupported anisotropy clamps to 1x. The white fallback stays clamped nearest
-//! with one mip; lightmaps use their own fixed clamped linear sampler.
+//! with one mip.
 //!
 //! Identity includes source/content revision, semantic, quality class and
 //! quality level. Repeated uses share an upload. Pack entries are level-scoped;
 //! prior catalog/model entries have bounded retention at the next upload.
-//! Active worlds keep independent `Arc`s. Lightmap atlases and render targets
-//! are owned by their own modules.
+//! Active worlds keep independent shared handles. Render targets have separate owners.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -52,7 +51,7 @@ const FALLBACK_TEXTURE_KEY: &str = "core:tex_white_01";
 pub enum TextureSemantic {
     /// Authored sRGB bytes; sampling returns linear RGB and raw alpha.
     BaseColorDisplay,
-    /// Numeric data (a normal map, a mask, a lightmap). Also sampled raw.
+    /// Linear numeric channels, including normal maps and masks.
     DataLinear,
 }
 
@@ -254,13 +253,8 @@ impl TextureFiltering {
     }
 }
 
-/// One shared sampler configuration.
-///
-/// The six `Low`/`Medium`/`High` variants are the player's world presets: all
-/// three filter linear in mag, min and mip and differ only in the requested
-/// anisotropy. The remaining three policies never follow the player setting:
-/// the retained point-sample pair and the clamped linear policy shared by the
-/// lightmap atlas and the reflection targets.
+/// Shared sampler configurations. The player's texture filtering
+/// preference selects a world sampler independently of reflection filtering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SamplerPolicy {
     /// A repeating world sheet at the Low preset (4x requested anisotropy).
@@ -286,8 +280,7 @@ pub enum SamplerPolicy {
     RepeatNearest,
     /// The fallback sheet and the UI's clamped point-sampled policy.
     ClampNearest,
-    /// The lightmap atlas and reflection targets' clamped linear policy
-    /// (anisotropy 1; deliberately independent of the player's world preset).
+    /// Clamped linear sampling for reflections, independent of world filtering.
     ClampLinear,
 }
 
@@ -716,8 +709,8 @@ impl PreparedTexture {
     ) -> Self {
         let max_edge = texture_edge(image, level, class, device_max_edge);
         let fitted = if semantic == TextureSemantic::BaseColorDisplay {
-            image.downscaled_dimensions(max_edge).map_or_else(
-                || std::borrow::Cow::Borrowed(image),
+            image.downscaled_dimensions(max_edge).map_or(
+                std::borrow::Cow::Borrowed(image),
                 |(width, height)| {
                     std::borrow::Cow::Owned(crate::engine::materials::color::resize_color(
                         image, width, height,
@@ -725,10 +718,9 @@ impl PreparedTexture {
                 },
             )
         } else {
-            image.downscaled_to(max_edge).map_or_else(
-                || std::borrow::Cow::Borrowed(image),
-                std::borrow::Cow::Owned,
-            )
+            image
+                .downscaled_to(max_edge)
+                .map_or(std::borrow::Cow::Borrowed(image), std::borrow::Cow::Owned)
         };
         let width = fitted.width;
         let height = fitted.height;

@@ -21,7 +21,7 @@ pub(in crate::editor) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit
     project_tools(app, v, hits);
     text(
         v,
-        "Build Map saves edits and bakes the selected map.",
+        "Build Map saves edits and builds the selected map.",
         140.0,
         231.0,
         MUTED,
@@ -79,16 +79,6 @@ fn appearance(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
             "Light circuits >",
             Action::Lighting(crate::editor::lighting::Command::Open),
             true,
-        ),
-        (
-            140.0,
-            195.0,
-            "Local lighting preview",
-            Action::Lighting(crate::editor::lighting::Command::Local),
-            matches!(
-                app.selected,
-                Some(ObjectId::Room(_) | ObjectId::FloorRegion(_))
-            ) && !app.viewport.is_preparing(),
         ),
         (
             140.0,

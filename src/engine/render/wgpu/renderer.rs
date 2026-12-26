@@ -1,37 +1,16 @@
-//! The wgpu renderer: device/surface lifecycle and the complete frame.
+//! Native device and surface lifecycle, transactional installation and frame encoding.
 //!
-//! The renderer owns the GPU side of one level: the device, queue and surface
-//! lifecycle, the static world vertex/index buffers and render pipelines, the
-//! texture and material caches, the lightmap atlas, the reflection targets,
-//! the props and dynamic meshes, the decal set, the post-processing chain and
-//! the HUD. It never bakes lighting or builds geometry; it uploads and draws
-//! what the renderer-neutral `render::common` layer produced.
-//!
-//! The lifecycle handles four things together:
-//!
-//! 1. SDL hosts a wgpu surface on the intended native desktop backend;
-//! 2. adapter/device creation and surface configuration are verified against
-//!    that backend;
-//! 3. the surface lifecycle (resize, minimize, restore, surface loss, device
-//!    loss) recovers without leaking GPU objects;
-//! 4. the engine sees only the `render::Renderer` facade and never learns any
-//!    wgpu vocabulary.
-//!
-//! The world path uploads level geometry into persistent GPU buffers and draws
-//! it from the shared Places camera with depth testing and indexed draws; the
-//! material path resolves each draw's state, binds normal maps and runs the
-//! opaque, cut-out and translucent passes with their alpha states and depth
-//! ordering, with WGSL assembling linear HDR material colour and
-//! preparing the material normal. The surface/device path is independent of
-//! that content.
-//!
-//! Everything wgpu-specific lives under `render::wgpu`; the engine reaches it
-//! only through `render::Renderer`. The backend draws the complete frame
-//! (lightmaps, reflections, props, dynamics, fixtures, emission, decals, fog,
-//! post-processing and the HUD).
+//! The backend keeps the displayed scene alive while preparing a replacement.
+//! Installation admits geometry and lighting together, then publishes the
+//! complete candidate. Each frame synchronizes moving geometry, sources and
+//! cached visibility before direct, diffuse, reflection and presentation work.
+//! Device loss, resize and scene teardown share the same resource owners.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
+
+#[path = "scene_lighting.rs"]
+mod scene_lighting;
 
 #[path = "startup.rs"]
 mod startup;
@@ -45,18 +24,15 @@ use super::character::{CharacterUploadContext, WgpuCharacters};
 use super::decals::{DecalPipeline, WgpuDecals};
 use super::dynamic::{DynamicUploadContext, GeometryUpload, WgpuDynamic};
 use super::effects::{EffectsPipeline, WgpuEffects};
-use super::environment::{
-    EnvironmentBindings, fallback_planar, fallback_probe, static_environment,
-};
+use super::environment::{EnvironmentBindings, fallback_planar, fallback_probe};
 use super::gpu_timing::{self, GpuTimer};
-use super::lightmap::LightmapAtlas;
 use super::material::{WorldMaterialInputs, WorldMaterials, material_bind_group_layout};
 use super::postprocess::{EMISSIVE_FORMAT, PRESENTED_FORMAT, PostProcess, SCENE_FORMAT};
 use super::props::{PropUpload, WgpuProps};
-use super::readback::{poll_offline_capture, read_back_cube_faces, read_back_rgba};
+use super::readback::{poll_upload, read_back_rgba};
 use super::reflections::{
     CaptureFrame, ProbeCube, ReflectionTargets, planar_size_for, planar_view_projection,
-    probe_bake_position, probe_face_size, probe_face_view_projection, probe_mip_edge,
+    probe_face_view_projection,
 };
 use super::sky::{SkyPipeline, WgpuSky};
 use super::surface::{
@@ -66,7 +42,7 @@ use super::surface::{
 use super::texture::{TextureCache, TextureFiltering};
 use super::ui::UiRenderer;
 use super::world::{
-    DynamicLightsUniform, EnvironmentUniform, WgpuWorldGeometry, WorldDrawTotals, WorldPipeline,
+    BeamUniform, EnvironmentUniform, WgpuWorldGeometry, WorldDrawTotals, WorldPipeline,
     WorldTextures, environment_bind_group_layout, prepare_world_frame,
 };
 use crate::engine::lighting::flashlight::{
@@ -76,7 +52,7 @@ use crate::engine::lighting::transport::TransportScene;
 use crate::engine::loader::LoadedLevel;
 use crate::engine::logging;
 use crate::engine::quality::{
-    AntiAliasing, GraphicsSpec, LightmapQuality, QualityLevel, ReflectionQuality, TextureClass,
+    AntiAliasing, GraphicsSpec, QualityLevel, ReflectionQuality, TextureClass,
 };
 use crate::engine::render::RenderCamera;
 use crate::engine::render::common::SurfaceKind;
@@ -92,9 +68,7 @@ use crate::engine::render::common::effects::EffectScene;
 use crate::engine::render::common::level_build::{GraphicsTransition, LevelBuild};
 use crate::engine::render::common::materials::MaterialRenderState;
 use crate::engine::render::common::postprocess::PostSettings;
-use crate::engine::render::common::reflections::{
-    Reflections, nearest_visible_reflection_plane, routing_for_world,
-};
+use crate::engine::render::common::reflections::{Reflections, nearest_visible_reflection_plane};
 use crate::engine::render::common::stats::{GpuTiming, LevelBuildStats, RenderStats};
 use crate::engine::render::common::view::DrawableSize;
 use crate::engine::scene::{LocomotionSnapshot, PlayerWave};
@@ -102,10 +76,7 @@ use crate::engine::scene::{LocomotionSnapshot, PlayerWave};
 /// Static transport and synchronized movable geometry for one synchronous
 /// group of rays. No readiness flag outlives the exclusive renderer borrow.
 struct WorldVisibilityBatch<'a> {
-    transport: &'a mut Option<Arc<TransportScene>>,
-    level: Option<&'a crate::engine::level::LevelDef>,
-    build: Option<&'a LevelBuild>,
-    materials: Option<&'a crate::engine::materials::MaterialTable>,
+    transport: Option<&'a TransportScene>,
     dynamic: &'a DynamicScene,
     visibility: &'a mut DynamicVisibility,
     error: &'a mut Option<String>,
@@ -123,10 +94,7 @@ impl<'a> WorldVisibilityBatch<'a> {
     ) {
         (
             Self {
-                transport: &mut renderer.dynamic_transport,
-                level: renderer.installed_level.as_ref(),
-                build: renderer.retained_build.as_deref(),
-                materials: renderer.visibility_materials.as_ref(),
+                transport: renderer.world_surfaces.as_deref(),
                 dynamic: &renderer.dynamic,
                 visibility: &mut renderer.dynamic_visibility,
                 error: &mut renderer.dynamic_visibility_error,
@@ -143,23 +111,7 @@ impl<'a> WorldVisibilityBatch<'a> {
     }
 
     fn prepare(&mut self) -> bool {
-        // Build the existing transport resource only on demand, regardless of
-        // static light or texture settings. This does not run a light solve.
-        if self.transport.is_none()
-            && let (Some(level), Some(build), Some(materials)) =
-                (self.level, self.build, self.materials)
-        {
-            *self.transport =
-                crate::engine::render::common::light_transport::build_transport_scene(
-                    level,
-                    &build.mesh,
-                    &build.batches,
-                    materials,
-                    &build.lighting,
-                    &[],
-                )
-                .map(|(scene, _)| Arc::new(scene));
-        }
+        // Only use geometry from the committed world. Missing visibility is closed.
         if self.transport.is_none() {
             return false;
         }
@@ -179,7 +131,7 @@ impl<'a> WorldVisibilityBatch<'a> {
         if !ready {
             return 0.0;
         }
-        self.transport.as_deref().map_or(0.0, |transport| {
+        self.transport.map_or(0.0, |transport| {
             transport.transmittance(from, to) * self.visibility.transmittance(from, to, excluded)
         })
     }
@@ -317,45 +269,14 @@ struct DoorPlacement {
     hinge: [f32; 3],
     /// Yaw of the closed leaf, in degrees.
     yaw_degrees: f32,
-    /// Model-space receiver box covering the slab between its two faces.
-    leaf_bounds: crate::engine::spatial::Aabb,
-    /// Model-space anchor box reaching into the air on each side of the wall.
-    leaf_anchor_bounds: crate::engine::spatial::Aabb,
-    /// Model-space anchor box for the fixed frame's two room-side planes.
-    frame_anchor_bounds: crate::engine::spatial::Aabb,
 }
 
 /// One switchable fixture's runtime bindings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SwitchableLight {
-    /// The fixture's position in the level's `ceiling_lights` array.
-    fixture_index: usize,
-    /// The light it baked into.
-    light_index: usize,
+    enabled: bool,
     /// The material slot of its luminous face, for the on/off emission write.
     material_slot: Option<usize>,
-    /// Static cannot select prepared illumination; opt-in fixtures retain
-    /// the state their vertex-lit surfaces were baked with.
-    hold_in_static: bool,
-    baked_enabled: bool,
-}
-
-impl SwitchableLight {
-    const fn enabled_for_mode(self, requested: bool, prepared_illumination: bool) -> bool {
-        if self.hold_in_static && !prepared_illumination {
-            self.baked_enabled
-        } else {
-            requested
-        }
-    }
-}
-
-/// One fixed prop's sources share a prepared layer and luminous material state.
-#[derive(Clone, Debug)]
-struct PropLightBinding {
-    controller: usize,
-    sources: Vec<usize>,
-    baked_enabled: bool,
 }
 
 /// The dynamic object handles one door draws.
@@ -388,13 +309,11 @@ const fn capture_format(surface_format: wgpu::TextureFormat) -> wgpu::TextureFor
     surface_format
 }
 
-/// The device limits the world pipelines need.
-///
-/// The world pipeline layout binds groups 0..=4 — group 4 is the frame's
-/// attached-light uniform — which is one more than WebGPU's default
-/// `maxBindGroups` of 4; the renderer asks for exactly what it binds. Every
-/// device the world pipeline is created on goes through this request.
-pub(super) fn world_device_limits(available: &wgpu::Limits) -> wgpu::Limits {
+/// Five bind groups cover the complete world. A sixth enables instancing.
+/// Check the actual negotiated texture, buffer, sampler and dispatch limits
+/// before requesting a device, including the lower group-count path.
+pub(super) fn world_device_limits(available: &wgpu::Limits) -> Result<wgpu::Limits, String> {
+    logging::info(format_args!("[wgpu] adapter limits {available:?}"));
     let requested = if std::env::var("PLACES_BENCH").as_deref() == Ok("1")
         && std::env::var("PLACES_BENCH_MAX_BIND_GROUPS").as_deref() == Ok("5")
     {
@@ -402,15 +321,31 @@ pub(super) fn world_device_limits(available: &wgpu::Limits) -> wgpu::Limits {
     } else {
         6
     };
-    wgpu::Limits {
+    // A fixed world can exceed WebGPU's default 128 MiB binding. The
+    // geometry and its upload share the configured overlap budget.
+    let storage = available
+        .max_storage_buffer_binding_size
+        .min(available.max_buffer_size)
+        .min(
+            (crate::engine::resources::gpu_budget() / 2)
+                .max(wgpu::Limits::default().max_storage_buffer_binding_size),
+        );
+    let required = wgpu::Limits {
         max_bind_groups: available.max_bind_groups.clamp(5, requested),
-        // A device outlives individual maps. Negotiate only the format's
-        // maximum, then admit each upload by its deduplicated physical count.
-        max_texture_array_layers: available.max_texture_array_layers.min(
-            u32::try_from(super::lightmap::MAX_LOGICAL_PAIRS.saturating_mul(2)).unwrap_or(u32::MAX),
-        ),
+        max_buffer_size: storage.max(wgpu::Limits::default().max_buffer_size),
+        max_storage_buffer_binding_size: storage,
+        max_storage_buffers_per_shader_stage: 10,
+        max_storage_buffers_in_fragment_stage: 10,
+        max_sampled_textures_per_shader_stage: 18,
         ..wgpu::Limits::default()
-    }
+    };
+    let mut error = None;
+    required.check_limits_with_fail_fn(available, true, |name, need, supported| {
+        error = Some(format!(
+            "World rendering requires {name}={need}, adapter supports {supported}"
+        ));
+    });
+    error.map_or(Ok(required), Err)
 }
 
 /// Physical pixels must fit every size-dependent GPU attachment. Empty windows
@@ -436,10 +371,9 @@ const DYNAMIC_RESERVE: u64 = 8 * 1024 * 1024;
 // Bigger targets get charged above the reserve, including while retiring.
 const PLANAR_RESERVE: u64 = 16 * 1024 * 1024;
 
-#[derive(Default)]
 pub(in crate::engine::render) struct MapGpuPlan {
+    setup: scene_lighting::Setup,
     geometry: u64,
-    atlas: u64,
     surfaces: u64,
     fixtures: u64,
     models: u64,
@@ -455,10 +389,10 @@ impl MapGpuPlan {
     fn resident(&self) -> u64 {
         [
             self.geometry,
-            self.atlas,
             self.surfaces,
             self.fixtures,
             self.models,
+            self.setup.resident(),
         ]
         .into_iter()
         .fold(MAP_GPU_WORLD_RESERVE, u64::saturating_add)
@@ -502,11 +436,8 @@ fn surface_texture_uses(
 ) -> Vec<(bool, bool)> {
     use crate::engine::render::common::mesh::SurfaceKind;
     let mut uses = vec![(false, false); table.textures().len()];
-    let meshes = std::iter::once(build.mesh.as_ref())
-        .chain(build.static_light_off.iter().map(|state| &state.mesh));
     // Door and other CPU-only material references are also in the table.
-    // Only authored/alternate world draws resolve repeating GPU images.
-    for range in meshes.flat_map(|mesh| &mesh.ranges) {
+    for range in &build.mesh.ranges {
         if range.indices.is_empty()
             || !matches!(
                 range.key.kind,
@@ -549,6 +480,7 @@ type DoorSources = Vec<(
 
 struct LevelDynamic {
     scene: DynamicScene,
+    visibility: DynamicVisibility,
     door_sources: DoorSources,
     door_objects: Vec<DoorDraw>,
     elevators: crate::engine::render::common::elevators::Draws,
@@ -558,6 +490,21 @@ struct LevelDynamic {
 struct PreparedDynamic {
     level: Option<LevelDynamic>,
     geometry: GeometryUpload,
+}
+
+#[derive(Clone, Copy)]
+enum ReflectionView {
+    Plane(usize),
+    Cube(crate::engine::lighting::reflections::refresh::Face),
+}
+
+impl ReflectionView {
+    const fn plane(self) -> Option<usize> {
+        match self {
+            Self::Plane(index) => Some(index),
+            Self::Cube(_) => None,
+        }
+    }
 }
 
 /// Resources for a new world stay separate until every upload is ready.
@@ -570,11 +517,10 @@ struct PreparedInstall {
     textures: TextureCache,
     graphics: GraphicsConfig,
     materials: MaterialRenderState,
-    blacklights: crate::engine::lighting::ultraviolet::BlacklightSet,
-    uv_transport: Option<Arc<crate::engine::lighting::transport::TransportScene>>,
-    transport_prepared: bool,
-    atlas: Option<LightmapAtlas>,
-    atlas_cursor: Option<super::lightmap::AtlasUpload>,
+    transport: Option<Arc<crate::engine::lighting::transport::TransportScene>>,
+    setup: Option<scene_lighting::Setup>,
+    rays: Option<crate::engine::lighting::transport::tracing::Mesh>,
+    ready_lighting: Option<scene_lighting::Ready>,
     fixture_sheets: Vec<Arc<super::texture::GpuTexture>>,
     world: Option<WgpuWorldGeometry>,
     world_upload: Option<super::world::WorldUpload>,
@@ -602,69 +548,24 @@ struct PreparedInstall {
     props: Option<PropUpload>,
     prop_cursor: usize,
     phase: UploadPhase,
-    /// Packaged reflection captures, when the world was prepared offline.
-    probes: crate::engine::package::world::ProbeCaptures,
-    /// True when `probes` must be uploaded instead of baking captures.
-    precompiled_probes: bool,
     prepared_caustics: Option<super::caustics::PreparedCaustics>,
     uploaded_caustics: Option<super::caustics::Caustics>,
     uploaded_decals: Option<WgpuDecals>,
     decal_upload: Option<super::decals::DecalUpload>,
-    static_decal_upload: Option<super::decals::DecalUpload>,
-    static_upload: Option<StaticBankUpload>,
-    static_geometry: Option<super::world::WorldUpload>,
-    uploaded_static_bank: Option<StaticLightBank>,
-}
-
-impl PreparedInstall {
-    fn verify_atlas(&self) -> Result<(), String> {
-        if self.atlas.as_ref().is_some_and(LightmapAtlas::is_resident)
-            != self.build.lightmaps.is_some()
-        {
-            return Err("The prepared lightmap atlas did not become resident".into());
-        }
-        Ok(())
-    }
-
-    fn prepare_transport(&mut self) {
-        if !self.transport_prepared {
-            self.uv_transport =
-                crate::engine::render::prepare_runtime_transport(&self.loaded, &self.build);
-            self.transport_prepared = true;
-        }
-    }
-}
-
-/// Texture/filtering/reflection changes cannot alter immutable atlas data.
-/// New or absent CPU resources, including reload replacements, require upload.
-fn resident_atlas_matches(
-    resident: bool,
-    current: Option<&Arc<crate::engine::lighting::lightmap::LevelLightmaps>>,
-    next: Option<&Arc<crate::engine::lighting::lightmap::LevelLightmaps>>,
-) -> bool {
-    resident
-        && current
-            .zip(next)
-            .is_some_and(|(installed, prepared)| Arc::ptr_eq(installed, prepared))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UploadPhase {
     Transport,
-    Atlas,
     World,
     Textures,
     Materials,
     Auxiliary,
     Props,
-    StaticWorld,
-    StaticTextures,
-    StaticMaterials,
-    StaticProps,
-    StaticDecals,
     Caustics,
     Decals,
     Dynamic,
+    Lighting,
     Commit,
 }
 
@@ -672,12 +573,6 @@ enum UploadStep {
     Waiting,
     Advanced,
     Committed,
-}
-
-impl UploadPhase {
-    fn completes_bank(self, next: Self) -> bool {
-        self != next && matches!(self, Self::StaticProps | Self::StaticDecals)
-    }
 }
 
 struct UploadedLevel {
@@ -689,18 +584,6 @@ struct UploadedLevel {
     props: WgpuProps,
     // The caustics phase also stages an empty binding for levels without water.
     caustics: super::caustics::Caustics,
-    decals: Option<WgpuDecals>,
-    static_bank: Option<StaticLightBank>,
-}
-
-/// The inactive exact Static state; toggling swaps these already-uploaded banks.
-struct StaticLightBank {
-    fixtures: Vec<usize>,
-    off_active: bool,
-    world: Option<WgpuWorldGeometry>,
-    props: Option<WgpuProps>,
-    textures: Option<WorldTextures>,
-    materials: Option<WorldMaterials>,
     decals: Option<WgpuDecals>,
 }
 
@@ -728,8 +611,6 @@ struct GraphicsConfig {
     bloom: bool,
     /// Scene edge smoothing before the visual style and UI.
     anti_aliasing: AntiAliasing,
-    /// Whether a baked lightmap atlas exists and how dense it is.
-    lightmaps: LightmapQuality,
     /// Whether probe cubemaps and the planar mirror exist.
     reflections: ReflectionQuality,
 }
@@ -742,7 +623,6 @@ impl Default for GraphicsConfig {
             filtering: TextureFiltering::DEFAULT,
             bloom: true,
             anti_aliasing: AntiAliasing::Off,
-            lightmaps: LightmapQuality::default(),
             reflections: ReflectionQuality::default(),
         }
     }
@@ -755,21 +635,8 @@ impl GraphicsConfig {
             "quality": self.quality.name(), "lighting": self.lighting_quality.name(),
             "filtering": self.filtering.name(), "bloom": self.bloom,
             "anti_aliasing": self.anti_aliasing,
-            "lightmaps": self.lightmaps.name(), "reflections": self.reflections.name(),
+            "reflections": self.reflections.name(),
         })
-    }
-
-    /// What changed between the applied configuration and `next`.
-    fn delta_from(self, next: Self) -> GraphicsDelta {
-        GraphicsDelta {
-            quality: self.quality != next.quality,
-            lighting: self.lighting_quality != next.lighting_quality,
-            filtering: self.filtering != next.filtering,
-            bloom: self.bloom != next.bloom,
-            anti_aliasing: self.anti_aliasing != next.anti_aliasing,
-            lightmaps: self.lightmaps != next.lightmaps,
-            reflections: self.reflections != next.reflections,
-        }
     }
 
     /// The engine-neutral projection the game loop compares.
@@ -785,51 +652,8 @@ impl GraphicsConfig {
             filtering: self.filtering.name(),
             bloom: self.bloom,
             anti_aliasing: self.anti_aliasing,
-            lightmaps: self.lightmaps,
             reflections: self.reflections,
         }
-    }
-}
-
-/// Which graphics settings changed between the applied state and a request.
-///
-/// The flags mirror the work each setting owes, which is not the same for all
-/// of them: filtering and bloom are frame gates and owe no resource work at
-/// all, a quality change re-fits the retained CPU build's textures, and only a
-/// lightmap change needs the expensive CPU build. The whole file reads the
-/// delta instead of comparing settings again, so a change is classified once.
-///
-/// One bool per player setting is deliberate: they are independent flags, not
-/// a state machine with one active variant (the same reasoning as
-/// [`WgpuRenderer`]'s own boolean group).
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "These flags independently track graphics preferences and surface lifecycle conditions; several can be active together."
-)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct GraphicsDelta {
-    /// Texture budgets and scene target.
-    quality: bool,
-    /// Optional material response.
-    lighting: bool,
-    /// The world sampler preset (recorded only).
-    filtering: bool,
-    /// The bloom gate (recorded only).
-    bloom: bool,
-    anti_aliasing: bool,
-    /// The atlas exists/density: the one flag that needs a CPU build.
-    lightmaps: bool,
-    /// Probe cubemaps and the planar gate.
-    reflections: bool,
-}
-
-impl GraphicsDelta {
-    /// True when any GPU resource work is owed.
-    ///
-    /// Filtering is a sampler handle the bind groups swap at bind time;
-    /// bloom and anti-aliasing are post gates and do not rebuild world resources.
-    const fn needs_gpu_work(self) -> bool {
-        self.quality || self.lighting || self.lightmaps || self.reflections
     }
 }
 
@@ -839,56 +663,10 @@ impl GraphicsDelta {
 struct LevelEmissionAnimations {
     materials: Vec<Option<EmissionAnimation>>,
     fixtures: Vec<Option<EmissionAnimation>>,
-    receiver_pilot: Option<(usize, EmissionAnimation)>,
 }
 
-impl LevelEmissionAnimations {
-    fn bind_receiver_pilot(
-        &mut self,
-        level: &crate::engine::level::LevelDef,
-        field: Option<&crate::engine::lighting::probes::ProbeField>,
-        lighting: &crate::engine::lighting::LevelLighting,
-    ) {
-        if std::env::var("PLACES_BENCH").as_deref() != Ok("1") {
-            return;
-        }
-        let Some(fixture_index) = std::env::var("PLACES_BENCH_RECEIVER_FIXTURE")
-            .ok()
-            .and_then(|value| value.parse::<usize>().ok())
-        else {
-            return;
-        };
-        let bound = level.ceiling_lights.get(fixture_index).and_then(|fixture| {
-            let face = crate::engine::level::fixture_face_material_index(
-                fixture_index,
-                true,
-                crate::engine::lighting::fixture_profile(&fixture.fixture).kind,
-            );
-            let curve = self.fixtures.get(usize::try_from(face).ok()?)?.as_ref()?;
-            let source = crate::engine::lighting::prepared_source::PreparedSource::bind(
-                field?,
-                lighting,
-                fixture_index,
-            )?;
-            Some((source, *curve))
-        });
-        if let Some((source, curve)) = bound {
-            self.receiver_pilot = Some((source.slot, curve));
-            logging::info(format!(
-                "[receiver-emission-pilot] fixture={fixture_index} source={} slot={} curve={curve:?}",
-                source.source_id, source.slot,
-            ));
-        } else {
-            logging::warn(format!(
-                "[receiver-emission-pilot] fixture={fixture_index} has no animated prepared direct slot"
-            ));
-        }
-    }
-}
-
-/// A visual A/B may freeze the fixture and receiver at an identical phase.
-/// The ordinary timing run leaves this override unset.
-fn receiver_pilot_animation_time(seconds: f32) -> f32 {
+/// Freeze emission time only in explicit visual comparison runs.
+fn emission_time(seconds: f32) -> f32 {
     static FIXED_PHASE: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
     FIXED_PHASE
         .get_or_init(|| {
@@ -948,6 +726,10 @@ pub struct WgpuRenderer {
     startup_pipelines: Option<startup::StartupPipelines>,
     flashlight: Option<crate::engine::render::common::Flashlight>,
     remote_flashlight: Option<crate::engine::render::common::Flashlight>,
+    live: Option<super::lighting::Lighting>,
+    lighting_programs: OnceLock<super::lighting::Programs>,
+    reflection_program: OnceLock<wgpu::ComputePipeline>,
+    shadow_pipeline: Option<WorldPipeline>,
     flashlight_shadow: Option<super::flashlight::FlashlightShadow>,
     flashlight_pipeline: Option<WorldPipeline>,
     flashlight_characters: PosedVisibilityCache,
@@ -955,7 +737,6 @@ pub struct WgpuRenderer {
     world: Option<WgpuWorldGeometry>,
     /// The loaded level's uploaded prop batches, if any.
     world_props: Option<WgpuProps>,
-    static_light_bank: Option<StaticLightBank>,
     /// The loaded level's per-draw GPU textures, resolved at upload.
     world_textures: Option<WorldTextures>,
     /// The loaded level's per-draw GPU materials, resolved at upload.
@@ -964,9 +745,7 @@ pub struct WgpuRenderer {
     /// sampler. Created once with the device; shared by every world pipeline
     /// rebuild and every cached material bind group.
     material_layout: wgpu::BindGroupLayout,
-    /// The group-3 environment bind group layout: the baked-light switch and
-    /// scale, fog, the lightmap pages, the probe cubemap and the planar mirror.
-    /// Created once with the device.
+    /// Environment bind group layout shared by scene and capture pipelines.
     environment_layout: wgpu::BindGroupLayout,
     caustics: super::caustics::Caustics,
     water_interactions: super::water::Interactions,
@@ -979,8 +758,7 @@ pub struct WgpuRenderer {
     /// every uploaded texture. Renderer lifetime; pack entries are dropped per
     /// level.
     textures: TextureCache,
-    /// The player's filtering setting, selecting the world's shared sampler at
-    /// bind time (the lightmap sampler never follows it).
+    /// World filtering preference applied at bind time.
     filtering: TextureFiltering,
     /// Prop model cache used only to build the neutral level geometry.
     prop_catalog: crate::engine::loader::PropCatalog,
@@ -992,11 +770,7 @@ pub struct WgpuRenderer {
     graphics_requested: GraphicsConfig,
     /// The graphics configuration whose resources are resident.
     graphics_applied: GraphicsConfig,
-    /// The quality level the resident GPU textures were fitted at.
-    ///
-    /// Compared against the requested level at install time to decide whether
-    /// the texture caches must be released; a lightmap-only rebuild at the same
-    /// quality reuses every cached texture.
+    /// Texture fitting quality for the currently installed level.
     installed_quality: QualityLevel,
     /// Keeps the active CPU build available to the loader through its weak identity.
     retained_build: Option<Arc<LevelBuild>>,
@@ -1008,15 +782,7 @@ pub struct WgpuRenderer {
     striped_submissions: u8,
     publishing_world: bool,
     map_gpu_charge: u64,
-    /// The Lightmaps setting of the resident world.
-    installed_lightmaps: LightmapQuality,
-    /// Whether the loaded level's atlas uploaded and the shader should sample
-    /// it.
-    lightmaps_resident: bool,
-    /// The loaded level's lightmap atlas pages; an empty atlas (with its white
-    /// fallback) before the first level upload and whenever the vertex-lit
-    /// fallback is active.
-    lightmaps: LightmapAtlas,
+    retiring_world_bytes: u64,
     /// The level's decal batches, or `None` before the first upload.
     decals: Option<WgpuDecals>,
     /// The decal pass pipeline for the surface format.
@@ -1053,18 +819,13 @@ pub struct WgpuRenderer {
     /// The 1x1 white planar image bound while no mirror is active.
     _planar_fallback: wgpu::Texture,
     planar_fallback_view: wgpu::TextureView,
-    /// One GPU sheet per fixture family for the loaded level, indexed by
-    /// [`crate::engine::lighting::FixtureKind::index`]; the white fallback for a family
-    /// the level does not use.
+    /// Fixture ordinals point into the shared sheet cache.
     fixture_sheets: Vec<std::sync::Arc<super::texture::GpuTexture>>,
     /// The loaded level's separate material and fixture-face animations.
     material_animations: LevelEmissionAnimations,
     /// Seconds of emission-animation time accumulated since the level load.
     animation_seconds: f32,
-    /// Invalidates centre samples when immutable lighting resources or switches change.
-    entity_lighting_revision: u64,
-    /// Only replacement of the level visibility buffers invalidates this
-    /// binding. Source switches still advance the receiver lighting revision.
+    /// Invalidates the binding on replacement of the level visibility buffers.
     static_visibility_revision: u64,
     /// The level's atmosphere (global fog plus any regional volumes), applied
     /// by every world draw from the shared group-3 uniform.
@@ -1084,9 +845,6 @@ pub struct WgpuRenderer {
     reflections_enabled: bool,
     /// The level's reflection routing and gates (neutral data).
     reflections: Reflections,
-    /// Packaged reflection captures for the installed world, when it came from
-    /// a compiled package.
-    packaged_probes: Option<crate::engine::package::world::ProbeCaptures>,
     /// The level's probe cubemaps and planar target.
     reflection_targets: ReflectionTargets,
     /// The world pipeline set both reflection captures run through: no
@@ -1094,20 +852,12 @@ pub struct WgpuRenderer {
     /// planar mirror both reverse winding), the reflection colour
     /// format.
     capture_pipeline: Option<WorldPipeline>,
-    /// Fixed HDR format and shader. Bindings and uniforms stay capture-local.
-    probe_prefilter_pipeline: OnceLock<wgpu::ComputePipeline>,
-    compiler_probe_only: bool,
     /// The mirror plane selected for the last rendered frame, if any.
     active_plane: Option<usize>,
     capture_weather_active: bool,
     /// The nearest probe cubemap selected for the last rendered frame, as an
     /// index into the level's probe list.
     active_probe: usize,
-    /// The top mip level of the resident probe chain, from the packaged
-    /// payload (0 while live captures carry level 0 only). Packed into the
-    /// environment uniform so the shader's roughness selection never samples a
-    /// level that does not exist.
-    probe_max_mip: u32,
     /// Capture passes submitted since the level loaded, for the neutral stats.
     reflection_passes: usize,
     /// Whether the CPU frustum test is applied to the world draw ranges.
@@ -1163,13 +913,8 @@ pub struct WgpuRenderer {
     door_objects: Vec<DoorDraw>,
     elevator_draws: crate::engine::render::common::elevators::Draws,
     electrical_panel_draws: crate::engine::render::common::electrical_panels::Draws,
-    /// Every switchable fixture's runtime bindings: the baked light it drives
-    /// and the material slot of its luminous face.
-    switchable_lights: Vec<SwitchableLight>,
-    prop_light_bindings: Vec<PropLightBinding>,
-    /// Share immutable prepared pages with the retained build; light switches
-    /// read only the page count and source identities, never mutate texels.
-    lightmap_cpu: Option<Arc<crate::engine::lighting::lightmap::LevelLightmaps>>,
+    /// Material controls use the same stable owner ordinals as live emitters.
+    switchable_lights: std::collections::BTreeMap<usize, SwitchableLight>,
     /// The id of the level currently resident. Installing a different
     /// level clears the neutral dynamic scene; a quality rebuild of the same
     /// level keeps it, so its objects survive a quality change.
@@ -1192,7 +937,6 @@ pub struct WgpuRenderer {
     pistol_gpu: Option<super::effects::WgpuBlood>,
     pistol_static_targets: Vec<crate::engine::render::common::blood::StaticPistolTarget>,
     blood_delta: f32,
-    blood_surfaces: Option<Arc<crate::engine::lighting::transport::TransportScene>>,
     /// The GPU side of the effect scene: buffers sized to the level budget and
     /// one uploaded sheet per distinct effect material. Dropped with the
     /// level.
@@ -1201,10 +945,8 @@ pub struct WgpuRenderer {
     effects_pipeline: Option<EffectsPipeline>,
     /// The effect billboard pipeline for the offscreen scene format.
     effects_scene_pipeline: Option<EffectsPipeline>,
-    /// The neutral character scene: every placed skinned prop, its animator
-    /// and its baked per-vertex albedo, plus the gameplay's runtime-spawned
-    /// actors. Rebuilt on level install and graphics changes; advanced by
-    /// `sync_characters`.
+    /// Placed and spawned skinned models, their animation state and geometry.
+    /// Pose updates refresh self-visibility and caster bounds.
     characters: CharacterScene,
     real_character_self_shadows: bool,
     /// The GPU side of the character scene: shared index buffers, one mutable
@@ -1217,24 +959,11 @@ pub struct WgpuRenderer {
     /// `sync_characters` rebuilds `world_characters` when this differs, so
     /// the change is visible on the frame it happens.
     character_runtime_generation: u64,
-    /// The level's CPU bake, kept for the dynamic objects' light probes. The
-    /// static path needs it only while building; a moving object samples it as
-    /// it moves.
-    dynamic_lighting: Option<crate::engine::lighting::LevelLighting>,
-    /// The prepared irradiance field moving objects and characters sample.
-    dynamic_field: Option<std::sync::Arc<crate::engine::lighting::probes::ProbeField>>,
     /// Exact prepared triangles and alpha for moving-source visibility; no solve.
-    dynamic_transport: Option<std::sync::Arc<crate::engine::lighting::transport::TransportScene>>,
-    visibility_materials: Option<crate::engine::materials::MaterialTable>,
+    world_surfaces: Option<std::sync::Arc<crate::engine::lighting::transport::TransportScene>>,
     static_visibility: super::lighting_visibility::StaticVisibility,
-    contact_shadows: [crate::engine::render::common::dynamic_lights::ContactShadowUniform; 8],
-    contact_shadow_count: usize,
-    contact_floors: crate::engine::lighting::contact_shadows::ContactFloorCache,
-    blacklights: crate::engine::lighting::ultraviolet::BlacklightSet,
     dynamic_visibility: crate::engine::render::common::dynamic_visibility::DynamicVisibility,
     dynamic_visibility_error: Option<String>,
-    #[cfg(feature = "visual-diagnostics")]
-    probe_visualization: Option<WgpuWorldGeometry>,
     /// The frame state of the last submitted `render_scene`, so the one-shot
     /// capture can re-encode the same view. `None` until a frame has been
     /// rendered, and after a level or size change that invalidated the state.
@@ -1253,9 +982,9 @@ struct RuntimeObject {
 /// Stages neutral membership edits for one synchronous runtime update.
 /// Intermediate debris can be retired before any frame sees it.
 #[derive(Clone, Copy)]
-enum RuntimeSpawnRotation {
+enum RuntimePlacement {
     Yaw(f32),
-    Pose([f32; 4]),
+    Pose { rotation: [f32; 4], occludes: bool },
 }
 
 pub(in crate::engine::render) struct RuntimeModelBatch<'a> {
@@ -1276,7 +1005,10 @@ impl RuntimeModelBatch<'_> {
             key,
             path,
             position,
-            RuntimeSpawnRotation::Pose(orientation),
+            RuntimePlacement::Pose {
+                rotation: orientation,
+                occludes: true,
+            },
             scale,
             false,
         );
@@ -1358,12 +1090,13 @@ impl WgpuRenderer {
         bootstrap.step("capabilities");
         let alpha_mode = surface::select_alpha_mode(&capabilities);
 
+        let required_limits = world_device_limits(&adapter.limits())?;
         let (device, queue) = startup::owner_wait(
             async {
                 adapter
                     .request_device(&wgpu::DeviceDescriptor {
                         label: Some("places-wgpu"),
-                        required_limits: world_device_limits(&adapter.limits()),
+                        required_limits,
                         required_features: gpu_timing::required_features(adapter.features()),
                         memory_hints: device_memory_hints(),
                         ..Default::default()
@@ -1431,69 +1164,6 @@ impl WgpuRenderer {
         Ok(())
     }
 
-    /// Builds a window-free renderer for the offline probe capture.
-    ///
-    /// The engine never calls this: the player always owns a surface. The
-    /// compiler uses it to install a prepared world and render its reflection
-    /// probes with the exact pipelines the player will use, so the packaged
-    /// cubemaps are the proven capture result rather than a second
-    /// implementation. There is no swapchain, so `present`, `render_scene` and
-    /// recovery are never called; installation, probe capture and read-back
-    /// only touch the device and queue.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when no native adapter or device is available.
-    pub fn new_headless(drawable_size: DrawableSize) -> Result<Self, String> {
-        let mut timer = crate::engine::perf::loading::StageTimer::new("renderer-offline-bootstrap");
-        let backend = surface::NATIVE_BACKEND;
-        let instance = surface::create_instance()?;
-        let adapter = pollster::block_on(surface::request_adapter(&instance, backend, None))?;
-        timer.step("instance-adapter-driver");
-        let adapter_info = adapter.get_info();
-        Self::check_native_backend(&adapter_info, backend)?;
-        logging::info(format_args!(
-            "[compiler-capture-device] adapter={:?} backend={:?} vendor={:#06x} device={:#06x}",
-            adapter_info.name, adapter_info.backend, adapter_info.vendor, adapter_info.device
-        ));
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("places-wgpu-compiler"),
-            required_limits: world_device_limits(&adapter.limits()),
-            required_features: gpu_timing::required_features(adapter.features()),
-            memory_hints: device_memory_hints(),
-            ..Default::default()
-        }))
-        .map_err(|error| {
-            format!(
-                "wgpu could not create a device on '{}' ({}): {error}.{}",
-                adapter_info.name,
-                surface::native_backend_label(),
-                surface::DRIVER_HELP
-            )
-        })?;
-        timer.step("device-driver");
-        let device_lost = Self::watch_device_loss(&device);
-        validate_drawable(drawable_size, device.limits().max_texture_dimension_2d)?;
-        // A synthetic presentation configuration: pipelines that name the
-        // surface format must exist, but no surface is ever configured or
-        // presented. Probe captures render to the fixed reflection format.
-        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-        Ok(Self::assemble(
-            instance,
-            None,
-            None,
-            adapter,
-            adapter_info,
-            device,
-            queue,
-            format,
-            wgpu::PresentMode::Fifo,
-            wgpu::CompositeAlphaMode::Opaque,
-            drawable_size,
-            device_lost,
-        ))
-    }
-
     /// Completes renderer construction from an initialized device.
     #[expect(clippy::too_many_arguments, reason = "one cohesive construction seam")] // one cohesive construction seam
     #[expect(clippy::too_many_lines, reason = "one cohesive construction seam")] // one cohesive construction seam
@@ -1530,7 +1200,6 @@ impl WgpuRenderer {
         let caustics = super::caustics::Caustics::empty(&device, &textures);
         let (probe_fallback, probe_fallback_view) = fallback_probe(&device);
         let (planar_fallback, planar_fallback_view) = fallback_planar(&device, &queue);
-        let lightmaps = LightmapAtlas::empty(&device, &queue);
 
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -1552,7 +1221,7 @@ impl WgpuRenderer {
             config.desired_maximum_frame_latency
         ));
         let gpu_timer = GpuTimer::new(&adapter, &device, &queue);
-        let static_visibility = super::lighting_visibility::StaticVisibility::new(&device, None);
+        let static_visibility = super::lighting_visibility::StaticVisibility::new(&device);
         let renderer = Self {
             window: None,
             surface,
@@ -1570,12 +1239,15 @@ impl WgpuRenderer {
             startup_pipelines: None,
             flashlight: None,
             remote_flashlight: None,
+            live: None,
+            lighting_programs: OnceLock::new(),
+            reflection_program: OnceLock::new(),
+            shadow_pipeline: None,
             flashlight_shadow: None,
             flashlight_pipeline: None,
             flashlight_characters: PosedVisibilityCache::default(),
             world: None,
             world_props: None,
-            static_light_bank: None,
             world_textures: None,
             world_materials: None,
             material_layout,
@@ -1604,9 +1276,7 @@ impl WgpuRenderer {
             striped_submissions: 0,
             publishing_world: false,
             map_gpu_charge: 0,
-            installed_lightmaps: LightmapQuality::default(),
-            lightmaps_resident: false,
-            lightmaps,
+            retiring_world_bytes: 0,
             decals: None,
             decal_pipeline: None,
             decal_reflection_pipeline: None,
@@ -1629,7 +1299,6 @@ impl WgpuRenderer {
             fixture_sheets: Vec::new(),
             material_animations: LevelEmissionAnimations::default(),
             animation_seconds: 0.0,
-            entity_lighting_revision: 0,
             static_visibility_revision: 0,
             fog: LevelFog::global_only(),
             bloom_requested: true,
@@ -1641,14 +1310,10 @@ impl WgpuRenderer {
             reflections_enabled: true,
             reflections: Reflections::default(),
             reflection_targets: ReflectionTargets::default(),
-            packaged_probes: None,
             capture_pipeline: None,
-            probe_prefilter_pipeline: OnceLock::new(),
-            compiler_probe_only: false,
             active_plane: None,
             capture_weather_active: false,
             active_probe: 0,
-            probe_max_mip: 0,
             reflection_passes: 0,
             culling: true,
             quality: QualityLevel::default(),
@@ -1682,7 +1347,6 @@ impl WgpuRenderer {
             pistol_gpu: None,
             pistol_static_targets: Vec::new(),
             blood_delta: 0.0,
-            blood_surfaces: None,
             world_effects: None,
             effects_pipeline: None,
             effects_scene_pipeline: None,
@@ -1691,9 +1355,7 @@ impl WgpuRenderer {
             elevator_draws: crate::engine::render::common::elevators::Draws::default(),
             electrical_panel_draws:
                 crate::engine::render::common::electrical_panels::Draws::default(),
-            switchable_lights: Vec::new(),
-            prop_light_bindings: Vec::new(),
-            lightmap_cpu: None,
+            switchable_lights: std::collections::BTreeMap::new(),
             level_id: None,
             installed_level: None,
             world_dynamic: None,
@@ -1703,21 +1365,11 @@ impl WgpuRenderer {
             character_skin_pipeline: None,
             character_pipeline_job: None,
             character_runtime_generation: 0,
-            dynamic_lighting: None,
-            dynamic_field: None,
-            dynamic_transport: None,
-            visibility_materials: None,
+            world_surfaces: None,
             static_visibility,
-            contact_shadows:
-                [crate::engine::render::common::dynamic_lights::ContactShadowUniform::ZERO; 8],
-            contact_shadow_count: 0,
-            contact_floors: crate::engine::lighting::contact_shadows::ContactFloorCache::default(),
-            blacklights: crate::engine::lighting::ultraviolet::BlacklightSet::default(),
             dynamic_visibility:
                 crate::engine::render::common::dynamic_visibility::DynamicVisibility::new(),
             dynamic_visibility_error: None,
-            #[cfg(feature = "visual-diagnostics")]
-            probe_visualization: None,
             last_frame: None,
             adapter_info,
         };
@@ -1744,7 +1396,7 @@ impl WgpuRenderer {
     ///
     /// The callback only records the reason; the main thread reports it once
     /// and stops issuing GPU work.
-    fn watch_device_loss(device: &wgpu::Device) -> Arc<OnceLock<String>> {
+    pub(super) fn watch_device_loss(device: &wgpu::Device) -> Arc<OnceLock<String>> {
         let slot = Arc::new(OnceLock::new());
         let writer = Arc::clone(&slot);
         device.set_device_lost_callback(move |reason, message| {
@@ -1947,43 +1599,15 @@ impl WgpuRenderer {
         self.blood.set_enabled(enabled);
         if !enabled {
             self.blood_gpu = None;
-            self.blood_surfaces = None;
         }
     }
     pub fn clear_blood(&mut self) {
         self.blood.clear();
         self.blood_gpu = None;
         self.pistol_gpu = None;
-        self.blood_surfaces = None;
     }
     pub fn emit_blood(&mut self, request: crate::engine::render::common::blood::BloodEmission) {
         self.blood.emit(request);
-        if self.blood.has_pending() {
-            self.ensure_impact_surfaces();
-        }
-    }
-    fn ensure_impact_surfaces(&mut self) {
-        if self.blood_surfaces.is_none() {
-            if let (Some(level), Some(build), Some(materials)) = (
-                &self.installed_level,
-                &self.retained_build,
-                &self.visibility_materials,
-            ) {
-                self.blood_surfaces =
-                    crate::engine::render::common::light_transport::build_surface_scene(
-                        level,
-                        &build.mesh,
-                        &build.batches,
-                        materials,
-                    );
-            }
-            if self.blood_surfaces.is_none() {
-                logging::warn_once(
-                    "impact-surfaces",
-                    "Static impact surface index unavailable within the triangle budget",
-                );
-            }
-        }
     }
     pub fn pistol_impact(
         &mut self,
@@ -1992,7 +1616,7 @@ impl WgpuRenderer {
         ignored: &str,
         fallback_segment: impl FnOnce() -> glam::Vec3,
     ) -> Option<crate::engine::render::ShotImpact> {
-        let world = self.dynamic_transport.as_deref();
+        let world = self.world_surfaces.as_deref();
         let ray = world.map_or_else(fallback_segment, |_| segment);
         let mut impact = self.blood.pistol_impact(
             crate::engine::render::common::blood::SurfaceFrame {
@@ -2019,7 +1643,7 @@ impl WgpuRenderer {
         )
     }
     #[must_use]
-    pub fn pistol_mark_count(&self) -> usize {
+    pub const fn pistol_mark_count(&self) -> usize {
         self.blood.pistol_mark_count()
     }
     #[must_use]
@@ -2076,10 +1700,7 @@ impl WgpuRenderer {
 
     /// Advances the dynamic scene and the emission-animation clock.
     ///
-    /// The neutral scene updates transforms and refreshes environmental
-    /// lighting each frame; the GPU side then writes each object's new model
-    /// matrix and light scale into its environment uniform. A still scene
-    /// writes nothing.
+    /// Publish each current transform to gameplay visibility and GPU scene data.
     pub fn update_dynamic(&mut self, delta_seconds: f32) -> DynamicUpdate {
         if self.check_device_lost() {
             return DynamicUpdate::default();
@@ -2088,8 +1709,7 @@ impl WgpuRenderer {
         if delta_seconds.is_finite() && delta_seconds > 0.0 {
             self.animation_seconds += delta_seconds;
         }
-        // Floats ride an absolute clock before the spin/probe pass, so a
-        // moved float's probe is sampled at this frame's surface pose.
+        // Floats follow the same absolute clock as the water surface.
         let _update_stats = self.dynamic.update_floats(self.animation_seconds);
         self.water_interactions.advance(
             self.animation_seconds,
@@ -2103,97 +1723,40 @@ impl WgpuRenderer {
         let _update_stats_2 = self.effects.update(self.animation_seconds);
         self.blood_delta = delta_seconds;
         let lighting_started = cpu_trace_start(self.animation_seconds);
-        let update = self.refresh_dynamic_lighting(delta_seconds);
-        cpu_trace_finish("dynamic_receivers", lighting_started);
-        let caustics_started = cpu_trace_start(self.animation_seconds);
-        if self.dynamic_transport.is_none() && self.caustics.has_active_sources() {
-            match self.dynamic_visibility.sync(&self.dynamic) {
-                Ok(_) => self.dynamic_visibility_error = None,
-                Err(error) => self.dynamic_visibility_error = Some(error),
-            }
-        }
-        if self.dynamic_visibility_error.is_none() {
-            self.caustics
-                .refresh_dynamic_visibility(&self.queue, &self.dynamic_visibility);
-        }
-        cpu_trace_finish("caustics_visibility", caustics_started);
+        let update = self.sync_dynamic_visibility(delta_seconds);
         self.caustics.update(
             &self.queue,
             self.animation_seconds,
-            self.flashlight.is_some(),
+            self.flashlight.is_some()
+                || self.remote_flashlight.is_some()
+                || self
+                    .live
+                    .as_ref()
+                    .is_some_and(super::lighting::Lighting::water_lit),
         );
         cpu_trace_finish("dynamic_lighting", lighting_started);
         let upload_started = cpu_trace_start(self.animation_seconds);
-        let environment = self.entity_environment();
+        let environment = self.level_environment();
         if let Some(dynamic) = self.world_dynamic.as_mut() {
-            let receiver_gain = self
-                .material_animations
-                .receiver_pilot
-                .map(|(slot, curve)| {
-                    (
-                        slot,
-                        curve.factor(receiver_pilot_animation_time(self.animation_seconds)),
-                    )
-                });
-            dynamic.sync_with_blacklight(
-                &self.queue,
-                &self.dynamic,
-                &environment,
-                receiver_gain,
-                self.dynamic_transport.as_deref().map(|scene| {
-                    crate::engine::lighting::ultraviolet::BlacklightVisibility {
-                        sources: &self.blacklights,
-                        scene,
-                        dynamic: self
-                            .dynamic_visibility_error
-                            .is_none()
-                            .then_some(&self.dynamic_visibility),
-                    }
-                }),
-                self.dynamic_visibility_error
-                    .is_none()
-                    .then_some((&self.caustics, &self.dynamic_visibility)),
-            );
-        }
-        #[cfg(feature = "visual-diagnostics")]
-        if self.visual_diagnostic == super::diagnostics::VisualDiagnosticMode::ProbeNeighborhood {
-            self.refresh_probe_visualization();
+            dynamic.sync_geometry(&self.queue, &self.dynamic, &environment);
         }
         cpu_trace_finish("dynamic_upload", upload_started);
         update
     }
 
-    fn refresh_dynamic_lighting(&mut self, delta_seconds: f32) -> DynamicUpdate {
-        let visibility = self
-            .dynamic_transport
-            .as_ref()
-            .map(|_| &mut self.dynamic_visibility);
-        match self.dynamic.update_with_visibility_and_lighting_revision(
-            delta_seconds,
-            self.dynamic_lighting.as_ref(),
-            self.dynamic_field.as_deref(),
-            self.dynamic_transport.as_deref(),
-            visibility,
-            self.entity_lighting_revision,
-        ) {
-            Ok(update) => {
-                self.dynamic_visibility_error = None;
-                update
-            }
+    fn sync_dynamic_visibility(&mut self, delta_seconds: f32) -> DynamicUpdate {
+        let update = self.dynamic.update(delta_seconds);
+        match self.dynamic_visibility.sync(&self.dynamic) {
+            Ok(_) => self.dynamic_visibility_error = None,
             Err(error) => {
                 logging::warn_once(
                     "movable-visibility",
-                    format!("[entity-lighting] movable visibility unavailable: {error}"),
+                    format!("[visibility] movable geometry unavailable: {error}"),
                 );
                 self.dynamic_visibility_error = Some(error);
-                self.dynamic.update_with_field_and_scene(
-                    0.0,
-                    self.dynamic_lighting.as_ref(),
-                    self.dynamic_field.as_deref(),
-                    self.dynamic_transport.as_deref(),
-                )
             }
         }
+        update
     }
 
     /// Invalid values are refused without replacing a valid current beam.
@@ -2220,7 +1783,7 @@ impl WgpuRenderer {
         true
     }
 
-    /// Updates focused-water radiance without rebuilding static lighting.
+    /// Updates focused-water radiance independently of diffuse power.
     pub fn set_caustics_source(
         &mut self,
         id: &str,
@@ -2228,8 +1791,9 @@ impl WgpuRenderer {
         intensity: Option<f32>,
         color: Option<[f32; 3]>,
     ) -> bool {
-        self.caustics
-            .set_source(id, on, intensity, color, &self.queue)
+        self.live
+            .as_mut()
+            .is_some_and(|live| live.set_focus(id, on, intensity, color))
     }
 
     /// Updates the installed water's independent colour and motion controls.
@@ -2247,31 +1811,7 @@ impl WgpuRenderer {
     /// Current source and receiver state for explicit developer captures.
     #[must_use]
     pub fn caustics_diagnostics(&self) -> serde_json::Value {
-        let mut result = self.caustics.diagnostics();
-        let receivers: Vec<_> = self
-            .dynamic
-            .objects()
-            .iter()
-            .enumerate()
-            .filter_map(|(slot, object)| {
-                let receiver = &self
-                    .world_dynamic
-                    .as_ref()?
-                    .diagnostic_uniform(slot)?
-                    .caustics_receiver;
-                Some(serde_json::json!({
-                    "id": format!("{:?}", object.id()),
-                    "model": object.mesh().model_path,
-                    "bounds_min": receiver.bounds_min,
-                    "bounds_extent": receiver.bounds_extent,
-                    "radiance": receiver.radiance,
-                }))
-            })
-            .collect();
-        if let Some(object) = result.as_object_mut() {
-            drop(object.insert("dynamic_receivers".into(), serde_json::json!(receivers)));
-        }
-        result
+        self.caustics.diagnostics()
     }
 
     #[must_use]
@@ -2321,6 +1861,7 @@ impl WgpuRenderer {
                         .characters()
                         .iter()
                         .chain(characters.runtime_characters())
+                        .filter(|character| character.casts_flashlight_shadow())
                         .map(|character| (character.blood_identity(), character)),
                     |character| PosedBlocker {
                         asset: std::ptr::from_ref(character.asset().as_ref()).addr(),
@@ -2329,7 +1870,7 @@ impl WgpuRenderer {
                         revision: character.animator().revision(),
                         bounds: character.world_bounds(),
                         model: character.transform(),
-                        textures: &character.asset().model.textures,
+                        appearance: character.albedo_revision(),
                     },
                 )
             });
@@ -2345,11 +1886,91 @@ impl WgpuRenderer {
         });
     }
 
+    fn prepare_shadows(&mut self, frame: &super::world::WorldFrame) -> bool {
+        let Some(live) = self.live.as_mut() else {
+            return false;
+        };
+        if !live.prepare(
+            &self.queue,
+            frame,
+            &self.dynamic_visibility,
+            &self.characters,
+            self.world_characters.as_ref(),
+        ) {
+            return false;
+        }
+        if self.shadow_pipeline.is_none() {
+            self.shadow_pipeline = Some(
+                self.flashlight_pipeline
+                    .as_ref()
+                    .or_else(|| {
+                        self.flashlight_shadow
+                            .as_ref()
+                            .map(|shadow| &shadow.pipeline)
+                    })
+                    .map_or_else(
+                        || {
+                            WorldPipeline::shadow(
+                                &self.device,
+                                self.textures.layout(),
+                                &self.material_layout,
+                                &self.environment_layout,
+                            )
+                        },
+                        |pipeline| pipeline.fork(&self.device),
+                    ),
+            );
+        }
+        true
+    }
+
+    fn encode_shadows(&self, encoder: &mut wgpu::CommandEncoder, frame: &super::world::WorldFrame) {
+        let (
+            Some(live),
+            Some(pipeline),
+            Some(geometry),
+            Some(textures),
+            Some(materials),
+            Some(environment),
+        ) = (
+            self.live.as_ref(),
+            self.shadow_pipeline.as_ref(),
+            self.world.as_ref(),
+            self.world_textures.as_ref(),
+            self.world_materials.as_ref(),
+            self.environment.as_ref(),
+        )
+        else {
+            return;
+        };
+        let inputs = super::world::WorldEncodeInputs {
+            handheld: false,
+            refraction: false,
+            geometry,
+            textures,
+            materials,
+            environment: environment.bind_group(),
+            props: self.world_props.as_ref(),
+            dynamic: self.world_dynamic.as_ref(),
+            characters: self.world_characters.as_ref(),
+            capture_plane: None,
+            filtering: self.filtering,
+            frame,
+            cull: true,
+        };
+        let _draws = live
+            .atlas
+            .encode(encoder, &self.gpu_timer, pipeline, inputs);
+        if let Some(next) = live.next_atlas() {
+            let _prefill_draws = next.encode(encoder, &self.gpu_timer, pipeline, inputs);
+        }
+    }
+
     fn prepare_flashlight_shadow(&mut self) {
         let Some(light) = self.flashlight else {
             return;
         };
-        let edge = super::flashlight::shadow_edge(self.quality, self.drawable_size.height);
+        let edge = super::flashlight::shadow_edge(self.lighting_quality, self.drawable_size.height);
         if self.flashlight_shadow.is_none() {
             let pipeline = self.flashlight_pipeline.take().unwrap_or_else(|| {
                 WorldPipeline::shadow(
@@ -2371,9 +1992,10 @@ impl WgpuRenderer {
         };
         shadow.ensure_edge(&self.device, edge);
         shadow.frame = super::flashlight::flashlight_frame(light);
-        shadow
-            .pipeline
-            .upload_camera(&self.queue, shadow.frame.view_projection, shadow.frame.eye);
+        shadow.pipeline.upload_camera(
+            &self.queue,
+            super::world::CameraUniform::new(shadow.frame.view_projection, shadow.frame.eye),
+        );
     }
 
     fn bind_lighting_visibility(&mut self) {
@@ -2443,11 +2065,12 @@ impl WgpuRenderer {
         let totals = shadow.pipeline.encode(
             &mut pass,
             super::world::WorldEncodeInputs {
+                handheld: true,
                 refraction: false,
                 geometry: world,
                 textures,
                 materials,
-                environment: environment.bind_group_for_probe(self.active_probe),
+                environment: environment.bind_group(),
                 props: self.world_props.as_ref(),
                 dynamic: self.world_dynamic.as_ref(),
                 characters: self.world_characters.as_ref(),
@@ -2551,7 +2174,7 @@ impl WgpuRenderer {
             key,
             model,
             position,
-            RuntimeSpawnRotation::Yaw(yaw_degrees),
+            RuntimePlacement::Yaw(yaw_degrees),
             scale,
             true,
         )
@@ -2562,7 +2185,7 @@ impl WgpuRenderer {
         key: u64,
         model: &str,
         position: [f32; 3],
-        rotation: RuntimeSpawnRotation,
+        rotation: RuntimePlacement,
         scale: f32,
         upload: bool,
     ) -> bool {
@@ -2586,11 +2209,14 @@ impl WgpuRenderer {
             }
         };
         let replacing = self.runtime_objects.get(&key).map(|current| current.id);
-        let (yaw, pose) = match rotation {
-            RuntimeSpawnRotation::Yaw(yaw) => (yaw, None),
-            RuntimeSpawnRotation::Pose(pose) => (0.0, Some(pose)),
+        let (yaw, pose, occludes) = match rotation {
+            RuntimePlacement::Yaw(yaw) => (yaw, None, true),
+            RuntimePlacement::Pose {
+                rotation: pose,
+                occludes,
+            } => (0.0, Some(pose), occludes),
         };
-        let Some(candidate) = self
+        let Some(mut candidate) = self
             .dynamic
             .prepare_model_spawn(&asset, replacing, position, yaw, pose, scale)
         else {
@@ -2640,6 +2266,7 @@ impl WgpuRenderer {
         // through batched calls and the upload fence so another request can't
         // spend the admitted destination bytes before the GPU sees them.
         self.reserve_runtime_geometry(plan);
+        candidate.occludes = occludes;
         let id = self.dynamic.commit_model_spawn(candidate, replacing);
         let slot = self.dynamic.len().saturating_sub(1);
         let _previous_value = self.runtime_objects.insert(key, RuntimeObject { id, slot });
@@ -2688,7 +2315,10 @@ impl WgpuRenderer {
             key,
             &prop.model,
             position,
-            RuntimeSpawnRotation::Pose(prop.orientation().to_array()),
+            RuntimePlacement::Pose {
+                rotation: prop.orientation().to_array(),
+                occludes: prop.occludes,
+            },
             prop.scale,
             true,
         )
@@ -2709,7 +2339,10 @@ impl WgpuRenderer {
                     *key,
                     &prop.model,
                     *position,
-                    RuntimeSpawnRotation::Pose(prop.orientation().to_array()),
+                    RuntimePlacement::Pose {
+                        rotation: prop.orientation().to_array(),
+                        occludes: prop.occludes,
+                    },
                     prop.scale,
                     false,
                 ) {
@@ -2890,9 +2523,6 @@ impl WgpuRenderer {
                 "visibility": self.dynamic_visibility.stats(),
                 "visibility_revision": self.dynamic_visibility.revision(),
                 "visibility_error": self.dynamic_visibility_error,
-            "switchable_indirect_sources": self.dynamic_field.as_ref().map(|field| {
-                field.switchable_indirect.iter().map(|plane| plane.light_index).collect::<Vec<_>>()
-            }),
                 "models_loaded": assets.models_loaded,
                 "models_failed": assets.models_failed,
                 "texture_bytes": assets.texture_bytes,
@@ -2956,35 +2586,29 @@ impl WgpuRenderer {
         self.drop_dynamic_geometry();
         self.runtime_dynamic_dirty = false;
         self.release_runtime_item_sheets = false;
+        self.retiring_world_bytes = self
+            .retiring_world_bytes
+            .saturating_add(self.map_gpu_charge)
+            .saturating_add(self.light_bytes());
         self.map_gpu_charge = 0;
         self.world = None;
         self.world_props = None;
         self.world_textures = None;
         self.world_materials = None;
-        self.static_light_bank = None;
         self.decals = None;
         self.sky = None;
         self.environment = None;
         self.retained_build = None;
         self.pistol_static_targets.clear();
-        self.lightmap_cpu = None;
-        self.packaged_probes = None;
         self.water_interactions = super::water::Interactions::default();
         self.reset_refraction();
         self.installed_level = None;
         self.level_id = None;
-        self.dynamic_lighting = None;
-        self.dynamic_field = None;
-        self.dynamic_transport = None;
+        self.live = None;
+        self.world_surfaces = None;
         self.clear_blood();
-        self.visibility_materials = None;
-        self.contact_shadow_count = 0;
-        self.contact_floors =
-            crate::engine::lighting::contact_shadows::ContactFloorCache::default();
-        self.static_visibility =
-            super::lighting_visibility::StaticVisibility::new(&self.device, None);
+        self.static_visibility = super::lighting_visibility::StaticVisibility::new(&self.device);
         self.static_visibility_revision = self.static_visibility_revision.wrapping_add(1);
-        self.entity_lighting_revision = self.entity_lighting_revision.wrapping_add(1);
         self.world_dynamic = None;
         self.world_characters = None;
         self.world_effects = None;
@@ -3000,35 +2624,28 @@ impl WgpuRenderer {
         self.door_sources.clear();
         self.door_objects.clear();
         self.switchable_lights.clear();
-        self.prop_light_bindings.clear();
         self.fixture_sheets.clear();
         self.material_animations = LevelEmissionAnimations::default();
         self.flashlight = None;
         self.remote_flashlight = None;
         self.flashlight_characters.clear();
-        self.blacklights = crate::engine::lighting::ultraviolet::BlacklightSet::default();
         self.textures.release_profile_textures();
         self.textures.finish_install_plan();
         self.release_unloaded_frame_bindings();
-        self.lightmaps = LightmapAtlas::empty(&self.device, &self.queue);
-        self.lightmaps_resident = false;
         self.retire_planar();
         self.reflection_targets = ReflectionTargets::default();
         self.reflections.routing =
             crate::engine::render::common::reflections::ReflectionRouting::default();
         self.active_plane = None;
         self.active_probe = 0;
-        self.probe_max_mip = 0;
         self.reflection_passes = 0;
         self.animation_seconds = 0.0;
-        self.entity_lighting_revision = self.entity_lighting_revision.wrapping_add(1);
         self.level_stats = LevelBuildStats::default();
         self.render_stats = RenderStats::default();
         self.fog = LevelFog::global_only();
         self.fence_upload();
         #[cfg(feature = "visual-diagnostics")]
         {
-            self.probe_visualization = None;
             self.trace_gpu_resources("unload");
         }
     }
@@ -3113,37 +2730,13 @@ impl WgpuRenderer {
             if !hinge.iter().all(|value| value.is_finite()) {
                 continue;
             }
-            let Some((leaf_low, leaf_high)) = models.leaf.bounds() else {
+            if models.leaf.bounds().is_none() || models.frame.bounds().is_none() {
                 continue;
-            };
-            let Some((frame_low, frame_high)) = models.frame.bounds() else {
-                continue;
-            };
-            let half = (def.thickness * 0.5).max(0.0);
-            let leaf_bounds = crate::engine::spatial::Aabb {
-                min: [leaf_low[0], leaf_low[1], (-half - 0.001).max(leaf_low[2])],
-                max: [leaf_high[0], leaf_high[1], (half + 0.001).min(leaf_high[2])],
-            };
-            let (near, far) = frame.span();
-            let air_low = near.min(far) - 0.03;
-            let air_high = near.max(far) + 0.03;
-            let leaf_anchor_bounds = crate::engine::render::common::doors::leaf_anchor_bounds(
-                def,
-                leaf_bounds,
-                air_low,
-                air_high,
-            );
-            let frame_anchor_bounds = crate::engine::spatial::Aabb {
-                min: [frame_low[0], frame_low[1], air_low],
-                max: [frame_high[0], frame_high[1], air_high],
-            };
+            }
             sources.push((
                 DoorPlacement {
                     hinge,
                     yaw_degrees: def.rotation_degrees,
-                    leaf_bounds,
-                    leaf_anchor_bounds,
-                    frame_anchor_bounds,
                 },
                 models,
             ));
@@ -3200,10 +2793,6 @@ impl WgpuRenderer {
                 .and_then(|mesh| {
                     scene.spawn_registered(mesh, placement.hinge, orientation, 0.0, 1.0)
                 });
-            if let Some(frame_id) = frame {
-                let _anchors =
-                    scene.set_lighting_anchor_bounds(frame_id, Some(placement.frame_anchor_bounds));
-            }
             let leaf = scene
                 .register_model(
                     &leaf_key,
@@ -3214,12 +2803,6 @@ impl WgpuRenderer {
                 .and_then(|mesh| {
                     scene.spawn_registered(mesh, placement.hinge, orientation, 0.0, 1.0)
                 });
-            if let Some(leaf_id) = leaf {
-                let _bounds =
-                    scene.set_lighting_receiver(leaf_id, None, Some(placement.leaf_bounds));
-                let _anchors =
-                    scene.set_lighting_anchor_bounds(leaf_id, Some(placement.leaf_anchor_bounds));
-            }
             door_objects.push(DoorDraw {
                 frame,
                 leaf,
@@ -3265,9 +2848,8 @@ impl WgpuRenderer {
     pub fn sync_elevators(&mut self, elevators: &[crate::engine::elevator::Elevator]) {
         let spawned = self.elevator_draws.sync(&mut self.dynamic, elevators);
         if !elevators.is_empty() && (spawned || self.world_dynamic.is_none()) {
-            // Publish actual receiver samples before the first upload, avoiding
-            // a one-frame ambient flash on new/arriving closed doors.
-            let _update = self.refresh_dynamic_lighting(0.0);
+            // Publish cabin geometry and occlusion together on arrival.
+            let _update = self.sync_dynamic_visibility(0.0);
             self.upload_dynamic();
         }
     }
@@ -3278,7 +2860,7 @@ impl WgpuRenderer {
             .electrical_panel_draws
             .sync(&mut self.dynamic, &mut self.prop_assets, panels)
         {
-            let _update = self.refresh_dynamic_lighting(0.0);
+            let _update = self.sync_dynamic_visibility(0.0);
             self.upload_dynamic();
         }
     }
@@ -3289,79 +2871,55 @@ impl WgpuRenderer {
         (self.door_sources.len(), self.door_objects.len())
     }
 
-    /// Records every switchable fixture's runtime bindings for this install.
-    ///
-    /// The face slot comes from the uploaded draw set and materials: a
-    /// switchable fixture owns its own `Light` draw (its private material
-    /// index), so the material entry that draw uses is exactly the uniform the
-    /// on/off write targets.
+    /// Bind a face to its own light, whether it is a fitted sheet or a model.
+    /// Texture reuse never implies shared radiance. A disabled, fixed fixture
+    /// can still glow independently while a switch gates both outputs.
     fn prepare_switchable_lights(&mut self, level: &crate::engine::level::LevelDef) {
         self.switchable_lights.clear();
-        self.prop_light_bindings.clear();
-        let Some(lighting) = self.dynamic_lighting.as_ref() else {
-            return;
-        };
-        let animations =
-            Self::resolve_animations(level, &crate::engine::materials::MaterialTable::default());
-        for (fixture_index, fixture) in level.ceiling_lights.iter().enumerate() {
+        let mut slots = vec![None; level.ceiling_lights.len()];
+        if let (Some(world), Some(materials)) = (&self.world, &self.world_materials) {
+            for (draw_index, draw) in world.draws().iter().enumerate() {
+                if draw.kind == SurfaceKind::Light
+                    && let Ok(index) = usize::try_from(draw.material)
+                    && let Some(slot) = slots.get_mut(index)
+                {
+                    *slot = materials.slot_for_draw(draw_index);
+                }
+            }
+        }
+        for (index, (fixture, material_slot)) in level.ceiling_lights.iter().zip(slots).enumerate()
+        {
             let kind = crate::engine::lighting::fixture_profile(&fixture.fixture).kind;
-            let face_material =
-                crate::engine::level::fixture_face_material_index(fixture_index, true, kind);
-            let animation = usize::try_from(face_material)
-                .ok()
-                .and_then(|slot| animations.fixtures.get(slot))
-                .copied()
-                .flatten();
+            let switched =
+                fixture.switchable || kind == crate::engine::lighting::FixtureKind::BlacklightTube;
+            let face_on = !switched || fixture.enabled;
+            let color = fixture.face_radiance();
             if let Some(props) = self.world_props.as_mut() {
-                props.configure_light_control(
-                    &self.queue,
-                    u32::try_from(fixture_index).unwrap_or(u32::MAX),
-                    if fixture.switchable
-                        || kind == crate::engine::lighting::FixtureKind::BlacklightTube
-                    {
-                        fixture.enabled
-                    } else {
-                        true
-                    },
-                    1.0,
-                    animation,
-                );
+                let owner = crate::engine::level::fixture_face_material_index(index);
+                let animation = self
+                    .material_animations
+                    .fixtures
+                    .get(index)
+                    .copied()
+                    .flatten();
+                props.set_face_radiance(&self.queue, owner, color);
+                props.configure_light_control(&self.queue, owner, face_on, 1.0, animation);
             }
-            if !fixture.switchable && kind != crate::engine::lighting::FixtureKind::BlacklightTube {
-                continue;
-            }
-            let Some(light_index) = lighting.fixture_light_index(fixture_index) else {
-                continue;
-            };
-            let material_slot = self
-                .world
-                .as_ref()
-                .zip(self.world_materials.as_ref())
-                .and_then(|(world, materials)| {
-                    world
-                        .draws()
-                        .iter()
-                        .position(|draw| {
-                            draw.kind == SurfaceKind::Light && draw.material == face_material
-                        })
-                        .and_then(|draw| materials.slot_for_draw(draw))
-                });
             if let Some(slot) = material_slot
                 && let Some(materials) = self.world_materials.as_mut()
             {
-                let _changed = materials.set_emission_scale(
-                    &self.queue,
-                    slot,
-                    if fixture.enabled { 1.0 } else { 0.0 },
+                materials.set_face_radiance(&self.queue, slot, color);
+                let _changed = materials.set_emission_scale(&self.queue, slot, f32::from(face_on));
+            }
+            if switched {
+                let _previous = self.switchable_lights.insert(
+                    index,
+                    SwitchableLight {
+                        enabled: fixture.enabled,
+                        material_slot,
+                    },
                 );
             }
-            self.switchable_lights.push(SwitchableLight {
-                fixture_index,
-                light_index,
-                material_slot,
-                hold_in_static: fixture.hold_in_static,
-                baked_enabled: fixture.enabled,
-            });
         }
         for (index, prop) in level.props.iter().enumerate() {
             let Some(control) = prop.light_control() else {
@@ -3378,125 +2936,50 @@ impl WgpuRenderer {
                 );
             }
             if control.switchable {
-                self.prop_light_bindings.push(PropLightBinding {
+                let _previous = self.switchable_lights.insert(
                     controller,
-                    sources: crate::engine::lighting::switchable::prop_source_members(
-                        lighting, index, prop,
-                    )
-                    .collect(),
-                    baked_enabled: control.enabled,
-                });
+                    SwitchableLight {
+                        enabled: control.enabled,
+                        material_slot: None,
+                    },
+                );
             }
         }
     }
 
-    /// Applies the frame's fixture switches: illumination and face emission.
-    ///
-    /// A switchable fixture's illumination is a prepared layer group, so
-    /// toggling it only rewrites the environment uniform's enabled mask: the
-    /// shader adds exactly the pairs of the groups that are on. Its luminous
-    /// face is scaled by the same state, so a light that is off does not keep
-    /// glowing. Both writes are bounded by one material uniform and one
-    /// environment uniform, and an empty list costs nothing.
+    /// Change only the controlled emitters and their visible faces.
     pub fn apply_light_toggles(&mut self, toggles: &[(usize, bool)]) {
         if toggles.is_empty() || self.check_device_lost() {
             return;
         }
-        self.select_static_light_state(toggles);
         let mut changed = false;
-        for (controller, requested) in toggles {
-            if let Some(binding) = self
-                .switchable_lights
-                .iter()
-                .find(|binding| binding.fixture_index == *controller)
-                .copied()
+        for &(controller, enabled) in toggles {
+            let Some(binding) = self.switchable_lights.get_mut(&controller) else {
+                continue;
+            };
+            if binding.enabled == enabled {
+                continue;
+            }
+            binding.enabled = enabled;
+            changed = true;
+            if let Some(slot) = binding.material_slot
+                && let Some(materials) = self.world_materials.as_mut()
             {
-                let enabled = binding.enabled_for_mode(*requested, self.lightmaps.is_resident());
-                if let Some(slot) = binding.material_slot
-                    && let Some(materials) = self.world_materials.as_mut()
-                {
-                    let _changed = materials.set_emission_scale(
-                        &self.queue,
-                        slot,
-                        if enabled { 1.0 } else { 0.0 },
-                    );
-                }
-                if let Some(props) = self.world_props.as_mut() {
-                    props.set_light_enabled(
-                        &self.queue,
-                        u32::try_from(*controller).unwrap_or(u32::MAX),
-                        enabled,
-                    );
-                }
-                if let Some(lighting) = self.dynamic_lighting.as_mut() {
-                    for source in lighting.fixture_light_indices(binding.fixture_index) {
-                        changed |= lighting.set_light_enabled(source, enabled);
-                    }
-                }
-            } else if let Some(binding) = self
-                .prop_light_bindings
-                .iter()
-                .find(|binding| binding.controller == *controller)
+                let _updated = materials.set_emission_scale(&self.queue, slot, f32::from(enabled));
+            }
+            if let Some(props) = self.world_props.as_mut()
+                && let Ok(owner) = u32::try_from(controller)
             {
-                // Static stores one immutable vertex-lit state. Hold both the
-                // face and live source to that same state; Full selects layers.
-                let enabled = if self.lightmaps.is_resident() {
-                    *requested
-                } else {
-                    binding.baked_enabled
-                };
-                if let Some(props) = self.world_props.as_mut() {
-                    props.set_light_enabled(
-                        &self.queue,
-                        u32::try_from(*controller).unwrap_or(u32::MAX),
-                        enabled,
-                    );
-                }
-                if let Some(lighting) = self.dynamic_lighting.as_mut() {
-                    for source in &binding.sources {
-                        changed |= lighting.set_light_enabled(*source, enabled);
-                    }
-                }
+                props.set_light_enabled(&self.queue, owner, enabled);
             }
         }
         if changed {
-            if let Some(lighting) = self.dynamic_lighting.as_ref() {
-                self.caustics.refresh_sources(&self.queue, lighting);
+            if let Some(live) = &mut self.live {
+                live.apply_toggles(toggles.iter().filter_map(|&(owner, _)| {
+                    Some((owner, self.switchable_lights.get(&owner)?.enabled))
+                }));
             }
-            let previous_revision = self.entity_lighting_revision;
-            self.entity_lighting_revision = self.entity_lighting_revision.wrapping_add(1);
-            self.dynamic.retain_static_visibility_on_source_change(
-                previous_revision,
-                self.entity_lighting_revision,
-            );
-            self.characters.retain_static_visibility_on_source_change(
-                previous_revision,
-                self.entity_lighting_revision,
-            );
-            // Water samples the static probe radiance while its normals animate.
-            // A switched source invalidates that radiance just as it invalidates
-            // the incident atlas mask. Reuse the existing bounded two-probe
-            // capture, once per actual source change, only in wet scenes.
-            let refresh_water_probes =
-                self.water_interactions.has_water() && !self.reflection_targets.probes().is_empty();
-            if refresh_water_probes {
-                // Live captures have only a base level; never sample the stale
-                // prefiltered package mips after replacing their radiance.
-                self.probe_max_mip = 0;
-            }
-            let uniform = self.level_environment();
-            if let Some(environment) = self.environment.as_mut() {
-                let _update_stats = environment.update(&self.queue, &uniform);
-            }
-            if refresh_water_probes {
-                // Probes represent the static scene. Live subjects bind these
-                // same targets for sampling and cannot be bound during a bake.
-                let dynamic = self.world_dynamic.take();
-                let characters = self.world_characters.take();
-                self.bake_reflection_probes();
-                self.world_dynamic = dynamic;
-                self.world_characters = characters;
-            }
+            self.reflection_targets.invalidate();
         }
     }
 
@@ -3845,7 +3328,7 @@ impl WgpuRenderer {
         // target is created after it; this keeps that behaviour stable across a
         // later re-upload instead of depending on the target's creation timing.
         let planar = &self.planar_fallback_view;
-        let environment = self.entity_environment();
+        let environment = self.level_environment();
         let mut ctx = DynamicUploadContext {
             device: &self.device,
             queue: &self.queue,
@@ -3853,15 +3336,31 @@ impl WgpuRenderer {
             material_layout: &self.material_layout,
             environment_layout: &self.environment_layout,
             caustics: &self.caustics,
-            lightmaps: &self.lightmaps,
             environment,
             probes: &probe_views,
             planar,
             probe_fallback: &self.probe_fallback_view,
             planar_fallback: &self.planar_fallback_view,
             level: self.quality,
-            lighting_level: self.lighting_quality,
         };
+        // A new CPU caster can precede its GPU mesh by several frames.
+        // Invalidate once more at the publication boundary, when it can draw.
+        if reuse_draws && let Some(live) = &mut self.live {
+            for object in self
+                .dynamic
+                .objects()
+                .iter()
+                .filter(|object| object.visible())
+            {
+                if self
+                    .world_dynamic
+                    .as_ref()
+                    .is_none_or(|gpu| !gpu.has_visible_draw(object.id()))
+                {
+                    live.caster_published(object.world_bounds());
+                }
+            }
+        }
         let partial = reuse_draws && !geometry.matches(&self.dynamic);
         let (admitted, buffers) = geometry.finish();
         self.world_dynamic = Some(WgpuDynamic::upload(
@@ -3911,45 +3410,20 @@ impl WgpuRenderer {
         }
 
         let lighting_started = cpu_trace_start(self.animation_seconds);
-        if let Some(lighting) = self.dynamic_lighting.as_ref() {
-            self.characters
-                .refresh_lighting_with_visibility_and_revision(
-                    lighting,
-                    self.dynamic_field.as_deref(),
-                    self.dynamic_transport.as_deref(),
-                    self.dynamic_transport
-                        .as_ref()
-                        .filter(|_| self.dynamic_visibility_error.is_none())
-                        .map(|_| &self.dynamic_visibility),
-                    self.entity_lighting_revision,
-                );
-        }
-        self.static_visibility
-            .posed
-            .update(&self.device, &self.queue, &self.characters);
+        self.sync_pose_visibility();
         let generation = self.characters.runtime_generation();
         cpu_trace_finish("character_lighting", lighting_started);
         if generation != self.character_runtime_generation {
             self.character_runtime_generation = generation;
             self.upload_characters_gpu();
         }
-        let environment = self.entity_environment();
+        let environment = self.level_environment();
         let upload_started = cpu_trace_start(self.animation_seconds);
         if let Some(characters) = self.world_characters.as_mut() {
-            let _sync_status = characters.sync_with_blacklight(
+            let _sync_status = characters.sync_geometry(
                 &self.queue,
                 &self.characters,
                 &environment,
-                self.dynamic_transport.as_deref().map(|scene| {
-                    crate::engine::lighting::ultraviolet::BlacklightVisibility {
-                        sources: &self.blacklights,
-                        scene,
-                        dynamic: self
-                            .dynamic_visibility_error
-                            .is_none()
-                            .then_some(&self.dynamic_visibility),
-                    }
-                }),
                 &self.static_visibility.posed,
             );
         }
@@ -3960,7 +3434,7 @@ impl WgpuRenderer {
     ///
     /// The actor resolves its model exactly like [`Self::spawn_runtime_model`]
     /// (a catalogue registry id or a direct model path), is lit by the
-    /// installed level's baked lighting and irradiance field, and animates
+    /// current scene at its new position, and animates
     /// through the ordinary character/clip path: an [`EntityFrame`] addressed
     /// to `instance_id` drives its transform and pose cue. Spawning a live
     /// instance id replaces that actor. The GPU side is rebuilt by the next
@@ -3995,20 +3469,12 @@ impl WgpuRenderer {
         let Some(level) = self.installed_level.as_ref() else {
             return Err("no level is installed; a runtime character has no placement".to_string());
         };
-        let Some(lighting) = self.dynamic_lighting.as_ref() else {
-            return Err(
-                "the installed level has no baked lighting; the runtime character cannot be lit"
-                    .to_string(),
-            );
-        };
         // CharacterScene resolves the catalog ID once. Retain that ID here so
         // runtime Black presets keep their tint as well as the shared model.
         self.characters.spawn_runtime_character(
             level,
             &self.prop_catalog,
             &mut self.prop_assets,
-            lighting,
-            self.dynamic_field.as_deref(),
             instance_id,
             model,
             glam::Vec3::from(position),
@@ -4305,12 +3771,8 @@ impl WgpuRenderer {
         self.characters.animation_diagnostics(frames)
     }
 
-    /// Uploads the current neutral character scene's GPU resources.
-    ///
-    /// Called from `install_level` after the probe bake (and after the neutral
-    /// scene was rebuilt), and again after a reflection-only change: a
-    /// character's group-3 environment samples the probe cubemaps, so it must
-    /// not be bound while those are being captured.
+    /// Upload character geometry after the scene bindings are available.
+    /// Captures use fallback reflection views to avoid feedback.
     fn ensure_character_blend_pipelines(&mut self) {
         if !self
             .world_characters
@@ -4357,7 +3819,7 @@ impl WgpuRenderer {
         // bound to the live planar target would sample the texture it renders
         // into.
         let planar = &self.planar_fallback_view;
-        let environment = self.entity_environment();
+        let environment = self.level_environment();
         let mut ctx = CharacterUploadContext {
             real_self_shadows: self.real_character_self_shadows,
             device: &self.device,
@@ -4366,14 +3828,12 @@ impl WgpuRenderer {
             material_layout: &self.material_layout,
             environment_layout: &self.environment_layout,
             caustics: &self.caustics,
-            lightmaps: &self.lightmaps,
             environment,
             probes: &probe_views,
             planar,
             probe_fallback: &self.probe_fallback_view,
             planar_fallback: &self.planar_fallback_view,
             level: self.quality,
-            lighting_level: self.lighting_quality,
         };
         self.world_characters = Some(WgpuCharacters::upload(
             &mut ctx,
@@ -4405,6 +3865,10 @@ impl WgpuRenderer {
     pub const fn graphics_transition_status(&self) -> GraphicsTransition {
         if self.prepared_install.is_some() {
             GraphicsTransition::Preparing("level resources")
+        } else if let Some(live) = &self.live
+            && live.preparing()
+        {
+            GraphicsTransition::Preparing("lighting")
         } else {
             GraphicsTransition::Idle
         }
@@ -4448,7 +3912,7 @@ impl WgpuRenderer {
     ///
     /// Used when a transition fails or is superseded by a newer selection: the
     /// renderer must keep rendering exactly what it holds, so the requested
-    /// quality, lightmaps and reflections return to what is resident, and the
+    /// texture quality, lighting and reflections return to what is resident, and the
     /// live quality gate follows them. The engine's own request (the player's
     /// selection) is untouched and is re-scheduled from there.
     ///
@@ -4456,7 +3920,7 @@ impl WgpuRenderer {
     /// directly from the settings, so they keep their live values rather than
     /// being reverted here.
     pub fn abort_resource_request(&mut self) {
-        self.prepared_install = None;
+        self.cancel_prepared_install();
         self.graphics_requested = self.graphics_applied;
         self.graphics_requested.filtering = self.filtering;
         self.graphics_requested.bloom = self.bloom_requested;
@@ -4467,90 +3931,33 @@ impl WgpuRenderer {
         self.trace_gpu_resources("install-aborted");
     }
 
-    /// Applies a Reflections setting to the GPU targets and the frame gates.
-    ///
-    /// Probe cubemaps are created at the setting's face size (or retired for
-    /// Off), the planar target is dropped when the setting stops allowing it,
-    /// and the frame gates follow. Creating a cubemap does not bake it; the
-    /// caller's install or resource preparation bakes.
-    fn apply_reflection_targets(&mut self, quality: ReflectionQuality) {
-        self.reflections.set_quality(quality);
-        self.reflections_enabled = quality.draws_probes();
-        if !quality.draws_probes() {
-            self.active_plane = None;
-            self.active_probe = 0;
-        }
-        if !self.reflection_targets_match(quality) {
-            self.retire_planar();
-            self.reflection_targets = ReflectionTargets::for_quality(
-                &self.device,
-                quality,
-                &self.reflections.routing.probe_points,
-            );
-        }
-        if !quality.draws_planar() {
-            self.retire_planar();
-        }
-    }
-
-    /// True when the resident probe cubemaps already match `quality` and the
-    /// routing's probe points, so a re-apply does not recreate them.
-    ///
-    /// The float comparison is exact on purpose: both sides are derived from
-    /// the same `probe_bake_position` input by the same code, so a mismatch is
-    /// a real change (another level's routing), never rounding noise.
-    #[expect(
-        clippy::float_cmp,
-        reason = "identical inputs re-derive identical bits"
-    )] // identical inputs re-derive identical bits
-    fn reflection_targets_match(&self, quality: ReflectionQuality) -> bool {
-        let face_size = probe_face_size(quality);
-        let wanted = if face_size.is_some() {
-            self.reflections
-                .routing
-                .probe_points
-                .len()
-                .min(crate::engine::render::common::view::MAX_REFLECTION_PROBES)
-        } else {
-            0
-        };
-        self.reflection_targets.probes().len() == wanted
-            && self
-                .reflection_targets
-                .probes()
-                .iter()
-                .zip(self.reflections.routing.probe_points.iter())
-                .all(|(probe, point)| {
-                    Some(probe.face_size) == face_size
-                        && probe.position == probe_bake_position(*point)
-                })
-    }
-
     /// Identifies the resident level and its resource configuration.
-    pub fn installed_identity(&self) -> (Option<&str>, QualityLevel, LightmapQuality) {
+    pub fn installed_identity(&self) -> (Option<&str>, QualityLevel, QualityLevel) {
         (
             self.level_id.as_deref(),
             self.installed_quality,
-            self.installed_lightmaps,
+            self.lighting_quality,
         )
     }
 
-    /// Applies frame gates immediately when no resident resource changes are owed.
-    pub fn apply_frame_graphics(&mut self) -> bool {
+    /// Only texture changes require a staged upload. View resources can be
+    /// replaced without touching content, player state or actor ownership.
+    pub fn apply_frame_graphics(&mut self) -> Result<bool, String> {
         if self.prepared_install.is_some()
-            || self
-                .graphics_applied
-                .delta_from(self.graphics_requested)
-                .needs_gpu_work()
+            || self.graphics_applied.quality != self.graphics_requested.quality
         {
-            return false;
+            return Ok(false);
+        }
+        if self.graphics_applied.lighting_quality != self.graphics_requested.lighting_quality
+            || self.graphics_applied.reflections != self.graphics_requested.reflections
+        {
+            if !self.replace_light_targets()? {
+                return Ok(false);
+            }
+            self.lighting_quality = self.graphics_requested.lighting_quality;
         }
         self.graphics_applied = self.graphics_requested;
-        true
-    }
-
-    pub(crate) fn check_prepared_atlas(&self, build: &LevelBuild) -> Result<(), String> {
-        LightmapAtlas::validate_device_limits(&self.device, build.lightmaps.as_deref())
+        Ok(true)
     }
 
     /// Admission covers both live worlds while uploads are staged. Drawable
@@ -4562,7 +3969,20 @@ impl WgpuRenderer {
         assets: &crate::engine::props::PropAssets,
         world_bytes: usize,
         decal_bytes: u64,
-    ) -> Result<MapGpuPlan, crate::engine::resources::MapAdmissionError> {
+        ray_bytes: u64,
+    ) -> Result<MapGpuPlan, crate::engine::resources::InstallError> {
+        use crate::engine::resources::InstallError;
+        let _available = self
+            .upload_window_available()
+            .map_err(InstallError::Limit)?;
+        let setup = scene_lighting::Setup::measure(
+            &self.device.limits(),
+            self.graphics_requested,
+            loaded,
+            build,
+            ray_bytes,
+        )
+        .map_err(InstallError::Limit)?;
         let mut plan = Self::map_gpu_plan(
             loaded,
             build,
@@ -4570,6 +3990,7 @@ impl WgpuRenderer {
             world_bytes,
             self.graphics_requested.quality,
             self.device.limits().max_texture_dimension_2d,
+            setup,
         );
         plan.geometry = plan.geometry.saturating_add(decal_bytes);
         let attachments = self.transition_attachment_bytes(self.graphics_requested.quality);
@@ -4584,25 +4005,19 @@ impl WgpuRenderer {
             self.textures.release_profile_textures();
         }
         logging::info(format!(
-            "[map-budget-plan] geometry={} atlas={} surfaces={} fixtures={} models={} world_reserve={} drawable={} staged_copy={} early_transfer_peak={} source_model_rgba={} total={total}",
+            "[map-budget-plan] geometry={} surfaces={} fixtures={} models={} world_reserve={} lighting={} drawable={} staged_copy={} early_transfer_peak={} source_model_rgba={} total={total}",
             plan.geometry,
-            plan.atlas,
             plan.surfaces,
             plan.fixtures,
             plan.models,
             MAP_GPU_WORLD_RESERVE,
+            plan.setup.resident(),
             attachments,
             plan.transfer,
             plan.early_transfer_peak,
             assets.stats().texture_bytes,
         ));
-        if total > limit {
-            return Err(crate::engine::resources::MapAdmissionError {
-                displayed: old,
-                incoming: next,
-                budget: limit,
-            });
-        }
+        crate::engine::resources::admit_gpu(old, next, limit).map_err(InstallError::Budget)?;
         logging::info(format!(
             "[map-budget] gpu_displayed={old} gpu_incoming={next} gpu_cache={} gpu_limit={limit} cpu_process={:?} cpu_limit={}",
             self.textures.retained_texel_bytes(),
@@ -4612,17 +4027,7 @@ impl WgpuRenderer {
         Ok(plan)
     }
 
-    fn map_gpu_geometry(build: &LevelBuild, world_bytes: usize) -> (usize, u64) {
-        let mesh_bytes = |mesh: &crate::engine::render::LevelMesh| {
-            // Reactive architecture can expand its visibility grid; reserve
-            // four source vertex payloads while props use exact prepared counts.
-            mesh.vertex_count
-                .saturating_mul(
-                    usize::try_from(super::world::WORLD_VERTEX_STRIDE).unwrap_or(usize::MAX),
-                )
-                .saturating_mul(4)
-                .saturating_add(mesh.index_count.saturating_mul(8))
-        };
+    fn map_gpu_geometry(build: &LevelBuild, world_bytes: usize) -> usize {
         let prop_bytes = |batches: &[crate::engine::render::PropMeshBatch]| {
             batches.iter().fold(0_usize, |bytes, batch| {
                 bytes
@@ -4632,20 +4037,7 @@ impl WgpuRenderer {
                     .saturating_add(batch.indices.len().saturating_mul(2))
             })
         };
-        let mut geometry = world_bytes.saturating_add(prop_bytes(&build.batches));
-        if let Some(state) = &build.static_light_off {
-            geometry = geometry
-                .saturating_add(mesh_bytes(&state.mesh))
-                .saturating_add(prop_bytes(&state.batches));
-        }
-        // An alternate light-state bank can still stage geometry after the
-        // primary textures. Reserve one packed world chunk for that phase.
-        let alternate_copy = build.static_light_off.as_ref().map_or(0, |state| {
-            u64::try_from(mesh_bytes(&state.mesh))
-                .unwrap_or(u64::MAX)
-                .min(65_536 * super::world::WORLD_VERTEX_STRIDE)
-        });
-        (geometry, alternate_copy)
+        world_bytes.saturating_add(prop_bytes(&build.batches))
     }
 
     fn map_gpu_plan(
@@ -4655,14 +4047,11 @@ impl WgpuRenderer {
         world_bytes: usize,
         quality: QualityLevel,
         device_max_edge: u32,
+        setup: scene_lighting::Setup,
     ) -> MapGpuPlan {
         use super::texture::{TextureKey, TextureSemantic, TextureWrap};
         use crate::engine::materials::{RawImage, TextureOrigin};
-        let (geometry, alternate_copy) = Self::map_gpu_geometry(build, world_bytes);
-        let atlas_stats = super::lightmap::upload_stats(build.lightmaps.as_deref());
-        let atlas_payload = atlas_stats.resident_bytes.saturating_add(
-            usize::try_from(super::lightmap::PAIR_LOOKUP_BYTES).unwrap_or(usize::MAX),
-        );
+        let geometry = Self::map_gpu_geometry(build, world_bytes);
         let charge = |image: &RawImage, class| {
             let edge = super::texture::texture_edge(image, quality, class, device_max_edge);
             super::texture::ultra_chain_bytes(image, edge)
@@ -4714,24 +4103,19 @@ impl WgpuRenderer {
 
         let (models, model_keys) =
             Self::charge_plan_models(loaded, build, assets, quality, &mut add);
-        let pair_copy = u64::from(atlas_stats.page_edge).pow(2).saturating_mul(16);
-        let atlas = u64::try_from(atlas_payload).unwrap_or(u64::MAX);
         let early_world = u64::try_from(world_bytes).unwrap_or(u64::MAX);
-        // Atlas and primary geometry are staged before the first incoming
-        // texture. Only one write unit owns staging at a time.
-        let early_transfer_peak = MAP_GPU_WORLD_RESERVE
-            .saturating_add(atlas)
-            .saturating_add(pair_copy.max(early_world.saturating_mul(2)));
+        let early_transfer_peak =
+            MAP_GPU_WORLD_RESERVE.saturating_add(early_world.saturating_mul(2));
         MapGpuPlan {
             geometry: u64::try_from(geometry).unwrap_or(u64::MAX),
-            atlas,
             surfaces,
             fixtures,
             models,
             early_transfer_peak,
             transfer: super::texture::PREPARED_COPY_BYTES
                 .saturating_mul(2)
-                .max(alternate_copy),
+                .max(setup.plan.geometry),
+            setup,
             images,
             model_keys,
         }
@@ -4788,12 +4172,7 @@ impl WgpuRenderer {
                 .collect();
             add_parts(&model.textures, &parts);
         }
-        for batch in build.batches.iter().chain(
-            build
-                .static_light_off
-                .iter()
-                .flat_map(|state| state.batches.iter()),
-        ) {
+        for batch in &build.batches {
             let parts: Vec<_> = batch
                 .submeshes
                 .iter()
@@ -4844,10 +4223,6 @@ impl WgpuRenderer {
         } else {
             textures.release_profile_textures();
         }
-        let blacklights = crate::engine::lighting::ultraviolet::BlacklightSet::from_level(
-            &loaded.level,
-            &build.lighting,
-        );
         self.prepared_install = Some(PreparedInstall {
             loaded: loaded.clone(),
             surface_texture_uses: surface_texture_uses(&loaded.materials, &build),
@@ -4858,11 +4233,10 @@ impl WgpuRenderer {
             textures,
             graphics: self.graphics_requested,
             materials: MaterialRenderState::from_table(&loaded.materials),
-            blacklights,
-            uv_transport: None,
-            transport_prepared: false,
-            atlas: None,
-            atlas_cursor: None,
+            transport: None,
+            setup: None,
+            rays: None,
+            ready_lighting: None,
             fixture_sheets: Vec::new(),
             world: None,
             world_upload: None,
@@ -4897,16 +4271,10 @@ impl WgpuRenderer {
             props: None,
             prop_cursor: 0,
             phase: UploadPhase::Transport,
-            probes: crate::engine::package::world::ProbeCaptures::default(),
-            precompiled_probes: false,
             prepared_caustics: None,
             uploaded_caustics: None,
             uploaded_decals: None,
             decal_upload: None,
-            static_decal_upload: None,
-            static_upload: None,
-            static_geometry: None,
-            uploaded_static_bank: None,
         });
         #[cfg(feature = "visual-diagnostics")]
         self.trace_gpu_resources("install-started");
@@ -4916,35 +4284,26 @@ impl WgpuRenderer {
         &mut self,
         plan: MapGpuPlan,
         geometry: super::world::WorldUpload,
-        alternate: Option<super::world::WorldUpload>,
         decals: super::decals::DecalUpload,
-        alternate_decals: Option<super::decals::DecalUpload>,
+        transport: Arc<TransportScene>,
+        rays: crate::engine::lighting::transport::tracing::Mesh,
     ) {
         let quality = self.graphics_requested.quality;
         let attachments = self.transition_attachment_bytes(quality);
         let resident = self.resident_world_charge();
         if let Some(pending) = &mut self.prepared_install {
             pending.incoming_peak = plan.peak(0);
-            pending.incoming_resident = Some(plan.resident());
+            pending.incoming_resident = Some(plan.resident().saturating_sub(plan.setup.resident()));
+            pending.transport = Some(transport);
+            pending.rays = Some(rays);
+            pending.setup = Some(plan.setup);
             pending.textures.begin_install_plan(plan.images);
             pending.textures.remember_plan_keys(plan.model_keys);
             pending.auxiliary_texture_budget.base = resident
                 .saturating_add(pending.incoming_peak)
                 .saturating_add(attachments);
             pending.decal_upload = Some(decals);
-            pending.static_decal_upload = alternate_decals;
             pending.world_upload = Some(geometry);
-            pending.static_geometry = alternate;
-        }
-    }
-
-    pub fn set_prepared_transport(
-        &mut self,
-        transport: Option<Arc<crate::engine::lighting::transport::TransportScene>>,
-    ) {
-        if let Some(pending) = &mut self.prepared_install {
-            pending.uv_transport = transport;
-            pending.transport_prepared = true;
         }
     }
 
@@ -4961,37 +4320,29 @@ impl WgpuRenderer {
     }
 
     pub fn cancel_prepared_install(&mut self) {
+        self.cancel_lighting_change();
+        if let Some(live) = &mut self.live {
+            let bytes = live.release_idle();
+            if self.upload_complete.is_some() {
+                self.retiring_world_bytes = self.retiring_world_bytes.saturating_add(bytes);
+            }
+        }
         if let Some(pending) = self.prepared_install.take() {
-            self.retire_prepared_dynamic(&pending);
+            self.retire_prepared(&pending);
             #[cfg(feature = "visual-diagnostics")]
             self.trace_gpu_resources("install-cancelled");
         }
     }
 
-    fn retire_prepared_dynamic(&mut self, pending: &PreparedInstall) {
-        if let Some(dynamic) = &pending.dynamic {
-            self.retire_dynamic_bytes(dynamic.geometry.allocated_bytes());
-        }
-    }
-
-    /// Installs a world whose reflection probes were captured by the compiler.
-    ///
-    /// The player path: probes are uploaded from the package and never baked.
-    /// The install otherwise behaves exactly like [`Self::install_prepared`],
-    /// so a level change keeps the same staging, supersession and cache rules.
-    pub fn install_prepared_precompiled(
-        &mut self,
-        loaded: &LoadedLevel,
-        build: Arc<LevelBuild>,
-        assets: crate::engine::props::PropAssets,
-        characters: CharacterScene,
-        preserve_playback: bool,
-        probes: crate::engine::package::world::ProbeCaptures,
-    ) {
-        self.install_prepared(loaded, build, assets, characters, preserve_playback);
-        if let Some(pending) = self.prepared_install.as_mut() {
-            pending.probes = probes;
-            pending.precompiled_probes = true;
+    const fn retire_prepared(&mut self, pending: &PreparedInstall) {
+        if self.upload_complete.is_some() {
+            // The cancelled owner drops now, but writes already submitted
+            // can keep buffers, texture views and staging allocations alive.
+            self.retiring_world_bytes = self.retiring_world_bytes.saturating_add(
+                pending
+                    .incoming_peak
+                    .saturating_add(pending.auxiliary_texture_budget.resident),
+            );
         }
     }
 
@@ -5043,23 +4394,35 @@ impl WgpuRenderer {
     }
 
     fn upload_window_available(&mut self) -> Result<bool, String> {
-        let Some(complete) = self.upload_complete.as_ref() else {
+        if self.upload_complete.is_none() {
             return Ok(true);
-        };
-        poll_offline_capture(&self.device, wgpu::wgt::PollType::Poll)
+        }
+        poll_upload(&self.device, wgpu::wgt::PollType::Poll)
             .map_err(|error| format!("Cannot complete prepared uploads: {error}"))?;
-        if complete.load(std::sync::atomic::Ordering::Acquire) {
+        Ok(self.reap_submitted())
+    }
+
+    fn reap_submitted(&mut self) -> bool {
+        if self
+            .upload_complete
+            .as_ref()
+            .is_some_and(|complete| complete.load(std::sync::atomic::Ordering::Acquire))
+        {
             self.upload_complete = None;
             self.retiring_frozen_bytes = 0;
             self.retiring_planar_bytes = 0;
             self.retiring_dynamic_bytes = 0;
+            self.retiring_world_bytes = 0;
             self.retiring_runtime_dynamic_copy = false;
             self.tool_geometry_transfer_bytes = 0;
             self.striped_submissions = 0;
-            Ok(true)
-        } else {
-            Ok(false)
         }
+        if self.upload_complete.is_none()
+            && let Some(live) = &mut self.live
+        {
+            live.expire_idle();
+        }
+        self.upload_complete.is_none()
     }
 
     fn advance_prepared_unit(&mut self) -> Result<UploadStep, String> {
@@ -5067,13 +4430,9 @@ impl WgpuRenderer {
         let Some(mut pending) = self.prepared_install.take() else {
             return Ok(UploadStep::Waiting);
         };
-        let offline = self.surface.is_none();
         let available = match self.upload_window_available() {
             Ok(ready) => ready,
             Err(error) => {
-                if offline {
-                    self.check_upload_device()?;
-                }
                 self.mark_fatal(error.clone());
                 return Err(error);
             }
@@ -5086,28 +4445,16 @@ impl WgpuRenderer {
                 .props
                 .as_ref()
                 .is_some_and(PropUpload::has_prepared_strip),
-            UploadPhase::StaticProps => pending
-                .static_upload
-                .as_ref()
-                .and_then(|bank| bank.props.as_ref())
-                .is_some_and(PropUpload::has_prepared_strip),
             UploadPhase::Decals => pending
                 .decal_upload
                 .as_ref()
                 .is_some_and(super::decals::DecalUpload::has_prepared_strip),
-            UploadPhase::StaticDecals => pending
-                .static_decal_upload
-                .as_ref()
-                .is_some_and(super::decals::DecalUpload::has_prepared_strip),
             UploadPhase::Transport
-            | UploadPhase::Atlas
             | UploadPhase::World
             | UploadPhase::Materials
-            | UploadPhase::StaticWorld
-            | UploadPhase::StaticTextures
-            | UploadPhase::StaticMaterials
             | UploadPhase::Caustics
             | UploadPhase::Dynamic
+            | UploadPhase::Lighting
             | UploadPhase::Commit => false,
         };
         if !(available || self.striped_submissions == 1 && next_is_strip) {
@@ -5116,24 +4463,15 @@ impl WgpuRenderer {
         }
         if matches!(pending.phase, UploadPhase::Commit) {
             if let Err(error) = self.verify_prepared_install(&pending) {
-                self.retire_prepared_dynamic(&pending);
+                self.retire_prepared(&pending);
                 return Err(error);
             }
-            if offline {
-                let device = self.device.clone();
-                let device_lost = Arc::clone(&self.device_lost);
-                with_probe_capture_errors(&device, &device_lost, || {
-                    self.commit_prepared_install(pending)
-                })?;
-                self.check_upload_device()?;
-            } else {
-                self.commit_prepared_install(pending)?;
-            }
+            self.commit_prepared_install(pending)?;
             self.fence_upload();
             return Ok(UploadStep::Committed);
         }
         if let Err(error) = self.upload_ready_unit(&mut pending) {
-            self.retire_prepared_dynamic(&pending);
+            self.retire_prepared(&pending);
             return Err(error);
         }
         self.check_upload_device()?;
@@ -5157,18 +4495,13 @@ impl WgpuRenderer {
                         && pending.texture_cursor >= pending.loaded.materials.textures().len())
             }
             UploadPhase::Auxiliary => !pending.texture_ready.is_empty(),
-            UploadPhase::Atlas
-            | UploadPhase::World
+            UploadPhase::World
             | UploadPhase::Materials
             | UploadPhase::Props
-            | UploadPhase::StaticWorld
-            | UploadPhase::StaticTextures
-            | UploadPhase::StaticMaterials
-            | UploadPhase::StaticProps
-            | UploadPhase::StaticDecals
             | UploadPhase::Caustics
             | UploadPhase::Decals
             | UploadPhase::Dynamic
+            | UploadPhase::Lighting
             | UploadPhase::Commit => true,
         };
         let upload_started =
@@ -5176,7 +4509,7 @@ impl WgpuRenderer {
         let phase = pending.phase;
         // The pinned native wgpu implementation pops thread-local scopes
         // immediately. Finish them before presenting or entering another
-        // upload unit, including the queue submit for the atlas writes.
+        // upload unit, including the queue submit for the transfers.
         let upload_errors = uploaded.then(|| {
             (
                 self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory),
@@ -5190,21 +4523,10 @@ impl WgpuRenderer {
                 .props
                 .as_mut()
                 .is_some_and(PropUpload::take_upload_work);
-        } else if matches!(phase, UploadPhase::StaticProps) {
-            uploaded = pending
-                .static_upload
-                .as_mut()
-                .and_then(|bank| bank.props.as_mut())
-                .is_some_and(PropUpload::take_upload_work);
         }
         if matches!(phase, UploadPhase::Decals) {
             uploaded = pending
                 .decal_upload
-                .as_ref()
-                .is_some_and(super::decals::DecalUpload::wrote_upload);
-        } else if matches!(phase, UploadPhase::StaticDecals) {
-            uploaded = pending
-                .static_decal_upload
                 .as_ref()
                 .is_some_and(super::decals::DecalUpload::wrote_upload);
         }
@@ -5216,8 +4538,7 @@ impl WgpuRenderer {
         }
         // A final transaction fence covers builder completion and every queued
         // write, including the last slice whose builder has just been consumed.
-        uploaded |= matches!(pending.phase, UploadPhase::Dynamic | UploadPhase::Commit)
-            || phase.completes_bank(pending.phase);
+        uploaded |= matches!(pending.phase, UploadPhase::Dynamic | UploadPhase::Commit);
         if let Some(started) = upload_started {
             logging::info(format!(
                 "[loading-upload] phase={phase:?} ms={:.3}",
@@ -5250,26 +4571,26 @@ impl WgpuRenderer {
     fn upload_prepared_step(&mut self, pending: &mut PreparedInstall) {
         match pending.phase {
             UploadPhase::Transport => {
-                pending.prepare_transport();
+                if pending.transport.is_none() {
+                    pending.upload_error =
+                        Some("Could not admit complete world geometry for ray queries".into());
+                    return;
+                }
                 match self.plan_prepared_dynamic(pending) {
                     Ok(geometry) => pending.dynamic = Some(geometry),
                     Err(error) => pending.upload_error = Some(error),
                 }
-                pending.phase = UploadPhase::Atlas;
-            }
-            UploadPhase::Atlas => {
-                self.upload_atlas_step(pending);
+                pending.phase = UploadPhase::World;
             }
             UploadPhase::World => self.upload_world_step(pending),
             UploadPhase::Textures => self.upload_texture_step(pending),
             UploadPhase::Materials => {
                 let animations =
                     Self::resolve_animations(&pending.loaded.level, &pending.loaded.materials);
-                let routing = routing_for_world(
-                    &pending.build.mesh,
-                    &pending.loaded.level,
-                    &pending.loaded.materials,
-                );
+                let Some(setup) = pending.setup.as_ref() else {
+                    pending.upload_error = Some("Missing prepared reflection routing".into());
+                    return;
+                };
                 if let Some(world) = &pending.world {
                     pending.world_materials = Some(WorldMaterials::resolve(
                         &self.device,
@@ -5282,17 +4603,15 @@ impl WgpuRenderer {
                             materials: &pending.materials,
                             table: &pending.loaded.materials,
                             level: pending.graphics.quality,
-                            lighting: pending.graphics.lighting_quality,
                             animations: &animations.materials,
                             fixture_animations: &animations.fixtures,
-                            routing: &routing,
+                            routing: &setup.routing,
                         },
                     ));
                 }
                 pending.props = Some(PropUpload::new(
                     pending.characters.claimed_models(),
                     pending.graphics.quality,
-                    pending.graphics.lighting_quality,
                     &pending.build.batches,
                 ));
                 pending.phase = UploadPhase::Auxiliary;
@@ -5301,18 +4620,12 @@ impl WgpuRenderer {
             UploadPhase::Props => {
                 self.upload_prop_step(pending);
             }
-            UploadPhase::StaticWorld => self.upload_static_world_step(pending),
-            UploadPhase::StaticTextures => self.upload_static_textures_step(pending),
-            UploadPhase::StaticMaterials => self.upload_static_materials_step(pending),
-            UploadPhase::StaticProps => self.upload_static_props_step(pending),
-            UploadPhase::StaticDecals => self.upload_static_decals_step(pending),
             UploadPhase::Caustics => {
                 pending.uploaded_caustics = Some(super::caustics::Caustics::upload_prepared(
                     &self.device,
                     &self.queue,
                     &mut pending.textures,
                     &pending.loaded.level,
-                    &pending.build.lighting,
                     pending.graphics.quality,
                     pending.prepared_caustics.take(),
                 ));
@@ -5323,11 +4636,18 @@ impl WgpuRenderer {
                 if let Some(dynamic) = pending.dynamic.as_mut() {
                     match dynamic.geometry.advance(&self.device, &self.queue) {
                         Err(error) => pending.upload_error = Some(error.to_string()),
-                        Ok(_) if dynamic.geometry.ready() => pending.phase = UploadPhase::Commit,
+                        Ok(_) if dynamic.geometry.ready() => pending.phase = UploadPhase::Lighting,
                         Ok(_) => {}
                     }
                 }
             }
+            UploadPhase::Lighting => match self.upload_lighting(pending) {
+                Ok(ready) => {
+                    pending.ready_lighting = Some(ready);
+                    pending.phase = UploadPhase::Commit;
+                }
+                Err(error) => pending.upload_error = Some(error),
+            },
             UploadPhase::Commit => {}
         }
     }
@@ -5341,18 +4661,10 @@ impl WgpuRenderer {
             ));
             return;
         }
-        let visibility = pending.uv_transport.as_deref().map(|scene| {
-            crate::engine::lighting::ultraviolet::BlacklightVisibility {
-                sources: &pending.blacklights,
-                scene,
-                dynamic: None,
-            }
-        });
         if pending.world_upload.as_mut().is_some_and(|upload| {
             upload.advance(
                 &self.device,
                 &self.queue,
-                visibility,
                 Some((&pending.loaded.level, &pending.loaded.materials)),
             )
         }) {
@@ -5369,16 +4681,11 @@ impl WgpuRenderer {
     /// cannot replace unconsumed strips or advance the install phase.
     fn advance_texture_job(&self, pending: &mut PreparedInstall) -> bool {
         if let Some(mut image) = pending.texture_ready.pop_front() {
-            if (image.key().class == TextureClass::Sky
-                || pending.auxiliary_images.contains(image.key()))
-                && let Err(error) = pending.auxiliary_texture_budget.check(&image)
-            {
-                pending.upload_error = Some(error);
-                return true;
-            }
-            if image.key().class == TextureClass::Sky
-                || pending.auxiliary_images.contains(image.key())
-            {
+            if pending.auxiliary_images.contains(image.key()) {
+                if let Err(error) = pending.auxiliary_texture_budget.check(&image) {
+                    pending.upload_error = Some(error);
+                    return true;
+                }
                 pending.textures.allow_auxiliary(
                     image.key(),
                     image.origin(),
@@ -5570,60 +4877,6 @@ impl WgpuRenderer {
         pending.phase = UploadPhase::Materials;
     }
 
-    /// Share resident handles only for the exact immutable prepared atlas.
-    fn upload_atlas_step(&self, pending: &mut PreparedInstall) {
-        if pending.atlas.is_none() {
-            let (atlas, upload) = match self.prepare_atlas(&pending.build) {
-                Ok(prepared) => prepared,
-                Err(error) => {
-                    pending.upload_error = Some(error);
-                    return;
-                }
-            };
-            pending.atlas = Some(atlas);
-            pending.atlas_cursor = upload.then(super::lightmap::AtlasUpload::default);
-        }
-        let copied = match (&pending.atlas, &mut pending.atlas_cursor) {
-            (Some(atlas), Some(cursor)) => {
-                match atlas.upload_next_page(
-                    &self.device,
-                    &self.queue,
-                    pending.build.lightmaps.as_deref(),
-                    cursor,
-                ) {
-                    Ok(copied) => copied,
-                    Err(error) => {
-                        pending.upload_error = Some(error);
-                        return;
-                    }
-                }
-            }
-            _ => false,
-        };
-        if !copied {
-            // Release the atlas transfer window before staging geometry.
-            pending.atlas_cursor = None;
-            pending.phase = UploadPhase::World;
-        }
-    }
-
-    fn prepare_atlas(&self, build: &LevelBuild) -> Result<(LightmapAtlas, bool), String> {
-        if resident_atlas_matches(
-            self.lightmaps.is_resident(),
-            self.lightmap_cpu.as_ref(),
-            build.lightmaps.as_ref(),
-        ) {
-            logging::info(format!(
-                "[lightmaps] reuse resident immutable atlas: {} bytes; no upload",
-                self.lightmaps.stats().resident_bytes
-            ));
-            Ok((self.lightmaps.clone(), false))
-        } else {
-            LightmapAtlas::begin_upload(&self.device, &self.queue, build.lightmaps.as_deref())
-                .map(|atlas| (atlas, true))
-        }
-    }
-
     fn upload_prop_step(&self, pending: &mut PreparedInstall) {
         let began = std::time::Instant::now();
         if let Some(props) = pending.props.as_mut() {
@@ -5631,19 +4884,12 @@ impl WgpuRenderer {
         }
         while let Some(batch) = pending.build.batches.get(pending.prop_cursor) {
             if let Some(props) = &mut pending.props {
-                let result = props.advance_batch_with_blacklight(
+                let result = props.advance_staged_batch(
                     &self.device,
                     &self.queue,
                     &mut pending.textures,
                     &self.material_layout,
                     batch,
-                    pending.uv_transport.as_deref().map(|scene| {
-                        crate::engine::lighting::ultraviolet::BlacklightVisibility {
-                            sources: &pending.blacklights,
-                            scene,
-                            dynamic: None,
-                        }
-                    }),
                 );
                 match result {
                     Ok(true) => {}
@@ -5660,7 +4906,7 @@ impl WgpuRenderer {
             }
         }
         if pending.prop_cursor >= pending.build.batches.len() {
-            pending.phase = UploadPhase::StaticWorld;
+            pending.phase = UploadPhase::Caustics;
         }
     }
 
@@ -5669,13 +4915,12 @@ impl WgpuRenderer {
         if !keep_idle_texture_cache() {
             self.textures.release_unreferenced();
         }
-        self.installed_lightmaps = graphics.lightmaps;
         self.graphics_applied = graphics;
         #[cfg(feature = "visual-diagnostics")]
         self.trace_gpu_resources("install-committed");
     }
 
-    fn prepare_level_dynamic(&self, pending: &mut PreparedInstall) -> LevelDynamic {
+    fn prepare_level_dynamic(&self, pending: &mut PreparedInstall) -> Result<LevelDynamic, String> {
         let level = &pending.loaded.level;
         let mut scene = self.dynamic.replacement();
         scene.enable_water_interactions(!level.water.is_empty());
@@ -5684,21 +4929,11 @@ impl WgpuRenderer {
         Self::spawn_level_doors(&mut scene, &door_sources, &mut door_objects);
         let mut elevators = crate::engine::render::common::elevators::Draws::default();
         if !level.elevators.is_empty() {
-            let fallback = if pending.uv_transport.is_none() {
-                crate::engine::render::common::light_transport::build_surface_scene(
-                    level,
-                    &pending.build.mesh,
-                    &pending.build.batches,
-                    &pending.loaded.materials,
-                )
-            } else {
-                None
-            };
             elevators.prepare(
                 &pending.loaded.catalog,
                 &mut pending.assets,
                 level,
-                pending.uv_transport.as_deref().or(fallback.as_deref()),
+                pending.transport.as_deref(),
             );
             let state: Vec<_> = level
                 .elevators
@@ -5713,13 +4948,18 @@ impl WgpuRenderer {
             &mut pending.assets,
             &crate::engine::electrical_panel::Panel::resolve(level),
         );
-        LevelDynamic {
+        // Prepare every caster before committing any part of the incoming world.
+        let _update = scene.update(0.0);
+        let mut visibility = DynamicVisibility::new();
+        let _prepared = visibility.sync(&scene)?;
+        Ok(LevelDynamic {
             scene,
+            visibility,
             door_sources,
             door_objects,
             elevators,
             panels,
-        }
+        })
     }
 
     fn retains_playback(&self, pending: &PreparedInstall) -> bool {
@@ -5732,7 +4972,9 @@ impl WgpuRenderer {
         pending: &mut PreparedInstall,
     ) -> Result<PreparedDynamic, String> {
         let preserve = self.retains_playback(pending);
-        let new_level = (!preserve).then(|| self.prepare_level_dynamic(pending));
+        let new_level = (!preserve)
+            .then(|| self.prepare_level_dynamic(pending))
+            .transpose()?;
         let scene = new_level
             .as_ref()
             .map_or(&self.dynamic, |incoming| &incoming.scene);
@@ -5748,28 +4990,7 @@ impl WgpuRenderer {
             geometry.inherit_buffers(gpu);
         }
         if pending.incoming_resident.is_none() {
-            // The headless compiler can enter without supplying prepared geometry.
-            let world = pending.world_upload.get_or_insert_with(|| {
-                super::world::WorldUpload::new(
-                    &pending.build.mesh,
-                    &pending.materials,
-                    self.editor_ui,
-                )
-            });
-            let plan = Self::map_gpu_plan(
-                &pending.loaded,
-                &pending.build,
-                &pending.assets,
-                world.geometry_bytes(),
-                pending.graphics.quality,
-                self.device.limits().max_texture_dimension_2d,
-            );
-            pending.incoming_peak = plan.peak(0);
-            pending.incoming_resident = Some(plan.resident());
-            pending.auxiliary_texture_budget.base = self
-                .resident_world_charge()
-                .saturating_add(pending.incoming_peak)
-                .saturating_add(self.transition_attachment_bytes(pending.graphics.quality));
+            return Err("Missing map allocation plan".into());
         }
         let destination = geometry.destination_bytes();
         let excess = destination.saturating_sub(DYNAMIC_RESERVE);
@@ -5816,7 +5037,6 @@ impl WgpuRenderer {
     }
 
     fn verify_prepared_install(&self, pending: &PreparedInstall) -> Result<(), String> {
-        pending.verify_atlas()?;
         let Some(dynamic) = &pending.dynamic else {
             return Err("Missing prepared dynamic geometry; active world preserved".into());
         };
@@ -5845,7 +5065,6 @@ impl WgpuRenderer {
             || pending.world_materials.is_none()
             || pending.props.is_none()
             || pending.uploaded_caustics.is_none()
-            || pending.atlas.is_none()
             || pending.incoming_resident.is_none()
         {
             return Err("Incomplete GPU level preparation; active world preserved".into());
@@ -5867,7 +5086,6 @@ impl WgpuRenderer {
     fn commit_prepared_install(&mut self, mut pending: PreparedInstall) -> Result<(), String> {
         let (
             Some(prepared_dynamic),
-            Some(prepared_atlas),
             Some(prepared_world),
             Some(prepared_textures),
             Some(prepared_materials),
@@ -5876,7 +5094,6 @@ impl WgpuRenderer {
             Some(resident_bytes),
         ) = (
             pending.dynamic.take(),
-            pending.atlas.take(),
             pending.world.take(),
             pending.world_textures.take(),
             pending.world_materials.take(),
@@ -5887,6 +5104,11 @@ impl WgpuRenderer {
         else {
             return Err("Incomplete GPU level preparation; active world preserved".into());
         };
+        let ready = pending
+            .ready_lighting
+            .take()
+            .ok_or("Missing live scene lighting resources")?;
+        self.publish_lighting(ready, self.retains_playback(&pending));
         let inherit_playback = self.inherit_playback(
             &pending.loaded,
             pending.preserve_playback,
@@ -5912,21 +5134,16 @@ impl WgpuRenderer {
             props: prepared_props.finish(),
             caustics: prepared_caustics,
             decals: pending.uploaded_decals,
-            static_bank: pending.uploaded_static_bank,
         };
-        self.blacklights = pending.blacklights;
-        self.dynamic_transport = pending.uv_transport;
+        self.world_surfaces = pending.transport;
         self.publishing_world = true;
         let installed_build = self.install_level_prepared(
             &pending.loaded,
             pending.build,
-            graphics.reflections,
             inherit_playback,
-            prepared_atlas,
             std::time::Instant::now(),
             pending.characters,
             uploaded,
-            pending.precompiled_probes.then_some(pending.probes),
             prepared_dynamic,
         );
         if inherit_playback {
@@ -5951,13 +5168,10 @@ impl WgpuRenderer {
         &mut self,
         loaded: &LoadedLevel,
         build: Arc<LevelBuild>,
-        reflections_quality: ReflectionQuality,
         preserve_level_state: bool,
-        atlas: LightmapAtlas,
         started: std::time::Instant,
         characters: CharacterScene,
         uploaded: UploadedLevel,
-        precompiled_probes: Option<crate::engine::package::world::ProbeCaptures>,
         mut prepared_dynamic: PreparedDynamic,
     ) -> Arc<LevelBuild> {
         let trace_install = std::env::var_os("PLACES_LOAD_TRACE").is_some();
@@ -5981,31 +5195,13 @@ impl WgpuRenderer {
             props: world_props,
             mut caustics,
             decals: uploaded_decals,
-            static_bank,
         } = uploaded;
         // Only a graphics transaction inherits mutable level state. Explicit
         // reloads can replace content while retaining the same authored id.
         let level_changed =
             !preserve_level_state || self.level_id.as_deref() != Some(loaded.level.id.as_str());
-        self.lightmaps = atlas;
-        self.lightmaps_resident = self.lightmaps.is_resident();
-        let lightmap_stats = build.lightmaps.as_deref().map(|lightmaps| lightmaps.stats);
-        let blacklights = crate::engine::lighting::ultraviolet::BlacklightSet::from_level(
-            &loaded.level,
-            &build.lighting,
-        );
         mark("transport");
         let animations = Self::resolve_animations(&loaded.level, &loaded.materials);
-        // The level's reflection routing comes from the emitted geometry and
-        // the material table.
-        let routing = routing_for_world(&build.mesh, &loaded.level, &loaded.materials);
-        self.reflections.routing = routing;
-        // The reflection sources follow the Reflections setting, never the
-        // overall quality level: a lightmap-only rebuild keeps the probe
-        // cubemaps it already baked, and Off retires them. This is idempotent,
-        // so an install may call it even when the setting itself did not change.
-        self.apply_reflection_targets(reflections_quality);
-        self.active_plane = None;
         mark("world");
         self.log_level_resolution(&world, &world_textures, &world_materials);
         self.characters = characters;
@@ -6013,7 +5209,6 @@ impl WgpuRenderer {
             .set_real_self_shadows(self.real_character_self_shadows);
         let prop_stats = world_props.stats();
         let world_stats = world.stats();
-        let lightmap_upload = self.lightmaps.stats();
         self.level_stats = LevelBuildStats {
             static_vertices: build.mesh.vertex_count,
             static_indices: build.mesh.index_count,
@@ -6030,59 +5225,24 @@ impl WgpuRenderer {
                 .index_bytes
                 .saturating_add(prop_stats.index_bytes),
             build_millis: started.elapsed().as_secs_f64() * 1_000.0_f64,
-            lighting_millis: build.timings.lighting_millis,
+            placement_millis: build.timings.placement_millis,
             props_millis: build.timings.props_millis,
             surfaces_millis: build.timings.surfaces_millis,
-            lighting: build.lighting.summary(),
-            lightmap_pages: lightmap_stats.map_or(0, |stats| stats.pages),
-            lightmap_texels: lightmap_stats.map_or(0, |stats| stats.page_texels),
-            lightmap_charts: lightmap_stats.map_or(0, |stats| stats.charts),
-            lightmap_chart_texels: lightmap_stats.map_or(0, |stats| stats.texels),
-            lightmap_millis: if lightmap_upload.cache_hit {
-                0.0
-            } else {
-                build.lightmap_millis
-            },
         };
         self.fixture_sheets = fixture_sheets;
         self.material_animations = animations;
-        self.material_animations.bind_receiver_pilot(
-            &loaded.level,
-            build.probes.as_deref(),
-            &build.lighting,
-        );
         // Water and weather retain their shared world phase across live settings changes.
         if level_changed {
             self.animation_seconds = 0.0;
         }
-        self.blacklights = blacklights;
         self.flashlight_characters.clear();
-        self.visibility_materials = Some(loaded.materials.clone());
-        self.dynamic_lighting = Some(build.lighting.clone());
-        self.entity_lighting_revision = self.entity_lighting_revision.wrapping_add(1);
-        self.dynamic_field.clone_from(&build.probes);
-        if self.dynamic_transport.is_none() {
-            self.dynamic_transport =
-                crate::engine::render::common::light_transport::build_surface_scene(
-                    &loaded.level,
-                    &build.mesh,
-                    &build.batches,
-                    &loaded.materials,
-                );
-        }
         self.static_visibility_revision = self.static_visibility_revision.wrapping_add(1);
-        self.static_visibility = super::lighting_visibility::StaticVisibility::new(
-            &self.device,
-            self.dynamic_transport.as_deref(),
-        );
-        self.contact_shadow_count = 0;
         // The GPU side of the previous level's dynamic scene dies with it. The
         // neutral scene is level content too: a graphics rebuild keeps its
         // objects, while a reload starts from the newly installed definition,
         // including when its id matches the previous version.
         if let Some(level) = prepared_dynamic.level.take() {
             self.clear_blood();
-            self.contact_floors.clear();
             self.pistol_static_targets =
                 crate::engine::render::common::blood::StaticPistolTarget::from_level(
                     &loaded.level,
@@ -6094,8 +5254,7 @@ impl WgpuRenderer {
             self.door_objects = level.door_objects;
             self.elevator_draws = level.elevators;
             self.electrical_panel_draws = level.panels;
-            self.dynamic_visibility =
-                crate::engine::render::common::dynamic_visibility::DynamicVisibility::new();
+            self.dynamic_visibility = level.visibility;
             self.dynamic_visibility_error = None;
             // A key spawned against the previous level must never resolve to
             // an object of the new one.
@@ -6121,44 +5280,14 @@ impl WgpuRenderer {
             drop(old);
             self.retire_dynamic_bytes(bytes);
         }
-        let _update_stats = self.refresh_dynamic_lighting(0.0);
-        if let Some(lighting) = self.dynamic_lighting.as_ref() {
-            self.characters.refresh_lighting_with_visibility(
-                lighting,
-                self.dynamic_field.as_deref(),
-                self.dynamic_transport.as_deref(),
-                self.dynamic_transport
-                    .as_ref()
-                    .filter(|_| self.dynamic_visibility_error.is_none())
-                    .map(|_| &self.dynamic_visibility),
-            );
-        }
-        mark("dynamic-lighting");
-        // The previous level's (or previous quality's) character GPU state is
-        // dropped before the probe bake so the bake cannot draw stale
-        // characters; `upload_characters_gpu` rebuilds it after the probes.
+        mark("dynamic-visibility");
+        // Character GPU entries reference the environment of their owning level.
         self.world_characters = None;
         // The level's regional fog travels in its semantics: resolve it once
         // per install, before the group-3 bindings are created, so every draw's
         // environment carries the same set. A level with no regions resolves to
         // the global shipped atmosphere and an empty list.
         self.fog = LevelFog::from_level(&loaded.level);
-        // The prepared CPU pages and the live lighting field the environment's
-        // lightmap selection is derived from, installed before the group-3
-        // bindings are created so they carry the level's real page and
-        // switchable state.
-        self.lightmap_cpu.clone_from(&build.lightmaps);
-        // The packaged chain's top level is the shader's roughness bound; a
-        // developer install bakes level 0 only and leaves it at zero. Set
-        // before the environment bindings are created so the first uniform
-        // already carries it.
-        self.probe_max_mip = packaged_probe_max_mip(
-            precompiled_probes.as_ref(),
-            self.reflection_targets
-                .probes()
-                .first()
-                .map(|probe| probe.face_size),
-        );
         mark("fog");
         if !level_changed {
             caustics.inherit_runtime_state(&self.caustics, &self.queue);
@@ -6167,7 +5296,12 @@ impl WgpuRenderer {
         self.caustics.update(
             &self.queue,
             self.animation_seconds,
-            self.flashlight.is_some(),
+            self.flashlight.is_some()
+                || self.remote_flashlight.is_some()
+                || self
+                    .live
+                    .as_ref()
+                    .is_some_and(super::lighting::Lighting::water_lit),
         );
         mark("caustics");
         self.environment = Some(self.create_environment());
@@ -6178,15 +5312,10 @@ impl WgpuRenderer {
         self.world_props = Some(world_props);
         self.world_textures = Some(world_textures);
         self.world_materials = Some(world_materials);
-        // Each switchable fixture's runtime bindings, refreshed with every
-        // install. This runs after the world and its materials exist, because
-        // the face slot is a property of the uploaded draw set; the light
-        // enable state itself lives in `dynamic_lighting`.
+        // Face bindings are properties of the installed draw set.
         self.prepare_switchable_lights(&loaded.level);
-        // The decal pass runs inside the scene body, so its pipeline (and the
-        // reflection-format one) must exist before any probe bake.
         mark("bindings");
-        self.ensure_probe_scene_pipelines();
+        self.ensure_world_pipeline();
         mark("pipelines");
         if let Some(decals) = uploaded_decals {
             self.bind_decal_caustics();
@@ -6195,27 +5324,8 @@ impl WgpuRenderer {
             self.upload_decals(&build.mesh, &loaded.level);
         }
         mark("decals");
-        self.static_light_bank = static_bank;
-        mark("static-bank");
         self.sky = sky;
-        // Reflection probes are already captured for a compiled world; a
-        // developer-tool install (the offline compiler itself) bakes them here,
-        // when the world, its textures, its materials and its decals are all
-        // resident.
         mark("sky");
-        if let Some(probes) = precompiled_probes {
-            self.upload_packaged_probes(&probes);
-            self.packaged_probes = Some(probes);
-        } else {
-            self.packaged_probes = None;
-            self.bake_reflection_probes();
-        }
-        // Characters and dynamic objects upload after the probe bake for the
-        // same reason: their group-3 environments sample the probe cubemaps,
-        // and binding those while they are being captured is a validation
-        // error. A quality rebuild keeps the neutral character scene; the GPU
-        // side is re-uploaded against the new level resources.
-        mark("probes");
         self.world_characters = None;
         self.upload_characters_gpu();
         // A quality rebuild keeps the neutral dynamic scene; re-upload it
@@ -6231,64 +5341,7 @@ impl WgpuRenderer {
         self.upload_effects();
         mark("effects");
         self.installed_quality = self.quality;
-        #[cfg(feature = "visual-diagnostics")]
-        self.refresh_probe_visualization();
         build
-    }
-
-    fn select_static_light_state(&mut self, toggles: &[(usize, bool)]) {
-        let Some(bank) = self.static_light_bank.as_mut() else {
-            return;
-        };
-        let Some((_, enabled)) = toggles
-            .iter()
-            .find(|(fixture, _)| bank.fixtures.contains(fixture))
-        else {
-            return;
-        };
-        if bank.off_active != *enabled {
-            return;
-        }
-        std::mem::swap(&mut self.world, &mut bank.world);
-        std::mem::swap(&mut self.world_props, &mut bank.props);
-        std::mem::swap(&mut self.world_textures, &mut bank.textures);
-        std::mem::swap(&mut self.world_materials, &mut bank.materials);
-        std::mem::swap(&mut self.decals, &mut bank.decals);
-        bank.off_active = !enabled;
-        logging::info(format!(
-            "[static-light-state] circuit {}",
-            if *enabled { "on" } else { "off" }
-        ));
-        // Draw topology can merge differently in each prepared state. Resolve
-        // fixture face slots against the selected bank, then replay all states.
-        if let Some(level) = self.installed_level.take() {
-            self.prepare_switchable_lights(&level);
-            self.installed_level = Some(level);
-        }
-        if let (Some(lighting), Some(materials)) =
-            (&self.dynamic_lighting, &mut self.world_materials)
-        {
-            for binding in &self.switchable_lights {
-                let face_enabled = lighting
-                    .lights()
-                    .get(binding.light_index)
-                    .is_some_and(crate::engine::lighting::BakedLight::is_active);
-                if let Some(slot) = binding.material_slot {
-                    let _updated = materials.set_emission_scale(
-                        &self.queue,
-                        slot,
-                        if face_enabled { 1.0 } else { 0.0 },
-                    );
-                }
-                if let Some(props) = self.world_props.as_mut() {
-                    props.set_light_enabled(
-                        &self.queue,
-                        u32::try_from(binding.fixture_index).unwrap_or(u32::MAX),
-                        face_enabled,
-                    );
-                }
-            }
-        }
     }
 
     fn bind_decal_caustics(&mut self) {
@@ -6339,177 +5392,27 @@ impl WgpuRenderer {
         self.decals = Some(decals);
     }
 
-    /// The environment uniform's lightmap selection: pages per layer group,
-    /// the switchable group count and the live on/off mask, from the resident
-    /// CPU pages and the current baked lighting.
-    ///
-    /// Bit `g` is set when switchable group `g`'s light is active. The mask is
-    /// four bits because the shader's packed word is; the atlas upload rejects
-    /// a set with more groups, so a group beyond the mask cannot exist on the
-    /// resident path.
-    fn lightmap_selection(&self) -> (u32, u32, u32) {
-        let Some(cpu) = self.lightmap_cpu.as_ref() else {
-            return (0, 0, 0);
-        };
-        let page_count = u32::try_from(cpu.pages.len()).unwrap_or(u32::MAX);
-        let switchable_count = u32::try_from(cpu.switchable.len()).unwrap_or(u32::MAX);
-        let mut mask = 0u32;
-        for (group, contribution) in cpu.switchable.iter().enumerate() {
-            if group >= 4 {
-                break;
-            }
-            let active = self
-                .dynamic_lighting
-                .as_ref()
-                .and_then(|lighting| lighting.lights().get(contribution.light_index))
-                .is_some_and(crate::engine::lighting::BakedLight::is_active);
-            if active {
-                mask |= 1u32 << group;
-            }
-        }
-        (page_count, switchable_count, mask)
-    }
-
-    /// The level environment every shared uniform is derived from: unit light
-    /// scale, the resident lightmap selection, the resident probe chain's top
-    /// mip, the level's fog (global plus the preset's prefix of its regions)
-    /// and no active mirror.
-    ///
-    /// The static world, the props and every per-object dynamic/character
-    /// uniform build from this, so a light switch, a probe chain change and a
-    /// quality preset change reach all of them at once. The region count is a
-    /// uniform word recomputed here from the already-resolved level fog, so a
-    /// preset switch recovers the fuller set without a rebuild.
-    fn entity_environment(&self) -> EnvironmentUniform {
-        let (page_count, switchable_count, mask) = self.lightmap_selection();
+    /// Shared atmosphere and spectral sources for world and moving receivers.
+    fn level_environment(&self) -> EnvironmentUniform {
         let fog_regions = self.fog.uploaded_region_count(self.quality);
-        let mut result = static_environment(self.lightmaps_resident, self.fog.global)
-            .with_fog_regions(&self.fog.regions, fog_regions)
-            .with_lightmaps(page_count, switchable_count, mask)
-            .with_probe_mips(self.probe_max_mip);
+        let mut result = EnvironmentUniform::new(self.fog.global)
+            .with_fog_regions(&self.fog.regions, fog_regions);
         result.storm = self
             .effects
             .snow()
             .map_or_else(Default::default, |snow| snow.storm);
-        result.with_blacklights(&self.blacklights, self.dynamic_lighting.as_ref())
+        result
     }
 
-    /// Only the world shader receives grounding footprints. Entity and instance
-    /// uniforms keep the zero table and count from `EnvironmentUniform::new`.
-    fn level_environment(&self) -> EnvironmentUniform {
-        self.entity_environment().with_contact_shadows(
-            self.contact_shadows
-                .get(..self.contact_shadow_count)
-                .unwrap_or(&[]),
-        )
-    }
-
-    fn contact_shadow_subjects(
-        &mut self,
-        frame: &super::world::WorldFrame,
-    ) -> (
-        [crate::engine::render::common::dynamic_lights::ContactShadowUniform; 8],
-        usize,
-    ) {
-        use crate::engine::lighting::contact_shadows::{
-            ContactProjection, eligible_caster, rank_contact_shadows,
-        };
-        use crate::engine::render::common::dynamic_lights::ContactShadowUniform;
-
-        let Some(level) = self.installed_level.as_ref() else {
-            return ([ContactShadowUniform::ZERO; 8], 0);
-        };
-        let trace = cpu_trace_start(self.animation_seconds);
-        let surfaces = crate::engine::level::LevelSurfaces::new(level);
-        let surfaces_time = trace.map(|started| started.elapsed());
-        let dynamic = self
-            .dynamic
-            .objects()
-            .iter()
-            .filter(|object| {
-                eligible_caster(
-                    object.visible(),
-                    object
-                        .mesh()
-                        .submeshes
-                        .iter()
-                        .map(|submesh| submesh.alpha.mode),
-                )
-            })
-            .map(|object| {
-                let projection =
-                    if object.model_path() == crate::engine::rules::pistol::CASING_MODEL {
-                        ContactProjection::Compact
-                    } else {
-                        ContactProjection::Midpoint
-                    };
-                (
-                    object.world_bounds(),
-                    object.entity_lighting().and_then(|sample| sample.prepared),
-                    projection,
-                )
-            });
-        let characters = self
-            .world_characters
-            .iter()
-            .flat_map(|gpu| gpu.posed_characters(&self.characters))
-            .filter(|(character, _)| {
-                eligible_caster(
-                    character.is_visible(),
-                    character
-                        .asset()
-                        .model
-                        .submeshes
-                        .iter()
-                        .map(|submesh| submesh.alpha.mode),
-                )
-            })
-            .flat_map(|(character, posed_bounds)| {
-                let sample = character.entity_lighting().prepared;
-                let projection = if character.uses_posed_contact() {
-                    ContactProjection::Base
-                } else {
-                    ContactProjection::Midpoint
-                };
-                character
-                    .contact_subject_bounds(posed_bounds)
-                    .map(move |bounds| (bounds, sample, projection))
-            });
-        let (ranked, count) = rank_contact_shadows(
-            dynamic.chain(characters),
-            &surfaces,
-            &mut self.contact_floors,
-            frame.eye,
-            &frame.frustum,
-            self.dynamic_transport.as_ref(),
-            trace.is_some(),
-        );
-        if let (Some(started), Some(setup)) = (trace, surfaces_time) {
-            logging::info(format!(
-                "[contact-cpu] setup_ms={:.6} total_including_trace_ms={:.6}",
-                setup.as_secs_f64() * 1_000.0_f64,
-                started.elapsed().as_secs_f64() * 1_000.0_f64,
-            ));
-        }
-        (
-            ranked.map(|shadow| {
-                shadow.map_or(ContactShadowUniform::ZERO, ContactShadowUniform::from)
-            }),
-            count,
-        )
-    }
-
-    /// Creates the group-3 environment bindings from the current atlas, probe
-    /// cubemaps and planar target.
+    /// Binds the current atmosphere, runtime reflection probes and planar target.
     fn create_environment(&self) -> EnvironmentBindings {
-        let probe_views: Vec<&wgpu::TextureView> = self
-            .reflection_targets
-            .probes()
-            .iter()
-            .map(ProbeCube::view)
-            .collect();
-        let planar = self
-            .reflection_targets
+        self.environment_for(&self.reflection_targets)
+    }
+
+    fn environment_for(&self, targets: &ReflectionTargets) -> EnvironmentBindings {
+        let probe_views: Vec<&wgpu::TextureView> =
+            targets.probes().iter().map(ProbeCube::view).collect();
+        let planar = targets
             .planar()
             .map_or(&self.planar_fallback_view, |planar| planar.view());
         EnvironmentBindings::new(
@@ -6517,7 +5420,6 @@ impl WgpuRenderer {
             &self.queue,
             &self.environment_layout,
             &self.textures,
-            &self.lightmaps,
             &probe_views,
             planar,
             &self.probe_fallback_view,
@@ -6534,11 +5436,7 @@ impl WgpuRenderer {
         }
     }
 
-    /// Uploads one clamped GPU sheet per fixture family the level uses.
-    ///
-    /// Catalog sheets use the texture cache's bounded cross-level retention;
-    /// pack sheets are scoped to the level. A family the level does not use keeps the
-    /// shared white fallback.
+    /// Sheet slots match fixture ordinals. The texture cache shares the image.
     fn fixture_sheets_with_cache(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -6546,20 +5444,7 @@ impl WgpuRenderer {
         loaded: &LoadedLevel,
         quality: QualityLevel,
     ) -> Vec<Arc<super::texture::GpuTexture>> {
-        // Family sheets occupy the first slots; switched and animated faces
-        // have private slots so their response cannot change another asset.
-        let families = crate::engine::lighting::FixtureKind::ALL.len();
-        let highest = loaded
-            .light_sheets
-            .iter()
-            .map(|sheet| usize::try_from(sheet.slot).unwrap_or(usize::MAX))
-            .max()
-            .map_or(families, |slot| slot.saturating_add(1));
-        let mut slots: Vec<std::sync::Arc<super::texture::GpuTexture>> =
-            Vec::with_capacity(highest);
-        for _ in 0..highest {
-            slots.push(textures.fallback());
-        }
+        let mut slots = vec![textures.fallback(); loaded.level.ceiling_lights.len()];
         for sheet in &loaded.light_sheets {
             let Some(slot) = slots.get_mut(usize::try_from(sheet.slot).unwrap_or(usize::MAX))
             else {
@@ -6591,13 +5476,7 @@ impl WgpuRenderer {
     ) -> LevelEmissionAnimations {
         let mut animations = LevelEmissionAnimations {
             materials: vec![None; materials.entries().len()],
-            receiver_pilot: None,
-            fixtures: vec![
-                None;
-                usize::try_from(crate::engine::level::FIXTURE_SWITCHABLE_MATERIAL_BASE)
-                    .unwrap_or(usize::MAX)
-                    .saturating_add(level.ceiling_lights.len())
-            ],
+            fixtures: vec![None; level.ceiling_lights.len()],
         };
         for animation in &level.animated_emissions {
             let authored_id = animation.material.trim();
@@ -6625,15 +5504,7 @@ impl WgpuRenderer {
                 if fixture.fixture.trim() != authored_id {
                     continue;
                 }
-                let face_slot = crate::engine::level::fixture_face_material_index(
-                    index,
-                    true,
-                    crate::engine::lighting::fixture_profile(&fixture.fixture).kind,
-                );
-                if let Some(slot) = animations
-                    .fixtures
-                    .get_mut(usize::try_from(face_slot).unwrap_or(usize::MAX))
-                {
+                if let Some(slot) = animations.fixtures.get_mut(index) {
                     *slot = active;
                 }
             }
@@ -6711,86 +5582,7 @@ impl WgpuRenderer {
     #[cfg(feature = "visual-diagnostics")]
     pub fn set_visual_diagnostic(&mut self, mode: super::diagnostics::VisualDiagnosticMode) {
         self.visual_diagnostic = mode;
-        self.refresh_probe_visualization();
         self.trace_visual_diagnostic("select", None);
-    }
-
-    #[cfg(feature = "visual-diagnostics")]
-    fn refresh_probe_visualization(&mut self) {
-        use super::diagnostics::VisualDiagnosticMode;
-        self.probe_visualization = None;
-        if !matches!(
-            self.visual_diagnostic,
-            VisualDiagnosticMode::ProbeField | VisualDiagnosticMode::ProbeNeighborhood
-        ) {
-            return;
-        }
-        let (Some(field), Some(lighting)) = (
-            self.dynamic_field.as_deref(),
-            self.dynamic_lighting.as_ref(),
-        ) else {
-            return;
-        };
-        let anchor = (self.visual_diagnostic == VisualDiagnosticMode::ProbeNeighborhood)
-            .then(|| {
-                self.dynamic
-                    .objects()
-                    .first()
-                    .map(|object| object.centre().to_array())
-            })
-            .flatten();
-        let mesh = super::probe_visualization::mesh(
-            field,
-            lighting,
-            anchor,
-            self.dynamic_transport
-                .as_ref()
-                .filter(|_| self.dynamic_visibility_error.is_none())
-                .map(|_| &self.dynamic_visibility),
-            self.dynamic
-                .objects()
-                .first()
-                .map(crate::engine::render::DynamicObject::id),
-        );
-        self.probe_visualization = Some(WgpuWorldGeometry::upload(
-            &self.device,
-            &self.queue,
-            &mesh,
-            &MaterialRenderState::default(),
-        ));
-    }
-
-    #[cfg(feature = "visual-diagnostics")]
-    fn encode_probe_visualization<'a>(
-        &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
-        pipeline: &'a WorldPipeline,
-        textures: &'a WorldTextures,
-        materials: &'a WorldMaterials,
-        environment: &'a EnvironmentBindings,
-        frame: &'a super::world::WorldFrame,
-    ) -> usize {
-        self.probe_visualization.as_ref().map_or(0, |geometry| {
-            pipeline
-                .encode(
-                    pass,
-                    super::world::WorldEncodeInputs {
-                        refraction: false,
-                        geometry,
-                        textures,
-                        materials,
-                        environment: environment.bind_group_for_probe(self.active_probe),
-                        props: None,
-                        dynamic: None,
-                        characters: None,
-                        capture_plane: None,
-                        filtering: self.filtering,
-                        frame,
-                        cull: self.culling,
-                    },
-                )
-                .draw_calls
-        })
     }
 
     /// The currently selected development view.
@@ -6805,23 +5597,18 @@ impl WgpuRenderer {
         !self.visual_diagnostic.is_final()
     }
 
-    /// Records the requested quality level.
-    ///
-    /// Recording changes no GPU state; the work (re-fitting the retained
-    /// build's textures, or rebuilding it when the lightmaps changed too) runs
-    /// in the prepared installation. The level is also recorded in the live
-    /// `quality` field only when those resources commit together.
-    /// It also selects matching lighting until the independent setter overrides
-    /// that baseline.
+    /// Texture budgets are independent of all lighting and reflection budgets.
     pub const fn set_quality(&mut self, quality: QualityLevel) {
         self.graphics_requested.quality = quality;
-        // Preserve normal Low/Medium/High callers; settings may then apply
-        // the independent Low lighting override through the explicit setter.
-        self.set_lighting_quality(quality);
     }
 
     /// Selects lighting response without changing texture or scene budgets.
-    pub const fn set_lighting_quality(&mut self, quality: QualityLevel) {
+    pub fn set_lighting_quality(&mut self, quality: QualityLevel) {
+        if self.graphics_requested.lighting_quality != quality
+            || self.graphics_requested.quality != self.graphics_applied.quality
+        {
+            self.cancel_lighting_change();
+        }
         self.graphics_requested.lighting_quality = quality;
     }
 
@@ -6857,9 +5644,7 @@ impl WgpuRenderer {
         }
         self.real_character_self_shadows = enabled;
         self.characters.set_real_self_shadows(enabled);
-        self.static_visibility
-            .posed
-            .update(&self.device, &self.queue, &self.characters);
+        self.sync_pose_visibility();
         self.world_characters = None;
         self.upload_characters_gpu();
         self.ensure_character_blend_pipelines();
@@ -6903,14 +5688,6 @@ impl WgpuRenderer {
             self.graphics_requested.anti_aliasing = mode;
         }
         Ok(())
-    }
-
-    /// Records the requested Lightmaps quality.
-    ///
-    /// The atlas configuration follows this value, never the overall quality
-    /// level. The loader prepares the CPU build and atlas before GPU installation.
-    pub const fn set_lightmap_quality(&mut self, quality: LightmapQuality) {
-        self.graphics_requested.lightmaps = quality;
     }
 
     /// Records the requested Reflections quality.
@@ -7040,7 +5817,12 @@ impl WgpuRenderer {
         clippy::too_many_lines,
         reason = "one cohesive frame submission: prepare, encode and present"
     )] // one cohesive frame submission: prepare, encode and present
-    pub fn render_scene(&mut self, camera: RenderCamera, workspace: Option<[f32; 4]>) {
+    pub fn render_scene(
+        &mut self,
+        camera: RenderCamera,
+        workspace: Option<[f32; 4]>,
+        inspection: bool,
+    ) {
         if self.frozen_transition.is_some() {
             self.render_transition_frame();
             return;
@@ -7053,12 +5835,14 @@ impl WgpuRenderer {
         if self.check_device_lost() {
             return;
         }
-        // The background lightmap fill, if any, is polled here: a finished fill
-        // uploads its atlas and swaps the world in on this thread, while the
-        // previous world keeps rendering until then. Two `Option` checks when
-        // idle.
         self.ensure_ready();
         if self.fatal.is_some() || self.needs_configure || self.drawable_size.is_empty() {
+            return;
+        }
+        // A failed refit keeps the previous valid acceleration intact for
+        // recovery. Never render a new mesh against that stale silhouette.
+        if let Some(error) = &self.dynamic_visibility_error {
+            self.mark_fatal(format!("Cannot render movable geometry: {error}"));
             return;
         }
         if self.startup_pipelines.is_some() {
@@ -7096,7 +5880,7 @@ impl WgpuRenderer {
             .with_occlusion(self.world.as_ref(), self.culling);
         // Animated emissions are level data; advancing them is a handful of
         // uniform writes, and a still material writes nothing.
-        let emission_seconds = receiver_pilot_animation_time(self.animation_seconds);
+        let emission_seconds = emission_time(self.animation_seconds);
         if let Some(materials) = self.world_materials.as_mut() {
             materials.update_animations(&self.queue, emission_seconds);
         }
@@ -7128,6 +5912,7 @@ impl WgpuRenderer {
         // planar capture conservatively requests all receivers; a flashlight
         // depth pass needs geometry, not these receiving-light queries.
         if plane_index.is_some()
+            || !self.reflection_targets.probes().is_empty()
             || self
                 .world_characters
                 .as_ref()
@@ -7145,32 +5930,84 @@ impl WgpuRenderer {
         } else {
             0
         };
-        (self.contact_shadows, self.contact_shadow_count) = self.contact_shadow_subjects(&frame);
+        let face = self.reflection_targets.next_face(self.active_probe);
         self.prepare_flashlight_shadow();
+        if let Some(live) = self.live.as_mut()
+            && let Err(error) = live
+                .move_prop_lights(&self.characters, &self.dynamic)
+                .and_then(|()| {
+                    live.update_attachments(
+                        &self.queue,
+                        self.characters
+                            .dynamic_lights()
+                            .lights()
+                            .iter()
+                            .chain(self.elevator_draws.lights()),
+                        self.flashlight,
+                        self.remote_flashlight,
+                    )
+                })
+        {
+            self.mark_fatal(error);
+            return;
+        }
+        let shadow_work = self.prepare_shadows(&frame);
+        let available = self
+            .body_capacity()
+            .saturating_sub(self.static_visibility.posed.device_bytes());
+        let probe_work = if let Some(live) = self.live.as_mut() {
+            if let Err(error) = live.probes.update_geometry(
+                &self.device,
+                &self.queue,
+                &self.dynamic_visibility,
+                &self.static_visibility.posed,
+                available,
+            ) {
+                self.mark_fatal(error);
+                return;
+            }
+            live.probes.reflections = self.reflection_targets.anchors();
+            #[cfg(feature = "visual-diagnostics")]
+            live.probes.select(self.visual_diagnostic);
+            match live.probes.prepare(
+                &self.device,
+                &self.queue,
+                &live.bindings,
+                &frame,
+                &self.static_visibility.posed,
+            ) {
+                Ok(work) => work,
+                Err(error) => {
+                    self.mark_fatal(error);
+                    return;
+                }
+            }
+        } else {
+            false
+        };
+        if let Some(live) = &self.live
+            && self.static_visibility.bind_geometry(&live.probes)
+        {
+            self.static_visibility_revision = self.static_visibility_revision.wrapping_add(1);
+        }
         self.bind_lighting_visibility();
-        if self.flashlight.is_some() {
+        if shadow_work || probe_work || self.flashlight.is_some() {
             let mut encoder = self
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("places-flashlight-visibility-submit"),
                 });
+            if shadow_work {
+                self.encode_shadows(&mut encoder, &frame);
+            }
             self.encode_flashlight_shadow(&mut encoder);
+            if probe_work && let Some(live) = &self.live {
+                live.probes.encode(&mut encoder, &self.gpu_timer);
+            }
             let _submission = self.queue.submit([encoder.finish()]);
         }
-        // Character and elevator keys have separate namespaces. Keep their
-        // existing packing order and cap without cloning either light set.
-        let attached_lights = self
-            .characters
-            .dynamic_lights()
-            .lights()
-            .iter()
-            .chain(self.elevator_draws.lights());
-        let lights = DynamicLightsUniform::with_flashlights(
-            attached_lights,
-            self.flashlight,
-            self.remote_flashlight,
-        );
-        if plane_index.is_some() {
+        let lights = BeamUniform::new(self.flashlight);
+        if plane_index.is_some() || face.is_some() {
             if let Some(pipeline) = self.capture_pipeline.as_mut() {
                 pipeline.update_light_uniform(&self.queue, &lights);
             }
@@ -7178,7 +6015,14 @@ impl WgpuRenderer {
                 pipeline.update_light_uniform(&self.queue, &lights);
             }
         }
-        let captured = plane_index.is_some_and(|index| self.encode_planar_capture(&frame, index));
+        if let Some(job) = face
+            && !self.encode_reflection(&frame, ReflectionView::Cube(job))
+        {
+            self.mark_fatal("Could not render local reflection view".into());
+            return;
+        }
+        let captured = plane_index
+            .is_some_and(|index| self.encode_reflection(&frame, ReflectionView::Plane(index)));
         // The main pass samples the frame's real reflection sources (the
         // capture suppressed them for its own submission).
         let probes_resident = !self.reflection_targets.probes().is_empty();
@@ -7192,7 +6036,7 @@ impl WgpuRenderer {
             );
         }
         if self.capture_weather_active {
-            self.update_actor_weather(&self.entity_environment().storm);
+            self.update_actor_weather(&self.level_environment().storm);
             self.capture_weather_active = false;
         }
         if let Some(characters) = self.world_characters.as_mut() {
@@ -7223,7 +6067,13 @@ impl WgpuRenderer {
         if !offscreen && self.post.is_some() {
             return;
         }
-        self.prepare_main_view(&frame, &lights, &environment_template, offscreen);
+        self.prepare_main_view(
+            &frame,
+            &lights,
+            &environment_template,
+            offscreen,
+            inspection,
+        );
         if let Some(sky) = self.sky.as_ref()
             && let Some(pipeline) = self.sky_pipeline.as_mut()
         {
@@ -7251,7 +6101,7 @@ impl WgpuRenderer {
             std::mem::take(&mut self.blood_delta),
             &self.characters,
             &self.dynamic,
-            self.blood_surfaces.as_deref(),
+            self.world_surfaces.as_deref(),
         );
         if self.blood_gpu.is_none() && self.blood.has_geometry() {
             self.blood_gpu = Some(super::effects::WgpuBlood::new(
@@ -7292,14 +6142,7 @@ impl WgpuRenderer {
         let trace_acquired = trace_started.map(|_| std::time::Instant::now());
         match acquired {
             Acquired::Frame(texture) => {
-                let mut encoder =
-                    self.device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("places-wgpu-frame"),
-                        });
-                if let Some(characters) = self.world_characters.as_mut() {
-                    characters.encode_blend_poses(&mut encoder);
-                }
+                let mut encoder = self.view_encoder("places-wgpu-frame", &frame);
                 let totals = self.encode_frame_into(
                     &mut encoder,
                     || {
@@ -7337,10 +6180,13 @@ impl WgpuRenderer {
     fn prepare_main_view(
         &mut self,
         frame: &super::world::WorldFrame,
-        lights: &DynamicLightsUniform,
+        lights: &BeamUniform,
         environment: &EnvironmentUniform,
         offscreen: bool,
+        inspection: bool,
     ) {
+        let camera = super::world::CameraUniform::new(frame.view_projection, frame.eye)
+            .with_inspection(inspection);
         let emission = offscreen && self.bloom_requested && self.presentation_settings().blooms();
         let (world, decals, effects) = if offscreen {
             (
@@ -7358,22 +6204,18 @@ impl WgpuRenderer {
         if let Some(pipeline) = world.as_mut() {
             #[cfg(feature = "visual-diagnostics")]
             pipeline.set_visual_diagnostic(self.visual_diagnostic);
-            pipeline.upload_camera(&self.queue, frame.view_projection, frame.eye);
+            pipeline.upload_camera(&self.queue, camera);
             pipeline.update_light_uniform(&self.queue, lights);
         }
         if let Some(pipeline) = decals.as_mut() {
-            pipeline.upload_camera(
-                &self.queue,
-                super::world::CameraUniform::new(frame.view_projection, frame.eye),
-                environment,
-            );
+            pipeline.upload_camera(&self.queue, camera, environment);
             pipeline.update_light_uniform(&self.queue, lights);
         }
         if let Some(pipeline) = effects.as_mut() {
             pipeline.upload_camera(&self.queue, frame.view_projection, frame.eye);
         }
         if emission && let Some(pipeline) = self.emissive_pipeline.as_mut() {
-            pipeline.upload_camera(&self.queue, frame.view_projection, frame.eye);
+            pipeline.upload_camera(&self.queue, camera);
             pipeline.update_light_uniform(&self.queue, lights);
         }
     }
@@ -7519,6 +6361,8 @@ impl WgpuRenderer {
             0
         };
         self.map_gpu_charge
+            .saturating_add(self.retiring_world_bytes)
+            .saturating_add(self.light_bytes())
             .saturating_add(self.charge_dynamic_bytes(live_dynamic.saturating_add(destination)))
             .saturating_add(transfer)
             .saturating_add(self.tool_geometry_transfer_bytes)
@@ -7882,6 +6726,82 @@ impl WgpuRenderer {
         settings
     }
 
+    fn encode_opaque_scene(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        post: &PostProcess,
+        frame: &super::world::WorldFrame,
+        timer: Option<&GpuTimer>,
+        workspace: Option<[f32; 4]>,
+    ) -> Option<WorldDrawTotals> {
+        let (scene_view, details) = post.opaque_views(self.environment.is_some())?;
+        let depth_view = post.scene_depth_view()?;
+        // Before installation this pass only clears the target. Metal's
+        // vertex/fragment stage boundaries do not exist for that pass.
+        let scene_timer = timer.filter(|_| {
+            self.scene_pipeline.is_some()
+                && self.world.is_some()
+                && self.world_textures.is_some()
+                && self.world_materials.is_some()
+                && self.environment.is_some()
+        });
+        let checkpoint = scene_timer.map(GpuTimer::pass_checkpoint);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("places-wgpu-scene"),
+            color_attachments: &[
+                Some(wgpu::RenderPassColorAttachment {
+                    view: scene_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(CLEAR_COLOR),
+                        store: wgpu::StoreOp::Store,
+                    },
+                }),
+                Some(wgpu::RenderPassColorAttachment {
+                    view: details,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                }),
+            ],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: scene_timer.and_then(|value| value.pass_writes("scene")),
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        // Nonlocal filters and refraction need pixels beyond the docks.
+        // Explicit captures and play sessions never supply a workspace.
+        if let Some(bounds) = workspace
+            && self.editor_ui
+            && !self.bloom_requested
+            && self.visual_style <= 0.0
+            && self.refraction_region.is_none()
+            && !post.aa_active()
+            && post.scene_size() == Some(self.drawable_size)
+            && let Some([x, y, width, height]) = self.drawable_size.ui_scissor(bounds)
+        {
+            pass.set_scissor_rect(x, y, width, height);
+        }
+        let (scene_totals, pass_draws) = self.encode_scene_body(&mut pass, frame, 1);
+
+        drop(pass);
+        if let (Some(active_timer), Some(beginning_query)) = (scene_timer, checkpoint) {
+            active_timer.record_pass_draws(beginning_query, pass_draws);
+        }
+        Some(scene_totals)
+    }
+
     /// Encodes one complete frame into `target`: the offscreen scene pass with
     /// the full body, the emissive pass and blur when a bloom frame needs them,
     /// then the resolve (or the plain copy) into the target.
@@ -7901,78 +6821,51 @@ impl WgpuRenderer {
             return self.encode_direct(encoder, &direct_target(), frame, timer);
         };
         let settings = self.presentation_settings();
-        let mut totals = WorldDrawTotals::default();
+        let Some(mut totals) = self.encode_opaque_scene(encoder, post, frame, timer, workspace)
+        else {
+            return WorldDrawTotals::default();
+        };
+        if let Some(environment) = &self.environment
+            && let Some(size) = post.scene_size()
         {
-            let Some(scene_view) = post.scene_view() else {
-                return totals;
-            };
-            let Some(depth_view) = post.scene_depth_view() else {
-                return totals;
-            };
-            // Before installation this pass only clears the target. Metal's
-            // vertex/fragment stage boundaries do not exist for that pass.
-            let scene_timer = timer.filter(|_| {
-                self.scene_pipeline.is_some()
-                    && self.world.is_some()
-                    && self.world_textures.is_some()
-                    && self.world_materials.is_some()
-                    && self.environment.is_some()
-            });
-            let checkpoint = scene_timer.map(GpuTimer::pass_checkpoint);
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("places-wgpu-scene"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: scene_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(CLEAR_COLOR),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: scene_timer.and_then(|value| value.pass_writes("scene")),
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            // Nonlocal filters and refraction need pixels beyond the docks.
-            // Explicit captures and play sessions never supply a workspace.
-            if let Some(bounds) = workspace
-                && self.editor_ui
-                && !self.bloom_requested
-                && self.visual_style <= 0.0
-                && self.refraction_region.is_none()
-                && !post.aa_active()
-                && post.scene_size() == Some(self.drawable_size)
-                && let Some([x, y, width, height]) = self.drawable_size.ui_scissor(bounds)
-            {
-                pass.set_scissor_rect(x, y, width, height);
-            }
-            let (scene_totals, pass_draws) = self.encode_scene_body(
-                &mut pass,
-                frame,
-                u8::from(self.refraction_region.is_some() || post.aa_active()),
+            let mode = self
+                .live
+                .as_ref()
+                .map_or(0, |lighting| lighting.probes.mode);
+            let budget = crate::engine::lighting::screen::Budget::new(
+                self.graphics_applied.lighting_quality,
+                self.graphics_applied.reflections,
             );
-            totals = scene_totals;
-            drop(pass);
-            if let (Some(active_timer), Some(beginning_query)) = (scene_timer, checkpoint) {
-                active_timer.record_pass_draws(beginning_query, pass_draws);
-            }
+            post.compose_lighting(
+                encoder,
+                &super::screen::Frame {
+                    timer,
+                    queue: &self.queue,
+                    view: super::screen::View::new(
+                        frame,
+                        self.reflection_targets.anchors(),
+                        size.height,
+                        budget,
+                        mode,
+                    ),
+                    environment: environment.bind_group(),
+                },
+            );
         }
         post.encode_antialias(encoder, timer);
-        let transparent = self.encode_scene_overlays(encoder, frame, timer);
-        if self.refraction_region.is_some() || self.anti_aliasing_requested.enabled() {
-            totals.translucent_draws = transparent.translucent_draws;
-        }
+        let diagnostic = self
+            .live
+            .as_ref()
+            .is_some_and(|lighting| lighting.probes.mode >= 2);
+        let transparent = if diagnostic {
+            WorldDrawTotals::default()
+        } else {
+            self.encode_scene_overlays(encoder, frame, timer)
+        };
+        totals.translucent_draws = transparent.translucent_draws;
         totals.absorb(transparent);
-        let blooms = self.bloom_requested && settings.blooms() && totals.emissive_visible;
+        let blooms =
+            !diagnostic && self.bloom_requested && settings.blooms() && totals.emissive_visible;
         if blooms && self.emissive_pipeline.is_some() {
             let checkpoint = timer.map(GpuTimer::pass_checkpoint);
             if let Some(mut pass) = post.emissive_begin(encoder, timer) {
@@ -7987,7 +6880,9 @@ impl WgpuRenderer {
         // The resolve (or present copy) lands on the presented target, the
         // backend's default-framebuffer equivalent; the UI blends into it in
         // display space and it is encoded to the sRGB surface afterwards.
-        totals.absorb(self.encode_tool_view(encoder, post, frame));
+        if !diagnostic {
+            totals.absorb(self.encode_tool_view(encoder, post, frame));
+        }
         if let Some(presented) = post.presented_view() {
             post.encode_resolve(encoder, presented, settings, blooms, timer);
         }
@@ -8010,10 +6905,7 @@ impl WgpuRenderer {
         if let Some((snapshot, region)) = refraction {
             post.copy_opaque_scene(encoder, snapshot, region);
         }
-        if (refraction.is_some() || post.aa_active())
-            && let (Some(scene), Some(depth)) =
-                (post.resolved_scene_view(), post.scene_depth_view())
-        {
+        if let (Some(scene), Some(depth)) = (post.resolved_scene_view(), post.scene_depth_view()) {
             let checkpoint = timer.map(GpuTimer::pass_checkpoint);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("places-refraction-transparency"),
@@ -8075,11 +6967,12 @@ impl WgpuRenderer {
         pipeline.encode_emissive(
             pass,
             super::world::WorldEncodeInputs {
+                handheld: false,
                 refraction: false,
                 geometry: world,
                 textures,
                 materials,
-                environment: environment.bind_group_for_probe(self.active_probe),
+                environment: environment.bind_group(),
                 props: self.world_props.as_ref(),
                 dynamic: self.world_dynamic.as_ref(),
                 characters: self.world_characters.as_ref(),
@@ -8132,11 +7025,12 @@ impl WgpuRenderer {
             additional_draws = additional_draws.saturating_add(1);
         }
         let inputs = super::world::WorldEncodeInputs {
+            handheld: false,
             refraction: phase == 2,
             geometry: world,
             textures,
             materials,
-            environment: environment.bind_group_for_probe(self.active_probe),
+            environment: environment.bind_group(),
             props: self.world_props.as_ref(),
             dynamic: self.world_dynamic.as_ref(),
             characters: self.world_characters.as_ref(),
@@ -8161,34 +7055,11 @@ impl WgpuRenderer {
         if phase >= 2 {
             totals.translucent_draws = totals.visible_batches;
         }
-        #[cfg(feature = "visual-diagnostics")]
-        {
-            if phase < 2 {
-                additional_draws =
-                    additional_draws.saturating_add(self.encode_probe_visualization(
-                        pass,
-                        pipeline,
-                        textures,
-                        materials,
-                        environment,
-                        frame,
-                    ));
-            }
-        }
         if phase == 1 {
             if !diagnostic_active {
                 self.encode_decals(pass, self.decal_scene_pipeline.as_ref(), frame, &mut totals);
             }
             return (totals, totals.draw_calls.saturating_add(additional_draws));
-        }
-        if phase == 0 {
-            if !diagnostic_active {
-                self.encode_decals(pass, self.decal_scene_pipeline.as_ref(), frame, &mut totals);
-            }
-            self.encode_globe_snow(pass, self.effects_scene_pipeline.as_ref(), &mut totals);
-            let transparent = pipeline.encode_transparency(pass, inputs, false);
-            totals.translucent_draws = transparent.visible_batches;
-            totals.absorb(transparent);
         }
         // Ambient effects blend over the finished world body, depth-testing
         // against it with depth writes off. Drawn after the decals: a decal
@@ -8380,11 +7251,12 @@ impl WgpuRenderer {
                 additional_draws = additional_draws.saturating_add(1);
             }
             let inputs = super::world::WorldEncodeInputs {
+                handheld: false,
                 refraction: false,
                 geometry: world,
                 textures,
                 materials,
-                environment: environment.bind_group_for_probe(self.active_probe),
+                environment: environment.bind_group(),
                 props: self.world_props.as_ref(),
                 dynamic: self.world_dynamic.as_ref(),
                 characters: self.world_characters.as_ref(),
@@ -8394,18 +7266,6 @@ impl WgpuRenderer {
                 cull: self.culling,
             };
             totals = pipeline.encode_opaque(&mut pass, inputs);
-            #[cfg(feature = "visual-diagnostics")]
-            {
-                additional_draws =
-                    additional_draws.saturating_add(self.encode_probe_visualization(
-                        &mut pass,
-                        pipeline,
-                        textures,
-                        materials,
-                        environment,
-                        frame,
-                    ));
-            }
             if !diagnostic_active {
                 self.encode_decals(&mut pass, self.decal_pipeline.as_ref(), frame, &mut totals);
             }
@@ -8462,64 +7322,6 @@ impl WgpuRenderer {
             "[wgpu] world pipeline for surface format {:?}",
             self.config.format
         ));
-    }
-
-    pub(crate) const fn set_compiler_probe_only(&mut self, enabled: bool) {
-        self.compiler_probe_only = enabled;
-    }
-
-    fn ensure_probe_scene_pipelines(&mut self) {
-        if !self.compiler_probe_only {
-            self.ensure_world_pipeline();
-            return;
-        }
-        if self.capture_pipeline.is_some() {
-            return;
-        }
-        let mut timer = crate::engine::perf::loading::StageTimer::new("compiler-probe-pipelines");
-        let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let driver = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
-        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let shader = WorldPipeline::shader(&self.device);
-        let capture = WorldPipeline::with_state(
-            &self.device,
-            &shader,
-            super::reflections::REFLECTION_FORMAT,
-            self.textures.layout(),
-            &self.material_layout,
-            &self.environment_layout,
-            wgpu::FrontFace::Cw,
-            false,
-            true,
-        );
-        timer.step("world-capture");
-        let decals = DecalPipeline::from_programs(
-            &self.device,
-            super::decals::DecalPrograms::new(&self.device, super::reflections::REFLECTION_FORMAT),
-            &self.caustics,
-            &self.textures,
-        );
-        let sky = SkyPipeline::new(
-            &self.device,
-            super::reflections::REFLECTION_FORMAT,
-            super::reflections::REFLECTION_FORMAT,
-            self.textures.layout(),
-        );
-        let validation_error = pollster::block_on(validation.pop());
-        let driver_error = pollster::block_on(driver.pop());
-        let memory_error = pollster::block_on(memory.pop());
-        if let Some(error) = validation_error.or(driver_error).or(memory_error) {
-            logging::warn(format_args!(
-                "[rtx-bake-capture] using standard capture pipelines: {error}"
-            ));
-            self.compiler_probe_only = false;
-            self.ensure_world_pipeline();
-            return;
-        }
-        self.capture_pipeline = Some(capture);
-        self.decal_reflection_pipeline = Some(decals);
-        self.sky_pipeline = Some(sky);
-        timer.step("sky-and-decals");
     }
 
     pub fn set_ui_images(&mut self, images: Vec<crate::engine::render::UiImage>) {
@@ -8693,53 +7495,6 @@ impl WgpuRenderer {
         );
     }
 
-    /// Uploads a compiled world's packaged probe chains into the resident
-    /// cubemaps.
-    ///
-    /// The points and shapes were validated against the emitted geometry when
-    /// the package loaded; a mismatch here is a programming error and is
-    /// reported rather than silently left black. Every packaged level is
-    /// written, so the shader's roughness selection reads the compiler's
-    /// offline prefilter instead of the live-capture fallback.
-    fn upload_packaged_probes(&self, probes: &crate::engine::package::world::ProbeCaptures) {
-        let resident = self.reflection_targets.probes();
-        if resident.is_empty() {
-            return;
-        }
-        let face_size = resident.first().map_or(0, |probe| probe.face_size);
-        let Some(capture) = probes.for_face_size(face_size) else {
-            logging::warn(format!(
-                "[wgpu] package has no {face_size}-texel reflection captures for the resident targets"
-            ));
-            return;
-        };
-        if capture.chains.len() != resident.len() {
-            logging::warn(format!(
-                "[wgpu] package has {} probe capture(s) for {} resident probe(s)",
-                capture.chains.len(),
-                resident.len()
-            ));
-            return;
-        }
-        let mut levels = 0_u32;
-        for (probe, chain) in resident.iter().zip(&capture.chains) {
-            match upload_probe_chain(probe, &self.queue, chain) {
-                Ok(written) => levels = levels.max(written),
-                Err(error) => {
-                    logging::warn(format!(
-                        "[wgpu] a packaged reflection probe was not uploaded: {error}"
-                    ));
-                    return;
-                }
-            }
-        }
-        logging::info(format!(
-            "[wgpu] uploaded {} packaged reflection probe(s) at {face_size} texels, \
-             {levels} mip level(s)",
-            capture.chains.len()
-        ));
-    }
-
     fn update_actor_weather(&mut self, storm: &crate::engine::render::common::storm::StormUniform) {
         if let Some(characters) = self.world_characters.as_mut() {
             characters.update_storm(&self.queue, storm);
@@ -8759,226 +7514,25 @@ impl WgpuRenderer {
         }
     }
 
-    /// Bakes every wanted probe cubemap: six full scene submissions per probe.
-    ///
-    /// Runs once per level load, after the world, its textures and its materials
-    /// are resident. All
-    /// reflection sampling is suppressed while it runs (every material mode is
-    /// zero), so a probe never samples an incomplete cube.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one cohesive bake: six face submissions per probe in one loop"
-    )] // one cohesive bake: six face submissions per probe in one loop
-    fn bake_reflection_probes(&mut self) {
-        self.ensure_character_blend_pipelines();
-        if self.reflection_targets.probes().is_empty() || self.check_device_lost() {
-            return;
-        }
-        self.ensure_probe_scene_pipelines();
-        self.ensure_character_blend_pipelines();
-        if self.fatal.is_some() {
-            return;
-        }
-        let trace_capture = self.surface.is_none()
-            && self.compiler_probe_only
-            && std::env::var_os("PLACES_LOAD_TRACE").is_some();
-        let mut timer = crate::engine::perf::loading::StageTimer::new("compiler-probe-render");
-        if trace_capture {
-            if !self.profile_probe_queue() {
-                return;
-            }
-            timer.step("drain-scene-upload");
-        }
-        // Transient weather belongs to the presented sightline, never a bake.
-        self.clear_capture_weather();
-        let Some(pipeline) = self.capture_pipeline.as_mut() else {
-            return;
-        };
-        pipeline.update_lights(
-            &self.queue,
-            &crate::engine::render::common::DynamicLightSet::new(),
-        );
-        if let Some(decals) = self.decal_reflection_pipeline.as_mut() {
-            decals.update_light_uniform(
-                &self.queue,
-                &DynamicLightsUniform::new(&crate::engine::render::common::DynamicLightSet::new()),
-            );
-        }
-
-        let Some(environment) = self.environment.as_ref() else {
-            return;
-        };
-        let Some(materials) = self.world_materials.as_mut() else {
-            return;
-        };
-        let Some(world) = self.world.as_ref() else {
-            return;
-        };
-        let Some(textures) = self.world_textures.as_ref() else {
-            return;
-        };
-        materials.update_reflection_modes(&self.queue, None, false, false, true);
-        let mut baked = 0usize;
-        for probe in self.reflection_targets.probes() {
-            for face in 0..6 {
-                let Some(color_view) = probe.face_view(face) else {
-                    continue;
-                };
-                let Some(depth_view) = probe.depth_face_view(face) else {
-                    continue;
-                };
-                let frame = CaptureFrame::new(
-                    probe_face_view_projection(probe.position, face),
-                    glam::Vec3::from_array(probe.position),
-                );
-                pipeline.upload_camera(&self.queue, frame.view_projection, frame.eye);
-                let world_frame = frame.world_frame();
-                if let Some(characters) = self.world_characters.as_mut() {
-                    characters.prepare_transparency(
-                        &self.queue,
-                        &self.characters,
-                        &world_frame,
-                        false,
-                    );
-                }
-                if let (Some(sky), Some(sky_pipeline)) =
-                    (self.sky.as_ref(), self.sky_pipeline.as_mut())
-                {
-                    sky_pipeline.upload_camera_with_storm(
-                        &self.queue,
-                        frame.view_projection,
-                        sky,
-                        [0.0; 4],
-                    );
-                }
-                if let Some(decal_pipeline) = self.decal_reflection_pipeline.as_mut() {
-                    decal_pipeline.upload_camera(
-                        &self.queue,
-                        super::world::CameraUniform::new(frame.view_projection, frame.eye),
-                        environment.uploaded_uniform(),
-                    );
-                }
-                let mut encoder =
-                    self.device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("places-wgpu-probe-bake"),
-                        });
-                if let Some(characters) = self.world_characters.as_mut() {
-                    characters.encode_blend_poses(&mut encoder);
-                }
-                self.static_visibility
-                    .posed
-                    .ambient
-                    .encode(&mut encoder, &self.queue, None);
-                {
-                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("places-wgpu-probe-face"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: color_view,
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                                store: wgpu::StoreOp::Store,
-                            },
-                        })],
-                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                            view: depth_view,
-                            depth_ops: Some(wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(1.0),
-                                store: wgpu::StoreOp::Store,
-                            }),
-                            stencil_ops: None,
-                        }),
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                    // Only authored sky radiance fills unoccluded directions.
-                    // The display clear colour is never reflected illumination.
-                    if let (Some(sky), Some(sky_pipeline)) =
-                        (self.sky.as_ref(), self.sky_pipeline.as_ref())
-                    {
-                        sky_pipeline.encode_scene(&mut pass, sky, self.filtering);
-                    }
-                    let inputs = super::world::WorldEncodeInputs {
-                        refraction: false,
-                        geometry: world,
-                        textures,
-                        materials,
-                        environment: environment.capture_bind_group(),
-                        props: self.world_props.as_ref(),
-                        dynamic: self.world_dynamic.as_ref(),
-                        characters: self.world_characters.as_ref(),
-                        capture_plane: None,
-                        filtering: self.filtering,
-                        frame: &world_frame,
-                        cull: self.culling,
-                    };
-                    let _opaque_stats = pipeline.encode_opaque(&mut pass, inputs);
-                    // Probe captures include the scene's decals.
-                    if let (Some(decals), Some(decal_pipeline)) = (
-                        self.decals.as_ref(),
-                        self.decal_reflection_pipeline.as_ref(),
-                    ) {
-                        let _decal_draw_stats = decals.encode(
-                            &mut pass,
-                            decal_pipeline,
-                            super::decals::DecalEncodeInputs {
-                                filtering: self.filtering,
-                                frame: &world_frame,
-                                cull: self.culling,
-                            },
-                        );
-                    }
-                    let _transparent_stats = pipeline.encode_transparency(&mut pass, inputs, false);
-                }
-                let submitted = self.queue.submit([encoder.finish()]).is_some();
-                if !submitted || self.device_lost.get().is_some() {
-                    if !self.check_device_lost() {
-                        self.mark_fatal("GPU reflection probe face submission failed".into());
-                    }
-                    return;
-                }
-                baked = baked.saturating_add(1);
-            }
-        }
-        // Restore the frame's own modes; the next `render_scene` recomputes
-        // them from the active plane anyway.
-        materials.update_reflection_modes(
-            &self.queue,
-            None,
-            !self.reflection_targets.probes().is_empty(),
-            self.reflections_enabled,
-            false,
-        );
-        if trace_capture {
-            timer.step("encode-and-submit-faces");
-            if !self.profile_probe_queue() {
-                return;
-            }
-            timer.step("drain-rendered-faces");
-        }
-        logging::info(format!(
-            "[wgpu] reflection probes: {} probe(s), {baked} face(s), face edge {}px",
-            self.reflection_targets.probes().len(),
-            self.reflection_targets
-                .probes()
-                .first()
-                .map_or(0, |probe| probe.face_size),
-        ));
-    }
-
-    /// Prepare the mirrored camera and its BLEND order before submission.
-    fn prepare_planar_capture(
+    /// Give each reflected view its own light clusters, clipping and actor order.
+    fn prepare_capture(
         &mut self,
         frame: &super::world::WorldFrame,
-        plane_index: usize,
+        view: ReflectionView,
     ) -> Option<super::world::WorldFrame> {
-        // The main surface applies weather once after sampling its reflection.
         self.clear_capture_weather();
-        let plane = self.reflections.routing.planes.get(plane_index)?;
-        let capture = CaptureFrame::planar(frame, plane);
+        let capture = match view {
+            ReflectionView::Plane(index) => {
+                CaptureFrame::planar(frame, self.reflections.routing.planes.get(index)?)
+            }
+            ReflectionView::Cube(job) => {
+                let centre = self.reflection_targets.probes().get(job.probe)?.position;
+                CaptureFrame::new(
+                    probe_face_view_projection(centre, job.side),
+                    glam::Vec3::from_array(centre),
+                )
+            }
+        };
         if let (Some(sky), Some(pipeline)) = (self.sky.as_ref(), self.sky_pipeline.as_mut()) {
             pipeline.upload_camera_with_storm(&self.queue, capture.view_projection, sky, [0.0; 4]);
         }
@@ -9003,11 +7557,10 @@ impl WgpuRenderer {
             false,
             true,
         );
-        self.capture_pipeline.as_mut()?.upload_clipped_camera(
+        self.capture_pipeline.as_mut()?.upload_camera(
             &self.queue,
-            capture.view_projection,
-            capture.eye,
-            capture.clip_plane,
+            super::world::CameraUniform::new(capture.view_projection, capture.eye)
+                .with_clip_plane(capture.clip_plane),
         );
         self.decal_reflection_pipeline.as_mut()?.upload_camera(
             &self.queue,
@@ -9018,20 +7571,81 @@ impl WgpuRenderer {
         Some(capture_frame)
     }
 
-    /// Render one planar view using its own order, then submit before the main
-    /// view reuses the character index buffers.
-    fn encode_planar_capture(
+    fn view_encoder(
+        &mut self,
+        label: &'static str,
+        frame: &super::world::WorldFrame,
+    ) -> wgpu::CommandEncoder {
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
+        if let Some(characters) = self.world_characters.as_mut() {
+            characters.encode_blend_poses(&mut encoder);
+        }
+        if let Some(live) = &mut self.live {
+            live.clusters.encode(
+                &mut encoder,
+                &self.queue,
+                &self.gpu_timer,
+                frame.view_projection,
+            );
+        }
+        encoder
+    }
+
+    fn reflection_pass<'a>(
+        &self,
+        encoder: &'a mut wgpu::CommandEncoder,
+        view: ReflectionView,
+    ) -> Option<wgpu::RenderPass<'a>> {
+        let (color, depth, label, clear) = match view {
+            ReflectionView::Plane(_) => {
+                let planar = self.reflection_targets.planar()?;
+                (planar.view(), planar.depth_view(), "planar", CLEAR_COLOR)
+            }
+            ReflectionView::Cube(face) => {
+                let (color, depth) = self.reflection_targets.face_views(face)?;
+                (color, depth, "reflection-face", wgpu::Color::BLACK)
+            }
+        };
+        Some(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(label),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: color,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(clear),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: self.gpu_timer.pass_writes(label),
+            occlusion_query_set: None,
+            multiview_mask: None,
+        }))
+    }
+
+    /// Submit before another view reuses the camera, clusters or character indices.
+    fn encode_reflection(
         &mut self,
         frame: &super::world::WorldFrame,
-        plane_index: usize,
+        view: ReflectionView,
     ) -> bool {
-        let Some(capture_frame) = self.prepare_planar_capture(frame, plane_index) else {
+        let Some(capture_frame) = self.prepare_capture(frame, view) else {
             return false;
         };
+        let mut encoder = self.view_encoder("places-wgpu-reflection", &capture_frame);
         let (
             Some(capture_pipeline),
             Some(capture_decal_pipeline),
-            Some(planar),
             Some(environment),
             Some(capture_materials),
             Some(world),
@@ -9039,7 +7653,6 @@ impl WgpuRenderer {
         ) = (
             self.capture_pipeline.as_ref(),
             self.decal_reflection_pipeline.as_ref(),
-            self.reflection_targets.planar(),
             self.environment.as_ref(),
             self.world_materials.as_ref(),
             self.world.as_ref(),
@@ -9048,41 +7661,15 @@ impl WgpuRenderer {
         else {
             return false;
         };
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("places-wgpu-planar-capture"),
-            });
-        if let Some(characters) = self.world_characters.as_mut() {
-            characters.encode_blend_poses(&mut encoder);
-        }
         let checkpoint = self.gpu_timer.pass_checkpoint();
         let pass_draws;
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("places-wgpu-planar"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: planar.view(),
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(CLEAR_COLOR),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: planar.depth_view(),
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: self.gpu_timer.pass_writes("planar"),
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            if let Some(plane) = self.reflections.routing.planes.get(plane_index)
+            let Some(mut pass) = self.reflection_pass(&mut encoder, view) else {
+                return false;
+            };
+            if let ReflectionView::Plane(plane_index) = view
+                && let Some(plane) = self.reflections.routing.planes.get(plane_index)
+                && let Some(planar) = self.reflection_targets.planar()
                 && plane.pool
             {
                 let matrix = capture_frame.view_projection;
@@ -9092,9 +7679,10 @@ impl WgpuRenderer {
             }
             if let (Some(sky), Some(sky_pipeline)) = (self.sky.as_ref(), self.sky_pipeline.as_ref())
             {
-                sky_pipeline.encode_scene(&mut pass, sky, self.filtering);
+                sky_pipeline.encode_capture(&mut pass, sky, self.filtering);
             }
             let inputs = super::world::WorldEncodeInputs {
+                handheld: false,
                 refraction: false,
                 geometry: world,
                 textures,
@@ -9103,13 +7691,12 @@ impl WgpuRenderer {
                 props: self.world_props.as_ref(),
                 dynamic: self.world_dynamic.as_ref(),
                 characters: self.world_characters.as_ref(),
-                capture_plane: Some(plane_index),
+                capture_plane: view.plane(),
                 filtering: self.filtering,
                 frame: &capture_frame,
                 cull: self.culling,
             };
             let mut capture_draws = capture_pipeline.encode_opaque(&mut pass, inputs);
-            // Planar captures include the scene's decals.
             self.encode_decals(
                 &mut pass,
                 Some(capture_decal_pipeline),
@@ -9122,8 +7709,16 @@ impl WgpuRenderer {
                 .saturating_add(usize::from(self.sky.is_some()));
         }
         self.gpu_timer.record_pass_draws(checkpoint, pass_draws);
-        let _submission = self.queue.submit([encoder.finish()]);
-        self.reflection_passes = self.reflection_passes.saturating_add(1);
+        if let ReflectionView::Cube(job) = view {
+            self.reflection_targets
+                .publish(job, &self.queue, &mut encoder, &self.gpu_timer);
+        } else {
+            self.reflection_passes = self.reflection_passes.saturating_add(1);
+        }
+        if self.queue.submit([encoder.finish()]).is_none() {
+            self.mark_fatal("GPU reflection submission failed".into());
+            return false;
+        }
         true
     }
 
@@ -9258,7 +7853,6 @@ impl WgpuRenderer {
     /// actions and resource commits, rather than treating startup as applied.
     #[cfg(feature = "visual-diagnostics")]
     fn trace_visual_diagnostic(&self, event: &str, capture_totals: Option<&WorldDrawTotals>) {
-        let atlas = self.lightmaps.stats();
         let uniform = self
             .environment
             .as_ref()
@@ -9307,36 +7901,21 @@ impl WgpuRenderer {
                 "visible_vertices": self.render_stats.visible_vertices, "texture_binds": self.render_stats.texture_binds,
                 "material_changes": self.render_stats.material_changes},
             "resident": {
-                "quality": self.installed_quality.name(), "lightmaps": self.installed_lightmaps.name(),
+                "quality": self.installed_quality.name(), "lighting": self.lighting_quality.name(),
                 "filtering": self.filtering.name(), "reflection_enabled": self.reflections_enabled,
-                "lightmaps_resident": self.lightmaps_resident,
                 "flashlight_shadow_edge": self.flashlight_shadow.as_ref().map(|shadow| shadow.edge),
-                "atlas": {"pages": atlas.pages, "page_edge": atlas.page_edge,
-                    "charts": atlas.charts, "chart_texels": atlas.chart_texels,
-                    "bytes": atlas.resident_bytes, "format": "Rgba16Float irradiance+signed moment"},
+                "reflection_anchors": self.reflection_targets.anchors(),
                 "reflection_probes": probes, "active_probe": self.active_probe,
                 "active_plane": self.active_plane, "planar_passes_this_frame": self.reflection_passes, "planar_resident": self.reflection_targets.planar().is_some(),
                 "lighting_uniform": uniform.map(|value| serde_json::json!({
-                    "light_scale": value.light_scale, "lightmap_enabled": value.lightmap_enabled,
-                    "page_count": value.lightmap_page_count, "switchable_word": value.lightmap_switchable,
                     "fog_density": value.fog_density, "fog_region_count": value.fog_region_count})),
                 "world": world, "props": props, "dynamic": dynamic, "characters": characters, "pistol_view_lighting": self.pistol_view_lighting_diagnostic(),
-                "irradiance_field": self.dynamic_field.as_ref().map(|field| serde_json::json!({
-                    "slots": field.probes.len(), "valid": field.probes.iter().filter(|p| p.is_valid()).count(),
-                    "cell_m": field.cell_m, "dims": field.dims,
-                    "selected_source_indices": field.runtime_direct_lights(),
-                    "selected_direct_sidecar": field.local_direct.is_some(),
-                    "serialized_bytes": field.write().ok().map(|bytes| bytes.len()),
-                    "native_marker_stride": field.probes.len().div_ceil(2048).max(1),
-                })),
-                "runtime_visibility_scene": self.dynamic_transport.is_some(),
+                "lighting": self.live.as_ref().map(super::lighting::Lighting::diagnostic),
+                "runtime_visibility_scene": self.world_surfaces.is_some(),
                 "real_character_self_shadows": self.real_character_self_shadows,
                 "posed_self_visibility": {"nodes":self.static_visibility.posed.node_count,"triangles":self.static_visibility.posed.triangle_count,"generation":self.static_visibility.posed.generation,"ambient_vertices":self.static_visibility.posed.ambient.vertex_count(),"ambient_device_bytes":self.static_visibility.posed.ambient.device_bytes(),"error":self.static_visibility.posed.error},
                 "movable_visibility": self.dynamic_visibility.stats(),
                 "movable_visibility_error": self.dynamic_visibility_error,
-                "contact_subjects": self.contact_shadow_count,
-                "contact_uniforms": self.contact_shadows.get(..self.contact_shadow_count).unwrap_or(&[]).iter().map(|shadow| serde_json::json!({"position_floor":shadow.position_floor,"radius_height":shadow.radius_height,"incoming":shadow.incoming,"receiver_plane":shadow.receiver_plane})).collect::<Vec<_>>(),
-                "contact_shadows": self.contact_shadows.get(..self.contact_shadow_count).unwrap_or(&[]).iter().map(|shadow| shadow.position_floor).collect::<Vec<_>>(),
                 "entity_uniform_bytes": std::mem::size_of::<EnvironmentUniform>(),
             },
             "frame": {"drawable": [self.drawable_size.width, self.drawable_size.height],
@@ -9352,200 +7931,8 @@ impl WgpuRenderer {
                     "numeric diagnostic RGB converted to linear with inverse sRGB, then one presentation encoding; no exposure, shoulder, grade or bloom"
                 } else { "linear HDR + bloom, fixed exposure, hue-preserving shoulder, sRGB, display grade" },
                 "sky_decals_effects_suppressed": self.visual_diagnostic_active()},
-            "unavailable": {"decomposition": "direct/indirect/filter/fill remain offline solver exports",
-                "shadow_ao": "no standalone payload", "metallic": "no material shader input",
-                "charts": "atlas grid has no true chart ID/boundary/seam metadata",
-                "probe_field": "native prepared-position provider; bounded markers and actual accepted contributor links"},
         });
         logging::info(format!("[visual-diagnostic] {receipt}"));
-    }
-
-    /// Reports a selected entity only on the explicit capture path:
-    /// `PLACES_ENTITY_LIGHT_TRACE=all`, an instance id, or a model path.
-    fn trace_entity_lighting(&self, selector: &str) {
-        for (slot, object) in self.dynamic.objects().iter().enumerate() {
-            let name = format!("{:?}", object.id());
-            if selector != "all" && selector != name && selector != object.mesh().model_path {
-                continue;
-            }
-            let uniform = self
-                .world_dynamic
-                .as_ref()
-                .and_then(|gpu| gpu.diagnostic_uniform(slot));
-            #[cfg(feature = "visual-diagnostics")]
-            if let Some(lighting) = self.dynamic_lighting.as_ref().filter(|_| object.visible()) {
-                let full = object.diagnostic_spatial_lighting(
-                    lighting,
-                    self.dynamic_field.as_deref(),
-                    self.dynamic_transport.as_deref(),
-                    self.dynamic_transport
-                        .as_ref()
-                        .filter(|_| self.dynamic_visibility_error.is_none())
-                        .map(|_| &self.dynamic_visibility),
-                );
-                logging::info(format!(
-                    "[entity-light-verify] {name} matches={}",
-                    object.spatial_lighting() == full.as_deref()
-                ));
-            }
-            self.trace_lighting_sample(
-                &name,
-                &format!("dynamic:{}", object.mesh().model_path),
-                object.transform(),
-                object.lighting_probe_position().to_array(),
-                uniform,
-            );
-        }
-        let entries = self
-            .characters
-            .characters()
-            .iter()
-            .enumerate()
-            .map(|(slot, c)| (Some(slot), c))
-            .chain(
-                self.characters
-                    .runtime_characters()
-                    .iter()
-                    .map(|c| (None, c)),
-            );
-        for (slot, character) in entries {
-            let name = character.instance_id().unwrap_or("unnamed");
-            if selector != "all" && selector != name && selector != character.asset().model_path {
-                continue;
-            }
-            let uniform = self
-                .world_characters
-                .as_ref()
-                .and_then(|gpu| gpu.diagnostic_uniform(name, slot));
-            #[cfg(feature = "visual-diagnostics")]
-            if character.casts_flashlight_shadow() {
-                self.trace_spatial_verification(
-                    name,
-                    character.lighting_bounds(),
-                    character.transform(),
-                    None,
-                    character.spatial_lighting(),
-                );
-            }
-            self.trace_lighting_sample(
-                name,
-                &format!("character:{}", character.asset().model_path),
-                character.transform(),
-                character.lighting_sample_position(),
-                uniform,
-            );
-        }
-    }
-
-    /// Capture-only verification; ordinary timing and rendering never invoke it.
-    #[cfg(feature = "visual-diagnostics")]
-    fn trace_spatial_verification(
-        &self,
-        name: &str,
-        bounds: crate::engine::spatial::Aabb,
-        model: glam::Mat4,
-        receiver: Option<crate::engine::render::common::dynamic::DynamicId>,
-        cached: Option<&crate::engine::render::common::light_transport::EntitySpatialLighting>,
-    ) {
-        let Some(lighting) = self.dynamic_lighting.as_ref() else {
-            return;
-        };
-        let full = crate::engine::render::common::light_transport::entity_spatial_lighting_cached(
-            lighting,
-            self.dynamic_field.as_deref(),
-            bounds,
-            model,
-            self.dynamic_transport.as_deref(),
-            crate::engine::render::common::light_transport::EntityVisibility {
-                dynamic: self
-                    .dynamic_transport
-                    .as_ref()
-                    .filter(|_| self.dynamic_visibility_error.is_none())
-                    .map(|_| self.dynamic_visibility.as_entity_occluders()),
-                receiver,
-            },
-            None,
-        );
-        logging::info(format!(
-            "[entity-light-verify] {name} matches={}",
-            cached == full.as_deref()
-        ));
-    }
-
-    fn trace_lighting_sample(
-        &self,
-        name: &str,
-        path: &str,
-        transform: glam::Mat4,
-        position: [f32; 3],
-        uniform: Option<&EnvironmentUniform>,
-    ) {
-        let Some(lighting) = self.dynamic_lighting.as_ref() else {
-            return;
-        };
-        let room = lighting
-            .room_index_at_height(position[0], position[1], position[2])
-            .filter(|r| lighting.probe_region_at(*r, position).is_some());
-        let sample = crate::engine::render::common::light_transport::entity_lighting(
-            lighting,
-            self.dynamic_field.as_deref(),
-            position,
-        );
-        let candidates = room.and_then(|_| {
-            self.dynamic_field.as_ref().map(|field| {
-                field.sample_diagnostics_with_rooms(position, None, |p, label| {
-                    lighting.labelled_probe_visible_from(position, p, label)
-                })
-            })
-        });
-        let cell = self.dynamic_field.as_ref().map(|field| {
-            std::array::from_fn::<_, 3, _>(|axis| {
-                ((position.get(axis).copied().unwrap_or(0.0)
-                    - field.min.get(axis).copied().unwrap_or(0.0))
-                    / field.cell_m
-                    - 0.5)
-                    .floor()
-            })
-        });
-        let region = room.and_then(|r| lighting.probe_region_at(r, position));
-        let uploaded = uniform.map(|u| (u.entity_irradiance, u.entity_moment, u.light_scale));
-        let spatial = uniform.map(|u| serde_json::json!({
-            "enabled": u.entity_bounds_min[3] > 0.5,
-            "bounds_min": u.entity_bounds_min, "bounds_extent": u.entity_bounds_extent,
-            "anchors": u.entity_anchors.iter().map(|anchor| serde_json::json!({
-                "residual_irradiance_validity": anchor.irradiance, "residual_moment": anchor.moment,
-                "tap_visibility": anchor.visibility, "attenuation": anchor.attenuation,
-            })).collect::<Vec<_>>(),
-            "sources": u.entity_direct.iter().map(|source| serde_json::json!({
-                "position_range": source.position_range, "color_strength": source.color_strength,
-                "extent_falloff": source.extent_falloff, "taps": source.taps,
-            })).collect::<Vec<_>>(),
-        }));
-        let normals = [
-            [1.0, 0.0, 0.0],
-            [-1.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.0, -1.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [0.0, 0.0, -1.0],
-        ];
-        let directional = sample.prepared.map(|t| normals.map(|n| (n, t.light_at(n))));
-        logging::info(format!(
-            "[entity-light] name={name} path={path} map={:?} graphics={:?} transform={transform:?} sample_position={position:?} cell={cell:?} room={room:?} region={region:?} sample={sample:?} candidates={candidates:?} uploaded_energy_moment_scale={uploaded:?} pre_tonemap_normal_samples={directional:?}",
-            self.level_id,
-            self.graphics_applied.spec()
-        ));
-        logging::info(format!(
-            "[entity-spatial] {}",
-            serde_json::json!({
-                "name": name, "path": path, "position": position,
-                "centre_trace_meaning": "combined legacy probe at bounds centre; not final spatial shader response",
-                "always_on_source_indices": self.dynamic_field.as_ref().map(|f| f.runtime_direct_lights()),
-                "source_order_meaning": "always-on selected IDs, then unique prepared switchable IDs; disabled slots retain identity with zero descriptor",
-                "uniform_bytes": std::mem::size_of::<EnvironmentUniform>(),
-                "spatial": spatial,
-            })
-        ));
     }
 
     /// Reject capture work after a fatal device or drawable failure.
@@ -9598,9 +7985,7 @@ impl WgpuRenderer {
     /// Returns a message when the drawable is empty, no frame has been
     /// rendered, or the world pipeline/depth target has not been built.
     fn flush_posed_ambient(&mut self, timed: bool) {
-        if !self.static_visibility.posed.ambient.pending()
-            && !self.static_visibility.posed.depth.pending()
-        {
+        if !self.static_visibility.posed.ambient.pending() {
             return;
         }
         let mut encoder = self
@@ -9617,15 +8002,6 @@ impl WgpuRenderer {
             .posed
             .ambient
             .encode(&mut encoder, &self.queue, writes);
-        let depth_writes = if timed && self.static_visibility.posed.depth.pending() {
-            self.gpu_timer.pass_writes("posed-practical-depth")
-        } else {
-            None
-        };
-        self.static_visibility
-            .posed
-            .depth
-            .encode(&mut encoder, depth_writes.as_ref());
         let _submission = self.queue.submit([encoder.finish()]);
     }
 
@@ -9667,9 +8043,6 @@ impl WgpuRenderer {
         }
         if self.frozen_transition.is_some() {
             return self.capture_transition_frame();
-        }
-        if let Ok(selector) = std::env::var("PLACES_ENTITY_LIGHT_TRACE") {
-            self.trace_entity_lighting(&selector);
         }
         if self.drawable_size.is_empty() {
             return Err("drawable has zero size; nothing to capture".to_string());
@@ -9850,6 +8223,14 @@ impl WgpuRenderer {
         if timing {
             self.gpu_timer.begin_frame(&self.queue);
         }
+        if let Some(live) = &mut self.live {
+            live.clusters.encode(
+                &mut encoder,
+                &self.queue,
+                &self.gpu_timer,
+                frame.view_projection,
+            );
+        }
         let timer = timing.then_some(&self.gpu_timer);
         let capture_totals =
             self.encode_frame_into(&mut encoder, || view.clone(), frame, timer, None);
@@ -9884,100 +8265,6 @@ impl WgpuRenderer {
         }
         #[cfg(feature = "visual-diagnostics")]
         self.trace_visual_diagnostic("capture", Some(&capture_totals));
-    }
-
-    /// Recreates the probe targets for `quality` and re-captures them.
-    ///
-    /// The offline compiler calls this after installing a world at Full to
-    /// produce the Medium captures from the same prepared scene.
-    ///
-    /// # Errors
-    ///
-    /// Returns a GPU error if allocating or rendering the probe faces fails.
-    pub fn reprepare_reflection_probes(
-        &mut self,
-        quality: ReflectionQuality,
-    ) -> Result<(), String> {
-        self.check_probe_capture_device()?;
-        let device = self.device.clone();
-        let device_lost = Arc::clone(&self.device_lost);
-        with_probe_capture_errors(&device, &device_lost, || {
-            self.apply_reflection_targets(quality);
-            self.bake_reflection_probes();
-            self.check_upload_device()
-        })
-    }
-
-    pub(crate) fn check_probe_capture_device(&self) -> Result<(), String> {
-        if let Some(error) = &self.fatal {
-            return Err(error.clone());
-        }
-        check_offline_probe_device(&self.device, &self.device_lost)
-    }
-
-    fn profile_probe_queue(&mut self) -> bool {
-        let result = poll_offline_capture(
-            &self.device,
-            wgpu::wgt::PollType::Wait {
-                submission_index: None,
-                timeout: Some(std::time::Duration::from_secs(30)),
-            },
-        );
-        if let Err(error) = result
-            && !self.check_device_lost()
-        {
-            self.mark_fatal(format!(
-                "could not drain the reflection capture queue: {error}"
-            ));
-        }
-        !self.check_device_lost()
-    }
-
-    pub(crate) fn read_back_prefiltered_probes(
-        &self,
-    ) -> Result<(wgpu::Backend, super::super::PrefilteredProbes), String> {
-        self.check_probe_capture_device()?;
-        let filtered = with_probe_capture_errors(&self.device, &self.device_lost, || {
-            super::probe_prefilter::prefilter(
-                &self.device,
-                &self.queue,
-                self.reflection_targets.probes(),
-                &self.probe_prefilter_pipeline,
-            )
-        })?;
-        Ok((self.adapter_info.backend, filtered))
-    }
-
-    /// Reads every resident probe cubemap back as RGBA16F faces.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when a face buffer cannot be mapped or read.
-    pub fn read_back_probe_faces(
-        &self,
-    ) -> Result<Vec<super::reflections::ProbeFaceReadback>, String> {
-        self.check_probe_capture_device()?;
-        with_probe_capture_errors(&self.device, &self.device_lost, || {
-            self.reflection_targets
-                .probes()
-                .iter()
-                .map(|probe| {
-                    let face_size = probe.face_size;
-                    let faces = read_back_cube_faces(
-                        &self.device,
-                        &self.queue,
-                        probe.texture(),
-                        face_size,
-                        0,
-                    )?;
-                    Ok(super::reflections::ProbeFaceReadback {
-                        position: probe.position,
-                        face_size,
-                        faces,
-                    })
-                })
-                .collect()
-        })
     }
 
     /// The fatal error that stopped the renderer, if any.
@@ -10197,6 +8484,7 @@ impl WgpuRenderer {
             logging::warn_once("wgpu-poll", format!("[wgpu] device poll failed: {error}"));
         }
         if !self.check_device_lost() {
+            let _ready = self.reap_submitted();
             self.gpu_timer.collect_ready(&self.device, &self.queue);
         }
     }
@@ -10267,16 +8555,27 @@ impl WgpuRenderer {
             "tool_depth_texel_bytes": self.retained_tool_depth_bytes(),
             "frozen_frame_texel_bytes": self.retained_frozen_bytes(),
             "post_retiring": self.post_retiring,
+            "admission": {
+                "resident_including_retiring": self.resident_world_charge(),
+                "retiring_world": self.retiring_world_bytes,
+                "pending": self.pending_world_charge(),
+                "frame": self.live_frame_bytes(),
+                "budget": crate::engine::resources::gpu_budget(),
+                "lighting_including_staging": self.light_bytes(),
+                "posed_bytes": self.static_visibility.posed.device_bytes(),
+                "rigid_bytes": self.live.as_ref().map_or(0, |live| live.probes.body_bytes()),
+                "reflection_capture_bytes": self.reflection_targets.device_bytes(),
+                "flashlight_depth_bytes": self.flashlight_shadow.as_ref().map_or(0, |shadow| u64::from(shadow.edge).pow(2).saturating_mul(4)),
+            },
             "planar_live_bytes": self.live_planar_bytes(),
             "planar_retiring_bytes": self.retiring_planar_bytes,
             "runtime_image_extra_bytes": self.textures.runtime_extra_bytes(),
             "refraction": self.refraction_diagnostics(),
             "water": self.water_diagnostics(),
-            "atlas_texel_bytes": self.lightmaps.stats().resident_bytes,
-            "atlas_upload": self.lightmaps.stats(),
-            "prop_geometry": self.world_props.as_ref().map(|props| serde_json::json!({"vertex_bytes":props.stats().vertex_bytes,"index_bytes":props.stats().index_bytes,"independent_lighting_instance_bytes":props.stats().lighting_instance_bytes,"canonical_meshes":props.stats().canonical_meshes,"canonical_instances":props.stats().canonical_instances,"buffer_requested_bytes":props.geometry_buffer_bytes(),"layout":"canonical shape plus independent placement lighting; compatible automatic instances; individual fallback buffers"})),
+            "lighting": self.live.as_ref().map(super::lighting::Lighting::diagnostic),
+            "prop_geometry": self.world_props.as_ref().map(|props| serde_json::json!({"vertex_bytes":props.stats().vertex_bytes,"index_bytes":props.stats().index_bytes,"instance_bytes":props.stats().instance_bytes,"canonical_meshes":props.stats().canonical_meshes,"canonical_instances":props.stats().canonical_instances,"buffer_requested_bytes":props.geometry_buffer_bytes(),"layout":"shared geometry with placement transforms and tints, literal buffers for unmatched meshes"})),
             "transparency_sort_scratch_bytes": {"scene":self.scene_pipeline.as_ref().map_or(0, WorldPipeline::transparency_scratch_bytes), "emission":self.emissive_pipeline.as_ref().map_or(0, WorldPipeline::transparency_scratch_bytes), "capture":self.capture_pipeline.as_ref().map_or(0, WorldPipeline::transparency_scratch_bytes)},
-            "dynamic_uv_receiver_samples": self.world_dynamic.as_ref().map(super::dynamic::WgpuDynamic::uv_receiver_samples), "character_geometry": self.world_characters.as_ref().map(|characters|serde_json::json!({"vertex_bytes":characters.stats().vertex_bytes,"index_bytes":characters.stats().index_bytes,"characters":characters.stats().characters,"shared_models":characters.stats().meshes,"transparency_cpu_bytes":characters.transparency_cpu_bytes(),"blend_batch_cpu_bytes":characters.blend_batch_cpu_bytes(),"blend_batch_gpu_bytes":characters.blend_batch_gpu_bytes(),"receiver_preparation":characters.receiver_preparation_diagnostics()})),
+            "character_geometry": self.world_characters.as_ref().map(|characters|serde_json::json!({"vertex_bytes":characters.stats().vertex_bytes,"index_bytes":characters.stats().index_bytes,"characters":characters.stats().characters,"shared_models":characters.stats().meshes,"transparency_cpu_bytes":characters.transparency_cpu_bytes(),"blend_batch_cpu_bytes":characters.blend_batch_cpu_bytes(),"blend_batch_gpu_bytes":characters.blend_batch_gpu_bytes(),"receiver_preparation":characters.receiver_preparation_diagnostics()})),
             "drawable": [self.drawable_size.width, self.drawable_size.height],
             "surface_present_mode": surface::present_mode_label(self.config.present_mode),
             "surface_desired_frame_latency": self.config.desired_maximum_frame_latency,
@@ -10377,7 +8676,7 @@ impl WgpuRenderer {
     }
 }
 
-fn with_probe_capture_errors<T>(
+pub(super) fn checked_allocations<T>(
     device: &wgpu::Device,
     device_lost: &OnceLock<String>,
     capture: impl FnOnce() -> Result<T, String>,
@@ -10389,14 +8688,14 @@ fn with_probe_capture_errors<T>(
     let validation_error = pollster::block_on(validation.pop());
     let driver_error = pollster::block_on(driver.pop());
     let memory_error = pollster::block_on(memory.pop());
-    check_offline_probe_device(device, device_lost)?;
+    check_native_device(device, device_lost)?;
     if let Some(error) = validation_error.or(driver_error).or(memory_error) {
-        return Err(format!("GPU reflection probe capture failed: {error}"));
+        return Err(format!("GPU resource operation failed: {error}"));
     }
     result
 }
 
-fn check_offline_probe_device(
+pub(super) fn check_native_device(
     device: &wgpu::Device,
     device_lost: &OnceLock<String>,
 ) -> Result<(), String> {
@@ -10405,230 +8704,12 @@ fn check_offline_probe_device(
     }
     device
         .as_core()
-        .ok_or("offline capture requires a native wgpu device")?
+        .ok_or("This operation requires a native wgpu device")?
         .check_is_valid()
         .map_err(|error| error.to_string())
 }
 
-/// The top mip level the shader may select for the installed probes.
-///
-/// The packaged chain's highest level when the resident face size has a
-/// capture; zero when the probes are live-baked or no chain matches, which
-/// keeps the shader's two-tap rough fallback.
-fn packaged_probe_max_mip(
-    captures: Option<&crate::engine::package::world::ProbeCaptures>,
-    resident_face_size: Option<u32>,
-) -> u32 {
-    let (Some(probe_captures), Some(face_size)) = (captures, resident_face_size) else {
-        return 0;
-    };
-    probe_captures
-        .for_face_size(face_size)
-        .map_or(0, |capture| capture.levels.saturating_sub(1))
-}
-
-/// Writes one packaged probe's mip chain into its resident cubemap.
-///
-/// Returns the number of levels written. Every level must carry six faces of
-/// its halved edge; a malformed chain is an error rather than a partial silent
-/// upload.
-fn upload_probe_chain(
-    probe: &ProbeCube,
-    queue: &wgpu::Queue,
-    chain: &[[Vec<u8>; 6]],
-) -> Result<u32, String> {
-    if chain.is_empty() {
-        return Err("packaged probe chain has no levels".to_string());
-    }
-    for (level, faces) in chain.iter().enumerate() {
-        let level_u32 = u32::try_from(level)
-            .map_err(|error| format!("probe mip level is too large: {error}"))?;
-        let Some(edge) = probe_mip_edge(probe.face_size, level_u32) else {
-            return Err(format!(
-                "probe chain has level {level}, past the {}-texel base",
-                probe.face_size
-            ));
-        };
-        if level_u32 >= probe.mip_levels {
-            return Err(format!(
-                "the resident probe has no mip level {level} for the payload"
-            ));
-        }
-        let expected = usize::try_from(edge)
-            .unwrap_or(usize::MAX)
-            .saturating_mul(usize::try_from(edge).unwrap_or(usize::MAX))
-            .saturating_mul(8);
-        for (face, data) in faces.iter().enumerate() {
-            if data.len() != expected {
-                return Err(format!(
-                    "probe level {level} face {face} holds {} bytes, expected {expected}",
-                    data.len()
-                ));
-            }
-            probe.write_face(queue, level_u32, face, data);
-        }
-    }
-    u32::try_from(chain.len()).map_err(|error| format!("probe chain is too long: {error}"))
-}
-
-/// The immutable alternate bank shares images and yields between upload families.
-struct StaticBankUpload {
-    state: Arc<crate::engine::render::common::level_build::StaticLightState>,
-    geometry: Option<super::world::WorldUpload>,
-    world: Option<WgpuWorldGeometry>,
-    textures: Option<WorldTextures>,
-    materials: Option<WorldMaterials>,
-    props: Option<PropUpload>,
-    prop_cursor: usize,
-}
-
 impl WgpuRenderer {
-    fn upload_static_world_step(&self, pending: &mut PreparedInstall) {
-        if pending.static_upload.is_none() {
-            let Some(state) = pending.build.static_light_off.as_ref() else {
-                pending.phase = UploadPhase::Caustics;
-                return;
-            };
-            pending.static_upload = Some(StaticBankUpload {
-                state: Arc::clone(state),
-                geometry: pending.static_geometry.take(),
-                world: None,
-                textures: None,
-                materials: None,
-                props: None,
-                prop_cursor: 0,
-            });
-        }
-        let Some(bank) = pending.static_upload.as_mut() else {
-            return;
-        };
-        if bank.geometry.is_none() {
-            bank.geometry = Some(super::world::WorldUpload::new(
-                &bank.state.mesh,
-                &pending.materials,
-                self.editor_ui,
-            ));
-            return;
-        }
-        let visibility = pending.uv_transport.as_deref().map(|scene| {
-            crate::engine::lighting::ultraviolet::BlacklightVisibility {
-                sources: &pending.blacklights,
-                scene,
-                dynamic: None,
-            }
-        });
-        if bank.geometry.as_mut().is_some_and(|geometry| {
-            geometry.advance(
-                &self.device,
-                &self.queue,
-                visibility,
-                Some((&pending.loaded.level, &pending.loaded.materials)),
-            )
-        }) {
-            bank.world = bank.geometry.take().map(super::world::WorldUpload::finish);
-            pending.phase = UploadPhase::StaticTextures;
-        }
-    }
-
-    fn upload_static_textures_step(&self, pending: &mut PreparedInstall) {
-        if let Some(bank) = &mut pending.static_upload
-            && let Some(world) = &bank.world
-        {
-            bank.textures = Some(WorldTextures::resolve(
-                &mut pending.textures,
-                &self.device,
-                &self.queue,
-                world.draws(),
-                &pending.materials,
-                &pending.loaded.materials,
-                &pending.fixture_sheets,
-                pending.graphics.quality,
-            ));
-        }
-        pending.phase = UploadPhase::StaticMaterials;
-    }
-
-    fn upload_static_materials_step(&self, pending: &mut PreparedInstall) {
-        let animations = Self::resolve_animations(&pending.loaded.level, &pending.loaded.materials);
-        let routing = routing_for_world(
-            &pending.build.mesh,
-            &pending.loaded.level,
-            &pending.loaded.materials,
-        );
-        if let Some(bank) = &mut pending.static_upload
-            && let Some(world) = &bank.world
-        {
-            bank.materials = Some(WorldMaterials::resolve(
-                &self.device,
-                &self.queue,
-                &mut pending.textures,
-                &self.material_layout,
-                WorldMaterialInputs {
-                    editor_cutaway: self.editor_ui,
-                    draws: world.draws(),
-                    materials: &pending.materials,
-                    table: &pending.loaded.materials,
-                    level: pending.graphics.quality,
-                    lighting: pending.graphics.lighting_quality,
-                    animations: &animations.materials,
-                    fixture_animations: &animations.fixtures,
-                    routing: &routing,
-                },
-            ));
-            bank.props = Some(PropUpload::new(
-                pending.characters.claimed_models(),
-                pending.graphics.quality,
-                pending.graphics.lighting_quality,
-                &bank.state.batches,
-            ));
-        }
-        pending.phase = UploadPhase::StaticProps;
-    }
-
-    fn upload_static_props_step(&self, pending: &mut PreparedInstall) {
-        let Some(bank) = &mut pending.static_upload else {
-            return;
-        };
-        let began = std::time::Instant::now();
-        if let Some(props) = bank.props.as_mut() {
-            props.begin_step(began);
-        }
-        while let Some(batch) = bank.state.batches.get(bank.prop_cursor) {
-            if let Some(props) = &mut bank.props {
-                let visibility = pending.uv_transport.as_deref().map(|scene| {
-                    crate::engine::lighting::ultraviolet::BlacklightVisibility {
-                        sources: &pending.blacklights,
-                        scene,
-                        dynamic: None,
-                    }
-                });
-                let result = props.advance_batch_with_blacklight(
-                    &self.device,
-                    &self.queue,
-                    &mut pending.textures,
-                    &self.material_layout,
-                    batch,
-                    visibility,
-                );
-                match result {
-                    Ok(true) => {}
-                    Ok(false) => break,
-                    Err(error) => {
-                        pending.upload_error = Some(error);
-                        return;
-                    }
-                }
-            }
-            bank.prop_cursor = bank.prop_cursor.saturating_add(1);
-            if began.elapsed() >= std::time::Duration::from_millis(4) {
-                break;
-            }
-        }
-        if bank.prop_cursor >= bank.state.batches.len() {
-            pending.phase = UploadPhase::StaticDecals;
-        }
-    }
-
     fn upload_decal_step(&self, pending: &mut PreparedInstall) {
         if self.decal_pipeline.is_none() {
             pending.phase = UploadPhase::Dynamic;
@@ -10641,13 +8722,6 @@ impl WgpuRenderer {
             ));
         }
         if let Some(upload) = pending.decal_upload.as_mut() {
-            if let Some(other) = pending
-                .uploaded_static_bank
-                .as_ref()
-                .and_then(|bank| bank.decals.as_ref())
-            {
-                upload.reuse_sheets(other);
-            }
             match upload.advance(
                 &self.device,
                 &self.queue,
@@ -10668,60 +8742,6 @@ impl WgpuRenderer {
             .take()
             .map(super::decals::DecalUpload::finish);
         pending.phase = UploadPhase::Dynamic;
-    }
-
-    fn upload_static_decals_step(&self, pending: &mut PreparedInstall) {
-        if let Some(bank) = pending.static_upload.as_ref() {
-            if self.decal_pipeline.is_some() {
-                if pending.static_decal_upload.is_none() {
-                    pending.static_decal_upload = Some(super::decals::DecalUpload::prepare(
-                        &pending.loaded,
-                        &bank.state.mesh,
-                    ));
-                }
-                if let Some(upload) = pending.static_decal_upload.as_mut() {
-                    match upload.advance(
-                        &self.device,
-                        &self.queue,
-                        &mut pending.textures,
-                        pending.graphics.quality,
-                        &mut pending.auxiliary_texture_budget,
-                    ) {
-                        Ok(true) => {}
-                        Ok(false) => return,
-                        Err(error) => {
-                            pending.upload_error = Some(error);
-                            return;
-                        }
-                    }
-                }
-            }
-        } else {
-            return;
-        }
-        let decals = pending
-            .static_decal_upload
-            .take()
-            .map(super::decals::DecalUpload::finish);
-        let Some(bank) = pending.static_upload.take() else {
-            return;
-        };
-        let (Some(world), Some(textures), Some(materials), Some(props)) =
-            (bank.world, bank.textures, bank.materials, bank.props)
-        else {
-            pending.upload_error = Some("Incomplete alternate Static GPU preparation".into());
-            return;
-        };
-        pending.uploaded_static_bank = Some(StaticLightBank {
-            fixtures: bank.state.fixtures.clone(),
-            off_active: false,
-            world: Some(world),
-            props: Some(props.finish()),
-            textures: Some(textures),
-            materials: Some(materials),
-            decals,
-        });
-        pending.phase = UploadPhase::Caustics;
     }
 }
 
@@ -11027,6 +9047,9 @@ impl WgpuRenderer {
                     self.device.limits().max_texture_dimension_2d,
                 ) {
                     Ok(Some(job)) => {
+                        // The panorama and its sun/moon discs share this budget.
+                        // Disc samplers use a different texture class.
+                        let _new = pending.auxiliary_images.insert(source.key.clone());
                         pending.texture_job = Some(job);
                         pending.sky_cursor = pending.sky_cursor.saturating_add(1);
                     }

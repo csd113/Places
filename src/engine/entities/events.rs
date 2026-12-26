@@ -247,7 +247,7 @@ impl EventQueue {
         })
     }
 
-    pub(super) fn interaction_backlog_full(&self) -> bool {
+    pub(super) const fn interaction_backlog_full(&self) -> bool {
         // One press per pump for a full FIFO drain.
         self.waiting_interactions.len()
             >= Self::MAX_QUEUED_EVENTS.div_ceil(super::MAX_EVENTS_PER_TICK)
@@ -301,7 +301,7 @@ impl EventQueue {
 
     /// Space available to producers, excluding a reserved terminal slot.
     #[must_use]
-    pub fn remaining_capacity(&self) -> usize {
+    pub const fn remaining_capacity(&self) -> usize {
         Self::MAX_QUEUED_EVENTS
             .saturating_sub(self.records.len())
             .saturating_sub(self.reserved_terminal_slots)
@@ -326,7 +326,7 @@ impl EventQueue {
 
     /// Number of queued records.
     #[must_use]
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.records
             .len()
             .saturating_add(self.waiting_interactions.len())
@@ -334,7 +334,7 @@ impl EventQueue {
 
     /// True when no record is queued.
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.records.is_empty() && self.waiting_interactions.is_empty()
     }
 

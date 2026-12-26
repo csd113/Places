@@ -1,19 +1,15 @@
 //! Dynamic objects: the moving half of the scene.
 //!
-//! The static renderer bakes every surface, fixture and placed prop once at
-//! level load into shared, pre-transformed vertex buffers, and the frame loop
-//! only submits ranges and samples the baked light. **Nothing in this module
-//! rebuilds, re-bakes or re-uploads static geometry.** A dynamic object is a
-//! different kind of thing with a different lifetime:
+//! Static geometry shares world-space buffers. Each moving object owns a
+//! transform and references a reusable model-space mesh.
 //!
 //! ```text
 //! static                              dynamic (this module)
 //! ------                              ----------------------
 //! authored in the level JSON          spawned by game code or movable props
 //! transformed once at level load      transformed every frame (matrix only)
-//! baked into LevelMesh / prop batch   uploaded once in model space
-//! baked light in vertex colour        baked light in the u_light_scale uniform
-//! part of the lightmap occlusion set  invisible to the baker and to collision
+//! fixed geometry and transforms       model-space mesh, live transform
+//! static acceleration structure       refitted bounds and local-space rays
 //! ```
 //!
 //! Representation
@@ -35,36 +31,18 @@
 //! so moving an object costs one uniform upload and never touches a vertex
 //! buffer.
 //!
-//! Spatial lighting
-//! ----------------
-//! Prepared probes retain incident linear HDR. A movable object keeps its
-//! combined centre sample for diagnostics and eight transformed bounds anchors
-//! for residual irradiance and selected-source visibility. The shared shader
-//! reconstructs residual directionality and evaluates selected practical sources
-//! at the actual fragment position/normal, without including their baked direct
-//! contribution twice. Missing prepared fields retain authored fallback light.
-//!
-//! Immutable geometry/PNG alpha supplies finite-source transmission; unchanged
-//! transforms and field resources reuse their spatial payload. Bind-pose bounds
-//! are a bounded interpolation approximation rather than per-vertex probe reads.
-//! Lightweight projected bounds shadows ground opaque movable subjects on the
-//! real floor; they are not mesh silhouette or self-shadow maps.
+//! Both use the same per-fragment lights and shadow maps. Transform changes
+//! propagate to gameplay visibility, raster shadows and indirect lighting.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::{Mat4, Quat, Vec3};
 
-use super::mesh::LIGHTMAP_NONE;
 use super::{LevelDef, Vertex};
 pub use crate::engine::entity::DynamicId;
 use crate::engine::gltf::PropModel;
 use crate::engine::level::{LevelSurfaces, WaterVolumes};
-use crate::engine::lighting::LevelLighting;
-use crate::engine::lighting::receiver_refresh::{
-    EntityCenterLightKey, EntityLightingRefreshContext, EntityLightingRefreshKey,
-    EntityLightingRefreshPlan,
-};
 use crate::engine::materials::{MaterialAlpha, MaterialEmission};
 use crate::engine::props::{LoadedPropAsset, PropAssets};
 use crate::engine::spatial::Aabb;
@@ -125,14 +103,6 @@ fn aggregate_geometry_admitted(counts: impl Iterator<Item = (usize, usize)>) -> 
     }
     Ok(())
 }
-
-/// Historical movement threshold, retained for API compatibility. Runtime
-/// lighting follows exact sample positions; this value creates no dead zone.
-pub const PROBE_EPSILON_M: f32 = 0.05;
-
-/// Receiver refreshes can issue hundreds of independent visibility rays.
-/// Small scenes stay on the caller; larger batches share the runtime pool.
-const PARALLEL_LIGHTING_MIN_RECEIVERS: usize = 8;
 
 /// Degrees per second the demonstration drum turns.
 pub const DEMO_SPIN_DEGREES_PER_SECOND: f32 = 12.0;
@@ -241,20 +211,17 @@ pub struct DynamicMesh {
     /// Decoded textures, indexed by [`DynamicSubmesh::texture`] and by
     /// [`MaterialEmission::mask`]. Shared with the model's other users.
     pub textures: Vec<Arc<crate::engine::loader::RawImage>>,
-    /// Model-space bounds, for frustum culling and probe placement.
+    /// Model-space bounds for culling and acceleration structures.
     pub bounds: Aabb,
-    /// Model-space centre: the transformed probe point of every instance.
+    /// Model-space centre of the bounds.
     pub centre: [f32; 3],
 }
 
 impl DynamicMesh {
     /// Builds the model-space mesh for one resolved prop asset.
     ///
-    /// The model's vertices are copied verbatim, colour included; that colour is
-    /// the model's albedo/tint (the toolkit's baked face shades included), *not*
-    /// a baked light. The light arrives per frame through `u_light_scale`. A
-    /// model with no drawable primitive yields `None`: there is nothing to draw
-    /// and no material to route.
+    /// Vertex colours carry material albedo and tint. A model without a
+    /// drawable primitive yields `None`.
     #[must_use]
     pub fn from_asset(asset: &LoadedPropAsset) -> Option<Self> {
         let textures = asset.model.textures.clone();
@@ -293,12 +260,7 @@ impl DynamicMesh {
                 pos: vertex.pos,
                 normal: vertex.normal.unwrap_or([0.0; 3]),
                 color: vertex.color,
-                caustics_albedo: [vertex.color[0], vertex.color[1], vertex.color[2]],
                 uv: vertex.uv,
-                // A dynamic vertex is never lightmapped: the atlas channel is
-                // unused and the probe uniform carries the light instead.
-                lightmap: [0; 2],
-                lightmap_page: LIGHTMAP_NONE,
                 ..Vertex::UNLIT
             })
             .collect();
@@ -417,12 +379,14 @@ fn validated_pose_rotation(translation: [f32; 3], orientation: [f32; 4]) -> Opti
 }
 
 /// One live dynamic object: a shared model-space mesh plus its own transform,
-/// spin and light probe.
+/// spin and material overrides.
 #[derive(Debug)]
 pub struct DynamicObject {
     id: DynamicId,
     /// Retained objects can be suspended without releasing their resources.
     visible: bool,
+    /// Retained independently of drawing, simulation and collision.
+    pub(in crate::engine::render) occludes: bool,
     mesh_index: usize,
     mesh: Arc<DynamicMesh>,
     /// Shared by visibility, lighting and rendering until the next pose mutation.
@@ -446,23 +410,6 @@ pub struct DynamicObject {
     /// emission off.
     emission_scale: f32,
     albedo_tint: [f32; 3],
-    light_scale: [f32; 3],
-    /// Explicit adjacent air receiver for manufactured assemblies in wall stock.
-    /// Ordinary objects continue to use their geometric centre/spatial bounds.
-    lighting_probe: Option<Vec3>,
-    lighting_bounds: Option<Aabb>,
-    lighting_anchor_bounds: Option<Aabb>,
-    lighting_supports:
-        Option<[[f32; 3]; crate::engine::lighting::entity_receivers::ENTITY_LIGHTING_ANCHORS]>,
-    entity_lighting: Option<super::light_transport::EntityLighting>,
-    center_light_key: Option<EntityCenterLightKey>,
-    lighting_refresh_key: Option<EntityLightingRefreshKey>,
-    lighting_refresh_plan: EntityLightingRefreshPlan,
-    spatial_lighting: Option<Box<super::light_transport::EntitySpatialLighting>>,
-    spatial_key: Option<super::light_transport::EntitySpatialKey>,
-    static_rays: super::light_transport::EntityStaticRayCache,
-    probe_position: [f32; 3],
-    probe_valid: bool,
     /// Authored water-driven motion, for a floating prop. `None` for an
     /// ordinary spinning object.
     float: Option<FloatMotion>,
@@ -483,6 +430,8 @@ struct DynamicPlacement {
 /// Validation proves the swept footprint stays inside the water volume.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FloatMotion {
+    /// Source placement also owns any authored lamp offsets.
+    pub(in crate::engine::render) prop_index: usize,
     /// Authored world X/Z the object floats at.
     anchor: Vec3,
     /// Fallback height when no water is found under the anchor.
@@ -524,7 +473,7 @@ impl DynamicObject {
         self.id
     }
 
-    /// Whether the retained object draws, casts shadows and receives lighting.
+    /// Whether the retained object participates in drawing.
     #[must_use]
     pub const fn visible(&self) -> bool {
         self.visible
@@ -695,84 +644,7 @@ impl DynamicObject {
         self.float.as_ref()
     }
 
-    /// The cached baked-light probe.
-    #[must_use]
-    pub const fn light_scale(&self) -> [f32; 3] {
-        self.light_scale
-    }
-
-    /// Linear probe payload and fallback reason for the material uniform.
-    #[must_use]
-    pub const fn entity_lighting(&self) -> Option<super::light_transport::EntityLighting> {
-        self.entity_lighting
-    }
-
-    #[must_use]
-    pub const fn lighting_probe(&self) -> Option<Vec3> {
-        self.lighting_probe
-    }
-
-    #[must_use]
-    pub fn lighting_probe_position(&self) -> Vec3 {
-        self.lighting_probe.unwrap_or_else(|| self.centre())
-    }
-
-    fn lighting_receiver_bounds(&self) -> Aabb {
-        self.lighting_bounds.unwrap_or(self.mesh.bounds)
-    }
-
-    /// Spatial irradiance/visibility, refreshed only when its inputs change.
-    #[must_use]
-    pub fn spatial_lighting(&self) -> Option<&super::light_transport::EntitySpatialLighting> {
-        self.spatial_lighting.as_deref()
-    }
-
-    /// Capture-only uncached comparison using this object's selected receiver.
-    #[cfg(feature = "visual-diagnostics")]
-    #[must_use]
-    pub fn diagnostic_spatial_lighting(
-        &self,
-        lighting: &LevelLighting,
-        field: Option<&crate::engine::lighting::probes::ProbeField>,
-        scene: Option<&crate::engine::lighting::transport::TransportScene>,
-        visibility: Option<&super::dynamic_visibility::DynamicVisibility>,
-    ) -> Option<Box<super::light_transport::EntitySpatialLighting>> {
-        let context = super::light_transport::EntitySpatialLightingContext::new(
-            lighting,
-            field,
-            scene,
-            visibility.map(super::dynamic_visibility::DynamicVisibility::as_entity_occluders),
-        );
-        let model = self.transform();
-        let receiver = Some(self.id);
-        let key = context.key(model, receiver)?;
-        context.sample(
-            self.lighting_receiver_bounds(),
-            model,
-            receiver,
-            Some(key),
-            None,
-            super::light_transport::EntitySamplingOptions {
-                allow_unmapped: self.lighting_probe.is_some(),
-                supports: self.lighting_supports.or_else(|| {
-                    self.lighting_probe
-                        .is_none()
-                        .then(|| {
-                            super::light_transport::receiver_surface_supports(
-                                lighting,
-                                self.lighting_receiver_bounds(),
-                                model,
-                                self.mesh.vertices.iter().map(|vertex| vertex.pos),
-                            )
-                        })
-                        .flatten()
-                }),
-                anchor_bounds: self.lighting_anchor_bounds,
-            },
-        )
-    }
-
-    /// Captures live pose and actual sampled lighting for explicit diagnostics.
+    /// Captures pose and transformed vertex normals for diagnostic comparisons.
     /// This allocates JSON only when called; it performs no sampling or upload.
     #[must_use]
     pub fn diagnostic_lighting_snapshot(&self) -> serde_json::Value {
@@ -780,10 +652,6 @@ impl DynamicObject {
         let normal_model = super::normal::inverse_transpose(model).unwrap_or(Mat4::IDENTITY);
         let [normal_x, normal_y, normal_z, _translation] = normal_model.to_cols_array_2d();
         let bounds = self.world_bounds();
-        let sampled_model = self.spatial_key.map_or(
-            model,
-            super::light_transport::EntitySpatialKey::diagnostic_model,
-        );
         let vertex_normals: Vec<_> = self
             .mesh
             .vertices
@@ -810,35 +678,10 @@ impl DynamicObject {
                 "centre": self.centre().to_array(),
                 "vertex_normals": vertex_normals,
             },
-            "sample": {
-                "probe_position": self.probe_position,
-                "probe_valid": self.probe_valid,
-                "source": self.entity_lighting.map(|sample| format!("{:?}", sample.source)),
-                "hdr": self.entity_lighting.map(|sample| sample.display),
-                "prepared": self.entity_lighting.and_then(|sample| sample.prepared).map(|texel| {
-                    serde_json::json!({"irradiance": texel.irradiance, "direction": texel.direction})
-                }),
-                "spatial": self.spatial_lighting().map(|spatial| serde_json::json!({
-                    "bounds_min": spatial.bounds_min,
-                    "bounds_extent": spatial.bounds_extent,
-                    "anchors": spatial.anchors,
-                    "direct": spatial.direct,
-                    "world_anchors": spatial.diagnostic_world_anchors(sampled_model),
-                })),
-                "cache": self.spatial_key.map(super::light_transport::EntitySpatialKey::diagnostic_snapshot),
-                "ray_cache": self.static_rays.diagnostic_snapshot(),
-                "spatial_payload_identity": self.spatial_lighting().map(|payload| std::ptr::from_ref(payload).addr()),
-            },
         })
     }
 
-    /// True when [`Self::light_scale`] has been sampled from the bake.
-    #[must_use]
-    pub const fn probe_valid(&self) -> bool {
-        self.probe_valid
-    }
-
-    /// World-space centre of the object's bounds: its probe point.
+    /// World-space centre of the object's bounds.
     #[must_use]
     pub fn centre(&self) -> Vec3 {
         self.placement().centre
@@ -855,76 +698,6 @@ impl DynamicObject {
     pub fn vertex_count(&self) -> usize {
         self.mesh.vertex_count()
     }
-
-    /// Only this receiver's output changes; the current visibility snapshot is
-    /// complete before the batch starts. The result counts changed GPU probes.
-    fn refresh_lighting(
-        &mut self,
-        lighting: &LevelLighting,
-        irradiance: Option<&crate::engine::lighting::probes::ProbeField>,
-        spatial: &super::light_transport::EntitySpatialLightingContext<'_>,
-        lighting_revision: Option<u64>,
-    ) -> bool {
-        let plan = std::mem::take(&mut self.lighting_refresh_plan);
-        if !plan.needed() {
-            return false;
-        }
-        #[cfg(feature = "visual-diagnostics")]
-        let refresh_started = std::time::Instant::now();
-        let probe = self.lighting_probe_position().to_array();
-        let mut changed = false;
-        if plan.center {
-            let sample = super::light_transport::entity_lighting(lighting, irradiance, probe);
-            changed = self.entity_lighting != Some(sample)
-                || self.probe_position.map(f32::to_bits) != probe.map(f32::to_bits);
-            self.light_scale = sample.display;
-            self.entity_lighting = Some(sample);
-            self.center_light_key = self
-                .lighting_refresh_key
-                .map(EntityLightingRefreshKey::center_key);
-            self.probe_position = probe;
-            self.probe_valid = true;
-        }
-        if plan.spatial {
-            let transform = self.transform();
-            let spatial_key = spatial.key(transform, Some(self.id));
-            if spatial_key.is_none() {
-                self.spatial_key = None;
-                self.spatial_lighting = None;
-                self.static_rays.invalidate_receiver_shape();
-            } else if self.spatial_key != spatial_key || self.lighting_refresh_key.is_some() {
-                let supports = self.lighting_supports.or_else(|| {
-                    self.lighting_probe
-                        .is_none()
-                        .then(|| {
-                            super::light_transport::receiver_surface_supports(
-                                lighting,
-                                self.lighting_receiver_bounds(),
-                                transform,
-                                self.mesh.vertices.iter().map(|vertex| vertex.pos),
-                            )
-                        })
-                        .flatten()
-                });
-                self.spatial_lighting = spatial.sample(
-                    self.lighting_receiver_bounds(),
-                    transform,
-                    Some(self.id),
-                    spatial_key,
-                    lighting_revision.map(|revision| (&mut self.static_rays, revision)),
-                    super::light_transport::EntitySamplingOptions {
-                        allow_unmapped: self.lighting_probe.is_some(),
-                        supports,
-                        anchor_bounds: self.lighting_anchor_bounds,
-                    },
-                );
-                self.spatial_key = spatial_key;
-            }
-        }
-        #[cfg(feature = "visual-diagnostics")]
-        self.static_rays.record_refresh(refresh_started);
-        changed
-    }
 }
 
 /// What one [`DynamicScene::update`] pass did, for the developer log.
@@ -932,8 +705,6 @@ impl DynamicObject {
 pub struct DynamicUpdate {
     /// Objects whose spin advanced their transform this pass.
     pub moved: usize,
-    /// Objects whose baked-light probe was re-sampled this pass.
-    pub probes_refreshed: usize,
 }
 
 /// Coalesced transform change for local water presentation. No geometry upload.
@@ -1195,6 +966,7 @@ impl DynamicScene {
                 |authored| authored * std::f32::consts::TAU,
             );
             let motion = FloatMotion {
+                prop_index: index,
                 anchor: Vec3::new(prop.x, 0.0, prop.z),
                 dry_y,
                 draft: float.draft,
@@ -1205,7 +977,14 @@ impl DynamicScene {
                 phase,
             };
             if self
-                .spawn_floating(&asset, motion, &water, prop.rotation_degrees, prop.scale)
+                .spawn_floating(
+                    &asset,
+                    motion,
+                    &water,
+                    prop.rotation_degrees,
+                    prop.scale,
+                    prop.occludes,
+                )
                 .is_some()
             {
                 spawned = spawned.saturating_add(1);
@@ -1393,6 +1172,7 @@ impl DynamicScene {
         self.objects.push(DynamicObject {
             id,
             visible: true,
+            occludes: true,
             mesh_index,
             mesh,
             placement: std::sync::OnceLock::new(),
@@ -1406,20 +1186,6 @@ impl DynamicScene {
             emission: None,
             emission_scale: 1.0,
             albedo_tint: [1.0; 3],
-            light_scale: [crate::engine::lighting::AMBIENT_LEVEL; 3],
-            lighting_probe: None,
-            lighting_bounds: None,
-            lighting_anchor_bounds: None,
-            lighting_supports: None,
-            entity_lighting: None,
-            center_light_key: None,
-            lighting_refresh_key: None,
-            lighting_refresh_plan: EntityLightingRefreshPlan::default(),
-            spatial_lighting: None,
-            spatial_key: None,
-            static_rays: super::light_transport::EntityStaticRayCache::default(),
-            probe_position: [f32::NAN; 3],
-            probe_valid: false,
             float: None,
         });
         self.bump();
@@ -1592,6 +1358,7 @@ impl DynamicScene {
         DynamicObject {
             id: DynamicId(self.next_id),
             visible: true,
+            occludes: true,
             mesh_index,
             mesh,
             placement: std::sync::OnceLock::new(),
@@ -1605,20 +1372,6 @@ impl DynamicScene {
             emission: None,
             emission_scale: 1.0,
             albedo_tint: [1.0; 3],
-            light_scale: [crate::engine::lighting::AMBIENT_LEVEL; 3],
-            lighting_probe: None,
-            lighting_bounds: None,
-            lighting_anchor_bounds: None,
-            lighting_supports: None,
-            entity_lighting: None,
-            center_light_key: None,
-            lighting_refresh_key: None,
-            lighting_refresh_plan: EntityLightingRefreshPlan::default(),
-            spatial_lighting: None,
-            spatial_key: None,
-            static_rays: super::light_transport::EntityStaticRayCache::default(),
-            probe_position: [f32::NAN; 3],
-            probe_valid: false,
             float: None,
         }
     }
@@ -1631,13 +1384,14 @@ impl DynamicScene {
     /// and the spin angle is the authored heel. Returns the handle, or `None`
     /// when the scene is full or the model has nothing drawable.
     #[must_use]
-    pub fn spawn_floating(
+    fn spawn_floating(
         &mut self,
         asset: &Arc<LoadedPropAsset>,
         motion: FloatMotion,
         water: &WaterVolumes,
         yaw_degrees: f32,
         scale: f32,
+        occludes: bool,
     ) -> Option<DynamicId> {
         let translation = motion.translation_at(0.0, water);
         let id = self.spawn_oriented(
@@ -1653,6 +1407,7 @@ impl DynamicScene {
         )?;
         if let Some(object) = self.objects.iter_mut().find(|object| object.id == id) {
             object.float = Some(motion);
+            object.occludes = occludes;
         }
         Some(id)
     }
@@ -1684,9 +1439,7 @@ impl DynamicScene {
     /// uniform scale). The base orientation and spin axis are not changed here.
     ///
     /// Returns `false` for an unknown handle or a non-finite/negative-scale
-    /// value. The probe is not re-sampled here: [`Self::update`] owns that, so
-    /// a frame that sets ten transforms costs at most ten probes, not twenty
-    /// samples.
+    /// value.
     pub fn set_transform(
         &mut self,
         id: DynamicId,
@@ -1848,123 +1601,6 @@ impl DynamicScene {
         true
     }
 
-    /// Selects an adjacent world-space air sample for a boundary assembly.
-    /// This changes receiver lighting only; pose, bounds, materials, emission
-    /// and every ordinary object's spatial lighting remain unchanged.
-    pub fn set_lighting_receiver(
-        &mut self,
-        id: DynamicId,
-        position: Option<[f32; 3]>,
-        bounds: Option<Aabb>,
-    ) -> bool {
-        if position.is_some_and(|point| !point.iter().all(|value| value.is_finite())) {
-            return false;
-        }
-        let Some(object) = self.objects.iter_mut().find(|object| object.id == id) else {
-            return false;
-        };
-        if bounds.is_some_and(|selected| {
-            selected
-                .min
-                .into_iter()
-                .zip(selected.max)
-                .zip(
-                    object
-                        .mesh
-                        .bounds
-                        .min
-                        .into_iter()
-                        .zip(object.mesh.bounds.max),
-                )
-                .any(|((low, high), (mesh_low, mesh_high))| {
-                    !low.is_finite()
-                        || !high.is_finite()
-                        || low > high
-                        || low < mesh_low
-                        || high > mesh_high
-                })
-        }) {
-            return false;
-        }
-        let probe = position.map(Vec3::from_array);
-        let probe_changed = object.lighting_probe != probe;
-        if probe_changed {
-            object.lighting_probe = probe;
-            object.lighting_supports = None;
-            object.center_light_key = None;
-            object.probe_valid = false;
-        }
-        if probe_changed || object.lighting_bounds != bounds {
-            object.lighting_bounds = bounds;
-            object.lighting_refresh_key = None;
-            object.spatial_lighting = None;
-            object.spatial_key = None;
-            object.static_rays.invalidate_receiver_shape();
-        }
-        true
-    }
-
-    /// Selects model-space anchor bounds for a receiver whose room air lies
-    /// beyond its visible stock. Samples use these supports; geometry and the
-    /// interpolation bounds stay unchanged.
-    pub fn set_lighting_anchor_bounds(&mut self, id: DynamicId, bounds: Option<Aabb>) -> bool {
-        if bounds.is_some_and(|value| {
-            value
-                .min
-                .into_iter()
-                .chain(value.max)
-                .any(|coordinate| !coordinate.is_finite() || coordinate.abs() > 100_000.0)
-                || value
-                    .min
-                    .into_iter()
-                    .zip(value.max)
-                    .any(|(low, high)| low > high)
-        }) {
-            return false;
-        }
-        let Some(object) = self.objects.iter_mut().find(|object| object.id == id) else {
-            return false;
-        };
-        if object.lighting_anchor_bounds != bounds {
-            object.lighting_anchor_bounds = bounds;
-            object.lighting_refresh_key = None;
-            object.spatial_lighting = None;
-            object.spatial_key = None;
-            object.static_rays.invalidate_receiver_shape();
-        }
-        true
-    }
-
-    /// Selects explicit world-space support positions for a boundary receiver.
-    /// This changes receiver samples only; the object's pose and bounds remain.
-    pub fn set_lighting_supports(
-        &mut self,
-        id: DynamicId,
-        supports: Option<
-            [[f32; 3]; crate::engine::lighting::entity_receivers::ENTITY_LIGHTING_ANCHORS],
-        >,
-    ) -> bool {
-        if supports.is_some_and(|points| {
-            points
-                .iter()
-                .flatten()
-                .any(|value| !value.is_finite() || value.abs() > 100_000.0)
-        }) {
-            return false;
-        }
-        let Some(object) = self.objects.iter_mut().find(|object| object.id == id) else {
-            return false;
-        };
-        if object.lighting_supports != supports {
-            object.lighting_supports = supports;
-            object.lighting_refresh_key = None;
-            object.spatial_lighting = None;
-            object.spatial_key = None;
-            object.static_rays.invalidate_receiver_shape();
-        }
-        true
-    }
-
     /// Sets or clears an object's emission override. The override replaces
     /// every primitive's own material emission; `None` restores the model's.
     pub fn set_emission(&mut self, id: DynamicId, emission: Option<MaterialEmission>) -> bool {
@@ -2004,117 +1640,8 @@ impl DynamicScene {
         true
     }
 
-    /// Advances spinning objects and refreshes environmental lighting.
-    /// Samples allocate nothing; unchanged uniforms require no GPU write.
-    pub fn update(
-        &mut self,
-        delta_seconds: f32,
-        lighting: Option<&LevelLighting>,
-    ) -> DynamicUpdate {
-        self.update_with_field(delta_seconds, lighting, None)
-    }
-
-    /// [`Self::update`] preferring the prepared HDR irradiance field.
-    /// Valid darkness is preserved. Missing, invalid or roomless samples use
-    /// the existing authored environment response with a diagnostic reason.
-    pub fn update_with_field(
-        &mut self,
-        delta_seconds: f32,
-        lighting: Option<&LevelLighting>,
-        irradiance: Option<&crate::engine::lighting::probes::ProbeField>,
-    ) -> DynamicUpdate {
-        self.update_with_field_and_scene(delta_seconds, lighting, irradiance, None)
-    }
-
-    /// Refresh using the prepared static triangle/alpha visibility resource.
-    /// Construction and baking stay outside the per-frame update.
-    pub fn update_with_field_and_scene(
-        &mut self,
-        delta_seconds: f32,
-        lighting: Option<&LevelLighting>,
-        irradiance: Option<&crate::engine::lighting::probes::ProbeField>,
-        scene: Option<&crate::engine::lighting::transport::TransportScene>,
-    ) -> DynamicUpdate {
-        let moved = self.advance_spins(delta_seconds);
-        let mut update = self.refresh_entity_lighting(lighting, irradiance, scene, None, None);
-        update.moved = moved;
-        update
-    }
-
-    /// Advance every rigid transform before refreshing the movable visibility
-    /// resource and any receiver lighting. Provider errors stay explicit.
-    ///
-    /// # Errors
-    /// Returns an error when a movable mesh's ray resource or transform cannot
-    /// be prepared; no lighting refresh uses an incomplete visibility snapshot.
-    pub fn update_with_visibility(
-        &mut self,
-        delta_seconds: f32,
-        lighting: Option<&LevelLighting>,
-        irradiance: Option<&crate::engine::lighting::probes::ProbeField>,
-        scene: Option<&crate::engine::lighting::transport::TransportScene>,
-        visibility: Option<&mut super::dynamic_visibility::DynamicVisibility>,
-    ) -> Result<DynamicUpdate, String> {
-        self.update_with_visibility_revision(
-            delta_seconds,
-            lighting,
-            irradiance,
-            scene,
-            visibility,
-            None,
-        )
-    }
-
-    /// Uses a caller-owned lighting revision to reuse unchanged center probes.
-    /// Increment it whenever lighting or field contents change, including
-    /// fixture switches and in-place edits. Movable-caster changes refresh the
-    /// spatial payload independently and do not invalidate the center probe.
-    ///
-    /// # Errors
-    /// Returns the same movable-visibility preparation errors as
-    /// [`Self::update_with_visibility`].
-    pub fn update_with_visibility_and_lighting_revision(
-        &mut self,
-        delta_seconds: f32,
-        lighting: Option<&LevelLighting>,
-        irradiance: Option<&crate::engine::lighting::probes::ProbeField>,
-        scene: Option<&crate::engine::lighting::transport::TransportScene>,
-        visibility: Option<&mut super::dynamic_visibility::DynamicVisibility>,
-        lighting_revision: u64,
-    ) -> Result<DynamicUpdate, String> {
-        self.update_with_visibility_revision(
-            delta_seconds,
-            lighting,
-            irradiance,
-            scene,
-            visibility,
-            Some(lighting_revision),
-        )
-    }
-
-    fn update_with_visibility_revision(
-        &mut self,
-        delta_seconds: f32,
-        lighting: Option<&LevelLighting>,
-        irradiance: Option<&crate::engine::lighting::probes::ProbeField>,
-        scene: Option<&crate::engine::lighting::transport::TransportScene>,
-        visibility: Option<&mut super::dynamic_visibility::DynamicVisibility>,
-        lighting_revision: Option<u64>,
-    ) -> Result<DynamicUpdate, String> {
-        let moved = self.advance_spins(delta_seconds);
-        let current = if let Some(provider) = visibility {
-            let _visibility_changed = provider.sync(self)?;
-            Some(&*provider)
-        } else {
-            None
-        };
-        let mut update =
-            self.refresh_entity_lighting(lighting, irradiance, scene, current, lighting_revision);
-        update.moved = moved;
-        Ok(update)
-    }
-
-    fn advance_spins(&mut self, delta_seconds: f32) -> usize {
+    /// Advances spinning objects before visibility and GPU synchronization.
+    pub fn update(&mut self, delta_seconds: f32) -> DynamicUpdate {
         let step = if delta_seconds.is_finite() {
             delta_seconds.max(0.0)
         } else {
@@ -2134,96 +1661,13 @@ impl DynamicScene {
                 moved = moved.saturating_add(1);
             }
         }
-        moved
-    }
-
-    /// Fixture switches change energy, never immutable visibility geometry.
-    pub fn retain_static_visibility_on_source_change(&mut self, previous: u64, revision: u64) {
-        for object in &mut self.objects {
-            object
-                .static_rays
-                .advance_source_revision(previous, revision);
-        }
-    }
-
-    fn refresh_entity_lighting(
-        &mut self,
-        lighting: Option<&LevelLighting>,
-        irradiance: Option<&crate::engine::lighting::probes::ProbeField>,
-        scene: Option<&crate::engine::lighting::transport::TransportScene>,
-        visibility: Option<&super::dynamic_visibility::DynamicVisibility>,
-        lighting_revision: Option<u64>,
-    ) -> DynamicUpdate {
-        let Some(level_lighting) = lighting else {
-            return DynamicUpdate::default();
-        };
-        let context = EntityLightingRefreshContext::new(
-            level_lighting,
-            irradiance,
-            scene,
-            visibility.map(super::dynamic_visibility::DynamicVisibility::as_entity_occluders),
-            lighting_revision,
-        );
-        let mut dirty_count = 0_usize;
-        for object in &mut self.objects {
-            object.lighting_refresh_plan = EntityLightingRefreshPlan::default();
-            if !object.visible {
-                continue;
-            }
-            let probe = object.lighting_probe_position().to_array();
-            if !probe.iter().all(|value| value.is_finite()) {
-                continue;
-            }
-            let key = context.key(
-                object.transform(),
-                object.lighting_receiver_bounds(),
-                probe,
-                Some(object.id),
-                object.lighting_refresh_key,
-                Some(&object.static_rays),
-            );
-            object.lighting_refresh_plan = EntityLightingRefreshPlan::new(
-                key,
-                object.lighting_refresh_key,
-                object.center_light_key,
-            );
-            // Consume observed visibility revisions even when all payloads stay
-            // unchanged, so a later frame does not unnecessarily miss history.
-            object.lighting_refresh_key = key;
-            if object.lighting_refresh_plan.needed() {
-                dirty_count = dirty_count.saturating_add(1);
-            }
-        }
-        if dirty_count == 0 {
-            return DynamicUpdate::default();
-        }
-        let min_receivers = if dirty_count >= PARALLEL_LIGHTING_MIN_RECEIVERS {
-            PARALLEL_LIGHTING_MIN_RECEIVERS
-        } else {
-            usize::MAX
-        };
-        let spatial = super::light_transport::EntitySpatialLightingContext::new(
-            level_lighting,
-            irradiance,
-            scene,
-            visibility.map(super::dynamic_visibility::DynamicVisibility::as_entity_occluders),
-        );
-        let refreshed = std::sync::atomic::AtomicUsize::new(0);
-        crate::engine::runtime_work::for_each_mut(&mut self.objects, min_receivers, |object| {
-            if object.refresh_lighting(level_lighting, irradiance, &spatial, lighting_revision) {
-                let _previous_count = refreshed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-        });
-        DynamicUpdate {
-            probes_refreshed: refreshed.into_inner(),
-            ..DynamicUpdate::default()
-        }
+        DynamicUpdate { moved }
     }
 
     /// Registers the dynamic drum inside every placed washing machine.
     ///
     /// The washer-drum demonstration, kept deliberately small: the machine
-    /// itself stays an ordinary static level prop (baked, occluding,
+    /// itself stays an ordinary static level prop (occluding,
     /// collidable) and only the drum is dynamic. Placement is derived, not
     /// authored: the drum's axis is the machine's front axis through the
     /// porthole centre, its mouth is recessed behind the front panel so it

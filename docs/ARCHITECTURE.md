@@ -10,10 +10,9 @@ Places is a first-person sandbox engine. Four parts share one Rust crate.
 - the **Map Compiler**, which turns that source into the package the game loads.
 
 A **package** is the compiled `.placesmap` file. It is a ZIP archive carrying
-the validated level, prepared geometry, collision, navigation and baked
-lighting. A **bake** is the offline calculation of light transport and the
-resulting lightmaps; the game never bakes a level while it is running. The
-**runtime** is the running game process. The **asset catalog** is
+the validated level, prepared geometry, collision and navigation. The player
+and editor use the same [real-time lighting](ENGINE.md#real-time-lighting)
+on this geometry. The **asset catalog** is
 `assets/catalog.json`, the data file that maps stable ids such as `core:desk` to
 model and [PNG or WebP texture files](ENGINE.md#what-the-engine-owns).
 Level loading shares the runtime CPU workers across independent image decodes.
@@ -49,19 +48,19 @@ you can check one interaction all the way from the editor to the player.
    ```
 
 5. Walk toward the mannequin straight ahead. When the hand appears, press
-   **E**. The mannequin falls onto the mat. This checks the built lighting,
+   **E**. The mannequin falls onto the mat. This checks the live shadows,
    the authored interaction and the transition from animation to physics.
 
-The [editor preview worker](../src/editor/viewport/preview.rs) accepts one
-kind of work per request. An edit shows the current selection of visible objects,
-a local lighting preview uses the full scene around a region, and a test runs
-the unsaved map without writing a package. Only the last two report progress.
+The [editor preview worker](../src/editor/viewport/preview.rs) prepares
+visible objects for editing or a scene for lighting preview and Test Map.
+A fixture edit can [reuse the scene](../src/editor/viewport/preview/lighting.rs).
+Test Map runs the unsaved map without writing a package.
 The script checker and the test use the same [snapshot routine](../src/editor/document/scripts.rs).
 Once the renderer finishes reading the snapshot, the editor hands it to the
 test session. The editable document and undo history stay in the editor.
 
 For [builds and exports](EDITOR.md#saving-and-building), the
-[editor footer](../src/editor/ui/bake_progress.rs) displays stage-local work
+[editor footer](../src/editor/ui/build_progress.rs) displays stage-local work
 from compiler events. The [error log](../src/editor/operation_feedback/error_log.rs)
 belongs to the retained failure and stays independent of later build receipts.
 
@@ -88,11 +87,10 @@ engine  <-  game
 The engine is the shared base. It has no dependency on the editor or the
 compiler's build orchestration. The game, editor and compiler all speak the
 engine's authored scene and package types. The editor also calls shared Map
-Compiler preparation functions for previews and Quick Test, and launches the
-compiler executable for final publication. The [editor](EDITOR.md) shows the
-configured Full backend before launch. The [compiler](MAP_COMPILER.md) reports
-which levels actually ran transport and which reused verified lighting.
-The compiler can prepare records without the game or its menus.
+Compiler preparation functions for previews and Test Map, and launches the
+compiler executable for publication. The [compiler](MAP_COMPILER.md) can
+prepare and verify the world without a GPU. The engine resolves emitters,
+builds visibility structures and shades the scene during use.
 
 The editor keeps [Basic room selection](EDITOR.md#basic-authoring) in the
 workspace. Its [perimeter planner](../src/editor/document/wall_edit/perimeter.rs)
@@ -122,11 +120,8 @@ Each member must still have a matching `LevelDef.id`.
 
 A compiled ordinary map is described by
 [`Manifest`](../src/engine/package/manifest.rs). It records the package and
-project identity, release version, automatic Places target, compiler and
-lighting fingerprints, capabilities, content dependencies, archive entries and
-quality variants. The lighting fingerprint covers the
-[wall light source offsets](MAP_COMPILER.md#what-a-build-does) and the solver
-revision for [wall lighting across room boundaries](ENGINE.md#wall-lighting-across-room-boundaries).
+project identity, release version, automatic Places target, compiler
+fingerprint, capabilities, dependencies, archive entries and a single world.
 Engine owns the [bounded CPU readers](ENGINE.md#prepared-package-records)
 for prepared records. [Compiler validation and reuse](MAP_COMPILER.md#prepared-record-validation)
 and [Play](GAME.md#choosing-and-loading-a-place) share these checks. Only
@@ -137,7 +132,7 @@ A complete project export is described by
 index, shared content-addressed records, a member map for each level, and exact
 editable sources. The game can select one member. The compiler can recover the
 sources and [check their exact paths and bytes](MAP_COMPILER.md#project-verification)
-independently of each member's prepared lighting.
+independently of each member's prepared geometry.
 
 The current format constants are:
 
@@ -145,7 +140,7 @@ The current format constants are:
 | --- | --- | --- |
 | Authored level | `places-level`, format 1 | [`LevelDef`](../src/engine/level/mod.rs) |
 | Editable project | `places-project`, format 1 | [`ProjectManifest`](../src/engine/project/mod.rs) |
-| Map package | `places-map`, package format 2 | [`src/engine/package/mod.rs`](../src/engine/package/mod.rs) |
+| Map package | `places-map`, package format 3 | [`src/engine/package/mod.rs`](../src/engine/package/mod.rs) |
 | Project package | `places-project-package`, format 3 | [`src/engine/package/project.rs`](../src/engine/package/project.rs) |
 
 ## Runtime flow
@@ -187,16 +182,12 @@ mode from the renderer to show a VSync fallback.
 The [renderer](ENGINE.md#runtime-systems) selects the window's color format
 and keeps the scene and HUD on the same output path.
 [Arched passage shading](ENGINE.md#arched-passage-shading) joins the inner
-surface across mesh and lightmap boundaries during geometry preparation.
-[Lightmap capacity](MAP_COMPILER.md#lightmap-capacity) depends on the page
-area and switchable group count. The renderer checks unique layers against
-the device before uploading them.
-The [lighting lookup under overhangs](ENGINE.md#lighting-under-overhangs)
-checks which area can supply ambient fill beneath a solid ceiling feature.
-[Pool reflections](ENGINE.md#pool-reflections) share the renderer's planar
-capture with mirrors and retain the packaged probes as a fallback.
-The engine's [door renderer](../src/engine/render/common/doors.rs) places the moving leaf's
-lighting samples relative to the fixed frame.
+surface across mesh boundaries during geometry preparation.
+[Lighting](../src/engine/lighting/) owns placement, visibility, shadow
+invalidation and probe scheduling. The [wgpu renderer](../src/engine/render/wgpu/lighting/)
+owns device admission, resources and pass execution. Doors and moving props
+use the same current poses for lighting and drawing. [Pool reflections](ENGINE.md#pool-reflections)
+share the planar capture with mirrors and can use live environment probes.
 For [LAN play](GAME.md#lan-play), the game samples the host world and the
 session worker schedules framed messages on the socket. The
 [engine](ENGINE.md#runtime-systems) identifies reset bodies and routes
@@ -208,31 +199,9 @@ stream deadline. The game sends wave
 requests and airborne stance to the [character animator](ENGINE.md#runtime-systems)
 for the player mannequins.
 
-The Map Compiler prepares source and publishes packages outside the player. It
-selects and requires the native GPU backend by default for
-[Full lighting](MAP_COMPILER.md#what-a-build-does) and runs the engine's shared
-transport stages. Each attempt shares immutable transport geometry on one device.
-The engine checks geometry and phase capacity before building the acceleration
-structures for that scene. Phase budgets include completed texel layers
-until the atlas writer consumes them.
-The [transport solver](ENGINE.md#runtime-systems) tracks submitted batches
-through readback. It bounds direct stencils, diffuse lighting and probe
-tracing on Metal and maps submissions back to the original receivers. The
-[compiler](MAP_COMPILER.md#what-a-build-does) matches these positions to
-saved rooms and the [editor](EDITOR.md#day-to-day-reference) draws temporary
-guides for the matching document.
-
-A failed GPU submission stops a GPU-required build. The
-editor consumes the compiler's result events, including
-stage receipts, without adding diagnostic logs to map packages. The
-[transport solver](ENGINE.md#runtime-systems) collects evidence of missing
-writes. The [compiler](MAP_COMPILER.md#what-a-build-does) binds affected
-locations to the saved source digest. The [editor](EDITOR.md#day-to-day-reference)
-checks that digest before framing a sample or selecting an object.
-
-The [engine renderer](ENGINE.md#runtime-systems) retains level-owned contact
-shadow floor samples and reuses visibility only for unchanged footprints,
-view and transport geometry. The [editor](EDITOR.md) supplies visible workspace
+The Map Compiler prepares source and publishes packages outside the player.
+The editor consumes progress, cache decisions and errors without adding
+diagnostic logs to the package. It supplies visible workspace
 bounds for authoring frames without changing the camera projection. Its
 [authoring tools](EDITOR.md#day-to-day-reference) share the placement floor
 with the 3D grid. The editor document derives portable IDs from new level names

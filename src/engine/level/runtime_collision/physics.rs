@@ -240,7 +240,7 @@ impl Rect {
     }
 }
 
-/// Cut only at authored physical boundaries, never at baked lighting cells.
+/// Cut only at authored physical boundaries.
 fn consume_patch(
     remaining: &mut Vec<Rect>,
     bounds: Rect,

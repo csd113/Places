@@ -135,40 +135,24 @@ importing and loading are separate steps.
 `semantics.json` through the bounded level parser and validates capabilities,
 catalog provenance and installed dependencies. For Play, a
 `PackageRevision` binds the checked level and catalog to one request. The
-variant worker verifies the file identity and selected manifest again on
+worker verifies the file identity and selected manifest again on
 reopen before synchronizing the asset cache.
 
 ### Prepared package records
 
 The [CPU reader](../src/engine/package/world/prepared.rs) serves Play,
 compiler validation, currentness checks and prepared reuse. It verifies
-bounded, hashed records and reconstructs shared prop streams. Both the
-primary geometry and the optional `static_light_off` state check for
-cancellation and reserve twice each encoded mesh or reconstructed prop
-record's byte count before parsing. The alternate state must reference
-existing fixtures and models from the primary state.
+bounded, hashed mesh, prop, collision and navigation records and reconstructs
+shared prop streams. The reader checks for cancellation and reserves space
+before decoding. Inspection can release mesh data before reading props. Play
+keeps the decoded world for installation together with the validated
+[`LoadedLevel`](../src/engine/loader/mod.rs) and resolved materials.
 
-A chartless variant has no atlas pair and no mesh or prop vertex sampling
-an atlas. A recorded bake error remains available for inspection and
-prevents Play and reuse. The reader also checks collision, navigation,
-lightmaps, irradiance references and reflection captures. Tools can consume
-the mesh before reading props and retain only model names and probe
-positions for cross-record checks. Play keeps the decoded data for installation.
-
-The package reader returns tokens such as:
-
-- [`LoadedLevel`](../src/engine/loader/mod.rs), containing the validated level,
-  resolved materials, fixture sheets and installed entry identity;
-- [`CompiledCollision`](../src/engine/package/collision.rs), the static collision
-  record the game combines with its live entity world;
-- prepared mesh, prop, lighting, lightmap, probe and navigation records under
-  [`src/engine/package/`](../src/engine/package/).
-
-No player-time bake happens here. The [compact lightmap reader](../src/engine/package/compact_lightmaps.rs)
-checks the framing and compares encoded bytes before sharing equal page pairs.
-Workers expand unique pairs directly into their final planes in batches of up
-to four pairs and 64 MiB of output. Larger pairs are admitted individually.
-Logical pages keep their original order.
+Each map contains one neutral world. Vertex colour carries the authored
+tint and alpha. The mesh and props carry neither illumination nor addresses
+into a lighting texture. Geometry, material coverage and the current pose
+supply visibility at runtime. The editor can recover editable sources from
+older project archives through its separate [recovery path](MAP_COMPILER.md#project-builds-and-exports).
 
 ## Runtime systems
 
@@ -304,39 +288,55 @@ The [game checks the receiving member](GAME.md#named-arrivals) before commit.
 The [architecture emitter](../src/engine/render/common/architecture.rs)
 uses one elliptical profile for the inner walls and vault. The wall tint
 continues through the spring line and blends into the underside tint at the
-crown. Static uses the profile normal for global light. The [mesh builder](../src/engine/render/common/mesh.rs)
-shares shading normals across coincident lining vertices even when the
-lightmap charts differ. Mouths and outer faces keep their hard edges.
-The planar facets still define visibility and lightmap sampling.
+crown. The [mesh builder](../src/engine/render/common/mesh.rs) joins
+shading normals across coincident lining vertices. Mouths and outer faces
+keep hard edges. The planar facets define visibility.
 
-### Lighting under overhangs
+### Real-time lighting
 
-The [lighting bake](../src/engine/lighting/bake.rs) groups a room's air
-cells near the ceiling to keep the ambient fill on opposite sides of a
-partition separate. A sample under a vault or header can land inside solid
-geometry at that height. The lookup then checks below the underside for a
-clear path to a nearby air cell and back up to its grid height. It keeps
-the original assignment when there is no clear route. The lookup supplies
-the fill colour for both surfaces and probes. Direct and bounced light
-still use the scene's physical visibility.
+[Sources](../src/engine/lighting/sources.rs) resolve fixture profiles,
+prop emitters, attached lights, flashlights and global illuminators. Power
+belongs to the gameplay controller. One switch can control several
+apertures. A scripted caustics change can affect water alone. Visible
+emission and light reaching another surface are separate material inputs.
 
-### Wall lighting across room boundaries
+The [renderer](../src/engine/render/wgpu/lighting/mod.rs) uploads the
+current sources, selects cached shadow faces and builds a local-light
+bitset for each frustum cell. Global sources apply across cells. Raster
+depth uses the current geometry, including posed actors and door leaves.
+Source and caster changes invalidate affected faces. A missing shadow set
+uses geometry visibility. Ambient contact occlusion modulates only the
+indirect share of an opaque pixel.
 
-A continuous wall can have separate lightmap charts for adjoining rooms.
-The [bake](../src/engine/lighting/floor_recovery.rs) matches coplanar,
-same-facing rectangles at the shared room edge. It tolerates rounding in
-the heights of trimmed edges. It checks room ownership just inside each
-room and tests visibility along the face itself.
+[Diffuse transport](../src/engine/lighting/indirect.rs) uses two scrolling
+world-space grids. A compute pass traces 64 directions per updated probe
+through static triangles, transformed instances and posed meshes. It tests
+material coverage, shades hits against the live lights and takes a bounded
+later bounce from valid history. A sky contribution requires an unobstructed
+ray. The field stores directional radiance and first-hit planes. Receivers
+test the planes separately before filtering visibility so a floor and wall
+cannot average into a diagonal opening. Newly visible cells, light changes
+and moving casters get priority. History converges over multiple frames.
 
-Where the path is clear, the bake caps each channel of the extra room
-fill at the lower of the two targets along the join. The cap fades out
-within 0.75 m or the width of the chart, whichever is shorter.
+| Lighting | Shadow edge in pixels | Maximum sets | Probe updates per frame, steady / burst |
+| --- | ---: | ---: | ---: |
+| Low | 256 | 12 | 24 / 96 |
+| Medium | 384 | 16 | 40 / 144 |
+| High | 512 | 24 | 72 / 224 |
+| Ultra | 768 | 32 | 128 / 352 |
 
-Wall trim can span both rooms in a single chart. When both floors meet
-the same continuous trim, the cap reaches the trim and its exposed faces.
-Blockers and gaps still end the open span. The cap leaves physical shadows,
-directional moments and switchable light contributions alone. Rebuild
-existing packages to apply the correction.
+[Quality changes](../src/engine/render/wgpu/scene_lighting.rs) stage buffers,
+targets and shadow depth against device and memory limits. The displayed
+world remains active until publication. The scene shares its geometry
+between lighting presets. Texture replacement preserves same-world switches
+and water overrides. Explicit reloads use the incoming scene.
+
+In a `visual-diagnostics` build, select a view with
+`PLACES_VISUAL_DIAGNOSTIC`. Useful [views](../src/engine/render/wgpu/diagnostics.rs)
+include `direct`, `indirect`, `validity`, `world-normal` and `ssr`.
+`PLACES_CAPTURE` saves a single native frame. `PLACES_CAPTURE_FRAME` selects
+the ready frame.
+
 
 ### Pool reflections
 
@@ -352,10 +352,10 @@ The water shader perturbs the projected image with the
 existing wave and interaction normals. Refraction still reads the direct
 view's opaque colour and depth.
 
-Visible mirrors have priority. A pool without the active capture uses its
-existing baked probe when available, including at Medium reflections.
-Other water materials keep their authored reflection source. Off disables
-both paths. The live capture requires no additional package records.
+Visible mirrors have priority. Runtime environment probes refresh a face
+at a time and supply filtered radiance where a planar capture or screen-space
+reflection has no information. Reflections Off disables reflection work.
+Capture and filtering require no package records.
 
 ### Prepared world installation
 
@@ -371,63 +371,18 @@ in parallel rows. Each level completes before the next mip uses it. While a
 single large surface or auxiliary texture uploads in strips, the renderer can
 prepare one more chain within the existing staging limit. A prop geometry
 submission groups up to four slices within 2 MiB and checks the deadline
-between slices. The lightmap upload reuses one page-pair buffer between
-GPU fences for aligned multi-pair atlases and releases it before geometry.
-The player still waits for the full texture plan, lightmaps, geometry and
-outstanding GPU writes before the world becomes playable.
+between slices. The player waits for the texture plan, geometry, required
+lighting resources and outstanding GPU writes before play.
 
-The game, editor viewport and headless compiler reflection capture use Vulkan
-on Windows and Linux and Metal on macOS. Windows presents through native Vulkan.
+The game and editor viewport use Vulkan on Windows and Linux and Metal on
+macOS. Windows presents through native Vulkan.
 wgpu uses system DXGI for display HDR metadata, not for presentation or D3D12
 interop. Set
 `PLACES_RENDER_ADAPTER` to a hexadecimal PCI vendor:device pair to pin a unique
 compatible Vulkan adapter during diagnostics. `PLACES_VERBOSE=1` reports the
 actual backend and PCI IDs. Ordinary rendering does not require ray queries.
-The compiler's [Full lighting transport](MAP_COMPILER.md) uses a separate
-ray-query device by default. CPU scene preparation, chart planning, result
-validation and archive work can run alongside a strict GPU solve.
-
-For observed editor builds, Metal and Vulkan Full transport expose the CPU
-positions of submitted direct stencils, diffuse batches, water and filter
-tiles, and probe batches with validated phase keys. Direct refinement follows
-only its selected rows. The observer includes all outstanding diffuse
-dispatches and retires them at the existing wait. A submission identifies
-work sent to the device, without proving which row is executing or caused an
-error. This feedback adds no GPU commands, waits or readbacks.
-
-Full direct visibility selects area receivers with a visibility edge for
-refinement from 4×4 to 8×8 samples. Metal limits the base batch and its
-refinement to 64 receivers each. A fully refined batch has 4,096 footprint
-samples. The GPU evaluates each receiver's 64 taps in separate lanes.
-The upper lanes return their light, visibility and counts to the corresponding
-lower lanes before the 32-lane reduction. Vulkan retains 4,096 receivers
-per batch and its 32-lane stencil. Both paths keep the selected receiver
-indices for progress, error locations and the 20% base / 80% refined blend.
-
-Diffuse work counts each layer separately against a per-command limit
-of 256 rows on Metal and 4,096 on Vulkan. A paired dispatch thus visits
-128 or 2,048 surface positions respectively. Metal also spreads a Full
-receiver's 128 ray gathers across 128 lanes. The first 32 lanes fold the
-results in the same tap order as Vulkan before the shared reduction.
-All lanes participate in the barriers. The solver waits after four commands
-or at the end of the order and reads the field before the next bounce.
-
-Irradiance probe classification and activation use up to 256 positions per
-Metal command. Tracing uses 32 positions per command, since an active probe
-needs 512 directions. Metal traces those in two groups of 256 taps within
-the same workgroup and preserves the original accumulation order. Vulkan
-keeps its 1,024-position batches and 32-lane kernel.
-
-GPU coverage errors retain the submission context. The solver checks each
-direct row's completion bit and tap count before reusing the buffers.
-Each diffuse bounce stamps its order in the unused fourth component of the
-surface-light output, checked during the existing tiled readback. The
-ping-pong fields can therefore distinguish an old row
-from a completed black texel. Probe output uses the same padding lane.
-On a probe count mismatch the solver compares active positions with the
-uncompressed output markers before discarding the buffers. Only the RGB
-channels contribute to lighting. Counts and finite-light checks remain
-authoritative. Missing writes identify affected samples, not their cause.
+The shared WGSL path traverses acceleration structures in storage buffers.
+Map compilation requires no rendering device.
 
 The game and HUD supply display-ready colors. On Windows the renderer prefers
 an 8-bit BGRA or RGBA surface that copies those values directly. If only an
@@ -446,19 +401,6 @@ With post-processing, the scene pass renders offscreen. The final pass
 composites the HUD into the presented image and copies it to the surface.
 The renderer creates a surface view only when a pass draws to it.
 
-Movable [contact shadows](../src/engine/lighting/contact_shadows.rs) reuse
-authored floor samples for exact caster positions within the installed level.
-Room surfaces borrow the level data. The renderer reuses a previous visibility
-score only for the same immutable transport scene, camera position, frustum
-planes and projected footprint. It still ranks the current subjects each frame.
-Reloading clears both caches.
-
-Swinging doors interpolate lighting over the whole slab. The
-[door renderer](../src/engine/render/common/doors.rs) places the latch-side
-samples far enough inward that neither face sweeps through the fixed jamb.
-It limits the samples' depth in unusually deep frames. The frame still casts
-shadows and the physical leaf uses the original hinge and dimensions.
-
 The [map GPU budget](../src/engine/runtime/resources.rs) covers the displayed
 world and staged uploads together. Every platform defaults to 4 GiB. This
 admission limit reserves no memory up front and leaves hardware limits in
@@ -466,13 +408,7 @@ effect. `PLACES_MAP_GPU_MIB` overrides the default
 within 128–8192 MiB. A refused graphics change keeps the current world and
 its applied quality active.
 
-The world device requests up to the adapter's supported count of lightmap
-array layers, bounded by 40 pages × 5 groups × 2 planes. Upload admission
-uses the deduplicated physical plane count and page edge. The
-[compiler's plane budget](MAP_COMPILER.md#lightmap-capacity) bounds each
-atlas before upload. Metal and Vulkan allocate the actual unique layers.
-Texture preparation
-uses the shared CPU pool within each memory-bounded batch. Transparent draws
+Texture preparation uses the shared CPU pool within each memory-bounded batch. Transparent draws
 share bindings only across consecutive compatible entries in sorted order.
 GPU skinning indexes active pose candidates by mesh and palette checksum
 each frame. Sharing still requires an exact palette and albedo match. A

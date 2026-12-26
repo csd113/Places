@@ -1,5 +1,5 @@
 //! Tiny package-boundary regressions: impossible collection headers must fail
-//! before large reservations, and independently reopened variants must retain
+//! before large reservations, and independently reopened worlds must retain
 //! the semantic manifest's identity. No maps are baked or assets resolved.
 
 use std::io::{Cursor, Write as _};
@@ -8,7 +8,6 @@ use crate::engine::package::binary::Writer;
 use crate::engine::package::manifest::Manifest;
 use crate::engine::package::{MAX_MESH_RANGES, MAX_PROP_BATCHES, hash, mesh, props, world};
 use crate::engine::props::PropAssets;
-use crate::engine::quality::LightmapQuality;
 
 #[test]
 fn impossible_package_collection_counts_fail_before_reservation() -> Result<(), String> {
@@ -44,12 +43,12 @@ fn impossible_package_collection_counts_fail_before_reservation() -> Result<(), 
 }
 
 #[test]
-fn variant_load_rejects_a_replaced_manifest_before_decoding() -> Result<(), String> {
+fn world_load_rejects_a_replaced_manifest_before_decoding() -> Result<(), String> {
     let original = minimal_manifest()?;
     let mut replacement = original.clone();
     replacement.name = "Replacement snapshot".to_string();
     let bytes = fixture_archive(&replacement)?;
-    let error = variant_error(&bytes, &original)?;
+    let error = world_error(&bytes, &original)?;
     assert!(
         error.contains("changed while loading"),
         "identity mismatch must precede the deliberately undecodable payload: {error}"
@@ -74,7 +73,7 @@ fn manifest_declarations_must_match_the_archive_before_decoding() -> Result<(), 
             entry.bytes = 1;
         }
         let bytes = fixture_archive(&manifest)?;
-        let error = variant_error(&bytes, &manifest)?;
+        let error = world_error(&bytes, &manifest)?;
         assert!(
             error.contains(expected_error),
             "inconsistent declaration must fail before its payload is decoded: {error}"
@@ -92,15 +91,7 @@ fn manifest_declarations_must_match_the_archive_before_decoding() -> Result<(), 
     let mut alias = dependency.clone();
     alias.path = alias.path.to_ascii_uppercase();
     duplicate_manifest.dependencies = vec![dependency, alias];
-    let names = vec![
-        duplicate_manifest
-            .entries
-            .first()
-            .ok_or("Missing fixture entry")?
-            .name
-            .clone(),
-        "manifest.json".into(),
-    ];
+    let names = archive_names(&duplicate_manifest);
     assert!(
         duplicate_manifest.validate(&names).is_err(),
         "duplicate installed reads must be rejected at manifest admission"
@@ -108,43 +99,43 @@ fn manifest_declarations_must_match_the_archive_before_decoding() -> Result<(), 
     Ok(())
 }
 
-// Protects the runtime admission boundary for generic maps whose historical
-// failed Full variant was still valid to inspect. One in-memory ZIP, no bake.
-#[test]
-fn failed_full_lighting_is_inspectable_and_refused_before_world_decode() -> Result<(), String> {
-    let mut manifest = minimal_manifest()?;
-    let variant = manifest
-        .variants
-        .first_mut()
-        .ok_or("Missing fixture variant")?;
-    world::validate_playable_lighting(variant)?;
-    variant.lightmap_quality = "full".into();
-    variant.quality_profile = "full".into();
-    variant.lightmap_failure = Some(crate::engine::package::NO_LIGHTMAP_CHARTS.into());
-    world::validate_playable_lighting(variant)?;
-    variant.lightmap_failure = Some("worker failed".into());
+fn archive_names(manifest: &Manifest) -> Vec<String> {
+    let mut names: Vec<_> = manifest
+        .entries
+        .iter()
+        .map(|entry| entry.name.clone())
+        .collect();
+    names.push("manifest.json".into());
+    names.sort();
+    names
+}
 
-    let bytes = fixture_archive(&manifest)?;
-    let reader = crate::engine::package::PackageReader::new(Cursor::new(&bytes))
-        .map_err(|error| error.to_string())?;
-    manifest.validate(reader.names())?;
-    let error = world::load_variant_bytes(
-        &bytes,
-        &manifest,
-        LightmapQuality::Full,
-        &mut PropAssets::default(),
-    )
-    .err()
-    .ok_or("Failed Full variant was admitted")?;
-    assert!(
-        error.contains("prepared lighting failed (worker failed)"),
-        "The error should identify the lighting failure before reading world bytes: {error}"
-    );
+#[test]
+fn superseded_runtime_contract_requires_an_actionable_rebuild() -> Result<(), String> {
+    let mut manifest = minimal_manifest()?;
+    let names = archive_names(&manifest);
+    manifest.package_format = 2;
+    let mut value = serde_json::to_value(&manifest).map_err(|e| e.to_string())?;
+    let fields = value.as_object_mut().ok_or("manifest")?;
+    drop(fields.remove("world"));
+    drop(fields.insert("variants".into(), serde_json::json!([])));
+    let bytes = serde_json::to_vec(&value).map_err(|e| e.to_string())?;
+    let error = Manifest::from_json(&bytes, &names)
+        .err()
+        .ok_or("legacy package passed")?;
+    assert!(error.to_ascii_lowercase().contains("rebuild"), "{error}");
     Ok(())
 }
 
 fn minimal_manifest() -> Result<Manifest, String> {
-    let blob = hash::blob_name(&[], ".mesh");
+    let entries = ["mesh", "props", "collision", "navigation", "semantics"].map(|role| {
+        let name = if role == "semantics" {
+            "semantics.json".to_owned()
+        } else {
+            hash::blob_name(&[], &format!(".{role}"))
+        };
+        serde_json::json!({"name":name,"role":role,"bytes":0_u64,"sha256":hash::sha256_hex(&[])})
+    });
     serde_json::from_value(serde_json::json!({
         "schema": "places-map",
         "package_format": crate::engine::package::FORMAT_VERSION,
@@ -152,33 +143,20 @@ fn minimal_manifest() -> Result<Manifest, String> {
         "places_version": crate::engine::package::release::PLACES_VERSION,
         "id": "package_snapshot",
         "name": "Original snapshot",
-        "entries": [{"name": blob, "role": "", "bytes": 0, "sha256": hash::sha256_hex(&[])}],
-        "variants": [{
-            "lightmap_quality": "off", "quality_profile": "low",
-            "entries": {"mesh": blob, "props": blob, "lighting": blob,
-                "collision": blob, "navigation": blob}
-        }]
+        "entries": entries,
+        "world": {
+            "mesh": hash::blob_name(&[], ".mesh"), "props": hash::blob_name(&[], ".props"),
+            "collision": hash::blob_name(&[], ".collision"), "navigation": hash::blob_name(&[], ".navigation")
+        }
     }))
     .map_err(|error| error.to_string())
 }
 
-// Protects required compiled metadata, exact automatic game admission and the
-// numeric authoring contract. Also proves release edits retain the solved-stage
-// key. No filesystem, assets or baking; this boundary had no prior coverage.
 #[test]
-fn package_release_metadata_is_required_bounded_and_independent_of_lighting() -> Result<(), String>
-{
+fn package_release_metadata_is_required_bounded_and_checked() -> Result<(), String> {
     use crate::engine::package::release::{PLACES_VERSION, ReleaseVersion, admit_places_version};
     let mut manifest = minimal_manifest()?;
-    let names = vec![
-        manifest
-            .entries
-            .first()
-            .ok_or("Missing record")?
-            .name
-            .clone(),
-        "manifest.json".into(),
-    ];
+    let names = archive_names(&manifest);
     manifest.validate(&names)?;
     for field in ["package_id", "package_version", "places_version"] {
         let mut raw = serde_json::to_value(&manifest).map_err(|error| error.to_string())?;
@@ -225,23 +203,10 @@ fn package_release_metadata_is_required_bounded_and_independent_of_lighting() ->
             "target mismatch is actionable: {error}"
         );
     }
-    let mut level = crate::engine::level::LevelDef::from_json(r#"{"schema":"places-level","format_version":1,"id":"release","name":"Release","spawn":{"x":0,"z":0}}"#).map_err(|error|error.to_string())?;
-    let original = crate::map_compiler::lighting_fingerprint_with_revision(&level, &[], &[], 1)?;
-    level.package_version = newer;
-    assert_eq!(
-        crate::map_compiler::lighting_fingerprint_with_revision(&level, &[], &[], 1)?,
-        original,
-        "a content release label cannot force a lighting solve"
-    );
     Ok(())
 }
 
 fn fixture_archive(manifest: &Manifest) -> Result<Vec<u8>, String> {
-    let blob = &manifest
-        .entries
-        .first()
-        .ok_or("missing fixture entry")?
-        .name;
     let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default();
     archive
@@ -250,24 +215,21 @@ fn fixture_archive(manifest: &Manifest) -> Result<Vec<u8>, String> {
     archive
         .write_all(&manifest.to_json()?)
         .map_err(|error| error.to_string())?;
-    archive
-        .start_file(blob, options)
-        .map_err(|error| error.to_string())?;
+    for entry in &manifest.entries {
+        archive
+            .start_file(&entry.name, options)
+            .map_err(|error| error.to_string())?;
+    }
     Ok(archive
         .finish()
         .map_err(|error| error.to_string())?
         .into_inner())
 }
 
-fn variant_error(bytes: &[u8], manifest: &Manifest) -> Result<String, String> {
-    world::load_variant_bytes(
-        bytes,
-        manifest,
-        LightmapQuality::Off,
-        &mut PropAssets::default(),
-    )
-    .err()
-    .ok_or_else(|| "malformed package was accepted".to_string())
+fn world_error(bytes: &[u8], manifest: &Manifest) -> Result<String, String> {
+    world::load_world_bytes(bytes, manifest, &mut PropAssets::default())
+        .err()
+        .ok_or_else(|| "malformed package was accepted".to_string())
 }
 
 // Essential archive admission regression: reject ambiguous directory framing,
@@ -332,42 +294,22 @@ fn archive_framing_and_decompression_limits_fail_closed() -> Result<(), String> 
     Ok(())
 }
 
-// A semantic policy edit must reject missing prepared capability/variants
-// without decoding world data. This is one empty level/manifest, no bake.
 #[test]
-fn required_full_lighting_is_admitted_only_with_prepared_supported_capability() -> Result<(), String>
-{
-    let mut level: crate::engine::level::LevelDef = serde_json::from_value(serde_json::json!({"schema":"places-level","format_version":1_u32,"id":"full_policy","name":"Full policy","spawn":{"x":0_u32,"z":0_u32}})).map_err(|e|e.to_string())?;
+fn legacy_source_intent_roundtrips_and_item_receipts_require_capability() -> Result<(), String> {
+    let mut level: crate::engine::level::LevelDef = serde_json::from_value(serde_json::json!({"schema":"places-level","format_version":1_u32,"id":"package_snapshot","name":"Full policy","spawn":{"x":0_u32,"z":0_u32}})).map_err(|e|e.to_string())?;
     let mut manifest = minimal_manifest()?;
-    world::validate_lighting_requirement(&level, &manifest)?;
     level.requires_full_lighting = true;
-    assert!(world::validate_lighting_requirement(&level, &manifest).is_err());
-    manifest
-        .required_capabilities
-        .push("full-lighting-v1".into());
-    assert!(world::validate_lighting_requirement(&level, &manifest).is_err());
-    manifest
-        .variants
-        .first_mut()
-        .ok_or("Missing variant")?
-        .lightmap_quality = "full".into();
-    assert!(
-        world::validate_lighting_requirement(&level, &manifest).is_err(),
-        "a named Full variant without the prepared atlas is insufficient"
+    let serialized = serde_json::to_value(&level).map_err(|error| error.to_string())?;
+    assert_eq!(
+        serialized
+            .get("requires_full_lighting")
+            .and_then(serde_json::Value::as_bool),
+        Some(true)
     );
-    let full = manifest.variants.first_mut().ok_or("Missing variant")?;
-    full.entries.lightmaps = Some("fixture-atlas".into());
-    full.entries.lightmaps_meta = Some("fixture-metadata".into());
-    world::validate_lighting_requirement(&level, &manifest)?;
-    manifest
-        .variants
-        .first_mut()
-        .ok_or("Missing variant")?
-        .lightmap_failure = Some("fill failed".into());
-    assert!(
-        world::validate_lighting_requirement(&level, &manifest).is_err(),
-        "required Full lighting cannot silently admit a vertex fallback"
-    );
+    let reader =
+        crate::engine::package::PackageReader::new(Cursor::new(fixture_archive(&manifest)?))
+            .map_err(|e| e.to_string())?;
+    world::validate_semantics(&reader, &manifest, &level)?;
     world::validate_item_receipts(&level, &manifest)?;
     level.volumes.push(
         serde_json::from_value(
@@ -386,67 +328,6 @@ fn required_full_lighting_is_admitted_only_with_prepared_supported_capability() 
         .ok_or("Missing receiver")?
         .item_receipt = crate::engine::level::ItemReceiptDef::SettledCentre;
     world::validate_item_receipts(&level, &manifest)?;
-    Ok(())
-}
-
-// Essential reset regression: one probe exercises the new presence/group framing,
-// including zero selected sources, and rejects the historical signature collision.
-// All records stay below 160 bytes; no assets, map baking or GPU work is involved.
-#[test]
-fn reset_probe_field_roundtrips_optional_planes_and_rejects_superseded_headers()
--> Result<(), String> {
-    use crate::engine::lighting::lightmap::LightmapTexel;
-    use crate::engine::lighting::probes::{
-        ProbeDirectField, ProbeField, ProbeSample, ProbeSwitchableField,
-    };
-
-    let zero = LightmapTexel {
-        irradiance: [0.0; 3],
-        direction: [0.0; 3],
-        axis: [0.5; 2],
-    };
-    let mut field = ProbeField {
-        min: [0.0; 3],
-        cell_m: 1.0,
-        dims: [1; 3],
-        probes: vec![ProbeSample {
-            irradiance: [1.0; 3],
-            direction: [0.0; 3],
-            axis: [0.5; 2],
-            room: 0,
-        }],
-        local_direct: None,
-        switchable_indirect: Vec::new(),
-    };
-    for state in 0_u8..3 {
-        if state == 1 {
-            field.local_direct = Some(ProbeDirectField {
-                light_indices: Vec::new(),
-                probes: vec![zero],
-            });
-        } else if state == 2 {
-            field.switchable_indirect.push(ProbeSwitchableField {
-                light_index: 0,
-                probes: vec![zero],
-            });
-        }
-        let encoded = field.write()?;
-        assert_eq!(ProbeField::read(&encoded)?, field);
-        let mut old = encoded.clone();
-        old.get_mut(..4)
-            .ok_or("missing probe signature")?
-            .copy_from_slice(b"PLPF");
-        assert!(ProbeField::read(&old).is_err());
-        let mut unsupported = encoded.clone();
-        unsupported
-            .get_mut(4..6)
-            .ok_or("missing probe version")?
-            .copy_from_slice(&2_u16.to_le_bytes());
-        assert!(ProbeField::read(&unsupported).is_err());
-        let mut truncated = encoded;
-        let _removed = truncated.pop();
-        assert!(ProbeField::read(&truncated).is_err());
-    }
     Ok(())
 }
 
@@ -514,11 +395,8 @@ fn scripts_and_shared_ai_data_require_current_capability() -> Result<(), String>
     Ok(())
 }
 
-// A tiny semantic package protects old-host refusal and prevents camera-only
-// edits from causing expensive lighting solves. Unlike runtime tests, this
-// crosses the package/loader admission boundary; no assets, bake or GPU.
 #[test]
-fn cinematic_semantics_require_capability_without_rebaking_camera_edits() -> Result<(), String> {
+fn cinematic_semantics_require_capability_and_retain_geometry() -> Result<(), String> {
     let mut manifest = minimal_manifest()?;
     let bytes = fixture_archive(&manifest)?;
     let reader = crate::engine::package::PackageReader::new(Cursor::new(bytes))
@@ -535,7 +413,10 @@ fn cinematic_semantics_require_capability_without_rebaking_camera_edits() -> Res
         .required_capabilities
         .push("live-cinematics-v1".into());
     world::validate_semantics(&reader, &manifest, &level)?;
-    let before = crate::map_compiler::lighting_fingerprint_with_revision(&level, &[], &[], 1)?;
+    let geometry = |source: &crate::engine::level::LevelDef| {
+        mesh::write_mesh(&crate::engine::render::build_level_geometry(source))
+    };
+    let before = geometry(&level)?;
     let sequence = level.sequences.first_mut().ok_or("missing sequence")?;
     sequence
         .cinematic
@@ -553,8 +434,8 @@ fn cinematic_semantics_require_capability_without_rebaking_camera_edits() -> Res
     }
     assert_eq!(
         before,
-        crate::map_compiler::lighting_fingerprint_with_revision(&level, &[], &[], 1)?,
-        "camera positions/timing must not invalidate lighting preparation"
+        geometry(&level)?,
+        "camera positions and timing leave prepared geometry unchanged"
     );
     Ok(())
 }

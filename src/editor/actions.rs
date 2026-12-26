@@ -33,7 +33,7 @@ pub(super) enum Popup {
     Cinematics,
     Stairs(Box<super::stairs::Wizard>),
     DoorAssets,
-    Bakes,
+    BuildStatus,
     Elevators,
     Authoring,
     AuthoringForm(Box<super::authoring::Draft>),
@@ -162,8 +162,8 @@ impl Popup {
             super::stairs::draw(app, v, hits, wizard);
             return;
         }
-        if matches!(self, Self::Bakes) {
-            super::bakes::draw(app, v, hits);
+        if matches!(self, Self::BuildStatus) {
+            super::build_status::draw(app, v, hits);
             return;
         }
         if matches!(self, Self::Elevators) {
@@ -273,7 +273,7 @@ impl Popup {
             | Self::Behavior
             | Self::Cinematics
             | Self::Stairs(_)
-            | Self::Bakes
+            | Self::BuildStatus
             | Self::Elevators
             | Self::Authoring
             | Self::AuthoringForm(_)
@@ -593,7 +593,7 @@ impl App {
     }
 
     pub(super) fn activate(&mut self, action: Action, window: &Window) -> Result<(), String> {
-        if self.bake_feedback_action(action, window) {
+        if self.build_feedback_action(action, window) {
             return Ok(());
         }
         if self.runtime_active() || self.runtime_preparing() {
@@ -665,7 +665,6 @@ impl App {
                     | Action::Help
                     | Action::OperationDetails
                     | Action::OperationPage(_)
-                    | Action::OperationFocus(_)
                     | Action::OperationDismiss
                     | Action::SceneSearch
                     | Action::ScenePage(_)
@@ -710,10 +709,9 @@ impl App {
                 self.browser.compact = !self.browser.compact;
                 self.reset_browser_page();
             }
-            Action::BakeStatus => self.check_bakes()?,
-            Action::BakeLevel(index) => self.build_bake_row(index)?,
-            Action::BakeCancel => self.bakes.invalidate(),
-            Action::ToggleGpuLightingBakes => self.bake_preferences.toggle()?,
+            Action::CheckSavedLevels => self.check_saved_levels()?,
+            Action::BuildLevel(index) => self.build_saved_level(index)?,
+            Action::CancelLevelCheck => self.build_status.invalidate(),
             Action::New => {
                 self.stop_runtime();
                 if self.compile.is_some() {
@@ -734,7 +732,6 @@ impl App {
             Action::Help => self.popup = Some(Popup::Help),
             Action::OperationDetails => self.open_operation_details(),
             Action::OperationPage(forward) => self.operation_page(forward),
-            Action::OperationFocus(index) => self.focus_bake_sample(index),
             Action::OperationDismiss => self.dismiss_operation_details(),
             Action::Undo | Action::Redo => self.history_action(action == Action::Redo),
             Action::Add(kind) => self.add_safely(kind)?,
@@ -1194,14 +1191,14 @@ impl App {
             };
             return;
         }
-        if matches!(self.popup, Some(Popup::Bakes)) {
-            self.bakes.page = if forward {
-                self.bakes
+        if matches!(self.popup, Some(Popup::BuildStatus)) {
+            self.build_status.page = if forward {
+                self.build_status
                     .page
                     .saturating_add(1)
-                    .min(self.bakes.rows.len().saturating_sub(1) / 4)
+                    .min(self.build_status.rows.len().saturating_sub(1) / 4)
             } else {
-                self.bakes.page.saturating_sub(1)
+                self.build_status.page.saturating_sub(1)
             };
             return;
         }
@@ -1279,12 +1276,7 @@ impl App {
         let kind = OperationKind::FinalBuild;
         self.save_for(kind)?;
         let doc = self.document.as_ref().ok_or("Open a project first")?;
-        let job = CompileJob::start_with_preferences(
-            &self.tools,
-            doc.project(),
-            doc.level_id(),
-            Some(self.bake_preferences),
-        );
+        let job = CompileJob::start(&self.tools, doc.project(), doc.level_id());
         self.compile = Some(self.track_compiler_start(kind, job)?);
 
         self.status = "Compiling saved source...".into();
@@ -1573,9 +1565,8 @@ impl App {
                 self.status = "Cancelling at a safe compiler boundary...".into();
             } else if let Some(progress) = job.progress() {
                 self.status = format!(
-                    "{} / {} {}{}",
+                    "{} / {}{}",
                     progress.source,
-                    progress.variant,
                     progress.stage,
                     progress.work.as_ref().map_or_else(
                         || " ...".into(),
@@ -1586,15 +1577,7 @@ impl App {
             if let Some(outcome) = job.poll()
                 && let Some(finished) = self.compile.take()
             {
-                let samples = matches!(outcome, BuildOutcome::Failed(_))
-                    .then(|| finished.locations())
-                    .flatten();
                 self.finish_build(outcome, &finished);
-                if let Some(locations) = samples
-                    && let Some(failure) = &mut self.operation_failure
-                {
-                    failure.locations = Some(locations);
-                }
             }
         }
     }
@@ -1609,12 +1592,8 @@ impl App {
         match outcome {
             BuildOutcome::Succeeded(report) => {
                 self.clear_operation_failure(kind);
-                let lighting = self.bakes.lighting_summary(&report);
                 if let Some(operation) = project_operation {
                     let result = self.finish_project_operation(operation, output, &report);
-                    if result.is_ok() && !lighting.is_empty() {
-                        self.status.insert_str(0, &lighting);
-                    }
                     if let Err(error) = &result {
                         self.retain_operation_failure(
                             kind,
@@ -1624,7 +1603,7 @@ impl App {
                     self.report(result);
                 } else {
                     self.status = format!(
-                        "{lighting}Built {} ({} bytes). {}",
+                        "Built {} ({} bytes). {}",
                         output.file_name().map_or_else(
                             || output.display().to_string(),
                             |name| name.to_string_lossy().into_owned()

@@ -19,8 +19,7 @@ pub fn routing_from_mesh(
     route_mesh(mesh, reflections, material_count, |_| false)
 }
 
-/// Add a live route for the installed pool water without changing baked probe
-/// clustering. A material reused on dry geometry must retain its probe route.
+/// Add water reflection routing while retaining the dry surface routes.
 pub fn routing_for_world(
     mesh: &LevelMesh,
     level: &crate::engine::level::LevelDef,

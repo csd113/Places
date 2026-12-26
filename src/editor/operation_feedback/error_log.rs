@@ -34,10 +34,6 @@ impl Log {
                 let _level = writeln!(text, "Open level  {}", doc.level_title());
             }
         }
-        let backend = finished
-            .and_then(CompileJob::lighting_selection)
-            .map_or_else(|| app.bake_preferences.selection(), str::to_owned);
-        let _selection = writeln!(text, "Lighting selection  {backend}");
         if let Some(job) = finished {
             let _run = writeln!(
                 text,
@@ -132,9 +128,6 @@ fn progress_lines(text: &mut String, p: &Progress) {
         "Source  {}\nLast reported stage  {}\nSource elapsed  {} ms",
         p.source, p.stage, p.elapsed_millis
     );
-    if !p.variant.is_empty() {
-        let _variant = writeln!(text, "Lighting variant  {}", p.variant);
-    }
     if let Some(w) = &p.work
         && w.total > 0
     {
@@ -149,15 +142,9 @@ fn progress_lines(text: &mut String, p: &Progress) {
 fn compiler_line(line: &str) -> bool {
     let lower = line.trim_start().to_ascii_lowercase();
     [
-        "[bake-",
         "[compiler]",
-        "[gpu",
-        "[metal",
-        "[wgpu",
-        "[probe-diagnostics]",
         "thread '",
         "fatal",
-        "gpu:",
         "error",
         "warning",
         "caused by:",
@@ -263,7 +250,7 @@ impl App {
                 name: "Text file",
                 pattern: "txt",
             }],
-            Some("Places bake error.txt"),
+            Some("Places build error.txt"),
             window,
             Box::new(move |selection, _filter| {
                 let _sent = sender.send((DialogPurpose::BuildLog(Arc::clone(&report)), selection));

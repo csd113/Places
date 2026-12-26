@@ -135,7 +135,7 @@ impl ProjectSpool {
         self.total
     }
 
-    pub(super) fn len(&self) -> usize {
+    pub(super) const fn len(&self) -> usize {
         self.records.len()
     }
 

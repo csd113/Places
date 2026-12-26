@@ -141,38 +141,6 @@ pub fn transform_bounds(local: &Aabb, transform: &glam::Mat4) -> Aabb {
     bounds
 }
 
-/// Splits `(lo, hi)` into sub-intervals of at most `max_span` length each.
-///
-/// Non-finite or sufficiently short intervals are returned unchanged.
-pub(crate) fn split_span(lo: f32, hi: f32, max_span: f32) -> Vec<(f32, f32)> {
-    let span = hi - lo;
-    if !max_span.is_finite() || !span.is_finite() || span <= max_span || span <= 1.0e-6 {
-        return vec![(lo, hi)];
-    }
-    let pieces = (span / max_span).ceil().clamp(1.0, 64.0);
-    #[expect(
-        clippy::as_conversions,
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "The integral subdivision count is clamped to 1..=64 before conversion."
-    )]
-    // `pieces` is clamped to [1, 64] before the cast.
-    let count = pieces as u32;
-    let step = span / f32::from(u16::try_from(count).unwrap_or(u16::MAX));
-    (0..count)
-        .map(|index| {
-            let index_f = f32::from(u16::try_from(index).unwrap_or(u16::MAX));
-            let start = index_f.mul_add(step, lo);
-            let end = if index.saturating_add(1) >= count {
-                hi
-            } else {
-                start + step
-            };
-            (start, end)
-        })
-        .collect()
-}
-
 /// Conservative overlap with the convex hull of a finite emitter and a receiver
 /// region. A blocker between receiver lattice rays still intersects this hull.
 ///
@@ -511,10 +479,6 @@ pub enum DepthRange {
 }
 
 impl Frustum {
-    pub(in crate::engine) fn plane_bits(&self) -> [[u32; 4]; 6] {
-        self.planes.map(|plane| plane.map(f32::to_bits))
-    }
-
     /// Extracts the six planes from a combined view-projection matrix.
     ///
     /// `mvp` is the same matrix uploaded to `u_mvp`, so the frustum always
@@ -758,10 +722,9 @@ fn index_run(run: &[crate::engine::render::Vertex]) -> Vec<IndexedRange> {
     const QUAD: usize = 6;
     let mut ranges: Vec<IndexedRange> = Vec::new();
     let mut current = IndexedRange::default();
-    // Keyed by the exact bit pattern of every attribute, so two vertices that
-    // differ only in a baked-lighting channel, a UV or a lightmap chart stay
-    // separate.
-    let mut seen: HashMap<[u32; 15], u16> = HashMap::new();
+    // Preserve sharp edges and mirrored UV seams even when the shared
+    // corners have identical diffuse colour and UV coordinates.
+    let mut seen: HashMap<[u32; 13], u16> = HashMap::new();
 
     for quad in run.chunks(QUAD) {
         // A quad needs at most four new vertices; start a new range instead of
@@ -787,12 +750,13 @@ fn index_run(run: &[crate::engine::render::Vertex]) -> Vec<IndexedRange> {
                 None
             },
         ];
+        let (normal, mirrored) = quad_orientation(quad);
         let mut corners = [0u16; 4];
         for (corner, source) in corners.iter_mut().zip(corner_sources) {
             let Some(vertex) = source else {
                 break;
             };
-            let key = vertex_key(vertex);
+            let key = vertex_key(vertex, normal, mirrored);
             *corner = if let Some(index) = seen.get(&key) {
                 *index
             } else {
@@ -825,14 +789,37 @@ fn index_run(run: &[crate::engine::render::Vertex]) -> Vec<IndexedRange> {
     ranges
 }
 
-/// Exact bit-pattern key for a vertex, used only for equality.
-///
-/// The lightmap coordinates and page are part of the key: two quads that share
-/// a position, colour and tile UV still sample *different* atlas charts, so
-/// sharing a vertex between them would make one of the two quads read the
-/// other's light. Leaving the lightmap out of the key was correct only while
-/// every vertex was vertex-lit.
-fn vertex_key(vertex: &crate::engine::render::Vertex) -> [u32; 15] {
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "glam position and UV differences use IEEE float arithmetic"
+)]
+fn quad_orientation(quad: &[crate::engine::render::Vertex]) -> ([u32; 3], bool) {
+    for [a, b, c] in quad.as_chunks::<3>().0 {
+        let origin = glam::Vec3::from_array(a.pos);
+        let edge = |v: &crate::engine::render::Vertex| glam::Vec3::from_array(v.pos) - origin;
+        let Some(normal) = edge(b).cross(edge(c)).try_normalize() else {
+            continue;
+        };
+        let u = glam::Vec2::from_array(a.uv);
+        let mirrored =
+            (glam::Vec2::from_array(b.uv) - u).perp_dot(glam::Vec2::from_array(c.uv) - u) < 0.0;
+        return (
+            normal
+                .to_array()
+                .map(|x| if x == 0.0 { 0 } else { x.to_bits() }),
+            mirrored,
+        );
+    }
+    ([0; 3], false)
+}
+
+/// Exact material and orientation key. Only explicitly smooth rings
+/// average adjacent normals once the mesh is partitioned.
+fn vertex_key(
+    vertex: &crate::engine::render::Vertex,
+    normal: [u32; 3],
+    mirrored: bool,
+) -> [u32; 13] {
     [
         vertex.pos[0].to_bits(),
         vertex.pos[1].to_bits(),
@@ -843,11 +830,9 @@ fn vertex_key(vertex: &crate::engine::render::Vertex) -> [u32; 15] {
         vertex.color[3].to_bits(),
         vertex.uv[0].to_bits(),
         vertex.uv[1].to_bits(),
-        u32::from(vertex.lightmap[0]),
-        u32::from(vertex.lightmap[1]),
-        u32::from(vertex.lightmap_page),
-        vertex.caustics_albedo[0].to_bits(),
-        vertex.caustics_albedo[1].to_bits(),
-        vertex.caustics_albedo[2].to_bits(),
+        normal[0],
+        normal[1],
+        normal[2],
+        u32::from(mirrored) | (u32::from(vertex.normal.iter().all(|&value| value == 0.0)) << 1),
     ]
 }

@@ -47,19 +47,3 @@ pub(in crate::engine) fn water_update(
 pub(in crate::engine) fn water_can_focus(tint: [f32; 3], strength: f32) -> bool {
     strength > 0.0 && tint.iter().any(|channel| *channel > 0.0)
 }
-
-pub(in crate::engine) fn focus_active(
-    enabled: bool,
-    source_active: bool,
-    flashlight_active: bool,
-    has_focus_water: impl FnOnce() -> bool,
-) -> bool {
-    enabled && (source_active || flashlight_active) && has_focus_water()
-}
-
-pub(in crate::engine) fn receiver_active(
-    source_active: bool,
-    has_focus_water: impl FnOnce() -> bool,
-) -> bool {
-    source_active && has_focus_water()
-}

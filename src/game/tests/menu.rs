@@ -410,15 +410,13 @@ fn settings_actions_require_activation_and_reset_requires_confirmation() -> Resu
     Ok(())
 }
 
-// Shared arrow/wheel dispatch must reach the final Graphics rows and keep the
-// Static lighting restriction, without a GPU or real Settings files.
+// Verify the final two graphics rows remain adjustable at every lighting preset.
 #[test]
-fn expanded_graphics_pointer_scroll_reaches_lighting_and_respects_static_reflections()
--> Result<(), String> {
-    use crate::engine::quality::LightmapQuality;
+fn expanded_graphics_pointer_reaches_lighting_and_independent_reflections() -> Result<(), String> {
+    use crate::engine::quality::QualityLevel;
     let display = DisplayStatus::default();
     let mut settings = Settings::default();
-    let _set_static = settings.set_lightmap_quality(LightmapQuality::Off);
+    let _set_low = settings.set_lighting_quality(QualityLevel::Low);
     for state in [AppState::Settings, AppState::PauseSettings] {
         let mut ui = UiState {
             settings_page: SettingsPage::Graphics,
@@ -458,10 +456,11 @@ fn expanded_graphics_pointer_scroll_reaches_lighting_and_respects_static_reflect
             .iter()
             .find(|row| row.label == "Reflections")
             .ok_or("Reflections must be reachable")?;
-        assert!(!reflections.enabled, "Static must disable Reflections");
+        assert!(reflections.enabled);
         assert!(
-            reflections.value.contains("Static lighting"),
-            "disabled state is explained"
+            reflections
+                .value
+                .contains(settings.reflection_quality().label())
         );
         assert!(
             tail.hit_test([450.0, 190.0]).is_none(),
@@ -471,15 +470,17 @@ fn expanded_graphics_pointer_scroll_reaches_lighting_and_respects_static_reflect
             tail.hit_test([450.0, 70.0]).map(|hit| hit.intent),
             Some(MenuIntent::Scroll(-1))
         );
-        let mut full = settings.clone();
-        let _set_full = full.set_lightmap_quality(LightmapQuality::Full);
-        assert!(
-            menu_layout(state, &ui, &full, &display)
-                .rows
-                .iter()
-                .any(|row| row.label == "Reflections" && row.enabled),
-            "Full lighting re-enables Reflections"
-        );
+        for preset in QualityLevel::ALL {
+            let mut variant = settings.clone();
+            let _changed = variant.set_lighting_quality(preset);
+            let menu = menu_layout(state, &ui, &variant, &display);
+            assert!(menu.rows.iter().any(|row| row.label == "Lighting"
+                && row.enabled
+                && row.value.contains(preset.label())));
+            assert!(menu.rows.iter().any(|row| row.label == "Reflections"
+                && row.enabled
+                && row.value == reflections.value));
+        }
     }
     Ok(())
 }

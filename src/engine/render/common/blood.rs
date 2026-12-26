@@ -152,8 +152,7 @@ impl StaticPistolTarget {
         {
             return false;
         }
-        // The prepared static mesh preserves its source positions even when
-        // reflected lighting and separate lightmap corners split the vertices.
+        // Material seams may split vertices that share a position.
         let key = |point: Vec3| point.to_array().map(f32::to_bits);
         let mut expected = triangle.map(key);
         expected.sort_unstable();
@@ -225,7 +224,7 @@ impl BloodScene {
     }
 
     #[must_use]
-    pub fn pistol_mark_count(&self) -> usize {
+    pub const fn pistol_mark_count(&self) -> usize {
         self.pistol_marks.len()
     }
 
@@ -398,11 +397,7 @@ impl BloodScene {
             "mark_seconds":MARK_SECONDS,"drop_seconds":DROP_SECONDS})
     }
     #[must_use]
-    pub fn has_pending(&self) -> bool {
-        !self.pending.is_empty()
-    }
-    #[must_use]
-    pub fn has_geometry(&self) -> bool {
+    pub const fn has_geometry(&self) -> bool {
         !self.marks.is_empty() || !self.drops.is_empty()
     }
     #[must_use]

@@ -7,9 +7,7 @@ use crate::engine::elevator::{
 };
 use crate::engine::gltf::{PropModel, PropSubmesh, PropVertex};
 use crate::engine::lighting::attached_lights::DynamicLight;
-use crate::engine::lighting::elevator::{
-    cabin_light, frame_receiver_bounds, landing_light_probe, leaf_receiver_bounds,
-};
+use crate::engine::lighting::elevator::cabin_light;
 use crate::engine::lighting::transport::TransportScene;
 use crate::engine::loader::PropCatalog;
 use crate::engine::materials::{MaterialAlpha, MaterialEmission, MaterialResponse};
@@ -363,8 +361,6 @@ struct LandingDraw {
     stop: usize,
     height: f32,
     base: [f32; 3],
-    probe: [f32; 3],
-    frame_bounds: Option<crate::engine::spatial::Aabb>,
     opening: f32,
     meshes: [Option<usize>; 6],
     objects: [Option<DynamicId>; 6],
@@ -384,26 +380,6 @@ impl LandingDraw {
         })
     }
 
-    fn receiver_bounds(&self) -> [Option<crate::engine::spatial::Aabb>; 6] {
-        let bounds = |side| {
-            Some(leaf_receiver_bounds(
-                LEAF_SURFACE_FRONT,
-                LEAF_SURFACE_BACK,
-                door_leaf_x(side, self.opening),
-            ))
-        };
-        let left = bounds(-1.0);
-        let right = bounds(1.0);
-        [None, self.frame_bounds, left, right, left, right]
-    }
-
-    fn set_leaf_supports(&self, scene: &mut DynamicScene, id: DynamicId) {
-        let _supports = scene.set_lighting_supports(
-            id,
-            Some([self.probe; crate::engine::lighting::entity_receivers::ENTITY_LIGHTING_ANCHORS]),
-        );
-    }
-
     fn sync_opening(&mut self, scene: &mut DynamicScene, elevator: &Elevator) {
         let opening = elevator.landing_opening(self.stop);
         if opening.to_bits() == self.opening.to_bits() {
@@ -417,17 +393,14 @@ impl LandingDraw {
         {
             enclosure.half_gap = door_leaf_x(1.0, opening) - DOOR_LEAF_SEAL;
         }
-        for ((object, bounds), position) in self
+        for (object, position) in self
             .objects
             .iter()
-            .zip(self.receiver_bounds())
             .skip(2)
             .zip(self.leaf_positions(&elevator.def))
         {
             if let Some(id) = object {
                 let _updated = scene.set_transform(*id, position, 0.0, 1.0);
-                let _receiver = scene.set_lighting_receiver(*id, Some(self.probe), bounds);
-                self.set_leaf_supports(scene, *id);
             }
         }
     }
@@ -438,31 +411,13 @@ impl LandingDraw {
             spin_axis: [0.0, 1.0, 0.0],
         };
         let positions = self.positions(def);
-        let receivers = self.receiver_bounds();
-        let probe = self.probe;
         let mut spawned = false;
-        for (index, (((id, registered), position), bounds)) in self
-            .objects
-            .iter_mut()
-            .zip(self.meshes)
-            .zip(positions)
-            .zip(receivers)
-            .enumerate()
+        for ((id, registered), position) in self.objects.iter_mut().zip(self.meshes).zip(positions)
         {
             if id.is_none()
                 && let Some(mesh) = registered
                 && let Some(new) = scene.spawn_registered(mesh, position, orientation, 0.0, 1.0)
             {
-                let _set = scene.set_lighting_receiver(new, Some(probe), bounds);
-                if index >= 2 {
-                    let _supports = scene.set_lighting_supports(
-                        new,
-                        Some(
-                            [probe;
-                                crate::engine::lighting::entity_receivers::ENTITY_LIGHTING_ANCHORS],
-                        ),
-                    );
-                }
                 *id = Some(new);
                 spawned = true;
             }
@@ -550,9 +505,6 @@ impl Draws {
                     .flatten()
                     .and_then(|slot| frames.get(slot).copied().flatten());
                 let cabin = register(scene, &format!("elevator:{lift}:cabin:{stop}"), cabin_model);
-                let frame_bounds = frame
-                    .and_then(|mesh| scene.meshes().get(mesh))
-                    .map(|mesh| frame_receiver_bounds(mesh.bounds));
                 let opening = elevator.landing_opening(stop);
                 let light = cabin_light(&elevator.def, stop, landing.y, opening);
                 self.landings.push(LandingDraw {
@@ -560,8 +512,6 @@ impl Draws {
                     stop,
                     height: landing.y,
                     base: base.into(),
-                    probe: landing_light_probe(&elevator.def, landing.y).into(),
-                    frame_bounds,
                     opening,
                     meshes: [cabin, frame, leaf, leaf, leaf, leaf],
                     objects: [None; 6],

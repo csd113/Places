@@ -591,11 +591,8 @@ fn validate_ramps(level: &LevelDef) -> Result<(), String> {
         if !rect_overlaps_room(level, ramp.bounds()) {
             return Err(format!("Ramp {i} lies outside every room section"));
         }
-        // The ramp's high end has to stay under the ceiling of every room it
-        // crosses, or the walking surface would pass through the ceiling. Every
-        // room it crosses must also share one floor plane: the mesh and the
-        // lightmap are generated once, from the room under the ramp's centre,
-        // while the walkable surface resolves each room's own floor.
+        // The high end of the ramp must fit below the ceiling in each room the
+        // ramp crosses. Resolve each room's own floor for the walkable surface.
         let mut ramp_floor: Option<f32> = None;
         for (room_index, room) in level.room_iter().enumerate() {
             if !rects_overlap(ramp.bounds(), room.bounds()) {

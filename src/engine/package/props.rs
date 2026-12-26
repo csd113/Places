@@ -1,6 +1,6 @@
 //! Binary codec for the prepared static prop batches.
 //!
-//! Prop vertices are pre-transformed and pre-lit by the compiler; model
+//! Prop vertices retain their transformed geometry and untinted surface frames. Model
 //! textures are *not* embedded here — the batch records the model path and the
 //! per-submesh texture slots, and the player reattaches the decoded texture
 //! images from the same catalog model it verifies by hash. This keeps one copy
@@ -26,10 +26,9 @@
 //!   indices     u32 count, then count x u16
 //! ```
 //!
-//! Vertex mode 0 stores literal 81-byte neutral vertices. Modes 1 and 2 store
+//! Vertex mode 0 stores literal 64-byte neutral vertices. Modes 1 and 2 store
 //! a `u32` frame count, then 28-byte normal/tangent/handedness frames. Each
-//! vertex retains its 36-byte position/colour/UV prefix and 5-byte lightmap
-//! tail and 12-byte neutral caustics factor, followed by a `u16` (mode 1) or
+//! vertex retains its 36-byte position/colour/UV prefix, followed by a `u16` (mode 1) or
 //! `u32` (mode 2) frame index. The palette
 //! is used only when it is strictly smaller, with exact first-occurrence keys.
 //!
@@ -44,7 +43,7 @@
 //!   roughness    f32
 //!   uv_response  f32
 //!   uv_mask      u8 (0 = none, 1 = Some) + u16 slot when present
-//!   uv_tint      f32 x 3 (linear authored tint, independent of baked light)
+//!   uv_tint      f32 x 3 (linear authored tint, linear response)
 //!   first_index  u32
 //!   index_count  u32
 //! ```
@@ -63,7 +62,7 @@ use super::mesh::{read_vertex, write_vertex};
 use super::{MAX_BINARY_BYTES, MAX_PROP_BATCH_VERTICES, MAX_PROP_BATCHES, MAX_PROP_SUBMESHES};
 
 /// Current pre-release props record version; superseded layouts require recompilation.
-pub const PROPS_RECORD_VERSION: u16 = 1;
+pub const PROPS_RECORD_VERSION: u16 = 3;
 
 /// Magic identifying a props record.
 pub const PROPS_MAGIC: [u8; 4] = *b"PMP1";
@@ -72,12 +71,10 @@ pub const PROPS_MAGIC: [u8; 4] = *b"PMP1";
 const MAX_MODEL_PATH: u64 = 1024;
 
 /// Width of the neutral vertex written by the existing mesh codec.
-const SERIALIZED_VERTEX_BYTES: usize = 81;
+const SERIALIZED_VERTEX_BYTES: usize = super::mesh::VERTEX_BYTES;
 
-const VERTEX_PREFIX_BYTES: usize = 36;
 const FRAME_BYTES: usize = 28;
-const FRAME_END: usize = 64;
-const VERTEX_LITERAL_BYTES: usize = 53;
+const VERTEX_LITERAL_BYTES: usize = SERIALIZED_VERTEX_BYTES - FRAME_BYTES;
 const VERTEX_MODE_LITERAL: u8 = 0;
 
 /// Retain the historical literal record's allocation ceiling even when the
@@ -85,14 +82,6 @@ const VERTEX_MODE_LITERAL: u8 = 0;
 /// headers plus the version's literal width per vertex and two bytes per index.
 struct LogicalPropsBudget {
     bytes: u64,
-}
-
-const fn serialized_vertex_bytes() -> usize {
-    SERIALIZED_VERTEX_BYTES
-}
-
-const fn vertex_literal_bytes() -> usize {
-    VERTEX_LITERAL_BYTES
 }
 
 impl LogicalPropsBudget {
@@ -161,9 +150,9 @@ pub fn write_props(batches: &[PropMeshBatch]) -> Result<Vec<u8>, String> {
 
 /// Encodes prop batches and reports exact vertex slot savings.
 ///
-/// Only vertices whose complete 81-byte records match are shared. First
+/// Only vertices whose complete 64-byte records match are shared. First
 /// occurrence order, all ordered indices and all batch metadata are preserved;
-/// distinct shading, material UVs and lightmap coordinates retain their seams.
+/// distinct material factors, UVs and tangent frames retain their seams.
 ///
 /// # Errors
 /// Returns an error when the input is malformed, out of bounds or unsupported.
@@ -190,7 +179,11 @@ pub fn write_props_with_stats(
         // charge. Account for the as-yet-unwritten vertex_count header here.
         let header_bytes = writer.len().saturating_sub(header_start);
         budget.add_slots(header_bytes, 1, 4)?;
-        budget.add_slots(interned.vertices.len(), 81, 0)?;
+        budget.add_slots(
+            interned.vertices.len(),
+            u64::try_from(SERIALIZED_VERTEX_BYTES).unwrap_or(u64::MAX),
+            0,
+        )?;
         budget.add_slots(interned.indices.len(), 2, 4)?;
         write_vertex_storage(&mut writer, &interned.vertices)?;
         writer.u16s(&interned.indices)?;
@@ -206,17 +199,13 @@ pub fn write_props_with_stats(
             .saturating_add(batch.vertices.len().saturating_sub(interned.vertices.len()));
         stats.index_count = stats.index_count.saturating_add(batch.indices.len());
     }
-    // The compiler retains several quality records at once. Do not retain an
-    // input-sized reservation after compaction, or spare growth capacity.
+    // Release unused capacity after exact vertex interning.
     let mut bytes = writer.into_bytes();
     bytes.shrink_to_fit();
     Ok((bytes, stats))
 }
 
 fn write_batch_header(writer: &mut Writer, batch: &PropMeshBatch) -> Result<(), String> {
-    if batch.pending_probe_lighting {
-        return Err("prop batch still needs prepared probe lighting".to_string());
-    }
     writer.str(&batch.model)?;
     writer.u8(u8::from(batch.casts_static_lighting));
     writer.u8(u8::from(batch.light_control.is_some()));
@@ -263,7 +252,7 @@ fn intern_vertices<'a>(
     }
     let (keys, remainder) = encoded.as_slice().as_chunks::<SERIALIZED_VERTEX_BYTES>();
     if !remainder.is_empty() || keys.len() != source.len() {
-        return Err("prop vertex codec no longer writes 81-byte records".to_string());
+        return Err("prop vertex codec no longer writes 64-byte records".to_string());
     }
     let mut by_bytes = HashMap::<[u8; SERIALIZED_VERTEX_BYTES], usize>::new();
     let mut vertices = Vec::with_capacity(source.len());
@@ -349,7 +338,7 @@ fn choose_frame_palette(
     let mut by_bytes = HashMap::<[u8; FRAME_BYTES], usize>::new();
     for key in keys {
         let frame: [u8; FRAME_BYTES] = key
-            .get(VERTEX_PREFIX_BYTES..FRAME_END)
+            .get(VERTEX_LITERAL_BYTES..)
             .ok_or_else(|| "prop neutral vertex omitted its frame".to_string())?
             .try_into()
             .map_err(|error| format!("prop neutral frame has the wrong width: {error}"))?;
@@ -409,7 +398,7 @@ fn write_vertex_storage(writer: &mut Writer, vertices: &[&Vertex]) -> Result<(),
     }
     let (keys, remainder) = encoded.as_slice().as_chunks::<SERIALIZED_VERTEX_BYTES>();
     if !remainder.is_empty() || keys.len() != vertices.len() {
-        return Err("prop vertex codec no longer writes 81-byte records".to_string());
+        return Err("prop vertex codec no longer writes 64-byte records".to_string());
     }
     writer.u32(count);
     if let Some(palette) = choose_frame_palette(keys)? {
@@ -435,12 +424,8 @@ fn write_palette_vertices(
     }
     for (key, index) in keys.iter().zip(&palette.vertex_frames) {
         writer.bytes(
-            key.get(..VERTEX_PREFIX_BYTES)
+            key.get(..VERTEX_LITERAL_BYTES)
                 .ok_or_else(|| "prop neutral vertex omitted its prefix".to_string())?,
-        );
-        writer.bytes(
-            key.get(FRAME_END..)
-                .ok_or_else(|| "prop neutral vertex omitted its lightmap tail".to_string())?,
         );
         palette.width.write(writer, *index)?;
     }
@@ -511,7 +496,7 @@ fn read_batch(
     budget.add_slots(header_start.saturating_sub(reader.remaining()), 1, 0)?;
     budget.add_slots(
         vertex_count,
-        u64::try_from(serialized_vertex_bytes()).unwrap_or(u64::MAX),
+        u64::try_from(SERIALIZED_VERTEX_BYTES).unwrap_or(u64::MAX),
         0,
     )?;
     let vertices = read_vertex_storage(reader, vertex_count)?;
@@ -522,7 +507,6 @@ fn read_batch(
         light_control: header.light_control,
         source_primitives: Vec::new(),
         casts_static_lighting: header.casts_static_lighting,
-        pending_probe_lighting: false,
         textures: Vec::<Arc<crate::engine::loader::RawImage>>::new(),
         submeshes: header.submeshes,
         vertices: if compact {
@@ -648,7 +632,7 @@ pub(crate) fn vertex_regions(bytes: &[u8]) -> Result<Vec<VertexRegion>, String> 
         budget.add_slots(header_start.saturating_sub(reader.remaining()), 1, 0)?;
         budget.add_slots(
             vertices,
-            u64::try_from(serialized_vertex_bytes()).unwrap_or(u64::MAX),
+            u64::try_from(SERIALIZED_VERTEX_BYTES).unwrap_or(u64::MAX),
             0,
         )?;
         let stride = validate_vertex_run(&mut reader, vertices)?;
@@ -670,7 +654,7 @@ pub(crate) fn vertex_regions(bytes: &[u8]) -> Result<Vec<VertexRegion>, String> 
 fn validate_vertex_run(reader: &mut Reader<'_>, vertices: usize) -> Result<usize, String> {
     let mode = reader.u8()?;
     if mode == 0 {
-        let stride = serialized_vertex_bytes();
+        let stride = SERIALIZED_VERTEX_BYTES;
         let length = checked_storage_size(vertices, stride, 0)?;
         for key in reader.bytes(length)?.chunks_exact(stride) {
             let _vertex = read_vertex(&mut Reader::new(key))?;
@@ -690,7 +674,7 @@ fn validate_vertex_run(reader: &mut Reader<'_>, vertices: usize) -> Result<usize
         return Err("prop batch has an invalid frame palette count".to_string());
     }
     let frame_bytes = checked_storage_size(frames, FRAME_BYTES, 0)?;
-    let literal_bytes = vertex_literal_bytes();
+    let literal_bytes = VERTEX_LITERAL_BYTES;
     let stride = literal_bytes.saturating_add(width.bytes());
     let required = checked_storage_size(vertices, stride, frame_bytes)?;
     if required > reader.remaining() {
@@ -796,7 +780,7 @@ fn read_literal_vertices(
     reader: &mut Reader<'_>,
     vertex_count: usize,
 ) -> Result<Vec<Vertex>, String> {
-    let stride = serialized_vertex_bytes();
+    let stride = SERIALIZED_VERTEX_BYTES;
     let byte_count = checked_storage_size(vertex_count, stride, 0)?;
     let bytes = reader.bytes(byte_count)?;
     // Framing and the logical budget already bound this complete run. Reserving
@@ -827,7 +811,7 @@ fn read_palette_vertices(
     let frame_bytes = checked_storage_size(frame_count, FRAME_BYTES, 0)?;
     let required_bytes = checked_storage_size(
         vertex_count,
-        vertex_literal_bytes().saturating_add(width.bytes()),
+        VERTEX_LITERAL_BYTES.saturating_add(width.bytes()),
         frame_bytes,
     )?;
     if required_bytes > reader.remaining() {
@@ -843,7 +827,7 @@ fn read_palette_vertices(
     // its exact size avoids geometric growth and retained spare vertex storage.
     let mut vertices = Vec::with_capacity(vertex_count);
     for _ in 0..vertex_count {
-        let literal = reader.bytes(vertex_literal_bytes())?;
+        let literal = reader.bytes(VERTEX_LITERAL_BYTES)?;
         let frame_index = width.read(reader)?;
         let frame = frames
             .get(frame_index)
@@ -869,25 +853,17 @@ fn read_palette_vertex(literal: &[u8], frame: &[u8; FRAME_BYTES]) -> Result<Vert
     // complete finite-field validation without a per-vertex allocation.
     let mut neutral = [0_u8; SERIALIZED_VERTEX_BYTES];
     neutral
-        .get_mut(..VERTEX_PREFIX_BYTES)
+        .get_mut(..VERTEX_LITERAL_BYTES)
         .ok_or_else(|| "prop neutral vertex omitted its prefix".to_string())?
         .copy_from_slice(
             literal
-                .get(..VERTEX_PREFIX_BYTES)
+                .get(..VERTEX_LITERAL_BYTES)
                 .ok_or_else(|| "prop vertex literal omitted its prefix".to_string())?,
         );
     neutral
-        .get_mut(VERTEX_PREFIX_BYTES..FRAME_END)
+        .get_mut(VERTEX_LITERAL_BYTES..)
         .ok_or_else(|| "prop neutral vertex omitted its frame".to_string())?
         .copy_from_slice(frame);
-    neutral
-        .get_mut(FRAME_END..serialized_vertex_bytes())
-        .ok_or_else(|| "prop neutral vertex omitted its lightmap tail".to_string())?
-        .copy_from_slice(
-            literal
-                .get(VERTEX_PREFIX_BYTES..)
-                .ok_or_else(|| "prop vertex literal omitted its lightmap tail".to_string())?,
-        );
     read_vertex(&mut Reader::new(&neutral))
 }
 

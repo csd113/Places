@@ -198,18 +198,6 @@ impl TransportScene {
         {
             return None;
         }
-        // A finite segment has a finite hit position. Leave extreme textured
-        // BLEND UVs on the original path if the three f32 interpolation terms
-        // could overflow before texture addressing. MASK yields a boolean.
-        self.finite_shadow_transmission = surfaces.iter().flatten().all(|surface| {
-            surface.alpha.mode != AlphaMode::Blend
-                || surface.image.is_none()
-                || surface
-                    .uv
-                    .iter()
-                    .flatten()
-                    .all(|coordinate| coordinate.abs() <= f32::MAX / 4.0)
-        });
         self.blend_nodes = vec![false; self.ray_nodes.len()];
         for (index, node) in self.ray_nodes.iter().enumerate().rev() {
             let blended = if node.count > 0 {
@@ -236,15 +224,10 @@ impl TransportScene {
             *self.blend_nodes.get_mut(index)? = blended;
         }
         self.surface_alpha = surfaces;
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
-        {
-            self.acceleration_identity = std::sync::Arc::new(());
-        }
         Some(self)
     }
 
     /// Straight scalar transmission, including authored MASK/BLEND coverage.
-    /// Cache-connectivity queries retain their opaque/MASK obstruction meaning.
     #[allow(
         clippy::suboptimal_flops,
         reason = "Round the segment endpoint offset before subtraction to preserve the visibility boundary."
@@ -271,21 +254,6 @@ impl TransportScene {
         )
     }
 
-    /// First opaque/MASK hit plus throughput along the preceding straight path.
-    pub(super) fn intersect_transport(
-        &self,
-        origin: [f32; 3],
-        direction: [f32; 3],
-    ) -> (Option<(f32, usize)>, f32) {
-        let hit = self.intersect(origin, direction);
-        let throughput = self.blend_transmittance(
-            origin,
-            direction,
-            hit.map_or(f32::INFINITY, |(distance, _)| distance),
-        );
-        (hit, throughput)
-    }
-
     fn blend_transmittance(&self, origin: [f32; 3], direction: [f32; 3], max_t: f32) -> f32 {
         if !self.blend_nodes.first().copied().unwrap_or(false) || max_t <= 0.0 {
             return 1.0;
@@ -309,10 +277,7 @@ impl TransportScene {
             let Some(node) = self.ray_nodes.get(index) else {
                 continue;
             };
-            if ray
-                .node_entry::<true>(node, origin, inverse, max_t)
-                .is_none()
-            {
+            if ray.node_entry(node, origin, inverse, max_t).is_none() {
                 continue;
             }
             if node.count == 0 {

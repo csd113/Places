@@ -1,11 +1,9 @@
 //! Verifies a Final Build snapshot before distribution can spool its records.
 use std::fs::File;
 
-use crate::engine::package::{PackageReader, archive, hash, manifest::Manifest, project, world};
+use crate::engine::package::{PackageReader, archive, manifest::Manifest, project, world};
 use crate::engine::project::{ProjectFolder, ProjectLevel};
 use crate::map_compiler::{self as compiler, AssetInputs, BuildRequest, progress};
-
-mod variants;
 
 pub(in crate::map_compiler) struct VerifiedSibling {
     pub(in crate::map_compiler) reader: PackageReader<File>,
@@ -64,16 +62,7 @@ fn verify_sibling(
     let manifest = compiler::read_manifest(reader)?;
     verify_current_inputs(reader, request, &manifest, &mut snapshot, assets)?;
     let level = &snapshot.level;
-    let semantics = crate::engine::canonical_json::canonical_json_bytes(level)?;
-    let semantic_entry = manifest
-        .entry("semantics.json")
-        .ok_or("Missing map semantics")?;
-    if semantic_entry.sha256 != hash::sha256_hex(&semantics)
-        || manifest.name != level.name
-        || manifest.author != level.author
-    {
-        return Err("Map semantics differ from the saved source".into());
-    }
+    compiler::check_prepared_source(&manifest, level)?;
     let typed_level = world::read_semantic_level(reader, &manifest)?;
     world::validate_semantics_for_project(&manifest, &typed_level, |id| {
         folder
@@ -83,8 +72,8 @@ fn verify_sibling(
             .any(|declared| declared.id == id)
     })?;
     verify_record_identities(reader, &manifest)?;
-    let mut warnings = compiler::navigation_cache::sibling_warnings(reader, &manifest, level)?;
-    variants::verify(reader, request, &manifest, level, assets, &mut warnings)?;
+    world::prepared::inspect(reader, &manifest)?;
+    let warnings = compiler::navigation_cache::sibling_warnings(reader, &manifest, level)?;
     Ok(warnings)
 }
 
@@ -102,49 +91,28 @@ fn verify_current_inputs(
         || manifest.places_version != crate::engine::package::release::PLACES_VERSION
         || manifest.created_by != compiler::COMPILER_NAME
         || request.workers == 0
-        || !manifest
-            .variants
-            .iter()
-            .map(|variant| variant.lightmap_quality.as_str())
-            .eq(request.variants.iter().map(|quality| quality.name()))
     {
-        return Err("Map identity, compiler target or requested variants differ".into());
+        return Err("Map identity or compiler target differs".into());
     }
 
     let source_hash = &snapshot.source_hash;
     let previous = compiler::read_build_inputs_from(reader, manifest)?;
-    if &previous.source_sha256 != source_hash
-        || previous.capture_probes != request.capture_probes
-        || previous.compact != request.compact
-    {
-        return Err("Saved source, capture or storage mode changed".into());
+    if &previous.source_sha256 != source_hash || previous.compact != request.compact {
+        return Err("Saved source or storage mode changed".into());
     }
     let catalog = assets.catalog();
-    compiler::admit_build_level(level, &request.variants, catalog)?;
+    compiler::admit_build_level(level, catalog)?;
     let mut warnings = Vec::new();
     let dependencies = compiler::collect_dependencies(level, assets, &mut warnings)?;
     compiler::validate_appearance_textures(level, catalog, assets.root())?;
-    let backend = compiler::select_bake_backend(request)?;
-    let inputs =
-        compiler::build_inputs(level, assets, &dependencies, source_hash, request, backend)?;
+    let inputs = compiler::build_inputs(level, assets, source_hash, request.compact)?;
     if previous != inputs || manifest.dependencies != dependencies || !warnings.is_empty() {
         return Err("Compiler provenance or asset dependencies changed".into());
     }
-    let fingerprint = compiler::package_fingerprint(
-        &compiler::fingerprint(source_hash, &request.variants, &dependencies),
-        &inputs,
-    );
-    let lighting = compiler::lighting_stage_fingerprint(
-        level,
-        &request.variants,
-        &dependencies,
-        &inputs,
-        assets,
-    )?;
-    if manifest.compiler_fingerprint != fingerprint
-        || manifest.lighting_fingerprint.as_deref() != Some(&lighting)
-    {
-        return Err("Compiler or prepared lighting identity changed".into());
+    let fingerprint =
+        compiler::package_fingerprint(&compiler::fingerprint(source_hash, &dependencies), &inputs);
+    if manifest.compiler_fingerprint != fingerprint {
+        return Err("Compiler identity changed".into());
     }
 
     Ok(())
@@ -157,8 +125,8 @@ fn verify_record_identities(
     for entry in &manifest.entries {
         let (bytes, sha256) = reader.copy_entry_to(
             &entry.name,
-            manifest
-                .entry_read_limit(entry)
+            entry
+                .read_limit()
                 .min(crate::engine::package::MAX_BINARY_BYTES),
             &mut std::io::sink(),
             &progress::check_cancelled,

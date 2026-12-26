@@ -1,6 +1,6 @@
 //! A single editor starter and an uncompressed 16x9 PNG exercise the CLI,
-//! the actual Static export and record reuse without a lightmap solve or GPU.
-use super::{BuildRequest, CliError, LightmapQuality, compiler, dispatch};
+//! the real geometry export and record reuse on a small source-only project.
+use super::{BuildRequest, CliError, compiler, dispatch};
 use crate::editor::document::Document;
 use crate::engine::package::{MAX_BINARY_BYTES, archive, project};
 use crate::engine::project::{MANIFEST_NAME, ProjectPath};
@@ -41,11 +41,9 @@ fn export_starter(fixture: &Fixture, first: &[u8]) -> Result<BuildRequest, Strin
         project_level: None,
         out: root.join("test.placesmap"),
         asset_root: crate::engine::paths::assets()?.into(),
-        variants: vec![LightmapQuality::Off],
         workers: 1,
         force: false,
         compact: false,
-        capture_probes: true,
     };
     let mut editor = Document::create(&request.source, "entry", "Menu test")?;
     fs::create_dir(request.source.join("thumbnails")).map_err(|error| error.to_string())?;
@@ -74,10 +72,7 @@ fn check_sources(request: &BuildRequest, expected: &[(&str, &str)]) -> Result<()
     );
     assert_eq!(report.members.len(), 1);
     assert!(
-        report
-            .members
-            .iter()
-            .all(|member| member.current && !member.bake_required),
+        report.members.iter().all(|member| member.current),
         "source-only changes must leave compiled member decisions intact"
     );
     let json = serde_json::to_value(&report).map_err(|error| error.to_string())?;

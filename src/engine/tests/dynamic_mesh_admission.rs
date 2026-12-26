@@ -102,368 +102,6 @@ fn aggregate_dynamic_geometry_keeps_the_previous_footprint_and_refuses_overflow(
     }
 }
 
-fn assert_probe_path_dependency(
-    lighting: &crate::engine::lighting::LevelLighting,
-    bounds: crate::engine::spatial::Aabb,
-) {
-    use crate::engine::{
-        lighting::{
-            entity_receivers::visibility_affects,
-            probes::{ProbeField, ProbeSample},
-        },
-        spatial::Aabb,
-    };
-    let field = ProbeField {
-        min: [1.0, -0.5, -0.5],
-        cell_m: 1.0,
-        dims: [1; 3],
-        probes: vec![ProbeSample {
-            irradiance: [1.0; 3],
-            axis: [0.5; 2],
-            ..ProbeSample::default()
-        }],
-        local_direct: None,
-        switchable_indirect: Vec::new(),
-    };
-    let dirty = Aabb {
-        min: [0.9, 0.0, -0.05],
-        max: [1.1, 0.1, 0.05],
-    };
-    assert!(
-        !visibility_affects(lighting, None, bounds, dirty),
-        "the blocker misses direct source paths"
-    );
-    assert!(
-        visibility_affects(lighting, Some(&field), bounds, dirty),
-        "probe-to-anchor support remains a visibility dependency"
-    );
-}
-
-// Unrelated caster revisions must retain a stationary
-// receiver, while contact paths, lost revisions, motion and source edits refresh.
-// One untextured triangle and a tiny light fixture use no assets/GPU/map bake.
-#[test]
-fn receiver_visibility_tracks_relevant_bounds_and_observed_revisions() -> Result<(), String> {
-    use super::EntityLightingRefreshContext;
-    use crate::engine::render::common::dynamic_visibility::DynamicVisibility;
-    use crate::engine::{level::LevelDef, lighting::LevelLighting, spatial::Aabb};
-    let level = LevelDef::from_json(
-        r#"{"schema":"places-level","format_version":1,"id":"receiver","name":"Receiver",
-        "spawn":{"x":0,"z":0},"rooms":[{"x":-2,"z":-2,"width":4,"depth":4,"height":4}],
-        "ceiling_lights":[{"fixture":"core:pool_light_round","x":0,"z":0,"y":3}]}"#,
-    )
-    .map_err(|error| error.to_string())?;
-    let lighting = LevelLighting::bake(&level);
-    let bounds = Aabb {
-        min: [-0.1, 0.0, -0.1],
-        max: [0.1, 0.2, 0.1],
-    };
-    assert_probe_path_dependency(&lighting, bounds);
-    let mut scene = DynamicScene::new();
-    let mesh = scene
-        .register_model("caster", &triangle(), Vec::new(), &[])
-        .ok_or("mesh refused")?;
-    let caster = scene
-        .spawn_registered(mesh, [10.0, 1.0, 0.0], SpawnOrientation::YAW_ONLY, 0.0, 1.0)
-        .ok_or("caster refused")?;
-    let opposite = scene
-        .spawn_registered(
-            mesh,
-            [-10.0, 1.0, 0.0],
-            SpawnOrientation::YAW_ONLY,
-            0.0,
-            1.0,
-        )
-        .ok_or("opposite caster refused")?;
-    let mut visibility = DynamicVisibility::new();
-    assert!(visibility.sync(&scene)?);
-    let key = |current_visibility: &DynamicVisibility, previous, model, revision| {
-        EntityLightingRefreshContext::new(
-            &lighting,
-            None,
-            None,
-            Some(current_visibility),
-            Some(revision),
-        )
-        .key(model, bounds, [0.0; 3], None, previous, None)
-        .ok_or("key missing")
-    };
-    let first = key(&visibility, None, glam::Mat4::IDENTITY, 1)?;
-    assert!(scene.set_transform(caster, [11.0, 1.0, 0.0], 0.0, 1.0));
-    assert!(scene.set_transform(opposite, [-11.0, 1.0, 0.0], 45.0, 2.0));
-    assert!(visibility.sync(&scene)?);
-    let unrelated = key(&visibility, Some(first), glam::Mat4::IDENTITY, 1)?;
-    assert!(
-        !unrelated.spatial_changed(Some(first)),
-        "off-path movement retains exact lighting"
-    );
-    assert!(scene.set_transform(caster, [12.0, 1.0, 0.0], 0.0, 1.0));
-    assert!(visibility.sync(&scene)?);
-    let repeated = key(&visibility, Some(unrelated), glam::Mat4::IDENTITY, 1)?;
-    assert!(
-        !repeated.spatial_changed(Some(unrelated)),
-        "observed revisions advance even on reuse"
-    );
-    assert!(scene.set_transform(caster, [0.0, 1.0, 0.0], 0.0, 1.0));
-    assert!(visibility.sync(&scene)?);
-    let blocked = key(&visibility, Some(repeated), glam::Mat4::IDENTITY, 1)?;
-    assert!(
-        blocked.spatial_changed(Some(repeated)),
-        "a newly relevant caster must refresh"
-    );
-    assert!(scene.set_visible(caster, false));
-    assert!(visibility.sync(&scene)?);
-    let vacated = key(&visibility, Some(blocked), glam::Mat4::IDENTITY, 1)?;
-    assert!(
-        vacated.spatial_changed(Some(blocked)),
-        "old bounds restore vacated shadows"
-    );
-    assert!(
-        key(&visibility, Some(repeated), glam::Mat4::IDENTITY, 1)?.spatial_changed(Some(repeated)),
-        "missed revisions fail to a full refresh"
-    );
-    assert!(
-        key(&visibility, Some(vacated), glam::Mat4::IDENTITY, 2)?.spatial_changed(Some(vacated)),
-        "source changes invalidate"
-    );
-    assert!(
-        key(
-            &visibility,
-            Some(vacated),
-            glam::Mat4::from_translation(glam::Vec3::X),
-            1
-        )?
-        .spatial_changed(Some(vacated)),
-        "moving receivers invalidate"
-    );
-    Ok(())
-}
-
-// New shared UV-cache dependency path must match uncached anchor visibility
-// for distant movement, entry, exit and removal. One opaque triangle and one
-// ultraviolet fixture add milliseconds, without models, map baking or a GPU.
-#[test]
-fn ultraviolet_receiver_dependencies_preserve_full_refresh_visibility() -> Result<(), String> {
-    use crate::engine::{
-        level::LevelDef,
-        lighting::{
-            LevelLighting,
-            transport::TransportScene,
-            ultraviolet::{BlacklightReceiverCache, BlacklightSet, BlacklightVisibility},
-        },
-        render::common::dynamic_visibility::DynamicVisibility,
-        spatial::Aabb,
-    };
-    let level = LevelDef::from_json(r#"{"schema":"places-level","format_version":1,"id":"uv_dependency","name":"UV dependency",
-        "spawn":{"x":0,"z":0},"rooms":[{"x":-2,"z":-2,"width":4,"depth":4,"height":3}],
-        "ceiling_lights":[{"id":"uv","fixture":"core:pool_light_round","x":0,"z":0,"y":2.5,"brightness":0,"ultraviolet":1}]}"#)
-        .map_err(|error| error.to_string())?;
-    let mut lighting = LevelLighting::bake(&level);
-    let sources = BlacklightSet::from_level(&level, &lighting);
-    let scene = TransportScene::new(Vec::new(), Vec::new()).ok_or("empty transport refused")?;
-    let bounds = Aabb {
-        min: [-0.1, 0.0, -0.1],
-        max: [0.1, 0.2, 0.1],
-    };
-    let mut model = triangle();
-    for (vertex, position) in
-        model
-            .vertices
-            .iter_mut()
-            .zip([[-1.0, 0.0, -1.0], [1.0, 0.0, -1.0], [0.0, 0.0, 1.0]])
-    {
-        vertex.pos = position;
-    }
-    let mut dynamic = DynamicScene::new();
-    let mesh = dynamic
-        .register_model("UV blocker", &model, Vec::new(), &[])
-        .ok_or("mesh refused")?;
-    let caster = dynamic
-        .spawn_registered(mesh, [10.0, 1.0, 0.0], SpawnOrientation::YAW_ONLY, 0.0, 1.0)
-        .ok_or("caster refused")?;
-    let mut visibility = DynamicVisibility::new();
-    let mut cache = BlacklightReceiverCache::default();
-    let mut first = None;
-    for (position, blocked) in [
-        ([10.0, 1.0, 0.0], false),
-        ([-10.0, 1.0, 0.0], false),
-        ([0.0, 1.0, 0.0], true),
-        ([10.0, 1.0, 0.0], false),
-    ] {
-        let _moved = dynamic.set_transform(caster, position, 0.0, 1.0);
-        assert!(visibility.sync(&dynamic)?);
-        let context = BlacklightVisibility {
-            sources: &sources,
-            scene: &scene,
-            dynamic: Some(&visibility),
-        };
-        let sampled = cache.sample(Some(context), bounds, glam::Mat4::IDENTITY, None);
-        assert_eq!(
-            sampled,
-            context.receiver(bounds, glam::Mat4::IDENTITY, None)
-        );
-        if let Some(clear) = first {
-            if blocked {
-                assert_ne!(sampled, clear, "entering blocker must shade UV anchors");
-            } else {
-                assert_eq!(
-                    sampled, clear,
-                    "off-path motion and exit preserve clear anchors"
-                );
-            }
-        } else {
-            first = Some(sampled);
-        }
-    }
-    verify_disabled_uv_restore(
-        &mut cache,
-        &mut lighting,
-        &sources,
-        &scene,
-        (&mut dynamic, &mut visibility, caster),
-        bounds,
-    )?;
-    assert!(dynamic.despawn(caster));
-    assert!(visibility.sync(&dynamic)?);
-    let context = BlacklightVisibility {
-        sources: &sources,
-        scene: &scene,
-        dynamic: Some(&visibility),
-    };
-    assert_eq!(
-        cache.sample(Some(context), bounds, glam::Mat4::IDENTITY, None),
-        context.receiver(bounds, glam::Mat4::IDENTITY, None)
-    );
-    Ok(())
-}
-
-// Extend the existing triangle fixture with disabled-state movement and first enable.
-fn verify_disabled_uv_restore(
-    cache: &mut crate::engine::lighting::ultraviolet::BlacklightReceiverCache,
-    lighting: &mut crate::engine::lighting::LevelLighting,
-    sources: &crate::engine::lighting::ultraviolet::BlacklightSet,
-    scene: &crate::engine::lighting::transport::TransportScene,
-    moving: (
-        &mut DynamicScene,
-        &mut crate::engine::render::common::dynamic_visibility::DynamicVisibility,
-        super::DynamicId,
-    ),
-    bounds: crate::engine::spatial::Aabb,
-) -> Result<(), String> {
-    use crate::engine::lighting::ultraviolet::BlacklightVisibility;
-    let (dynamic, visibility, caster) = moving;
-    // Disabled UV may move both receiver and blocker without tracing. The
-    // same existing tiny fixture protects first-enable freshness after history loss.
-    let mut environment = crate::engine::render::wgpu::world::EnvironmentUniform::new(
-        [1.0; 3],
-        false,
-        crate::engine::render::common::atmosphere::FogState::SHIPPED,
-    );
-    assert!(lighting.set_light_enabled(0, false));
-    environment = environment.with_blacklights(sources, Some(lighting));
-    assert!(!environment.has_active_blacklights());
-    let samples = cache.samples();
-    for offset in [0.1, 0.2, 0.3] {
-        assert!(dynamic.set_transform(caster, [offset, 1.0, 0.0], 0.0, 1.0));
-        assert!(visibility.sync(dynamic)?);
-        let context = BlacklightVisibility {
-            sources,
-            scene,
-            dynamic: Some(visibility),
-        };
-        assert_eq!(
-            cache.sample(
-                environment.has_active_blacklights().then_some(context),
-                bounds,
-                glam::Mat4::from_translation(glam::Vec3::new(offset, 0.0, 0.0)),
-                None
-            ),
-            crate::engine::lighting::ultraviolet::BlacklightReceiver::ZERO
-        );
-    }
-    assert_eq!(
-        cache.samples(),
-        samples,
-        "disabled excitation executes no receiver rays"
-    );
-    assert!(lighting.set_light_enabled(0, true));
-    environment = environment.with_blacklights(sources, Some(lighting));
-    assert!(environment.has_active_blacklights());
-    let context = BlacklightVisibility {
-        sources,
-        scene,
-        dynamic: Some(visibility),
-    };
-    let transform = glam::Mat4::from_translation(glam::Vec3::new(0.3, 0.0, 0.0));
-    assert_eq!(
-        cache.sample(
-            environment.has_active_blacklights().then_some(context),
-            bounds,
-            transform,
-            None
-        ),
-        context.receiver(bounds, transform, None)
-    );
-    assert_eq!(
-        cache.samples(),
-        samples.saturating_add(1),
-        "first enabled frame samples the latest dependencies"
-    );
-    assert!(
-        !lighting
-            .lights()
-            .first()
-            .ok_or("missing UV light")?
-            .is_active(),
-        "zero visible energy is not active visible lighting"
-    );
-    assert!(
-        environment.has_active_blacklights(),
-        "enabled UV survives zero visible brightness"
-    );
-    Ok(())
-}
-
-fn batch_lighting_fixture() -> Result<
-    (
-        crate::engine::level::LevelDef,
-        crate::engine::lighting::LevelLighting,
-        crate::engine::lighting::probes::ProbeField,
-    ),
-    String,
-> {
-    use crate::engine::{
-        level::LevelDef,
-        lighting::{
-            LevelLighting,
-            lightmap::LightmapTexel,
-            probes::{ProbeDirectField, ProbeField, ProbeSample},
-        },
-    };
-    let level = LevelDef::from_json(r#"{"schema":"places-level","format_version":1,"id":"batch","name":"Batch","spawn":{"x":0,"z":0},"rooms":[{"x":-4,"z":-4,"width":8,"depth":8,"height":4}],"water":[{"x":-2,"z":-2,"width":4,"depth":4,"surface_y":0.5,"bottom_y":0,"material":"core:water_pool_01"}],"ceiling_lights":[{"id":"lamp","fixture":"core:pool_light_round","x":0,"z":0,"y":3,"switchable":true}]}"#).map_err(|error| error.to_string())?;
-    let lighting = LevelLighting::bake(&level);
-    let field = ProbeField {
-        min: [-2.0, 0.0, -2.0],
-        cell_m: 2.0,
-        dims: [2; 3],
-        probes: vec![
-            ProbeSample {
-                irradiance: [0.3; 3],
-                direction: [0.0; 3],
-                axis: [0.5; 2],
-                room: 0
-            };
-            8
-        ],
-        local_direct: Some(ProbeDirectField {
-            light_indices: vec![0],
-            probes: vec![LightmapTexel::default(); 8],
-        }),
-        switchable_indirect: Vec::new(),
-    };
-    Ok((level, lighting, field))
-}
-
 fn assert_live_placement(object: &super::DynamicObject) {
     use glam::{Mat4, Vec3};
     let spin = super::spin_matrix(Vec3::from(object.spin_axis()), object.spin_degrees());
@@ -489,13 +127,11 @@ fn assert_live_placement(object: &super::DynamicObject) {
 
 fn apply_batch_lifecycle_step(
     scene: &mut DynamicScene,
-    lighting: &mut crate::engine::lighting::LevelLighting,
     visibility: &mut crate::engine::render::common::dynamic_visibility::DynamicVisibility,
     primary: super::DynamicId,
     removed: super::DynamicId,
-    mut revision: u64,
     step: u8,
-) -> Result<u64, String> {
+) -> Result<(), String> {
     match step {
         1 => {
             assert!(scene.set_transform(primary, [0.2, 0.4, 0.1], 37.0, 0.3));
@@ -516,18 +152,13 @@ fn apply_batch_lifecycle_step(
             ));
         }
         5 => {
-            assert!(lighting.set_light_enabled(0, false));
-            scene.retain_static_visibility_on_source_change(revision, revision.saturating_add(1));
-            revision = revision.saturating_add(1);
-        }
-        6 => {
             assert!(scene.set_transform(removed, [10.0, 0.0, 0.0], 0.0, 0.2));
             assert!(visibility.sync(scene)?);
             assert!(scene.set_transform(removed, [-10.0, 0.0, 0.0], 0.0, 0.2));
             assert!(visibility.sync(scene)?);
             assert!(scene.despawn(removed));
         }
-        7 => {
+        6 => {
             scene
                 .objects
                 .iter_mut()
@@ -535,13 +166,14 @@ fn apply_batch_lifecycle_step(
                 .ok_or("missing primary")?
                 .spin_degrees_per_second = 30.0;
         }
-        8 => {
+        7 => {
             scene
                 .objects
                 .iter_mut()
                 .find(|object| object.id() == primary)
                 .ok_or("missing primary")?
                 .float = Some(super::FloatMotion {
+                prop_index: 0,
                 anchor: glam::Vec3::ZERO,
                 dry_y: 0.4,
                 draft: 0.1,
@@ -553,27 +185,15 @@ fn apply_batch_lifecycle_step(
             });
             let _moved = scene.update_floats(1.5);
         }
-        9 => {
-            assert!(lighting.set_light_enabled(0, true));
-            scene.retain_static_visibility_on_source_change(revision, revision.saturating_add(1));
-            revision = revision.saturating_add(1);
-        }
         _ => {}
     }
-    Ok(revision)
+    Ok(())
 }
 
-// Protects batch preparation against stale poses, visual-only edits, switches,
-// suspension, missed history and removal. Nine single triangles and eight
-// probes exercise worker sharing and compare every HDR anchor with a full
-// recalculation; no assets, GPU or map bake, under 100 KiB of fixture data.
 #[test]
-fn shared_lighting_batch_matches_full_refresh_through_lifecycle() -> Result<(), String> {
-    use crate::engine::render::common::{
-        dynamic_visibility::DynamicVisibility,
-        light_transport::{EntityVisibility, entity_spatial_lighting_cached},
-    };
-    let (level, mut lighting, field) = batch_lighting_fixture()?;
+fn transform_and_visibility_follow_every_dynamic_lifecycle_change() -> Result<(), String> {
+    use crate::engine::{level::LevelDef, render::common::dynamic_visibility::DynamicVisibility};
+    let level = LevelDef::from_json(r#"{"schema":"places-level","format_version":1,"id":"batch","name":"Batch","spawn":{"x":0,"z":0},"rooms":[{"x":-4,"z":-4,"width":8,"depth":8,"height":4}],"water":[{"x":-2,"z":-2,"width":4,"depth":4,"surface_y":0.5,"bottom_y":0,"material":"core:water_pool_01"}],"ceiling_lights":[{"id":"lamp","fixture":"core:pool_light_round","x":0,"z":0,"y":3,"switchable":true}]}"#).map_err(|error| error.to_string())?;
     let mut scene = DynamicScene::new();
     let mesh = scene
         .register_model("batch-triangle", &triangle(), Vec::new(), &[])
@@ -596,55 +216,37 @@ fn shared_lighting_batch_matches_full_refresh_through_lifecycle() -> Result<(), 
     let removed = *ids.get(1).ok_or("missing removable")?;
     scene.water = super::WaterVolumes::from_level(&level);
     let mut visibility = DynamicVisibility::default();
-    let mut revision = 1u64;
-    for step in 0_u8..10 {
-        revision = apply_batch_lifecycle_step(
-            &mut scene,
-            &mut lighting,
-            &mut visibility,
-            primary,
-            removed,
-            revision,
-            step,
-        )?;
-        let _update = scene.update_with_visibility_and_lighting_revision(
-            1.0 / 60.0,
-            Some(&lighting),
-            Some(&field),
-            None,
-            Some(&mut visibility),
-            revision,
-        )?;
+    for step in 0_u8..8 {
+        apply_batch_lifecycle_step(&mut scene, &mut visibility, primary, removed, step)?;
+        let _update = scene.update(1.0 / 60.0);
+        let old_visibility = visibility.revision();
+        let old_tint = visibility.albedo_revision();
+        let changed = visibility.sync(&scene)?;
+        if step == 2 {
+            assert_eq!(visibility.revision(), old_visibility);
+            let mut instances = visibility.ray_instances();
+            let first = instances.next().ok_or("tinted caster missing")?;
+            assert_eq!(first.tint.map(f32::to_bits), [0.5_f32.to_bits(); 3]);
+            assert_eq!(visibility.albedo_region_since(old_tint), Some(first.bounds));
+            assert!(instances.all(|body| body.tint.map(f32::to_bits) == [1.0_f32.to_bits(); 3]));
+        }
+        assert_eq!(
+            changed,
+            step != 2,
+            "only tint/emission changes leave caster geometry intact"
+        );
+        let visible = scene
+            .objects()
+            .iter()
+            .filter(|object| object.visible())
+            .count();
+        assert_eq!(visibility.stats().casters, visible);
         for object in scene.objects().iter().filter(|object| object.visible()) {
             assert_live_placement(object);
-            let full = entity_spatial_lighting_cached(
-                &lighting,
-                Some(&field),
-                object.mesh().bounds,
-                object.transform(),
-                None,
-                EntityVisibility {
-                    dynamic: Some(&visibility),
-                    receiver: Some(object.id()),
-                },
-                None,
-            );
-            assert_eq!(
-                object.spatial_lighting(),
-                full.as_deref(),
-                "step {step}: shared batch must match uncached anchors"
-            );
         }
     }
     scene.clear();
-    let _update = scene.update_with_visibility_and_lighting_revision(
-        0.0,
-        Some(&lighting),
-        Some(&field),
-        None,
-        Some(&mut visibility),
-        revision,
-    )?;
+    assert!(visibility.sync(&scene)?);
     assert_eq!(visibility.stats().casters, 0, "reset releases every caster");
     Ok(())
 }
@@ -759,6 +361,15 @@ fn item45_exact_blend_through_shadow_sync_lifecycle() -> Result<(), String> {
     let far = scene
         .spawn_registered(mesh, [0.0, 0.0, 1.0], SpawnOrientation::YAW_ONLY, 0.0, 1.0)
         .ok_or("far caster refused")?;
+    let decoration = scene
+        .spawn_registered(mesh, [0.0, 0.0, 0.5], SpawnOrientation::YAW_ONLY, 0.0, 1.0)
+        .ok_or("decorative duplicate refused")?;
+    scene
+        .objects
+        .last_mut()
+        .ok_or("missing decoration")?
+        .occludes = false;
+    assert!(scene.get(decoration).ok_or("missing object")?.visible());
     let mut visibility = DynamicVisibility::new();
     let expected = |vis: &DynamicVisibility, excluded, fraction: f32| {
         assert_eq!(
@@ -801,6 +412,9 @@ fn item45_exact_blend_through_shadow_sync_lifecycle() -> Result<(), String> {
     assert_eq!(visibility.stats().meshes, 1);
     assert!(scene.despawn(near));
     assert!(visibility.sync(&scene)?);
+    assert_eq!(visibility.stats().casters, 0);
+    assert!(scene.despawn(decoration));
+    assert!(visibility.sync(&scene)?);
     assert_eq!(visibility.stats().meshes, 0);
     Ok(())
 }
@@ -816,7 +430,6 @@ fn assert_rejected_caster_publication(
         let stats = vis.stats();
         (
             vis.revision(),
-            vis.changed_bounds_since(changes_from),
             vis.changed_regions_since(changes_from).map(<[_]>::to_vec),
             [None, Some(excluded)].map(|id| vis.transmittance(from, to, id).to_bits()),
             [
@@ -919,10 +532,6 @@ fn rejected_caster_membership_leaves_last_publication_intact() -> Result<(), Str
     assert_eq!(
         visibility.changed_regions_since(before_restore),
         Some(restored.as_slice())
-    );
-    assert_eq!(
-        visibility.changed_bounds_since(before_restore),
-        Some(far_before.union(&near_bounds).union(&far_after))
     );
 
     assert!(scene.set_visible(first, false));

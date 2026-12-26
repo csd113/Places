@@ -78,11 +78,9 @@ fn linked_exits_resolve_after_all_members_even_without_retaining_levels() -> Res
         project_level: None,
         out: super::project_archive::project_for_publication(&fixture.0)?,
         asset_root: crate::engine::paths::assets()?.into(),
-        variants: vec![crate::engine::quality::LightmapQuality::Off],
         workers: 1,
         force: false,
         compact: false,
-        capture_probes: false,
     };
     let previous = read(&request.out)?;
     let mut manifest = crate::engine::package::project::inspect(&request.out)?

@@ -120,7 +120,7 @@ fn walls_stitch(first: &WallDef, second: &WallDef) -> bool {
 }
 
 /// Joins compatible, contiguous, coplanar wall sections into continuous
-/// authored records before the bake and collision derive their geometry.
+/// authored records before preparing the render mesh and collision geometry.
 ///
 /// Room records and all room-scoped behavior stay untouched; an intentional
 /// gap, opening, material change or height/thickness step stops a join.
@@ -198,11 +198,11 @@ impl BaseboardFace {
 /// The offline source preparation pass, run after validation and before the
 /// decoded material table is built.
 ///
-/// It applies every catalog-driven adjustment that the bake, mesh, collision
-/// and fixture probe must all see:
+/// The render mesh, collision and live light sources share these adjustments.
 ///
 /// * grid-aligns fluorescent panels onto their ceiling material's world tile
-///   grid ([`LevelDef::align_ceiling_fixtures`]); and
+///   grid ([`LevelDef::align_ceiling_fixtures`])
+/// * snaps ceiling decals to the prepared geometry
 /// * generates the automatic baseboard runs a wall material declares through
 ///   the catalog's `baseboard` field.
 ///

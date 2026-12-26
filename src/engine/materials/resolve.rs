@@ -273,15 +273,9 @@ fn check_texture_bytes_with_budget(bytes: usize, max_bytes: usize) -> Result<(),
 
 /// The aggregate decoded-texture budget guard for one resolved level.
 ///
-/// Total map capacity is what a package may *declare* (material and geometry
-/// counts, bounded by [`crate::engine::level::MAX_LEVEL_MATERIALS`] and the geometry
-/// estimate) — that is authoring data. Simultaneous GPU residency is what the
-/// renderer actually uploads at once: the shared texture table this function
-/// bounds, plus the lightmap atlas pages, probe cubemaps, dynamic objects and
-/// characters, each with its own budget. This check is the texture half: a
-/// level whose distinct decoded images exceed
-/// [`crate::engine::level::MAX_LEVEL_TEXTURE_BYTES`] is refused by name rather than
-/// decoded into an unbounded resident set.
+/// This limit applies to distinct decoded images. GPU admission accounts
+/// for live lighting, capture targets, dynamic objects and characters as
+/// well as the texture table.
 ///
 /// Resolution charges newly interned pixels incrementally. This final guard
 /// also checks complete tables before the loader hands them to the renderer.

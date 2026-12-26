@@ -393,7 +393,7 @@ fn asset_name<'a>(app: &'a App, id: &'a str) -> &'a str {
 }
 
 fn draw_dock_details(app: &App, v: &mut Vec<Vertex>, focused: Option<&str>) {
-    if app.popup.is_some() || app.compile.is_some() || app.viewport.local_progress().is_some() {
+    if app.popup.is_some() || app.compile.is_some() {
         return;
     }
     let chosen = app.chosen_asset();

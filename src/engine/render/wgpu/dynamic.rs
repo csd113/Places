@@ -1,32 +1,16 @@
-//! Dynamic objects: the washer-drum demonstration on wgpu.
+//! Dynamic object upload, placement and visibility.
 //!
-//! The renderer-neutral [`DynamicScene`] owns the model-space meshes, their
-//! transforms and their baked-light probes; this module owns the GPU side:
-//!
-//! * one vertex/index buffer pair per distinct model (model space, uploaded
-//!   once; the colour is albedo/tint only, never a baked light);
-//! * one clamped GPU sheet per model texture, cached like a prop's;
-//! * one plain-opaque GPU material per `(object, submesh)` because an object can
-//!   override its emission while sharing the mesh with another object;
-//! * one group-3 environment per object, carrying the object's model matrix and
-//!   its per-frame linear irradiance and directional moment, so a moving object is
-//!   lit coherently without touching its vertex buffer.
-//!
-//! Nothing here is created per frame: `sync_with_blacklight` writes the small per-object
-//! uniforms and
-//! reuses the buffers, materials and bind groups uploaded with the level.
+//! The neutral scene supplies geometry and material slots. Moving an object
+//! updates its transform and shadow bounds while keeping immutable meshes
+//! resident. The fragment shader evaluates the current lighting field.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use super::caustics::CausticsReceiver;
 use super::environment::EnvironmentBindings;
-use super::lightmap::LightmapAtlas;
 use super::material::{EmissionRecord, GpuMaterial};
 use super::texture::{CacheOutcome, GpuTexture, TextureCache};
 use super::world::{EnvironmentUniform, WORLD_VERTEX_STRIDE, WorldVertex};
-use crate::engine::lighting::caustics_field::receiver::CausticsReceiverCache;
-use crate::engine::lighting::ultraviolet::BlacklightReceiverCache;
 use crate::engine::materials::{MaterialEmission, TextureOrigin};
 use crate::engine::quality::{QualityLevel, TextureClass};
 use crate::engine::render::common::dynamic::{DynamicId, DynamicMesh, DynamicObject, DynamicScene};
@@ -150,7 +134,7 @@ impl GeometryUpload {
         self.allocated_bytes
     }
 
-    pub fn ready(&self) -> bool {
+    pub const fn ready(&self) -> bool {
         self.sources.is_empty()
     }
 
@@ -400,13 +384,14 @@ struct DynamicSubmeshGpu {
 struct DynamicObjectGpu {
     id: DynamicId,
     visible: bool,
+    occludes: bool,
     diagnostic_hidden: bool,
     culling_reflected: Option<bool>,
     /// Slot into [`WgpuDynamic::meshes`].
     mesh: usize,
-    /// This object's environment binding: model matrix + probe scale.
+    /// This object's model transform and shared atmosphere.
     environment: EnvironmentBindings,
-    /// World-space bounds from the last [`WgpuDynamic::sync_with_blacklight`].
+    /// World-space bounds from the last [`WgpuDynamic::sync_geometry`].
     world_bounds: Aabb,
     /// Indices into [`WgpuDynamic::materials`], one per mesh submesh.
     materials: Vec<usize>,
@@ -415,9 +400,6 @@ struct DynamicObjectGpu {
     albedo_tint: [f32; 3],
     emission: Option<MaterialEmission>,
     emission_scale: f32,
-    uv_reactive: bool,
-    uv_receiver: BlacklightReceiverCache,
-    caustics_receiver: CausticsReceiverCache,
 }
 
 impl DynamicObjectGpu {
@@ -433,7 +415,7 @@ impl DynamicObjectGpu {
         let transform = live.transform();
         let previous = self.environment.uploaded_uniform();
         if previous.model == transform.to_cols_array_2d() {
-            // Receiver lighting can change without any rigid motion.
+            // The shared atmosphere can change without rigid motion.
             Some(EnvironmentUniform {
                 model: previous.model,
                 normal_model: previous.normal_model,
@@ -514,8 +496,7 @@ fn same_fragment_environment(a: &EnvironmentUniform, b: &EnvironmentUniform) -> 
 }
 
 /// The renderer state a dynamic upload needs: the shared texture cache, the
-/// material and environment layouts, the level's lightmap atlas, the level's
-/// environment template (lightmap selection and fog) and the reflection views
+/// material and environment layouts, fog and the reflection views
 /// the environment binds.
 pub struct DynamicUploadContext<'a> {
     pub device: &'a wgpu::Device,
@@ -524,17 +505,14 @@ pub struct DynamicUploadContext<'a> {
     pub material_layout: &'a wgpu::BindGroupLayout,
     pub environment_layout: &'a wgpu::BindGroupLayout,
     pub caustics: &'a super::caustics::Caustics,
-    pub lightmaps: &'a LightmapAtlas,
-    /// The level environment every object's uniform starts from: unit light
-    /// scale, the resident lightmap selection and the fog constants.
+    /// Shared level environment for per-object transforms.
     pub environment: EnvironmentUniform,
-    /// The level's probe cubemaps, in bake order.
+    /// Bounded live reflection views.
     pub probes: &'a [&'a wgpu::TextureView],
     pub planar: &'a wgpu::TextureView,
     pub probe_fallback: &'a wgpu::TextureView,
     pub planar_fallback: &'a wgpu::TextureView,
     pub level: QualityLevel,
-    pub lighting_level: QualityLevel,
 }
 
 impl WgpuDynamic {
@@ -718,16 +696,12 @@ impl WgpuDynamic {
                 ctx.queue,
                 ctx.environment_layout,
                 ctx.cache,
-                ctx.lightmaps,
                 ctx.probes,
                 ctx.planar,
                 ctx.probe_fallback,
                 ctx.planar_fallback,
                 ctx.caustics,
-                &ctx.environment
-                    .with_model(object.transform())
-                    .with_entity_lighting(object.entity_lighting())
-                    .with_spatial_lighting(object.spatial_lighting()),
+                &ctx.environment.with_model(object.transform()),
             );
             let Some(mesh) = value.meshes.get(mesh_index) else {
                 continue;
@@ -764,7 +738,7 @@ impl WgpuDynamic {
                         emission: record,
                         alpha: submesh.alpha,
                         response: submesh.response,
-                        response_enabled: ctx.lighting_level.draws_surface_response(),
+                        response_enabled: true,
                     },
                 ));
                 materials.push(value.materials.len().saturating_sub(1));
@@ -773,6 +747,7 @@ impl WgpuDynamic {
             value.objects.push(DynamicObjectGpu {
                 id: object.id(),
                 visible: object.visible(),
+                occludes: object.occludes,
                 diagnostic_hidden: super::diagnostic_model_hidden(&object.mesh().model_path),
                 culling_reflected: super::world::culling_reflected(object.transform()),
                 mesh: mesh_index,
@@ -783,12 +758,6 @@ impl WgpuDynamic {
                 albedo_tint: object.albedo_tint(),
                 emission: object.emission(),
                 emission_scale: object.emission_scale(),
-                uv_reactive: mesh
-                    .submeshes
-                    .iter()
-                    .any(|submesh| submesh.response.fluorescence.strength > 0.0),
-                uv_receiver: BlacklightReceiverCache::default(),
-                caustics_receiver: CausticsReceiverCache::default(),
             });
         }
         timer.step("objects");
@@ -843,7 +812,6 @@ impl WgpuDynamic {
                 ctx.queue,
                 ctx.environment_layout,
                 ctx.cache,
-                ctx.lightmaps,
                 ctx.probes,
                 ctx.planar,
                 ctx.probe_fallback,
@@ -875,7 +843,8 @@ impl WgpuDynamic {
             let uniform = reference.environment.uploaded_uniform();
             group.compatible = group.objects.iter().all(|slot| {
                 self.objects.get(*slot).is_some_and(|object| {
-                    object.culling_reflected == reference.culling_reflected
+                    object.occludes == reference.occludes
+                        && object.culling_reflected == reference.culling_reflected
                         && object.albedo_tint.map(f32::to_bits)
                             == reference.albedo_tint.map(f32::to_bits)
                         && object.emission == reference.emission
@@ -896,6 +865,10 @@ impl WgpuDynamic {
                 );
             }
         }
+    }
+
+    pub(super) fn occludes(&self, slot: usize) -> bool {
+        self.objects.get(slot).is_some_and(|object| object.occludes)
     }
 
     pub fn submission(&self, slot: usize) -> Option<DynamicSubmission<'_>> {
@@ -1026,7 +999,7 @@ impl WgpuDynamic {
             .sum();
     }
 
-    /// Rewrites only weather, preserving each actor's placement and baked lighting.
+    /// Rewrites only weather, preserving each actor's placement.
     pub fn update_storm(
         &mut self,
         queue: &wgpu::Queue,
@@ -1040,25 +1013,12 @@ impl WgpuDynamic {
         }
     }
 
-    /// Writes every object's transform and baked-light probe into its
-    /// environment uniform, and refreshes the world bounds the cull reads.
-    ///
-    /// `environment` is the level's current template (the lightmap selection,
-    /// the fog constants and no active mirror); each object installs its model
-    /// matrix and probe scale on top, so a light switch reaches the objects'
-    /// uniforms the next time they sync. Called once per frame; a still object
-    /// writes nothing (the uniform compares equal).
-    pub fn sync_with_blacklight(
+    /// Publishes changed transforms and atmosphere, and refreshes culling bounds.
+    pub fn sync_geometry(
         &mut self,
         queue: &wgpu::Queue,
         scene: &DynamicScene,
         environment: &EnvironmentUniform,
-        receiver_gain: Option<(usize, f32)>,
-        visibility: Option<crate::engine::lighting::ultraviolet::BlacklightVisibility<'_>>,
-        caustics: Option<(
-            &super::caustics::Caustics,
-            &crate::engine::render::common::dynamic_visibility::DynamicVisibility,
-        )>,
     ) {
         for (slot, object) in self.objects.iter_mut().enumerate() {
             let Some(live) = scene
@@ -1076,57 +1036,9 @@ impl WgpuDynamic {
             let Some(model_environment) = object.sync_pose(live, environment) else {
                 continue;
             };
-            let transform = live.transform();
-            let mut uniform = model_environment
-                .with_entity_lighting(live.entity_lighting())
-                .with_spatial_lighting(live.spatial_lighting());
-            if let Some((direct_slot, gain)) = receiver_gain
-                && let Some(source) = uniform.entity_direct.get_mut(direct_slot)
-            {
-                source.color_strength[3] *= gain;
-            }
-            uniform.uv_receiver = object
-                .uv_receiver
-                .sample(
-                    visibility
-                        .filter(|_| object.uv_reactive && environment.has_active_blacklights()),
-                    live.mesh().bounds,
-                    transform,
-                    Some(live.id()),
-                )
-                .into();
-            if let Some((sources, moving_visibility)) = caustics
-                && let Some(inputs) = sources.receiver_inputs()
-            {
-                uniform.caustics_receiver =
-                    CausticsReceiver::from_sample(object.caustics_receiver.sample(
-                        inputs,
-                        live.mesh().bounds,
-                        transform,
-                        Some(live.id()),
-                        moving_visibility,
-                    ));
-            }
-            let _update_stats = object.environment.update(queue, &uniform);
+            let _update_stats = object.environment.update(queue, &model_environment);
         }
         self.sync_instance_groups(queue);
-        self.stats.draws = scene.draw_count();
-        self.stats.vertices = scene.vertex_count();
-    }
-
-    /// Applies one already-resolved receiver to a camera-owned, non-instanced
-    /// assembly. Its parts still own their transforms and material uniforms.
-    pub(super) fn sync_camera_owned(
-        &mut self,
-        queue: &wgpu::Queue,
-        scene: &DynamicScene,
-        environment: &EnvironmentUniform,
-    ) {
-        for (object, live) in self.objects.iter_mut().zip(scene.objects()) {
-            if let Some(uniform) = object.sync_pose(live, environment) {
-                let _update = object.environment.update(queue, &uniform);
-            }
-        }
         self.stats.draws = scene.draw_count();
         self.stats.vertices = scene.vertex_count();
     }
@@ -1177,23 +1089,7 @@ impl WgpuDynamic {
             "visible": self.objects.get(slot)?.visible,
             "model": uniform.model,
             "normal_model": uniform.normal_model,
-            "entity_irradiance": uniform.entity_irradiance,
-            "entity_moment": uniform.entity_moment,
-            "light_scale": uniform.light_scale,
-            "entity_bounds_min": uniform.entity_bounds_min,
-            "entity_bounds_extent": uniform.entity_bounds_extent,
-            "entity_anchors": uniform.entity_anchors,
-            "entity_direct": uniform.entity_direct,
-            "lightmap_switchable": uniform.lightmap_switchable,
-            "lightmap_enabled": uniform.lightmap_enabled,
         }))
-    }
-
-    #[cfg(feature = "visual-diagnostics")]
-    pub fn uv_receiver_samples(&self) -> usize {
-        self.objects.iter().fold(0usize, |sum, object| {
-            sum.saturating_add(object.uv_receiver.samples())
-        })
     }
 
     /// The upload and frame counters.

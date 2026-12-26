@@ -77,8 +77,6 @@ impl Document {
                 let light = record.as_object_mut().ok_or("Invalid fixture")?;
                 drop(light.insert("enabled".into(), json!(true)));
                 drop(light.insert("switchable".into(), json!(true)));
-                drop(light.insert("hold_in_static".into(), json!(true)));
-                drop(light.insert("static_switch".into(), json!("disabled")));
             }
         }
         let target_ids: std::collections::BTreeSet<_> =
@@ -93,11 +91,6 @@ impl Document {
         adopt_switch_actions(object, &target_ids);
         drop(object.insert("light_switch".into(), json!(group)));
         enable_switch_interaction(object)?;
-        drop(
-            raw.as_object_mut()
-                .ok_or("Invalid level")?
-                .insert("requires_full_lighting".into(), json!(true)),
-        );
         cleanup_switches(&mut raw)?;
         if &raw == self.raw() {
             return Ok(());
@@ -176,11 +169,6 @@ impl Document {
         let panel = objects::object_mut(&mut raw, ObjectId::Prop(switch))?;
         drop(panel.insert("id".into(), json!(switch_id)));
         drop(panel.insert("light_switch".into(), json!(group)));
-        drop(
-            raw.as_object_mut()
-                .ok_or("Invalid level")?
-                .insert("requires_full_lighting".into(), json!(true)),
-        );
         self.accept_edit(raw)
     }
 

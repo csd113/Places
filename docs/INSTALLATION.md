@@ -5,6 +5,12 @@ a complete installation starts with zero maps and opens Explore with import
 instructions. Missing required resources are a startup error, distinct from an
 empty map list. The player never compiles a map at startup.
 
+The real-time branch loads format 3 maps. Re-export legacy maps from editable
+projects using the [editor](EDITOR.md#saving-and-building). The release
+packaging and regression commands below describe the matching published
+versions. The Python release tools still expect the old lighting variants
+and cannot verify a format 3 release.
+
 The Windows release `places.exe` uses the GUI subsystem, so opening it from
 Explorer starts the game without a terminal. Explicit game CLI arguments or
 `PLACES_VERBOSE=1` attach to an existing caller console when available; redirected
@@ -62,7 +68,7 @@ Existing user imports and published 0.13.0 downloads remain available.
 The application-owned menu is separate from this gameplay inventory.
 
 Release builders stage the levels ZIP with the compiler that prepared its maps.
-The same prebaked levels can then be imported on either supported platform;
+The same packaged levels can then be imported on either supported platform,
 players do not need to rebuild them. Developer `verify --require-current`
 checks include compiler preparation identity, which can differ between Mac and
 Windows even with matching source. For example, after preparing maps on Mac:
@@ -88,9 +94,9 @@ On macOS, after building the native release executables:
 sh release/package.sh --with-editor /path/to/new-export-parent
 ```
 
-The levels packager never bakes: it validates every archive record and dependency,
-requires every member current against maintained source, checks intact Static/Full
-lighting, and refuses extra/missing packages or an existing output. `LEVELS.json`
+The legacy levels packager validates every archive record and dependency,
+requires each member to be current and checks for Static and Full variants.
+It refuses extra or missing packages and existing output. `LEVELS.json`
 records source/compiler/catalog identities, membership, sizes and SHA-256 hashes.
 The outer ZIP stores the already-compressed packages unchanged. Use the Windows
 packager without `--maps` for this release layout; `--maps` remains an explicit
@@ -160,7 +166,7 @@ It copies the payload and writes first-run, import and restart evidence only
 to the isolated output. It is not part of automatic release packaging and
 does not require any of the shipped gameplay projects.
 
-Check already prepared gameplay exports without producing a ZIP or rebaking:
+For the legacy distribution, check gameplay exports without producing a ZIP.
 
 ```sh
 python3 release/package-levels.py /path/to/ReleaseMaps --check-only \
@@ -383,7 +389,7 @@ external catalog, WAV files and credits. WGSL shaders, completed-model review
 metadata and a few font, diagnostic and fallback images are compiled into the executable.
 Those small fallbacks do not replace the required installed library.
 
-A `.placesmap` carries prepared world records, semantics, lighting/captures and
+A `.placesmap` carries prepared world records, semantics and
 dependency identities. Shared model/image/sound resources still come from the
 installation. Its dependency checks reject missing or changed files before play.
 Custom texture/model/sound importing is reserved, not implemented.
@@ -513,48 +519,13 @@ Save validated authoring documents atomically, then invoke `places-map-compiler 
 discovery works without `--asset-root`. `BuildRequest.asset_root` should come from
 the same resolver. The default output still uses `project::output_path`.
 
-### Offline GPU lighting bakes
+### Graphics and map preparation
 
-Fresh Full bakes require Vulkan RTX on Windows and native Metal ray queries on
-macOS. Both run the same GPU transport stages with shared CPU scene preparation.
-Reflection capture and GPU prefiltering use Metal on macOS and Vulkan on
-Windows, on a renderer device separate from the lighting transport. If a
-required stage or adapter fails, the compiler reports the cause and leaves
-the existing package intact. On other platforms, select CPU explicitly to
-build Full lighting. Static-only builds do not require a bake device.
-
-In the editor, **Project > Bake status / reuse > Use GPU for lighting bakes**
-starts checked. The editor saves this preference for Final Build, Build & Play,
-complete Export and updates to opened packages. Uncheck it to use the CPU
-solver and CPU reflection prefilter. Launching the editor with
-`PLACES_BAKE_BACKEND=cpu` also forces CPU baking for that session. The bake
-panel shows this override and the checkbox keeps its saved state. When the
-checkbox is on, the compiler also honors explicit GPU backend selections from
-the editor's launch environment.
-The existing renderer still rasterizes reflection faces during probe capture.
-
-For the compiler CLI, `PLACES_BAKE_BACKEND=auto` is the default.
-`PLACES_BAKE_BACKEND=cpu` forces the CPU solver and prefilter, including with
-the legacy `PLACES_BAKE_METAL=1` setting. Use
-`PLACES_BAKE_BACKEND=rtx-full-required` on Windows or
-`PLACES_BAKE_BACKEND=metal-full-required` on Mac to explicitly select the same
-GPU policy as Auto. The compatibility name `rtx-full` now uses that same
-required Vulkan policy. The explicit `rtx`, `rtx-unchecked` and Mac
-`metal-certified` diagnostic modes intentionally mix CPU and GPU work and
-are not Full GPU bake proofs. `PLACES_BAKE_FULL_TRIANGLES=2000000..4000000` is an
-explicit Full-bake trial opt-in; the production default remains 2,000,000. The
-trial still has to pass the adapter buffer/binding, acceleration-structure,
-staging, phase-storage and bounded wait checks, and no default is promoted
-without strict Metal and Vulkan validation.
-
-For a fresh comparison, use the same editor-saved project and `--variants full
---force --json` with a new output and the same worker count for both backends.
-`variant_stats[].lighting_backend` identifies the actual Full bake result, and
-`variant_stats[].rtx_bake` records hardware attempts and fallback details,
-including `full_direct[].fine_rect_rays` from GPU shadow queries.
-A cache hit uses prepared lighting and runs no fresh bake. The required GPU
-policy uses separate cache identities from older Auto/fallback and explicit CPU
-builds. Complete-project results carry per-member Full stage receipts.
+The [map compiler](MAP_COMPILER.md#what-a-build-does) needs the matching
+assets and no GPU. The game and editor use wgpu with Metal on macOS and
+Vulkan on Windows and Linux. [Runtime lighting](ENGINE.md#real-time-lighting)
+uses compute shaders and raster depth. The same map works on every lighting
+tier admitted by the device. Use `PLACES_VERBOSE=1` to check adapter selection.
 
 The [native editor guide](EDITOR.md), included with authoring installs, covers
 source editing and save/build/play.

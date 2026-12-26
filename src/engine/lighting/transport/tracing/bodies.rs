@@ -1,0 +1,214 @@
+//! Top-level acceleration for rigid bodies. Refit only transforms and bounds
+//! on movement. A change in mesh membership repacks each distinct BLAS once.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Weak};
+
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec3};
+
+use super::{Row, TransportScene, offset};
+use crate::engine::spatial::Aabb;
+
+pub struct Instance<'a> {
+    pub mesh: &'a Arc<TransportScene>,
+    pub bounds: Aabb,
+    pub local: Mat4,
+    pub tint: [f32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct Branch {
+    min: [f32; 3],
+    escape: u32,
+    max: [f32; 3],
+    mesh: u32,
+    // Three rows of the affine world-to-model transform, then the
+    // instance pigment. This keeps the six-vec4 RayBranch stride.
+    local: [[f32; 4]; 3],
+    tint: [f32; 4],
+}
+
+const INTERNAL: u32 = u32::MAX;
+
+impl Branch {
+    const fn bounds(&self) -> Aabb {
+        Aabb {
+            min: self.min,
+            max: self.max,
+        }
+    }
+
+    fn set_instance(&mut self, inverse: Mat4, [red, green, blue]: [f32; 3]) {
+        let [x, y, z, _] = inverse.transpose().to_cols_array_2d();
+        self.local = [x, y, z];
+        self.tint = [red, green, blue, 1.0];
+    }
+
+    const fn refit(&mut self, bounds: Aabb) {
+        self.min = bounds.min;
+        self.max = bounds.max;
+    }
+}
+
+#[derive(Default)]
+pub struct Tree {
+    pub branches: Vec<Branch>,
+    leaves: Vec<(Weak<TransportScene>, usize)>,
+}
+
+struct Leaf {
+    index: usize,
+    bounds: Aabb,
+    inverse: Mat4,
+    tint: [f32; 3],
+    mesh: u32,
+}
+
+impl Tree {
+    /// None means all resident mesh bytes are still valid. Weak identity
+    /// prevents address reuse from making a new object inherit stale geometry.
+    pub fn update<'a>(
+        &mut self,
+        instances: impl ExactSizeIterator<Item = Instance<'a>> + Clone,
+        limit: u64,
+    ) -> Result<Option<Vec<Row>>, String> {
+        if instances.len() == self.leaves.len()
+            && instances
+                .clone()
+                .zip(&self.leaves)
+                .all(|(body, (mesh, _))| std::ptr::eq(Arc::as_ptr(body.mesh), mesh.as_ptr()))
+        {
+            for (body, (_, index)) in instances.zip(&self.leaves) {
+                let node = self
+                    .branches
+                    .get_mut(*index)
+                    .ok_or("Invalid rigid ray leaf")?;
+                node.refit(body.bounds);
+                node.set_instance(body.local, body.tint);
+            }
+            self.refit()?;
+            return Ok(None);
+        }
+
+        let nodes = instances
+            .len()
+            .checked_mul(2)
+            .ok_or("Rigid ray node count overflow")?
+            .saturating_sub(1);
+        let bytes = nodes
+            .checked_mul(size_of::<Branch>())
+            .and_then(|n| u64::try_from(n).ok())
+            .ok_or("Rigid ray tree size overflow")?;
+        if bytes > limit {
+            return Err("Rigid ray tree exceeds storage limit".into());
+        }
+        let mut next = Self {
+            branches: Vec::with_capacity(nodes),
+            leaves: Vec::with_capacity(instances.len()),
+        };
+        let mut offsets = HashMap::new();
+        let mut rows = Vec::new();
+        let mut leaves = Vec::with_capacity(instances.len());
+        for (index, body) in instances.enumerate() {
+            let entry = offsets.entry(Arc::as_ptr(body.mesh));
+            let address = match entry {
+                std::collections::hash_map::Entry::Occupied(slot) => *slot.get(),
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    let first = offset(rows.len())?;
+                    let used = u64::from(first).saturating_mul(super::ROW_BYTES);
+                    let mesh = body.mesh.trace_mesh(limit.saturating_sub(used))?;
+                    rows.try_reserve(mesh.rows.len())
+                        .map_err(|error| error.to_string())?;
+                    rows.extend(mesh.rows);
+                    *slot.insert(first)
+                }
+            };
+            leaves.push(Leaf {
+                index,
+                bounds: body.bounds,
+                inverse: body.local,
+                tint: body.tint,
+                mesh: address,
+            });
+            next.leaves.push((Arc::downgrade(body.mesh), 0));
+        }
+        if !leaves.is_empty() {
+            next.split(&mut leaves)?;
+        }
+        *self = next;
+        Ok(Some(rows))
+    }
+
+    fn split(&mut self, leaves: &mut [Leaf]) -> Result<(), String> {
+        let bounds = leaves.iter().fold(Aabb::EMPTY, |a, b| a.union(&b.bounds));
+        let index = self.branches.len();
+        let mut node = Branch {
+            min: bounds.min,
+            max: bounds.max,
+            escape: 0,
+            mesh: INTERNAL,
+            local: [[0.0; 4]; 3],
+            tint: [1.0; 4],
+        };
+        if let [leaf] = leaves {
+            let record = self
+                .leaves
+                .get_mut(leaf.index)
+                .ok_or("Missing rigid ray leaf")?;
+            record.1 = index;
+            node.set_instance(leaf.inverse, leaf.tint);
+            node.mesh = leaf.mesh;
+        }
+        self.branches.push(node);
+        if leaves.len() > 1 {
+            let [min_x, min_y, min_z] = bounds.min;
+            let [max_x, max_y, max_z] = bounds.max;
+            let [x, y, z] = [max_x - min_x, max_y - min_y, max_z - min_z];
+            let axis = if x >= y.max(z) {
+                Vec3::X
+            } else if y >= z {
+                Vec3::Y
+            } else {
+                Vec3::Z
+            };
+            let center = |body: &Leaf| {
+                Vec3::from_array(body.bounds.min).dot(axis)
+                    + Vec3::from_array(body.bounds.max).dot(axis)
+            };
+            let mid = leaves.len() / 2;
+            let _median =
+                leaves.select_nth_unstable_by(mid, |a, b| center(a).total_cmp(&center(b)));
+            let (left, right) = leaves.split_at_mut(mid);
+            self.split(left)?;
+            self.split(right)?;
+        }
+        let end = offset(self.branches.len())?;
+        self.branches
+            .get_mut(index)
+            .ok_or("Invalid rigid ray branch")?
+            .escape = end;
+        Ok(())
+    }
+
+    fn refit(&mut self) -> Result<(), String> {
+        for index in (0..self.branches.len()).rev() {
+            let Some([node, children @ ..]) = self.branches.get_mut(index..) else {
+                return Err("Invalid rigid ray tree".into());
+            };
+            if node.mesh != INTERNAL {
+                continue;
+            }
+            let left = children.first().ok_or("Missing left rigid ray child")?;
+            let right_index = usize::try_from(left.escape)
+                .map_err(|e| e.to_string())?
+                .saturating_sub(index.saturating_add(1));
+            let right = children
+                .get(right_index)
+                .ok_or("Missing right rigid ray child")?;
+            node.refit(left.bounds().union(&right.bounds()));
+        }
+        Ok(())
+    }
+}

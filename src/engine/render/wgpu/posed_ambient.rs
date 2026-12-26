@@ -3,6 +3,14 @@
 use crate::engine::lighting::posed_visibility::ambient_needs_reset;
 use wgpu::util::DeviceExt;
 
+pub(super) const SOURCE: &str = concat!(
+    include_str!("../../lighting/posed_directions.wgsl"),
+    include_str!("posed_visibility_layout.wgsl"),
+    include_str!("../../lighting/tracing.wgsl"),
+    include_str!("../../lighting/posed_traversal.wgsl"),
+    include_str!("posed_ambient.wgsl"),
+);
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(super) struct Vertex {
@@ -52,32 +60,14 @@ impl Ambient {
     }
 
     fn pipeline(device: &wgpu::Device) -> wgpu::ComputePipeline {
-        let queries = super::posed_visibility::query_source().replace(
-            "const POSED_DEFER_PARALLEL_TEST:bool = false;",
-            "const POSED_DEFER_PARALLEL_TEST:bool = true;",
-        );
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("places-posed-ambient"),
-            source: wgpu::ShaderSource::Wgsl(
-                format!("{}{}", queries, include_str!("posed_ambient.wgsl")).into(),
-            ),
-        });
-        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("places-posed-ambient"),
-            layout: None,
-            module: &shader,
-            entry_point: Some("main"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            cache: None,
-        })
+        super::compute::pipeline(device, "places-posed-ambient", SOURCE)
     }
 
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        nodes: &wgpu::Buffer,
-        triangles: &wgpu::Buffer,
+        [nodes, triangles, materials]: [&wgpu::Buffer; 3],
         vertices: &[Vertex],
         reset: bool,
     ) -> Result<bool, String> {
@@ -96,7 +86,10 @@ impl Ambient {
         }
         let input_size = u64::from(self.count).saturating_mul(64);
         let output_size = u64::from(self.count).saturating_mul(16);
-        let limit = device.limits().max_storage_buffer_binding_size;
+        let limits = device.limits();
+        let limit = limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size);
         if input_size > limit || output_size > limit {
             return Err("Posed ambient exceeds the existing storage budget".into());
         }
@@ -105,7 +98,7 @@ impl Ambient {
             if changed {
                 *buffer = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("posed-ambient-capacity"),
-                    size: size.next_power_of_two().min(limit),
+                    size: size.checked_next_power_of_two().unwrap_or(size).min(limit),
                     usage: wgpu::BufferUsages::STORAGE
                         | wgpu::BufferUsages::COPY_DST
                         | wgpu::BufferUsages::COPY_SRC,
@@ -123,32 +116,18 @@ impl Ambient {
             bytemuck::cast_slice(&[self.count, 0_u32, 0, 0]),
         );
         let pipeline = self.pipeline.get_or_insert_with(|| Self::pipeline(device));
-        self.binding = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("posed-ambient-binding"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: nodes.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: triangles.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: self.input.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: self.output.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: self.count_buffer.as_entire_binding(),
-                },
+        self.binding = Some(super::compute::group(
+            device,
+            pipeline,
+            [
+                nodes.as_entire_binding(),
+                triangles.as_entire_binding(),
+                self.input.as_entire_binding(),
+                self.output.as_entire_binding(),
+                self.count_buffer.as_entire_binding(),
+                materials.as_entire_binding(),
             ],
-        }));
+        ));
         self.dirty = self.reset;
         Ok(changed)
     }
@@ -211,7 +190,16 @@ impl Ambient {
         self.count
     }
 
-    #[cfg(feature = "visual-diagnostics")]
+    pub fn projected_bytes(&self, vertices: usize, limit: u64) -> Result<u64, String> {
+        use super::lighting_visibility::capacity;
+        let count = u64::try_from(vertices).map_err(|e| e.to_string())?;
+        let input = capacity(self.input.size(), count.saturating_mul(64), limit)?;
+        let output = capacity(self.output.size(), count.saturating_mul(16), limit)?;
+        Ok(input
+            .saturating_add(output)
+            .saturating_add(self.count_buffer.size()))
+    }
+
     pub fn device_bytes(&self) -> u64 {
         self.input
             .size()

@@ -25,28 +25,10 @@ fn project_script_snapshot_is_selected_bounded_and_invalidates_identity() -> Res
         first.source_hash, second.source_hash,
         "editing only Luau invalidates compiler identity"
     );
-    let prepared_key = |level: &crate::engine::level::LevelDef| {
-        super::super::lighting_fingerprint_with_revision(
-            level,
-            &[crate::engine::quality::LightmapQuality::Off],
-            &[],
-            1,
-        )
-    };
-    assert_eq!(
-        prepared_key(&first.level)?,
-        prepared_key(&second.level)?,
-        "script-only edits reuse prepared lighting/geometry while updating semantics"
-    );
-    let mut geometry_edit = second.level.clone();
-    geometry_edit.rooms.push(
-        serde_json::from_value(serde_json::json!({"width":2_u32,"depth":2_u32}))
-            .map_err(|e| e.to_string())?,
-    );
     assert_ne!(
-        prepared_key(&second.level)?,
-        prepared_key(&geometry_edit)?,
-        "geometry edits still invalidate preparation"
+        super::super::fingerprint(&first.source_hash, &[]),
+        super::super::fingerprint(&second.source_hash, &[]),
+        "The new script must reach the player even with unchanged geometry"
     );
     assert_eq!(
         second.level.script_sources.len(),

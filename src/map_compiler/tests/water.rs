@@ -1,14 +1,13 @@
-//! One tiny canonical-input regression protects source-only water controls
-//! without masking real geometry/transport edits. No baking, assets or GPU;
-//! hashing three metadata snapshots costs only a few kilobytes.
+//! Runtime-only wave motion leaves the prepared water plane unchanged.
 use crate::engine::level::LevelDef;
-use crate::engine::quality::LightmapQuality;
 
 #[test]
 fn water_motion_changes_semantics_but_only_mean_plane_changes_preparation() -> Result<(), String> {
     let original = LevelDef::from_json(r#"{"schema":"places-level","format_version":1,"id":"water_key","name":"Water key","spawn":{"x":0,"z":0},"water":[{"x":1,"z":1,"width":2,"depth":2,"surface_y":0,"bottom_y":-2}]}"#).map_err(|error|error.to_string())?;
     let key = |level: &LevelDef| {
-        super::super::lighting_fingerprint_with_revision(level, &[LightmapQuality::Off], &[], 3)
+        crate::engine::package::mesh::write_mesh(&crate::engine::render::build_level_geometry(
+            level,
+        ))
     };
     let mut changed = original.clone();
     let motion = &mut changed.water.first_mut().ok_or("missing water")?.motion;

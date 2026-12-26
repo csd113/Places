@@ -100,6 +100,54 @@ fn selected_event_and_state_conditions_survive_undo_and_reopen() -> Result<(), S
 }
 
 #[test]
+fn attached_shape_edits_validate_extents_and_preserve_other_sources() -> Result<(), String> {
+    let (folder, mut doc) = Fixture::create("emitters", "Attached emitters")?;
+    let prop = doc.add(ObjectKind::Prop, [1.0, 0.0, 1.0], Some("core:chair"))?;
+    doc.add_attached_light(prop)?;
+    doc.add_attached_light(prop)?;
+    let initial = doc.raw().clone();
+    let shape = Field::new(
+        Target::Light(1),
+        "shape",
+        "Shape",
+        Kind::Choice(&["point", "rect", "line"]),
+        "\"point\"",
+    );
+    let width = Field::new(
+        Target::Light(1),
+        "half_width",
+        "Half width",
+        Kind::Number,
+        "0.3",
+    );
+    doc.set_component_field(prop, shape, "rect")?;
+    assert!(doc.undo());
+    assert_eq!(
+        doc.raw(),
+        &initial,
+        "shape and both required extents undo together"
+    );
+    assert!(doc.redo());
+    doc.set_component_field(prop, width, "0.25")?;
+    let rectangle = doc.raw().clone();
+    assert!(doc.set_component_field(prop, width, "-1").is_err());
+    assert_eq!(doc.raw(), &rectangle);
+    doc.set_component_field(prop, shape, "line")?;
+    doc.set_component_field(prop, shape, "rect")?;
+    assert_eq!(
+        doc.raw().pointer("/props/0/lights/1/half_width"),
+        Some(&json!(0.25_f32))
+    );
+    assert_eq!(
+        doc.raw().pointer("/props/0/lights/0"),
+        initial.pointer("/props/0/lights/0")
+    );
+    doc.save_all()?;
+    assert_eq!(Document::open(&folder.0)?.raw(), doc.raw());
+    Ok(())
+}
+
+#[test]
 fn identity_filter_and_catalog_fixed_shape_edits_preserve_their_contracts() -> Result<(), String> {
     let (_fixture, mut doc) = Fixture::create("components", "Tiny components")?;
     let prop = doc.add(ObjectKind::Prop, [1.0, 0.0, 1.0], Some("core:rack"))?;

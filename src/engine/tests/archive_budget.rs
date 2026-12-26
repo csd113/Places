@@ -69,22 +69,40 @@ fn project_entries(
         if let Some(declared) = prepared_bytes {
             prepared.declared = declared;
         }
+        let source = serde_json::to_vec(&serde_json::json!({
+            "schema":"places-level","format_version":1_u32,"id":format!("map{number}"),
+            "name":format!("Map {number}"),"spawn":{"x":0_u32,"z":0_u32}
+        }))
+        .map_err(|error| error.to_string())?;
+        let source_name = hash::blob_name(&source, ".record");
+        let mut roles = vec![serde_json::json!({
+            "name":"prepared", "role":"mesh", "bytes":prepared.declared,
+            "sha256": hash::sha256_hex(&prepared.bytes)
+        })];
+        let mut records = BTreeMap::from([("prepared".into(), name.clone())]);
+        for (record, role) in [
+            ("semantics.json", "semantics"),
+            ("props", "props"),
+            ("collision", "collision"),
+            ("navigation", "navigation"),
+        ] {
+            roles.push(serde_json::json!({
+                "name":record, "role":role, "bytes":source.len(),
+                "sha256":hash::sha256_hex(&source)
+            }));
+            drop(records.insert(record.to_string(), source_name.clone()));
+        }
         entries.push(prepared);
         let inner = serde_json::to_vec(&serde_json::json!({
             "schema":"places-map", "package_format":crate::engine::package::FORMAT_VERSION,
             "id":format!("map{number}"), "name":"Capacity", "package_id":"capacity",
             "package_version":"1.0.0", "places_version":index.places_version,
-            "entries":[{"name":"prepared", "role":"", "bytes":prepared_bytes.map_or(0_u64,u64::from),
-                "sha256":hash::sha256_hex(format!("undecodable prepared fixture {number}").as_bytes())}],
-            "variants":[{"lightmap_quality":"off","quality_profile":"low","entries":{
-                "mesh":"prepared","props":"prepared","lighting":"prepared","collision":"prepared","navigation":"prepared"}}]
+        "entries":roles,
+        "world":{"mesh":"prepared","props":"props","collision":"collision","navigation":"navigation"}
         })).map_err(|error|error.to_string())?;
         let inner_name = hash::blob_name(&inner, ".record");
         entries.push(entry(inner_name.clone(), inner)?);
-        let mut records = BTreeMap::from([
-            ("manifest.json".into(), inner_name),
-            ("prepared".into(), name.clone()),
-        ]);
+        drop(records.insert("manifest.json".into(), inner_name));
         if overflow_aliases && number == 0 {
             let _first = records.insert("alias-one".into(), name.clone());
             let _second = records.insert("alias-two".into(), name);
@@ -93,12 +111,6 @@ fn project_entries(
             id: format!("map{number}"),
             records,
         });
-        let source = serde_json::to_vec(&serde_json::json!({
-            "schema":"places-level","format_version":1_u32,"id":format!("map{number}"),
-            "name":format!("Map {number}"),"spawn":{"x":0_u32,"z":0_u32}
-        }))
-        .map_err(|error| error.to_string())?;
-        let source_name = hash::blob_name(&source, ".record");
         let _old = index.sources.insert(
             ProjectPath::new(format!("levels/map{number}.json"))?,
             source_name.clone(),

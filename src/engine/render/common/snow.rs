@@ -1,6 +1,6 @@
 //! Bounded camera-local snowfall. Seeds are retained once; positions remain
 //! world-anchored as the camera moves. Wrapping occurs only at faded volume
-//! edges. Weather reuses the effect billboard renderer and never enters bakes.
+//! edges. Weather shares the effect billboard renderer.
 use glam::{Mat4, Vec3};
 
 use super::effects::{EffectPose, EffectVertex, append_billboard};

@@ -32,7 +32,7 @@
 //! environment: `PLACES_BENCH_QUALITY_CYCLE` selects the overall quality
 //! preset (which cascades the Advanced settings), `PLACES_BENCH_GRAPHICS_CYCLE`
 //! changes one Advanced graphics value directly
-//! (`filtering=`, `lightmaps=`, `reflections=`, `bloom=`), and
+//! (`filtering=`, `lighting=`, `reflections=`, `bloom=`), and
 //! `PLACES_BENCH_WINDOW_CYCLE` performs real resize/minimize/restore calls.
 //! Every entry goes through the same `Settings` setter or window call a player
 //! action does, so a benchmark run measures the production path.
@@ -41,7 +41,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crate::engine::quality::{LightmapQuality, ReflectionQuality};
+use crate::engine::quality::{QualityLevel, ReflectionQuality};
 use crate::engine::render::{GpuTiming, RenderStats};
 
 pub mod lighting_sequence;
@@ -68,12 +68,12 @@ const QUALITY_CYCLE_ENV: &str = "PLACES_BENCH_QUALITY_CYCLE";
 ///
 /// Settings and values:
 /// * `filtering=low|medium|high`
-/// * `lighting=static|full` (`lightmaps=off|medium|full` remains an adapter)
+/// * `lighting=low|medium|high|ultra`
 /// * `reflections=off|medium|full`
 /// * `bloom=on|off` (`1`/`0`/`true`/`false` are accepted too)
 /// * `low-lighting=on|off` (independent of texture quality/filtering)
 ///
-/// For example: `3:filtering=low,6:lightmaps=full,9:reflections=off,12:bloom=off`.
+/// For example: `3:filtering=low,6:lighting=high,9:reflections=off,12:bloom=off`.
 /// Each entry runs through the same `Settings` setter the menu uses when
 /// `frame_count` reaches its frame; a direct advanced change is an override and
 /// never cascades the overall quality preset. Malformed entries are ignored.
@@ -287,8 +287,8 @@ pub enum GraphicsChange {
     /// `filtering=<low|medium|high>`: the ordinary world Texture Filtering
     /// preset (already canonicalized).
     Filtering(&'static str),
-    /// `lighting=<static|full>`; legacy `lightmaps=medium` selects Full.
-    Lightmaps(LightmapQuality),
+    /// `lighting=<low|medium|high|ultra>`.
+    Lighting(QualityLevel),
     /// `reflections=<off|medium|full>`.
     Reflections(ReflectionQuality),
     /// `bloom=<on|off>`.
@@ -301,7 +301,7 @@ pub enum GraphicsChange {
 
 /// Parses one `PLACES_BENCH_GRAPHICS_CYCLE` entry, `[<setting>=<value>]`.
 ///
-/// Accepts `filtering=`, `lighting=`, `lightmaps=`, `reflections=` and `bloom=` with the
+/// Accepts `filtering=`, `lighting=`, `reflections=` and `bloom=` with the
 /// documented values, case-insensitively. Anything else (an unknown name
 /// included) is `None` and is ignored by the runner, like every other
 /// malformed benchmark value.
@@ -314,12 +314,7 @@ pub fn parse_graphics_change(value: &str) -> Option<GraphicsChange> {
             .find(|name| name.eq_ignore_ascii_case(setting_value.trim()))
             .copied()
             .map(GraphicsChange::Filtering),
-        "lighting" | "lightmaps" => LightmapQuality::parse(setting_value).map(|quality| {
-            GraphicsChange::Lightmaps(match quality {
-                LightmapQuality::Off => LightmapQuality::Off,
-                LightmapQuality::Medium | LightmapQuality::Full => LightmapQuality::Full,
-            })
-        }),
+        "lighting" => QualityLevel::parse(setting_value).map(GraphicsChange::Lighting),
         "reflections" => ReflectionQuality::parse(setting_value).map(GraphicsChange::Reflections),
         "bloom" => parse_on_off(setting_value).map(GraphicsChange::Bloom),
         "low-lighting" => parse_on_off(setting_value).map(GraphicsChange::LowLighting),

@@ -1,9 +1,10 @@
-//! One small in-memory room checks Static footprint distances and CPU-side
-//! Full emitter samples. These checks need no assets, atlas solve or GPU work.
+//! Finite light axes must follow their parent pose in the live scene.
 
 use crate::engine::level::LevelDef;
-use crate::engine::lighting::LevelLighting;
-use crate::engine::lighting::transport::TransportEmitter;
+use crate::engine::lighting::{
+    FixturePlacement,
+    sources::{Emitter, LocalLight, Sources},
+};
 
 fn yaw_test_level() -> Result<LevelDef, String> {
     LevelDef::from_json(
@@ -18,75 +19,35 @@ fn yaw_test_level() -> Result<LevelDef, String> {
     .map_err(|error| error.to_string())
 }
 
+fn local_lights(level: &LevelDef) -> Vec<LocalLight> {
+    Sources::resolve(level, &FixturePlacement::new(level))
+        .lights
+        .into_iter()
+        .filter_map(|light| match light.emitter {
+            Emitter::Local(local) => Some(local),
+            Emitter::Attachment(_) | Emitter::Spot(_) | Emitter::Global(_) => None,
+        })
+        .collect()
+}
+
 #[test]
-fn attached_light_yaw_reaches_static_footprints_and_full_cpu_emitters() -> Result<(), String> {
+fn attached_light_yaw_rotates_line_and_panel_axes() -> Result<(), String> {
     let level = yaw_test_level()?;
     crate::engine::loader::validate_level(&level)?;
-    let bake = LevelLighting::bake(&level);
-    let lights = bake.lights();
-    let [stock, diagonal, rectangle, right_angle] = lights else {
-        return Err("Expected one fixture and three attached sources".into());
+    let lights = local_lights(&level);
+    let [stock, diagonal, rectangle, right_angle] = lights.as_slice() else {
+        return Err("Expected a fixture and three attached sources".into());
     };
-    let terms = |x, z| bake.pool_terms_in_room(Some(0), x, 1.0, z);
-    let along = terms(3.8, 2.2);
-    let across = terms(3.8, 3.8);
-    for source in [1, 2] {
-        let distance = |row: &[crate::engine::lighting::PoolTerm]| {
-            row.iter()
-                .find(|term| term.light == source)
-                .map(|term| term.horizontal_m)
-                .ok_or("Missing Static contribution")
-        };
-        assert!(
-            distance(&along)? < 0.000_01 && distance(&across)? > 1.0,
-            "Static must measure from the rotated footprint, including the parent yaw"
-        );
-    }
-
-    let line = TransportEmitter::from_baked(diagonal, None)
-        .shape
-        .samples(2);
-    let [start, end] = line.as_slice() else {
-        return Err("Expected two Full line taps".into());
-    };
+    let diagonal_extent = std::f32::consts::FRAC_1_SQRT_2 * 1.5;
+    let axis = glam::Vec3::new(diagonal_extent, 0.0, -diagonal_extent);
+    assert!(diagonal.u.abs_diff_eq(axis, 1.0e-5));
+    assert!(rectangle.u.abs_diff_eq(axis, 1.0e-5));
+    assert!(rectangle.v.dot(axis).abs() < 1.0e-5);
+    assert!((rectangle.v.length() - 0.1).abs() < 1.0e-5);
+    assert_eq!(right_angle.u, glam::Vec3::new(0.0, 0.0, 1.5));
     assert!(
-        start[0] < -1.0 && start[2] > 1.0 && end[0] > 1.0 && end[2] < -1.0,
-        "Full line taps must rotate into the same diagonal as the Static footprint"
-    );
-    let area = TransportEmitter::from_baked(rectangle, None)
-        .shape
-        .samples(2);
-    let [corner, across_short, across_long, _opposite] = area.as_slice() else {
-        return Err("Expected a two-by-two CPU rectangle sample grid".into());
-    };
-    let origin_tap = glam::Vec3::from_array(*corner);
-    let long_edge = glam::Vec3::from_array(*across_long) - origin_tap;
-    let short_edge = glam::Vec3::from_array(*across_short) - origin_tap;
-    let diagonal_component = std::f32::consts::FRAC_1_SQRT_2;
-    assert!(
-        long_edge.abs_diff_eq(
-            glam::Vec3::new(diagonal_component, 0.0, -diagonal_component) * 1.5,
-            1.0e-5
-        ),
-        "CPU rectangle sample grid must span the rotated long axis: {long_edge:?}"
-    );
-    assert!(
-        short_edge.abs_diff_eq(
-            glam::Vec3::new(diagonal_component, 0.0, diagonal_component) * 0.1,
-            1.0e-5
-        ),
-        "CPU rectangle sample grid must span the perpendicular short axis: {short_edge:?}"
-    );
-    assert_eq!(
-        TransportEmitter::from_baked(right_angle, None)
-            .shape
-            .samples(2),
-        vec![[0.0, 0.0, -1.5], [0.0, 0.0, 1.5]],
-        "A 90-degree line keeps the original order and positions"
-    );
-    assert!(
-        stock.half_d() > stock.half_w(),
-        "Stock housing and aperture keep their mounting rule"
+        stock.v.z > stock.u.x,
+        "stock aperture uses the mounting rule"
     );
     Ok(())
 }
@@ -116,21 +77,15 @@ fn attached_light_composes_extreme_yaw_and_keeps_invalid_local_fallback() -> Res
         if local_yaw.is_finite() {
             validation?;
         } else {
-            // Direct callers can still hand the bake an unvalidated level.
+            // Direct callers can still hand the resolver an unvalidated level.
             assert!(validation.is_err(), "The loader must reject non-finite yaw");
         }
 
-        let bake = LevelLighting::bake(&level);
-        let [_, light, ..] = bake.lights() else {
-            return Err("Expected a fixture followed by an attached line".into());
-        };
-        let taps = TransportEmitter::from_baked(light, None).shape.samples(2);
-        let [_, end] = taps.as_slice() else {
-            return Err("Expected two CPU line taps".into());
-        };
+        let lights = local_lights(&level);
+        let end = lights.get(1).ok_or("Missing attached line")?.u;
         assert!(
-            glam::Vec3::from_array(*end).abs_diff_eq(glam::Vec3::from_array(expected_end), 1.0e-5),
-            "Yaw {parent_yaw} + {local_yaw} must place the end tap at {expected_end:?}, got {end:?}"
+            end.abs_diff_eq(glam::Vec3::from_array(expected_end), 1.0e-5),
+            "Yaw {parent_yaw} + {local_yaw} must place the positive half axis at {expected_end:?}, got {end:?}"
         );
     }
     Ok(())

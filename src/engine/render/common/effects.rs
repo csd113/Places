@@ -1,13 +1,10 @@
 //! Ambient effects: bounded stateless steam and shared snow billboards.
 //!
-//! An effect is presentation-only level content: it never collides, never
-//! occludes baked light and is not part of the lighting bake. The neutral side
-//! of the renderer resolves one [`EffectScene`] per level from
-//! [`LevelDef::effects`](crate::engine::level::LevelDef::effects) and the level's
-//! resolved [`MaterialTable`], exactly the way
-//! [`build_door_models`](crate::engine::render::common::doors::build_door_models)
-//! resolves a door's sheet: the material's decoded image, tiling period and
-//! alpha contract. The backend side (`src/render/wgpu/effects.rs`) owns the GPU
+//! Steam and snow are translucent scene effects. They provide no collision
+//! or shadow geometry.
+//! The level's [effects](crate::engine::level::LevelDef::effects) use the decoded
+//! image, tiling period and alpha mode from the resolved [`MaterialTable`].
+//! The backend (`src/engine/render/wgpu/effects.rs`) owns the GPU
 //! buffers and pipeline for the billboards this module produces.
 //!
 //! Optional weather retains only deterministic seeds in [`super::snow::SnowScene`],

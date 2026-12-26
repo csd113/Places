@@ -1,4 +1,4 @@
-//! Power gating composes existing prepared circuit contributions with flicker.
+//! Circuit power gates live light requests, including scripted flicker.
 use super::{ActionDef, EntityHandle, EntityWorld, EventKind, LevelDef};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

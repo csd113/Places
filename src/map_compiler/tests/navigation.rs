@@ -1,5 +1,5 @@
 //! Essential layered-navigation regressions. These bake at most 1,200 tiny
-//! in-memory spans and no assets/lightmaps: overlapping floors must not merge,
+//! in-memory spans and no external assets: overlapping floors must not merge,
 //! a real side ramp must connect them, and a sub-cell thin solid must survive.
 
 use glam::Vec3;
@@ -159,7 +159,7 @@ fn low_overlapping_slab_remains_a_headroom_obstacle() -> Result<(), String> {
 
 // Both storeys share X/Z. A marked deck must open the upper route without
 // inventing stairs, while an old outward solid remains a box, not a nav floor.
-// This uses a four-metre span and two small landings, no assets or lightmaps.
+// This uses a four-metre span and two small landings, no external assets.
 #[test]
 fn suspended_deck_navigation_keeps_both_levels_and_legacy_boxes() -> Result<(), String> {
     let mut level = tiny_level(serde_json::json!({
