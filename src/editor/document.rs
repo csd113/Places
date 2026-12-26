@@ -658,12 +658,12 @@ impl Document {
     }
 
     #[must_use]
-    pub fn can_undo(&self) -> bool {
+    pub const fn can_undo(&self) -> bool {
         self.selected.history().can_undo()
     }
 
     #[must_use]
-    pub fn can_redo(&self) -> bool {
+    pub const fn can_redo(&self) -> bool {
         self.selected.history().can_redo()
     }
 
@@ -686,11 +686,6 @@ impl Document {
         self.selected.is_dirty()
             || self.other_levels.values().any(LevelDocument::is_dirty)
             || self.scripts.values().any(scripts::ScriptDocument::is_dirty)
-    }
-
-    #[must_use]
-    pub(super) fn matches_bake(&self, level: &str, hash: &str) -> bool {
-        self.level_id() == level && self.selected.matches_bake(hash)
     }
 
     #[must_use]

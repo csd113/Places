@@ -186,35 +186,6 @@ fn compressed_project_spools_preserve_streams_and_reject_corruption_and_cancel()
     Ok(())
 }
 
-// Protects independent quality reuse at its key boundary. No world preparation,
-// assets or map bake: a single tiny level is serialized for four selections.
-#[test]
-fn common_lighting_key_excludes_quality_addition_removal_and_order() -> Result<(), String> {
-    use crate::engine::quality::LightmapQuality;
-    let level = crate::engine::level::LevelDef::from_json(r#"{"schema":"places-level","format_version":1,"id":"quality_key","name":"Quality key","spawn":{"x":0,"z":0}}"#).map_err(|error| error.to_string())?;
-    let key = |qualities: &[LightmapQuality], revision| {
-        super::super::lighting_fingerprint_with_revision(&level, qualities, &[], revision)
-    };
-    let expected = key(&[LightmapQuality::Full], 1)?;
-    for qualities in [
-        vec![LightmapQuality::Off],
-        vec![LightmapQuality::Off, LightmapQuality::Full],
-        vec![LightmapQuality::Full, LightmapQuality::Off],
-    ] {
-        assert_eq!(
-            key(&qualities, 1)?,
-            expected,
-            "quality membership/order must not invalidate common preparation inputs"
-        );
-    }
-    assert_ne!(
-        key(&[LightmapQuality::Full], 2)?,
-        expected,
-        "geometry changes must still invalidate every quality"
-    );
-    Ok(())
-}
-
 fn reject_changed_or_cancelled(
     root: &Fixture,
     reader: &mut PackageReader<fs::File>,

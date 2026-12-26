@@ -1,0 +1,357 @@
+//! A layer per cube face, with a guard region and no cross-tile filtering.
+//! Every pass uses the normal geometry, including off-camera casters.
+
+use glam::{Mat4, Vec3};
+
+use super::super::character::WgpuCharacters;
+use super::super::gpu_timing::GpuTimer;
+use super::super::world::{
+    CAMERA_UNIFORM_SIZE, CameraUniform, WorldEncodeInputs, WorldFrame, WorldPipeline,
+    clip_correction,
+};
+use crate::engine::lighting::shadows::{
+    Budget, GUARD, NEAR, Projection, SUN_DEPTH, ShadowCache, sun_frame, sun_tile,
+};
+use crate::engine::render::common::character::CharacterScene;
+use crate::engine::render::common::dynamic_visibility::DynamicVisibility;
+use crate::engine::spatial::{Aabb, DepthRange, Frustum};
+
+#[derive(Clone, Copy, PartialEq)]
+struct Pose {
+    actor: u64,
+    revision: u64,
+    transform: Mat4,
+    opacity: u32,
+    albedo: u64,
+    world: bool,
+    bounds: Aabb,
+}
+
+#[derive(Default)]
+pub struct Casters {
+    dynamic_revision: u64,
+    actor_revision: u64,
+    poses: Vec<Pose>,
+    changes: Vec<Aabb>,
+}
+
+impl Casters {
+    pub fn changes(
+        &mut self,
+        dynamic: &DynamicVisibility,
+        actors: &CharacterScene,
+        uploaded: Option<&WgpuCharacters>,
+    ) -> Option<&[Aabb]> {
+        self.changes.clear();
+        let mut complete = true;
+        if self.dynamic_revision != dynamic.revision() {
+            if let Some(regions) = dynamic.changed_regions_since(self.dynamic_revision) {
+                self.changes.extend_from_slice(regions);
+            } else {
+                complete = false;
+            }
+            self.dynamic_revision = dynamic.revision();
+        }
+        let generation = actors.runtime_generation();
+        let mut count = 0_usize;
+        for (character, bounds) in uploaded
+            .into_iter()
+            .flat_map(|gpu| gpu.posed_characters(actors))
+        {
+            if !character.casts_flashlight_shadow() {
+                continue;
+            }
+            let pose = Pose {
+                actor: character.blood_identity(),
+                revision: character.animator().revision(),
+                transform: character.transform(),
+                opacity: character.opacity().to_bits(),
+                albedo: character.albedo_revision(),
+                world: character.casts_world_shadow(),
+                bounds,
+            };
+            if let Some(previous) = self.poses.get_mut(count) {
+                if *previous != pose || generation != self.actor_revision {
+                    self.changes.extend([previous.bounds, bounds]);
+                    *previous = pose;
+                }
+            } else {
+                self.changes.push(bounds);
+                self.poses.push(pose);
+            }
+            count = count.saturating_add(1);
+        }
+        self.changes
+            .extend(self.poses.drain(count..).map(|entry| entry.bounds));
+        self.actor_revision = generation;
+        complete.then_some(&self.changes)
+    }
+}
+
+/// Metal can fault hundreds of MiB into a fresh array on the first draw.
+/// Recycle only the largest allocations briefly while stepping through presets.
+/// Entries remain charged until claimed again or released behind the queue fence.
+/// Neither the old face records nor their validity are reused.
+struct Spare {
+    budget: Budget,
+    texture: wgpu::Texture,
+    released: std::time::Instant,
+}
+
+#[derive(Default)]
+pub struct Spares(Vec<Spare>);
+
+impl Spares {
+    fn index(&self, budget: Budget) -> Option<usize> {
+        self.0
+            .iter()
+            .position(|item| item.budget.edge == budget.edge && item.budget.sets == budget.sets)
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.0
+            .iter()
+            .map(|s| s.budget.depth_bytes())
+            .fold(0, u64::saturating_add)
+    }
+
+    pub fn lookup(&self, budget: Budget) -> Option<wgpu::Texture> {
+        self.0
+            .get(self.index(budget)?)
+            .map(|item| item.texture.clone())
+    }
+
+    pub fn claim(&mut self, budget: Budget) {
+        if let Some(index) = self.index(budget) {
+            drop(self.0.swap_remove(index));
+        }
+    }
+
+    pub fn retain(&mut self, budget: Budget, depth: &wgpu::TextureView) -> u64 {
+        let bytes = budget.depth_bytes();
+        if bytes < 128 * 1024 * 1024 || self.0.len() >= 2 || self.index(budget).is_some() {
+            return 0;
+        }
+        self.0.push(Spare {
+            budget,
+            texture: depth.texture().clone(),
+            released: std::time::Instant::now(),
+        });
+        bytes
+    }
+
+    pub fn expire(&mut self) {
+        self.0
+            .retain(|s| s.released.elapsed() < std::time::Duration::from_secs(3));
+    }
+}
+
+pub fn depth(device: &wgpu::Device, edge: u32, layers: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("lighting-depth"),
+        size: wgpu::Extent3d {
+            width: edge,
+            height: edge,
+            depth_or_array_layers: layers,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        texture_binding_view_dimension: None,
+        format: super::super::surface::DEPTH_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    })
+}
+
+pub fn depth_array(texture: &wgpu::Texture) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    })
+}
+
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "Finite projection and view operations use glam vectors and matrices."
+)]
+fn view(projection: Projection, face: u32) -> WorldFrame {
+    if let Some(spot) = projection.spot {
+        return super::super::flashlight::flashlight_frame(spot);
+    }
+    let (lens, eye, direction, up) = projection.sun.map_or_else(
+        || {
+            let direction = match face {
+                0 => Vec3::X,
+                1 => Vec3::NEG_X,
+                2 => Vec3::Y,
+                3 => Vec3::NEG_Y,
+                4 => Vec3::Z,
+                _ => Vec3::NEG_Z,
+            };
+            let up = if direction.y == 0.0 { Vec3::Y } else { Vec3::Z };
+            let lens = glam::camera::rh::proj::opengl::perspective(
+                2.0 * GUARD.atan(),
+                1.0,
+                NEAR,
+                projection.reach,
+            );
+            (lens, projection.origin, direction, up)
+        },
+        |incoming| {
+            let (origin, right, vertical) = sun_frame(incoming, projection.origin, projection.edge);
+            let ([x, y], extent) = sun_tile(face, projection.edge);
+            let center = origin + right * x + vertical * y;
+            let lens = glam::camera::rh::proj::opengl::orthographic(
+                -extent, extent, -extent, extent, 0.0, SUN_DEPTH,
+            );
+            (
+                lens,
+                center + incoming * (SUN_DEPTH * 0.5),
+                -incoming,
+                vertical,
+            )
+        },
+    );
+    let matrix = lens * glam::camera::rh::view::look_at_mat4(eye, eye + direction, up);
+    WorldFrame {
+        view_projection: clip_correction() * matrix,
+        frustum: Frustum::from_view_projection(&matrix, DepthRange::NegativeOneToOne),
+        eye,
+        occlusion: crate::engine::render::common::occlusion::OcclusionView::EMPTY,
+        clip_plane: [0.0; 4],
+    }
+}
+
+struct Face {
+    frame: WorldFrame,
+    handheld: bool,
+    layer: u32,
+    edge: u32,
+}
+
+pub struct Atlas {
+    views: Vec<wgpu::TextureView>,
+    cameras: wgpu::Buffer,
+    uniforms: Vec<CameraUniform>,
+    faces: Vec<Face>,
+}
+
+impl Atlas {
+    pub fn new(device: &wgpu::Device, budget: Budget, texture: &wgpu::Texture) -> Self {
+        let views = (0..budget.layers())
+            .map(|base_array_layer| {
+                texture.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let cameras = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("lighting-shadow-cameras"),
+            size: u64::from(budget.layers()).saturating_mul(CAMERA_UNIFORM_SIZE),
+            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self {
+            views,
+            cameras,
+            uniforms: Vec::new(),
+            faces: Vec::new(),
+        }
+    }
+
+    pub fn prepare(&mut self, queue: &wgpu::Queue, cache: &ShadowCache) {
+        self.faces.clear();
+        self.uniforms.clear();
+        for update in &cache.updates {
+            for face in 0..crate::engine::lighting::shadows::FACES {
+                if update.mask & (1 << face) == 0 {
+                    continue;
+                }
+                let frame = view(update.projection, face);
+                self.uniforms
+                    .push(CameraUniform::new(frame.view_projection, frame.eye));
+                self.faces.push(Face {
+                    frame,
+                    layer: update.layer.saturating_add(face),
+                    edge: update.projection.edge,
+                    handheld: update.projection.spot.is_some(),
+                });
+            }
+        }
+        if !self.uniforms.is_empty() {
+            queue.write_buffer(&self.cameras, 0, bytemuck::cast_slice(&self.uniforms));
+        }
+    }
+
+    pub fn encode(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        timer: &GpuTimer,
+        pipeline: &WorldPipeline,
+        inputs: WorldEncodeInputs<'_>,
+    ) -> usize {
+        if self.faces.is_empty() {
+            return 0;
+        }
+        let start = timer.pass_checkpoint();
+        let writes = timer.pass_writes("shadows");
+        let mut draws = 0_usize;
+        for (index, face) in self.faces.iter().enumerate() {
+            let Some(target) = usize::try_from(face.layer)
+                .ok()
+                .and_then(|slot| self.views.get(slot))
+            else {
+                continue;
+            };
+            // Queue writes would replace every pass's camera with the last
+            // face. Copy from the upload batch in command order instead.
+            let offset = u64::try_from(index)
+                .unwrap_or_default()
+                .saturating_mul(CAMERA_UNIFORM_SIZE);
+            pipeline.copy_camera(encoder, &self.cameras, offset);
+            let first = index == 0;
+            let last = index.saturating_add(1) == self.faces.len();
+            let timestamp_writes = writes.as_ref().filter(|_| first || last).map(|pair| {
+                wgpu::RenderPassTimestampWrites {
+                    query_set: pair.query_set,
+                    beginning_of_pass_write_index: pair
+                        .beginning_of_pass_write_index
+                        .filter(|_| first),
+                    end_of_pass_write_index: pair.end_of_pass_write_index.filter(|_| last),
+                }
+            });
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("lighting-shadow"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: target,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            let edge = f32::from(u16::try_from(face.edge).unwrap_or(1));
+            pass.set_viewport(0.0, 0.0, edge, edge, 0.0, 1.0);
+            let totals = pipeline.encode(
+                &mut pass,
+                WorldEncodeInputs {
+                    frame: &face.frame,
+                    handheld: face.handheld,
+                    ..inputs
+                },
+            );
+            draws = draws.saturating_add(totals.draw_calls);
+        }
+        timer.record_pass_draws(start, draws);
+        draws
+    }
+}

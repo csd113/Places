@@ -20,15 +20,12 @@ fn subprocess_result_requires_matching_terminal_event_and_exit_status() -> Resul
         out: output.display().to_string(),
         rebuilt: true,
         reuse_reason: String::new(),
-        variants: vec!["off".into()],
         bytes: 1,
         millis: 1.0,
         warnings: Vec::new(),
         fingerprint: "fresh".into(),
-        variant_stats: Vec::new(),
         phases: Vec::new(),
         cache_decisions: Vec::new(),
-        project_full_lighting: Vec::new(),
     };
     let mut bytes = serde_json::to_vec(&Event::Started {
         protocol: PROTOCOL,
@@ -154,46 +151,6 @@ fn play_profile_is_stable_per_project_package_and_selected_level() {
         super::play_state_root(cache, first, "other"),
         "different selected levels need separate profiles"
     );
-}
-
-#[test]
-fn location_feedback_does_not_imply_success() -> Result<(), String> {
-    use crate::engine::lighting::transport::rtx_bake::{CoverageFailure, MissingSample};
-    use crate::map_compiler::events::{LOCATION_PREFIX, Locations};
-    let sample = MissingSample {
-        index: 0,
-        first: 0,
-        end: 256,
-        batch: 0,
-        position: [0.0, 1.5, 3.0],
-        triangle: None,
-        room: Some(0),
-        surface: None,
-        pass: "base probe".into(),
-    };
-    let coverage = CoverageFailure {
-        samples: vec![sample],
-        bounds: None,
-    };
-    let locations = Locations {
-        level: "entry".into(),
-        level_hash: "a".repeat(64),
-        coverage,
-    };
-    let encoded = serde_json::to_string(&locations).map_err(|e| e.to_string())?;
-    let stream = format!("{LOCATION_PREFIX}{encoded}\n");
-    let state = Mutex::new(Capture::default());
-    read_stream(stream.as_bytes(), false, &state);
-    let capture = state.into_inner().map_err(|e| e.to_string())?;
-    assert_eq!(
-        capture
-            .locations
-            .as_ref()
-            .map(|data| data.coverage.samples.len()),
-        Some(1)
-    );
-    assert!(capture.terminal.is_none());
-    Ok(())
 }
 
 #[test]

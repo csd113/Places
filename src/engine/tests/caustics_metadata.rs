@@ -1,13 +1,13 @@
-//! These CPU-only regressions protect explicit source eligibility and compiled
-//! metadata preservation, plus bounded per-water controls. Tiny source-only
-//! fixtures load no assets, solve no transport and allocate no GPU resources.
+//! Live source eligibility and bounded water controls.
 
 use crate::engine::level::{CausticsDef, GlobalIlluminatorDef, LevelDef, LightDef};
-use crate::engine::lighting::LevelLighting;
-use crate::engine::package::lighting::{read_lighting, write_lighting};
+use crate::engine::lighting::{
+    FixturePlacement,
+    sources::{Emitter, LightId, Sources},
+};
 
 #[test]
-fn caustic_source_eligibility_survives_compiled_lighting() -> Result<(), String> {
+fn caustic_source_eligibility_survives_semantic_roundtrip() -> Result<(), String> {
     let level = LevelDef::from_json(
         r#"{"schema": "places-level", "format_version":1,"id":"caustics_metadata","name":"Caustics metadata",
         "spawn":{"x":0,"z":0},"ceiling_lights":[
@@ -64,95 +64,40 @@ fn caustic_source_eligibility_survives_compiled_lighting() -> Result<(), String>
         "moon opt-in must produce a validation error"
     );
 
-    let original = LevelLighting::bake(&level);
-    let dark_source = original
-        .fixture_light_index(5)
-        .ok_or("missing initially dark source")?;
-    assert!(
-        original.runtime_caustic_local_factor(dark_source, [5.0, 0.0, 0.0]) > 0.0,
-        "the prepared basis must survive initially disabled, zero and black source states"
-    );
-    let decoded = read_lighting(&write_lighting(&original)?)?;
-    assert_eq!(
-        original.lights().len(),
-        decoded.lights().len(),
-        "compilation preserves every local source"
-    );
-    assert!(
-        original
-            .lights()
+    let serialized = serde_json::to_string(&level).map_err(|error| error.to_string())?;
+    let decoded = LevelDef::from_json(&serialized).map_err(|error| error.to_string())?;
+    let scene = Sources::resolve(&decoded, &FixturePlacement::new(&decoded));
+    for (index, eligible) in expected.into_iter().enumerate() {
+        let source = scene
+            .lights
             .iter()
-            .zip(decoded.lights())
-            .all(|(before, after)| before.source == after.source),
-        "compiled local metadata includes source eligibility"
-    );
+            .find_map(|light| match (light.id, light.emitter) {
+                (
+                    LightId::Fixture {
+                        index: id,
+                        aperture: _,
+                    },
+                    Emitter::Local(local),
+                ) if id == index => Some(local.source),
+                _ => None,
+            })
+            .ok_or("missing fixture")?;
+        assert_eq!(source.caustics, eligible);
+        if index == 5 {
+            assert!(!source.enabled, "dark sources retain their initial power");
+        }
+    }
     assert_eq!(
-        original.global_lights(),
-        decoded.global_lights(),
-        "compiled global metadata includes source eligibility"
-    );
-    assert_eq!(
-        decoded
-            .global_lights()
+        scene
+            .lights
             .iter()
-            .map(|light| light.caustics)
+            .filter_map(|light| match light.emitter {
+                Emitter::Global(global) => Some(global.caustics),
+                Emitter::Local(_) | Emitter::Attachment(_) | Emitter::Spot(_) => None,
+            })
             .collect::<Vec<_>>(),
         [true, false, false, true],
         "sun defaults on, moon and directional default off, directional opt-in persists"
-    );
-    Ok(())
-}
-
-#[test]
-fn legacy_source_flags_hydrate_from_stable_fixture_and_prop_identities() -> Result<(), String> {
-    // Reproduce the all-false source flags produced by legacy PLLT readers in
-    // a tiny field, without coupling the regression to a shipped package.
-    let level = LevelDef::from_json(
-        r#"{"schema": "places-level", "format_version":1,"id":"caustics_legacy","name":"Legacy metadata",
-        "spawn":{"x":0,"z":0},"ceiling_lights":[
-            {"fixture":"core:pool_light_wall","x":0,"z":0,"mount":"wall","y":1},
-            {"fixture":"core:pool_light_round","x":1,"z":0,"caustics":false},
-            {"fixture":"core:fluorescent_panel_01","x":2,"z":0}
-        ],"props":[{"model":"metadata:source_owner","occludes":false,"lights":[{}, {"caustics":true,"enabled":false}]}]}"#,
-    )
-    .map_err(|error| error.to_string())?;
-    let mut legacy_definition = level.clone();
-    for fixture in &mut legacy_definition.ceiling_lights {
-        fixture.caustics = Some(false);
-    }
-    for prop in &mut legacy_definition.props {
-        for light in &mut prop.lights {
-            light.caustics = Some(false);
-        }
-    }
-    let mut legacy = LevelLighting::bake(&legacy_definition);
-    assert!(
-        legacy.lights().iter().all(|light| !light.source.caustics),
-        "legacy readers initialize every local source as ineligible"
-    );
-    let previous_enabled = legacy
-        .lights()
-        .iter()
-        .map(|light| light.source.enabled)
-        .collect::<Vec<_>>();
-    legacy.resolve_caustics_eligibility(&level);
-    assert_eq!(
-        legacy
-            .lights()
-            .iter()
-            .map(|light| light.source.caustics)
-            .collect::<Vec<_>>(),
-        [true, true, false, false, false, true],
-        "both wall apertures hydrate, pool opt-out and fluorescent stay off, prop source order preserves explicit opt-in"
-    );
-    assert_eq!(
-        legacy
-            .lights()
-            .iter()
-            .map(|light| light.source.enabled)
-            .collect::<Vec<_>>(),
-        previous_enabled,
-        "hydration changes no current source enabled state"
     );
     Ok(())
 }

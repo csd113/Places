@@ -149,8 +149,8 @@ fn electrical_panel_basic_wall_mount_and_full_circuit_roundtrip() -> Result<(), 
     let before_wire = doc.raw().clone();
     doc.assign_circuit(&(0..lights.len()).collect::<Vec<_>>(), 0)?;
     assert!(
-        doc.level().requires_full_lighting,
-        "a master circuit needs Full"
+        doc.raw().get("requires_full_lighting").is_none(),
+        "wiring a new circuit must not introduce a legacy package restriction"
     );
     let cabinet = doc.level().props.first().ok_or("missing cabinet")?;
     let group = cabinet.light_switch.as_deref().ok_or("missing circuit")?;

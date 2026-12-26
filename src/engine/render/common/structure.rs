@@ -9,7 +9,6 @@ use super::{
 };
 use crate::engine::{
     level::{MIN_STRUCTURE_M, PhysicalPatch, WalkableFloor},
-    lighting::lightmap::PatchKind,
     spatial::SpatialBuckets,
 };
 use glam::Vec3;
@@ -348,7 +347,7 @@ fn face(
             vertical: normal[1].abs() < 0.5,
             up: false,
             key,
-            kind: PatchKind::Skirt,
+            kind: super::contact::PatchKind::Skirt,
         },
     );
 }

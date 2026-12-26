@@ -1739,7 +1739,7 @@ fn validate_action(
             target.as_deref(),
             implicit,
             index,
-            "a switchable light with `switchable: true`; a non-switchable light is baked once and cannot change",
+            "a light with `switchable: true`",
             |facts| facts.light_capable() && facts.light_switchable,
         )?,
         ActionDef::PlayAnimation {
@@ -1831,7 +1831,7 @@ fn validate_action(
                 implicit,
                 index,
                 "a runtime instance of a spawn template with a `material` component (a \
-                 baked static prop's material is prepared geometry and cannot change)",
+                 fixed prop's material is prepared geometry and cannot change)",
                 |facts| facts.is_spawn_template && facts.has_material,
             )?;
             check_action_variant(
@@ -1868,7 +1868,7 @@ fn validate_action(
                 target.as_deref(),
                 implicit,
                 index,
-                "a runtime instance of a spawn template (a baked static prop and a door \
+                "a runtime instance of a spawn template (a fixed prop and a door \
                  cannot move; drive a door with `open`/`close`/`toggle`)",
                 |facts| facts.is_spawn_template,
             )?;

@@ -16,6 +16,8 @@ pub use runtime_collision::{
 };
 pub(crate) use runtime_collision::{MeshClearance, PhysicalPatch};
 pub(crate) mod structure;
+mod tessellation;
+pub(in crate::engine) use tessellation::{surface_cells, wall_segments};
 mod water_motion;
 pub(crate) mod zombie_horde;
 pub use water_motion::WaterMotionDef;
@@ -111,16 +113,8 @@ pub enum CeilingProfileDef {
         /// Ridge height above the eave, in metres. Must be finite and positive.
         ridge_rise: f32,
     },
-    /// No ceiling surface: an open-air room.
-    ///
-    /// Floors, walls, architecture, props and lights are emitted exactly like a
-    /// flat room — `height` stays the open volume's eave height, so walls and
-    /// fixtures resolve against it — but no ceiling batch is generated, which
-    /// is what lets a level's `sky` show above an exterior. The baked lighting
-    /// treats the room as a flat-ceiling volume for its fill and fixture
-    /// geometry; the only environment term a sky adds to the solve is its
-    /// explicit `ambient`. A ceiling-less room is an authoring choice per room:
-    /// every room without it keeps its ceiling exactly as before.
+    /// Open-air room. Walls and fixtures use the eave height. No ceiling
+    /// triangles block the sky or directional illumination.
     Open,
 }
 
@@ -172,7 +166,7 @@ impl CeilingProfileDef {
 ///
 /// This is the single implementation of ceiling-profile maths: floors, walls,
 /// fixtures and decals all resolve their ceiling through it, so a profile can
-/// never drift between the mesh, the bake and collision. Malformed input
+/// never drift between the mesh, lighting and collision. Malformed input
 /// degrades to the eave plane instead of producing NaN.
 #[must_use]
 pub fn ceiling_y_for_volume(
@@ -888,11 +882,8 @@ pub enum ActionDef {
         #[serde(default)]
         target: Option<String>,
     },
-    /// Set a light's illumination state explicitly.
-    ///
-    /// The fixture's switch state is the engine's one supported runtime light
-    /// control: the renderer selects the prepared switchable lightmap layers
-    /// for it. There is no per-switch shader branch and no runtime rebake.
+    /// Set the requested switch state. The circuit controller propagates
+    /// the effective state to the fixture face and environmental lighting.
     SetLight {
         /// Light fixture or prop light entity id; omitted means the actor.
         #[serde(default)]
@@ -983,8 +974,7 @@ pub enum ActionDef {
     /// The only per-object runtime material property this renderer supports is
     /// the dynamic object's emission profile, so a material variant selects an
     /// emitted-light response (a screen that turns off, a sign that lights up).
-    /// Swapping the surface material of baked static geometry is not
-    /// expressible at runtime and is rejected at compile time.
+    /// Only runtime material slots can change after scene installation.
     ChangeMaterial {
         /// Entity id; omitted means the acting entity.
         #[serde(default)]
@@ -1740,11 +1730,7 @@ pub enum ComponentDef {
         /// Initial illumination state; defaults to on.
         #[serde(default = "default_true")]
         enabled: bool,
-        /// Whether an action may switch it.
-        ///
-        /// Fixed placed props and fixtures can select prepared contribution
-        /// layers. Controlled props retain their authored state in Static;
-        /// Full follows actions without a runtime rebake.
+        /// Whether a gameplay action can switch this light.
         #[serde(default)]
         switchable: bool,
         /// Emission scale of the visible face; defaults to `1.0`.
@@ -2847,9 +2833,8 @@ impl Default for DoorDef {
 
 /// One localized ambient effect emitter.
 ///
-/// Effects are presentation-only: they never collide, never occlude and are
-/// not part of the lighting bake. The only current kind is `steam`, a bounded
-/// plume of drifting translucent billboards.
+/// Steam uses a bounded plume of translucent billboards for presentation.
+/// It has no collision and casts no shadow.
 ///
 /// ```json
 /// { "kind": "steam", "x": 4.0, "y": 0.0, "z": 2.0,
@@ -2934,56 +2919,17 @@ pub const MAX_LEVEL_EFFECTS: usize = 64;
 /// invisible depth to be a stable collider.
 pub const OPENING_GLASS_THICKNESS_M: f32 = 0.06;
 
-/// First material index a private fixture luminous face uses.
-///
-/// A fixture face normally binds its family's shared sheet material, because
-/// every fixture of one family draws identically. A switchable or animated
-/// fixture needs its own response, so it gets a material identity in a slot
-/// after the family sheets; see [`fixture_face_material_index`].
-///
-/// Preserves the four legacy shared family slots; newer families have private
-/// faces. 32 bits wide like every other material/sheet slot; the
-/// highest slot a level can reach is this base plus the level's last fixture
-/// index, which stays far inside [`MAX_LEVEL_MATERIALS`].
-pub const FIXTURE_SWITCHABLE_MATERIAL_BASE: u32 = 4;
-
 /// Ordinary non-emissive material on a fluorescent panel's metal troffer.
 /// The luminous diffuser keeps its separate fitted fixture-sheet slot.
 pub const FLUORESCENT_PANEL_HOUSING_MATERIAL: &str = "core:fluorescent_panel_housing";
 
-/// Material index of one ceiling fixture's luminous face.
+/// A fixture face is addressed by its authored ordinal in the level, just
+/// like a model diffuser and its circuit controller.
 ///
-/// `fixture_index` is the fixture's position in `ceiling_lights`. A private
-/// face gets the stable slot `FIXTURE_SWITCHABLE_MATERIAL_BASE + fixture_index`,
-/// so its switch state or authored animation never touches another asset's
-/// face. Other fixtures use their family's shared sheet. The fixture-sheet
-/// table the renderer uploads is padded to cover every index this returns.
+/// Two lights can share a texture without coupling their colour or emission.
 #[must_use]
-pub fn fixture_face_material_index(
-    fixture_index: usize,
-    private_face: bool,
-    kind: crate::engine::lighting::FixtureKind,
-) -> u32 {
-    if private_face || kind == crate::engine::lighting::FixtureKind::BlacklightTube {
-        FIXTURE_SWITCHABLE_MATERIAL_BASE
-            .saturating_add(u32::try_from(fixture_index).unwrap_or(u32::MAX))
-    } else {
-        u32::try_from(kind.index()).unwrap_or(0)
-    }
-}
-
-/// Whether a fixture needs a face identity independent of its family sheet.
-///
-/// Authored emission curves name the fixture asset, so every matching placement
-/// gets a private face while other assets of the same family remain unchanged.
-#[must_use]
-pub fn fixture_face_uses_private_material(level: &LevelDef, light: &LightFixtureDef) -> bool {
-    light.switchable
-        || crate::engine::lighting::fixture_profile(&light.fixture).uses_private_face()
-        || level
-            .animated_emissions
-            .iter()
-            .any(|animation| animation.material.trim() == light.fixture.trim())
+pub fn fixture_face_material_index(fixture_index: usize) -> u32 {
+    u32::try_from(fixture_index).unwrap_or(u32::MAX)
 }
 
 /// Hard cap on the doors one level may declare.
@@ -4270,10 +4216,8 @@ impl WallOpeningDef {
 
 /// One solid axis-aligned architectural box, in world coordinates.
 ///
-/// The shared shape behind the pieces that physically exist (half walls,
-/// columns, archway piers and headers, guardrails): collision turns them into
-/// [`WallAabb`]s and the lighting bake turns them into blockers, so a piece
-/// that is drawn is also solid and also occludes.
+/// Half walls, columns, archway piers, headers and guardrails use these
+/// bounds for collision. Their emitted geometry provides light visibility.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ArchitectureBox {
     pub min: [f32; 3],
@@ -4341,7 +4285,7 @@ pub const THRESHOLD_DEFAULT_THICKNESS_M: f32 = 0.06;
 ///
 /// The footprint is placed by its **minimum corner** exactly like a wall, and
 /// `height` is authored (a half wall without a height has no meaning). The
-/// piece is a real solid: it blocks the player, occludes baked light and draws
+/// piece is a real solid. It blocks the player, casts shadows and draws
 /// a capped top, which is what makes it usable as a partition, a kitchen
 /// division, a stair-landing parapet or a planter edge. It is deliberately
 /// theme-independent: give it a Home wallpaper, an office panel or an
@@ -4579,10 +4523,7 @@ impl ColumnDef {
 // Round architecture: arc walls and circular pillars
 // ---------------------------------------------------------------------------
 
-/// Default tessellation of a full 360° round primitive, in segments.
-///
-/// Deliberately matching the fixed archway vocabulary: low-poly, smooth
-/// enough to read as a curve and cheap enough for the baked lightmap.
+/// Default segment count for a full circle.
 pub const ROUND_SEGMENTS_DEFAULT: u32 = 24;
 /// Fewest segments a round primitive may declare.
 pub const ROUND_SEGMENTS_MIN: u32 = 3;
@@ -4686,11 +4627,8 @@ pub fn round_segments_for(sweep_degrees: f32, authored: Option<u32>) -> u32 {
 /// two radial ends each take their own optional override, all falling back to
 /// `material`.
 ///
-/// Geometry, collision and the lightmap occluders are generated from the same
-/// interpretation: the renderer draws the resolved segments and the collision
-/// uses the same segment boxes, so a curved wall is exactly as solid as it
-/// looks and never a rectangle around its bounding circle. See
-/// [`ArcWallDef::collision_boxes`].
+/// The resolved segments form the visible and shadow geometry. Collision
+/// uses the matching segment boxes from [`ArcWallDef::collision_boxes`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArcWallDef {
     /// Saved trim attachment; omitted leaves the primitive undecorated.
@@ -4940,15 +4878,8 @@ impl ArcWallDef {
     }
 }
 
-/// A data-authored circular pillar: a solid round post.
-///
-/// Placed by its centre `(x, z)` with a solid radius. `height` is authored or
-/// follows the local clear ceiling, exactly like a square `columns[]` entry,
-/// and the body, cap and any visible bottom take ordinary material ids. The
-/// rendered polygon is the same one collision and the lightmap occluders use:
-/// [`PillarDef::collision_boxes`] decomposes it into a ring of per-segment
-/// radial-band boxes, so the piece never collides as one oversized square
-/// around its bounding circle and a baked shadow around it stays round.
+/// A solid circular pillar with a polygonal silhouette. The same segment
+/// count governs the rendered wall, shadow silhouette and collision boxes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PillarDef {
     /// Saved trim attachment; omitted leaves the primitive undecorated.
@@ -5035,18 +4966,7 @@ impl PillarDef {
         }
     }
 
-    /// The pillar's solid as one collision box per rendered segment sub-step
-    /// per concentric radial band.
-    ///
-    /// The bands tile the disc, so their union covers the drawn polygon
-    /// (including the centre, which supports a player standing on the cap) and
-    /// no box ever spans a full-width row of the plan. Each rendered segment
-    /// is split until its sub-steps are no wider than
-    /// [`PILLAR_COLLISION_MAX_SPAN_DEGREES`], which keeps every diagonal box
-    /// corner within a fraction of a percent of the radius — so the collision
-    /// and occluder silhouette reads round instead of square, and a baked
-    /// shadow around the pillar stays round too. The same decomposition is what
-    /// [`LevelDef::architecture_solids`] hands the lighting bake.
+    /// Conservative collision boxes for the rendered pillar segments.
     #[must_use]
     pub fn collision_boxes(&self, surfaces: &LevelSurfaces<'_>) -> Vec<ArchitectureBox> {
         let points = self.polygon_points();
@@ -6420,15 +6340,9 @@ pub enum FixtureAlign {
     None,
 }
 
-/// Ceiling light fixture placement.
-///
-/// `brightness` is the optional fixture intensity/power. Omitted means `1.0`.
-///
-/// `color` is the optional emitted light colour as an `[r, g, b]` array of
-/// `0.0..=1.0` fractions. It drives the coloured illumination the bake applies
-/// to surrounding geometry and tints the fixture's fitted luminous face.
-/// An omitted colour uses the fixture's preset, or [`DEFAULT_LIGHT_COLOR`] for
-/// fixtures without a preset.
+/// Ceiling or wall light fixture. Brightness controls emitted power.
+/// The optional linear RGB colour tints illumination and the diffuser.
+/// The housing uses its own material.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LightFixtureDef {
     /// Stable per-instance id, distinct from the shared `fixture` catalog id.
@@ -6445,10 +6359,7 @@ pub struct LightFixtureDef {
     pub rotation_degrees: f32,
     #[serde(default)]
     pub brightness: Option<f32>,
-    /// Emitted light colour; omitted uses the selected fixture's default.
-    ///
-    /// The colour tints baked illumination and the fitted luminous face.
-    /// The sheet keeps its artwork and housing retains its own material.
+    /// Optional linear colour override for this fixture.
     #[serde(default)]
     pub color: Option<LightColor>,
     /// Horizontal alignment applied at load; omitted means
@@ -6475,14 +6386,8 @@ pub struct LightFixtureDef {
     /// Falloff curve; omitted means `smooth` (the historical pool curve).
     #[serde(default)]
     pub falloff: Option<crate::engine::lighting::LightFalloff>,
-    /// Whether the fixture casts environmental light. Defaults to `true`.
-    ///
-    /// `false` makes the fixture a *luminous object only*: its visible face
-    /// still glows at its source-coloured emission brightness, while the bake
-    /// skips it
-    /// entirely. This is the authored half of the separation between material
-    /// emission and environmental illumination — a sign, a screen or a
-    /// decorative tube that reads bright while lighting nothing.
+    /// Whether the fixture emits environmental light. A decorative
+    /// diffuser can remain visibly emissive with this flag off.
     #[serde(default = "default_enabled")]
     pub enabled: bool,
     /// Pool round/wall fixtures focus light by default; `false` opts out.
@@ -6501,22 +6406,17 @@ pub struct LightFixtureDef {
     pub emission: Option<f32>,
     /// Whether a map action can switch this fixture on and off at runtime.
     ///
-    /// A switchable fixture is excluded from its room's baked *baseline*
-    /// illumination and contributes only its local pool; toggling it then
-    /// re-fills exactly the affected lightmap charts, and its visible face
-    /// turns off with it. A fixture that is not switchable is baked once and
-    /// never changes — the default, and the cheapest.
+    /// The circuit controls emitted radiance and the visible fixture together.
+    /// Disabled light sources can still have a separately authored glow.
     #[serde(default)]
     pub switchable: bool,
     /// Optional circuit shared by fixtures that always switch together.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switch_group: Option<String>,
-    /// Prepare an exact alternate vertex-lit off state for this circuit.
+    /// Compatibility metadata retained for lossless source round trips.
     #[serde(default)]
     pub static_switch: StaticSwitchMode,
-    /// Hold the authored baked face/light state when prepared switchable
-    /// illumination is unavailable (Static). Full still follows actions.
-    /// Omitted preserves the existing face-only Static switching behavior.
+    /// Legacy presentation preference. All live quality levels follow the circuit.
     #[serde(default)]
     pub hold_in_static: bool,
     /// Ultraviolet excitation, separate from visible RGB and face emission.
@@ -6527,7 +6427,7 @@ pub struct LightFixtureDef {
     pub bindings: Vec<EventBindingDef>,
 }
 
-/// Exact Static switching is opt-in and limited to one physical circuit.
+/// Source-compatible circuit metadata. Runtime switching always follows gameplay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum StaticSwitchMode {
@@ -6551,7 +6451,7 @@ impl LightFixtureDef {
 
     /// Actual retained source count, including disabled fixture apertures.
     #[must_use]
-    pub fn baked_source_count(&self) -> usize {
+    pub fn source_count(&self) -> usize {
         if crate::engine::lighting::fixture_profile(&self.fixture)
             .paired_emitter_offset_y()
             .is_some()
@@ -6568,10 +6468,7 @@ impl LightFixtureDef {
     /// * negative -> `0.0` (no output) rather than invalid negative lighting;
     /// * non-finite -> the finite [`MAX_LIGHT_INTENSITY`] or `0.0`.
     ///
-    /// The value is therefore always finite and never negative; baking clamps it
-    /// to [`crate::engine::lighting::MAX_LIGHT_INTENSITY`] as well. It drives both the
-    /// fixture's visible emission and, unless [`Self::enabled`] is false, the
-    /// light it casts.
+    /// Environmental output is independent of the visible diffuser.
     #[must_use]
     pub fn intensity(&self) -> f32 {
         self.brightness
@@ -6599,8 +6496,16 @@ impl LightFixtureDef {
         )
     }
 
-    /// Emitted light colour, sanitised for baking.
-    ///
+    /// Visible diffuser radiance before power and animation controls.
+    #[must_use]
+    pub fn face_radiance(&self) -> [f32; 3] {
+        let strength = self.emission_intensity();
+        self.emitted_color()
+            .to_array()
+            .map(|channel| channel * strength)
+    }
+
+    /// Emitted light colour, sanitised for rendering.
     /// Omitted uses the selected fixture's default; authored channels are clamped
     /// into `[0, 1]` and non-finite channels emit nothing (see
     /// [`LightColor::sanitized`]). This is the single source of truth for the
@@ -6779,7 +6684,7 @@ impl LightDef {
             .map_or(1.0, crate::engine::lighting::sanitize_intensity)
     }
 
-    /// Emitted colour, sanitised for baking.
+    /// Finite, bounded source colour.
     #[must_use]
     pub fn emitted_color(&self) -> LightColor {
         self.color.unwrap_or(DEFAULT_LIGHT_COLOR).sanitized()
@@ -6835,12 +6740,11 @@ const fn default_enabled() -> bool {
     true
 }
 
-/// Largest authored source set on one fixed prop. All sources are baked;
-/// the independent selected-direct and switched-source budgets remain eight.
+/// Largest authored light array on one prop.
 pub const MAX_PROP_LIGHTS: usize = 16;
 
-/// Existing compiled local-source ceiling, shared by source validation and PLT1.
-/// Disabled sources count because they retain stable compiled identities.
+/// Authored local-source ceiling including disabled sources. Scene admission
+/// also checks GPU storage, cluster dimensions and transfer requirements.
 pub const MAX_LEVEL_LIGHT_SOURCES: u64 = 1_000_000;
 
 /// Fallback prop box extents [width, height, depth] in metres, used whenever
@@ -6859,7 +6763,7 @@ const fn default_prop_scale() -> f32 {
     1.0
 }
 
-/// A prop participates in baked light occlusion unless it opts out.
+/// A prop occludes scene lighting unless it opts out.
 const fn default_prop_occludes() -> bool {
     true
 }
@@ -6931,8 +6835,7 @@ pub struct PropDef {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub emission_overrides: std::collections::BTreeMap<u16, PropEmissionDef>,
     /// Optional named circuit shared with other fixed light owners. Members
-    /// switch atomically and share one prepared contribution group; all must
-    /// have matching authored enabled and Static-hold states.
+    /// switch together and have matching authored enabled states.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switch_group: Option<String>,
     /// Interaction toggles power for this existing fixture circuit. Flicker
@@ -6967,14 +6870,8 @@ pub struct PropDef {
     /// even if the catalog declares a developer-spawned item profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub physics: Option<crate::engine::physics::config::PhysicsDef>,
-    /// Whether this placement contributes its model's silhouette to the baked
-    /// lighting as an occluder. Defaults to true, the historical behaviour.
-    ///
-    /// Decorative scenery made of alpha-cutout cards (grass tufts, a tree's
-    /// leaf canopy) sets this false: the bake derives coarse solid boxes from
-    /// triangles and would otherwise turn thousands of blade cards into solid
-    /// shadow volumes. Collision is unaffected — that is `solid` plus level
-    /// `size` — and the renderer's drawn geometry is unaffected too.
+    /// Include this placement in shadow and light visibility tests. Disabling
+    /// occlusion leaves its renderable surfaces and collision unchanged.
     #[serde(default = "default_prop_occludes")]
     pub occludes: bool,
     /// Typed components this instance carries — `interactable`, `animation`,
@@ -7180,7 +7077,7 @@ impl PropDef {
         })
     }
 
-    /// Shared placement transform for rendering, baked occlusion and tooling.
+    /// Shared placement transform for rendering, occlusion and tooling.
     #[must_use]
     #[expect(
         clippy::arithmetic_side_effects,
@@ -7377,6 +7274,8 @@ pub struct GlobalIlluminatorDef {
     #[serde(default = "default_true")]
     pub cast_shadows: bool,
     #[serde(default = "default_true")]
+    /// Original source field for inclusion in scene lighting. The file key
+    /// stays stable across authored projects and source-bearing exports.
     pub bake: bool,
     /// Full angular diameter of the source, degrees (0 = hard shadow).
     #[serde(default = "default_global_angular_size")]
@@ -7429,7 +7328,7 @@ impl GlobalIlluminatorDef {
             visual.validate()?;
             if self.kind == GlobalIlluminatorKind::Directional || !self.bake {
                 return Err(format!(
-                    "global illuminator `{}` visual requires kind sun/moon and bake enabled",
+                    "global illuminator `{}` visual requires kind sun/moon and scene lighting enabled (`bake` in source)",
                     self.id
                 ));
             }
@@ -7461,16 +7360,8 @@ impl GlobalIlluminatorDef {
     }
 }
 
-/// A level's optional night-sky background.
-///
-/// `texture` names a catalog `texture` asset whose PNG is an equirectangular
-/// 2:1 sheet (U wraps around the horizon, V runs pole to pole). `brightness`
-/// scales the sheet at draw time and nothing else: a starry sheet at
-/// `brightness` 1.0 is the authored artwork, not an exposure. `ambient` is the
-/// one term that can reach baked lighting: it is the radiance an escaping ray
-/// sees in the prepared (lightmap) solve, so the night sky can add a faint
-/// directional-free fill to an exterior without any fixture. Both are
-/// independent of each other and of the level's real lights.
+/// An optional equirectangular sky. Brightness scales the visible sheet.
+/// Escaping diffuse rays receive the separately authored ambient radiance.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkyDef {
     /// Catalog texture id of the equirectangular sheet.
@@ -7616,11 +7507,7 @@ impl GroundFogDef {
 // Void walls
 // ---------------------------------------------------------------------------
 
-/// Hard ceiling on the number of void walls a level may declare.
-///
-/// Each box is six quads (twelve for `faces: "both"`) and at most one occluder
-/// box, so this bounds the emitted geometry and the bake's extra blockers
-/// without a new data structure.
+/// Hard ceiling on authored void-wall boxes.
 pub const MAX_VOID_WALLS: usize = 256;
 
 /// Longest void wall id the loader accepts, in characters.
@@ -7720,8 +7607,7 @@ pub struct VoidWallDef {
     /// box. Defaults to true.
     #[serde(default = "default_true", skip_serializing_if = "bool_is_true")]
     pub solid: bool,
-    /// Whether the authored box joins the baked-light occluder set exactly
-    /// like a solid prop's occluder boxes. Defaults to true.
+    /// Whether the box acts as a lighting occluder. Defaults to true.
     #[serde(default = "default_true", skip_serializing_if = "bool_is_true")]
     pub occludes: bool,
 }
@@ -7977,9 +7863,7 @@ pub struct LevelDef {
     pub saving: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub acoustic_materials: crate::engine::audio::acoustics::AcousticMaterials,
-    /// The authored gameplay needs Full prepared illumination (for example,
-    /// independent mixed fixed-prop circuits). Loading refuses lesser modes;
-    /// omission preserves the established lighting selection for old packages.
+    /// Legacy request for full switch behaviour. Every runtime quality supports it.
     #[serde(default, skip_serializing_if = "bool_is_false")]
     pub requires_full_lighting: bool,
     /// Presentation only. Console override lasts until the next map load.
@@ -8014,11 +7898,7 @@ pub struct LevelDef {
     /// lighting, resolution or performance preferences.
     #[serde(default, skip_serializing_if = "PresentationLocks::is_unlocked")]
     pub presentation: PresentationLocks,
-    /// Optional night-sky background. Omitted keeps the historical behaviour:
-    /// no background object, and the surface clear colour wherever geometry
-    /// does not cover a pixel. The sky never illuminates anything by itself —
-    /// its optional `ambient` term is the only path from the sheet to baked
-    /// light, and it is a separate, explicit authoring choice.
+    /// Optional visible sky with independent indirect radiance.
     #[serde(default)]
     pub sky: Option<SkyDef>,
     /// Fixed authored display presentation and global atmosphere.
@@ -8107,7 +7987,7 @@ pub struct LevelDef {
     /// Local surface decals (signs, floor markings, warnings).
     #[serde(default)]
     pub decals: Vec<DecalDef>,
-    /// Every placed light fixture, in bake order.
+    /// Every placed fixture in stable source order.
     ///
     /// The key holds every fixture, including wall-mounted ones, which author
     /// `"mount": "wall"` plus a world-space `y`. A fixture is visible geometry
@@ -8151,12 +8031,8 @@ pub struct LevelDef {
     /// id.
     #[serde(default)]
     pub routes: Vec<EntityRouteDef>,
-    /// Surfaces whose *emission* moves over time: a breathing illuminated sign,
-    /// a failing tube. Empty on every level that does not ask for one.
-    ///
-    /// The animation scales the additive emissive term only. The baked
-    /// illumination is static by design, so a flickering panel keeps lighting
-    /// the room exactly as it was baked.
+    /// Material glow animations. This presentation channel is independent
+    /// of circuit and fixture power. Use light actions for electrical changes.
     #[serde(default)]
     pub animated_emissions: Vec<AnimatedEmissionDef>,
     /// One intent annotation for the map geometry checker.
@@ -8325,12 +8201,7 @@ pub const MAX_LEVEL_ROOMS: u64 = 8_000;
 /// validates 60 000 walls while `zoo_audit` pins the indexed query equal to
 /// the linear scan.
 pub const MAX_LEVEL_WALLS: u64 = 60_000;
-/// Hard ceiling on the number of ceiling light fixtures a level may define.
-///
-/// Raised to 50 000 from 20 000. Fixtures are opaque static geometry plus one
-/// baked-light record each; the lightmap atlas bounds what can actually be
-/// baked, and a level past that budget falls back to vertex lighting by name
-/// rather than silently dropping fixtures.
+/// Maximum authored fixture count, checked before resolving apertures.
 pub const MAX_LEVEL_CEILING_LIGHTS: u64 = 50_000;
 /// Hard ceiling on the number of placed props a level may define.
 ///
@@ -8405,8 +8276,7 @@ pub const MAX_LEVEL_GUARDRAILS: u64 = 8_000;
 pub const MAX_LEVEL_THRESHOLDS: u64 = 4_000;
 /// Hard ceiling on the number of baseboard runs a level may define.
 pub const MAX_LEVEL_BASEBOARDS: u64 = 8_000;
-/// Upper bound on the quads a ramp emits beyond its top-surface cells: two
-/// side skirts, two end faces and their lightmap tiling.
+/// Bound on extra ramp faces beyond the top surface grid.
 pub const MAX_RAMP_EXTRA_QUADS: u64 = 12;
 /// Upper bound on the quads a staircase emits beyond its treads and risers.
 pub const MAX_STAIR_EXTRA_QUADS: u64 = 8;
@@ -8463,20 +8333,8 @@ pub const MAX_LEVEL_VERTICES: u64 = 24_000_000;
 /// the renderer binds, so the validator and the draw path agree by
 /// construction.
 pub const MAX_LEVEL_MATERIALS: u64 = 131_072;
-/// Hard ceiling on the distinct decoded RGBA texture bytes one level's
-/// resolved material table may hold.
-///
-/// Total map *capacity* is what a package may declare — the counts above bound
-/// authored data. This constant is the simultaneous GPU-residency guard for
-/// the texture half of that data: the renderer uploads the shared
-/// [`crate::engine::materials::MaterialTable`] texture set at once, and one level
-/// declaring more than 1 GiB of decoded images (1 073 741 824 bytes: 256
-/// images at the 1024×1024 hard edge, or tens of thousands of ordinary
-/// sheets) is refused by name by
-/// [`crate::engine::materials::check_texture_budget`] before any upload. The other
-/// resident budgets are separate and unchanged: the lightmap atlas page budget
-/// ([`crate::engine::package::MAX_LIGHTMAP_PAGES`]), probe cubemaps, and the
-/// dynamic-object/character caps.
+/// Total distinct decoded RGBA texture bytes allowed for one level.
+/// GPU admission accounts for fitted images and scene resources separately.
 pub const MAX_LEVEL_TEXTURE_BYTES: usize = 1 << 30;
 
 /// Estimated generated geometry for a level, used to bound memory use before
@@ -8816,7 +8674,7 @@ impl LevelDef {
     /// or `z`. `f32::round` is half-away-from-zero, so a value exactly on a
     /// cell boundary deterministically moves to the higher cell. Only `x`/`z`
     /// change; rotation, brightness, colour, range, falloff and emission are
-    /// untouched. This keeps the bake, the mesh, the fixture probe and
+    /// untouched. This keeps the source, the housing, the diffuser and
     /// collision on one position: everything downstream reads the same
     /// `ceiling_lights` array.
     ///
@@ -8974,8 +8832,7 @@ impl LevelDef {
     /// order: half walls, columns, the piers and spandrel of every archway, and
     /// every guardrail's barrier volume.
     ///
-    /// This is the single list collision and the lighting bake share, so a
-    /// piece that is drawn is also solid and also occludes. The decorative
+    /// These boxes supply the architectural collision volumes. The decorative
     /// pieces (thresholds, baseboards) are deliberately absent: they are trim,
     /// not barriers.
     #[must_use]
@@ -9055,10 +8912,8 @@ impl LevelDef {
         let mut floor_quads: u64 = 0;
         let mut wall_quads: u64 = 0;
         for ramp in &self.ramps {
-            let cells = u64::from(crate::engine::lighting::light_grid_cells(ramp.width.abs()))
-                .saturating_mul(u64::from(crate::engine::lighting::light_grid_cells(
-                    ramp.depth.abs(),
-                )));
+            let cells = u64::from(surface_cells(ramp.width.abs()))
+                .saturating_mul(u64::from(surface_cells(ramp.depth.abs())));
             floor_quads = floor_quads
                 .saturating_add(cells)
                 .saturating_add(MAX_RAMP_EXTRA_QUADS);
@@ -9111,8 +8966,7 @@ impl LevelDef {
             );
         }
         for tunnel in self.rooms.iter().flat_map(|room| &room.tunnels) {
-            // Valid passages are shorter than one lightmap chart. Two mouth
-            // faces and one soffit sheet per facet, plus the exterior and jambs.
+            // Two mouth faces and one fitted sheet per facet, plus exterior and jambs.
             let quads = if tunnel.shape.is_arch() {
                 u64::try_from(tunnel.facets().len())
                     .unwrap_or(u64::MAX)
@@ -9149,15 +9003,10 @@ impl LevelDef {
             let d = clamped_ceil_u64(room.depth, 1_000_000.0);
             floor_area_m2 = floor_area_m2.saturating_add(w.saturating_mul(d));
 
-            // Floors and ceilings are tessellated on the baked-lighting grid so
-            // fixture pools can vary across them. The cell count is capped by
-            // `lighting::MAX_LIGHT_GRID_CELLS`, so this stays bounded no matter
-            // how large a room is. A floor patch or region adds two cut lines
-            // per axis to the floor grid (its edges), which is what keeps its
-            // boundary exact; a gable ridge adds one cut line to the ceiling
-            // grid so the ridge is never approximated by a cell edge.
-            let cells_x = u64::from(crate::engine::lighting::light_grid_cells(room.width.abs()));
-            let cells_z = u64::from(crate::engine::lighting::light_grid_cells(room.depth.abs()));
+            // The shared tessellation rule caps each base axis at 12. Patches
+            // and regions add two exact cuts per axis. A gable adds one ridge.
+            let cells_x = u64::from(surface_cells(room.width.abs()));
+            let cells_z = u64::from(surface_cells(room.depth.abs()));
             let (edge_x, edge_z) = self.room_floor_cut_counts(room);
             let floor_cells = cells_x
                 .saturating_add(edge_x)
@@ -9200,9 +9049,7 @@ impl LevelDef {
         for wall in &self.walls {
             let slices = surfaces.wall_solid_slices(wall);
             for slice in &slices {
-                let segments = u64::from(crate::engine::lighting::wall_light_segments(
-                    slice.end - slice.start,
-                ));
+                let segments = u64::from(wall_segments(slice.end - slice.start));
                 wall_quads =
                     wall_quads.saturating_add(segments.saturating_mul(2).saturating_add(2));
             }
@@ -9674,7 +9521,7 @@ impl PropDef {
 /// One room's floor grid: the axis positions of the tessellation plus the
 /// vertical offset of every cell relative to the room's floor.
 ///
-/// The grid is cut at the baked-lighting resolution and at every floor
+/// The grid splits at regular cell boundaries and at every floor
 /// patch/region edge, exactly like the mesh the renderer emits, so rendering,
 /// collision and the walkable surface can all answer "how high is the floor
 /// here" from the same cells rather than re-deriving the geometry.
@@ -9934,11 +9781,7 @@ pub const RIM_BACKING: f32 = 0.01;
 /// The vertical geometry of a level: rooms, their ceiling profiles and their
 /// local floor regions, queried through one deterministic ownership rule.
 ///
-/// This is the single source of truth for "where is the floor", "where is the
-/// ceiling" and "which room is this". Rendering, collision and lighting all
-/// resolve through it (lighting additionally keeps its own baked per-room
-/// values), so a formula cannot drift between the mesh and the systems that
-/// have to agree with it.
+/// Rendering, collision and lighting resolve room ownership through the same surface queries.
 ///
 /// Ownership follows the clear-ceiling query: the first room in `rooms` order
 /// whose footprint contains the point (with [`ROOM_EDGE_EPS_M`] tolerance)
@@ -10044,10 +9887,6 @@ impl<'a> LevelSurfaces<'a> {
             .enumerate()
             .rev()
             .find(|(_, ramp)| ramp.contains(x, z))
-    }
-
-    pub(crate) fn ramp_at_index(&self, index: usize) -> Option<&'a RampDef> {
-        self.ramps.get(index)
     }
 
     /// Render owner of a ramp. Prefer its centre; a loader-valid partial
@@ -10493,8 +10332,8 @@ impl<'a> LevelSurfaces<'a> {
         extra_cuts: impl Iterator<Item = (f32, f32, f32, f32)>,
         exact_cuts: impl Iterator<Item = (f32, f32, f32, f32)>,
     ) -> RoomFloorGrid {
-        let cells_x = crate::engine::lighting::light_grid_cells(room.width.abs());
-        let cells_z = crate::engine::lighting::light_grid_cells(room.depth.abs());
+        let cells_x = surface_cells(room.width.abs());
+        let cells_z = surface_cells(room.depth.abs());
         let mut edges_x: Vec<f32> = Vec::new();
         let mut edges_z: Vec<f32> = Vec::new();
         for region in self.regions_for_room(room) {
@@ -10604,12 +10443,11 @@ impl<'a> LevelSurfaces<'a> {
             .collect()
     }
 
-    /// Axis positions of a room's ceiling grid: the baked-lighting grid plus the
-    /// gable ridge, so the ridge lands exactly on a cell edge.
+    /// Ceiling grid positions with an extra cut at a gable ridge.
     #[must_use]
     pub fn ceiling_grid(&self, room: &RoomDef) -> (Vec<f32>, Vec<f32>) {
-        let cells_x = crate::engine::lighting::light_grid_cells(room.width.abs());
-        let cells_z = crate::engine::lighting::light_grid_cells(room.depth.abs());
+        let cells_x = surface_cells(room.width.abs());
+        let cells_z = surface_cells(room.depth.abs());
         let mut xs = axis_positions(room.x, room.width, cells_x);
         let mut zs = axis_positions(room.z, room.depth, cells_z);
         if let Some(ridge) = room.ridge_across() {
@@ -10641,8 +10479,8 @@ pub fn wall_point(wall: &WallDef, offset: f32) -> (f32, f32) {
 
 /// Evenly spaced surface positions, `cells + 1` values.
 ///
-/// Every call site passes a baked-lighting cell count, capped at
-/// [`crate::engine::lighting::MAX_LIGHT_GRID_CELLS`], so `index` and `cells` both stay
+/// Every call site passes a bounded surface cell count, capped at
+/// 12 subdivisions, so `index` and `cells` both stay
 /// far below `f32`'s exact-integer limit of 2^24.
 #[must_use]
 pub fn axis_positions(origin: f32, extent: f32, cells: u32) -> Vec<f32> {
@@ -10652,7 +10490,7 @@ pub fn axis_positions(origin: f32, extent: f32, cells: u32) -> Vec<f32> {
     #[expect(
         clippy::as_conversions,
         clippy::cast_precision_loss,
-        reason = "Lighting axis counts are capped at MAX_LIGHT_GRID_CELLS (12), so interpolation indices are exact in f32."
+        reason = "Surface axes are capped at 12 cells, so interpolation indices are exact in f32."
     )]
     let position = |index: u32| origin + extent * (index as f32) / (cells as f32);
     (0..=cells).map(position).collect()

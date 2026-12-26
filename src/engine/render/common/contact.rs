@@ -1,14 +1,20 @@
-//! Exact convex contact subtraction before lightmap chart creation.
+//! Exact convex subtraction of contact surfaces from the visible mesh.
 //! The original positions and UVs survive outside the intersecting solid.
-use super::{
-    LightmapEmit, Vertex, WallCoverage, quad_normal, stamp_lightmap_quad, wall_volume_contains,
-};
+use super::{Vertex, WallCoverage, quad_normal, wall_volume_contains};
 use crate::engine::{
     level::{LevelDef, LevelSurfaces, WallAxis, construction::WindowFace, round_point},
-    lighting::lightmap::PatchKind,
     spatial::Aabb,
 };
 use glam::Vec3;
+
+/// Horizontal room surfaces have different clipping rules from vertical trim.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum PatchKind {
+    Floor,
+    Ceiling,
+    Wall,
+    Skirt,
+}
 
 #[derive(Clone, Copy)]
 struct Plane {
@@ -456,12 +462,6 @@ fn interpolate(a: Vertex, b: Vertex, t: f32) -> Vertex {
                 b.color.get(i).copied().unwrap_or(0.0),
             )
         }),
-        caustics_albedo: std::array::from_fn(|i| {
-            mix(
-                a.caustics_albedo.get(i).copied().unwrap_or(0.0),
-                b.caustics_albedo.get(i).copied().unwrap_or(0.0),
-            )
-        }),
         uv: std::array::from_fn(|i| {
             mix(
                 a.uv.get(i).copied().unwrap_or(0.0),
@@ -490,14 +490,12 @@ fn area(polygon: &[Vertex]) -> f32 {
         .sum()
 }
 
-/// Replaces only the newly appended quad, then stamps its actual visible pieces.
-pub(super) fn stamp(
+/// Replace the newly appended quad with its visible pieces.
+pub(super) fn clip_quad(
     contacts: &Contacts,
-    lightmap: Option<LightmapEmit<'_>>,
     vertices: &mut Vec<Vertex>,
     first: usize,
     kind: PatchKind,
-    room: Option<usize>,
     owner: Option<usize>,
 ) {
     let Some(&[corner_a, corner_b, corner_c, _, _, corner_d]) =
@@ -526,7 +524,6 @@ pub(super) fn stamp(
     if let [piece] = pieces.as_slice()
         && piece.as_slice() == [corner_a, corner_b, corner_c, corner_d]
     {
-        stamp_lightmap_quad(lightmap, vertices, first, kind, points, room);
         return;
     }
     vertices.truncate(first);
@@ -535,16 +532,7 @@ pub(super) fn stamp(
             continue;
         }
         if let [anchor, edge_a, edge_b, edge_c] = piece.as_slice() {
-            let start = vertices.len();
             vertices.extend([*anchor, *edge_a, *edge_b, *anchor, *edge_b, *edge_c]);
-            stamp_lightmap_quad(
-                lightmap,
-                vertices,
-                start,
-                kind,
-                [anchor.pos, edge_a.pos, edge_b.pos, edge_c.pos],
-                room,
-            );
         } else {
             let Some(anchor) = piece.first().copied() else {
                 continue;
@@ -561,16 +549,7 @@ pub(super) fn stamp(
                 {
                     continue;
                 }
-                let start = vertices.len();
                 vertices.extend([anchor, edge_a, edge_b, anchor, edge_b, edge_b]);
-                stamp_lightmap_quad(
-                    lightmap,
-                    vertices,
-                    start,
-                    kind,
-                    [anchor.pos, edge_a.pos, edge_b.pos, edge_b.pos],
-                    room,
-                );
             }
         }
     }
@@ -589,7 +568,7 @@ mod tests;
 
 // Intersection arithmetic can leave adjacent copies of one contact corner a
 // few micrometres apart. Collapse only those copies and collinear
-// residue before triangulation/chart admission, retaining the real boundary.
+// residue before triangulation, retaining the real boundary.
 fn clean_polygon(mut polygon: Vec<Vertex>) -> Vec<Vertex> {
     let same = |a: Vertex, b: Vertex| {
         difference(Vec3::from_array(a.pos), Vec3::from_array(b.pos)).length_squared() <= 4.0e-10

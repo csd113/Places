@@ -23,7 +23,6 @@ pub(super) struct LevelDocument {
     path: PathBuf,
     saved: Value,
     disk_bytes: Vec<u8>,
-    disk_hash: std::sync::OnceLock<String>,
 }
 
 impl LevelDocument {
@@ -57,18 +56,9 @@ impl LevelDocument {
             history: History::default(),
             path,
             disk_bytes,
-            disk_hash: std::sync::OnceLock::new(),
         };
         admit(opened.heap_charge())?;
         Ok(opened)
-    }
-
-    pub(super) fn matches_bake(&self, hash: &str) -> bool {
-        !self.is_dirty()
-            && self
-                .disk_hash
-                .get_or_init(|| crate::engine::package::hash::sha256_hex(&self.disk_bytes))
-                == hash
     }
 
     pub(super) const fn raw(&self) -> &Value {
@@ -194,7 +184,6 @@ impl LevelDocument {
         })
         .map_err(|error| format!("Could not save level {}: {error}", self.path.display()))?;
         self.disk_bytes = bytes;
-        let _previous = self.disk_hash.take();
         self.saved = self.raw.clone();
         self.dirty = false;
         progress.saved.push(self.path.clone());

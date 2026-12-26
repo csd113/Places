@@ -176,7 +176,10 @@ impl Document {
         let mut raw = self.raw().clone();
         if !matches!(
             field.target,
-            Target::Map
+            // Attached light parameters contain no object references. Like
+            // adding/removing a source, leave unrelated implicit IDs alone.
+            Target::Light(_)
+                | Target::Map
                 | Target::MapPresentation
                 | Target::Health
                 | Target::Tools
@@ -447,6 +450,25 @@ fn set_field_value(
     text: &str,
     value: Value,
 ) {
+    // A newly selected shape and its required dimensions must be validated
+    // and installed as a single edit. Keep any previously authored dimensions
+    // so switching back restores the original emitter.
+    if matches!(field.target, Target::Light(_)) && field.key == "shape" {
+        let mut supply = |key: &str, extent: f64| {
+            let stored = record.entry(key).or_insert(Value::Null);
+            if stored.is_null() {
+                *stored = Value::from(extent);
+            }
+        };
+        match value.as_str() {
+            Some("rect") => {
+                supply("half_width", 0.3_f64);
+                supply("half_depth", 0.15_f64);
+            }
+            Some("line") => supply("length", 0.6_f64),
+            _ => {}
+        }
+    }
     if (field.kind == Kind::Text && text.is_empty()) || value.is_null() {
         drop(record.remove(field.key));
     } else {

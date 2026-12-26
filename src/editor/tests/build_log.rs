@@ -4,18 +4,17 @@ use std::fs;
 
 #[test]
 fn report_keeps_the_stage_cause_and_only_relevant_local_diagnostics() {
-    let mut text = "Project  Example\nLighting selection  Full Metal GPU\n".to_owned();
+    let mut text = "Project  Example\n".to_owned();
     progress_lines(
         &mut text,
         &Progress {
             source: "Example / hall".into(),
-            variant: "full".into(),
-            stage: "Diffuse bounce 1/2".into(),
+            stage: "Encoding world records".into(),
             elapsed_millis: 2300,
             work: Some(Work {
                 completed: 80,
                 total: 200,
-                unit: "receivers".into(),
+                unit: "records".into(),
             }),
         },
     );
@@ -23,19 +22,18 @@ fn report_keeps_the_stage_cause_and_only_relevant_local_diagnostics() {
     let log = Log::from_parts(
         text,
         &format!(
-            "GPU failed\nCaused by: missing row 2\n{}/map.placesmap",
+            "Preparation failed\nCaused by: missing row 2\n{}/map.placesmap",
             home.display()
         ),
-        "[bake-direct] coverage incomplete\n[compiler] AUTH_TOKEN=private\n[unrelated] hello\nwarning: slow\0 upload",
+        "[compiler] geometry incomplete\n[compiler] AUTH_TOKEN=private\n[unrelated] hello\nwarning: slow\0 upload",
     );
     for field in [
         "Example / hall",
-        "Full Metal GPU",
-        "Diffuse bounce 1/2",
+        "Encoding world records",
         "2300 ms",
-        "80 of 200 receivers",
+        "80 of 200 records",
         "Caused by: missing row 2",
-        "coverage incomplete",
+        "geometry incomplete",
         "slow upload",
     ] {
         assert!(log.text.contains(field), "{field}");

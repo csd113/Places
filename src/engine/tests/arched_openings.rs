@@ -7,7 +7,6 @@ use crate::engine::level::{
     CeilingProfileDef, LevelDef, OpeningShape, WalkableFloor, WallAxis, construction::TunnelDef,
     wall_solid_slices_profiled,
 };
-use crate::engine::lighting::{LevelLighting, Visibility};
 use crate::engine::render::{SurfaceKind, Vertex, build_level_geometry};
 
 #[test]
@@ -26,7 +25,7 @@ fn arched_opening_shares_its_aperture_across_mesh_collision_and_light() -> Resul
     .map_err(|error| error.to_string())?;
     crate::engine::loader::validate_level(&level)?;
     let walls = level.collision_aabbs();
-    let light = Visibility::build(&level, &[]);
+    let light = crate::engine::render::test_surface_scene(&level)?;
     let wall_faces = build_level_geometry(&level).triangles_for(SurfaceKind::Wall);
     assert!(
         has_angled_soffit(&wall_faces),
@@ -57,7 +56,7 @@ fn arched_opening_shares_its_aperture_across_mesh_collision_and_light() -> Resul
             "mesh aperture at ({x}, {y})",
         );
         assert_eq!(
-            light.occludes_anywhere([x, y, 1.5], [x, y, 2.5]),
+            light.occluded([x, y, 1.5], [x, y, 2.5]),
             blocked,
             "light aperture at ({x}, {y})",
         );
@@ -160,14 +159,13 @@ fn arched_passage_extrudes_the_profile_and_retains_the_room_floor() -> Result<()
         }];
         crate::engine::loader::validate_level(&level)?;
         let walls = level.collision_aabbs();
-        let light = Visibility::build(&level, &[]);
+        let light = crate::engine::render::test_surface_scene(&level)?;
         let mesh = build_level_geometry(&level).triangles_for(SurfaceKind::Wall);
         assert!(
             has_angled_soffit(&mesh),
             "{shape:?} passage must use angled sheets"
         );
         check_lining_joints(&mesh, shape)?;
-        check_lining_zone(&level)?;
 
         assert!(
             !mesh.as_chunks::<3>().0.iter().any(|[a, b, c]| {
@@ -211,7 +209,7 @@ fn arched_passage_extrudes_the_profile_and_retains_the_room_floor() -> Result<()
                 );
             }
             assert_eq!(
-                light.occludes_anywhere([x, y, 0.8], [x, y, 3.2]),
+                light.occluded([x, y, 0.8], [x, y, 3.2]),
                 blocked,
                 "{shape:?} light along the passage at ({x},{y})",
             );
@@ -225,28 +223,6 @@ fn arched_passage_extrudes_the_profile_and_retains_the_room_floor() -> Result<()
             );
         }
     }
-    Ok(())
-}
-
-fn check_lining_zone(level: &LevelDef) -> Result<(), String> {
-    let lighting = LevelLighting::bake(level);
-    let zone = |x| lighting.probe_region_at(0, [x, 0.5, 2.5]);
-    let passage = zone(3.0).ok_or("missing passage region")?;
-    assert_ne!(
-        zone(0.6),
-        Some(passage),
-        "partition must isolate the side area"
-    );
-    assert!(
-        lighting.wall_contains_point(2.1, 2.31, 2.5)
-            && !lighting.wall_contains_point(2.1, 0.5, 2.5),
-        "the grid probe should be buried above a clear receiver"
-    );
-    assert_eq!(
-        zone(2.1),
-        Some(passage),
-        "air under the vault must use the passage fill"
-    );
     Ok(())
 }
 
@@ -280,11 +256,6 @@ fn check_lining_joints(mesh: &[Vertex], shape: OpeningShape) -> Result<(), Strin
                 first.normal.map(f32::to_bits),
                 other.normal.map(f32::to_bits),
                 "lining normal at {x},{y}"
-            );
-            assert_eq!(
-                first.caustics_albedo.map(f32::to_bits),
-                other.caustics_albedo.map(f32::to_bits),
-                "tint at {x},{y}"
             );
             assert_eq!(
                 first.color.map(f32::to_bits),

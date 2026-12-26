@@ -62,10 +62,8 @@ pub struct LevelEntry {
 ///
 /// `materials` is the level's resolved surface material table: every material
 /// id the level references, with its decoded PNG, tiling and tint.
-/// `light_sheets` is the same idea for the fixtures the level places: the
-/// decoded visible-face PNG of each fixture family it uses, indexed by
-/// [`crate::engine::lighting::FixtureKind::index`], with a family missing from the list
-/// drawing the shared untextured white sheet.
+/// `light_sheets` resolves fitted artwork at each fixture ordinal. Placements
+/// share decoded images, and a missing sheet uses the renderer's white fallback.
 #[derive(Clone, Debug)]
 pub struct LoadedLevel {
     /// Project scope captured with the loaded semantics, never inferred from a replacement file.

@@ -351,7 +351,7 @@ impl Tool {
                     "winter:tex_sky_aurora_01",
                 ),
                 number("/brightness", "Visual brightness", "1"),
-                number("/ambient", "Baked ambient", "0"),
+                number("/ambient", "Ambient light", "0"),
                 number("/ambient_color/0", "Ambient red", "0.42"),
                 number("/ambient_color/1", "Ambient green", "0.52"),
                 number("/ambient_color/2", "Ambient blue", "0.72"),
@@ -386,7 +386,7 @@ impl Tool {
                 number("/color/2", "Blue", "1"),
                 flag("/enabled", "Enabled", "true"),
                 flag("/cast_shadows", "Cast shadows", "true"),
-                flag("/bake", "Bake", "true"),
+                flag("/bake", "Include in scene lighting", "true"),
                 number("/angular_size_degrees", "Angular size degrees", "0.5"),
             ],
             Self::Wall

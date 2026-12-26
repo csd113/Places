@@ -101,7 +101,7 @@ impl Subtitles {
         }
         true
     }
-    pub fn active(&self) -> bool {
+    pub const fn active(&self) -> bool {
         !self.queue.is_empty()
     }
     pub fn tick(&mut self, delta: f32) {

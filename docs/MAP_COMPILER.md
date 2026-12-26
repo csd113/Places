@@ -1,7 +1,7 @@
 # Map Compiler
 
-The Map Compiler is the offline half of authoring. It reads editable project
-JSON, checks it, prepares the geometry and lighting, and writes the `.placesmap`
+The Map Compiler reads editable project JSON, checks it, prepares geometry,
+collision and navigation, and writes the `.placesmap`
 package the game loads. It also exports complete projects, recovers their
 sources, validates packages and compares a package with its source. The player
 never runs this work.
@@ -10,16 +10,15 @@ For a visual build use [Build Map in the editor](EDITOR.md#saving-and-building).
 For terminal use, open the folder containing the extracted app and run
 `./Places.app/Contents/MacOS/places-map-compiler --help` on Mac. In PowerShell,
 run `.\places-map-compiler.exe --help` inside the extracted `Places` folder.
-Both use the installed assets and support headless GPU builds.
+Both use the installed assets. Builds run without a graphics device.
 
-A concrete example: edit `maps/projects/movement-gym`, then build it:
+This example builds the Movement Gym member with an explicit output path.
 
 ```sh
 ./target/release/places-map-compiler build maps/projects/movement-gym \
   --level movement_gym \
   --out maps/projects/movement-gym/levels/movement_gym.placesmap \
-  --asset-root "$PWD/assets" \
-  --variants static,full
+  --asset-root "$PWD/assets"
 ```
 
 The output is a package beside the level source. Import it with the player and
@@ -28,8 +27,7 @@ runs this same compiler with the same project and explicit output.
 
 ## What a build does
 
-A build is a pipeline, not a single conversion function. The public entry point
-is [`map_compiler::build`](../src/map_compiler/mod.rs) with a
+The public entry point is [`map_compiler::build`](../src/map_compiler/mod.rs) with a
 [`BuildRequest`](../src/map_compiler/mod.rs).
 
 1. **Read and validate source.** The compiler opens a standalone level JSON or a
@@ -38,7 +36,7 @@ is [`map_compiler::build`](../src/map_compiler/mod.rs) with a
    deterministic authoring steps such as fixture alignment, ceiling-decal
    snapping and automatic baseboards. It then stitches compatible, contiguous,
    coplanar wall sections into continuous records before navigation, collision
-   and lighting are prepared. Openings, gaps, material or per-face changes and
+   and mesh generation. Openings, gaps, material or per-face changes and
    height or thickness changes stop a stitch, and room records are untouched.
    The result becomes the package's `semantics.json`; the game does not repeat
    it.
@@ -54,97 +52,36 @@ is [`map_compiler::build`](../src/map_compiler/mod.rs) with a
    or keep using the matching older installation. Use `validate` to identify
    missing or changed installed dependencies and `verify --require-current` to
    check a newly prepared release package.
-3. **Prepare each requested variant.** A variant is a prepared world for one
-   lighting profile. The compiler builds navigation and collision, prepares
-   renderer-neutral geometry, bakes the lighting, fills lightmap atlases, routes
-   reflections and prepares props. Full lighting requires native Metal on
-   macOS or Vulkan RTX on Windows by default. Set `PLACES_BAKE_BACKEND=cpu`
-   to select CPU deliberately. Static-only preparation does not open a bake
-   device. [Backend selection and compatibility options](INSTALLATION.md#offline-gpu-lighting-bakes)
-   apply equally to editor builds and compiler invocations.
-   Full GPU preparation fails explicitly if a submission is rejected or a
-   phase exceeds device limits. wgpu's per-buffer and per-storage-binding
-   limits are separate from the application's aggregate phase memory budget.
-   Full transport keeps one scene's acceleration structure, triangle attributes
-   and numeric alpha on the bake device. Before building a new acceleration
-   structure, the compiler packs the immutable data and checks the binding
-   size and the requesting phase's storage budget. Each phase counts the
-   binding once, including when it reuses the resident geometry. The budget
-   also includes finished texel layers still waiting for atlas assembly on
-   that device. Each atlas batch must fit its input, rectangle and job lists,
-   packed pages and readback alongside those layers.
-   Direct stencils use a fixed stride with a live sample count per receiver.
-   The compiler checks completion even for empty rows and reports the full
-   upload size including padding. The CPU can prepare one further base batch
-   while the GPU integrates the current batch. Only verified visibility
-   results enter refinement. Metal sizes both submissions for the maximum
-   refined footprint. The direct receipt counts each dispatch, while
-   receiver progress advances once the entire batch passes validation.
-   The CPU mixes the two estimates and accumulates diffuse orders in order
-   after validated downloads. The GPU separates indirect energy from the
-   combined field. The diffuse dispatch interval includes its field readbacks.
-   Metal and Vulkan bound each command by logical rows across both layers.
-   Diffuse progress counts surface positions once per bounce.
-
-   Surface filtering uploads the entire indirect field before sampling chart
-   seams. Each upload window stays within one admitted tile's staging size and
-   the existing light upload limit. Denoising and optional base-only recovery
-   use separate ordered passes in one submission per tile. The surface receipt
-   separates CPU planning and packing, encode/submit time, upload and tile
-   waits, and validated readback. Wait times include queue and driver overhead.
-   Chart indexing and receiver lattice bounds belong to the immutable solve
-   inputs. Planning the next tile can overlap GPU filtering, but buffer reuse
-   waits for completion. Atlas assembly consumes host charts one layer at a
-   time after validation.
-   Dispatch and readback share one submission for direct tiles and probe
-   batches. Metal uses smaller batches for tracing than for activation.
-   The last probe batch supplies the cumulative counters. Once
-   activation readback finishes, the compiler releases the solve inputs
-   before compressing the two remaining light fields. Wall density selection can
-   retain the solve geometry when refinement preserves the exact caster
-   inputs. Receiver and probe targets always use the final chart layout.
-   Required Full builds trace paired diffuse layers together when both fields
-   fit. The two layers share intersections and cache visibility, with separate
-   sources, reductions and outputs. A capacity refusal before dispatch selects
-   sequential GPU solves. Failed GPU work still stops the build.
-4. **Capture reflection probes when needed.** Probe capture uses the installed
-   [shared native renderer](ENGINE.md#runtime-systems) headlessly, independently
-   of the lighting transport in step 3. Capture GPU failures are reported by
-   the compiler. Device loss stops capture without retrying on CPU, even when
-   CPU prefilter fallback is otherwise allowed. On Windows,
-   Vulkan renders the probe views and prefilters them when the GPU bake policy
-   calls for it. Full and Medium captures share a device-local HDR prefilter
-   pipeline. Each capture keeps its own bindings, mip data and coverage checks.
-   Ordinary reflection rendering does not itself require Vulkan ray queries.
-5. **Assemble and publish.** The compiler writes record hashes, the manifest and
+3. **Prepare one world.** Build navigation and collision, emit neutral
+   geometry and factor reusable prop streams. Preserve authored emission,
+   material assignments, transparency and fixture controls. The game and
+   editor resolve emitter placement, shadows, indirect light and reflections
+   [at runtime](ENGINE.md#real-time-lighting).
+4. **Assemble and publish.** The compiler writes record hashes, the manifest and
    the archive, then publishes atomically. A failed build leaves the previous
    package untouched.
 
-A **bake** here means the offline light-transport solve and lightmap generation.
-It is not a startup step in the game. The prepared lighting data is carried in
-the package. Full GPU bakes confirm visibility in both directions before applying
-authored recovery light. This check uses the same trimmed segment and leaves
-physical direct and diffuse lighting unchanged.
-
-The engine's [fixture profiles](../src/engine/lighting/tuning.rs) place wall
-light sources along the authored mounting normal. Narrow emitters on deep
-housings need extra clearance to keep the cage shadow near the fixture.
-The housing still blocks light. The resolved offsets enter the lighting
-fingerprint, so a rebuild discards lighting baked with older offsets.
+Reuse compares source and dependency fingerprints, record versions, geometry
+revision, catalog inputs and compiler provenance. A tool or feature change
+can require rebuilding a playable package to pass `--require-current`.
+The compiler checks canonical prepared semantics and validates the required
+gameplay capabilities before accepting a cache hit.
 
 ## What a package contains
 
-An ordinary package is a ZIP archive with:
+An ordinary package is a ZIP archive containing the following records.
 
-- `manifest.json`, the bounded index of identity, versions, capabilities,
-  dependencies, entries and quality variants;
-- `semantics.json`, the validated authored level;
-- content-addressed blobs for mesh, props, lighting, lightmaps, probes,
-  collision and navigation;
-- any embedded textures allowed by the package contract.
+- `manifest.json` identifies the release, target, capabilities, dependencies,
+  entries and one `world` referencing the mesh, props, collision and navigation.
+- `semantics.json` holds the prepared level, including the authored lights.
+- Content-addressed blobs hold world records and optional shared prop data.
+- Compiler inputs and navigation provenance allow verified reuse.
+
+Mesh revision 4 and props revision 3 carry neutral surface data. There are
+no lighting variants, lightmap pages, irradiance fields or reflection images.
 
 [`Manifest`](../src/engine/package/manifest.rs) is the runtime contract. The
-current package format is `2`; see
+current package format is `3`. See
 [`src/engine/package/mod.rs`](../src/engine/package/mod.rs). The compiler writes
 the same records the engine reader validates, so there is no second package
 writer to drift.
@@ -163,11 +100,20 @@ must match the installed rig and supply the non-looping window clip.
 A complete project export adds `project.json`, shared records and exact editable
 sources. [`ProjectPackage`](../src/engine/package/project.rs) describes that
 form. Member packages still carry ordinary `manifest.json` records, so the game
-can load one member without understanding editor-only state.
+can load one member without understanding editor-only state. The complete
+project container remains format 3. Editable level and project schemas
+remain at version 1.
 
 ## Project builds and exports
 
 Use a project when maps link to one another or share scripts and assets.
+
+Rebuild older ordinary maps from source. For a source-bearing project
+with older format 2 members, use **Open Map** in the editor to recover the
+project and export again. The editor checks the index, identities, record
+hashes and editable sources before extraction. It discards compiled lighting.
+Player import and ordinary compiler verification require the current format.
+A compiled-only map cannot supply editable sources.
 
 ```sh
 # Build one member beside its source.
@@ -184,7 +130,7 @@ Use a project when maps link to one another or share scripts and assets.
 The project's entry level, member order and release version are declared
 in `places.project.json`. Each member declares its outgoing `transitions`.
 The compiler validates the project membership, records each member's
-prepared variant and preserves the exact source bytes for recovery.
+prepared world and preserves the exact source bytes for recovery.
 The player follows a link by switching members within the same package.
 
 Members with logic nodes, named arrivals or exits, carryable or NPC filters,
@@ -198,18 +144,16 @@ own. The compiler retains the marker and latch selection in the member's
 semantics and embeds each level's menu thumbnail. `check-project`,
 `export-project` and `verify-project` resolve named exits against the saved
 destination markers and latches in one bounded project capture. Broken links
-identify both members and the missing marker or invalid flag before bake
+identify both members and the missing marker or invalid flag before preparation
 or reuse. Editable source admission also checks links inside the archive.
 The game checks arrival clearance and cargo at travel time.
 
-For the [Signal Lab project](../maps/projects/signal-lab/places.project.json)
-on an Apple silicon Mac, require full Metal transport and verify both members
-with the same compiler and backend setting.
+For the [Signal Lab project](../maps/projects/signal-lab/places.project.json),
+use the same compiler for export and verification of both members.
 
 ```sh
-export PLACES_BAKE_BACKEND=metal-full-required
 ./target/release/places-map-compiler export-project maps/projects/signal-lab \
-  --out "Signal Lab.placesmap" --asset-root "$PWD/assets" --variants static,full
+  --out "Signal Lab.placesmap" --asset-root "$PWD/assets"
 ./target/release/places-map-compiler verify-project maps/projects/signal-lab \
   --package "Signal Lab.placesmap" --asset-root "$PWD/assets" --require-current
 ```
@@ -225,9 +169,7 @@ Recovery and inspection:
 
 ## Command-line contract
 
-The level editor is the visual build interface and shows live bake progress.
-The bundled map compiler is a command-line tool; it does not open a separate
-compiler window.
+The editor displays live compiler progress. The command-line tool runs without a window.
 
 Run `places-map-compiler --help` for the authoritative list. The commands used
 most often are:
@@ -240,7 +182,7 @@ most often are:
 | `import-project <package> --out <new-folder>` | Recover editable sources from a complete package |
 | `check-project <project>` | Validate a project without publishing |
 | `validate <package>` | Verify package structure and records |
-| `inspect <package>` | Print the manifest or project index |
+| `inspect <package>` | Show the selected manifest and release descriptor |
 | `verify <source> --package <package>` | Compare one source with a package |
 | `verify-project <project> --package <package>` | Compare complete project sources with a package |
 
@@ -250,58 +192,29 @@ Useful options:
   level id.
 - `--asset-root <dir>` points at the installation's `assets/` directory. It can
   also come from `PLACES_ASSET_ROOT`.
-- `--variants static,full` chooses the prepared lighting variants. `static` is
-  the cheaper vertex-lit world; `full` includes the full lightmap path.
+- `--compact` requests lossless compact storage for supported commands.
 - `--workers N` bounds CPU parallelism. The compiler caps it at
   [`MAX_WORKERS`](../src/map_compiler/mod.rs).
-- For fresh measurements, use `--force --json` on a build or export with the
-  same variants, workers and backend. Verify `bypass` for the package and
-  prepared lighting in a level build, and check each member's transport receipt
-  for project exports. Ordinary builds can reuse verified lighting.
+- `--force` bypasses package and navigation reuse. `--json` returns a
+  machine-readable result with phase timing and cache decisions.
 - `--require-current` makes verification fail when the source changed after the
   package was built.
-- `--events` emits versioned NDJSON progress/results and accepts a cancel
-  command on stdin. Failures carry the relevant stage and cause in the final
-  event. Success reports identify the actual Full bake backend and fresh GPU
-  stage receipts, per member for complete-project exports. Verified reuse is
-  marked separately. These receipts are not embedded in distributed maps.
-  The editor sets `PLACES_EDITOR_BAKE_ACTIVITY=1` for builds and exports.
-  On the existing 100 ms progress tick the compiler can emit a
-  `[places-bake-activity-v1]` JSON record on stderr. It includes the saved
-  level ID and SHA-256, source, pass, variant and elapsed time. At most 64 rooms
-  and 128 sample positions travel per update. An incomplete room survey is
-  flagged. The editor discards mismatched and stale updates. Protocol 1 stdout
-  and map packages carry no live area data.
-  GPU coverage errors include measured counts and, when available, affected
-  bounds and up to six examples from distinct batches or layers. Indices and
-  batches start at zero. Ranges exclude the end index. A final cumulative
-  mismatch does not identify the last dispatch as the faulty one. When
-  observed by the editor, a failure with locations also writes one
-  `[places-bake-locations-v1]` JSON record to stderr. It includes the level
-  ID, SHA-256 of its saved level bytes, world positions and available surface
-  or room references. The version 1 stdout event stream is unchanged.
-
-The compiler's developer fingerprint is a rebuild identity, not a promise that
-an old package is invalid. A stale package can still load if its records are
-valid, but `verify --require-current` reports the difference. The runtime
-refuses unsupported package formats, capabilities and hashes regardless of a
-matching fingerprint.
+- `--events` emits [protocol 2](../src/map_compiler/events.rs) newline-delimited
+  JSON on stdout. The editor reads progress and the final outcome. Sending
+  `{"command":"cancel"}` on stdin or closing it requests safe cancellation.
+- Lighting profile and backend arguments have been removed. Update both the
+  editor and compiler when switching package formats.
 
 ### Prepared record validation
 
-`validate`, currentness checks and prepared reuse use the
-[Engine CPU reader](ENGINE.md#prepared-package-records) for each relevant
-variant. It checks the same primary and switchable records as Play without
-installing a world or opening a graphics device. A claim of no charts fails
-if either mesh or prop vertices reference an atlas. The compiler also
-verifies declared records outside the selected variant.
+The [Engine CPU reader](ENGINE.md#prepared-package-records) checks mesh,
+prop, collision and navigation records without opening a graphics device.
+Verification also checks hashes for the remaining declared entries.
+`inspect --json` adds a `descriptor` to the selected manifest. `validate` reports missing or
+changed dependencies as warnings. Play rejects those dependencies.
 
-`inspect` reports the manifest or project index. A structurally sound
-package can record a failed bake and pass `validate`. The failed variant
-cannot count as current, be reused or enter Play. Missing or changed
-installed dependencies produce validation warnings and block Play.
-The writer declares payload capabilities such as shared prop streams and
-switchable geometry in addition to the level's semantic requirements.
+For linked maps, validate the complete project. A detached level can match
+its source while lacking the surrounding project required for play.
 
 ### Project verification
 
@@ -310,7 +223,7 @@ the archive's complete editable path set and exact bytes. This includes
 `places.project.json`, levels, scripts, game-mode copies and thumbnails.
 Each shared source record is hash-checked before comparison with its paths.
 A thumbnail replacement can require a new export while every compiled member
-remains current. Thumbnails do not enter the lighting fingerprint.
+remains current. Thumbnails do not enter the prepared world fingerprint.
 
 `verify-project --json` returns a project object. The previous array of
 unchanged per-level reports is now the `members` field. Top-level `current`
@@ -326,38 +239,14 @@ compiler prints the report and exits with status 1 for a stale or invalid
 project. Incompatible project IDs, membership or unreadable indexes still
 fail admission. Single-map `verify` keeps its existing report.
 
-## Lightmap capacity
-
-Full builds add 1024 × 1024 pages as charts fill them. Each page uses
-16 MiB for two RGBA16F planes in the base group and another 16 MiB for
-each independent switchable group. The planner divides the 960 MiB plane
-budget by that cost, up to the renderer's 40-page limit.
-
-| Switchable groups | Total groups | Maximum Full pages |
-| --- | --- | --- |
-| 0 | 1 | 40 |
-| 1 | 2 | 30 |
-| 2 | 3 | 20 |
-| 3 | 4 | 15 |
-| 4 | 5 | 12 |
-
-The page count is a ceiling. A small room pays for its actual pages.
-Compact storage and exact KTX2 use the same expanded limit. The encoded
-atlas has 64 KiB of additional container allowance, and the complete
-ordinary map must still fit the 1 GiB archive limit. Oversized layouts
-fail before the transport solve. A successful bake still needs to fit
-the player device's texture and memory limits.
-
 ## Limits and deliberate boundaries
 
 - The compiler is a native desktop tool; it is not part of the game executable.
 - It does not edit source files or invent geometry. The editor owns authoring.
 - It does not load a map for gameplay. `validate` and `verify` inspect records
   without starting the game.
-- Reflection probe capture needs the installed renderer and a supported native
-  backend; CPU-only lightmap baking does not remove that requirement.
-- Full-map builds are developer operations, not Rust test fixtures. Ordinary
-  compilation and tests must not depend on baking a shipped map.
+- Full-map builds are explicit developer operations. Rust tests use small
+  fixtures and work without preparing a shipped map.
 
 ## Reference
 

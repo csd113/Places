@@ -36,25 +36,29 @@ pub(super) fn identity() -> Vec<F> {
         ),
     ]
 }
-pub(super) fn lighting(fixture: bool) -> Vec<F> {
-    if fixture {
-        return vec![
+pub(super) fn lighting(fixture: Option<&crate::engine::level::LightFixtureDef>) -> Vec<F> {
+    if let Some(light) = fixture {
+        let mut list = vec![
             F::new(T::Object, "switch_group", "Shared circuit", K::Text, "\"\""),
+            falloff(T::Object),
             F::new(
                 T::Object,
-                "hold_in_static",
-                "Hold authored Static",
-                K::Bool,
-                "false",
-            ),
-            F::new(
-                T::Object,
-                "static_switch",
-                "Static off preparation",
-                K::Choice(&["disabled", "prepared"]),
-                "\"disabled\"",
+                "ultraviolet",
+                "Ultraviolet (0 to 8)",
+                K::Number,
+                "0.0",
             ),
         ];
+        if light.supports_caustics() {
+            list.push(F::new(
+                T::Object,
+                "caustics",
+                "Water caustics",
+                K::Bool,
+                "true",
+            ));
+        }
+        return list;
     }
     vec![
         F::new(T::Object, "switch_group", "Shared circuit", K::Text, "\"\""),
@@ -314,34 +318,81 @@ pub(super) fn audio() -> Vec<F> {
         ),
     ]
 }
-pub(super) fn source(index: usize) -> Vec<F> {
+const fn falloff(target: T) -> F {
+    F::new(
+        target,
+        "falloff",
+        "Falloff",
+        K::Choice(&["smooth", "linear", "constant"]),
+        "\"smooth\"",
+    )
+}
+
+pub(super) fn source(
+    index: usize,
+    shape: crate::engine::level::LightShapeKind,
+) -> Vec<(F, [f32; 4])> {
+    use crate::engine::level::LightShapeKind;
     let t = T::Light(index);
-    vec![
-        F::new(
-            t,
-            "offset",
-            "Local offset [X,Y,Z]",
-            K::Vector,
-            "[0.0,1.0,0.0]",
+    let mut fields = vec![
+        (
+            F::new(t, "offset", "Offset [X,Y,Z] m", K::Vector, "[0.0,0.0,0.0]"),
+            [140.0, 97.0, 240.0, 11.0],
         ),
-        F::new(t, "intensity", "Intensity", K::Number, "1.0"),
-        F::new(t, "range", "Range m", K::Number, "5.0"),
-        F::new(
-            t,
-            "color",
-            "Linear colour [R,G,B]",
-            K::Vector,
-            "[1.0,1.0,1.0]",
+        (
+            F::new(t, "color", "Linear RGB", K::Vector, "[1.0,0.96,0.88]"),
+            [140.0, 110.0, 240.0, 11.0],
         ),
-        F::new(t, "enabled", "Source enabled", K::Bool, "true"),
-        F::new(
-            t,
-            "rotation_degrees",
-            "Source yaw degrees",
-            K::Number,
-            "0.0",
+        (
+            F::new(
+                t,
+                "shape",
+                "Shape",
+                K::Choice(&["point", "rect", "line"]),
+                "\"point\"",
+            ),
+            [140.0, 123.0, 117.0, 11.0],
         ),
-    ]
+        (falloff(t), [263.0, 123.0, 117.0, 11.0]),
+        (
+            F::new(t, "intensity", "Intensity", K::Number, "1.0"),
+            [140.0, 136.0, 117.0, 11.0],
+        ),
+        (
+            F::new(t, "range", "Range m", K::Number, "6.0"),
+            [263.0, 136.0, 117.0, 11.0],
+        ),
+        (
+            F::new(t, "rotation_degrees", "Yaw degrees", K::Number, "0.0"),
+            [140.0, 149.0, 117.0, 11.0],
+        ),
+        (
+            F::new(t, "enabled", "Enabled", K::Bool, "true"),
+            [263.0, 149.0, 117.0, 11.0],
+        ),
+        (
+            F::new(t, "caustics", "Caustics", K::Bool, "false"),
+            [270.0, 182.0, 110.0, 10.0],
+        ),
+    ];
+    let left = [140.0, 162.0, 117.0, 11.0];
+    match shape {
+        LightShapeKind::Point => {}
+        LightShapeKind::Rect => {
+            fields.push((
+                F::new(t, "half_width", "Half width m", K::Number, "0.3"),
+                left,
+            ));
+            fields.push((
+                F::new(t, "half_depth", "Half depth m", K::Number, "0.15"),
+                [263.0, 162.0, 117.0, 11.0],
+            ));
+        }
+        LightShapeKind::Line => {
+            fields.push((F::new(t, "length", "Length m", K::Number, "0.6"), left));
+        }
+    }
+    fields
 }
 pub(super) fn map() -> Vec<F> {
     vec![
@@ -390,13 +441,6 @@ pub(super) fn map() -> Vec<F> {
             "Default ceiling material",
             K::Text,
             "\"core:ceiling_panel_01\"",
-        ),
-        F::new(
-            T::Map,
-            "requires_full_lighting",
-            "Require Full lighting",
-            K::Bool,
-            "false",
         ),
         F::new(T::Presentation, "exposure", "Exposure", K::Number, "1.0"),
         F::new(

@@ -92,21 +92,13 @@ fn read_current<R: std::io::Read + std::io::Seek>(
     if entry.bytes > crate::engine::package::MAX_MANIFEST_BYTES || entry.role != "compiler-inputs" {
         return Err("Invalid navigation input identity record".into());
     }
-    let bytes = super::read_declared_entry(reader, manifest, entry)?;
+    let bytes = super::read_declared_entry(reader, entry)?;
     let cached: Cached = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
     if cached.fingerprint != fingerprint {
         return Err("Navigation inputs changed".into());
     }
-    let first = manifest.variants.first().ok_or("No navigation variant")?;
-    if manifest
-        .variants
-        .iter()
-        .any(|variant| variant.entries.navigation != first.entries.navigation)
-    {
-        return Err("Quality variants disagree on the common navigation bake".into());
-    }
     let grid_bytes = reader.read_blob(
-        &first.entries.navigation,
+        &manifest.world.navigation,
         crate::engine::package::MAX_NAVIGATION_BYTES,
     )?;
     let grid = navigation::read_navigation(&grid_bytes)?;

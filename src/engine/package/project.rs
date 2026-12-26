@@ -14,8 +14,10 @@ use crate::engine::project::{
 };
 
 mod snapshot;
+mod source_metadata;
 pub use snapshot::snapshot;
 pub(crate) use snapshot::{CapturedMembers, CapturedSources, SourceFiles};
+pub(crate) use source_metadata::previous_output;
 
 pub const INDEX: &str = "project.json";
 /// Revision 3 requires independent release and automatic Places target metadata.
@@ -76,6 +78,13 @@ pub fn read_index<R: Read + Seek>(
 pub(crate) fn read_index_metadata<R: Read + Seek>(
     reader: &mut PackageReader<R>,
 ) -> Result<Option<ProjectPackage>, String> {
+    read_index_for(reader, SourceAdmission::Playable)
+}
+
+pub(super) fn read_index_for<R: Read + Seek>(
+    reader: &mut PackageReader<R>,
+    admission: SourceAdmission,
+) -> Result<Option<ProjectPackage>, String> {
     if reader.has_view() || !reader.contains(INDEX) {
         return Ok(None);
     }
@@ -134,7 +143,7 @@ pub(crate) fn read_index_metadata<R: Read + Seek>(
             }
             let _inserted = expected.insert(record.clone());
         }
-        validate_member_release(reader, &index, compiled)?;
+        validate_member_release(reader, &index, compiled, admission)?;
     }
     let mut source_bytes = 0_u64;
     let mut paths = BTreeSet::new();
@@ -209,6 +218,7 @@ fn validate_member_release<R: Read + Seek>(
     reader: &mut PackageReader<R>,
     index: &ProjectPackage,
     compiled: &ProjectMap,
+    admission: SourceAdmission,
 ) -> Result<(), String> {
     // Admit every member before discovery, selection or expensive preparation.
     // Reading by physical hash does not mutate the reader's selected view.
@@ -218,7 +228,7 @@ fn validate_member_release<R: Read + Seek>(
         .ok_or("Missing member manifest")?;
     let manifest_bytes = reader.read_blob(manifest_record, super::MAX_MANIFEST_BYTES)?;
     let names: Vec<_> = compiled.records.keys().cloned().collect();
-    let manifest = super::Manifest::from_json_metadata(&manifest_bytes, &names)?;
+    let manifest = source_metadata::Member::read(&manifest_bytes, &names, admission)?;
     if manifest.id != compiled.id
         || manifest.package_id != index.project.id
         || manifest.package_version != index.project.package_version
@@ -237,7 +247,9 @@ fn validate_member_release<R: Read + Seek>(
             .records
             .get(&entry.name)
             .ok_or_else(|| format!("Missing project member record '{}'", entry.name))?;
-        if hash::sha256_from_blob_name(physical).as_deref() != Some(entry.sha256.as_str()) {
+        if hash::sha256_from_blob_name(physical).as_deref() != Some(entry.sha256.as_str())
+            || reader.entry_size(physical)? != entry.bytes
+        {
             return Err(format!(
                 "Project member '{}' record '{}' disagrees with its mapped blob",
                 compiled.id, entry.name
@@ -399,17 +411,14 @@ fn recovery_member<R: Read + Seek>(
         .get("manifest.json")
         .ok_or("Missing member manifest")?;
     let names: Vec<_> = member.records.keys().cloned().collect();
-    let manifest = super::Manifest::from_json_metadata(
+    let manifest = source_metadata::Member::read(
         &reader.read_blob(manifest_record, super::MAX_MANIFEST_BYTES)?,
         &names,
+        SourceAdmission::EditorRecovery,
     )?;
-    if manifest
-        .dependencies
-        .iter()
-        .any(|dependency| dependency.kind == super::DependencyKind::Embedded)
-    {
+    if manifest.uses_embedded_assets() {
         return Err(format!(
-            "Package member '{id}' uses embedded assets that are not in its editable project. Original package kept. Use the original project and asset files to rebake."
+            "Package member '{id}' uses embedded assets that are not in its editable project. Original package kept. Use the original project and asset files to rebuild."
         ));
     }
     let record = member
@@ -422,7 +431,7 @@ fn recovery_member<R: Read + Seek>(
 }
 
 #[derive(Clone, Copy)]
-enum SourceAdmission {
+pub(super) enum SourceAdmission {
     Playable,
     EditorRecovery,
 }
@@ -688,13 +697,29 @@ pub(crate) fn recover_for_editor(
     recover_inner(source, target, check, true)
 }
 
+/// Suggest a folder using the same bounded source metadata as Open Package.
+/// Recovery stages the archive and rechecks all sources and records before
+/// publishing anything, even if the selected file changed after this read.
+pub(crate) fn recovery_project_id(path: &Path) -> Result<String, String> {
+    let (_, project_index) = PackageReader::for_source_recovery(super::archive::open_file(path)?)
+        .map_err(|error| error.to_string())?;
+    let index = project_index.ok_or("Compiled single maps have no editable sources. Open the original JSON or project, or use a package exported with sources.")?;
+    editor_target(&index)?;
+    Ok(index.project.id)
+}
+
 /// A previously recovered editor package is identified by its validated index.
 /// The compiler independently guards the entire destination through publication.
-pub(crate) fn editor_package_index(path: &Path) -> Result<(ProjectPackage, String), String> {
+pub(crate) fn editor_package_index(
+    path: &Path,
+    check: &impl Fn() -> Result<(), String>,
+) -> Result<(ProjectPackage, String), String> {
     let (mut reader, project_index) =
-        PackageReader::new_indexed(super::archive::open_file(path)?).map_err(|e| e.to_string())?;
+        PackageReader::for_source_recovery(super::archive::open_file(path)?)
+            .map_err(|e| e.to_string())?;
     let index = project_index.ok_or("The opened project package no longer exists at this path")?;
     editor_target(&index)?;
+    verify_records(&mut reader, check)?;
     Ok((index, index_fingerprint(&mut reader)?))
 }
 
@@ -721,14 +746,23 @@ fn recover_inner(
         // path after validation could otherwise recover a replacement archive.
         let staged = temporary.join(".recovery-package");
         stage_package(source, &staged, check)?;
-        let (mut reader, project_index) =
-            PackageReader::new_indexed(super::archive::open_file(&staged)?)
-                .map_err(|error| error.to_string())?;
+        let file = super::archive::open_file(&staged)?;
+        let (mut reader, project_index) = if editor {
+            PackageReader::for_source_recovery(file)
+        } else {
+            PackageReader::new_indexed(file)
+        }
+        .map_err(|error| error.to_string())?;
         let Some(index) = project_index else {
             if reader.contains("manifest.json") {
                 let names = reader.names().to_vec();
                 let manifest = reader.read_entry("manifest.json", super::MAX_MANIFEST_BYTES)?;
-                drop(super::Manifest::from_json_metadata(&manifest, &names)?);
+                let mode = if editor {
+                    SourceAdmission::EditorRecovery
+                } else {
+                    SourceAdmission::Playable
+                };
+                drop(source_metadata::Member::read(&manifest, &names, mode)?);
                 return Err("This .placesmap is a compiled single map without editable sources. Open its original JSON or project folder, or use a package made with Export all levels + sources.".into());
             }
             return Err("Not a Places map package (missing project and map manifests)".into());
@@ -753,13 +787,14 @@ fn recover_inner(
             let destination = temporary.join(path.as_str());
             fs::create_dir_all(destination.parent().ok_or("Source has no parent")?)
                 .map_err(|e| e.to_string())?;
-            let mut file = fs::OpenOptions::new()
+            let mut output = fs::OpenOptions::new()
                 .create_new(true)
                 .write(true)
                 .open(&destination)
                 .map_err(|e| e.to_string())?;
-            file.write_all(&bytes)
-                .and_then(|()| file.sync_all())
+            output
+                .write_all(&bytes)
+                .and_then(|()| output.sync_all())
                 .map_err(|e| e.to_string())?;
         }
         drop(reader);

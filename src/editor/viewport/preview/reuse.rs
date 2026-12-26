@@ -22,7 +22,6 @@ struct Entry {
     dependencies: crate::engine::render::PreviewDependencies,
     architecture: Value,
     inputs: String,
-    environment: bool,
 }
 
 enum BuildOwner {
@@ -53,7 +52,6 @@ impl Reuse {
         catalog: &PropCatalog,
         assets: &mut crate::engine::props::PropAssets,
         materials: &MaterialTable,
-        environment: bool,
         inputs: &str,
     ) -> Result<(Arc<LevelBuild>, bool, bool), String> {
         crate::engine::resources::checkpoint()?;
@@ -66,15 +64,12 @@ impl Reuse {
         }) {
             self.previous = None;
         }
-        if self.inputs != inputs {
-            crate::engine::lighting::set_preparation_assets(catalog.clone(), assets.clone());
-            inputs.clone_into(&mut self.inputs);
-        }
+        inputs.clone_into(&mut self.inputs);
         let Identity {
             scene,
             props,
             architecture,
-        } = identities(level, materials, environment, inputs)?;
+        } = identities(level, materials, inputs)?;
         if let Some(old) = &self.previous
             && old.scene == scene
             && let Some(build) = old.build.get()
@@ -85,12 +80,12 @@ impl Reuse {
         let reusable = self
             .previous
             .as_ref()
-            .filter(|old| !environment && old.complete_props && old.props == props)
+            .filter(|old| old.complete_props && old.props == props)
             .and_then(|old| old.build.get());
         let previous = self
             .previous
             .as_ref()
-            .filter(|old| old.inputs == inputs && old.environment == environment)
+            .filter(|old| old.inputs == inputs)
             .and_then(|old| old.build.get().map(|build| (old, build)));
         let (prepared, complete_props, dependencies) =
             crate::engine::render::build_authoring_preview_reusing(
@@ -98,7 +93,6 @@ impl Reuse {
                 catalog,
                 assets,
                 materials,
-                !environment,
                 crate::engine::render::PreviewReuse {
                     inspect: reusable.as_ref().map(|build| build.batches.as_slice()),
                     previous: previous
@@ -110,13 +104,11 @@ impl Reuse {
                 },
             );
         crate::engine::resources::checkpoint()?;
-        self.metrics = json!({"whole_build":false,"reused_prop_batches":dependencies.reused_batches,"prop_batches":dependencies.batches.len(),"reused_mesh":dependencies.reused_mesh,"equivalent_lighting":dependencies.equivalent_lighting,"lighting_record_bytes":dependencies.lighting.len()});
-        let dependency_bytes = dependencies.lighting.capacity().saturating_add(
-            dependencies
-                .batches
-                .iter()
-                .fold(0_usize, |bytes, key| bytes.saturating_add(key.capacity())),
-        );
+        self.metrics = json!({"whole_build":false,"reused_prop_batches":dependencies.reused_batches,"prop_batches":dependencies.batches.len(),"reused_mesh":dependencies.reused_mesh});
+        let dependency_bytes = dependencies
+            .batches
+            .iter()
+            .fold(0_usize, |bytes, key| bytes.saturating_add(key.capacity()));
         let build = Arc::new(prepared);
         let reused_props = reusable.is_some();
         // One previous identity, with weak reuse for oversized displayed builds.
@@ -136,7 +128,6 @@ impl Reuse {
             dependencies,
             architecture,
             inputs: inputs.to_owned(),
-            environment,
         });
         Ok((build, false, reused_props))
     }
@@ -150,12 +141,12 @@ struct Identity {
 fn identities(
     level: &LevelDef,
     materials: &MaterialTable,
-    environment: bool,
     inputs: &str,
 ) -> Result<Identity, String> {
     let mut source = serde_json::to_value(level).map_err(|error| error.to_string())?;
+    super::lighting::strip_photometry(&mut source);
     // Installation/character creation consume these fields; static geometry,
-    // prop instancing and LevelLighting::bake do not. Unknown fields stay
+    // prop instancing and fixture placement do not. Unknown fields stay
     // in the key, conservatively invalidating reuse.
     if let Some(fields) = source.as_object_mut() {
         for field in [
@@ -168,6 +159,8 @@ fn identities(
             "scripts",
             "script_sources",
             "environment",
+            "sky",
+            "global_illuminators",
             "weather",
             "weather_alternate",
             "weather_cycle",
@@ -192,17 +185,16 @@ fn identities(
         .iter()
         .map(|texture| &texture.key)
         .collect();
-    let scene = json!({"level":source,"environment":environment,"materials":material_key,"textures":texture_keys,"inputs":inputs});
+    let scene =
+        json!({"level":source,"materials":material_key,"textures":texture_keys,"inputs":inputs});
     let surfaces = LevelSurfaces::new(level);
-    // Inspect replaces prop RGB with source albedo/studio shading. Its
-    // transformed geometry depends on support height and batching grid,
-    // rather than unrelated walls or discarded light samples.
+    // Batches depend on support heights and the spatial grid.
     let floors: Vec<_> = level
         .props
         .iter()
         .map(|prop| surfaces.floor_y_at(prop.x, prop.z).unwrap_or(0.0).to_bits())
         .collect();
-    let props = json!({"neutral":!environment,"props":level.props,"templates":level.spawn_templates,"fixtures":level.ceiling_lights,"rooms":level.room_iter().map(|room| (room.x,room.z,room.width,room.depth,room.floor_y,room.height, &room.ceiling)).collect::<Vec<_>>(),"floors":floors,"grid":format!("{:?}",crate::engine::render::spatial_cell_grid(level)),"materials":material_key,"textures":texture_keys,"inputs":inputs});
+    let props = json!({"props":source.get("props"),"templates":level.spawn_templates,"fixtures":source.get("ceiling_lights"),"rooms":level.room_iter().map(|room| (room.x,room.z,room.width,room.depth,room.floor_y,room.height, &room.ceiling)).collect::<Vec<_>>(),"floors":floors,"grid":format!("{:?}",crate::engine::render::spatial_cell_grid(level)),"materials":material_key,"textures":texture_keys,"inputs":inputs});
     let mut architecture_source = source.clone();
     if let Some(fields) = architecture_source.as_object_mut() {
         drop(fields.remove("props"));

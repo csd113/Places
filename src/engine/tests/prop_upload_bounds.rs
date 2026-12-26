@@ -20,7 +20,6 @@ fn primitive_bounds_yield_without_changing_culling_or_invalid_index_fallback() -
         model: "bounded-fixture".into(),
         light_control: None,
         casts_static_lighting: true,
-        pending_probe_lighting: false,
         textures: Vec::new(),
         source_primitives: vec![0],
         submeshes: vec![PropSubmeshBatch {

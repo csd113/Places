@@ -2,13 +2,6 @@
 
 use glam::Vec3;
 
-/// Most attached lights one frame draws.
-///
-/// The GPU side is a fixed `array<DynamicLight, 8>`; a ninth key is refused so
-/// the binding is complete at every adapter, and the refusal is deterministic
-/// (the earlier keys keep their slots).
-pub const MAX_DYNAMIC_LIGHTS: usize = 8;
-
 /// Largest accepted intensity, in the shader's additive linear light units.
 ///
 /// The authoring schema caps an authored glow at 8; the renderer's own bound
@@ -64,13 +57,8 @@ impl DynamicLight {
     }
 }
 
-/// A bounded, keyed, insertion-ordered table of attached lights.
-///
-/// One frame's glow cues resolve into this set; the GPU upload reads it in
-/// order. Insertion replaces by key (the slot and therefore the iteration
-/// position are kept), refuses an ill-formed value, and refuses a *new* key
-/// once [`MAX_DYNAMIC_LIGHTS`] are live. Existing keys still replace at the cap,
-/// so a full set tracks its own lights rather than freezing in place.
+/// One current light per attachment, in registration order. The actor
+/// population bounds the set independently of the renderer's GPU layout.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DynamicLightSet {
     lights: Vec<DynamicLight>,
@@ -83,7 +71,7 @@ impl DynamicLightSet {
         Self { lights: Vec::new() }
     }
 
-    /// Number of live lights, never above [`MAX_DYNAMIC_LIGHTS`].
+    /// Number of live attachments.
     #[must_use]
     pub const fn len(&self) -> usize {
         self.lights.len()
@@ -93,12 +81,6 @@ impl DynamicLightSet {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.lights.is_empty()
-    }
-
-    /// True when the set is at its capacity and a new key would be refused.
-    #[must_use]
-    pub const fn is_full(&self) -> bool {
-        self.lights.len() >= MAX_DYNAMIC_LIGHTS
     }
 
     /// The live lights, in insertion order.
@@ -116,8 +98,7 @@ impl DynamicLightSet {
     /// Inserts or replaces one light; false when the value was refused.
     ///
     /// A refused value leaves the set untouched: an invalid replacement does
-    /// not erase the previous valid light with the same key. A new key is
-    /// refused once the set is full.
+    /// not erase the previous valid light with the same key.
     pub fn insert(&mut self, light: DynamicLight) -> bool {
         if !light.is_well_formed() {
             return false;
@@ -129,9 +110,6 @@ impl DynamicLightSet {
         {
             *slot = light;
             return true;
-        }
-        if self.is_full() {
-            return false;
         }
         self.lights.push(light);
         true

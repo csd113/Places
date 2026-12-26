@@ -150,7 +150,7 @@ mod wire {
         Quality {
             level: String,
         },
-        Lightmaps {
+        Lighting {
             quality: String,
         },
         LowLighting {
@@ -415,10 +415,10 @@ fn validate_action(action: &Action) -> Result<(), String> {
         {
             return Err("Invalid quality".to_string());
         }
-        Action::Lightmaps { quality }
-            if crate::engine::quality::LightmapQuality::parse(quality).is_none() =>
+        Action::Lighting { quality }
+            if crate::engine::quality::QualityLevel::parse(quality).is_none() =>
         {
-            return Err("Invalid lightmap quality".to_string());
+            return Err("Invalid lighting quality".to_string());
         }
         Action::Text { text, submit: _ } if text.len() > 256 || !text.is_ascii() => {
             return Err("Native text input must be at most 256 ASCII bytes".to_string());
@@ -493,7 +493,7 @@ fn validate_action(action: &Action) -> Result<(), String> {
         | Action::Escape {}
         | Action::Quit {}
         | Action::Quality { level: _ }
-        | Action::Lightmaps { quality: _ }
+        | Action::Lighting { quality: _ }
         | Action::LowLighting { enabled: _ }
         | Action::Focus { focused: _ }
         | Action::Ragdoll { id: _, enabled: _ } => {}

@@ -1,74 +1,9 @@
-//! Lightweight surface response: normal, specular and roughness.
+//! Optional surface response in the linear HDR material shader.
 //!
-//! Places deliberately does **not** have a physically based material model.
-//! This module is the smallest set of numbers that makes two surfaces read
-//! differently under the *existing* baked illumination:
-//!
-//! ```text
-//! dull painted wall   specular 0.0                 shine 0.00
-//! plastic             specular 0.35 (white)        shine 0.35
-//! brushed metal       specular 0.55 (own colour)   shine 0.30
-//! glossy tile         specular 0.45 (white)        shine 0.55
-//! polished floor      specular 0.60 (white)        shine 0.80
-//! wet surface         specular 0.70 (white)        shine 0.90
-//! ```
-//!
-//! The response is *added on top of* the baked light, exactly like emission:
-//! it never replaces the lighting model, never introduces a realtime light and
-//! never needs a shadow map. A surface in a dark room stays dark; a glossy
-//! surface merely catches more of whatever light is already there.
-//!
-//! ```text
-//! what a surface draws  = texture x tint x baked light
-//!                       + emission (material's own brightness)
-//!                       + response (view-dependent sheen, scaled by the baked light)
-//! ```
-//!
-//! Three properties, each optional and each with a default that reproduces the
-//! flat default look exactly:
-//!
-//! * **Normal map** ([`MaterialResponse::normal`]) — an optional texture whose
-//!   texels perturb the shading normal, plus a strength multiplier. Absent (the
-//!   default) means the geometric normal alone, which is what every material
-//!   authored before this existed keeps.
-//! * **Specular** ([`MaterialResponse::specular`]) — the colour of the sheen,
-//!   normally a scalar strength multiplied by white, optionally tinted (a metal
-//!   catches its own colour). Zero (the default) adds nothing at all.
-//! * **Shine** — how glossy the surface is, authored as `shine` (`0.0` matte,
-//!   `1.0` extremely glossy) and stored internally as
-//!   [`MaterialResponse::roughness`] `= 1.0 - shine`, the form the shader
-//!   consumes. Roughness shapes how tightly the sheen and the reflection
-//!   concentrate: a low-shine surface is broad and dull, a high-shine one
-//!   tight and polished. Shine `0.0` is fully matte and produces no visible
-//!   term even when a specular strength is authored.
-//!
-//! The response is *view dependent*: it brightens where the surface turns away
-//! from the camera, which is what makes a polished floor catch the room's light
-//! and a painted wall stay flat. It is not a reflection and it does not sample
-//! the framebuffer.
-//!
-//! Shine is intentionally *not* material identity: a metal can author any
-//! shine from dull to chrome, and the sheen colour, the normal map and the
-//! reflection mode keep it reading as metal at every value. A mirror is not a
-//! high-shine surface either — that is [`MaterialReflection`]'s planar mode.
-//!
-//! [`MaterialReflection`]: crate::engine::materials::MaterialReflection
-//!
-//! Alpha
-//! -----
-//! [`MaterialAlpha`] lives beside the response because it is the same kind of
-//! contract — how a *material* draws, not how a texture is stored:
-//!
-//! * [`AlphaMode::Opaque`] (the default) ignores the texture's alpha channel
-//!   entirely and writes opaque pixels, which is every material authored before
-//!   transparency existed.
-//! * [`AlphaMode::Cutout`] discards texels below
-//!   [`MaterialAlpha::cutoff`] and writes the rest opaquely.
-//! * [`AlphaMode::Blend`] draws the surface in the sorted translucent pass with
-//!   the texture's alpha (scaled by [`MaterialAlpha::opacity`]) as its coverage.
-//!
-//! Alpha is part of the material, never a render order flag: a level says
-//! *what a surface is*, and the renderer decides which pass it lands in.
+//! Normal maps perturb the shading normal in the tangent frame. Specular
+//! colour and roughness describe view-dependent sheen. Texture filtering,
+//! reflection routing and transparency are independent decisions. The same
+//! material response applies to installed geometry and moving models.
 
 /// Largest accepted normal-map strength multiplier.
 pub const MAX_NORMAL_STRENGTH: f32 = 2.0;

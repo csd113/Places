@@ -212,7 +212,7 @@ fn checkpoint_archive(path: &Path) -> Result<(), String> {
         name: "semantics.json".into(),
         bytes: semantics,
     }];
-    for role in ["mesh", "props", "lighting", "collision", "navigation"] {
+    for role in ["mesh", "props", "collision", "navigation"] {
         entries.push(PendingEntry {
             name: format!("{role}.bin"),
             bytes: Vec::new(),
@@ -227,10 +227,10 @@ fn checkpoint_archive(path: &Path) -> Result<(), String> {
             "name": entry.name, "bytes": entry.bytes.len(), "sha256": sha256_hex(&entry.bytes),
             "role": entry.name.strip_suffix(".bin").unwrap_or("semantics")
         })).collect::<Vec<_>>(),
-        "variants": [{"lightmap_quality": "off", "quality_profile": "low", "entries": {
-            "mesh": "mesh.bin", "props": "props.bin", "lighting": "lighting.bin",
+        "world": {
+            "mesh": "mesh.bin", "props": "props.bin",
             "collision": "collision.bin", "navigation": "navigation.bin"
-        }}]
+        }
     });
     entries.push(PendingEntry {
         name: "manifest.json".into(),

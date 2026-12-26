@@ -60,13 +60,10 @@ fn movable_segment_guard_preserves_actual_triangle_answers_across_scales() -> Re
             ]
             .map(point);
             let [a, b, c, d] = corners;
-            let scene = TransportScene::new(
-                vec![
-                    TransportTriangle::new(a, b, c, [1.0; 3]).ok_or("invalid triangle")?,
-                    TransportTriangle::new(a, c, d, [1.0; 3]).ok_or("invalid triangle")?,
-                ],
-                Vec::new(),
-            )
+            let scene = TransportScene::new(vec![
+                TransportTriangle::new(a, b, c, [1.0; 3]).ok_or("invalid triangle")?,
+                TransportTriangle::new(a, c, d, [1.0; 3]).ok_or("invalid triangle")?,
+            ])
             .ok_or("invalid tiny scene")?;
             let mut bounds = Aabb::EMPTY;
             for corner in corners {
@@ -127,13 +124,10 @@ fn movable_segment_guard_accounts_for_a_large_canceled_model_pivot() -> Result<(
         [center, 1.0, 1.0],
         [center, -1.0, 1.0],
     ];
-    let scene = TransportScene::new(
-        vec![
-            TransportTriangle::new(a, b, c, [1.0; 3]).ok_or("invalid triangle")?,
-            TransportTriangle::new(a, c, d, [1.0; 3]).ok_or("invalid triangle")?,
-        ],
-        Vec::new(),
-    )
+    let scene = TransportScene::new(vec![
+        TransportTriangle::new(a, b, c, [1.0; 3]).ok_or("invalid triangle")?,
+        TransportTriangle::new(a, c, d, [1.0; 3]).ok_or("invalid triangle")?,
+    ])
     .ok_or("invalid scene")?;
     let mut bounds = Aabb::EMPTY;
     for p in [a, b, c, d] {
@@ -158,42 +152,4 @@ fn movable_segment_guard_accounts_for_a_large_canceled_model_pivot() -> Result<(
         }
     }
     Ok(())
-}
-
-// Protect the water-field broad phase against false clear certificates. This
-// compares a few thousand scalar boxes with the existing full SAT predicate;
-// no map, model, bake, GPU or random fixture is needed.
-#[test]
-fn light_region_envelope_keeps_every_full_certificate_overlap() {
-    use super::light_region_bounds_overlap;
-    use crate::engine::spatial::finite_light_region_overlaps;
-
-    let mut rejected = 0_usize;
-    let mut retained = 0_usize;
-    for scale in [0.000_01_f32, 1.0, 1000.0] {
-        for offset in [0.0_f32, 100_000.0] {
-            let bounds = |low: [f32; 3], high: [f32; 3]| Aabb {
-                min: low.map(|v| v.mul_add(scale, offset)),
-                max: high.map(|v| v.mul_add(scale, offset)),
-            };
-            let source = bounds([-0.5, 3.0, -0.5], [0.5, 3.0, 0.5]);
-            let receivers = bounds([-2.0, -1.0, -2.0], [2.0, 0.0, 2.0]);
-            for x in -4_i16..=4 {
-                for y in -3_i16..=4 {
-                    for z in -4_i16..=4 {
-                        let center = [f32::from(x), f32::from(y), f32::from(z)];
-                        let blocker = bounds(center.map(|v| v - 0.01), center.map(|v| v + 0.01));
-                        let coarse = light_region_bounds_overlap(source.union(&receivers), blocker);
-                        if coarse {
-                            retained = retained.saturating_add(1);
-                        } else {
-                            rejected = rejected.saturating_add(1);
-                            assert!(!finite_light_region_overlaps(source, receivers, blocker));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    assert!(rejected > 0 && retained > 0);
 }

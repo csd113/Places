@@ -172,6 +172,7 @@ impl App {
                     )?;
                 self.changed();
             }
+            Action::PreviewQuality => self.viewport.cycle_lighting(),
             Action::EnvironmentPreview => {
                 self.viewport
                     .set_environment_preview(!self.viewport.environment_preview());

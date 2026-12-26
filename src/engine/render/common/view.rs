@@ -248,7 +248,7 @@ pub fn vertical_fov_for_aspect(configured_vertical_fov_degrees: f32, aspect: f32
         .clamp(configured_vertical_fov_degrees, MAX_VERTICAL_FOV_DEGREES)
 }
 
-/// Largest number of static probes the renderer bakes for one level.
+/// Maximum local cube anchors resident for one scene.
 pub use crate::engine::lighting::reflections::MAX_REFLECTION_PROBES;
 
 /// Divisor from the scene target's size to the emissive/bloom target's.

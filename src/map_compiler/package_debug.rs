@@ -6,7 +6,7 @@ use std::io::{self, Write as _};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crate::engine::package::{MAX_LIGHTMAP_ATLAS_BYTES, MAX_TOTAL_BYTES, Manifest, PackageReader};
+use crate::engine::package::{MAX_TOTAL_BYTES, Manifest, PackageReader};
 
 fn entry_limit(name: &str) -> u64 {
     if name == "manifest.json" {
@@ -15,8 +15,6 @@ fn entry_limit(name: &str) -> u64 {
         crate::engine::package::MAX_SEMANTICS_BYTES
     } else if name == "materials.json" {
         crate::engine::package::MAX_MATERIALS_BYTES
-    } else if name.ends_with(".lightmaps.ktx2") || name.ends_with(".lightmaps.pllc") {
-        MAX_LIGHTMAP_ATLAS_BYTES
     } else if Path::new(name).extension().is_some_and(|extension| {
         extension.eq_ignore_ascii_case("props") || extension.eq_ignore_ascii_case("mesh")
     }) {
@@ -25,8 +23,6 @@ fn entry_limit(name: &str) -> u64 {
         // Project records use content-addressed physical names; typed limits
         // are checked by the regular package validator.
         crate::engine::package::MAX_BINARY_BYTES
-    } else if name.ends_with(".lightmaps.json") {
-        crate::engine::package::MAX_LIGHTMAP_METADATA_BYTES
     } else if Path::new(name)
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("collision"))

@@ -47,21 +47,7 @@ pub(in crate::editor) fn draw(
             } else {
                 doc.component_object(id)
             };
-            let list = match section {
-                5 => fields::lighting(matches!(id, ObjectId::Light(_))),
-                6 => fields::physics(),
-                7 => fields::ai(),
-                8 => identity_fields(doc, id),
-                9 => fields::audio(),
-                10 => fields::map(),
-                13 => fields::carry(),
-                14 => fields::health(),
-                15 => fields::entity_health(),
-                16 => fields::tools(),
-                19 => fields::mode(),
-                20 => fields::npc_pistol(),
-                _ => Vec::new(),
-            };
+            let list = component_fields(doc, id, section);
             let visible_fields: Vec<_> = list
                 .into_iter()
                 .filter(|field| match field.target {
@@ -121,6 +107,28 @@ pub(in crate::editor) fn draw(
         Action::ClosePopup,
         true,
     );
+}
+
+fn component_fields(doc: &Document, id: ObjectId, section: usize) -> Vec<Field> {
+    match section {
+        5 => fields::lighting(if let ObjectId::Light(index) = id {
+            doc.level().ceiling_lights.get(index)
+        } else {
+            None
+        }),
+        6 => fields::physics(),
+        7 => fields::ai(),
+        8 => identity_fields(doc, id),
+        9 => fields::audio(),
+        10 => fields::map(),
+        13 => fields::carry(),
+        14 => fields::health(),
+        15 => fields::entity_health(),
+        16 => fields::tools(),
+        19 => fields::mode(),
+        20 => fields::npc_pistol(),
+        _ => Vec::new(),
+    }
 }
 
 fn pistol_navigation(
@@ -743,6 +751,17 @@ pub(super) fn field_row(
     start: f32,
     width: f32,
 ) {
+    let y = f32::from(u16::try_from(row).unwrap_or(0)).mul_add(13.0, start);
+    field_button(app, v, hits, field, [140.0, y, width, 11.0]);
+}
+
+fn field_button(
+    app: &App,
+    v: &mut Vec<Vertex>,
+    hits: &mut Vec<Hit>,
+    field: Field,
+    bounds: [f32; 4],
+) {
     let Some(doc) = app.document.as_ref() else {
         return;
     };
@@ -761,12 +780,7 @@ pub(super) fn field_row(
     button(
         v,
         hits,
-        [
-            140.0,
-            f32::from(u16::try_from(row).unwrap_or(0)).mul_add(13.0, start),
-            width,
-            11.0,
-        ],
+        bounds,
         &format!("{}: {display}", field.label),
         Action::ComponentField(field),
         true,
@@ -831,25 +845,24 @@ fn states(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, offset: usize) {
 }
 
 fn source(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>, index: usize) {
-    let count = app
-        .document
-        .as_ref()
-        .zip(app.selected)
-        .and_then(|(doc, id)| doc.component_object(id))
-        .and_then(|object| object.get("lights"))
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len);
+    let Some((doc, ObjectId::Prop(prop))) = app.document.as_ref().zip(app.selected) else {
+        return;
+    };
+    let Some(owner) = doc.level().props.get(prop) else {
+        return;
+    };
+    let count = owner.lights.len();
     button(
         v,
         hits,
         [200.0, 83.0, 85.0, 10.0],
         "+ Point source",
         Action::AttachedLightAdd,
-        count < 16,
+        count < crate::engine::level::MAX_PROP_LIGHTS,
     );
-    if index < count {
-        for (row, field) in fields::source(index).into_iter().enumerate() {
-            field_row(app, v, hits, field, row, 97.0, 240.0);
+    if let Some(light) = owner.lights.get(index) {
+        for (field, bounds) in fields::source(index, light.shape) {
+            field_button(app, v, hits, field, bounds);
         }
         button(
             v,

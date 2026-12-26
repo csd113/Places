@@ -14,7 +14,7 @@ fn cached_surface_ownership_preserves_priority_and_overlap_fallback() -> Result<
         .volumes()
         .iter()
         .enumerate()
-        .map(|(index, volume)| leaf(volume, index, CausticsDef::default(), [0; 4]))
+        .map(|(index, volume)| leaf(volume, index, CausticsDef::default()))
         .collect();
     let mut gpu_nodes: Vec<Node> = Vec::new();
     tree(&mut leaves, &mut gpu_nodes);

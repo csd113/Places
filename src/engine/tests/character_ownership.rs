@@ -4,7 +4,6 @@
 
 use super::{Character, CharacterAnimator, CharacterScene, EntityFrame, PoseCue};
 use crate::engine::gltf::{PropAnimation, PropModel, PropNode, PropSkin};
-use crate::engine::lighting::entity_receivers::{EntityLighting, EntityLightingSource};
 use crate::engine::props::LoadedPropAsset;
 use crate::engine::scene::{LocomotionSnapshot, LocomotionState};
 use crate::engine::spatial::Aabb;
@@ -14,9 +13,9 @@ use std::sync::Arc;
 fn actor(id: &str, asset: Arc<LoadedPropAsset>) -> Result<Character, String> {
     let animator = CharacterAnimator::new_shared(&asset).ok_or("invalid tiny rig")?;
     Ok(Character {
+        prop_index: None,
         blood_identity: super::next_blood_identity(),
         bind_bounds: super::asset_bounds(&asset),
-        contact_boxes: Vec::new(),
         texture: None,
         ragdoll: super::RagdollState::Unsupported,
         authored_transform: Mat4::IDENTITY,
@@ -29,22 +28,6 @@ fn actor(id: &str, asset: Arc<LoadedPropAsset>) -> Result<Character, String> {
         albedo: Vec::new(),
         albedo_revision: 0,
         albedo_tint: [1.0; 3],
-        entity_lighting: EntityLighting {
-            prepared: None,
-            display: [1.0; 3],
-            source: EntityLightingSource::NoField,
-        },
-        center_light_key: None,
-        lighting_refresh_key: None,
-        lighting_refresh_plan:
-            crate::engine::lighting::receiver_refresh::EntityLightingRefreshPlan::default(),
-        spatial_lighting: None,
-        spatial_key: None,
-        lighting_surface_revision: 0,
-        static_rays: crate::engine::render::common::light_transport::EntityStaticRayCache::default(
-        ),
-        lighting_local_centre: Vec3::ZERO,
-        lighting_local_bounds: Aabb::default(),
         balloon_color: None,
         world_bounds: Aabb::default(),
         instance_id: Some(id.into()),
@@ -57,7 +40,29 @@ fn actor(id: &str, asset: Arc<LoadedPropAsset>) -> Result<Character, String> {
         runtime_glow: None,
         runtime_visible: true,
         shadow_only: false,
+        occludes: true,
     })
+}
+
+#[test]
+fn a_shadow_only_actor_is_revealed_only_by_handheld_light() -> Result<(), String> {
+    let mut character = actor("silhouette", tiny_rig())?;
+    assert!(character.casts_world_shadow());
+    character.shadow_only = true;
+    assert!(!character.is_visible());
+    assert!(!character.casts_world_shadow());
+    assert!(character.casts_flashlight_shadow());
+    character.set_opacity(0.0);
+    assert!(!character.casts_flashlight_shadow());
+    character.set_opacity(1.0);
+    character.shadow_only = false;
+    character.occludes = false;
+    assert!(character.is_visible());
+    assert!(!character.casts_world_shadow());
+    assert!(!character.casts_flashlight_shadow());
+    character.shadow_only = true;
+    assert!(character.casts_flashlight_shadow());
+    Ok(())
 }
 
 // A single synthetic actor checks that runtime completion releases playback
@@ -332,91 +337,10 @@ fn rigid_and_blended_normal_caches_preserve_exact_results_across_poses() -> Resu
     Ok(())
 }
 
-// Suspension must avoid work and retain stale dependency keys until wake, while
-// pose animation and opacity alone must not invalidate environmental samples.
-// One synthetic actor and one authored light need no assets, bake, or GPU.
 #[test]
-fn suspended_character_defers_lighting_and_refreshes_immediately_on_restore() -> Result<(), String>
-{
-    use crate::engine::{level::LevelDef, lighting::LevelLighting};
-    let level = LevelDef::from_json(r#"{"schema":"places-level","format_version":1,"id":"suspension","name":"Suspension","spawn":{"x":0,"z":0},"rooms":[{"x":-4,"z":-4,"width":8,"depth":8,"height":4}],"ceiling_lights":[{"id":"lamp","fixture":"core:pool_light_round","x":0,"z":0,"y":3,"switchable":true}]}"#).map_err(|error| error.to_string())?;
-    let mut lighting = LevelLighting::bake(&level);
+fn suspended_actor_restores_current_pose_and_independent_glow() -> Result<(), String> {
     let mut scene = CharacterScene::new();
     scene.runtime.push(actor("suspended", tiny_rig())?);
-    scene.refresh_lighting_with_visibility_and_revision(&lighting, None, None, None, 1);
-    let original = scene
-        .runtime
-        .first()
-        .ok_or("missing actor")?
-        .lighting_refresh_key;
-    let character = scene.runtime.first_mut().ok_or("missing actor")?;
-    character.set_opacity(0.5);
-    character.animator.revision = character.animator.revision.wrapping_add(1);
-    scene.refresh_lighting_with_visibility_and_revision(&lighting, None, None, None, 1);
-    assert_eq!(
-        scene
-            .runtime
-            .first()
-            .ok_or("missing actor")?
-            .lighting_refresh_key,
-        original,
-        "visual-only revisions retain lighting dependencies"
-    );
-    assert!(
-        scene.set_runtime_character_visible("suspended", false),
-        "suspend actor"
-    );
-    assert!(
-        lighting.set_light_enabled(0, false),
-        "change actual source energy"
-    );
-    scene
-        .runtime
-        .first_mut()
-        .ok_or("missing actor")?
-        .set_pose(Vec3::new(0.2, 0.1, 0.3), 0.4);
-    scene.refresh_lighting_with_visibility_and_revision(&lighting, None, None, None, 2);
-    assert_eq!(
-        scene
-            .runtime
-            .first()
-            .ok_or("missing actor")?
-            .lighting_refresh_key,
-        original,
-        "suspended actors retain their unsampled dependencies"
-    );
-    assert!(
-        scene.set_runtime_character_visible("suspended", true),
-        "restore actor"
-    );
-    scene.refresh_lighting_with_visibility_and_revision(&lighting, None, None, None, 2);
-    let restored = scene.runtime.first().ok_or("missing actor")?;
-    assert_ne!(
-        restored.lighting_refresh_key, original,
-        "restoration refreshes before rendering"
-    );
-    assert_eq!(
-        restored.entity_lighting,
-        crate::engine::render::common::light_transport::entity_lighting(
-            &lighting,
-            None,
-            restored.lighting_sample_position()
-        ),
-        "restoration matches full lighting at the current pose and source state"
-    );
-    verify_faded_receiver_restore(&mut scene, &mut lighting)
-}
-
-// Reuses the suspension fixture for a distinct zero-opacity boundary. No new bake.
-fn verify_faded_receiver_restore(
-    scene: &mut CharacterScene,
-    lighting: &mut crate::engine::lighting::LevelLighting,
-) -> Result<(), String> {
-    let before_fade = scene
-        .runtime
-        .first()
-        .ok_or("missing actor")?
-        .lighting_refresh_key;
     let actor = scene.runtime.first_mut().ok_or("missing actor")?;
     actor.set_opacity(0.0);
     actor.runtime_glow = Some(super::GlowCue {
@@ -429,17 +353,6 @@ fn verify_faded_receiver_restore(
     });
     actor.set_pose(Vec3::new(0.6, 0.0, 0.2), 0.7);
     actor.animator.revision = actor.animator.revision.wrapping_add(1);
-    assert!(lighting.set_light_enabled(0, true));
-    scene.refresh_lighting_with_visibility_and_revision(lighting, None, None, None, 3);
-    assert_eq!(
-        scene
-            .runtime
-            .first()
-            .ok_or("missing actor")?
-            .lighting_refresh_key,
-        before_fade,
-        "fully faded receiver keeps its unsampled dependencies stale"
-    );
     let _update = scene.update(0.0, &[]);
     assert_eq!(
         scene.dynamic_lights.len(),
@@ -457,21 +370,23 @@ fn verify_faded_receiver_restore(
     );
     let returning = scene.runtime.first_mut().ok_or("missing actor")?;
     returning.set_opacity(0.25);
-    returning.shadow_only = true;
-    scene.refresh_lighting_with_visibility_and_revision(lighting, None, None, None, 3);
+    assert!(returning.casts_flashlight_shadow());
+    assert!(scene.set_runtime_character_visible("suspended", false));
+    let _suspended = scene.update(0.0, &[]);
+    assert_eq!(scene.dynamic_lights.len(), 0);
+    let hidden = scene.runtime.first_mut().ok_or("missing actor")?;
+    hidden.set_pose(Vec3::new(1.2, 0.5, -0.4), 0.0);
+    assert!(!hidden.casts_flashlight_shadow());
+    assert!(scene.set_runtime_character_visible("suspended", true));
+    let _resumed = scene.update(0.0, &[]);
     let restored = scene.runtime.first().ok_or("missing actor")?;
-    assert_ne!(
-        restored.lighting_refresh_key, before_fade,
-        "positive shadow-only partial fade refreshes immediately"
-    );
-    assert_eq!(
-        restored.entity_lighting,
-        crate::engine::render::common::light_transport::entity_lighting(
-            lighting,
-            None,
-            restored.lighting_sample_position()
-        )
-    );
+    assert!(restored.casts_flashlight_shadow());
+    let light = scene
+        .dynamic_lights
+        .lights()
+        .first()
+        .ok_or("light not restored")?;
+    assert_eq!(light.position, Vec3::new(1.2, 1.0, -0.4));
     Ok(())
 }
 

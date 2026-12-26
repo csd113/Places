@@ -6,7 +6,7 @@ to try the mannequin interaction in the player.
 
 | To do this | Choose |
 | --- | --- |
-| Walk through unsaved changes with approximate lighting | **Test Map** |
+| Walk through unsaved changes with live lighting | **Test Map** |
 | Start at the camera or a floor you select | [**Play Here**](#spawn-and-test-here) |
 | Save the editable source | **Save Map** |
 | Save and compile the selected level for the player | **Build Map** |
@@ -42,19 +42,17 @@ conflicts, and replaces the file atomically. `places.project.json` remains the
 project map; level files remain ordinary level JSON. A save never silently
 rewrites the manifest.
 
-**Build Map** first saves dirty levels, then runs:
+**Build Map** saves dirty levels and runs the selected member build.
 
 ```sh
 places-map-compiler build <project> --level <id> --out <sibling.placesmap> \
-  --asset-root <assets> --events --progress off --variants static,full
+  --asset-root <assets> --events --progress off
 ```
 
-The editor owns a single build job slot. Its progress bar and live lighting
-highlights use the compiler's event stream for the active document.
-A failed publication leaves the previous package intact.
+The editor displays compiler events for one job at a time. The compiler
+prepares one world for every quality setting. Rendering takes place in the
+editor or player. A failed publication preserves the previous package.
 
-If your GPU lacks ray-query support, turn off **Use GPU for lighting bakes**
-under **Project/Export → Bake status / reuse** to bake on the CPU.
 After a successful build, choose **Open Map Folder**. In the standalone player,
 select **Explore → Import file** and open the resulting `.placesmap`.
 Check final lighting and [LAN play](GAME.md#lan-play) there.
@@ -89,7 +87,7 @@ editable JSON -> Document validation -> engine LevelDef
       |                                      |
       | Save                                 | Build
       v                                      v
-project sources                     Map Compiler preparation/bake
+project sources                     Map Compiler preparation
                                              |
                                              v
                                       .placesmap package
@@ -127,7 +125,7 @@ silently stamp the actual Places version; Explore details show the package relea
 Run `places-editor` with the external `assets/` payload described in
 [INSTALLATION.md](INSTALLATION.md). First-person quick testing runs entirely
 inside the editor. Keep `places-map-compiler` beside it for final builds and use
-`places` to check exported projects. No map bake is required to compile an application.
+`places` to check exported projects. Compiling the applications requires no maps.
 
 ```sh
 /path/to/places-editor /path/to/project
@@ -160,7 +158,7 @@ menu title later leaves the ID and source path intact.
 **Open Map** lets
 you choose an existing project folder, a standalone JSON map, or a source-bearing
 package.
-To bake a loose map, choose **Open Map > JSON map or .placesmap** (or
+To build a loose map, choose **Open Map > JSON map or .placesmap** (or
 **Paste map file path**), choose the JSON, confirm a new project
 folder, then click **Build Map**. It writes the `.placesmap` next to the
 project's level JSON, leaving the original JSON alone. Current
@@ -217,8 +215,11 @@ afterwards. Unsafe rotations of profiled/per-face/opening data are refused.
 Prop Y is relative to the room base. All scale fields change uniform scale.
 Choose an asset tile, then use **Place**, **Apply** or **Replace**. Use Scene to
 search and page through objects. The shared renderer applies compiler trim/fixture preparation, hides ceiling faces when viewed from above and shows their textured underside
-when looking up from inside. The real ceiling mesh, collision, bake and exported
-world remain intact. Inspect uses neutral light; Authored view previews the environment. Test Map runs gameplay with approximate unbaked lighting.
+when looking up from inside. The ceiling mesh, collision and exported world stay
+intact. Switch the footer from **Neutral inspection** to **Authored lighting**
+to view shadows, material response and atmosphere. The **Lighting** control
+cycles Low, Medium, High and Ultra independently of the player settings.
+Test Map uses the same [lighting engine](ENGINE.md#real-time-lighting).
 
 Save validates the raw authoritative scene and uses an owned sibling temporary
 plus atomic rename. Unknown fields remain intact; the manifest remains byte-for-byte during scene saves. Explicit Project metadata operations save edits first and atomically publish the changed manifest.
@@ -237,28 +238,10 @@ next to the active value so you can correct it and retry.
 
 Build Map saves all dirty levels and compiles the selected source to its sibling
 `.placesmap`. One job runs at a time. Save is unavailable during compilation;
-further edits remain in memory. The footer names the current job, level,
-lighting variant and stage. **Elapsed** measures the whole job. The bar,
-**Stage** percentage and work count apply to the named stage only. Surface
-points count receivers. Probe work can count batches or individual probes.
-**Pass 1 of 2** describes the current indirect lighting bounce sequence.
-Another lighting layer can start its own sequence. Without a measured total
-the indicator moves across the track while the stage name stays visible.
-**Details** shows the backend selection, compiler stage and original counters.
-Success requires confirmed publication and a successful compiler exit.
-
-During a Full GPU bake, the footer also identifies the active area when known.
-Amber outlines mark the rooms in submitted batches. Dots show a
-sample of the actual surface or probe positions. Multiple rooms can appear
-together, and the CPU can prepare the next tile while the previous one finishes.
-The guides leave the selection and camera alone. Editing the source, changing
-levels, cancelling or ending the build clears them.
-
-The editor uses a printable room name when the saved room has one. Otherwise
-it shows the room number and, for a single room, its dimensions. Shared edges
-and exterior surfaces can appear as mixed geometry. A sample label means
-that additional areas may be active. The area is omitted without a matching
-current location. Short batches can finish between updates.
+further edits remain in memory. The footer identifies the job and current
+stage. Elapsed time covers the job. Counts and percentages measure the
+current stage when a total is available. Success requires confirmation of
+publication and a successful compiler exit.
 
 **Details** distinguishes the selected level (including a stale-row build,
 which keeps other level outputs) from complete-project export, validation and
@@ -269,45 +252,24 @@ until the compiler is reaped. A job stopped before publication preserves any
 existing package. If the compiler cannot confirm completion, the editor keeps
 the diagnostic and the destination path. Check the package before retrying.
 Source files saved before compilation stay saved.
-Full lighting requires the native GPU by default for Build Map and Export. A
-failed GPU stage appears in **Error details**, and the compiler does not retry
-the lighting on CPU. To select CPU deliberately, uncheck **Use GPU for lighting
-bakes** under **Project > Bake status / reuse**. The toolbar shows the Full
-selection and its source before launch. An unchecked editor setting selects
-CPU even when the environment requests a GPU. Otherwise an inherited
-`PLACES_BAKE_BACKEND` (shown as **env**) controls the compiler, including an
-explicit CPU selection. A checked box alone does not prove GPU execution.
 
-The completion message groups project levels by actual Full outcome, including
-verified reuse. Bake status shows the last export outcome alongside each saved
-level's current validity while the same project is open. The last successful build and
-last failed build are recorded separately under the Places user-data
+The editor records the last successful and failed builds separately in the user-data
 `diagnostics/` folder in `editor-build-success.json` and
-`editor-build-failure.json`. They include the launch selection and last
-observed progress, the reported failure and available device details. The
-receipts stay local.
+`editor-build-failure.json`. Each receipt includes the observed job
+progress and the compiler result or failure.
 
 After a build, export or package update fails, **Error details** keeps that
-run's error and any affected samples. **Copy log** copies a text report and
+run's diagnostic. **Copy log** copies a text report and
 **Export Error Log...** opens the system save dialog. Choose a new `.txt`
 filename. The editor refuses to replace a file. Cancelling keeps the details
 open. The report uses the displayed failure, its last compiler update and
 relevant diagnostics captured for that job. Nothing is sent automatically.
 
-For a GPU coverage failure, open **Error details**. When individual writes
-can be checked, up to six **Focus** rows show world coordinates in metres,
-the pass and sample number, and any known room or transport triangle. Select
-a row to frame the point and highlight its surface. A unique matching pick
-surface selects the object. An active probe can select its room. With no
-reliable match the marker alone identifies the location. A highlighted light
-housing is an affected surface. It does not establish the cause of the failure.
-A batch without per-row evidence has no focus action. For a project export,
-open the indicated level and wait for its saved scene to load. A changed
-level invalidates these references. Rebuild to check the new revision.
-
-A selected-level output with project transitions is a prepared member, not a
-standalone runnable distribution. Validate/play it in the complete project through
-Project/Export > Export; other member outputs need not be rebuilt for a stale-row bake.
+A selected member with project transitions needs its siblings for play.
+Choose **Project/Export → Export complete project** to include the linked
+levels and their exact editable sources. For older source-bearing projects,
+use **Open Map**, recover the editable project and export again. A
+compiled-only legacy map requires the original source.
 Finish/cancel builds or stop play before switching levels/projects or closing.
 
 The authoring camera and picking use the full drawable. The renderer clips
@@ -392,7 +354,7 @@ native creature's movement, routes or behavior.
 and current unsaved script buffers. It stays in the same native editor window,
 uses the shared player movement, collision, doors, item physics, triggers,
 navigation and script VM, and never runs the game executable, saves source,
-exports a package or solves a lightmap. **Play Here** offers the current camera
+or exports a package. **Play Here** offers the current camera
 (Cmd/Ctrl Shift P) or a visible floor pick; both validate standing height and
 body clearance without changing the authored spawn. Authored spawn testing
 also refuses an obstructed spawn instead of silently moving it.
@@ -404,11 +366,9 @@ Preparation uses the existing single cancellable preview worker and reports its
 stage; Cancel returns safely while obsolete responses are rejected. The scene,
 selection, editor camera and undo history remain authoring state.
 
-Quick lighting is approximate, including on levels that require Full lighting.
-Use **Build Map** and open the result in the player to check indirect light,
-shadows, reflections and circuit illumination. Local lighting preview is a separate optional visual tool and does
-not run gameplay. Build Map and complete export explicitly prepare Static and Full variants
-and keep all production validation and output-currency requirements.
+Use **Authored lighting** to inspect the current editing view. Run **Test Map**
+for gameplay, including switches and flicker. Use the player to check the
+exported project with its full geometry, scripts and transitions.
 
 Quick test supports ordinary doors, player item pickup/drop/throw, authored sound
 emitters/actions, scripts, triggers, navigation agents and weather commands.
@@ -453,8 +413,8 @@ Use a disposable copy: the probe edits, exercises 64 retained revisions,
 saves and reopens that copy. It reports individual wall move/resize, available
 door/light transform, material, undo/redo and switch timings with exact source
 restoration checks. Unsupported candidate operations are reported as not run.
-It loads the installed asset catalog, opens no window and performs no map bake;
-it is never invoked by ordinary tests or CI. Native UI and resource lifetime
+It loads the installed asset catalog, opens no window and prepares no package.
+It is never invoked by ordinary tests or CI. Native UI and resource lifetime
 checks remain separate explicit verification scripts.
 
 `PLACES_LOAD_TRACE` plus `PLACES_VERBOSE=1` enables the opt-in `editor-edit`,
@@ -833,10 +793,10 @@ creates and expires the instance. This wiring is reused by Luau and future game-
 
 Regional fog fills a bounding box; ground fog independently fades upward from
 its authored base. Transform sets their footprint and height. Configure sets
-extinction density, colour and horizontal edge softness. `Preview: Lighting`
-uses authored vertex illumination and atmosphere in the editor cutaway;
-`Preview: Inspect` uses neutral inspection lighting. Open the built map
-in the player to see the compiled lighting and full ceiling. Fog and trigger guides never enter runtime geometry.
+extinction density, colour and horizontal edge softness. **Authored lighting**
+shows the atmosphere in the editor cutaway. **Neutral inspection** isolates
+the geometry. Open the built map in the player to see the full ceiling.
+Fog and trigger guides stay in the editor.
 
 Explicit mounting supports flat ceilings, axis-aligned solid wall faces and
 continuous floors/ramps. A gabled/open ceiling, incompatible fixture family or
@@ -844,8 +804,8 @@ footprint crossing a step is refused without moving the object. Fixtures retain
 their existing yaw-only mounting contract. Fitted spans/floating props retain
 their own upright poses; tilted finite-area attached lights retain horizontal
 emitter footprints. Manual transforms and intentional solid intersections remain
-available. Full transport uses actual prop triangles; Static collision/occlusion
-retains conservative transformed envelopes.
+available. Runtime visibility uses transformed prop triangles. Collision
+can use conservative transformed envelopes.
 
 ## Logic and linked exits
 
@@ -899,8 +859,7 @@ Use `laboratory:cassette` as a ceiling light to get the housing and diffuser.
   Wire `enter_volume` to `open` on the door and `light_on` on each optional
   signal strip. Pair `exit_volume` with `close` and `light_off`. The plate
   already animates its own press and release. Check the orange idle and blue
-  powered lenses in the player with **Full** lighting. Quick Test and Static
-  hold attached light faces at their starting state.
+  powered lenses in Test Map and the player.
 - A 1.50 × 2 m grate on 0.60 m supports puts the walking surface at 0.72 m,
   level with the four-step stair. Fit 2 m rails along the sides. Cable runs
   use 2 m straight trays, bends, tees and 1 m drops.
@@ -1013,8 +972,9 @@ Physics details expose the reset group and independent standable dimensions.
 arbitrary hull/compound construction remains source tooling. The sound chooser's
 **Listen** control plays one preloaded cue quietly for at most three seconds.
 **Project → Map settings** exposes spawn, default materials, global presentation,
-fog and the explicit Full-lighting requirement. Required Full maps refuse lesser
-lighting selections with a named message; no runtime bake occurs.
+and fog. Existing `requires_full_lighting`, `hold_in_static` and
+`static_switch` fields survive source round trips. Live circuits work on
+all four lighting tiers.
 
 The editor requests the native high-density drawable and uses an independent,
 committed antialiased Roboto Mono atlas. Text/buttons scale uniformly with the
@@ -1098,12 +1058,12 @@ have separate controls; the selected-level image remains in its dedicated sheet.
 For explicit CPU latency checks, run `places-editor --debug profile PATH_TO_ISOLATED_PROJECT`.
 It reports document operations and performs reversible in-memory transform/history
 work. Native `--verify-script` recipes retain per-action handler and idle-wait
-milliseconds in `timings.jsonl`. Neither is an FPS benchmark or a CI map bake.
+milliseconds in `timings.jsonl`. These commands measure editor work.
 `places-editor --debug responsiveness PATH_TO_ISOLATED_PROJECT` additionally measures
 cold/warm picker and thumbnail operations, safety scans, Inspect/Environment CPU
 preparation and exact transform/history restoration against the real project.
 It checks picker results against the uncached filter across themes, types and
-queries. It opens no window, saves no source and performs no map bake; preview
+queries. It opens no window, saves no source and writes no package. Preview
 CPU time does not include GPU upload or input-to-present latency.
 
 For native performance evidence, `places-editor PROJECT --performance-test`
@@ -1117,7 +1077,7 @@ preparation. Run outside compilation/capture work. Inspect steady successful
 frames and verify display pacing before drawing FPS conclusions;
 request-to-ready and action-handler milliseconds are latency measurements.
 
-### 0.13.0 selection, structure and bake review
+### Selection, structure and build review
 
 Model/entity, fixture and material pickers show committed previews in a grid.
 Type to search, Backspace or Cmd/Ctrl A to clear, cycle the theme button,
@@ -1128,10 +1088,10 @@ one tile per frame; at most 24 tiles are retained. Model previews use the shippe
 GLB's bind pose, actual textures and tint; they do not continuously animate or
 render the entire catalog.
 
-Project → Bake status checks **saved** levels in a background worker through the
-installed compiler. Valid results reuse their output, metadata refresh reuses
-prepared lighting, and stale results require a rebake. Integrity failure or
-missing output remains invalid/unknown with its cause. Both the project export
+**Project/Export → Check saved levels** runs the installed compiler in a
+background worker. Verified packages can be reused. Rebuild a stale member
+from its saved source. An integrity failure or missing output stays visible
+with its cause. Both the project export
 and individual outputs are considered, so an old individual file cannot hide a
 valid project member. The panel pages through all levels and gives a cause per row. Select an individual row
 to build that level. Verification output is bounded, each check has a 60-second
@@ -1250,18 +1210,14 @@ assigned to its shared circuit. Set a circuit in **Configure > Components > Ligh
 controller > Shared circuit** first. A fixture on a circuit cannot be presented
 as independently switchable: clear its circuit before choosing Individual.
 The form enables Switchable for its members. All circuit members must share their
-authored Casts light state. This form supports fixture-only circuits, up to eight
-fixtures, within the engine's overall prepared-source limits.
+authored Casts light state. The form supports fixture-only circuits.
 
 Brief dropouts, Stutter burst and Slow outage presets expose steady seconds,
 dark seconds, burst count, gap seconds, start delay and Run on load. When on,
 the light uses its existing **Configure > Power**; when off, it is zero. These
-controls do not provide an analogue room-light dimmer. **Full lighting** selects
-the engine's existing prepared illumination layers, including the switched bounce
-and live receiver contribution. The form holds authored light/face state in
-Static unless the circuit already opts into prepared Static switching. Lightmaps
-Off cannot animate baked vertex illumination. Build the map and check the
-result in the player with the intended lighting mode.
+controls switch power between those two states. Shadows and the fixture
+face follow the change. Indirect light settles as the renderer updates
+nearby probes. Check the timing in **Test Map**.
 
 **Glow only** animates the face/material emission with frequency, drop depth and
 phase, using the existing `animated_emissions` flicker effect. It does not change
@@ -1271,8 +1227,9 @@ fixture. Depth 0.6 can lower the face glow to 40% of its authored value. Off rem
 that asset's animation entry. Applying Flicker replaces an existing Pulse entry
 for that same asset; other assets and actual-illumination controllers are retained.
 
-Actual controls create a readable linked Luau module using `api.light`; there is
-no separate lighting runtime. **Edit generated Luau / handlers** opens its source.
+**Actual illumination** creates a linked Luau module that controls the
+game's lights through `api.light`. **Edit generated Luau / handlers** opens
+its source.
 The module exports `pause` (freeze phase/state), `resume` (unpause and unmute),
 `mute` (hold off), `steady` (hold on), and `reset` (restore authored start settings).
 Use the ordinary Scripts > Link handler picker to connect these to a prop, door
@@ -1326,28 +1283,19 @@ the local ceiling by default. Manual baseboard runs remain in the same system.
 When an attached band coincides with a saved manual run, the manual run keeps
 visible-face ownership; coincident fronts and caps are drawn once.
 
-Inspect a preview from several angles. Use **Preview: Lighting** before opening
+Inspect a preview from several angles. Use **Authored lighting** before opening
 the sheet when checking illumination, then check the compiled game as well.
 Ceiling bands include their visible underside and omit the cap coplanar with a
 flat ceiling. Pillar/curve bands follow the primitive's actual segmented polygon;
 straight walls and trim lose buried fragments at their junctions. Texture distance
 continues around the perimeter instead of restarting at every segment.
 
-Floor and ceiling lightmap charts also exclude the footprints hidden inside
-walls, pillars and trim. This fixes a thin dark line that could look like a gap
-at a bare wall-floor contact: hidden occluded samples no longer interpolate onto
-the exposed edge. The same correction applies with trim present; light values,
-shadow casting and the authored contact positions are retained.
-Clipped triangular charts select the owning air side at all three edges with
-rounding-scale separation, including their diagonal edge. A touching opaque wall
-continues to block light; this does not add a geometric shadow bias.
-
 Floor bands require a continuous flat floor contact. Wall/curve ceiling bands
 require a flat closed ceiling; shorter pillar capitals can use an explicit post
 height. Steps, sloping/open roof fits, incomplete support and excessive miters
 receive a named error before Apply. These tools preserve authored geometry and
 do not straighten intentional distortion. Trim remains decorative; the existing
-pillar/wall solids provide collision and baked occlusion.
+pillar/wall solids provide collision and occlusion.
 
 The existing Frame command uses bounding-box distance and can place its camera
 outside a nearby outer wall. Zoom/orbit inside before judging a close contact;
@@ -1435,23 +1383,20 @@ collision pieces, reports crouch clearance, and offers no destructive automatic
 generator repair. Existing angled geometry is preserved.
 
 
-## Light circuits and local preview (0.13.1)
+## Light circuits and preview
 
-Choose **Light circuits** with a fixture selected. The checked fixture list
+Choose **Lighting → Circuits / preview**. The checked fixture list
 supports one or several lights; **Paint** lets viewport clicks add/remove fixtures,
-then **Light circuits** returns to the assignment sheet. Opening a linked fixture
+then **Circuits / preview** returns to the assignment sheet. Opening a linked fixture
 or its switch selects that circuit's members. Choose a fixed prop in the right
 column, or **New switch** to add the existing wall-switch asset at the view centre.
 **Assign switch** links the checked fixtures in one undo step. Move the switch
 to its desired mount afterward. No source IDs or script authoring are required.
 
-Assigning defaults members to enabled, switchable fixtures and requires Full
-lighting. The existing eight switched-source limit applies to the whole level;
-some fixture families contain two sources. Full uses actual prepared direct and
-indirect contribution layers, including moving-object probes and fixture emission.
-Use **Build Map** and check the result in the player. Static holds the
-authored state; it cannot silently substitute face-only toggling for these circuits.
-Advanced authored exact Static preparation retains its existing single-circuit limits.
+Assignment makes the fixtures switchable. A fixture with multiple apertures
+still has one controller. Power affects the light reaching the room and the
+emissive face. The lighting tier controls shadow and probe budgets, leaving
+the circuit's membership and gameplay unchanged.
 
 **Unlink** removes the checked fixtures from their shared group. Assigning them to
 another switch reassigns them; a switch with no remaining members loses its circuit
@@ -1465,27 +1410,13 @@ through later flicker requests; switching on resumes the current requested patte
 The flicker form still owns one generated module per controller. Membership changes
 retarget that generated controller atomically; joining conflicting controllers asks
 the author to disable one. Custom edited/shared modules retain their existing
-ownership refusals. **Preview off/on** changes only a private editor source copy;
-it is a quick authoring view, not execution of game events or a final lighting bake.
+ownership refusals. **Preview off/on** changes only the preview. Use
+**Test Map** to exercise the game events.
 
-Select a room or global floor region and choose **Preview room / region** for a
-transport preview. It uses the compiler's geometry, shadow/alpha/water traversal,
-solver and atlas assembly on the existing preparation worker. All scene emitters
-and occluders remain present; receiving charts intersect the selected footprint
-plus a four-metre halo. The preview caps receivers at 262,144 texels, uses at most
-four texels/metre, one bounce and 16 gather samples, and omits moving-object probes.
-Indirect contributions from beyond the halo are approximate. Preview architectural chart spans are capped at two metres before allocation.
-Whole retained chart domains can extend past the chosen footprint; unbaked context can retain the quick vertex view.
-
-The persistent **LOCAL PREVIEW / NON-FINAL** footer reports the actual current
-stage/pass counts and offers **Cancel / clear**, including over property dialogs.
-Any scene edit, undo/redo or rebuild invalidates the result; generations discard
-late/cancelled workers. Preview errors leave the authoring document intact. Large
-sources can still exceed whole-scene geometry or local receiver/atlas budgets and report a refusal.
-No partial result is written to a package or LightmapCache, and its ephemeral key
-cannot be presented as a current final export. Repeat or cancel the preview, then
-use Test Map for quick gameplay with approximate lighting, or Build Map/export and the player for final quality and campaign behavior.
-
+A compatible power, colour or intensity edit can reuse the installed
+geometry. Other edits prepare an updated scene on the preview worker.
+A newer edit, cancellation or undo invalidates older results. Previewing a
+change leaves the saved files and published packages alone.
 
 ### Utility props and HVAC (0.13.1)
 
@@ -1499,7 +1430,7 @@ Use Pose for free pitch/roll and height; these small ducts are decorative,
 separate from crouch tunnels.
 
 Five operational fluorescent variants appear in Add Light and use the existing
-Mount/Circuits/Full lighting workflow. Passive prop versions and static utility
+Mount and Circuits workflow. Passive prop versions and static utility
 doors are labeled explicitly. The editor viewport is silent; Play owns local
 HVAC playback. See the [kit guide in the source repository](https://github.com/csd113/Places/blob/v0.14.0/assets/references/backrooms/phase6/INTEGRATION.md)
 and its non-release showcase for placement, collision and source conventions.
@@ -1630,7 +1561,7 @@ alpha through the existing blend pass. No architecture, collision, opening,
 fixture, circuit or emission is added. Atomic save/reopen, history and editable
 project export/recovery retain ownership and customizations. A scope admits at
 most 1024 owned slots and 4096 edge samples; use one wall/vent for larger scenes.
-The controls remain modular within Reuse. Normal tests never bake a shipped map.
+The controls remain modular within Reuse. Normal tests require no full-map build.
 
 ## Gameplay checkpoints
 

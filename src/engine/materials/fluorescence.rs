@@ -7,7 +7,7 @@ pub const MAX_UV_RESPONSE: f32 = 2.0;
 pub struct MaterialFluorescence {
     pub strength: f32,
     pub mask: Option<u32>,
-    /// Linear authored material tint, kept separate from baked vertex lighting.
+    /// Linear authored material tint, kept separate from incident light.
     pub tint: [f32; 3],
 }
 

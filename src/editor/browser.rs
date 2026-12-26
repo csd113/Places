@@ -175,7 +175,7 @@ impl Browser {
         }
     }
 
-    pub fn cached_tiles(&self) -> usize {
+    pub const fn cached_tiles(&self) -> usize {
         self.tiles.len()
     }
 

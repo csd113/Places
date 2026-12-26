@@ -1,6 +1,8 @@
 //! A single coalesced CPU preparation worker; GPU upload stays on the UI thread.
 
 pub(in crate::editor) mod audit;
+mod lighting;
+pub(super) use lighting::Stamp;
 mod progress;
 mod reuse;
 mod timing;
@@ -31,15 +33,43 @@ pub(super) struct PreparedPreview {
 
 #[derive(Clone, Copy)]
 pub(super) enum Preview {
-    Edit { environment: bool },
-    LocalLighting([f32; 4]),
+    Edit {
+        environment: bool,
+        kind: super::EditorPreview,
+    },
     Test,
+}
+
+pub(super) enum Update {
+    Scene {
+        preview: Box<PreparedPreview>,
+        stamp: Option<Stamp>,
+    },
+    Lighting {
+        level: Box<LevelDef>,
+        stamp: Stamp,
+        metrics: serde_json::Value,
+    },
+}
+
+impl Update {
+    fn metrics(&mut self) -> &mut serde_json::Value {
+        match self {
+            Self::Scene { preview, stamp: _ } => &mut preview.metrics,
+            Self::Lighting {
+                level: _,
+                stamp: _,
+                metrics,
+            } => metrics,
+        }
+    }
 }
 
 struct Request {
     generation: u64,
     level: LevelDef,
     preview: Preview,
+    installed: Option<Stamp>,
     progress: Arc<Progress>,
     budget: Arc<DecodeBudget>,
     queued: std::time::Instant,
@@ -47,7 +77,7 @@ struct Request {
 
 struct Response {
     generation: u64,
-    result: Result<PreparedPreview, String>,
+    result: Result<Update, String>,
     finished: std::time::Instant,
 }
 
@@ -77,30 +107,29 @@ impl PreviewWorker {
                 let mut textures = TextureCache::default();
                 let mut reuse = reuse::Reuse::default();
                 while let Ok(Some(request)) = request_rx.recv() {
-                    let subscription =
-                        if matches!(request.preview, Preview::LocalLighting(_) | Preview::Test) {
-                            let reporter: Arc<dyn crate::engine::progress::Reporter> =
-                                request.progress.clone();
-                            crate::engine::progress::subscribe(reporter).map(Some)
-                        } else {
-                            Ok(None)
-                        };
+                    let subscription = if matches!(request.preview, Preview::Test) {
+                        let reporter: Arc<dyn crate::engine::progress::Reporter> =
+                            request.progress.clone();
+                        crate::engine::progress::subscribe(reporter).map(Some)
+                    } else {
+                        Ok(None)
+                    };
                     let _decode_scope =
                         crate::engine::resources::enter(Some(Arc::clone(&request.budget)));
                     let queue_wait_ms = request.queued.elapsed().as_secs_f64() * 1_000.0_f64;
+                    let generation = request.generation;
                     let mut result = match subscription.as_ref() {
-                        Ok(_) => prepare(
-                            request.level,
-                            request.preview,
+                        Ok(_) => prepare_update(
+                            request,
                             &catalog,
                             &mut assets,
                             &mut textures,
                             &mut reuse,
                         ),
-                        Err(error) => Err(format!("Cannot start local preview feedback: {error}")),
+                        Err(error) => Err(format!("Cannot start Test Map feedback: {error}")),
                     };
                     if let Ok(preview) = &mut result
-                        && let Some(metrics) = preview.metrics.as_object_mut()
+                        && let Some(metrics) = preview.metrics().as_object_mut()
                     {
                         drop(metrics.insert(
                             "worker_queue_wait_ms".into(),
@@ -109,7 +138,7 @@ impl PreviewWorker {
                     }
                     if response_tx
                         .send(Response {
-                            generation: request.generation,
+                            generation,
                             result,
                             finished: std::time::Instant::now(),
                         })
@@ -135,7 +164,7 @@ impl PreviewWorker {
         })
     }
 
-    pub fn request(&mut self, level: LevelDef, preview: Preview) {
+    pub fn request(&mut self, level: LevelDef, preview: Preview, installed: Option<Stamp>) {
         if let Some(budget) = self.budget.take() {
             budget
                 .cancelled
@@ -149,6 +178,7 @@ impl PreviewWorker {
             generation: self.generation,
             level,
             preview,
+            installed,
             progress: Arc::clone(&self.progress),
             budget,
             queued: std::time::Instant::now(),
@@ -156,7 +186,7 @@ impl PreviewWorker {
         self.error = None;
     }
 
-    pub fn poll(&mut self, accept: bool) -> Option<PreparedPreview> {
+    pub fn poll(&mut self, accept: bool) -> Option<Update> {
         let mut ready = None;
         // Dispatch CPU preparation while immutable GPU pipelines compile. Keep
         // the sole response in this existing channel until installation is safe.
@@ -169,7 +199,7 @@ impl PreviewWorker {
                         match response.result {
                             Ok(mut preview) => {
                                 self.accepted_responses = self.accepted_responses.saturating_add(1);
-                                if let Some(metrics) = preview.metrics.as_object_mut() {
+                                if let Some(metrics) = preview.metrics().as_object_mut() {
                                     drop(metrics.insert(
                                         "generation".into(),
                                         serde_json::json!(response.generation),
@@ -257,6 +287,43 @@ impl Drop for PreviewWorker {
     }
 }
 
+fn prepare_update(
+    request: Request,
+    catalog: &PropCatalog,
+    assets: &mut PropAssets,
+    textures: &mut TextureCache,
+    reuse: &mut reuse::Reuse,
+) -> Result<Update, String> {
+    let started = std::time::Instant::now();
+    let mut level = request.level;
+    let stamp = if let Preview::Edit { environment, kind } = request.preview {
+        let stamp = Stamp::new(&level, environment, kind)?;
+        crate::engine::resources::checkpoint()?;
+        if request.installed.is_some_and(|old| stamp.can_relight(old)) {
+            configure_editor(&mut level);
+            prepare_source(&mut level, environment, catalog);
+            crate::engine::resources::checkpoint()?;
+            return Ok(Update::Lighting {
+                level: Box::new(level),
+                stamp,
+                metrics: serde_json::json!({
+                    "lighting_only":true, "reused_build":true, "reused_props":true,
+                    "geometry_ms":0.0_f64,"upload_handler_samples":0_u32,
+                    "cpu_prepare_ms":started.elapsed().as_secs_f64()*1000.0_f64
+                }),
+            });
+        }
+        Some(stamp)
+    } else {
+        None
+    };
+    let preview = prepare(level, request.preview, catalog, assets, textures, reuse)?;
+    Ok(Update::Scene {
+        preview: Box::new(preview),
+        stamp,
+    })
+}
+
 fn prepare_test(
     level: LevelDef,
     catalog: &PropCatalog,
@@ -267,15 +334,12 @@ fn prepare_test(
     let started = std::time::Instant::now();
     crate::engine::progress::stage("Checking gameplay and scripts");
     crate::editor::test_prepare::validate(&level, catalog.assets())?;
-    crate::engine::progress::stage("Preparing quick scene / no lighting bake");
-    let mut preview = prepare_scene(level, true, catalog, assets, textures, reuse, None)?;
+    crate::engine::progress::stage("Preparing scene geometry");
+    let mut preview = prepare_scene(level, true, catalog, assets, textures, reuse)?;
     crate::game::zombie_horde::validate_character_capacity(
         &preview.loaded.level,
         preview.characters.characters().len(),
     )?;
-    if preview.build.lightmaps.is_some() {
-        return Err("Quick test must not contain a lighting bake".into());
-    }
     preview.test = Some(crate::editor::test_prepare::PreparedTest::prepare(
         &preview.loaded,
         &mut preview.assets,
@@ -298,42 +362,33 @@ fn prepare(
     textures: &mut TextureCache,
     reuse: &mut reuse::Reuse,
 ) -> Result<PreparedPreview, String> {
-    let (environment, scope) = match preview {
-        Preview::Edit { environment } => (environment, None),
-        Preview::LocalLighting(scope) => (true, Some(scope)),
+    let environment = match preview {
+        Preview::Edit {
+            environment,
+            kind: _,
+        } => environment,
         Preview::Test => return prepare_test(level, catalog, assets, textures, reuse),
     };
-    // The edit viewport has no item simulation. Draw movable props at their
-    // authored pose in this private snapshot, outside local light bakes.
-    level.tools.pistol = false;
-    if scope.is_none() {
-        for prop in &mut level.props {
-            if prop.is_physics_movable() {
-                prop.physics = None;
-                prop.solid = false;
-                prop.occludes = false;
-            }
-        }
-    }
-    prepare_scene(level, environment, catalog, assets, textures, reuse, scope)
+    configure_editor(&mut level);
+    prepare_scene(level, environment, catalog, assets, textures, reuse)
 }
 
-fn prepare_scene(
-    mut level: LevelDef,
-    environment: bool,
-    catalog: &PropCatalog,
-    assets: &mut PropAssets,
-    textures: &mut TextureCache,
-    reuse: &mut reuse::Reuse,
-    scope: Option<[f32; 4]>,
-) -> Result<PreparedPreview, String> {
-    let started = std::time::Instant::now();
-    let cpu_started = timing::cpu_ms();
-    let root = crate::engine::assets::resolve_asset_root()
-        .ok_or_else(|| "Cannot locate built-in assets for the scene preview".to_string())?;
+fn configure_editor(level: &mut LevelDef) {
+    // The edit viewport has no item simulation. Draw movable props at their
+    // authored pose in this private snapshot, including their shadow geometry.
+    level.tools.pistol = false;
+    for prop in &mut level.props {
+        if prop.is_physics_movable() {
+            prop.physics = None;
+            prop.solid = false;
+        }
+    }
+}
+
+fn prepare_source(level: &mut LevelDef, environment: bool, catalog: &PropCatalog) {
     // Preview the same derived trim and aligned fixtures as compilation while
     // keeping the authoritative document untouched.
-    crate::map_compiler::prepare_level(&mut level, catalog.assets(), None);
+    crate::map_compiler::prepare_level(level, catalog.assets(), None);
     // Atmosphere is presentation policy rather than editable geometry. Keep the
     // inspection view clear without writing any of these changes to the file.
     if !environment {
@@ -350,6 +405,21 @@ fn prepare_scene(
         level.fog_regions.clear();
         level.ground_fog.clear();
     }
+}
+
+fn prepare_scene(
+    mut level: LevelDef,
+    environment: bool,
+    catalog: &PropCatalog,
+    assets: &mut PropAssets,
+    textures: &mut TextureCache,
+    reuse: &mut reuse::Reuse,
+) -> Result<PreparedPreview, String> {
+    let started = std::time::Instant::now();
+    let cpu_started = timing::cpu_ms();
+    let root = crate::engine::assets::resolve_asset_root()
+        .ok_or_else(|| "Cannot locate built-in assets for the scene preview".to_string())?;
+    prepare_source(&mut level, environment, catalog);
     let source_ms = started.elapsed().as_secs_f64() * 1_000.0_f64;
     let materials_started = std::time::Instant::now();
     textures.begin_level();
@@ -364,26 +434,17 @@ fn prepare_scene(
     )?;
     crate::engine::resources::checkpoint()?;
     let materials_ms = materials_started.elapsed().as_secs_f64() * 1_000.0_f64;
-    let (build, reused_build, reused_props) = if let Some(bounds) = scope {
-        (
-            Arc::new(progress::prepare(
-                &level, catalog, assets, &materials, bounds,
-            )?),
-            false,
-            false,
-        )
-    } else {
-        reuse.build(&level, catalog, assets, &materials, environment, &input_key)?
-    };
+    let (build, reused_build, reused_props) =
+        reuse.build(&level, catalog, assets, &materials, &input_key)?;
     crate::engine::resources::checkpoint()?;
     let caustics_started = std::time::Instant::now();
-    let caustics = crate::engine::render::PreparedCaustics::prepare(&level, &build.lighting);
+    let caustics = crate::engine::render::PreparedCaustics::prepare(&level);
     let caustics_ms = caustics_started.elapsed().as_secs_f64() * 1_000.0_f64;
     let picking_started = std::time::Instant::now();
-    let object_bounds = objects(&level, catalog, assets, &build.lighting);
+    let object_bounds = objects(&level, catalog, assets, &build.placement);
     let picking_ms = picking_started.elapsed().as_secs_f64() * 1_000.0_f64;
     let characters_started = std::time::Instant::now();
-    let characters = CharacterScene::spawn_characters(&level, catalog, assets, &build.lighting);
+    let characters = CharacterScene::spawn_characters(&level, catalog, assets);
     let characters_ms = characters_started.elapsed().as_secs_f64() * 1_000.0_f64;
     let entry = LevelEntry {
         id: level.id.clone(),
@@ -412,7 +473,7 @@ fn prepare_scene(
     let cache_metrics = textures.diagnostic_retention();
     #[cfg(not(feature = "visual-diagnostics"))]
     let cache_metrics = serde_json::Value::Null;
-    let metrics = serde_json::json!({"local_preview":scope,"preview_bake_ms":build.lightmap_millis,"preview_charts":build.lightmaps.as_ref().map(|a|a.stats.charts),"preview_texels":build.lightmaps.as_ref().map(|a|a.stats.texels),"worker_thread_cpu_ms":cpu_started.zip(timing::cpu_ms()).map(|(begin,end)|end-begin),"cpu_prepare_ms":started.elapsed().as_secs_f64()*1_000.0_f64,"retained_build_bytes":build.retained_bytes(),"reused_build":reused_build,"reused_props":reused_props,"incremental":reuse.metrics,"source_ms":source_ms,"materials_ms":materials_ms,"lighting_ms":if reused_build {0.0_f64} else {build.timings.lighting_millis},"props_ms":if reused_build {0.0_f64} else {build.timings.props_millis},"surfaces_ms":if reused_build {0.0_f64} else {build.timings.surfaces_millis},"picking_ms":picking_ms,"characters_ms":characters_ms,"geometry_ms":geometry_ms,"caustics_prepare_ms":caustics_ms,"cached_models":stats.models_loaded,"model_geometry_and_skin_bytes":stats.geometry_and_skin_bytes,"model_encoded_input_bytes":stats.encoded_input_bytes,"source_image_cache":cache_metrics,"model_texture_bytes":stats.texture_bytes,"cached_images":textures.len(),"image_decodes":textures.decoded_count()});
+    let metrics = serde_json::json!({"worker_thread_cpu_ms":cpu_started.zip(timing::cpu_ms()).map(|(begin,end)|end-begin),"cpu_prepare_ms":started.elapsed().as_secs_f64()*1_000.0_f64,"retained_build_bytes":build.retained_bytes(),"reused_build":reused_build,"reused_props":reused_props,"incremental":reuse.metrics,"source_ms":source_ms,"materials_ms":materials_ms,"props_ms":if reused_build {0.0_f64} else {build.timings.props_millis},"surfaces_ms":if reused_build {0.0_f64} else {build.timings.surfaces_millis},"picking_ms":picking_ms,"characters_ms":characters_ms,"geometry_ms":geometry_ms,"caustics_prepare_ms":caustics_ms,"cached_models":stats.models_loaded,"model_geometry_and_skin_bytes":stats.geometry_and_skin_bytes,"model_encoded_input_bytes":stats.encoded_input_bytes,"source_image_cache":cache_metrics,"model_texture_bytes":stats.texture_bytes,"cached_images":textures.len(),"image_decodes":textures.decoded_count()});
     Ok(PreparedPreview {
         test: None,
         geometry,
@@ -508,7 +569,10 @@ pub(in crate::editor) fn profile(level: &LevelDef) -> Result<Vec<serde_json::Val
         let started = Instant::now();
         let preview = prepare(
             level.clone(),
-            Preview::Edit { environment },
+            Preview::Edit {
+                environment,
+                kind: super::EditorPreview::Document,
+            },
             &catalog_props,
             &mut assets,
             &mut textures,

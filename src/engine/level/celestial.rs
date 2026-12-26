@@ -1,4 +1,4 @@
-//! One direction owns both celestial artwork and baked illumination.
+//! One direction owns both the celestial disc and directional lighting.
 use super::{GlobalIlluminatorDef, GlobalIlluminatorKind, LevelDef};
 use serde::{Deserialize, Serialize};
 
@@ -34,7 +34,7 @@ impl CelestialVisualDef {
     }
 }
 impl GlobalIlluminatorDef {
-    /// Direction towards the source, also used by the lighting bake. f64 avoids
+    /// Direction towards the source, shared with the scene light. f64 avoids
     /// overflow for otherwise valid, very large finite authored directions.
     #[must_use]
     #[expect(

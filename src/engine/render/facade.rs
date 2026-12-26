@@ -1,16 +1,6 @@
-//! The renderer facade: the one rendering type the engine names.
-//!
-//! [`Renderer`] owns the wgpu renderer — the complete Places frame: the static
-//! world, props and dynamic objects, the baked lightmap atlas and its
-//! vertex-lit fallback, reflection probes and the planar mirror, fixture
-//! emission, decals, fog, the emissive bloom chain and resolve, and the 480x272
-//! HUD. It exposes exactly the operations the engine performs; every parameter
-//! and return value is engine data, never a GPU object.
-//!
-//! The facade is deliberately narrow: it is the engine/renderer seam described
-//! by `docs/ARCHITECTURE.md`, not a multi-backend abstraction. See
-//! `docs/RENDERER.md` for the current contracts and `docs/RENDERER_REFERENCE.md`
-//! for the preserved reference implementation.
+//! Renderer facade shared by the player and editor. Backend resources
+//! stay behind this interface, including staged geometry, live lighting,
+//! transient targets, and presentation.
 
 pub use super::wgpu::caustics::PreparedCaustics;
 
@@ -26,16 +16,16 @@ use super::{RenderCamera, SurfaceKind, Vertex};
 use crate::engine::level::LevelDef;
 use crate::engine::loader::{LoadedLevel, RawImage};
 use crate::engine::props::PropAssetStats;
-use crate::engine::quality::{AntiAliasing, LightmapQuality, QualityLevel, ReflectionQuality};
+use crate::engine::quality::{AntiAliasing, QualityLevel, ReflectionQuality};
 use crate::engine::scene::{LocomotionSnapshot, PlayerWave};
 
 /// CPU-only packed world plan. Construction creates no GPU resources; worker
 /// ownership can be cancelled before any part is installed in the renderer.
 pub struct PreparedGeometry {
     pub(super) upload: super::wgpu::world::WorldUpload,
-    alternate: Option<super::wgpu::world::WorldUpload>,
     decals: super::wgpu::decals::DecalUpload,
-    alternate_decals: Option<super::wgpu::decals::DecalUpload>,
+    pub(crate) transport: std::sync::Arc<crate::engine::lighting::transport::TransportScene>,
+    rays: crate::engine::lighting::transport::tracing::Mesh,
 }
 impl PreparedGeometry {
     /// Packs immutable geometry and occlusion while the UI continues presenting.
@@ -50,26 +40,18 @@ impl PreparedGeometry {
             build
                 .mesh
                 .vertex_count
-                .saturating_add(
-                    build
-                        .static_light_off
-                        .as_ref()
-                        .map_or(0, |state| state.mesh.vertex_count),
-                )
                 .saturating_mul(std::mem::size_of::<super::Vertex>())
                 .saturating_mul(2),
         )?;
         let materials = super::MaterialRenderState::from_table(&loaded.materials);
+        let transport = super::prepare_runtime_transport(loaded, build)
+            .ok_or("Could not admit complete world geometry for ray queries")?;
+        let rays = transport.trace_mesh(crate::engine::resources::cpu_budget())?;
         let prepared = Self {
+            transport,
+            rays,
             decals: super::wgpu::decals::DecalUpload::prepare(loaded, &build.mesh),
-            alternate_decals: build
-                .static_light_off
-                .as_ref()
-                .map(|state| super::wgpu::decals::DecalUpload::prepare(loaded, &state.mesh)),
             upload: super::wgpu::world::WorldUpload::new(&build.mesh, &materials, editor_cutaway),
-            alternate: build.static_light_off.as_ref().map(|state| {
-                super::wgpu::world::WorldUpload::new(&state.mesh, &materials, editor_cutaway)
-            }),
         };
         crate::engine::resources::checkpoint()?;
         Ok(prepared)
@@ -94,27 +76,21 @@ pub struct AdmittedWorld<'a> {
 }
 
 impl AdmittedWorld<'_> {
-    /// Stage the admitted geometry and compiler captures before the first GPU step.
-    pub fn install_precompiled(
-        self,
-        characters: CharacterScene,
-        preserve_playback: bool,
-        probes: crate::engine::package::world::ProbeCaptures,
-    ) {
-        self.renderer.install_prepared_precompiled(
+    /// Stage the admitted geometry before the first GPU step.
+    pub fn install(self, characters: CharacterScene, preserve_playback: bool) {
+        self.renderer.install_prepared(
             self.loaded,
             self.build,
             self.assets,
             characters,
             preserve_playback,
-            probes,
         );
         self.renderer.set_prepared_geometry(
             self.plan,
             self.geometry.upload,
-            self.geometry.alternate,
             self.geometry.decals,
-            self.geometry.alternate_decals,
+            self.geometry.transport,
+            self.geometry.rays,
         );
     }
 }
@@ -215,61 +191,11 @@ impl Renderer {
         self.renderer.set_visual_diagnostic(mode);
     }
 
-    /// Builds a window-free renderer for the offline probe capture.
-    ///
-    /// Used only by `places-map-compiler`: the player always owns a window. The
-    /// returned renderer can install a prepared world, capture its reflection
-    /// probes and read them back; it never presents.
-    ///
+    /// Apply view settings in place. False means lighting is still being prepared
+    /// or the caller needs to start a texture upload if the renderer is idle.
     /// # Errors
-    ///
-    /// Returns the backend's initialization message when no native adapter or
-    /// device can be created.
-    pub fn new_headless(drawable: DrawableSize) -> Result<Self, String> {
-        WgpuRenderer::new_headless(drawable).map(|renderer| Self { renderer })
-    }
-
-    /// Recreates the probe targets at `quality` and re-captures them.
-    ///
-    /// # Errors
-    ///
-    /// Returns a GPU error if allocating or rendering the probe faces fails.
-    pub fn reprepare_reflection_probes(
-        &mut self,
-        quality: ReflectionQuality,
-    ) -> Result<(), String> {
-        self.renderer.reprepare_reflection_probes(quality)
-    }
-
-    /// Reads the resident probe cubemaps back as RGBA16F base faces.
-    ///
-    /// The compiler turns each readback into the packaged roughness mip chain
-    /// (`ProbeFaceReadback::packaged_mips`); the resident texture is sampled
-    /// at level 0 until such a chain is uploaded back into it.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when a face buffer cannot be mapped or read.
-    pub fn read_back_probe_faces(&mut self) -> Result<Vec<super::ProbeFaceReadback>, String> {
-        self.renderer.read_back_probe_faces()
-    }
-
-    pub(crate) const fn set_compiler_probe_only(&mut self, enabled: bool) {
-        self.renderer.set_compiler_probe_only(enabled);
-    }
-
-    pub(crate) fn check_probe_capture_device(&self) -> Result<(), String> {
-        self.renderer.check_probe_capture_device()
-    }
-
-    pub(crate) fn read_back_prefiltered_probes(
-        &self,
-    ) -> Result<(wgpu::Backend, super::PrefilteredProbes), String> {
-        self.renderer.read_back_prefiltered_probes()
-    }
-
-    /// Applies sampler/post gates without rebuilding the world.
-    pub fn apply_frame_graphics(&mut self) -> bool {
+    /// Retains the current world if the requested resources cannot be admitted.
+    pub fn apply_frame_graphics(&mut self) -> Result<bool, String> {
         self.renderer.apply_frame_graphics()
     }
 
@@ -279,7 +205,7 @@ impl Renderer {
     ) -> (
         Option<&str>,
         crate::engine::quality::QualityLevel,
-        crate::engine::quality::LightmapQuality,
+        crate::engine::quality::QualityLevel,
     ) {
         self.renderer.installed_identity()
     }
@@ -305,11 +231,6 @@ impl Renderer {
         self.renderer.abort_resource_request();
     }
 
-    /// Rejects an incompatible atlas before staging uploads for the next world.
-    pub(crate) fn check_prepared_atlas(&self, build: &super::LevelBuild) -> Result<(), String> {
-        self.renderer.check_prepared_atlas(build)
-    }
-
     /// Bind the incoming world to its GPU budget and texture plan before staging.
     /// # Errors
     /// Refuses an overlap that exceeds the operating GPU budget.
@@ -319,19 +240,15 @@ impl Renderer {
         build: std::sync::Arc<super::LevelBuild>,
         assets: crate::engine::props::PropAssets,
         geometry: PreparedGeometry,
-    ) -> Result<AdmittedWorld<'a>, crate::engine::resources::MapAdmissionError> {
-        let decals = geometry.decals.geometry_bytes().saturating_add(
-            geometry
-                .alternate_decals
-                .as_ref()
-                .map_or(0, super::wgpu::decals::DecalUpload::geometry_bytes),
-        );
+    ) -> Result<AdmittedWorld<'a>, crate::engine::resources::InstallError> {
+        let decals = geometry.decals.geometry_bytes();
         let plan = self.renderer.admit_prepared(
             loaded,
             &build,
             &assets,
             geometry.upload.geometry_bytes(),
             decals,
+            geometry.rays.bytes(),
         )?;
         Ok(AdmittedWorld {
             renderer: &mut self.renderer,
@@ -343,30 +260,9 @@ impl Renderer {
         })
     }
 
-    /// Installs a complete CPU bundle prepared by the loading worker.
-    pub fn install_prepared(
-        &mut self,
-        loaded: &LoadedLevel,
-        build: std::sync::Arc<super::LevelBuild>,
-        assets: crate::engine::props::PropAssets,
-        characters: CharacterScene,
-        preserve_playback: bool,
-    ) {
-        self.renderer
-            .install_prepared(loaded, build, assets, characters, preserve_playback);
-    }
-
     /// Protect staged item sheets until the atomic gameplay installation publishes them.
     pub fn stage_item_sheets(&mut self) {
         self.renderer.stage_item_sheets();
-    }
-
-    /// Supplies worker-prepared immutable visibility before staged GPU upload.
-    pub fn set_prepared_transport(
-        &mut self,
-        transport: Option<std::sync::Arc<crate::engine::lighting::transport::TransportScene>>,
-    ) {
-        self.renderer.set_prepared_transport(transport);
     }
 
     /// Advances bounded GPU preparation; true only once the whole world is installed.
@@ -432,37 +328,18 @@ impl Renderer {
         self.renderer.set_visual_style(style, time);
     }
 
-    /// Selects the runtime quality level.
-    ///
-    /// Recording only: [`Self::apply_graphics`] re-fits the retained level's
-    /// textures at the new budget (and, when the lightmap configuration changed
-    /// in the same settings action, rebuilds the level once).
+    /// Record the texture and scene quality for staged upload.
     pub const fn set_quality(&mut self, quality: QualityLevel) {
         self.renderer.set_quality(quality);
     }
 
     /// Selects the lighting path independently of texture quality. The
     /// prepared graphics transaction installs the matching material response.
-    pub const fn set_lighting_quality(&mut self, quality: QualityLevel) {
+    pub fn set_lighting_quality(&mut self, quality: QualityLevel) {
         self.renderer.set_lighting_quality(quality);
     }
 
-    /// Selects the Lightmaps quality.
-    ///
-    /// Recording only: [`Self::apply_graphics`] rebuilds the CPU lighting and
-    /// mesh once for the new configuration. A cache hit activates immediately;
-    /// a miss fills on one worker thread while the previous atlas keeps
-    /// rendering, and the frame loop never blocks on it.
-    pub const fn set_lightmap_quality(&mut self, quality: LightmapQuality) {
-        self.renderer.set_lightmap_quality(quality);
-    }
-
-    /// Selects the Reflections quality.
-    ///
-    /// Recording only: [`Self::apply_graphics`] retires or creates the probe
-    /// cubemaps and the planar target, rebakes the probes and rebuilds the
-    /// environment bind groups. `Off` drops both sources and stops all capture
-    /// work.
+    /// Select the reflection capture, planar and screen-space budget.
     pub const fn set_reflection_quality(&mut self, quality: ReflectionQuality) {
         self.renderer.set_reflection_quality(quality);
     }
@@ -515,15 +392,7 @@ impl Renderer {
         self.renderer.release_profile_textures();
     }
 
-    /// Applies the player's texture filtering preference.
-    ///
-    /// The three levels are trilinear with anisotropic filtering (`low` 4x,
-    /// `medium` 8x, `high` 16x). An empty or unknown value keeps the default
-    /// (High).
-    /// Switching is live: the world, material and decal bind groups swap the
-    /// sampler handle at bind time, with no texture re-upload and no resource
-    /// rebuild. The baked lightmap atlas keeps its own fixed clamped linear
-    /// sampler and never follows this setting.
+    /// Select world texture filtering independently of reflection samplers.
     pub fn set_texture_filtering(&mut self, mode: &str) {
         self.renderer.set_texture_filtering(mode);
     }
@@ -864,16 +733,13 @@ impl Renderer {
         self.renderer.sync_doors(doors);
     }
 
-    /// Applies this frame's fixture switches: illumination and face emission.
-    ///
-    /// The gameplay side owns the switch state; the renderer re-fills the
-    /// fixture's lightmap charts, re-uploads their pages and scales its face
-    /// emission, so a light that is off neither illuminates nor glows.
+    /// Publish gameplay's current fixture states to light sources, shadow
+    /// residency, diffuse history, reflection captures and visible faces.
     pub fn apply_light_toggles(&mut self, toggles: &[(usize, bool)]) {
         self.renderer.apply_light_toggles(toggles);
     }
 
-    /// Changes a source's focused-water radiance; baked base lighting is retained.
+    /// Change a source's focused-water contribution.
     pub fn set_caustics_source(
         &mut self,
         id: &str,
@@ -971,7 +837,7 @@ impl Renderer {
     ///
     /// `model` is a catalogue registry id (such as `rat`) or a direct model
     /// path, resolved exactly like [`Self::spawn_runtime_model`]. The actor is
-    /// lit by the installed level's baked lighting and irradiance field and
+    /// lit by the installed scene at its current position and
     /// animates through the ordinary clip path, driven by an [`EntityFrame`]
     /// addressed to `instance_id`. Spawning a live instance id replaces that
     /// actor. The actor becomes visible on the next [`Self::sync_characters`]
@@ -1239,7 +1105,7 @@ impl Renderer {
         self.renderer.pistol_static_entity(impact)
     }
     #[must_use]
-    pub fn pistol_mark_count(&self) -> usize {
+    pub const fn pistol_mark_count(&self) -> usize {
         self.renderer.pistol_mark_count()
     }
     #[must_use]
@@ -1278,13 +1144,25 @@ impl Renderer {
 
     /// Renders one frame's scene from `camera`.
     pub fn render_scene(&mut self, camera: RenderCamera) {
-        self.renderer.render_scene(camera, None);
+        self.renderer.render_scene(camera, None, false);
+    }
+
+    pub(crate) fn relight_editor(
+        &mut self,
+        level: crate::engine::level::LevelDef,
+    ) -> Result<std::sync::Arc<super::LevelMesh>, String> {
+        self.renderer.relight_editor(level)
     }
 
     /// A workspace clip restricts scene rasterization beneath opaque docks.
     /// Projection, picking and the UI still use the complete drawable.
-    pub(crate) fn render_workspace(&mut self, camera: RenderCamera, workspace: Option<[f32; 4]>) {
-        self.renderer.render_scene(camera, workspace);
+    pub(crate) fn render_workspace(
+        &mut self,
+        camera: RenderCamera,
+        workspace: Option<[f32; 4]>,
+        inspection: bool,
+    ) {
+        self.renderer.render_scene(camera, workspace, inspection);
     }
 
     /// Updates the small visible PNG list; the backend reuses unchanged uploads.

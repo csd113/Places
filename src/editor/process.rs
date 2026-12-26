@@ -11,7 +11,6 @@ use crate::engine::project::ProjectFolder;
 use crate::map_compiler::events::{Outcome, Progress};
 use crate::map_compiler::{BuildReport, project};
 
-use super::bakes::Preferences;
 use child::{CapturedChild, StopPolicy};
 
 #[derive(Clone, Debug)]
@@ -104,15 +103,10 @@ pub struct CompileJob {
     process: CapturedChild,
     output: PathBuf,
     progress: Option<Progress>,
-    activity: Option<(
-        std::time::Instant,
-        std::sync::Arc<crate::map_compiler::activity::Activity>,
-    )>,
     diagnostics: String,
     finished: bool,
     pub(super) details_open: bool,
     retain_receipt: bool,
-    lighting_selection: Option<String>,
     scope: String,
     started: std::time::Instant,
 }
@@ -127,7 +121,7 @@ impl CompileJob {
         source: &Path,
         output: &Path,
     ) -> Result<Self, String> {
-        Self::project_operation(tools, operation, source, output, None, None)
+        Self::project_operation(tools, operation, source, output, None)
     }
 
     pub(super) fn export_project(
@@ -135,16 +129,8 @@ impl CompileJob {
         source: &Path,
         output: &Path,
         expected_index: Option<&str>,
-        preferences: Preferences,
     ) -> Result<Self, String> {
-        Self::project_operation(
-            tools,
-            "export-project",
-            source,
-            output,
-            expected_index,
-            Some(preferences),
-        )
+        Self::project_operation(tools, "export-project", source, output, expected_index)
     }
 
     fn project_operation(
@@ -153,7 +139,6 @@ impl CompileJob {
         source: &Path,
         output: &Path,
         expected_index: Option<&str>,
-        preferences: Option<Preferences>,
     ) -> Result<Self, String> {
         let mut command = tool_command(&tools.compiler)?;
         let _configured = command
@@ -166,28 +151,17 @@ impl CompileJob {
             .arg("--events")
             .arg("--progress")
             .arg("off");
-        if operation == "export-project" {
-            let _variants = command
-                .env(crate::map_compiler::activity::ENV, "1")
-                .arg("--variants")
-                .arg("static,full");
-            if let Some(selected) = preferences {
-                selected.configure(&mut command);
-            }
-        }
         if let Some(expected) = expected_index {
             let _check = command.arg("--expect-project-index").arg(expected);
         }
         Ok(Self {
             process: CapturedChild::spawn(&mut command, StopPolicy::Cooperative, true)?,
             output: output.into(),
-            activity: None,
             progress: None,
             diagnostics: String::new(),
             finished: false,
             details_open: false,
             retain_receipt: operation == "export-project",
-            lighting_selection: preferences.map(Preferences::selection),
             scope: match operation {
                 "export-project" if expected_index.is_some() => {
                     "Update opened .placesmap / each level in turn"
@@ -207,15 +181,6 @@ impl CompileJob {
     /// # Errors
     /// Rejects undeclared levels, escaped/default output paths and launch errors.
     pub fn start(tools: &ToolPaths, folder: &ProjectFolder, level: &str) -> Result<Self, String> {
-        Self::start_with_preferences(tools, folder, level, None)
-    }
-
-    pub(super) fn start_with_preferences(
-        tools: &ToolPaths,
-        folder: &ProjectFolder,
-        level: &str,
-        preferences: Option<Preferences>,
-    ) -> Result<Self, String> {
         let output = project::output_path(folder.root(), Some(level))?;
         let parent = output
             .parent()
@@ -234,7 +199,6 @@ impl CompileJob {
         }
         let mut command = tool_command(&tools.compiler)?;
         let _configured = command
-            .env(crate::map_compiler::activity::ENV, "1")
             .arg("build")
             .arg(folder.root())
             .arg("--level")
@@ -245,39 +209,23 @@ impl CompileJob {
             .arg(paths::assets()?)
             .arg("--events")
             .arg("--progress")
-            .arg("off")
-            .arg("--variants")
-            .arg("static,full");
-        if let Some(selected) = preferences {
-            selected.configure(&mut command);
-        }
+            .arg("off");
         Ok(Self {
             process: CapturedChild::spawn(&mut command, StopPolicy::Cooperative, true)?,
             output,
-            activity: None,
             progress: None,
             diagnostics: String::new(),
             finished: false,
             details_open: false,
             retain_receipt: true,
-            lighting_selection: preferences.map(Preferences::selection),
             scope: format!("Current level: {level} / other level outputs kept"),
             started: std::time::Instant::now(),
         })
     }
 
     #[must_use]
-    pub(super) fn locations(&self) -> Option<Box<crate::map_compiler::events::Locations>> {
-        self.process.capture().locations
-    }
-
-    #[must_use]
     pub fn scope(&self) -> &str {
         &self.scope
-    }
-
-    pub(super) fn lighting_selection(&self) -> Option<&str> {
-        self.lighting_selection.as_deref()
     }
 
     #[must_use]
@@ -288,16 +236,6 @@ impl CompileJob {
     #[must_use]
     pub fn output(&self) -> &Path {
         &self.output
-    }
-
-    #[must_use]
-    pub(super) fn activity(&self) -> Option<&crate::map_compiler::activity::Activity> {
-        let (received, activity) = self.activity.as_ref()?;
-        (!self.cancelling()
-            && !self.finished
-            && received.elapsed() < std::time::Duration::from_millis(500)
-            && activity.matches(self.progress()?))
-        .then_some(activity)
     }
 
     #[must_use]
@@ -327,11 +265,6 @@ impl CompileJob {
         let polled = self.process.poll();
         let capture = self.process.capture();
         self.progress.clone_from(&capture.progress);
-        self.activity = if capture.terminal.is_none() && capture.protocol_error.is_none() {
-            capture.activity.clone()
-        } else {
-            None
-        };
         self.diagnostics.clone_from(&capture.diagnostics);
         let cancelling = self.cancelling();
         let mut result = match polled {
@@ -353,8 +286,8 @@ impl CompileJob {
             use std::fmt::Write as _;
             let _last = write!(
                 error,
-                "\nLast progress on {} / {} {}",
-                progress.source, progress.variant, progress.stage
+                "\nLast progress on {} / {}",
+                progress.source, progress.stage
             );
         }
         self.finished = true;
@@ -381,11 +314,10 @@ impl CompileJob {
             .diagnostics()
             .join(format!("editor-build-{file}.json"));
         let bytes = serde_json::to_vec_pretty(&serde_json::json!({
-            "version": 1_u32,
+            "version": 2_u32,
             "status": status,
             "output": self.output,
             "scope": self.scope,
-            "lighting_selection": self.lighting_selection,
             "last_progress": self.progress,
             "report": report,
             "message": message,
@@ -622,9 +554,9 @@ fn verify_output_with_timeout(
         }
         if stopped.is_none() {
             let stop_reason = if cancel.load(Ordering::Relaxed) {
-                Some("Bake status check cancelled".into())
+                Some("Build status check cancelled".into())
             } else if started.elapsed() >= timeout {
-                Some("Bake status verifier exceeded 60 second deadline".into())
+                Some("Build status verifier exceeded 60 second deadline".into())
             } else {
                 process.capture().protocol_error
             };

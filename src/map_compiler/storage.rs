@@ -1,14 +1,12 @@
 //! Exact prepared-prop factoring and compressed archive size selection.
-//! Kept separate from validation, lighting preparation and package publication.
-
-use std::collections::BTreeSet;
+//! Kept separate from geometry preparation, validation and publication.
 
 use super::{BlobMap, insert_blob};
 use crate::engine::package::hash::blob_name;
-use crate::engine::package::manifest::Variant;
+use crate::engine::package::manifest::WorldEntries;
 
 /// Lossless storage migration. It verifies the complete input, preserves exact
-/// semantics/source/provenance, and never prepares geometry or solves light.
+/// semantics, source and provenance, and never regenerates geometry.
 /// A new destination is required; cancellation cannot replace the usable input.
 pub(super) fn optimize(request: &super::BuildRequest) -> Result<super::BuildReport, String> {
     optimize_with_level(request, 9)
@@ -194,40 +192,14 @@ fn optimize_member(
     )?);
     super::progress::stage(format!("lossless prop storage migration: {}", manifest.id));
     let mut blobs = super::BlobMap::new();
-    let names: BTreeSet<String> = manifest
-        .variants
-        .iter()
-        .flat_map(|variant| {
-            std::iter::once(variant.entries.props.clone()).chain(
-                variant
-                    .entries
-                    .static_light_off
-                    .as_ref()
-                    .map(|state| state.props.clone()),
-            )
-        })
-        .collect();
-    for name in names {
-        let bytes = crate::engine::package::shared_props::read_record(&mut selected, &name)?;
-        let replacement = super::insert_blob(&mut blobs, bytes, ".props", "props");
-        for variant in &mut manifest.variants {
-            if variant.entries.props == name {
-                variant.entries.props.clone_from(&replacement);
-            }
-            if let Some(state) = variant.entries.static_light_off.as_mut()
-                && state.props == name
-            {
-                state.props.clone_from(&replacement);
-            }
-        }
-    }
-    let replaced_atlases = factor_lightmap_constants(&mut selected, &mut manifest, &mut blobs)?;
-    factor_prepared_props_with_compression(&mut manifest.variants, &mut blobs, 9, destination)?;
+    let bytes =
+        crate::engine::package::shared_props::read_record(&mut selected, &manifest.world.props)?;
+    manifest.world.props = super::insert_blob(&mut blobs, bytes, ".props", "props");
+    factor_prepared_props_with_compression(&mut manifest.world, &mut blobs, 9, destination)?;
     let mut records = std::collections::BTreeMap::new();
-    manifest.entries.retain(|entry| {
-        !matches!(entry.role.as_str(), "props" | "props-shared")
-            && !replaced_atlases.contains(&entry.name)
-    });
+    manifest
+        .entries
+        .retain(|entry| !matches!(entry.role.as_str(), "props" | "props-shared"));
     for entry in &manifest.entries {
         let physical = spool.add_entry(
             &mut selected,
@@ -236,26 +208,13 @@ fn optimize_member(
         )?;
         drop(records.insert(entry.name.clone(), physical));
     }
-    let mut shared_version = 0;
-    for (name, record) in &blobs {
-        if name.ends_with(".props.recipe") {
-            shared_version = shared_version
-                .max(crate::engine::package::shared_props::read_recipe(&record.bytes)?.version());
-        }
-    }
-    manifest
-        .required_capabilities
-        .retain(|capability| !capability.starts_with("props-shared-streams"));
-    if shared_version > 0 {
-        manifest
-            .required_capabilities
-            .push("props-shared-streams".into());
-        for version in 2..=shared_version {
-            manifest
-                .required_capabilities
-                .push(format!("props-shared-streams-v{version}"));
-        }
-    }
+    declare_prop_storage(
+        &mut manifest.required_capabilities,
+        blobs
+            .iter()
+            .find(|(name, _)| name.ends_with(".props.recipe"))
+            .map(|(_, record)| record.bytes.as_slice()),
+    )?;
     for (name, record) in blobs {
         manifest.entries.push(PackageEntry {
             name: name.clone(),
@@ -273,45 +232,17 @@ fn optimize_member(
     Ok((manifest, records))
 }
 
-/// Exact atlas wire compaction is independent from prepared prop factoring.
-fn factor_lightmap_constants(
-    selected: &mut crate::engine::package::PackageReader<std::fs::File>,
-    manifest: &mut crate::engine::package::Manifest,
-    blobs: &mut super::BlobMap,
-) -> Result<BTreeSet<String>, String> {
-    let atlas_names: BTreeSet<String> = manifest
-        .variants
-        .iter()
-        .filter_map(|variant| variant.entries.lightmaps.clone())
-        .collect();
-    let mut replaced_atlases = BTreeSet::new();
-    for name in atlas_names {
-        super::progress::check_cancelled()?;
-        let bytes = selected.read_blob(&name, crate::engine::package::MAX_LIGHTMAP_ATLAS_BYTES)?;
-        if !bytes.starts_with(b"PLC1") {
-            continue;
-        }
-        super::progress::stage(format!("exact constant lightmap storage: {}", manifest.id));
-        let repacked = crate::engine::package::compact_lightmaps::repack_constants(bytes)?;
-        let replacement = super::insert_blob(blobs, repacked, ".lightmaps.pllc", "lightmaps");
-        for variant in &mut manifest.variants {
-            if variant.entries.lightmaps.as_deref() == Some(name.as_str()) {
-                variant.entries.lightmaps = Some(replacement.clone());
-            }
-        }
-        let _replaced = replaced_atlases.insert(name);
+pub(super) fn declare_prop_storage(
+    required: &mut Vec<String>,
+    recipe: Option<&[u8]>,
+) -> Result<(), String> {
+    required.retain(|capability| !capability.starts_with("props-shared-streams"));
+    if let Some(bytes) = recipe {
+        let version = crate::engine::package::shared_props::read_recipe(bytes)?.version();
+        required.push("props-shared-streams".into());
+        required.push(format!("props-shared-streams-v{version}"));
     }
-    if !replaced_atlases.is_empty()
-        && !manifest
-            .required_capabilities
-            .iter()
-            .any(|capability| capability == "lightmaps-compact-v2")
-    {
-        manifest
-            .required_capabilities
-            .push("lightmaps-compact-v2".into());
-    }
-    Ok(replaced_atlases)
+    Ok(())
 }
 
 fn storage_report(
@@ -323,72 +254,36 @@ fn storage_report(
         .map_err(|e| e.to_string())?
         .len();
     report.millis = started.elapsed().as_secs_f64() * 1_000.0_f64;
-    report.reuse_reason =
-        "All lighting states and exact decoded records retained; storage only".into();
+    report.reuse_reason = "Exact decoded records retained, storage only".into();
     Ok(report)
 }
 
 /// Preserve the exact prepared record stream while sharing repeated model
-/// data between placements and variants. Already-factored reusable records
-/// retain their original identities.
+/// data between placements.
 pub(super) fn factor_prepared_props(
-    variants: &mut [Variant],
+    world: &mut WorldEntries,
     blobs: &mut BlobMap,
     destination: &std::path::Path,
     compact: bool,
 ) -> Result<(), String> {
     // Keep layout searches bounded; delivery spends level 19 only once at
     // publication, as the established compact storage migration does.
-    factor_prepared_props_with_compression(
-        variants,
-        blobs,
-        if compact { 9 } else { 6 },
-        destination,
-    )
+    factor_prepared_props_with_compression(world, blobs, if compact { 9 } else { 6 }, destination)
 }
 
 fn factor_prepared_props_with_compression(
-    variants: &mut [Variant],
+    world: &mut WorldEntries,
     blobs: &mut BlobMap,
     compression: i64,
     destination: &std::path::Path,
 ) -> Result<(), String> {
-    let names: BTreeSet<String> = variants
-        .iter()
-        .flat_map(|variant| {
-            std::iter::once(variant.entries.props.clone()).chain(
-                variant
-                    .entries
-                    .static_light_off
-                    .as_ref()
-                    .map(|state| state.props.clone()),
-            )
-        })
-        .collect();
-    let source_names: Vec<String> = names
-        .into_iter()
-        .filter(|name| {
-            blobs
-                .get(name)
-                .is_some_and(|record| record.bytes.starts_with(b"PMP1"))
-        })
-        .collect();
-    if source_names.is_empty() {
-        return Ok(());
-    }
-    let records: Vec<&[u8]> = source_names
-        .iter()
-        .map(|name| {
-            blobs
-                .get(name)
-                .map(|record| record.bytes.as_slice())
-                .ok_or_else(|| "prepared prop record is missing".to_string())
-        })
-        .collect::<Result<_, _>>()?;
-    let original_bytes = records
-        .iter()
-        .fold(0_usize, |total, bytes| total.saturating_add(bytes.len()));
-    let (mut factored, shared_archive_bytes) = best_factoring(&records, compression, destination)?;
+    let original = &blobs
+        .get(&world.props)
+        .ok_or("prepared prop record is missing")?
+        .bytes;
+    let original_bytes = original.len();
+    let (mut factored, shared_archive_bytes) =
+        best_factoring(&[original.as_slice()], compression, destination)?;
     let mut recipes_fit = true;
     for recipe in &factored.recipes {
         if !crate::engine::package::shared_props::recipe_fits_runtime_budget(recipe)? {
@@ -408,44 +303,23 @@ fn factor_prepared_props_with_compression(
         return factored.cleanup();
     }
     super::progress::stage("sizing original prepared props");
-    let original_archive_bytes = compressed_entries_bytes(
-        source_names
-            .iter()
-            .zip(&records)
-            .map(|(name, bytes)| (name.as_str(), *bytes)),
-        compression,
-    )?;
+    let original_archive_bytes =
+        compressed_entries_bytes([(world.props.as_str(), original.as_slice())], compression)?;
     if shared_archive_bytes >= original_archive_bytes {
         return factored.cleanup();
     }
     // Selection no longer needs the complete originals. Retire them before
     // loading the winning segments, one bounded verified segment at a time.
     super::progress::stage("installing selected prepared props");
-    drop(records);
-    for original in &source_names {
-        drop(blobs.remove(original));
-    }
+    let [recipe] = <[_; 1]>::try_from(std::mem::take(&mut factored.recipes))
+        .map_err(|recipes| format!("expected one prepared prop recipe, got {}", recipes.len()))?;
+    drop(blobs.remove(&world.props));
     for segment in factored.segments() {
         super::progress::check_cancelled()?;
         let bytes = segment.read_verified()?;
         let _name = insert_blob(blobs, bytes, ".props.shared", "props-shared");
     }
-    for (original, recipe) in source_names
-        .iter()
-        .zip(std::mem::take(&mut factored.recipes))
-    {
-        let name = insert_blob(blobs, recipe, ".props.recipe", "props");
-        for variant in variants.iter_mut() {
-            if variant.entries.props == *original {
-                variant.entries.props.clone_from(&name);
-            }
-            if let Some(state) = variant.entries.static_light_off.as_mut()
-                && state.props == *original
-            {
-                state.props.clone_from(&name);
-            }
-        }
-    }
+    world.props = insert_blob(blobs, recipe, ".props.recipe", "props");
     factored.cleanup()?;
     crate::engine::logging::info(format_args!(
         "[compiler] prepared props exact sharing: {original_bytes} -> {stored_bytes} raw bytes; {original_archive_bytes} -> {shared_archive_bytes} archive bytes including manifest allowance"
@@ -456,7 +330,7 @@ fn factor_prepared_props_with_compression(
 /// Count both storage alternatives with the publication codec before choosing.
 /// ZIP names, headers and directory entries are measured by the same writer;
 /// a deliberately generous manifest allowance includes each replacement/new
-/// entry plus variant references, the capability and JSON framing changes.
+/// entry plus world references, the capability and JSON framing changes.
 fn best_factoring(
     records: &[&[u8]],
     compression: i64,

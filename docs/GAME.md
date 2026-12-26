@@ -23,8 +23,8 @@ is archived.
 
 The game does not compile level JSON. It discovers packages through the engine
 [`LevelManager`](../src/engine/loader/manager.rs), imports a package when asked,
-and loads an already prepared world. A missing map is an empty Explore screen,
-not a reason to bake one at startup.
+and loads an already prepared world. Explore stays empty until a package is
+available. Re-export older projects through the editor before importing them.
 
 **Build/Edit Levels** resolves the editor beside the running game. An unavailable
 executable leaves the menu open. A valid request stops the frame loop once,
@@ -102,8 +102,8 @@ light change still sounds at the correct switch after the player turns away.
 Settings are the player's persisted preferences. The game's Settings screen
 writes them to `settings.json`, and the game applies changes to the running
 window, renderer and audio. Graphics changes use a non-blocking renderer
-transaction, so a lightmap or quality rebuild does not reset the player's
-position or pause state. With VSync off, Graphics shows the selected fallback
+transaction. The game keeps the current world and pause state while the
+renderer prepares replacement resources. With VSync off, Graphics shows the selected fallback
 mode if the surface cannot use Immediate. The saved preference stays off.
 
 When you enter or leave fullscreen or borderless mode, or change the
@@ -117,8 +117,19 @@ First launch uses High. Saved quality choices persist. Ultra fits loose and
 embedded asset textures to a longest edge of 2048 pixels within GPU limits.
 High keeps 1024 for ordinary surfaces and props, 512 for emission masks and
 2048 for skies. Both presets keep smaller images at source size when they
-fit, so their upload dimensions can match. Baked lightmaps have separate
-budgets.
+fit, so their upload dimensions can match.
+
+**Graphics → Lighting** independently selects Low, Medium, High (default)
+or Ultra. It changes live shadow, indirect lighting and ambient detail
+budgets on the installed world. Every tier uses the same package. Changing
+texture quality can still re-upload the scene. A failed allocation leaves the
+previous settings active. Reflections and character self-shadowing have
+separate controls.
+
+The game saves `lighting` in `settings.json`. It accepts the old `lightmaps`
+key on read, mapping Off and Static to Low and Full to High.
+`PLACES_LIGHTING_QUALITY=medium` overrides the startup choice. The scripted
+Low override takes precedence until cleared or the player chooses a tier.
 
 A map may lock **visual style** and **texture filtering** independently. The
 authored values live on the level as `presentation` and travel in the compiled

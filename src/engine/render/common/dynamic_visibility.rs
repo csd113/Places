@@ -1,4 +1,4 @@
-//! Model-local ray resources for the existing movable scene. Geometry and PNG
+//! Model-local ray resources for the existing movable scene. Geometry and texture
 //! alpha are prepared once per real mesh; movement updates inverse transforms
 //! and a revision, preserving visibility for stationary receivers.
 
@@ -8,11 +8,8 @@ use std::sync::Arc;
 use glam::{Mat4, Vec3};
 
 use super::dynamic::{DynamicId, DynamicMesh, DynamicObject, DynamicScene};
-use crate::engine::lighting::entity_receivers::MovableOccluders;
 use crate::engine::lighting::transport::TransportScene;
-use crate::engine::spatial::{
-    Aabb, directional_light_region_overlaps, finite_light_region_overlaps,
-};
+use crate::engine::spatial::Aabb;
 
 struct CachedMesh {
     mesh: Arc<DynamicMesh>,
@@ -87,9 +84,18 @@ struct CasterPose {
     inverse: Mat4,
     bounds: Aabb,
     rounding_scale: f64,
+    tint: [f32; 3],
 }
 
 impl CasterPose {
+    fn retinted(&self, tint: [f32; 3], region: &mut Aabb) -> Option<Self> {
+        if self.tint.map(f32::to_bits) == tint.map(f32::to_bits) {
+            return None;
+        }
+        *region = region.union(&self.bounds);
+        Some(Self { tint, ..*self })
+    }
+
     fn prepare(
         object: &DynamicObject,
         transform: Mat4,
@@ -119,6 +125,7 @@ impl CasterPose {
             matrix,
             inverse,
             bounds,
+            tint: object.albedo_tint(),
             rounding_scale: placement_rounding_scale(transform, object.mesh().bounds),
         })
     }
@@ -144,56 +151,15 @@ pub struct DynamicVisibility {
     pending_poses: Vec<(usize, CasterPose)>,
     revision: u64,
     changed_from: u64,
-    changed_bounds: Aabb,
     changed_regions: Vec<Aabb>,
+    albedo_revision: u64,
+    retinted: Option<Aabb>,
     scene_revision: u64,
     model_builds: usize,
     preparation_millis: f64,
 }
 
-impl MovableOccluders for DynamicVisibility {
-    fn revision(&self) -> u64 {
-        self.revision()
-    }
-
-    fn changed_regions_since(&self, revision: u64) -> Option<&[Aabb]> {
-        self.changed_regions_since(revision)
-    }
-
-    fn transmittance(&self, from: [f32; 3], to: [f32; 3], receiver: Option<DynamicId>) -> f32 {
-        self.transmittance(from, to, receiver)
-    }
-}
-
-impl crate::engine::lighting::caustics_field::CausticOccluders for DynamicVisibility {
-    fn has_casters(&self) -> bool {
-        !self.casters.is_empty()
-    }
-
-    fn local_region_visible(
-        &self,
-        source: Aabb,
-        receivers: Aabb,
-        excluded: Option<DynamicId>,
-    ) -> bool {
-        self.local_region_visible(source, receivers, excluded)
-    }
-
-    fn directional_region_visible(
-        &self,
-        receivers: Aabb,
-        incoming: [f32; 3],
-        excluded: Option<DynamicId>,
-    ) -> bool {
-        self.directional_region_visible(receivers, incoming, excluded)
-    }
-}
-
 impl DynamicVisibility {
-    pub(in crate::engine::render) const fn as_entity_occluders(&self) -> &dyn MovableOccluders {
-        self
-    }
-
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -202,19 +168,6 @@ impl DynamicVisibility {
     #[must_use]
     pub const fn revision(&self) -> u64 {
         self.revision
-    }
-
-    /// Bounds of both the old and new geometry for the latest revision only.
-    /// A consumer that missed revisions must refresh from the complete scene.
-    #[must_use]
-    pub const fn changed_bounds_since(&self, revision: u64) -> Option<Aabb> {
-        if revision == self.revision {
-            Some(Aabb::EMPTY)
-        } else if revision == self.changed_from {
-            Some(self.changed_bounds)
-        } else {
-            None
-        }
     }
 
     /// Independent old/new caster regions avoid invalidating the empty space
@@ -228,6 +181,39 @@ impl DynamicVisibility {
         } else {
             None
         }
+    }
+
+    /// Pigment changes affect traced radiance without changing visibility.
+    pub const fn albedo_revision(&self) -> u64 {
+        self.albedo_revision
+    }
+
+    /// A consumer that missed a publication must refresh the whole field.
+    pub fn albedo_region_since(&self, revision: u64) -> Option<Aabb> {
+        self.retinted
+            .filter(|_| revision.wrapping_add(1) == self.albedo_revision)
+    }
+
+    fn publish_albedo(&mut self, region: Aabb) {
+        if !region.is_empty() {
+            self.retinted = Some(region);
+            self.albedo_revision = self.albedo_revision.wrapping_add(1);
+        }
+    }
+
+    pub fn ray_instances(
+        &self,
+    ) -> impl ExactSizeIterator<
+        Item = crate::engine::lighting::transport::tracing::bodies::Instance<'_>,
+    > + Clone {
+        self.casters.iter().map(|caster| {
+            crate::engine::lighting::transport::tracing::bodies::Instance {
+                mesh: &caster.scene,
+                bounds: caster.pose.bounds,
+                local: caster.pose.inverse,
+                tint: caster.pose.tint,
+            }
+        })
     }
 
     #[must_use]
@@ -262,7 +248,12 @@ impl DynamicVisibility {
     // Do not publish any pose or invalidate bounds until every change validates.
     fn sync_poses(&mut self, dynamic: &DynamicScene) -> Result<Option<bool>, String> {
         self.pending_poses.clear();
-        let mut objects = dynamic.objects().iter().filter(|object| object.visible());
+        let mut movement = false;
+        let mut retinted = Aabb::EMPTY;
+        let mut objects = dynamic
+            .objects()
+            .iter()
+            .filter(|object| object.visible() && object.occludes);
         for (slot, previous) in self.casters.iter().enumerate() {
             let Some(object) = objects.next() else {
                 return Ok(None);
@@ -273,8 +264,11 @@ impl DynamicVisibility {
             let transform = object.transform();
             let matrix = matrix_bits(transform);
             if matrix != previous.pose.matrix {
+                movement = true;
                 self.pending_poses
                     .push((slot, CasterPose::prepare(object, transform, matrix)?));
+            } else if let Some(pose) = previous.pose.retinted(object.albedo_tint(), &mut retinted) {
+                self.pending_poses.push((slot, pose));
             }
         }
         if objects.next().is_some() {
@@ -283,7 +277,9 @@ impl DynamicVisibility {
         if self.pending_poses.is_empty() {
             return Ok(Some(false));
         }
-        self.changed_regions.clear();
+        if movement {
+            self.changed_regions.clear();
+        }
         for (slot, pose) in self.pending_poses.drain(..) {
             // The slots came from iterating this same slice, whose length
             // and order have not changed. No error can interrupt publication.
@@ -292,12 +288,17 @@ impl DynamicVisibility {
                 reason = "slot enumerated from the same unchanged slice"
             )]
             let caster = &mut self.casters[slot];
-            self.changed_regions
-                .extend([caster.pose.bounds, pose.bounds]);
+            if caster.pose.matrix != pose.matrix {
+                self.changed_regions
+                    .extend([caster.pose.bounds, pose.bounds]);
+            }
             caster.pose = pose;
         }
-        self.publish_changes(dynamic.revision());
-        Ok(Some(true))
+        if movement {
+            self.publish_changes(dynamic.revision());
+        }
+        self.publish_albedo(retinted);
+        Ok(Some(movement))
     }
 
     fn sync_membership(&mut self, dynamic: &DynamicScene) -> Result<(), String> {
@@ -308,11 +309,16 @@ impl DynamicVisibility {
             .map(|(slot, caster)| (caster.id, slot))
             .collect();
         let mut casters = Vec::with_capacity(dynamic.objects().len());
+        let mut retinted = Aabb::EMPTY;
         let mut meshes = PendingMeshes {
             new: HashMap::new(),
             preparation_millis: self.preparation_millis,
         };
-        for object in dynamic.objects().iter().filter(|object| object.visible()) {
+        for object in dynamic
+            .objects()
+            .iter()
+            .filter(|object| object.visible() && object.occludes)
+        {
             let id = object.id();
             let mesh = mesh_identity(object.mesh());
             let transform = object.transform();
@@ -322,7 +328,11 @@ impl DynamicVisibility {
                 .and_then(|slot| self.casters.get(*slot))
                 .filter(|caster| caster.mesh == mesh && caster.pose.matrix == matrix)
             {
-                casters.push(previous.clone());
+                let mut caster = previous.clone();
+                if let Some(pose) = previous.pose.retinted(object.albedo_tint(), &mut retinted) {
+                    caster.pose = pose;
+                }
+                casters.push(caster);
             } else {
                 let pose = CasterPose::prepare(object, transform, matrix)?;
                 let scene = meshes.prepare(&self.meshes, object.mesh())?;
@@ -339,6 +349,7 @@ impl DynamicVisibility {
         self.changed_regions.clear();
         collect_membership_regions(&self.casters, &casters, &mut self.changed_regions);
         self.casters = casters;
+        self.publish_albedo(retinted);
         self.model_builds = self.model_builds.saturating_add(meshes.new.len());
         self.preparation_millis = meshes.preparation_millis;
         self.meshes.extend(meshes.new);
@@ -354,12 +365,8 @@ impl DynamicVisibility {
         Ok(())
     }
 
-    fn publish_changes(&mut self, scene_revision: u64) {
+    const fn publish_changes(&mut self, scene_revision: u64) {
         self.changed_from = self.revision;
-        self.changed_bounds = self
-            .changed_regions
-            .iter()
-            .fold(Aabb::EMPTY, |bounds, region| bounds.union(region));
         self.revision = self.revision.wrapping_add(1);
         self.scene_revision = scene_revision;
     }
@@ -417,142 +424,6 @@ impl DynamicVisibility {
         }
         throughput
     }
-
-    /// Transmission toward a source at infinity through the current drawn meshes.
-    /// `incoming` points from the receiver toward the source. The finite endpoint
-    /// lies beyond every caster's bounds, including the local ray endpoint's
-    /// numerical allowance, so no arbitrary world-distance cap loses shadows.
-    #[must_use]
-    // Endpoint components are checked against finite f32 bounds before conversion.
-    #[expect(
-        clippy::as_conversions,
-        clippy::cast_possible_truncation,
-        reason = "Finite f64 endpoint components are checked within f32 bounds before their stored-coordinate conversion."
-    )]
-    pub fn directional_transmittance(
-        &self,
-        origin: [f32; 3],
-        incoming: [f32; 3],
-        excluded: Option<DynamicId>,
-    ) -> f32 {
-        if !origin
-            .iter()
-            .chain(&incoming)
-            .all(|value| value.is_finite())
-        {
-            return 0.0;
-        }
-        let origin_wide = Vec3::from_array(origin).as_dvec3();
-        let direction_wide = Vec3::from_array(incoming).as_dvec3();
-        let length = direction_wide.length();
-        if length <= 0.0_f64 {
-            return 0.0;
-        }
-        let unit = direction_wide.normalize();
-        let mut distance = 0.0_f64;
-        let mut allowance_scale = origin_wide.abs().max_element().max(1.0);
-        for caster in self
-            .casters
-            .iter()
-            .filter(|caster| excluded != Some(caster.id))
-        {
-            // The support corner gives the exact far projection of this AABB.
-            let projection = caster
-                .pose
-                .bounds
-                .min
-                .into_iter()
-                .zip(caster.pose.bounds.max)
-                .zip(origin_wide.to_array())
-                .zip(unit.to_array())
-                .map(|(((minimum, maximum), start), direction)| {
-                    let bound = if direction < 0.0_f64 {
-                        minimum
-                    } else {
-                        maximum
-                    };
-                    (f64::from(bound) - start) * direction
-                })
-                .sum::<f64>();
-            distance = distance.max(projection);
-            allowance_scale = caster
-                .pose
-                .bounds
-                .min
-                .iter()
-                .chain(&caster.pose.bounds.max)
-                .fold(allowance_scale, |scale, value| {
-                    scale.max(f64::from(value.abs()))
-                });
-            // The shared segment query shortens its far endpoint in model-local
-            // units. Convert that tolerance to world-ray units before extending.
-            let inverse = caster.pose.inverse.as_dmat4();
-            let local_origin = inverse.transform_point3(origin_wide);
-            let local_rate = inverse.transform_vector3(unit).length();
-            if !local_rate.is_finite() || local_rate <= 0.0_f64 {
-                return 0.0;
-            }
-            allowance_scale =
-                allowance_scale.max(local_origin.abs().max_element().max(1.0) / local_rate);
-        }
-        if distance <= 0.0_f64 {
-            return 1.0;
-        }
-        let allowance = 8.0_f64
-            * f64::from(crate::engine::lighting::transport::SURFACE_OFFSET_M)
-            * (allowance_scale + distance);
-        let endpoint = unit.mul_add(glam::DVec3::splat(distance + allowance), origin_wide);
-        if !endpoint.is_finite() || endpoint.abs().max_element() > f64::from(f32::MAX) {
-            return 0.0;
-        }
-        self.transmittance(
-            origin,
-            endpoint.to_array().map(|value| value as f32),
-            excluded,
-        )
-    }
-
-    /// Conservative full-cell visibility through current movable caster bounds.
-    /// The same identity exclusion as mesh transmittance removes the receiver.
-    #[must_use]
-    pub fn local_region_visible(
-        &self,
-        source: Aabb,
-        receivers: Aabb,
-        excluded: Option<DynamicId>,
-    ) -> bool {
-        if !finite_region_bounds(source) || !finite_region_bounds(receivers) {
-            return false;
-        }
-        let envelope = source.union(&receivers);
-        self.casters
-            .iter()
-            .filter(|caster| excluded != Some(caster.id))
-            .all(|caster| {
-                !light_region_bounds_overlap(envelope, caster.pose.bounds)
-                    || !finite_light_region_overlaps(source, receivers, caster.pose.bounds)
-            })
-    }
-
-    /// Conservative full-cell visibility toward a source at infinity.
-    #[must_use]
-    pub fn directional_region_visible(
-        &self,
-        receivers: Aabb,
-        incoming: [f32; 3],
-        excluded: Option<DynamicId>,
-    ) -> bool {
-        finite_region_bounds(receivers)
-            && incoming.iter().all(|value| value.is_finite())
-            && incoming.iter().any(|value| *value != 0.0)
-            && self
-                .casters
-                .iter()
-                .filter(|caster| excluded != Some(caster.id))
-                .all(|caster| {
-                    !directional_light_region_overlaps(incoming, receivers, caster.pose.bounds)
-                })
-    }
 }
 
 fn collect_membership_regions(previous: &[Caster], current: &[Caster], regions: &mut Vec<Aabb>) {
@@ -581,40 +452,6 @@ fn collect_membership_regions(previous: &[Caster], current: &[Caster], regions: 
             }
         }
     }
-}
-
-/// The finite source/receiver hull lies inside this enclosing box. Reject only
-/// clear misses before constructing the full f64 separating-axis certificate.
-/// Caster bounds were validated by sync; source and receiver bounds by caller.
-fn light_region_bounds_overlap(envelope: Aabb, blocker: Aabb) -> bool {
-    let scale = envelope
-        .min
-        .into_iter()
-        .chain(envelope.max)
-        .chain(blocker.min)
-        .chain(blocker.max)
-        .fold(1.0_f64, |scale, value| scale.max(f64::from(value.abs())));
-    // Wider than the full certificate's f64 projection allowance, including
-    // very small boxes at large coordinates. Boundary cases keep the full test.
-    let padding = scale * f64::from(f32::EPSILON) * 4.0_f64;
-    envelope
-        .min
-        .into_iter()
-        .zip(envelope.max)
-        .zip(blocker.min.into_iter().zip(blocker.max))
-        .all(|((low, high), (minimum, maximum))| {
-            f64::from(low) <= f64::from(maximum) + padding
-                && f64::from(minimum) <= f64::from(high) + padding
-        })
-}
-
-fn finite_region_bounds(bounds: Aabb) -> bool {
-    !bounds.is_empty()
-        && bounds
-            .min
-            .iter()
-            .chain(&bounds.max)
-            .all(|value| value.is_finite())
 }
 
 fn mesh_identity(mesh: &Arc<DynamicMesh>) -> usize {

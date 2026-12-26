@@ -89,27 +89,9 @@ pub struct SharedVertices {
     /// Already charged by the source-model cache; never another copy of shape.
     pub asset: Arc<crate::engine::props::LoadedPropAsset>,
     pub placements: Vec<super::canonical_props::CanonicalPlacement>,
-    color: Attribute<4>,
 }
 
 impl SharedVertices {
-    /// The independent exact lighting stream; upload need not reconstruct shape.
-    #[must_use]
-    pub fn colors(&self) -> SharedColors<'_> {
-        SharedColors {
-            shared: self,
-            indices: 0..self.len(),
-        }
-    }
-
-    /// Bounded exact lighting slice without reconstructing or skipping shape.
-    pub fn colors_range(&self, range: std::ops::Range<usize>) -> SharedColors<'_> {
-        SharedColors {
-            shared: self,
-            indices: range.start.min(self.len())..range.end.min(self.len()),
-        }
-    }
-
     fn len(&self) -> usize {
         self.asset
             .model
@@ -120,51 +102,22 @@ impl SharedVertices {
     fn get(&self, index: usize) -> Option<Vertex> {
         let count = self.asset.model.vertices.len();
         let placement = self.placements.get(index.checked_div(count)?)?;
-        let mut vertex =
-            placement.vertex(self.asset.model.vertices.get(index.checked_rem(count)?)?);
-        vertex.color = self.color.get(index)?.map(f32::from_bits);
-        Some(vertex)
+        Some(placement.vertex(self.asset.model.vertices.get(index.checked_rem(count)?)?))
     }
     const fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-            .saturating_add(self.color.retained_bytes())
-            .saturating_add(
-                self.placements
-                    .capacity()
-                    .saturating_mul(std::mem::size_of::<
-                        super::canonical_props::CanonicalPlacement,
-                    >()),
-            )
+        std::mem::size_of::<Self>().saturating_add(self.placements.capacity().saturating_mul(
+            std::mem::size_of::<super::canonical_props::CanonicalPlacement>(),
+        ))
     }
 }
-
-pub struct SharedColors<'a> {
-    shared: &'a SharedVertices,
-    indices: std::ops::Range<usize>,
-}
-impl Iterator for SharedColors<'_> {
-    type Item = [f32; 4];
-    fn next(&mut self) -> Option<Self::Item> {
-        self.shared
-            .color
-            .get(self.indices.next()?)
-            .map(|color| color.map(f32::from_bits))
-    }
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.indices.size_hint()
-    }
-}
-impl ExactSizeIterator for SharedColors<'_> {}
 
 #[derive(Debug)]
 struct PackedVertices {
     len: usize,
     position: Attribute<3>,
     color: Attribute<4>,
-    albedo: Attribute<3>,
     uv: Attribute<2>,
     frame: Attribute<7>,
-    lightmap: Attribute<2>,
 }
 
 impl PackedVertices {
@@ -173,12 +126,6 @@ impl PackedVertices {
             len: vertices.len(),
             position: Attribute::new(vertices.iter().map(|v| v.pos.map(f32::to_bits)).collect()),
             color: Attribute::new(vertices.iter().map(|v| v.color.map(f32::to_bits)).collect()),
-            albedo: Attribute::new(
-                vertices
-                    .iter()
-                    .map(|v| v.caustics_albedo.map(f32::to_bits))
-                    .collect(),
-            ),
             uv: Attribute::new(vertices.iter().map(|v| v.uv.map(f32::to_bits)).collect()),
             frame: Attribute::new(
                 vertices
@@ -190,18 +137,6 @@ impl PackedVertices {
                     })
                     .collect(),
             ),
-            lightmap: Attribute::new(
-                vertices
-                    .iter()
-                    .map(|v| {
-                        let [u, w] = v.lightmap;
-                        [
-                            u32::from(u) | (u32::from(w) << 16_u32),
-                            u32::from(v.lightmap_page),
-                        ]
-                    })
-                    .collect(),
-            ),
         }
     }
 
@@ -210,20 +145,13 @@ impl PackedVertices {
             return None;
         }
         let [nx, ny, nz, tx, ty, tz, handedness] = self.frame.get(index)?.map(f32::from_bits);
-        let [uv, page] = self.lightmap.get(index)?;
         Some(Vertex {
             pos: self.position.get(index)?.map(f32::from_bits),
             color: self.color.get(index)?.map(f32::from_bits),
-            caustics_albedo: self.albedo.get(index)?.map(f32::from_bits),
             uv: self.uv.get(index)?.map(f32::from_bits),
             normal: [nx, ny, nz],
             tangent: [tx, ty, tz],
             handedness,
-            lightmap: [
-                u16::try_from(uv & 0xFFFF).ok()?,
-                u16::try_from(uv >> 16).ok()?,
-            ],
-            lightmap_page: u8::try_from(page).ok()?,
         })
     }
 
@@ -231,10 +159,8 @@ impl PackedVertices {
         std::mem::size_of::<Self>()
             .saturating_add(self.position.retained_bytes())
             .saturating_add(self.color.retained_bytes())
-            .saturating_add(self.albedo.retained_bytes())
             .saturating_add(self.uv.retained_bytes())
             .saturating_add(self.frame.retained_bytes())
-            .saturating_add(self.lightmap.retained_bytes())
     }
 }
 
@@ -269,25 +195,15 @@ impl PropVertices {
         self.shared.as_deref()
     }
 
-    /// Admission has already verified exact source topology and shape. Retain
-    /// only the existing independent baked-colour palette and small placements.
-    /// # Errors
-    /// Propagates resource pressure/cancellation before replacing ownership.
-    pub fn share(
+    /// Store only placements verified against every source vertex and index by
+    /// the canonical matcher, including placement pigment and per-vertex alpha.
+    pub(super) fn share(
         &mut self,
         asset: Arc<crate::engine::props::LoadedPropAsset>,
         placements: Vec<super::canonical_props::CanonicalPlacement>,
     ) -> Result<(), String> {
         crate::engine::resources::checkpoint()?;
-        let color = self.packed.as_ref().map_or_else(
-            || Attribute::new(self.iter().map(|v| v.color.map(f32::to_bits)).collect()),
-            |packed| packed.color.clone(),
-        );
-        let shared = SharedVertices {
-            asset,
-            placements,
-            color,
-        };
+        let shared = SharedVertices { asset, placements };
         if shared.retained_bytes() < self.retained_bytes() {
             self.shared = Some(Arc::new(shared));
             self.packed = None;
@@ -384,26 +300,6 @@ impl PropVertices {
             );
         }
         Arc::make_mut(&mut self.editable)
-    }
-
-    /// Heap storage for position, color, albedo, UV, frame and lightmap streams.
-    /// Inline constants and the packed record's small header are separate.
-    #[cfg(feature = "visual-diagnostics")]
-    #[must_use]
-    pub fn storage_bytes_by_attribute(&self) -> Option<[usize; 6]> {
-        if let Some(shared) = &self.shared {
-            return Some([0, shared.color.retained_bytes(), 0, 0, 0, 0]);
-        }
-        self.packed.as_ref().map(|packed| {
-            [
-                packed.position.retained_bytes(),
-                packed.color.retained_bytes(),
-                packed.albedo.retained_bytes(),
-                packed.uv.retained_bytes(),
-                packed.frame.retained_bytes(),
-                packed.lightmap.retained_bytes(),
-            ]
-        })
     }
 
     /// One allocation charge per shared identity, not per cloned batch.

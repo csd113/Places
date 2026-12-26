@@ -520,7 +520,7 @@ fn draw_level(
             Action::ProjectField(Field::Import),
         ),
         ("Check project", Action::ProjectCheck),
-        ("Bake status / reuse", Action::BakeStatus),
+        ("Check saved levels", Action::CheckSavedLevels),
         ("Import JSON map", Action::ProjectField(Field::ImportJson)),
     ]
     .into_iter()
@@ -817,7 +817,7 @@ impl App {
             }
             self.compile = Some(CompileJob::operation(
                 &self.tools,
-                "import-project",
+                "open-project-package",
                 self.project_import
                     .as_deref()
                     .ok_or("Choose a project package first")?,
@@ -891,13 +891,7 @@ impl App {
         }
         self.save_for(OperationKind::Export)?;
         let doc = self.document.as_ref().ok_or("Open a project first")?;
-        let job = CompileJob::export_project(
-            &self.tools,
-            doc.root(),
-            output,
-            None,
-            self.bake_preferences,
-        );
+        let job = CompileJob::export_project(&self.tools, doc.root(), output, None);
         self.compile = Some(self.track_compiler_start(OperationKind::Export, job)?);
         self.status = "Exporting all levels and editable sources...".into();
         self.project_operation = Some(Operation::Export);
@@ -1046,12 +1040,11 @@ impl App {
     }
 
     fn choose_recovery_destination(&mut self, source: PathBuf) -> Result<(), String> {
-        let index = crate::engine::package::project::inspect(&source)?
-            .ok_or("Compiled single maps have no editable sources. Open the original JSON or project, or use a package exported with sources.")?;
+        let project_id = crate::engine::package::project::recovery_project_id(&source)?;
         let destination = source
             .parent()
             .unwrap_or_else(|| Path::new("."))
-            .join(format!("{}-recovered", index.project.id));
+            .join(format!("{project_id}-recovered"));
         self.project_import = Some(source);
         self.popup = Some(Popup::ProjectText {
             field: Field::Destination,

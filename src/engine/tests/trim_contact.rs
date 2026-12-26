@@ -176,15 +176,7 @@ fn roundoff_fragment_is_removed(contacts: &Contacts) -> bool {
             ..Vertex::UNLIT
         });
         let mut vertices = vec![corner_a, corner_b, corner_c, corner_a, corner_c, corner_d];
-        super::stamp(
-            contacts,
-            None,
-            &mut vertices,
-            0,
-            crate::engine::lighting::lightmap::PatchKind::Wall,
-            None,
-            None,
-        );
+        super::clip_quad(contacts, &mut vertices, 0, super::PatchKind::Wall, None);
         vertices.is_empty()
     })
 }

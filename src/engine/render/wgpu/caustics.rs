@@ -1,11 +1,7 @@
-//! Source-resolved pool caustics. Compiled visibility prepares a bounded
-//! receiver field once; live source changes only recompose its sparse bases.
-//! Movable blockers refresh complete cell certificates on scene revisions.
-//! One threaded volume tree serves every camera and receiver. Imagery comes from a linear mask.
+//! Water volume lookup, mask and live presentation controls. The clustered
+//! light evaluator supplies current visibility and radiance at each receiver.
 
 use crate::engine::lighting::caustics_controls::{self, WaterUpdate};
-use crate::engine::lighting::caustics_field as field;
-use field::receiver::{CausticsReceiver as ReceiverSample, ReceiverInputs};
 
 use std::sync::Arc;
 
@@ -14,59 +10,19 @@ use wgpu::util::DeviceExt;
 
 use super::texture::{GpuTexture, TextureCache, TextureKey, TextureSemantic, TextureWrap};
 use crate::engine::level::{CausticsDef, LevelDef, WaterVolume, WaterVolumes};
-use crate::engine::lighting::LevelLighting;
 use crate::engine::quality::{QualityLevel, TextureClass};
 use crate::engine::spatial::Aabb;
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
-pub struct CausticsReceiver {
-    pub bounds_min: [f32; 4],
-    pub bounds_extent: [f32; 4],
-    pub radiance: [[f32; 4]; 8],
-}
-
-const _: [(); 160] = [(); std::mem::size_of::<CausticsReceiver>()];
-
-impl CausticsReceiver {
-    pub const ZERO: Self = Self::from_sample(ReceiverSample::ZERO);
-
-    pub const fn from_sample(receiver: ReceiverSample) -> Self {
-        Self {
-            bounds_min: receiver.bounds_min,
-            bounds_extent: receiver.bounds_extent,
-            radiance: receiver.radiance,
-        }
-    }
-}
-
-pub(in crate::engine) const MAX_VISIBILITY_UPLOADS: usize = 64;
-
-/// Bound queue staging overhead; merged spans still use exact composed bytes.
-pub(in crate::engine) fn upload_spans(
-    ranges: &[std::ops::Range<usize>],
-) -> impl Iterator<Item = std::ops::Range<usize>> {
-    let chunk = ranges.len().div_ceil(MAX_VISIBILITY_UPLOADS).max(1);
-    ranges.chunks(chunk).filter_map(|group| {
-        group
-            .first()
-            .zip(group.last())
-            .map(|(first, last)| first.start..last.end)
-    })
-}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct Node {
     pub min: [f32; 4],
     pub max: [f32; 4],
-    /// Escape index, greatest authored priority, leaf priority, source support.
+    /// Escape index, greatest authored priority, leaf priority, reserved.
     pub meta: [u32; 4],
-    /// Receiver lattice dimensions XYZ, followed by its first sample ordinal.
-    pub grid: [u32; 4],
     /// Linear water tint RGB and animation speed.
     pub tint_speed: [f32; 4],
-    /// Focus strength, animation phase offset, followed by reserved zeros.
+    /// Focus strength, animation phase offset, attenuation per metre and opacity.
     pub params: [f32; 4],
     /// Ripple speed/strength, followed by physical XZ fluid velocity.
     pub motion: [f32; 4],
@@ -81,12 +37,12 @@ struct Header {
     water_count: u32,
 }
 
-const _: [(); 112] = [(); std::mem::size_of::<Node>()];
+const _: [(); 96] = [(); std::mem::size_of::<Node>()];
 const _: [(); 16] = [(); std::mem::size_of::<Header>()];
 /// Header plus one storage-array element, shared by every pipeline layout.
 pub const MIN_BUFFER_BYTES: u64 = 16_u64.saturating_add(super::buffer_element_bytes::<Node>());
 
-fn leaf(volume: &WaterVolume, index: usize, controls: CausticsDef, grid: [u32; 4]) -> Node {
+fn leaf(volume: &WaterVolume, index: usize, controls: CausticsDef) -> Node {
     let priority = u32::try_from(index).unwrap_or(0).saturating_add(1);
     Node {
         min: [
@@ -102,7 +58,6 @@ fn leaf(volume: &WaterVolume, index: usize, controls: CausticsDef, grid: [u32; 4
             volume.radius,
         ],
         meta: [0, priority, priority, 0],
-        grid,
         tint_speed: [
             controls.tint[0],
             controls.tint[1],
@@ -135,7 +90,6 @@ fn tree(leaves: &mut [Node], nodes: &mut Vec<Node>) {
         min: [bounds.min[0], bounds.min[1], bounds.min[2], 0.0],
         max: [bounds.max[0], bounds.max[1], bounds.max[2], 0.0],
         meta: [0, priority, 0, 0],
-        grid: [0; 4],
         tint_speed: [0.0; 4],
         params: [0.0; 4],
         motion: [0.0; 4],
@@ -195,7 +149,7 @@ pub fn surface_hints(level: &LevelDef) -> Vec<u16> {
     let mut leaves: Vec<_> = volumes
         .iter()
         .enumerate()
-        .map(|(index, volume)| leaf(volume, index, CausticsDef::default(), [0; 4]))
+        .map(|(index, volume)| leaf(volume, index, CausticsDef::default()))
         .collect();
     let mut nodes = Vec::new();
     tree(&mut leaves, &mut nodes);
@@ -223,27 +177,38 @@ pub fn surface_hints(level: &LevelDef) -> Vec<u16> {
     hints
 }
 
-/// CPU-only receiver data, owned by one immutable prepared scene. The editor
-/// builds it on its existing coalesced worker; no GPU handle crosses threads.
+/// CPU-only volume geometry. The indices are stable for all render views.
 pub struct PreparedCaustics {
-    field: field::ReceiverField,
-    lighting: Arc<LevelLighting>,
-    volumes: Vec<WaterVolume>,
+    nodes: Vec<Node>,
 }
+
 impl PreparedCaustics {
     #[must_use]
-    pub fn prepare(level: &LevelDef, lighting: &LevelLighting) -> Option<Self> {
+    pub fn prepare(level: &LevelDef) -> Option<Self> {
         let volumes = WaterVolumes::from_level(level);
-        (!volumes.is_empty()).then(|| Self::for_volumes(level, lighting, &volumes))
-    }
-    fn for_volumes(level: &LevelDef, lighting: &LevelLighting, volumes: &WaterVolumes) -> Self {
-        let mut source_lighting = lighting.clone();
-        source_lighting.resolve_caustics_eligibility(level);
-        Self {
-            field: field::ReceiverField::build(level, &source_lighting, volumes.volumes()),
-            lighting: Arc::new(source_lighting),
-            volumes: volumes.volumes().to_vec(),
+        if volumes.is_empty() {
+            return None;
         }
+        let mut leaves: Vec<_> = volumes
+            .volumes()
+            .iter()
+            .enumerate()
+            .map(|(index, volume)| {
+                let controls = level
+                    .water
+                    .get(index)
+                    .map_or_else(CausticsDef::default, |def| def.caustics);
+                let mut node = leaf(volume, index, controls);
+                if let Some(source) = level.water.get(index) {
+                    node.params[2] = source.attenuation_per_metre;
+                    node.params[3] = source.opacity();
+                }
+                node
+            })
+            .collect();
+        let mut nodes = Vec::new();
+        tree(&mut leaves, &mut nodes);
+        Some(Self { nodes })
     }
 }
 
@@ -251,18 +216,11 @@ impl PreparedCaustics {
 pub struct Caustics {
     pub buffer: wgpu::Buffer,
     pub texture: Arc<GpuTexture>,
-    pub sample_buffer: wgpu::Buffer,
     nodes: Vec<Node>,
-    field: field::ReceiverField,
     mean: f32,
     last_count: Option<u32>,
     last_seconds: f32,
-    last_flashlight: bool,
     focus_enabled: bool,
-    source_uploads: u64,
-    visibility_upload_bytes: u64,
-    receiver_lighting: Option<Arc<LevelLighting>>,
-    receiver_volumes: Vec<WaterVolume>,
 }
 
 impl Caustics {
@@ -274,22 +232,11 @@ impl Caustics {
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             }),
             texture: cache.fallback(),
-            sample_buffer: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("places-caustics-field-empty"),
-                contents: &[0; 16],
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            }),
             nodes: Vec::new(),
-            field: field::ReceiverField::default(),
             mean: 1.0,
             last_count: None,
             last_seconds: 0.0,
-            last_flashlight: false,
             focus_enabled: true,
-            source_uploads: 0,
-            visibility_upload_bytes: 0,
-            receiver_lighting: None,
-            receiver_volumes: Vec::new(),
         }
     }
 
@@ -298,19 +245,18 @@ impl Caustics {
         queue: &wgpu::Queue,
         cache: &mut TextureCache,
         level: &LevelDef,
-        lighting: &LevelLighting,
         quality: QualityLevel,
         prepared: Option<PreparedCaustics>,
     ) -> Self {
         let mut result = Self::empty(device, cache);
-        let volumes = WaterVolumes::from_level(level);
+        let Some(data) = prepared.or_else(|| PreparedCaustics::prepare(level)) else {
+            return result;
+        };
         let disabled = std::env::var("PLACES_BENCH").is_ok_and(|value| value == "1")
             && std::env::var("PLACES_BENCH_CAUSTICS").is_ok_and(|value| value == "off");
-        if volumes.is_empty() {
-            return result;
-        }
         result.focus_enabled = !disabled;
-        result.prepare_field(device, queue, level, lighting, &volumes, prepared);
+        result.nodes = data.nodes;
+        result.upload_volumes(device, queue);
         let decoded = crate::engine::assets::resolve_asset_root().and_then(|root| {
             crate::engine::materials::load_image_relative(
                 &root,
@@ -354,60 +300,15 @@ impl Caustics {
         result.texture = texture;
         result.update(queue, 0.0, false);
         crate::engine::logging::info(format!(
-            "[caustics] {} volumes, {} tree nodes, {} receiver samples, {} sparse factors, {} mask bytes, mean {:.6}",
-            volumes.volumes().len(),
+            "[caustics] {} tree nodes, {} mask bytes, mean {:.6}",
             result.nodes.len(),
-            result.field.samples.len(),
-            result.field.factor_count(),
             result.texture.meta().resident_bytes,
             result.mean
         ));
         result
     }
 
-    fn prepare_field(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        level: &LevelDef,
-        lighting: &LevelLighting,
-        volumes: &WaterVolumes,
-        prepared: Option<PreparedCaustics>,
-    ) {
-        let data =
-            prepared.unwrap_or_else(|| PreparedCaustics::for_volumes(level, lighting, volumes));
-        self.field = data.field;
-        self.receiver_lighting = Some(data.lighting);
-        self.receiver_volumes = data.volumes;
-        let mut leaves: Vec<_> = volumes
-            .volumes()
-            .iter()
-            .enumerate()
-            .map(|(index, volume)| {
-                let controls = level
-                    .water
-                    .get(index)
-                    .map_or_else(CausticsDef::default, |def| def.caustics);
-                let grid = self
-                    .field
-                    .grid(index)
-                    .map_or([0; 4], |([x, y, z], offset)| {
-                        [
-                            u32::from(x),
-                            u32::from(y),
-                            u32::from(z),
-                            u32::try_from(offset).unwrap_or(0),
-                        ]
-                    });
-                let mut node = leaf(volume, index, controls, grid);
-                if let Some(source) = level.water.get(index) {
-                    node.params[2] = source.attenuation_per_metre;
-                    node.params[3] = source.opacity();
-                }
-                node
-            })
-            .collect();
-        tree(&mut leaves, &mut self.nodes);
+    fn upload_volumes(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let byte_len = 16_u64.saturating_add(
             u64::try_from(self.nodes.len())
                 .unwrap_or(0)
@@ -419,56 +320,7 @@ impl Caustics {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        self.sample_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("places-caustics-receivers"),
-            contents: bytemuck::cast_slice(&self.field.samples),
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-        });
-        self.upload_sources(queue);
-    }
-
-    /// Synchronizes ordinary fixture switches without repeating visibility work.
-    pub fn refresh_sources(&mut self, queue: &wgpu::Queue, lighting: &LevelLighting) {
-        if self.field.refresh_sources(lighting) {
-            self.upload_sources(queue);
-        }
-    }
-
-    fn upload_sources(&mut self, queue: &wgpu::Queue) {
-        self.field.compose();
-        for node in &mut self.nodes {
-            let index = usize::try_from(node.meta[2].saturating_sub(1)).unwrap_or(usize::MAX);
-            node.meta[3] = u32::from(node.meta[2] > 0 && self.field.volume_active(index));
-        }
-        if !self.nodes.is_empty() {
-            queue.write_buffer(&self.buffer, 16, bytemuck::cast_slice(&self.nodes));
-            queue.write_buffer(
-                &self.sample_buffer,
-                0,
-                bytemuck::cast_slice(&self.field.samples),
-            );
-            self.source_uploads = self.source_uploads.saturating_add(1);
-        }
-    }
-
-    /// Overrides the caustic energy of every resolved emitter with this stable id.
-    /// Fixture intensity is its total brightness, shared across its apertures.
-    /// Existing baked base lighting remains controlled by its ordinary layers.
-    pub fn set_source(
-        &mut self,
-        id: &str,
-        enabled: Option<bool>,
-        intensity: Option<f32>,
-        color: Option<[f32; 3]>,
-        queue: &wgpu::Queue,
-    ) -> bool {
-        let Some(changed) = self.field.set_source(id, enabled, intensity, color) else {
-            return false;
-        };
-        if changed {
-            self.upload_sources(queue);
-        }
-        true
+        queue.write_buffer(&self.buffer, 16, bytemuck::cast_slice(&self.nodes));
     }
 
     /// Updates presentation controls for one authored water without a rebuild.
@@ -514,18 +366,12 @@ impl Caustics {
     }
 
     /// Keep the surface clock live; eligible sources independently gate focus.
-    pub fn update(&mut self, queue: &wgpu::Queue, seconds: f32, flashlight_active: bool) {
+    pub fn update(&mut self, queue: &wgpu::Queue, seconds: f32, illuminated: bool) {
         self.last_seconds = seconds;
-        self.last_flashlight = flashlight_active;
         if self.nodes.is_empty() {
             return;
         }
-        let active = caustics_controls::focus_active(
-            self.focus_enabled,
-            self.field.has_active_sources(),
-            flashlight_active,
-            || self.has_focus_water(),
-        );
+        let active = self.focus_enabled && illuminated && self.has_focus_water();
         let count = if active {
             u32::try_from(self.nodes.len()).unwrap_or(0)
         } else {
@@ -545,7 +391,6 @@ impl Caustics {
 
     /// Keeps live source and water controls across a quality-only reupload.
     pub fn inherit_runtime_state(&mut self, previous: &Self, queue: &wgpu::Queue) {
-        self.field.inherit_state(&previous.field);
         for node in &mut self.nodes {
             if node.meta[2] == 0 {
                 continue;
@@ -559,47 +404,14 @@ impl Caustics {
                 node.params = old.params;
             }
         }
-        self.upload_sources(queue);
-        self.update(queue, previous.last_seconds, previous.last_flashlight);
-    }
-
-    /// Refreshes only visibility against moving meshes after their transforms sync.
-    pub fn refresh_dynamic_visibility(
-        &mut self,
-        queue: &wgpu::Queue,
-        visibility: &crate::engine::render::common::dynamic_visibility::DynamicVisibility,
-    ) {
-        if self.has_active_sources() && self.field.refresh_dynamic_visibility(visibility) {
-            self.field.compose();
-            for range in upload_spans(&self.field.upload_ranges) {
-                if let Some(samples) = self.field.samples.get(range.clone()) {
-                    let offset = u64::try_from(range.start).unwrap_or(0).saturating_mul(16);
-                    let bytes = bytemuck::cast_slice(samples);
-                    queue.write_buffer(&self.sample_buffer, offset, bytes);
-                    self.visibility_upload_bytes = self
-                        .visibility_upload_bytes
-                        .saturating_add(u64::try_from(bytes.len()).unwrap_or(0));
-                }
-            }
+        if !self.nodes.is_empty() {
+            queue.write_buffer(&self.buffer, 16, bytemuck::cast_slice(&self.nodes));
         }
-    }
-
-    /// Keep the receiver's previous dependency key while focus is disabled.
-    pub fn receiver_inputs(&self) -> Option<ReceiverInputs<'_>> {
-        self.has_active_sources().then_some(ReceiverInputs {
-            field: &self.field,
-            lighting: self.receiver_lighting.as_deref()?,
-            volumes: &self.receiver_volumes,
-        })
-    }
-
-    /// Active prepared sources still require movable visibility when currently
-    /// shadowed, so moving a blocker away can restore their receiver energy.
-    #[must_use]
-    pub fn has_active_sources(&self) -> bool {
-        caustics_controls::receiver_active(self.field.has_active_sources(), || {
-            self.has_focus_water()
-        })
+        self.update(
+            queue,
+            previous.last_seconds,
+            previous.last_count.is_some_and(|n| n > 0),
+        );
     }
 
     fn has_focus_water(&self) -> bool {
@@ -612,16 +424,6 @@ impl Caustics {
     /// Developer evidence for bounded memory, live controls and source support.
     #[must_use]
     pub fn diagnostics(&self) -> serde_json::Value {
-        let sample_energy_rgb = self
-            .field
-            .samples
-            .iter()
-            .fold([0.0_f64; 3], |mut sum, sample| {
-                for (total, channel) in sum.iter_mut().zip(sample.iter().take(3)) {
-                    *total += f64::from(*channel);
-                }
-                sum
-            });
         let waters: Vec<_> = self
             .nodes
             .iter()
@@ -629,8 +431,6 @@ impl Caustics {
             .map(|node| {
                 serde_json::json!({
                     "index": node.meta[2].saturating_sub(1),
-                    "active": node.meta[3] > 0,
-                    "grid": node.grid,
                     "min": node.min,
                     "max": node.max,
                     "tint": &node.tint_speed[..3],
@@ -642,25 +442,11 @@ impl Caustics {
             })
             .collect();
         serde_json::json!({
-            "receiver_samples": self.field.samples.len(),
-            "receiver_limit": field::MAX_SAMPLES,
-            "receiver_bytes": self.field.samples.len().saturating_mul(16),
-            "sample_energy_rgb": sample_energy_rgb,
-            "factor_entries": self.field.factor_count(),
-            "factor_limit": field::MAX_FACTORS,
-            "sources_dropped_by_budget": self.field.dropped_sources,
-            "source_uploads": self.source_uploads,
-            "visibility_upload_bytes": self.visibility_upload_bytes,
-            "visibility_upload_limit": MAX_VISIBILITY_UPLOADS,
-            "dynamic_revision": self.field.dynamic_revision,
-            "dynamic_visibility_queries": self.field.dynamic_queries,
-            "dynamic_region_queries": self.field.dynamic_region_queries,
-            "source_revision": self.field.source_revision,
+            "visibility": "live direct shadows",
             "tree_nodes": self.nodes.len(),
             "header_count": self.last_count.unwrap_or(0),
             "seconds": self.last_seconds,
             "mask_mean": self.mean,
-            "sources": self.field.diagnostics(),
             "waters": waters,
         })
     }

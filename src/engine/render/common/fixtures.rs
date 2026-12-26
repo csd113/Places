@@ -1,14 +1,13 @@
 //! Ceiling and wall fixture geometry.
 //!
-//! The drawn fixture and the baked light pool come from one profile table
-//! (`lighting::fixture_profile`), so what a fixture looks like and where it
-//! pools light cannot drift apart.
+//! The housing and emitter use one fixture profile for their orientation,
+//! placement and aperture dimensions.
 //!
 //! Fixture sheets
 //! --------------
 //! A family's *luminous* faces — the office panel's panel face, the round
 //! downlight's diffuser ring, the wall luminaire's front face — draw the
-//! fixture's own PNG (`assets/catalog.json` names it on the `light` asset). The
+//! fixture's own image (`assets/catalog.json` names it on the `light` asset). The
 //! sheet is fitted once across the face it belongs to; nothing here tiles, and
 //! the renderer uploads the sheets clamped for exactly that reason.
 //!
@@ -48,8 +47,7 @@ pub use crate::engine::lighting::{
 /// below (`[low-v, low-u]` first), and `v = 0` is the image's top row.
 const SHEET_UV: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
 
-/// Neutral base for the panel housing: its ordinary metal material and baked
-/// receiver illumination supply the final colour in the level emitter.
+/// Neutral housing factor for the ordinary metal material.
 const PANEL_HOUSING_COLOR: [f32; 3] = [1.0; 3];
 
 /// One down-facing housing quad at a constant `y`, in the same winding as the
@@ -233,7 +231,7 @@ pub fn add_panel_fixture(
     panel_down_quad(housing, dx1, x1, dz0, dz1, y_bottom);
     // The opaque backplate seals the entire footprint. A ring leaves the back
     // open above the diffuser: ceiling receivers can then see its analytic
-    // source and acquire direct light plus desaturated room recovery fill. The source
+    // source and acquire direct light through the housing. The source
     // stays below this plate, so legitimate room-facing illumination survives.
     panel_down_quad(housing, x0, x1, z0, z1, y);
     panel_diffuser(

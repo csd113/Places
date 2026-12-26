@@ -204,10 +204,8 @@ fn project_selection_and_paths_stay_inside_the_folder() -> Result<(), String> {
         project_level: None,
         out: fixture.0.join("output"),
         asset_root: PathBuf::new(),
-        variants: vec![crate::engine::quality::LightmapQuality::Off],
         workers: 1,
         force: false,
-        capture_probes: false,
         compact: false,
     };
     let plan = crate::map_compiler::project::build_plan(&template)?;

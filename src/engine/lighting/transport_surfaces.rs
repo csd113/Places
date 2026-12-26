@@ -4,9 +4,6 @@ use super::transport::{TransportAlphaSurface, TransportTextureAddress};
 use crate::engine::level::WaterVolumes;
 use crate::engine::materials::{AlphaMode, RawImage};
 
-pub(super) mod albedo;
-pub(in crate::engine) use albedo::{AlbedoResolution, SceneAlbedo};
-
 const WATER_SURFACE_EPS_M: f32 = 1.0e-3;
 
 pub(in crate::engine) fn alpha_surface(
@@ -98,43 +95,48 @@ pub(in crate::engine) fn material_albedo(
     ]
 }
 
-/// Mean colour of one texture, sampled on a fixed stride so a large image is
-/// bounded work.
-#[must_use]
+/// A fixed stride through a power-of-two image can read just the left
+/// border. Cover both axes and stagger the sub-cell offsets so repeating
+/// trim and tile patterns contribute in proportion to their area.
 fn mean_texture_color(image: &RawImage) -> [f32; 3] {
-    if image.width == 0 || image.height == 0 {
-        return [1.0; 3];
-    }
-    let texels = (usize::try_from(image.width).unwrap_or(0))
-        .saturating_mul(usize::try_from(image.height).unwrap_or(0));
-    if texels == 0 {
-        return [1.0; 3];
-    }
-    let stride = (texels / 1024).max(1);
+    let width = image.width;
+    let height = image.height;
     let mut sum = [0.0_f32; 3];
-    let mut count = 0_usize;
-    let mut index = 0usize;
-    while index < texels {
-        let offset = index.saturating_mul(4);
-        if let Some([r, g, b, a]) = image
-            .rgba
-            .get(offset..offset.saturating_add(4))
-            .and_then(|slice| <[u8; 4]>::try_from(slice).ok())
-            && a > 0
-        {
-            sum[0] += crate::engine::materials::color::decode_byte(r);
-            sum[1] += crate::engine::materials::color::decode_byte(g);
-            sum[2] += crate::engine::materials::color::decode_byte(b);
-            count = count.saturating_add(1);
+    let mut count = 0_u16;
+    for row in 0..height.min(32) {
+        for col in 0..width.min(32) {
+            let x = albedo_sample(col, row, width);
+            let y = albedo_sample(row, col, height);
+            let index = y.saturating_mul(u64::from(width)).saturating_add(x);
+            let Ok(offset) = usize::try_from(index.saturating_mul(4)) else {
+                continue;
+            };
+            if let Some(&[r, g, b, a]) = image.rgba.get(offset..offset.saturating_add(4))
+                && a > 0
+            {
+                for (channel, value) in sum.iter_mut().zip([r, g, b]) {
+                    *channel += crate::engine::materials::color::decode_byte(value);
+                }
+                count = count.saturating_add(1);
+            }
         }
-        index = index.saturating_add(stride);
     }
     if count == 0 {
         return [1.0; 3];
     }
-    // The stride caps the sample count near 1024, so the divisor is bounded.
-    let divisor = f32::from(u16::try_from(count).unwrap_or(u16::MAX)).max(1.0);
-    [sum[0] / divisor, sum[1] / divisor, sum[2] / divisor]
+    sum.map(|value| value / f32::from(count))
+}
+
+fn albedo_sample(slot: u32, other: u32, extent: u32) -> u64 {
+    let phase = (other.saturating_mul(17) & 31)
+        .saturating_mul(2)
+        .saturating_add(1);
+    let numerator = slot.saturating_mul(64).saturating_add(phase);
+    let steps = extent.min(32);
+    u64::from(numerator)
+        .saturating_mul(u64::from(extent))
+        .checked_div(u64::from(steps).saturating_mul(64))
+        .unwrap_or(0)
 }
 
 /// Nearest-texel sample of a GLB sheet, clamped like the runtime sampler.

@@ -1,4 +1,4 @@
-//! Three small regressions protect exact per-placement lighting/shape, COW
+//! Three small regressions protect exact placement colour and shape, COW
 //! editing, and rejection of valid-but-different topology/attributes. Under
 //! 40 KiB synthetic input; no filesystem assets, renderer, physics or bake.
 
@@ -64,24 +64,18 @@ fn fixture() -> (Arc<LoadedPropAsset>, PropMeshBatch, Vec<CanonicalPlacement>) {
     .collect();
     let expanded: Vec<_> = placements
         .iter()
-        .enumerate()
-        .flat_map(|(instance, placement)| {
-            asset.model.vertices.iter().map(move |source| {
-                let mut v = placement.vertex(source);
-                v.color = if instance == 0 {
-                    [32.25, -0.0, 0.5, 0.375]
-                } else {
-                    [0.0, 4.25, 8.5, 0.75]
-                };
-                v
-            })
+        .flat_map(|placement| {
+            asset
+                .model
+                .vertices
+                .iter()
+                .map(move |source| placement.vertex(source))
         })
         .collect();
     let batch = PropMeshBatch {
         model: asset.model_path.clone(),
         light_control: None,
         casts_static_lighting: true,
-        pending_probe_lighting: false,
         textures: Vec::new(),
         source_primitives: vec![0],
         submeshes: vec![PropSubmeshBatch {
@@ -100,14 +94,14 @@ fn fixture() -> (Arc<LoadedPropAsset>, PropMeshBatch, Vec<CanonicalPlacement>) {
 }
 
 #[test]
-fn canonical_shape_keeps_exact_transforms_and_independent_hdr_lighting() -> Result<(), String> {
+fn canonical_shape_preserves_transformed_positions_and_tinted_colour() -> Result<(), String> {
     let (asset, mut batch, placements) = fixture();
     let expected: Vec<_> = batch.vertices.iter().map(vertex_bits).collect();
-    let expected_colors: Vec<_> = batch
-        .vertices
-        .iter()
-        .map(|v| v.color.map(f32::to_bits))
-        .collect();
+    let tinted = batch.vertices.get(0).ok_or("fixture vertex")?.color;
+    assert_eq!(
+        tinted.map(f32::to_bits),
+        [0.125_f32, 0.5, 0.9375, 1.0].map(f32::to_bits)
+    );
     let matched = match_batch(&batch, &asset, &placements).ok_or("canonical fixture rejected")?;
     batch.vertices = PropVertices::packed(batch.vertices.iter().collect())?;
     batch.vertices.share(Arc::clone(&asset), matched)?;
@@ -118,7 +112,7 @@ fn canonical_shape_keeps_exact_transforms_and_independent_hdr_lighting() -> Resu
     assert_eq!(
         batch.vertices.iter().map(vertex_bits).collect::<Vec<_>>(),
         expected,
-        "all CPU shape and lighting bits must survive factoring"
+        "all CPU shape and pigment bits must survive factoring"
     );
     assert!(
         Arc::ptr_eq(
@@ -131,16 +125,15 @@ fn canonical_shape_keeps_exact_transforms_and_independent_hdr_lighting() -> Resu
         ),
         "the verified source allocation is shared"
     );
-    assert_eq!(
-        batch
-            .vertices
-            .shared()
-            .ok_or("missing shared colors")?
-            .colors()
-            .map(|color| color.map(f32::to_bits))
-            .collect::<Vec<_>>(),
-        expected_colors,
-        "GPU lighting upload keeps independent HDR/alpha/signed-zero bits without reconstructing shape"
+    let changed = batch
+        .vertices
+        .make_mut()
+        .first_mut()
+        .ok_or("fixture vertex")?;
+    changed.color[3] = 0.25;
+    assert!(
+        match_batch(&batch, &asset, &placements).is_none(),
+        "noncanonical alpha must stay on the literal mesh route"
     );
     assert!(
         batch.vertices.get(batch.vertices.len()).is_none(),
@@ -166,7 +159,7 @@ fn canonical_edits_detach_without_changing_another_placement_owner() -> Result<(
     assert_eq!(
         original.iter().map(vertex_bits).collect::<Vec<_>>(),
         expected,
-        "editing cannot change shared shape or lighting owners"
+        "editing cannot change another owner's shape or material colour"
     );
     Ok(())
 }

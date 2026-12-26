@@ -346,53 +346,34 @@ fn check_shared_fixture_circuit(level: &LevelDef) -> Result<(), String> {
     Ok(())
 }
 
-// One tiny generated room checks the exact admission edge and scoped exception
-// without trusting the production constant as its expected result.
+// The receiver table no longer limits circuits. Power consistency and panel
+// ownership still apply to every member including the last one.
 #[test]
-fn electrical_panel_admits_96_sources_but_not_97() -> Result<(), String> {
+fn electrical_panel_and_regular_switches_admit_large_independent_circuits() -> Result<(), String> {
     use crate::engine::loader::validate_level;
 
-    for count in [64, 96] {
-        let level = circuit_scene_with(count, true)?;
-        validate_level(&level)?;
-        let sources: usize = level
-            .ceiling_lights
-            .iter()
-            .filter(|light| light.switchable)
-            .map(crate::engine::level::LightFixtureDef::baked_source_count)
-            .sum();
-        assert_eq!(sources, usize::from(count), "count actual baked sources");
+    let mut level = circuit_scene_with(129, true)?;
+    level.requires_full_lighting = false;
+    for fixture in level.ceiling_lights.iter_mut().take(32) {
+        fixture.switch_group = Some("other".into());
     }
-    let error = validate_level(&circuit_scene_with(97, true)?)
-        .err()
-        .ok_or("97 switched sources were admitted")?;
-    assert!(error.contains("up to 96 fixture sources"), "{error}");
-    let mut split = circuit_scene_with(96, true)?;
-    split
-        .ceiling_lights
+    validate_level(&level)?;
+    let mut regular = level.clone();
+    regular
+        .props
         .first_mut()
-        .ok_or("missing switched fixture")?
-        .switch_group = Some("other".into());
-    assert!(
-        validate_level(&split).is_err(),
-        "two large groups remain invalid"
-    );
-    let mut not_full = circuit_scene_with(96, true)?;
-    not_full.requires_full_lighting = false;
-    assert!(validate_level(&not_full).is_err(), "Full remains mandatory");
-    for count in [8, 9] {
-        let mut ordinary = circuit_scene_with(count, true)?;
-        ordinary
-            .props
-            .first_mut()
-            .ok_or("missing switch")?
-            .electrical_panel = None;
-        assert_eq!(
-            validate_level(&ordinary).is_ok(),
-            count == 8,
-            "ordinary switch budget remains eight"
-        );
-    }
+        .ok_or("missing switch")?
+        .electrical_panel = None;
+    validate_level(&regular)?;
+    level
+        .ceiling_lights
+        .get_mut(128)
+        .ok_or("missing member")?
+        .enabled = false;
+    let error = validate_level(&level)
+        .err()
+        .ok_or("mixed initial power was accepted")?;
+    assert!(error.contains("share initial power"), "{error}");
     Ok(())
 }
 

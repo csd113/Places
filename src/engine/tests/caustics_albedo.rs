@@ -1,12 +1,7 @@
-//! Essential regression for Static source colour: neutral model RGB must not
-//! borrow excluded baked RGB, and both prepared codecs must preserve it.
-//! One three-vertex source and a source-only room use no assets, transport
-//! solve, shipped map or GPU; encoded records remain below one KiB each.
+//! Surface frames preserve the source pigment independently of emission.
 
-use super::{append_instance_vertices, lighting_sources};
+use super::model_triangle_vertices;
 use crate::engine::gltf::PropVertex;
-use crate::engine::level::LevelDef;
-use crate::engine::lighting::{LevelLighting, LightColor};
 use crate::engine::materials::{MaterialAlpha, MaterialEmission, MaterialResponse};
 use crate::engine::package::{mesh, props};
 use crate::engine::render::{
@@ -15,7 +10,7 @@ use crate::engine::render::{
 };
 use crate::engine::spatial::Aabb;
 
-fn model_vertices(lighting: &LevelLighting) -> Vec<Vertex> {
+fn model_vertices() -> Result<Vec<Vertex>, String> {
     let source = [
         PropVertex {
             pos: [-0.2, -0.5, 0.0],
@@ -36,55 +31,22 @@ fn model_vertices(lighting: &LevelLighting) -> Vec<Vertex> {
             uv: [0.0, 1.0],
         },
     ];
-    let mut vertices = Vec::new();
-    append_instance_vertices(
-        &mut vertices,
-        &glam::Mat4::IDENTITY,
-        &source,
-        lighting,
-        &lighting_sources(&source),
-        &mut Vec::new(),
-    );
-    vertices
+    let transform = glam::Mat4::IDENTITY;
+    model_triangle_vertices(source.each_ref(), &transform, &transform)
+        .map(|vertices| vertices.to_vec())
+        .ok_or_else(|| "missing model triangle".into())
 }
 
 #[test]
-fn static_model_neutral_rgb_is_independent_of_excluded_baked_rgb_and_roundtrips()
--> Result<(), String> {
-    let mut level = LevelDef::from_json(r#"{"schema": "places-level", "format_version":1,"id":"caustics_albedo","name":"Caustics albedo",
-        "spawn":{"x":0,"z":0},"rooms":[{"x":-1,"z":-1,"width":2,"depth":2,"floor_y":-1,"height":4}],
-        "ceiling_lights":[{"fixture":"core:fluorescent_panel_01","x":0,"z":0,"y":2,"brightness":2,"color":[1,0,0]}]}"#)
-        .map_err(|error| error.to_string())?;
-    let red = model_vertices(&LevelLighting::bake(&level));
-    level
-        .ceiling_lights
-        .first_mut()
-        .ok_or("missing source")?
-        .color = Some(LightColor {
-        r: 0.0,
-        g: 1.0,
-        b: 0.0,
-    });
-    let green = model_vertices(&LevelLighting::bake(&level));
-    assert!(
-        red.iter()
-            .zip(&green)
-            .any(|(a, b)| a.color.map(f32::to_bits) != b.color.map(f32::to_bits)),
-        "ordinary baked lighting still changes"
-    );
-    assert!(
-        red.iter().zip(&green).all(
-            |(a, b)| a.caustics_albedo.map(f32::to_bits) == b.caustics_albedo.map(f32::to_bits)
-        ),
-        "excluded source RGB cannot alter the focused-light material factor"
-    );
+fn neutral_model_color_roundtrips_through_both_geometry_codecs() -> Result<(), String> {
+    let red = model_vertices()?;
     assert_eq!(
         red.first()
             .ok_or("missing model vertex")?
-            .caustics_albedo
+            .color
             .map(f32::to_bits),
-        [0.25_f32, 0.5, 0.75].map(f32::to_bits),
-        "source-model vertex pigment survives the Static lighting path"
+        [0.25_f32, 0.5, 0.75, 1.0].map(f32::to_bits),
+        "source-model vertex pigment survives frame generation"
     );
 
     let bounds = Aabb {
@@ -106,14 +68,14 @@ fn static_model_neutral_rgb_is_independent_of_excluded_baked_rgb_and_roundtrips(
     assert_eq!(
         mesh::read_mesh(&mesh_encoded)?.ranges,
         mesh.ranges,
-        "PLMW preserves both lit and neutral factors exactly"
+        "Mesh geometry preserves the original per-vertex pigment and coverage"
     );
 
     let batch = PropMeshBatch {
         model: "models/caustics-test.glb".to_string(),
         light_control: None,
         casts_static_lighting: true,
-        pending_probe_lighting: false,
+
         textures: Vec::new(),
         source_primitives: Vec::new(),
         submeshes: vec![PropSubmeshBatch {
@@ -154,7 +116,7 @@ fn check_legacy_props(encoded: &[u8]) -> Result<(), String> {
     unsupported
         .get_mut(4..6)
         .ok_or("missing props version")?
-        .copy_from_slice(&2_u16.to_le_bytes());
+        .copy_from_slice(&1_u16.to_le_bytes());
     assert!(props::read_props(&unsupported).is_err());
     Ok(())
 }
@@ -163,7 +125,6 @@ fn check_legacy_props(encoded: &[u8]) -> Result<(), String> {
 fn superseded_mesh_signature_is_rejected_and_neutral_rgb_rejects_nan() -> Result<(), String> {
     let vertex = Vertex {
         color: [0.1, 0.8, 0.2, 1.0],
-        caustics_albedo: [0.3, 0.4, 0.5],
         ..Vertex::UNLIT
     };
     let mesh = LevelMesh {
@@ -191,11 +152,15 @@ fn superseded_mesh_signature_is_rejected_and_neutral_rgb_rejects_nan() -> Result
     unsupported
         .get_mut(4..6)
         .ok_or("missing mesh version")?
-        .copy_from_slice(&3_u16.to_le_bytes());
+        .copy_from_slice(&2_u16.to_le_bytes());
     assert!(mesh::read_mesh(&unsupported).is_err());
     let mut invalid = mesh_encoded;
+    let factor = invalid
+        .windows(4)
+        .position(|bytes| bytes == 0.1_f32.to_le_bytes())
+        .ok_or("missing neutral marker")?;
     invalid
-        .get_mut(169..173)
+        .get_mut(factor..factor.saturating_add(4))
         .ok_or("missing neutral factor")?
         .copy_from_slice(&f32::NAN.to_le_bytes());
     assert!(

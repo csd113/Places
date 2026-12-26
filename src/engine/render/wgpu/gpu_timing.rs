@@ -11,12 +11,11 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use crate::engine::render::common::stats::{GpuTiming, GpuTimingSample, GpuTimingUnavailable};
 
 const READBACK_SLOTS: usize = 3;
-// A normal frame has at most eight passes: planar, scene, emission, two blurs,
-// resolve, UI and surface copy. Leave bounded room for another small pass.
-const MAX_QUERIES: u32 = 32;
-const MAX_PASS_LABELS: usize = 16;
-// 32 eight-byte query values also fill one resolve-alignment block.
-const QUERY_BYTES: u64 = 256;
+// Includes deformation, shadows, assignment and all secondary views.
+// One mask bit per pass. Keep readback sized in whole resolve blocks.
+const MAX_QUERIES: u32 = 64;
+const MAX_PASS_LABELS: usize = 32;
+const QUERY_BYTES: u64 = 512;
 const RAW_TRACE_FIRST_FRAME: u64 = 600;
 const RAW_TRACE_MAX_SAMPLES: u8 = 64;
 
@@ -62,6 +61,7 @@ impl RawTrace {
     ) {
         if self.reports >= RAW_TRACE_MAX_SAMPLES
             || frame.frame < self.next_frame
+            || !frame.labels.contains(&"scene")
             || !milliseconds
                 .is_some_and(|value| self.minimum_ms.is_none_or(|minimum| value >= minimum))
         {
@@ -314,6 +314,8 @@ impl GpuTimer {
         let beginning = self.used_queries.get();
         let end = beginning.checked_add(1)?;
         if end >= MAX_QUERIES {
+            // Never expose a union that silently omits later passes.
+            self.used_queries.set(MAX_QUERIES.saturating_add(1));
             return None;
         }
         let mut labels = self.pass_labels.get();
@@ -359,6 +361,15 @@ impl GpuTimer {
             return;
         }
         let receiver = completion_receiver(queue);
+        if queries > MAX_QUERIES {
+            slot.pending = Some(PendingSlot::Retired(receiver));
+            self.status = GpuTiming::Unavailable(GpuTimingUnavailable::InvalidTimestampData);
+            crate::engine::logging::warn_once(
+                "gpu-frame-pass-count",
+                "GPU timing pass capacity exceeded, discarding incomplete frame",
+            );
+            return;
+        }
         slot.pending = Some(
             if !self.requested || (pair_mask(queries) & !empty_pairs) == 0 {
                 PendingSlot::Retired(receiver)
@@ -582,8 +593,7 @@ enum TimestampDecodeError {
 fn pair_mask(queries: u32) -> u32 {
     1_u32
         .checked_shl(queries / 2)
-        .unwrap_or(0)
-        .saturating_sub(1)
+        .map_or(u32::MAX, |next| next.saturating_sub(1))
 }
 
 /// Converts hardware tick differences, never absolute timestamps or CPU time.

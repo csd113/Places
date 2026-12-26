@@ -58,10 +58,10 @@ impl History {
         source.back().map(|revision| &revision.value)
     }
 
-    pub(super) fn can_undo(&self) -> bool {
+    pub(super) const fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
-    pub(super) fn can_redo(&self) -> bool {
+    pub(super) const fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
 

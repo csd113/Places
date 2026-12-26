@@ -77,7 +77,7 @@ pub(crate) fn state_value(scalar: &StateValue) -> Result<(), String> {
 
 impl EntityWorld {
     #[must_use]
-    pub fn checkpoint_events_settled(&self) -> bool {
+    pub const fn checkpoint_events_settled(&self) -> bool {
         self.events.is_empty() && !self.terminal_dispatch.is_pending() && self.commands.is_empty()
     }
 

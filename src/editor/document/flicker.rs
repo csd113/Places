@@ -100,30 +100,34 @@ impl Document {
         } else {
             Vec::new()
         };
-        if members.iter().any(|index| self.panel_owns_fixture(*index)) {
+        // All members have the selected fixture's switch group. The panel
+        // owns a circuit as a whole, so one lookup covers the group.
+        if members
+            .first()
+            .is_some_and(|index| self.panel_owns_fixture(*index))
+        {
             return Err(
                 "This fixture belongs to an electrical panel. Unlink it before adding flicker."
                     .into(),
             );
         }
-        for member in &members {
-            if self
-                .flicker_owner(ObjectId::Light(*member))?
-                .as_ref()
-                .map(|v| v.0)
-                != old.as_ref().map(|v| v.0)
-                && self
-                    .flicker_owner(ObjectId::Light(*member))?
-                    .is_some_and(|(_, meta)| {
-                        meta.pointer("/settings/enabled").and_then(Value::as_bool) == Some(true)
-                    })
-            {
-                return Err("This circuit overlaps another flicker controller. Disable that controller first.".into());
-            }
+        let ids = self.level().light_instance_ids();
+        let requested = members
+            .iter()
+            .filter_map(|i| ids.get(*i).map(String::as_str))
+            .collect();
+        if crate::engine::project::flicker::overlaps(
+            self.raw(),
+            old.as_ref().map(|v| v.0),
+            &requested,
+        ) {
+            return Err(
+                "This circuit overlaps another flicker controller. Disable that controller first."
+                    .into(),
+            );
         }
         let mut raw = self.raw().clone();
         self.release_flicker(&mut raw, old, take_control)?;
-        let ids = self.level().light_instance_ids();
         // Pin derived fixture IDs before edits, so later insert/delete operations cannot retarget scripts.
         for (i, identity) in ids.iter().enumerate() {
             drop(
@@ -150,11 +154,6 @@ impl Document {
             for i in &members {
                 let light = objects::object_mut(&mut raw, ObjectId::Light(*i))?;
                 drop(light.insert("switchable".into(), json!(true)));
-                // Full switches prepared layers. Existing opted-in Static preparation stays intact;
-                // other Static worlds hold the authored state instead of flashing only the face.
-                if light.get("static_switch").and_then(Value::as_str) != Some("prepared") {
-                    drop(light.insert("hold_in_static".into(), json!(true)));
-                }
             }
         }
         let metadata = json!({"settings":settings,"members":member_ids,"authored_on":authored_on});
@@ -284,8 +283,8 @@ pub(super) fn flicker_source(id: &str, settings: &Flicker, authored_on: bool) ->
     let target = super::behavior::luau(&json!(id), 0);
     format!(
         r#"--!strict
--- Editable light flicker. Native api.light selects existing prepared circuit layers.
--- Full lighting required; Static holds the authored state unless prepared Static was opted in.
+-- Editable light flicker. Native api.light switches the fixture or its shared circuit.
+-- Flicker follows the live light control.
 -- The selected fixture OR its shared circuit is controlled by this module.
 -- Link pause/resume/mute/steady/reset handlers in Events / scripts; no wait loops.
 -- Direct set_light actions may be superseded by the next flicker edge. Use mute to keep it off.

@@ -14,9 +14,7 @@
 //! * the GPU record carries only what the world shader may consume: the sheen
 //!   colour, the shine-derived roughness, the normal strength and gate, the
 //!   opacity and cut-out threshold, and reflection-eligibility metadata;
-//! * nothing else: no light counts, no shadow indices, no lightmap pages, no
-//!   probe matrices, no reflection textures — those belong to the environment
-//!   group.
+//! * the frame graph binds light, reflection and visibility data separately.
 //!
 //! The cache is keyed by the resolved material identity (material index plus
 //! the surface's shine override), never by draw index or surface position, so
@@ -590,9 +588,6 @@ pub struct WorldMaterialInputs<'a> {
     pub table: &'a MaterialTable,
     /// The active texture quality level.
     pub level: QualityLevel,
-    /// The lighting quality: Low omits normal maps and sheen independently
-    /// of the retained texture budget.
-    pub lighting: QualityLevel,
     /// Per-material emission animations, indexed by material index.
     pub animations: &'a [Option<crate::engine::render::common::animation::EmissionAnimation>],
     /// Fixture-face animations in their separate sheet-slot namespace.
@@ -625,10 +620,8 @@ impl WorldMaterials {
     /// Resolves every world draw to its material, creating the GPU records the
     /// cache does not hold yet.
     ///
-    /// `inputs.lighting` supplies the response gate; the neutral resolver
-    /// applies it to the normal map and sheen (and therefore to the reflection
-    /// strength), exactly as the OpenGL draw path does. Emissions resolve the
-    /// same way they do there: a floor/ceiling/wall material carries
+    /// Resolve the full material once. The shader selects the current
+    /// response budget. A floor, ceiling or wall material carries
     /// `emissive × intensity` plus its optional mask, a fixture luminous face
     /// carries the per-vertex flag, and an animated material carries its
     /// multiplier at `seconds = 0` (rewritten per frame by
@@ -660,7 +653,6 @@ impl WorldMaterials {
             }
         }
         let (keys, per_draw) = material_identities(draws, inputs.routing);
-        let response_allowed = inputs.lighting.draws_surface_response();
         let mut entries: Vec<GpuMaterial> = Vec::with_capacity(keys.len());
         let mut reflection_slots = Vec::new();
         let mut animations: Vec<
@@ -668,8 +660,7 @@ impl WorldMaterials {
         > = Vec::with_capacity(keys.len());
         let ribbed_glass = super::refraction::glass_material(inputs.table);
         for (key, kind, plane) in &keys {
-            let resolved =
-                resolve_surface_material(*key, inputs.materials, inputs.table, response_allowed);
+            let resolved = resolve_surface_material(*key, inputs.materials, inputs.table, true);
             let normal = resolved.normal.and_then(|index| {
                 inputs
                     .table
@@ -819,7 +810,7 @@ impl WorldMaterials {
     /// round-trip when a plane is active).
     ///
     /// * a capture zeroes every mode (a mirror must not sample the image being
-    ///   written, and a probe bake must not sample an incomplete cube);
+    ///   written, and a capture must not sample its incomplete cube),
     /// * with reflections disabled every mode stays zero for the session;
     /// * probe materials use mode 1 when resident, except an active pool plane;
     /// * a planar material is mode 2 only while its own plane is the one this
@@ -876,6 +867,13 @@ impl WorldMaterials {
     #[must_use]
     pub fn slot_for_draw(&self, draw_index: usize) -> Option<usize> {
         self.per_draw.get(draw_index).copied()
+    }
+
+    /// Only fixture faces have a dedicated emitter slot.
+    pub fn set_face_radiance(&mut self, queue: &wgpu::Queue, slot: usize, color: [f32; 3]) {
+        if let Some(material) = self.entries.get_mut(slot) {
+            material.write_face_radiance(queue, color);
+        }
     }
 
     /// Writes one material entry's emission scale, for a switchable fixture.
@@ -1018,6 +1016,13 @@ impl GpuMaterial {
     #[must_use]
     pub const fn is_emissive(&self) -> bool {
         self.emissive && self.emission_scale.applied > 0.0
+    }
+
+    pub fn write_face_radiance(&mut self, queue: &wgpu::Queue, color: [f32; 3]) {
+        let offset = u64::try_from(std::mem::offset_of!(MaterialUniform, emission_color))
+            .unwrap_or(u64::MAX);
+        queue.write_buffer(&self.uniform_buffer, offset, bytemuck::bytes_of(&color));
+        self.emissive = color.iter().any(|&channel| channel > 0.0);
     }
 
     /// Writes a new animated emission scale into the material's uniform.

@@ -1,8 +1,8 @@
 //! Conservative runtime factoring of the existing, validated prop records.
 //!
-//! Admission verifies every shape attribute and ordered index against an authored
-//! placement of the dependency-verified source. No tolerance or model-name-only
-//! cache key can admit changed geometry. Lighting is never used as a shape key.
+//! Admission verifies positions, frames, UVs, tinted colour, coverage and
+//! ordered indices against a placement of the verified source model. A single
+//! differing vertex keeps that batch on its original geometry path.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -35,10 +35,11 @@ impl CanonicalPlacement {
                 .to_array(),
             normal,
             uv: source.uv,
-            caustics_albedo: [
+            color: [
                 source.color[0] * self.tint[0],
                 source.color[1] * self.tint[1],
                 source.color[2] * self.tint[2],
+                source.color[3],
             ],
             ..super::Vertex::UNLIT
         }
@@ -54,7 +55,7 @@ pub fn share_canonical_props(
     level: &LevelDef,
     catalog: &crate::engine::loader::PropCatalog,
     assets: &mut PropAssets,
-    lighting: &crate::engine::lighting::LevelLighting,
+    lighting: &crate::engine::lighting::FixturePlacement,
 ) -> Result<(), String> {
     if std::env::var("PLACES_BENCH_CANONICAL_PROPS").as_deref() == Ok("0") {
         return Ok(());
@@ -97,7 +98,6 @@ pub fn share_canonical_props(
         crate::engine::resources::checkpoint()?;
         if batch.vertices.shared().is_some()
             || !batch.casts_static_lighting
-            || batch.pending_probe_lighting
             || batch
                 .submeshes
                 .iter()
@@ -128,7 +128,7 @@ fn add_fixture_placements(
     level: &LevelDef,
     catalog: &crate::engine::loader::PropCatalog,
     assets: &mut PropAssets,
-    lighting: &crate::engine::lighting::LevelLighting,
+    lighting: &crate::engine::lighting::FixturePlacement,
 ) {
     for fixture in &level.ceiling_lights {
         let Some(id) = crate::engine::lighting::fixture_model_id(&fixture.fixture) else {
@@ -200,15 +200,13 @@ fn guarded_bounds(local: &Aabb, model: &glam::Mat4) -> Aabb {
     bounds
 }
 
-fn same_shape(a: super::Vertex, b: super::Vertex) -> bool {
+fn same_vertex(a: super::Vertex, b: super::Vertex) -> bool {
     a.pos.map(f32::to_bits) == b.pos.map(f32::to_bits)
         && a.normal.map(f32::to_bits) == b.normal.map(f32::to_bits)
         && a.uv.map(f32::to_bits) == b.uv.map(f32::to_bits)
         && a.tangent.map(f32::to_bits) == b.tangent.map(f32::to_bits)
         && a.handedness.to_bits() == b.handedness.to_bits()
-        && a.caustics_albedo.map(f32::to_bits) == b.caustics_albedo.map(f32::to_bits)
-        && a.lightmap == b.lightmap
-        && a.lightmap_page == b.lightmap_page
+        && a.color.map(f32::to_bits) == b.color.map(f32::to_bits)
 }
 
 fn match_batch(
@@ -238,12 +236,12 @@ fn match_batch(
             source
                 .vertices
                 .first()
-                .is_some_and(|v| same_shape(first, candidate.vertex(v)))
+                .is_some_and(|v| same_vertex(first, candidate.vertex(v)))
                 && source.vertices.iter().enumerate().all(|(index, vertex)| {
                     batch
                         .vertices
                         .get(offset.saturating_add(index))
-                        .is_some_and(|actual| same_shape(actual, candidate.vertex(vertex)))
+                        .is_some_and(|actual| same_vertex(actual, candidate.vertex(vertex)))
                 })
         })?;
         result.push(matched.clone());

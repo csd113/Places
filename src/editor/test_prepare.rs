@@ -1,5 +1,5 @@
-//! Private quick-test preparation. This path writes no package, saved source,
-//! profile or lighting cache; final builds keep the compiler admission policy.
+//! Private Test Map preparation builds an in-memory world without saving
+//! sources or publishing a package. The compiler still validates final builds.
 use crate::engine::{
     assets::AssetCatalog, level::LevelDef, loader::LoadedLevel, props::PropAssets,
 };
@@ -25,7 +25,7 @@ pub(super) fn validate(level: &LevelDef, catalog: &AssetCatalog) -> Result<(), S
 
 impl PreparedTest {
     pub fn prepare(loaded: &LoadedLevel, assets: &mut PropAssets) -> Result<Self, String> {
-        crate::engine::progress::stage("Preparing gameplay navigation / no lighting bake");
+        crate::engine::progress::stage("Preparing gameplay navigation");
         crate::engine::resources::checkpoint()?;
         if let Some(issue) = crate::engine::structure::clearances(&loaded.level).first() {
             return Err(format!(
@@ -60,7 +60,7 @@ impl PreparedTest {
             CollisionWorld::from_level_with_navigation(&loaded.level, navigation)
         }
         .with_ground_materials(&loaded.level, &loaded.materials);
-        crate::engine::progress::stage("Preparing gameplay physics / no lighting bake");
+        crate::engine::progress::stage("Preparing gameplay physics");
         if crate::engine::level::zombie_horde::enabled(&loaded.level) {
             crate::engine::level::zombie_horde::validate_zombie_assets(
                 &loaded.level,
@@ -70,16 +70,7 @@ impl PreparedTest {
         }
         let physics = super::test_session::PreparedPhysics::prepare(loaded, &world, assets)?;
         crate::engine::resources::checkpoint()?;
-        let mut warning = if loaded.level.requires_full_lighting {
-            "This map requires Full lighting. Build and open it in the player to check lighting."
-        } else {
-            "Approximate lighting. Open the built map in the player to check lighting."
-        }
-        .to_string();
-        for message in warnings.iter().take(4) {
-            warning.push(' ');
-            warning.push_str(message);
-        }
+        let warning = warnings.into_iter().take(4).collect::<Vec<_>>().join(" ");
         crate::engine::progress::stage("Gameplay ready / uploading scene");
         let mut audio = crate::game::audio::WorldAudio::default();
         audio.prepare(&loaded.level, &loaded.catalog, &[]);

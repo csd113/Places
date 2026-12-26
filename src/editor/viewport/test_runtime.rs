@@ -1,7 +1,7 @@
 //! Transient runtime ownership beside the existing renderer and preparation worker.
 use std::time::Instant;
 
-use super::{EditorPreview, LocalPreview, Viewport};
+use super::{EditorPreview, Viewport};
 use crate::editor::{test_prepare::PreparedTest, test_session::Session};
 use crate::engine::{audio::AudioSystem, level::LevelDef};
 use crate::game::play_spawn::Pose;
@@ -44,11 +44,11 @@ impl Viewport {
         self.testing = Testing {
             editor_metrics,
             requested: Some(Instant::now()),
-            progress: "Preparing private gameplay snapshot / no lighting bake".into(),
+            progress: "Preparing private gameplay snapshot".into(),
             pose,
             ..Testing::default()
         };
-        self.worker.request(level, super::Preview::Test);
+        self.worker.request(level, super::Preview::Test, None);
     }
 
     pub const fn runtime_active(&self) -> bool {
@@ -161,7 +161,7 @@ impl Viewport {
             "status":self.runtime_status(), "metrics":self.testing.metrics,
             "progress":self.worker.progress.label(),
             "session":self.testing.session.as_ref().map(|session|session.snapshot()),
-            "policy":"private unsaved snapshot; same editor window; no package, profile or lighting bake"
+            "policy":"private unsaved snapshot; same editor window; no package or profile"
         })
     }
     pub(in crate::editor) fn verification_respawn_speech(
@@ -259,7 +259,6 @@ impl Viewport {
             self.renderer.unload_level();
             let _cleared = self.renderer.set_flashlight(None);
             self.renderer.set_editor_ui();
-            self.local_preview = LocalPreview::Inactive;
             self.testing.editor_metrics = None;
             TestReturn::RestoreEditorScene
         };

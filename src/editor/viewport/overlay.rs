@@ -591,49 +591,6 @@ impl Guides {
         }
     }
 
-    /// Trace each footprint separately. The bright points are actual submitted
-    /// world positions, including geometry that couldn't be assigned a room.
-    pub fn baking(&mut self, active: &super::BakeOverlay<'_>) {
-        use crate::editor::document::ObjectId;
-        let color = [1.0, 0.76, 0.18, 0.95];
-        for &index in &active.live.rooms {
-            if !active.focus.included(active.level, ObjectId::Room(index)) {
-                continue;
-            }
-            let Some(room) = active.level.rooms.get(index) else {
-                continue;
-            };
-            let (x0, x1, z0, z1) = room.bounds();
-            let y = room.floor_y;
-            let corners = [
-                Vec3::new(x0, y, z0),
-                Vec3::new(x1, y, z0),
-                Vec3::new(x1, y, z1),
-                Vec3::new(x0, y, z1),
-            ];
-            for (a, b) in corners.into_iter().zip(corners.into_iter().cycle().skip(1)) {
-                self.line(a, b, [0.06, 0.04, 0.01, 0.85], 1.8);
-                self.line(a, b, color, 0.85);
-            }
-        }
-        if active.focus.isolated.is_some() || active.focus.hidden.contains(&true) {
-            return;
-        }
-        let [left, top, right, bottom] = self.viewport;
-        for &position in &active.live.points {
-            let clip = self.matrix.mul_vec4(Vec3::from_array(position).extend(1.0));
-            if clip.w <= 0.0 || clip.z < -clip.w || clip.z > clip.w {
-                continue;
-            }
-            let p = self.point(clip);
-            if p.x > left + 2.0 && p.x < right - 2.0 && p.y > top + 2.0 && p.y < bottom - 2.0 {
-                let ends = [Vec2::new(p.x - 0.9, p.y), Vec2::new(p.x + 0.9, p.y)];
-                self.stroke(ends, [[0.05, 0.04, 0.01, 0.85]; 2], 2.5);
-                self.stroke(ends, [color; 2], 1.4);
-            }
-        }
-    }
-
     fn box_lines(&mut self, bounds: Aabb, color: [f32; 4]) {
         let [x0, y0, z0] = bounds.min;
         let [x1, y1, z1] = bounds.max;

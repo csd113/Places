@@ -1,9 +1,7 @@
-//! Prop instancing and lighting.
+//! Prop instancing for compiled geometry and authoring previews.
 //!
-//! Every placed instance of one model is transformed and lit on the CPU at
-//! level load time and appended to a per-model batch, so the renderer binds one
-//! buffer per model and issues one draw call per *primitive* of all of its
-//! instances. A prop with no usable asset falls back to a placeholder box.
+//! The CPU transforms each instance and retains its linear colour and normal.
+//! Models without a usable asset fall back to placeholder boxes.
 //!
 //! Materials
 //! ---------
@@ -17,10 +15,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::{LevelDef, LevelLighting, LevelSurfaces, PropDef, Vertex, spatial_cell_grid};
-use crate::engine::lighting::lightmap::lightmap_prop_triangles;
-use crate::engine::lighting::prop_receivers::{StaticPropReceiver, large_prop};
+use super::{LevelDef, LevelSurfaces, PropDef, Vertex, spatial_cell_grid};
+use crate::engine::lighting::FixturePlacement;
 use crate::engine::materials::{MaterialAlpha, MaterialEmission};
+use crate::engine::spatial::CellKey;
 
 #[cfg(test)]
 #[path = "../../tests/caustics_albedo.rs"]
@@ -67,13 +65,9 @@ pub struct PropMeshBatch {
     /// Stable light controller: fixture ordinal, then fixture count + prop ordinal.
     /// Controlled instances own their luminous uniforms while images stay shared.
     pub light_control: Option<u32>,
-    /// False when every instance of this model is claimed by the animated
-    /// character path. The retained bind pose then supplies budgets/fallback,
-    /// while immutable lighting casters follow the geometry actually drawn.
+    /// False for non-occluding scenery and bind poses claimed by the
+    /// character path. Posed actors contribute their current geometry.
     pub casts_static_lighting: bool,
-    /// Preparation-only: source albedo still needs irradiance lighting before
-    /// packaging. Readers restore false because saved colours are already lit.
-    pub(crate) pending_probe_lighting: bool,
     /// Every texture the model uses, indexed by [`PropSubmeshBatch::texture`]
     /// and by [`MaterialEmission::mask`]. Shared with every other batch of the
     /// same model.
@@ -89,9 +83,8 @@ pub struct PropMeshBatch {
     pub source_primitives: Vec<usize>,
     /// Pre-transformed vertices, referenced by `indices`.
     ///
-    /// The historical Low path retains source indexing. Surface-lightmapped
-    /// static models retain split triangle corners and source normal frames;
-    /// supported coplanar pairs share only their illumination atlas domain.
+    /// Source indexing is preserved for authored normals. Missing normals
+    /// require separate triangle corners to preserve flat shading.
     pub vertices: super::prop_vertices::PropVertices,
     /// `GL_UNSIGNED_SHORT` indices into `vertices`, offset per instance and
     /// grouped so each submesh's range is contiguous.
@@ -112,7 +105,6 @@ struct BatchBuilder {
     model: String,
     light_control: Option<u32>,
     casts_static_lighting: bool,
-    pending_probe_lighting: bool,
     textures: Vec<Arc<crate::engine::loader::RawImage>>,
     primitives: Vec<PrimitiveBuilder>,
     vertices: Vec<Vertex>,
@@ -120,8 +112,6 @@ struct BatchBuilder {
     /// Total indices accumulated, so a new instance can be rejected before it
     /// writes anything it cannot finish.
     index_count: usize,
-    lighting_sources: Vec<usize>,
-    sampled_light: Vec<crate::engine::lighting::LightColor>,
 }
 
 struct PrimitiveBuilder {
@@ -143,7 +133,6 @@ impl BatchBuilder {
             model: model_path.to_string(),
             light_control: None,
             casts_static_lighting: true,
-            pending_probe_lighting: false,
             textures,
             primitives: model
                 .submeshes
@@ -159,8 +148,6 @@ impl BatchBuilder {
             vertices: Vec::new(),
             bounds: crate::engine::spatial::Aabb::EMPTY,
             index_count: 0,
-            lighting_sources: lighting_sources(&model.vertices),
-            sampled_light: Vec::new(),
         }
     }
 
@@ -200,42 +187,25 @@ impl BatchBuilder {
         builder
     }
 
-    /// Append one fixed placement through its resolved lighting route.
+    /// Append one fixed placement with its original material and optional tint.
     fn push_resolved_instance(
         &mut self,
         transform: &glam::Mat4,
         asset: &crate::engine::props::LoadedPropAsset,
-        lighting: &LevelLighting,
-        plan: Option<&mut crate::engine::lighting::lightmap::LightmapPlan>,
         bounds: &crate::engine::spatial::Aabb,
-        options: (bool, bool, Option<[f32; 3]>),
+        tint: Option<[f32; 3]>,
     ) {
-        let (defer_static_lighting, neutral, tint) = options;
-        let receiver = StaticPropReceiver::select(&asset.model, bounds, plan.is_some());
-        let probe_lit = receiver == StaticPropReceiver::Probe;
-        self.pending_probe_lighting |= probe_lit;
         self.bounds = self.bounds.union(bounds);
         let first_vertex = self.vertices.len();
-        if receiver == StaticPropReceiver::Chart
-            && let Some(active_plan) = plan
-        {
-            self.push_lightmapped_instance(transform, asset, active_plan, bounds);
-        } else {
-            self.push_instance(
-                transform,
-                asset,
-                lighting,
-                neutral || ((defer_static_lighting || probe_lit) && !asset.model.is_animatable()),
-            );
-        }
+        self.push_instance(transform, asset);
         self.tint_instance(first_vertex, tint);
     }
 
     /// Whether one more instance of `model` fits this batch's 16-bit offsets.
-    fn has_room_for(&self, model: &crate::engine::gltf::PropModel, lightmapped: bool) -> bool {
+    fn has_room_for(&self, model: &crate::engine::gltf::PropModel) -> bool {
         self.vertices
             .len()
-            .saturating_add(instance_vertex_count(model, lightmapped))
+            .saturating_add(instance_vertex_count(model))
             <= crate::engine::spatial::MAX_INDEX_VERTICES
     }
 
@@ -245,14 +215,11 @@ impl BatchBuilder {
         &mut self,
         transform: &glam::Mat4,
         asset: &crate::engine::props::LoadedPropAsset,
-        lighting: &LevelLighting,
-        defer_lighting: bool,
     ) {
         let cancellation = crate::engine::progress::cancellation_flag();
         let model = &asset.model;
         if model.vertices.iter().any(|v| v.normal.is_none()) {
-            // Missing NORMAL means flat triangles, including the vertex-lit
-            // fallback. Shared corners must not average across hard edges.
+            // Missing NORMAL means flat triangles with independent corners.
             let normal_matrix = transform.inverse().transpose();
             for (slot, submesh) in model.submeshes.iter().enumerate() {
                 let Some(primitive) = self.primitives.get_mut(slot) else {
@@ -280,17 +247,7 @@ impl BatchBuilder {
                     else {
                         continue;
                     };
-                    for mut vertex in frames {
-                        if !defer_lighting {
-                            let [position_x, position_y, position_z] = vertex.pos;
-                            let light = lighting
-                                .sample(position_x, position_y, position_z)
-                                .plus(lighting.global_surface_light(vertex.pos, vertex.normal));
-                            let [red, green, blue, alpha] = vertex.color;
-                            vertex.color = [red * light.r, green * light.g, blue * light.b, alpha];
-                        }
-                        self.vertices.push(vertex);
-                    }
+                    self.vertices.extend(frames);
                     primitive.indices.extend([
                         base,
                         base.saturating_add(1),
@@ -301,38 +258,24 @@ impl BatchBuilder {
             }
             return;
         }
-        if defer_lighting {
-            // Preserve albedo until receivers or prepared probes light it.
-            // Normals remain available for probe and flashlight response.
-            let normal_matrix = transform.inverse().transpose();
-            self.vertices.reserve(model.vertices.len());
-            self.vertices.extend(model.vertices.iter().map(|vertex| {
-                Vertex {
-                    pos: transform
-                        .transform_point3(glam::Vec3::from_array(vertex.pos))
-                        .to_array(),
-                    color: vertex.color,
-                    caustics_albedo: [vertex.color[0], vertex.color[1], vertex.color[2]],
-                    uv: vertex.uv,
-                    normal: vertex.normal.map_or([0.0; 3], |normal| {
-                        normal_matrix
-                            .transform_vector3(glam::Vec3::from_array(normal))
-                            .normalize_or_zero()
-                            .to_array()
-                    }),
-                    ..Vertex::UNLIT
-                }
-            }));
-        } else {
-            append_instance_vertices(
-                &mut self.vertices,
-                transform,
-                &model.vertices,
-                lighting,
-                &self.lighting_sources,
-                &mut self.sampled_light,
-            );
-        }
+        let normal_matrix = transform.inverse().transpose();
+        self.vertices.reserve(model.vertices.len());
+        self.vertices.extend(model.vertices.iter().map(|vertex| {
+            Vertex {
+                pos: transform
+                    .transform_point3(glam::Vec3::from_array(vertex.pos))
+                    .to_array(),
+                color: vertex.color,
+                uv: vertex.uv,
+                normal: vertex.normal.map_or([0.0; 3], |normal| {
+                    normal_matrix
+                        .transform_vector3(glam::Vec3::from_array(normal))
+                        .normalize_or_zero()
+                        .to_array()
+                }),
+                ..Vertex::UNLIT
+            }
+        }));
         let base =
             u16::try_from(self.vertices.len().saturating_sub(model.vertices.len())).unwrap_or(0);
         for (slot, submesh) in model.submeshes.iter().enumerate() {
@@ -351,75 +294,17 @@ impl BatchBuilder {
         }
     }
 
-    /// Static models keep their source albedo and receive the same physically
-    /// solved HDR atlas as architecture. Animated models retain the probe path.
-    fn push_lightmapped_instance(
-        &mut self,
-        transform: &glam::Mat4,
-        asset: &crate::engine::props::LoadedPropAsset,
-        plan: &mut crate::engine::lighting::lightmap::LightmapPlan,
-        bounds: &crate::engine::spatial::Aabb,
-    ) {
-        let source = &asset.model;
-        let normal_matrix = transform.inverse().transpose();
-        let large = large_prop(bounds);
-        for (slot, submesh) in source.submeshes.iter().enumerate() {
-            let Some(primitive) = self.primitives.get_mut(slot) else {
-                continue;
-            };
-            let start = usize::try_from(submesh.first_index).unwrap_or(0);
-            let count = usize::try_from(submesh.index_count).unwrap_or(0);
-            let Some(indices) = source.indices.get(start..start.saturating_add(count)) else {
-                continue;
-            };
-            let density = plan.prop_texels_per_metre(
-                large,
-                submesh.alpha.mode == crate::engine::materials::AlphaMode::Cutout,
-            );
-            // The illumination domain may be shared; source corners, triangle
-            // order and all material/shader attributes remain independent.
-            let triangles = indices
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .filter_map(|triangle| {
-                    let [Some(a), Some(b), Some(c)] =
-                        triangle.map(|index| source.vertices.get(usize::from(index)))
-                    else {
-                        return None;
-                    };
-                    model_triangle_vertices([a, b, c], transform, &normal_matrix)
-                })
-                .collect();
-            for vertices in lightmap_prop_triangles(triangles, plan, density) {
-                let Ok(base) = u16::try_from(self.vertices.len()) else {
-                    continue;
-                };
-                let [first, ..] = vertices;
-                self.pending_probe_lighting |= first.lightmap_page == super::LIGHTMAP_NONE;
-                self.vertices.extend(vertices);
-                primitive
-                    .indices
-                    .extend([base, base.saturating_add(1), base.saturating_add(2)]);
-                self.index_count = self.index_count.saturating_add(3);
-            }
-        }
-    }
-
     fn tint_instance(&mut self, first_vertex: usize, preset: Option<[f32; 3]>) {
         if let Some(tint) = preset {
             for vertex in self.vertices.get_mut(first_vertex..).into_iter().flatten() {
                 for (channel, factor) in vertex.color.iter_mut().take(3).zip(tint) {
                     *channel *= factor;
                 }
-                for (channel, factor) in vertex.caustics_albedo.iter_mut().zip(tint) {
-                    *channel *= factor;
-                }
             }
         }
     }
 
-    fn finish(self) -> PropMeshBatch {
+    fn finish(mut self) -> PropMeshBatch {
         let mut indices: Vec<u16> = Vec::with_capacity(self.index_count);
         let mut submeshes: Vec<PropSubmeshBatch> = Vec::with_capacity(self.primitives.len());
         let mut source_primitives = Vec::with_capacity(self.primitives.len());
@@ -440,11 +325,13 @@ impl BatchBuilder {
                 index_count,
             });
         }
+        if submeshes.iter().any(|part| part.response.normal.is_some()) {
+            super::mesh::prop_surface_frames(&mut self.vertices, &indices);
+        }
         PropMeshBatch {
             model: self.model,
             light_control: self.light_control,
             casts_static_lighting: self.casts_static_lighting,
-            pending_probe_lighting: self.pending_probe_lighting,
             textures: self.textures,
             submeshes,
             source_primitives,
@@ -469,21 +356,17 @@ struct PlannedBatch {
     deferred: bool,
 }
 impl PlannedBatch {
-    fn new(
-        builder: BatchBuilder,
-        model: &crate::engine::gltf::PropModel,
-        vertex_lit: bool,
-    ) -> Self {
+    fn new(builder: BatchBuilder, model: &crate::engine::gltf::PropModel) -> Self {
         Self {
             builder,
             instances: Vec::new(),
             vertex_count: 0,
-            deferred: vertex_lit && model.vertices.iter().all(|vertex| vertex.normal.is_some()),
+            deferred: model.vertices.iter().all(|vertex| vertex.normal.is_some()),
         }
     }
-    fn has_room_for(&self, model: &crate::engine::gltf::PropModel, lightmapped: bool) -> bool {
+    fn has_room_for(&self, model: &crate::engine::gltf::PropModel) -> bool {
         self.vertex_count
-            .saturating_add(instance_vertex_count(model, lightmapped))
+            .saturating_add(instance_vertex_count(model))
             <= crate::engine::spatial::MAX_INDEX_VERTICES
     }
 }
@@ -534,30 +417,6 @@ fn preview_batch_identity(batch: &PlannedBatch) -> String {
     serde_json::to_string(&serde_json::json!({"model":batch.builder.model,"control":batch.builder.light_control,"casts":batch.builder.casts_static_lighting,"instances":instances})).unwrap_or_default()
 }
 
-pub(super) enum PropLightingMode<'a> {
-    Vertex,
-    Preview,
-    Lightmap(&'a mut crate::engine::lighting::lightmap::LightmapPlan),
-}
-
-impl<'a> PropLightingMode<'a> {
-    const fn into_options(
-        self,
-    ) -> (
-        Option<&'a mut crate::engine::lighting::lightmap::LightmapPlan>,
-        bool,
-        bool,
-    ) {
-        match self {
-            Self::Vertex => (None, false, false),
-            Self::Preview => (None, false, true),
-            Self::Lightmap(plan) => (Some(plan), false, false),
-        }
-    }
-}
-
-use crate::engine::spatial::CellKey;
-
 type PropVariantKey = (String, std::collections::BTreeMap<u16, String>, Option<u32>);
 type PropVariantCache =
     std::collections::HashMap<PropVariantKey, Arc<crate::engine::props::LoadedPropAsset>>;
@@ -565,7 +424,7 @@ type PropBatchKey = (PropVariantKey, CellKey, Option<u32>, bool);
 
 pub enum PropDraw {
     Hidden,
-    Placeholder([f32; 3]),
+    Placeholder,
     Mesh(AdmittedPropAssembly),
 }
 
@@ -575,13 +434,11 @@ pub struct AdmittedPropAssembly {
 }
 
 pub struct AdmittedProp {
-    pub shadow_asset: Arc<crate::engine::props::LoadedPropAsset>,
     asset: Arc<crate::engine::props::LoadedPropAsset>,
     pub casts_static_lighting: bool,
     variant_key: PropVariantKey,
     transform: glam::Mat4,
     bounds: crate::engine::spatial::Aabb,
-    lightmapped: bool,
 }
 
 /// Prop meshes and placeholders in authored order, admitted for one draw route.
@@ -589,7 +446,6 @@ pub struct PropDraws {
     pub placements: Vec<PropDraw>,
     vertices: usize,
     models: HashSet<String>,
-    lightmapped: bool,
 }
 
 impl PropDraws {
@@ -598,7 +454,7 @@ impl PropDraws {
             .props
             .iter()
             .zip(&self.placements)
-            .filter_map(|(prop, draw)| matches!(draw, PropDraw::Placeholder(_)).then_some(prop))
+            .filter_map(|(prop, draw)| matches!(draw, PropDraw::Placeholder).then_some(prop))
             .collect()
     }
 }
@@ -609,7 +465,6 @@ pub fn plan_prop_draws(
     assets: &mut crate::engine::props::PropAssets,
     surfaces: &LevelSurfaces<'_>,
     materials: &crate::engine::materials::MaterialTable,
-    lightmapped: bool,
 ) -> PropDraws {
     let claimed = super::character::claimed_character_models(level, catalog, assets);
     let mut variants = PropVariantCache::new();
@@ -637,37 +492,30 @@ pub fn plan_prop_draws(
                 &mut variants,
                 (vertices, &models),
             ) else {
-                return PropDraw::Placeholder(entry.size);
+                return PropDraw::Placeholder;
             };
             let base_y = surfaces.floor_y_at(prop.x, prop.z).unwrap_or(0.0);
             let transform = prop_instance_matrix(prop, base_y);
             let bounds = prop_instance_bounds(&asset.model, &transform, prop, base_y);
-            let mesh_lightmapped = StaticPropReceiver::select(&asset.model, &bounds, lightmapped)
-                == StaticPropReceiver::Chart;
-            let vertex_count = instance_vertex_count(&asset.model, mesh_lightmapped);
+            let vertex_count = instance_vertex_count(&asset.model);
             let hood_duct = crate::engine::props::extractor_hood::duct(prop);
-            let casts_static_lighting =
-                !claimed.contains(&source.model_path) && (hood_duct.is_none() || prop.occludes);
+            let casts_static_lighting = prop.occludes && !claimed.contains(&source.model_path);
             // A resolved path reserves a model slot even when an individual
             // mesh exceeds a fresh batch's 16-bit address space.
             let _new_entry = models.insert(source.model_path.clone());
             if vertex_count > crate::engine::spatial::MAX_INDEX_VERTICES {
-                return PropDraw::Placeholder(entry.size);
+                return PropDraw::Placeholder;
             }
             let mut assembly_vertices = vertices.saturating_add(vertex_count);
             let duct = if let Some(fit) = hood_duct {
-                let Some(mut draw) = admit_duct(
-                    fit,
-                    transform,
-                    assets,
-                    (assembly_vertices, &models),
-                    lightmapped,
-                ) else {
-                    return PropDraw::Placeholder(entry.size);
+                let Some(mut draw) =
+                    admit_duct(fit, transform, assets, (assembly_vertices, &models))
+                else {
+                    return PropDraw::Placeholder;
                 };
                 draw.casts_static_lighting = casts_static_lighting;
-                assembly_vertices = assembly_vertices
-                    .saturating_add(instance_vertex_count(&draw.asset.model, draw.lightmapped));
+                assembly_vertices =
+                    assembly_vertices.saturating_add(instance_vertex_count(&draw.asset.model));
                 let _new_duct = models.insert(draw.asset.model_path.clone());
                 Some(Box::new(draw))
             } else {
@@ -677,13 +525,11 @@ pub fn plan_prop_draws(
             let body = AdmittedProp {
                 // Material overrides preserve triangles. Share derived
                 // coarse boxes across all variants of the decoded source.
-                shadow_asset: source,
                 asset,
                 casts_static_lighting,
                 variant_key,
                 transform,
                 bounds,
-                lightmapped: mesh_lightmapped,
             };
             PropDraw::Mesh(AdmittedPropAssembly { body, duct })
         })
@@ -692,7 +538,6 @@ pub fn plan_prop_draws(
         placements,
         vertices,
         models,
-        lightmapped,
     }
 }
 
@@ -701,7 +546,6 @@ fn admit_duct(
     body_transform: glam::Mat4,
     assets: &mut crate::engine::props::PropAssets,
     (vertices, models): (usize, &HashSet<String>),
-    lightmapped: bool,
 ) -> Option<AdmittedProp> {
     use crate::engine::level::{MAX_LEVEL_PROP_MODELS, MAX_LEVEL_PROP_VERTICES};
     use crate::engine::props::extractor_hood::DUCT_PATH;
@@ -715,16 +559,13 @@ fn admit_duct(
         .ok()?;
     let transform = duct.world_transform(body_transform);
     let bounds = duct.bounds(body_transform);
-    let mesh_lightmapped =
-        StaticPropReceiver::select(&asset.model, &bounds, lightmapped) == StaticPropReceiver::Chart;
-    let count = instance_vertex_count(&asset.model, mesh_lightmapped);
+    let count = instance_vertex_count(&asset.model);
     if count > crate::engine::spatial::MAX_INDEX_VERTICES
         || vertices.saturating_add(count) > MAX_LEVEL_PROP_VERTICES
     {
         return None;
     }
     Some(AdmittedProp {
-        shadow_asset: Arc::clone(&asset),
         asset,
         casts_static_lighting: true,
         variant_key: (
@@ -734,49 +575,20 @@ fn admit_duct(
         ),
         transform,
         bounds,
-        lightmapped: mesh_lightmapped,
     })
 }
 
-/// Batches the admitted real meshes for the requested lighting pass.
+/// Batch admitted meshes by model, material, control and spatial cell.
 pub(super) fn build_prop_batches(
     level: &LevelDef,
     catalog: &crate::engine::loader::PropCatalog,
     assets: &mut crate::engine::props::PropAssets,
-    lighting: &LevelLighting,
+    placement: &FixturePlacement,
     materials: &crate::engine::materials::MaterialTable,
     draws: &PropDraws,
-    options: (
-        PropLightingMode<'_>,
-        Option<&mut super::preview_cache::PropReuse<'_>>,
-    ),
+    reuse: Option<&mut super::preview_cache::PropReuse<'_>>,
 ) -> Vec<PropMeshBatch> {
-    let fixtures = FixtureModelAdmissions::prepare(level, catalog, assets, lighting, draws);
-    build_prop_batches_with_fixtures(
-        level, catalog, assets, lighting, materials, draws, options, &fixtures,
-    )
-}
-
-/// Builds prop batches against fixture models already admitted for this attempt.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one receiver-state build over the existing prop, scene and fixture inputs"
-)]
-pub(super) fn build_prop_batches_with_fixtures(
-    level: &LevelDef,
-    catalog: &crate::engine::loader::PropCatalog,
-    assets: &mut crate::engine::props::PropAssets,
-    lighting: &LevelLighting,
-    materials: &crate::engine::materials::MaterialTable,
-    draws: &PropDraws,
-    options: (
-        PropLightingMode<'_>,
-        Option<&mut super::preview_cache::PropReuse<'_>>,
-    ),
-    fixtures: &FixtureModelAdmissions,
-) -> Vec<PropMeshBatch> {
-    let (mode, reuse) = options;
-    let (mut plan, defer_static_lighting, neutral) = mode.into_options();
+    let fixtures = FixtureModelAdmissions::prepare(level, catalog, assets, placement, draws);
     let grid = spatial_cell_grid(level);
     let mut builders: Vec<PlannedBatch> = Vec::new();
     let mut index_by_batch: HashMap<PropBatchKey, usize> = HashMap::new();
@@ -786,9 +598,9 @@ pub(super) fn build_prop_batches_with_fixtures(
         .iter()
         .zip(&draws.placements)
         .enumerate()
-        .filter_map(|(index, (prop, placement))| match placement {
+        .filter_map(|(index, (prop, slot))| match slot {
             PropDraw::Mesh(mesh) => Some((index, prop, mesh)),
-            PropDraw::Hidden | PropDraw::Placeholder(_) => None,
+            PropDraw::Hidden | PropDraw::Placeholder => None,
         })
         .flat_map(|(index, prop, mesh)| {
             std::iter::once((index, prop, &mesh.body, false))
@@ -796,7 +608,6 @@ pub(super) fn build_prop_batches_with_fixtures(
         })
     {
         let asset = &draw.asset;
-        let lightmapped = plan.is_some() && draw.lightmapped;
         let cell = grid.cell_of(draw.bounds.centre());
 
         // One batch holds every instance of a model inside one spatial cell, but
@@ -814,7 +625,7 @@ pub(super) fn build_prop_batches_with_fixtures(
             Some(index)
                 if builders
                     .get(index)
-                    .is_some_and(|b| b.has_room_for(&asset.model, lightmapped)) =>
+                    .is_some_and(|b| b.has_room_for(&asset.model)) =>
             {
                 index
             }
@@ -824,7 +635,7 @@ pub(super) fn build_prop_batches_with_fixtures(
                 } else {
                     BatchBuilder::for_prop(asset, prop, light_control, draw.casts_static_lighting)
                 };
-                builders.push(PlannedBatch::new(builder, &asset.model, plan.is_none()));
+                builders.push(PlannedBatch::new(builder, &asset.model));
                 let index = builders.len().saturating_sub(1);
                 let _previous_value = index_by_batch.insert(key.clone(), index);
                 index
@@ -836,52 +647,26 @@ pub(super) fn build_prop_batches_with_fixtures(
         builder.append(
             (prop, materials),
             (draw.transform, Arc::clone(asset), draw.bounds),
-            lighting,
-            plan.as_deref_mut(),
-            (
-                defer_static_lighting,
-                neutral,
-                if is_duct {
-                    None
-                } else {
-                    catalog.tint(&prop.model)
-                },
-            ),
+            if is_duct {
+                None
+            } else {
+                catalog.tint(&prop.model)
+            },
             reuse.is_some(),
         );
     }
 
-    let mut batches = finish_planned_batches(
-        builders,
-        lighting,
-        plan.as_deref_mut(),
-        (defer_static_lighting, neutral),
-        reuse,
-    );
+    let mut batches = finish_planned_batches(builders, reuse);
     if crate::engine::electrical_panel::present(level) {
-        batches.extend(resolve_panel_conduits(
-            level,
-            assets,
-            lighting,
-            plan.as_deref_mut(),
-            (defer_static_lighting, neutral),
-        ));
+        batches.extend(resolve_panel_conduits(level, assets));
     }
-    batches.extend(build_fixture_model_batches(
-        lighting,
-        plan,
-        defer_static_lighting || neutral,
-        fixtures,
-    ));
+    batches.extend(build_fixture_model_batches(&fixtures));
     batches
 }
 
 fn resolve_panel_conduits(
     level: &LevelDef,
     assets: &mut crate::engine::props::PropAssets,
-    lighting: &LevelLighting,
-    mut plan: Option<&mut crate::engine::lighting::lightmap::LightmapPlan>,
-    (defer, neutral): (bool, bool),
 ) -> Vec<PropMeshBatch> {
     let floor = crate::engine::level::WalkableFloor::from_level(level);
     let surfaces = LevelSurfaces::new(level);
@@ -906,15 +691,8 @@ fn resolve_panel_conduits(
             };
             let bounds = transform_bounds(&crate::engine::spatial::Aabb { min, max }, &transform);
             let mut builder = BatchBuilder::new(path, &asset.model, asset.model.textures.clone());
-            if builder.has_room_for(&asset.model, plan.is_some()) {
-                builder.push_resolved_instance(
-                    &transform,
-                    &asset,
-                    lighting,
-                    plan.as_deref_mut(),
-                    &bounds,
-                    (defer, neutral, None),
-                );
+            if builder.has_room_for(&asset.model) {
+                builder.push_resolved_instance(&transform, &asset, &bounds, None);
                 out.push(builder.finish());
             }
         }
@@ -1121,9 +899,9 @@ fn remap_override_image(
         .transpose()
 }
 
-/// Flat triangles and atlas receivers need independent corners at hard edges.
-fn instance_vertex_count(model: &crate::engine::gltf::PropModel, lightmapped: bool) -> usize {
-    if lightmapped || model.vertices.iter().any(|vertex| vertex.normal.is_none()) {
+/// Flat triangles need independent corners at hard edges.
+fn instance_vertex_count(model: &crate::engine::gltf::PropModel) -> usize {
+    if model.vertices.iter().any(|vertex| vertex.normal.is_none()) {
         model.indices.len()
     } else {
         model.vertices.len()
@@ -1179,7 +957,6 @@ fn model_triangle_vertices(
                 .transform_point3(glam::Vec3::from_array(vertex.pos))
                 .to_array(),
             color: vertex.color,
-            caustics_albedo: [vertex.color[0], vertex.color[1], vertex.color[2]],
             uv: vertex.uv,
             normal: normal.to_array(),
             tangent: frame_u.to_array(),
@@ -1188,77 +965,8 @@ fn model_triangle_vertices(
             } else {
                 1.0
             },
-            ..Vertex::UNLIT
         }
     }))
-}
-
-/// UV seams and hard edges duplicate positions. Share only their light sample;
-/// colours, UVs, vertex order and per-placement transforms remain independent.
-fn lighting_sources(vertices: &[crate::engine::gltf::PropVertex]) -> Vec<usize> {
-    let mut first = std::collections::HashMap::with_capacity(vertices.len());
-    vertices
-        .iter()
-        .enumerate()
-        .map(|(index, vertex)| *first.entry(vertex.pos.map(f32::to_bits)).or_insert(index))
-        .collect()
-}
-
-/// Transforms and lights one instance's model vertices.
-///
-/// Every model vertex is transformed, and equal positions share lighting per
-/// placement, and the environment is baked into the instance's colour: the same
-/// model in a dark corner and under a fixture still shares one batch, but is no
-/// longer uniformly lit.
-fn append_instance_vertices(
-    batch: &mut Vec<Vertex>,
-    model: &glam::Mat4,
-    source: &[crate::engine::gltf::PropVertex],
-    lighting: &LevelLighting,
-    representatives: &[usize],
-    samples: &mut Vec<crate::engine::lighting::LightColor>,
-) {
-    let cancellation = crate::engine::progress::cancellation_flag();
-    samples.clear();
-    batch.reserve(source.len());
-    let normal_matrix = model.inverse().transpose();
-    for (index, vertex) in source.iter().enumerate() {
-        if index.is_multiple_of(256) && cancellation.load(std::sync::atomic::Ordering::Relaxed) {
-            return;
-        }
-        let position =
-            model.transform_point3(glam::Vec3::new(vertex.pos[0], vertex.pos[1], vertex.pos[2]));
-        let light = representatives
-            .get(index)
-            .and_then(|first| samples.get(*first))
-            .copied()
-            .unwrap_or_else(|| lighting.sample(position.x, position.y, position.z));
-        samples.push(light);
-        let normal = normal_matrix
-            .transform_vector3(glam::Vec3::from_array(
-                vertex.normal.unwrap_or([0.0, 1.0, 0.0]),
-            ))
-            .normalize_or_zero();
-        let surface_light =
-            light.plus(lighting.global_surface_light(position.to_array(), normal.to_array()));
-        batch.push(Vertex {
-            pos: [position.x, position.y, position.z],
-            caustics_albedo: [vertex.color[0], vertex.color[1], vertex.color[2]],
-            color: [
-                vertex.color[0] * surface_light.r,
-                vertex.color[1] * surface_light.g,
-                vertex.color[2] * surface_light.b,
-                vertex.color[3],
-            ],
-            uv: vertex.uv,
-            normal: if vertex.normal.is_some() {
-                normal.to_array()
-            } else {
-                [0.0; 3]
-            },
-            ..Vertex::UNLIT
-        });
-    }
 }
 
 pub use crate::engine::spatial::transform_bounds;
@@ -1276,15 +984,9 @@ pub fn prop_instance_matrix(prop: &PropDef, base_y: f32) -> glam::Mat4 {
     prop.placement_matrix(base_y)
 }
 
-/// Fixture models admitted once for every receiver state in one Full attempt.
-///
-/// The admission uses the same model budget, catalog resolution, vertex budget
-/// and bounds checks as the final batches. Architecture emission only needs the
-/// admitted fixture ordinals, so a Full build does not have to transform and
-/// pack every prop before it can draw walls and fixtures.
-pub(super) struct FixtureModelAdmissions {
+/// Admit models against the same asset, bounds and vertex budgets as other props.
+struct FixtureModelAdmissions {
     instances: Vec<AdmittedFixtureModel>,
-    controls: Vec<u32>,
 }
 
 struct AdmittedFixtureModel {
@@ -1293,22 +995,20 @@ struct AdmittedFixtureModel {
     asset: Arc<crate::engine::props::LoadedPropAsset>,
     transform: glam::Mat4,
     bounds: crate::engine::spatial::Aabb,
-    fixture: crate::engine::level::LightFixtureDef,
+    emissive_slots: &'static [u16],
 }
 
 impl FixtureModelAdmissions {
-    pub(super) fn prepare(
+    fn prepare(
         level: &LevelDef,
         catalog: &crate::engine::loader::PropCatalog,
         assets: &mut crate::engine::props::PropAssets,
-        lighting: &LevelLighting,
+        placement: &FixturePlacement,
         draws: &PropDraws,
     ) -> Self {
         let mut instances = Vec::new();
-        let mut controls = Vec::new();
         let mut busy_vertices = draws.vertices;
         let mut models_seen = draws.models.clone();
-        let lightmapped = draws.lightmapped;
         for (index, fixture) in level.ceiling_lights.iter().enumerate() {
             let Some(model_id) = crate::engine::lighting::fixture_model_id(&fixture.fixture) else {
                 continue;
@@ -1330,7 +1030,7 @@ impl FixtureModelAdmissions {
                 }
             };
             let Some(next_vertices) = busy_vertices
-                .checked_add(instance_vertex_count(&asset.model, lightmapped))
+                .checked_add(instance_vertex_count(&asset.model))
                 .filter(|count| *count <= crate::engine::level::MAX_LEVEL_PROP_VERTICES)
             else {
                 report_fixture_budget(&model_path);
@@ -1338,7 +1038,7 @@ impl FixtureModelAdmissions {
             };
             let builder =
                 BatchBuilder::new(&model_path, &asset.model, asset.model.textures.clone());
-            if !builder.has_room_for(&asset.model, lightmapped) {
+            if !builder.has_room_for(&asset.model) {
                 continue;
             }
             // Ceiling families keep the established quarter-turn interpretation;
@@ -1354,7 +1054,7 @@ impl FixtureModelAdmissions {
                 glam::Quat::from_rotation_y(rotation.to_radians()),
                 glam::Vec3::new(
                     fixture.x,
-                    lighting.fixture_y_for(fixture)
+                    placement.fixture_y_for(fixture)
                         + crate::engine::lighting::fixture_profile(&fixture.fixture).model_offset_y,
                     fixture.z,
                 ),
@@ -1364,7 +1064,6 @@ impl FixtureModelAdmissions {
             };
             let bounds = transform_bounds(&crate::engine::spatial::Aabb { min, max }, &transform);
             let control = u32::try_from(index).ok();
-            controls.extend(control);
             let _retained_model = models_seen.insert(model_path.clone());
             instances.push(AdmittedFixtureModel {
                 control,
@@ -1372,30 +1071,19 @@ impl FixtureModelAdmissions {
                 asset,
                 transform,
                 bounds,
-                fixture: fixture.clone(),
+                emissive_slots: crate::engine::lighting::fixture_profile(&fixture.fixture)
+                    .emissive_slots,
             });
             busy_vertices = next_vertices;
         }
-        Self {
-            instances,
-            controls,
-        }
-    }
-
-    pub(super) fn controls(&self) -> &[u32] {
-        &self.controls
+        Self { instances }
     }
 }
 
 /// Keeps completed fixture geometry in the shared model/material renderer.
 /// Each instance retains its fixture ordinal so runtime emission follows the
-/// same switch and animation as its prepared illumination contribution.
-fn build_fixture_model_batches(
-    lighting: &LevelLighting,
-    mut plan: Option<&mut crate::engine::lighting::lightmap::LightmapPlan>,
-    defer_lighting: bool,
-    admissions: &FixtureModelAdmissions,
-) -> Vec<PropMeshBatch> {
+/// same switch and animation as the light source.
+fn build_fixture_model_batches(admissions: &FixtureModelAdmissions) -> Vec<PropMeshBatch> {
     let mut batches = Vec::with_capacity(admissions.instances.len());
     for admitted in &admissions.instances {
         let asset = &admitted.asset;
@@ -1405,30 +1093,15 @@ fn build_fixture_model_batches(
             asset.model.textures.clone(),
         );
         builder.bounds = admitted.bounds;
-        if let Some(active_plan) = plan.as_deref_mut() {
-            builder.push_lightmapped_instance(
-                &admitted.transform,
-                asset,
-                active_plan,
-                &admitted.bounds,
-            );
-        } else {
-            builder.push_instance(&admitted.transform, asset, lighting, defer_lighting);
-        }
-        let color = admitted.fixture.emitted_color();
+        builder.push_instance(&admitted.transform, asset);
         for (primitive, source) in builder.primitives.iter_mut().zip(&asset.model.submeshes) {
-            primitive.emission =
-                if crate::engine::lighting::fixture_profile(&admitted.fixture.fixture)
-                    .emissive_slots
-                    .contains(&source.material)
-                {
-                    MaterialEmission::new(
-                        [color.r, color.g, color.b],
-                        admitted.fixture.emission_intensity(),
-                    )
-                } else {
-                    MaterialEmission::NONE
-                };
+            // Keep the diffuser material addressable even when it starts dark.
+            // The fixture controller supplies radiance during scene installation.
+            primitive.emission = if admitted.emissive_slots.contains(&source.material) {
+                MaterialEmission::new([1.0; 3], 1.0)
+            } else {
+                MaterialEmission::NONE
+            };
         }
         let mut batch = builder.finish();
         batch.light_control = admitted.control;
@@ -1503,17 +1176,11 @@ impl PlannedBatch {
             Arc<crate::engine::props::LoadedPropAsset>,
             crate::engine::spatial::Aabb,
         ),
-        lighting: &LevelLighting,
-        plan: Option<&mut crate::engine::lighting::lightmap::LightmapPlan>,
-        options: (bool, bool, Option<[f32; 3]>),
+        tint: Option<[f32; 3]>,
         cache: bool,
     ) {
         let (prop, materials) = source;
         let (model, asset, instance_bounds) = placement;
-        let (defer_static_lighting, neutral, tint) = options;
-        let lightmapped =
-            StaticPropReceiver::select(&asset.model, &instance_bounds, plan.is_some())
-                == StaticPropReceiver::Chart;
         if self.deferred {
             let identity = if cache {
                 preview_instance_identity(prop, &model, tint, materials)
@@ -1522,7 +1189,7 @@ impl PlannedBatch {
             };
             self.vertex_count = self
                 .vertex_count
-                .saturating_add(instance_vertex_count(&asset.model, lightmapped));
+                .saturating_add(instance_vertex_count(&asset.model));
             self.instances.push(PlannedInstance {
                 model,
                 asset,
@@ -1531,17 +1198,11 @@ impl PlannedBatch {
                 identity,
             });
         } else {
-            // Missing normals and lightmap slivers can emit fewer vertices than
+            // Missing normals can emit fewer vertices than
             // the source count. Preserve their original streaming admission and
             // never infer a reusable layout from the upper-bound reservation.
-            self.builder.push_resolved_instance(
-                &model,
-                &asset,
-                lighting,
-                plan,
-                &instance_bounds,
-                (defer_static_lighting, neutral, tint),
-            );
+            self.builder
+                .push_resolved_instance(&model, &asset, &instance_bounds, tint);
             self.vertex_count = self.builder.vertices.len();
         }
     }
@@ -1549,16 +1210,13 @@ impl PlannedBatch {
 
 fn finish_planned_batches(
     builders: Vec<PlannedBatch>,
-    lighting: &LevelLighting,
-    mut plan: Option<&mut crate::engine::lighting::lightmap::LightmapPlan>,
-    options: (bool, bool),
     mut reuse: Option<&mut super::preview_cache::PropReuse<'_>>,
 ) -> Vec<PropMeshBatch> {
-    let (defer_static_lighting, neutral) = options;
     let mut batches = Vec::with_capacity(builders.len());
     for mut planned in builders {
-        let key = preview_batch_identity(&planned);
-        let reused = reuse.as_deref_mut().and_then(|cache| cache.batch(key));
+        let reused = reuse
+            .as_deref_mut()
+            .and_then(|cache| cache.batch(preview_batch_identity(&planned)));
         if let Some(batch) = reused {
             batches.push(batch);
             continue;
@@ -1567,10 +1225,8 @@ fn finish_planned_batches(
             planned.builder.push_resolved_instance(
                 &instance.model,
                 &instance.asset,
-                lighting,
-                plan.as_deref_mut(),
                 &instance.bounds,
-                (defer_static_lighting, neutral, instance.tint),
+                instance.tint,
             );
         }
         batches.push(planned.builder.finish());

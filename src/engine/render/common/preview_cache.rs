@@ -6,11 +6,9 @@ use super::props::PropMeshBatch;
 
 #[derive(Default)]
 pub struct PreviewDependencies {
-    pub lighting: Vec<u8>,
     pub batches: Vec<String>,
     pub reused_batches: usize,
     pub reused_mesh: bool,
-    pub equivalent_lighting: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -24,7 +22,6 @@ pub(super) struct PropReuse<'a> {
     previous: HashMap<&'a str, &'a PropMeshBatch>,
     pub next: Vec<String>,
     pub reused: usize,
-    pub reused_indices: Vec<usize>,
 }
 
 impl<'a> PropReuse<'a> {
@@ -38,7 +35,6 @@ impl<'a> PropReuse<'a> {
                 .collect(),
             next: Vec::new(),
             reused: 0,
-            reused_indices: Vec::new(),
         }
     }
 
@@ -47,7 +43,6 @@ impl<'a> PropReuse<'a> {
         self.next.push(key);
         if previous.is_some() {
             self.reused = self.reused.saturating_add(1);
-            self.reused_indices.push(self.next.len().saturating_sub(1));
         }
         previous.cloned()
     }
@@ -55,12 +50,10 @@ impl<'a> PropReuse<'a> {
 
 pub(super) fn finish_dependencies(
     reuse: PreviewReuse<'_>,
-    lighting: Option<Vec<u8>>,
     props: PropReuse<'_>,
-    state: (bool, bool),
+    reused_mesh: bool,
 ) -> PreviewDependencies {
     PreviewDependencies {
-        lighting: lighting.unwrap_or_default(),
         batches: if reuse.inspect.is_some() {
             reuse
                 .previous
@@ -69,7 +62,6 @@ pub(super) fn finish_dependencies(
             props.next
         },
         reused_batches: props.reused,
-        reused_mesh: state.0,
-        equivalent_lighting: state.1,
+        reused_mesh,
     }
 }

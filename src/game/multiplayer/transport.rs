@@ -618,7 +618,7 @@ impl<'a> Connection<'a> {
             .saturating_add(usize::from(self.outgoing.is_some()))
     }
 
-    fn has_queued(&self) -> bool {
+    const fn has_queued(&self) -> bool {
         self.outgoing.is_some()
             || !self.urgent.is_empty()
             || !self.reliable.is_empty()

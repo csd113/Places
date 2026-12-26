@@ -9,7 +9,6 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use crate::engine::quality::LightmapQuality;
 use crate::map_compiler::{self as compiler, BuildRequest};
 use compiler::progress::{Mode, Session};
 
@@ -23,14 +22,14 @@ const USAGE: &str = "\
 places-map-compiler: build and inspect Places map packages (.placesmap)
 
 USAGE:
-  places-map-compiler build <source.json|project> [--level <id>] [--out <package>] [--variants static,full]
+  places-map-compiler build <source.json|project> [--level <id>] [--out <package>]
                        [--asset-root <dir>] [--workers N] [--force] [--json]
                        [--progress auto|plain|off] [--events]
-  places-map-compiler build-collection <dir> [--variants static,full]
+  places-map-compiler build-collection <dir>
                        [--asset-root <dir>] [--workers N] [--force] [--json]
                        [--progress auto|plain|off]
   places-map-compiler build-project <project> --out <existing-directory>
-                       [--asset-root <dir>] [--variants static,full] [--workers N]
+                       [--asset-root <dir>] [--workers N]
                        [--force] [--json] [--progress auto|plain|off]
   places-map-compiler export-project <project> --out <project.placesmap> [build options]
   places-map-compiler optimize-storage <package> --out <NEW-package> [--asset-root <dir>] [--compact] [--json|--events]
@@ -39,8 +38,6 @@ USAGE:
   places-map-compiler migrate-project <project> [--asset-root <dir>]
   places-map-compiler validate <package> [--asset-root <dir>] [--json]
   places-map-compiler inspect <package> [--json]
-  places-map-compiler export-lighting <package> --out <new-directory>
-                       [--variants static,full] [--json]
   places-map-compiler verify <source.json|project> [--level <id>] --package <package> [--asset-root <dir>] [--json]
                        [--require-current]
   places-map-compiler verify-project <project> --package <package> [--asset-root <dir>] [--json]
@@ -60,21 +57,12 @@ OPTIONS:
   --workers N         Shared CPU budget for this run; 1 forces the serial path.
                       Capped at 12; defaults to available CPU parallelism.
                       Also read from PLACES_TOOL_WORKERS; the flag wins.
-  --variants <list>   Comma-separated lightmap qualities to prepare
-                      (default: static,full).
-  --out <path>        Build output package, or new export-lighting directory.
+  --out <path>        Build output package.
                       Build default: the source's sibling .placesmap.
   --compact           build/export-project/optimize-storage: smaller lossless delivery archive.
-  --force             Fresh benchmark build. Bypass package and lighting reuse
+  --force             Fresh build. Bypass package and navigation reuse
                       (including project members). Normal builds reuse verified work.
   --json              Machine-readable result on stdout.
-  PLACES_BAKE_BACKEND (environment): auto (default) requires the native Full GPU
-                       bake (Metal on Mac, Vulkan RTX on Windows). Use cpu to
-                       opt into CPU lighting, or metal-full-required or
-                       rtx-full-required (alias rtx-full) to name the GPU backend.
-                       Hybrid diagnostics: metal-certified, rtx, rtx-unchecked.
-  PLACES_BAKE_FULL_TRIANGLES (environment): explicit Full-bake trial limit from
-                       2000000 to 4000000; default 2000000.
   --events            build/export/import/check/optimize: versioned NDJSON progress/result on stdout.
                       Stdin accepts {\"command\":\"cancel\"}; EOF cancels safely.
   --progress <mode>   Build feedback on stderr (default: auto). Auto redraws on
@@ -187,7 +175,6 @@ struct Options {
     level: Option<String>,
     asset_root: Option<PathBuf>,
     workers: usize,
-    variants: Vec<LightmapQuality>,
     json: bool,
     events: bool,
     require_current: bool,
@@ -200,7 +187,6 @@ fn parse_options(args: &[String]) -> Result<Options, CliError> {
         level: None,
         asset_root: None,
         workers: 0,
-        variants: LightmapQuality::ALL.to_vec(),
         json: false,
         events: false,
         require_current: false,
@@ -244,13 +230,6 @@ fn parse_options(args: &[String]) -> Result<Options, CliError> {
                 if options.workers == 0 {
                     return Err(CliError::Usage("--workers must be at least 1".to_string()));
                 }
-                index = index.saturating_add(2);
-            }
-            Some("--variants") => {
-                let value = args
-                    .get(index.saturating_add(1))
-                    .ok_or_else(|| CliError::Usage("--variants needs a list".to_string()))?;
-                options.variants = parse_variants(value)?;
                 index = index.saturating_add(2);
             }
             Some("--json") => {
@@ -309,29 +288,6 @@ fn progress_mode(value: Option<&String>) -> Result<Mode, CliError> {
     }
 }
 
-fn parse_variants(value: &str) -> Result<Vec<LightmapQuality>, CliError> {
-    let mut variants = Vec::new();
-    for raw_name in value.split(',') {
-        let name = raw_name.trim();
-        let quality = match name {
-            "off" | "static" => LightmapQuality::Off,
-            "full" => LightmapQuality::Full,
-            other => {
-                return Err(CliError::Usage(format!(
-                    "unknown lightmap variant '{other}' (static, full)"
-                )));
-            }
-        };
-        if !variants.contains(&quality) {
-            variants.push(quality);
-        }
-    }
-    if variants.is_empty() {
-        return Err(CliError::Usage("--variants is empty".to_string()));
-    }
-    Ok(variants)
-}
-
 #[expect(clippy::too_many_lines, reason = "one cohesive command dispatcher")] // one cohesive command dispatcher
 #[expect(
     clippy::print_stdout,
@@ -360,7 +316,6 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
     let known_with_value = [
         "--asset-root",
         "--workers",
-        "--variants",
         "--out",
         "--package",
         "--progress",
@@ -455,10 +410,8 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                 project_level: options.level,
                 out,
                 asset_root,
-                variants: options.variants,
                 workers: options.workers,
                 force: option_args.iter().any(|arg| arg == "--force"),
-                capture_probes: true,
                 compact: matches!(options.storage_profile, StorageProfile::Compact),
             };
             if options.events {
@@ -518,26 +471,6 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                         decision.reasons.join("; ")
                     );
                 }
-                for variant in &report.variant_stats {
-                    println!(
-                        "  {}: {} range(s), {} vertices, {} prop batch(es), {} lightmap page(s)",
-                        variant.lightmap_quality,
-                        variant.mesh_ranges,
-                        variant.mesh_vertices,
-                        variant.prop_batches,
-                        variant.lightmap_pages
-                    );
-                }
-                if let Some(backend) = report.full_bake_backend() {
-                    println!("  Full lighting: {}", backend.label());
-                }
-                for member in &report.project_full_lighting {
-                    println!(
-                        "  {} Full lighting: {}",
-                        member.level,
-                        member.backend.label()
-                    );
-                }
                 for warning in &report.warnings {
                     println!("  note: {warning}");
                 }
@@ -557,10 +490,8 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                     project_level: None,
                     out: folder.root().into(),
                     asset_root,
-                    variants: Vec::new(),
                     workers: 0,
                     force: false,
-                    capture_probes: false,
                     compact: false,
                 };
                 let report = compiler::events::build(&request, "check-project", false, None)
@@ -607,10 +538,8 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                 project_level: None,
                 out: PathBuf::from(out),
                 asset_root,
-                variants: options.variants,
                 workers: options.workers,
                 force: option_args.iter().any(|arg| arg == "--force"),
-                capture_probes: true,
                 compact: matches!(options.storage_profile, StorageProfile::Compact),
             };
             compiler::project::check_output_directory(&template)?;
@@ -646,9 +575,6 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                         if report.rebuilt { "built" } else { "current" },
                         report.out
                     );
-                    if let Some(backend) = report.full_bake_backend() {
-                        println!("  Full lighting: {}", backend.label());
-                    }
                 }
             }
             Ok(())
@@ -663,7 +589,6 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
             let collection_result = compiler::build_collection(
                 &PathBuf::from(directory.as_str()),
                 &asset_root,
-                &options.variants,
                 options.workers,
                 option_args.iter().any(|arg| arg == "--force"),
             );
@@ -684,9 +609,6 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                                 report.source,
                                 report.out
                             );
-                            if let Some(backend) = report.full_bake_backend() {
-                                println!("  Full lighting: {}", backend.label());
-                            }
                             for decision in &report.cache_decisions {
                                 println!(
                                     "  cache {} {}: {}",
@@ -728,10 +650,9 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                 print_json(&report)?;
             } else {
                 println!(
-                    "valid {} ({}), variants: {}, {} entries, {} dependencies{}",
+                    "valid {} ({}), {} entries, {} dependencies{}",
                     report.id,
                     report.name,
-                    report.variants.join(","),
                     report.entries,
                     report.dependencies,
                     if report.dependencies_intact {
@@ -776,8 +697,8 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                 );
                 println!("fingerprint {}", manifest.compiler_fingerprint);
                 println!("capabilities {}", manifest.required_capabilities.join(","));
-                for variant in &manifest.variants {
-                    println!("variant {}", variant.lightmap_quality);
+                for (name, role) in manifest.world.records() {
+                    println!("world {role} {name}");
                 }
                 for entry in &manifest.entries {
                     println!("  {} {} ({} bytes)", entry.role, entry.name, entry.bytes);
@@ -786,36 +707,6 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                     println!(
                         "dependency {:?} {} ({} bytes)",
                         dependency.kind, dependency.path, dependency.bytes
-                    );
-                }
-            }
-            Ok(())
-        }
-        "export-lighting" => {
-            if positional.len() != 1 {
-                return Err(CliError::Usage(
-                    "export-lighting needs exactly one package path".to_string(),
-                ));
-            }
-            let package = positional.first().ok_or_else(|| {
-                CliError::Usage("export-lighting needs a package path".to_string())
-            })?;
-            let output = option_value(&option_args, "--out").ok_or_else(|| {
-                CliError::Usage("export-lighting needs --out <new-directory>".to_string())
-            })?;
-            let report = compiler::diagnostics::export_lighting(
-                &PathBuf::from(package.as_str()),
-                &PathBuf::from(output),
-                &options.variants,
-            )?;
-            if options.json {
-                print_json(&report)?;
-            } else {
-                println!("exported lighting {} to {}", report.package, report.out);
-                for variant in &report.variants {
-                    println!(
-                        "  {}: {} charts, {} probes",
-                        variant.quality, variant.charts, variant.probes
                     );
                 }
             }

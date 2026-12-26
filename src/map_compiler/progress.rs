@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::engine::progress::{Counter, Reporter, Subscription};
-pub(crate) use crate::engine::progress::{Work, cancellation_flag, check_cancelled, stage};
+pub(crate) use crate::engine::progress::{check_cancelled, stage};
 
 static ACTIVE: Mutex<Option<Arc<State>>> = Mutex::new(None);
 const TICK: Duration = Duration::from_millis(100);
@@ -29,11 +29,8 @@ pub enum Mode {
 }
 
 struct Current {
-    level: Option<Arc<super::activity::Source>>,
     source: String,
-    variant: String,
     stage: String,
-    unit: &'static str,
     started: Instant,
     work: Option<Arc<Counter>>,
     last_plain: Instant,
@@ -47,15 +44,12 @@ struct State {
     stopped: AtomicBool,
     mode: Mode,
     terminal: bool,
-    observed: bool,
 }
 
 /// A point-in-time view of the current compiler pass, without terminal formatting.
 pub struct Snapshot {
     /// Current source and explicit selected level label.
     pub source: String,
-    /// Current lighting quality, or empty during shared preparation/publication.
-    pub variant: String,
     /// The operation currently running.
     pub stage: String,
     /// Time since this source started compiling.
@@ -78,7 +72,6 @@ impl Current {
     fn snapshot(&self) -> Snapshot {
         Snapshot {
             source: self.source.clone(),
-            variant: self.variant.clone(),
             stage: self.stage.clone(),
             elapsed: self.started.elapsed(),
             work: self.work.as_ref().map(|counter| WorkCount {
@@ -106,18 +99,6 @@ impl Session {
     /// Returns an error if another session exists, signal handling cannot be
     /// installed, or the display thread cannot be started.
     pub fn start(mode: Mode) -> Result<Self, String> {
-        Self::start_inner(mode, false)
-    }
-
-    /// Starts a session polled by the event stream, with no terminal display thread.
-    ///
-    /// # Errors
-    /// Has the same session/signal-handler requirements as [`Self::start`].
-    pub fn start_observed() -> Result<Self, String> {
-        Self::start_inner(Mode::Off, true)
-    }
-
-    fn start_inner(mode: Mode, observed: bool) -> Result<Self, String> {
         let mut active = ACTIVE.lock().map_err(|error| error.to_string())?;
         if active.is_some() {
             return Err("a compiler progress session is already active".into());
@@ -131,7 +112,6 @@ impl Session {
             cancelled,
             stopped: AtomicBool::new(false),
             mode,
-            observed,
             terminal: use_terminal(
                 mode,
                 io::stderr().is_terminal(),
@@ -183,17 +163,6 @@ impl Session {
             .map(Current::snapshot)
     }
 
-    pub(super) fn event_snapshot(
-        &self,
-    ) -> Option<(Snapshot, Option<Arc<super::activity::Source>>)> {
-        self.state
-            .current
-            .lock()
-            .ok()?
-            .as_ref()
-            .map(|build| (build.snapshot(), build.level.clone()))
-    }
-
     /// Requests cooperative cancellation at the compiler's safe boundaries.
     pub fn cancel(&self) {
         self.state.cancelled.store(true, Ordering::Relaxed);
@@ -226,10 +195,6 @@ impl Drop for Session {
     }
 }
 
-pub(super) fn observed() -> bool {
-    active().is_some_and(|state| state.observed)
-}
-
 fn active() -> Option<Arc<State>> {
     ACTIVE.lock().ok()?.as_ref().map(Arc::clone)
 }
@@ -248,16 +213,13 @@ impl BuildScope {
             if let Ok(mut current) = shared.current.lock() {
                 let now = Instant::now();
                 *current = Some(Current {
-                    level: None,
                     source: ascii(
                         &source
                             .file_name()
                             .unwrap_or(source.as_os_str())
                             .to_string_lossy(),
                     ),
-                    variant: String::new(),
                     stage: "reading and validating source".into(),
-                    unit: "receivers",
                     started: now,
                     work: None,
                     last_plain: now,
@@ -311,53 +273,15 @@ impl Drop for BuildScope {
     }
 }
 
-pub(super) fn bind_level(level: &crate::engine::level::LevelDef, hash: &str) {
-    if let Some(state) = active()
-        && state.observed
-        && std::env::var(super::activity::ENV).as_deref() == Ok("1")
-        && let Ok(mut current) = state.current.lock()
-        && let Some(build) = current.as_mut()
-    {
-        build.level = Some(Arc::new(super::activity::Source::new(level, hash)));
-    }
-}
-
-pub(crate) fn variant(name: &str) {
-    if let Some(state) = active()
-        && let Ok(mut current) = state.current.lock()
-        && let Some(build) = current.as_mut()
-    {
-        build.variant = if name == "off" { "static" } else { name }.into();
-    }
-}
-
 /// Adapts neutral worker feedback to this compiler session's display policy.
 impl Reporter for State {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    fn submissions(&self) -> Option<Arc<crate::engine::progress::Submissions>> {
-        let current = self.current.lock().ok()?;
-        Some(Arc::clone(&current.as_ref()?.level.as_ref()?.submissions))
-    }
-
-    fn stage(&self, label: &str, unit: &'static str) {
-        self.update(label, unit, None);
-    }
-
-    fn current_work(&self, total: usize) -> Option<Arc<Counter>> {
-        if self.mode == Mode::Off && !self.observed {
-            return None;
-        }
-        let label = self.current.lock().ok().and_then(|current| {
-            current
-                .as_ref()
-                .map(|build| (build.stage.clone(), build.unit))
-        });
-        label.and_then(|(stage, unit)| self.start_work(&stage, total, unit))
+    fn stage(&self, label: &str) {
+        self.update(label, None);
     }
 
     fn start_work(&self, label: &str, total: usize, unit: &'static str) -> Option<Arc<Counter>> {
         if total == 0 {
-            self.stage(label, "receivers");
+            self.stage(label);
             return None;
         }
         let counter = Arc::new(Counter {
@@ -365,7 +289,7 @@ impl Reporter for State {
             total,
             unit,
         });
-        self.update(label, unit, Some(Arc::clone(&counter)));
+        self.update(label, Some(Arc::clone(&counter)));
         Some(counter)
     }
 
@@ -379,12 +303,11 @@ impl Reporter for State {
 }
 
 impl State {
-    fn update(&self, label: &str, unit: &'static str, counter: Option<Arc<Counter>>) {
+    fn update(&self, label: &str, counter: Option<Arc<Counter>>) {
         if let Ok(mut current) = self.current.lock()
             && let Some(build) = current.as_mut()
         {
             build.stage = ascii(label);
-            build.unit = unit;
             build.work = counter;
             build.last_count = 0;
         }
@@ -462,10 +385,8 @@ fn frame(build: &Current, width: usize, interrupted: bool) -> String {
     };
     let label = if interrupted {
         "interrupted; stopping current operation".into()
-    } else if build.variant.is_empty() {
-        build.stage.clone()
     } else {
-        format!("{}: {}", build.variant, build.stage)
+        build.stage.clone()
     };
     let mut tail = String::new();
     if !interrupted && let Some(work) = &build.work {

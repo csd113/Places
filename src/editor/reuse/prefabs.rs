@@ -526,13 +526,6 @@ pub(super) fn stamp(
     for item in &items {
         objects::array_mut(&mut raw, &item.collection)?.push(item.record.clone());
     }
-    if items.iter().any(|i| i.record.get("switch_group").is_some()) {
-        drop(
-            raw.as_object_mut()
-                .ok_or("Invalid level")?
-                .insert("requires_full_lighting".into(), json!(true)),
-        );
-    }
     if linked {
         drop(
             table(&mut raw, "instances")?.insert(

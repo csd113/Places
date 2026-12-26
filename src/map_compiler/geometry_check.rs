@@ -1553,16 +1553,9 @@ impl SpatialHash {
     }
 }
 
-/// The grid cells one triangle touches.
-///
-/// A triangle is filed in *every* cell its bounding box covers, not just the
-/// cell holding its centroid: a wall face can be tens of metres long (the
-/// lightmap chart cap alone allows 63.75 m), and a face centre that falls
-/// between its file cells reads as an uncovered collider face. The per-axis cap
-/// is therefore wider than any legal static triangle, and the total cap bounds
-/// the transient index a pathological level can build. A triangle that still
-/// exceeds the cap keeps the cells nearest its minimum corner; that can only
-/// lose a face *sample*, never report a false defect the geometry does not have.
+/// Spatial cells covered by the triangle's bounds. Filing by centroid alone
+/// misses samples on long wall faces. Limits on each axis and on the total
+/// cell count bound transient memory for unusually large geometry.
 fn triangle_cells(points: [[f32; 3]; 3]) -> Vec<(i32, i32, i32)> {
     /// Total cells one triangle may be filed in.
     const MAX_CELLS_PER_TRIANGLE: usize = 16_384;
@@ -1597,10 +1590,7 @@ fn cell_range(low: f32, high: f32) -> std::ops::RangeInclusive<i32> {
     first..=last.min(first.saturating_add(MAX_CELLS_PER_AXIS - 1))
 }
 
-/// Cells one axis of a triangle's bounding box may span.
-///
-/// Wider than any legal static triangle (a 63.75 m lightmap chart is 65 cells),
-/// so a face centre always lands in a cell its own triangle was filed in.
+/// Maximum cells indexed along each axis of a triangle's bounds.
 const MAX_CELLS_PER_AXIS: i32 = 256;
 
 /// Grid cell index of one world coordinate.

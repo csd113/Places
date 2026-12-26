@@ -207,11 +207,13 @@ impl AuxiliaryPipelines {
         let mut timer =
             crate::engine::perf::loading::StageTimer::new("renderer-auxiliary-pipelines");
         let decals = [
-            format,
-            super::super::reflections::REFLECTION_FORMAT,
-            SCENE_FORMAT,
+            (format, false),
+            (super::super::reflections::REFLECTION_FORMAT, false),
+            (SCENE_FORMAT, true),
         ]
-        .map(|target| super::super::decals::DecalPrograms::new(device, target));
+        .map(|(target, receivers)| {
+            super::super::decals::DecalPrograms::new(device, target, receivers)
+        });
         timer.step("decals");
         let sky = SkyPipeline::new(device, format, SCENE_FORMAT, textures);
         timer.step("sky");

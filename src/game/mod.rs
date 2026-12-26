@@ -3466,13 +3466,15 @@ impl Game {
         let initial_velocity = self.vertical_velocity;
         let next_velocity = gravity.mul_add(-delta, initial_velocity);
         let rise = f32::midpoint(initial_velocity, next_velocity) * delta;
-        let peak_rise = if initial_velocity > 0.0 && next_velocity < 0.0 {
-            initial_velocity * initial_velocity / (2.0 * gravity)
+        let (peak_rise, mut peak) = if initial_velocity > 0.0 && next_velocity < 0.0 {
+            let height_gain = initial_velocity * initial_velocity / (2.0 * gravity);
+            (
+                height_gain,
+                Some((initial_velocity / gravity, start_feet + height_gain)),
+            )
         } else {
-            rise.max(0.0)
+            (rise.max(0.0), None)
         };
-        let mut peak = (initial_velocity > 0.0 && next_velocity < 0.0)
-            .then(|| (initial_velocity / gravity, start_feet + peak_rise));
         let vertical_origin = self.trigger_feet();
         let item_ceiling = (resolve_item_ceiling && initial_velocity > 0.0)
             .then(|| self.rising_item_head_limit(items, peak_rise))

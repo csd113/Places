@@ -31,13 +31,11 @@ pub(super) mod blend;
 
 use super::character_transparency::{BlendTriangle, CharacterSpan, CharacterTransparency};
 use super::environment::EnvironmentBindings;
-use super::lightmap::LightmapAtlas;
 use super::material::{EmissionRecord, GpuMaterial};
 use super::skinning::{GpuPose, SkinPipeline, SkinSource};
 use super::texture::{CacheOutcome, GpuTexture, TextureCache};
 use super::world::{EnvironmentUniform, WORLD_VERTEX_STRIDE, WorldVertex};
 use crate::engine::lighting::character_cavity::CharacterCavity;
-use crate::engine::lighting::ultraviolet::BlacklightReceiverCache;
 use crate::engine::materials::TextureOrigin;
 use crate::engine::quality::{QualityLevel, TextureClass};
 use crate::engine::render::common::character::{
@@ -202,10 +200,9 @@ struct CharacterGpu {
     world_bounds: Aabb,
     /// The frame's CPU-prepared environment; queue writes follow the join.
     pending_environment: EnvironmentUniform,
-    uv_reactive: bool,
-    uv_receiver: BlacklightReceiverCache,
     visible: bool,
     casts_flashlight_shadow: bool,
+    occludes: bool,
 }
 
 /// One model's invariant vertex fields survive pose updates. This state belongs
@@ -364,8 +361,7 @@ const fn skinning_min_characters(changed_vertices: usize) -> usize {
 }
 
 /// The renderer state a character upload needs: the shared texture cache, the
-/// material and environment layouts, the level's lightmap atlas, the level's
-/// environment template (lightmap selection and fog) and the reflection views
+/// material and environment layouts, atmosphere and the reflection views
 /// the environment binds.
 pub struct CharacterUploadContext<'a> {
     pub device: &'a wgpu::Device,
@@ -374,16 +370,13 @@ pub struct CharacterUploadContext<'a> {
     pub material_layout: &'a wgpu::BindGroupLayout,
     pub environment_layout: &'a wgpu::BindGroupLayout,
     pub caustics: &'a super::caustics::Caustics,
-    pub lightmaps: &'a LightmapAtlas,
-    /// The level environment every character's uniform starts from: unit light
-    /// scale, the resident lightmap selection and the fog constants.
+    /// Scene environment used as the base for each actor's placement.
     pub environment: EnvironmentUniform,
     pub probes: &'a [&'a wgpu::TextureView],
     pub planar: &'a wgpu::TextureView,
     pub probe_fallback: &'a wgpu::TextureView,
     pub planar_fallback: &'a wgpu::TextureView,
     pub level: QualityLevel,
-    pub lighting_level: QualityLevel,
     pub real_self_shadows: bool,
 }
 
@@ -462,21 +455,6 @@ impl WgpuCharacters {
 
     pub(super) fn prepared_pipeline(&self) -> Option<SkinPipeline> {
         self.skin_pipeline.clone()
-    }
-
-    /// The exact uniform last sent for a placed or runtime entity id.
-    pub fn diagnostic_uniform(
-        &self,
-        id: &str,
-        placed_slot: Option<usize>,
-    ) -> Option<&EnvironmentUniform> {
-        self.characters
-            .iter()
-            .find(|c| match &c.key {
-                CharacterKey::Placed(slot) => Some(*slot) == placed_slot,
-                CharacterKey::Runtime(key) => key == id,
-            })
-            .map(|c| c.environment.uploaded_uniform())
     }
 
     /// Uploads every character of one scene, building the shared meshes,
@@ -601,15 +579,12 @@ impl WgpuCharacters {
         let pending_environment = ctx
             .environment
             .with_model(character.transform())
-            .with_entity_lighting(Some(character.entity_lighting()))
-            .with_spatial_lighting(character.spatial_lighting())
             .with_opacity(character.opacity());
         let environment = EnvironmentBindings::new(
             ctx.device,
             ctx.queue,
             ctx.environment_layout,
             ctx.cache,
-            ctx.lightmaps,
             ctx.probes,
             ctx.planar,
             ctx.probe_fallback,
@@ -643,15 +618,9 @@ impl WgpuCharacters {
             uploaded_transform: character.transform(),
             world_bounds,
             pending_environment,
-            uv_reactive: character
-                .asset()
-                .model
-                .submeshes
-                .iter()
-                .any(|submesh| submesh.response.fluorescence.strength > 0.0),
-            uv_receiver: BlacklightReceiverCache::default(),
             visible: character.is_visible(),
             casts_flashlight_shadow: character.casts_flashlight_shadow(),
+            occludes: character.occludes(),
         })
     }
 
@@ -742,7 +711,7 @@ impl WgpuCharacters {
                     emission: record,
                     alpha: source.alpha,
                     response: cavity.material_response(source.material, source.response),
-                    response_enabled: ctx.lighting_level.draws_surface_response(),
+                    response_enabled: true,
                 },
             ));
             materials.push(value.materials.len().saturating_sub(1));
@@ -879,7 +848,6 @@ impl WgpuCharacters {
             bounds.expand(posed.position);
             let colour = albedo.get(index).copied().unwrap_or([1.0; 4]);
             posed.color = colour;
-            posed.caustics_albedo = [colour[0], colour[1], colour[2]];
             posed.normal = triangle_normals
                 .as_ref()
                 .and_then(|scratch| scratch.normal(index))
@@ -944,7 +912,7 @@ impl WgpuCharacters {
             );
     }
 
-    /// Rewrites only weather, preserving each actor's placement and baked lighting.
+    /// Rewrites only weather, preserving each actor's placement.
     pub fn update_storm(
         &mut self,
         queue: &wgpu::Queue,
@@ -955,30 +923,16 @@ impl WgpuCharacters {
         }
     }
 
-    /// Prepares GPU palettes or CPU fallback vertices when a pose revision changes,
-    /// and rewrites the environment matrix of every character whose route
-    /// moved it.
-    ///
-    /// Placed characters and runtime-spawned actors sync through the same
-    /// path, each entry resolved through its key. `environment` is the level's
-    /// current template (the lightmap selection, the fog constants and no
-    /// active mirror); a moved character installs its placement matrix on top.
-    /// Called once per frame; a still character with a settled pose writes
-    /// nothing.
-    pub fn sync_with_blacklight(
+    /// Update GPU palettes or CPU fallback vertices for new pose revisions.
+    /// Placed and spawned characters share the scene's fog, reflections, light
+    /// sources and world-space diffuse field. A settled pose reuses its geometry.
+    pub fn sync_geometry(
         &mut self,
         queue: &wgpu::Queue,
         scene: &CharacterScene,
         environment: &EnvironmentUniform,
-        visibility: Option<crate::engine::lighting::ultraviolet::BlacklightVisibility<'_>>,
         posed: &super::posed_visibility::PosedVisibility,
     ) -> usize {
-        // Static lighting's short GPU workload benefits from interleaved pose
-        // uploads: batching preparation raised measured Retina frame-time tails.
-        // Use the installed environment, so live lighting changes switch safely.
-        if environment.lightmap_enabled <= 0.5 {
-            return self.sync_inline(queue, scene, environment, visibility, posed);
-        }
         let changed_vertices = self
             .characters
             .iter()
@@ -1001,7 +955,7 @@ impl WgpuCharacters {
         if self.characters.len() < min_characters
             || crate::engine::runtime_work::global().workers() == 1
         {
-            return self.sync_inline(queue, scene, environment, visibility, posed);
+            return self.sync_inline(queue, scene, environment, posed);
         }
         crate::engine::runtime_work::for_each_mut(&mut self.characters, min_characters, |gpu| {
             let Some(character) = gpu.key.resolve(scene) else {
@@ -1022,21 +976,9 @@ impl WgpuCharacters {
             }
             gpu.pending_environment = environment
                 .with_model(character.transform())
-                .with_entity_lighting(Some(character.entity_lighting()))
-                .with_spatial_lighting(character.spatial_lighting())
                 .with_posed_visibility_root(posed.root_for(character))
                 .with_posed_ambient_base(posed.ambient_for(character))
-                .with_posed_direct_base(posed.direct_for(character))
                 .with_opacity(character.opacity());
-            gpu.pending_environment.uv_receiver = gpu
-                .uv_receiver
-                .sample(
-                    visibility.filter(|_| gpu.uv_reactive && environment.has_active_blacklights()),
-                    gpu.pose.bounds,
-                    character.transform(),
-                    None,
-                )
-                .into();
             if character.transform() != gpu.uploaded_transform || pose_changed {
                 gpu.world_bounds = posed_world_bounds(&gpu.pose.bounds, &character.transform());
             }
@@ -1081,7 +1023,6 @@ impl WgpuCharacters {
         queue: &wgpu::Queue,
         scene: &CharacterScene,
         environment: &EnvironmentUniform,
-        visibility: Option<crate::engine::lighting::ultraviolet::BlacklightVisibility<'_>>,
         posed: &super::posed_visibility::PosedVisibility,
     ) -> usize {
         let mut uploaded = 0_usize;
@@ -1117,23 +1058,11 @@ impl WgpuCharacters {
                 );
                 uploaded = uploaded.saturating_add(1);
             }
-            let mut uniform = environment
+            let uniform = environment
                 .with_model(character.transform())
-                .with_entity_lighting(Some(character.entity_lighting()))
-                .with_spatial_lighting(character.spatial_lighting())
                 .with_posed_visibility_root(posed.root_for(character))
                 .with_posed_ambient_base(posed.ambient_for(character))
-                .with_posed_direct_base(posed.direct_for(character))
                 .with_opacity(character.opacity());
-            uniform.uv_receiver = gpu
-                .uv_receiver
-                .sample(
-                    visibility.filter(|_| gpu.uv_reactive && environment.has_active_blacklights()),
-                    gpu.pose.bounds,
-                    character.transform(),
-                    None,
-                )
-                .into();
             let _update_stats = gpu.environment.update(queue, &uniform);
             gpu.uploaded_transform = character.transform();
             if transform_changed || pose_changed {
@@ -1264,21 +1193,13 @@ impl WgpuCharacters {
         }
     }
 
-    /// The uploaded environment decides receiver readiness, not model names or
-    /// fixed skeleton sizes. Negative roots retain the conservative error path.
-    pub fn has_posed_visibility(&self, character: usize) -> bool {
-        self.characters.get(character).is_some_and(|entry| {
-            entry.environment.uploaded_uniform().entity_bounds_extent[3].abs() > 0.0
-        })
-    }
-
     /// Self-lighting is consumed only by a drawn receiving character. Use the
     /// same current posed bounds as the draw list; shadow-only geometry does
     /// not sample these receiver resources.
     pub fn posed_visibility_needed(&self, frame: &super::world::WorldFrame, cull: bool) -> bool {
         self.characters.iter().any(|entry| {
             entry.visible
-                && entry.environment.uploaded_uniform().entity_bounds_extent[3] != 0.0
+                && entry.environment.uploaded_uniform().posed_root != 0.0
                 && (!cull || frame.visible(&entry.world_bounds))
         })
     }
@@ -1312,14 +1233,16 @@ impl WgpuCharacters {
         &self,
         character: usize,
         submesh: usize,
-        flashlight_shadow: bool,
+        shadow: bool,
+        handheld: bool,
     ) -> Option<(&wgpu::Buffer, &wgpu::Buffer, u32, u32)> {
         let entry = self.characters.get(character)?;
-        if !(if flashlight_shadow {
+        let draw = if shadow && handheld {
             entry.casts_flashlight_shadow
         } else {
-            entry.visible
-        }) {
+            entry.visible && (!shadow || entry.occludes)
+        };
+        if !draw {
             return None;
         }
         let mesh = self.meshes.get(entry.mesh)?;

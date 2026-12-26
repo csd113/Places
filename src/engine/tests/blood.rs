@@ -39,7 +39,7 @@ fn blood_queues_caps_fade_disable_and_clear_are_bounded() -> Result<(), String> 
         [1.0; 3],
     )
     .ok_or("Invalid tiny floor")?;
-    let world = TransportScene::new(vec![triangle], vec![]).ok_or("Invalid tiny scene")?;
+    let world = TransportScene::new(vec![triangle]).ok_or("Invalid tiny scene")?;
     let characters = CharacterScene::new();
     let dynamic = DynamicScene::new();
     let mut scene = BloodScene::default();
@@ -148,11 +148,6 @@ fn static_package_surface_index_needs_no_lighting_field() -> Result<(), String> 
         &crate::engine::materials::MaterialTable::default(),
     )
     .ok_or("Missing Static collision index")?;
-    assert_eq!(
-        scene.emitter_count(),
-        0,
-        "Presentation collision must never create light sources"
-    );
     assert!(
         scene.intersect([0.0, 1.0, 0.0], [0.0, -2.0, 0.0]).is_some(),
         "Static quality floor is hittable without probes or lighting transport"

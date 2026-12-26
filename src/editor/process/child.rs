@@ -45,8 +45,6 @@ pub(super) enum StopPolicy {
 #[derive(Clone, Default)]
 pub(super) struct Capture {
     pub progress: Option<Progress>,
-    pub activity: Option<(Instant, Arc<crate::map_compiler::activity::Activity>)>,
-    pub locations: Option<Box<crate::map_compiler::events::Locations>>,
     pub terminal: Option<(Outcome, Option<Box<BuildReport>>, Option<String>)>,
     pub started: bool,
     pub protocol_error: Option<String>,
@@ -103,27 +101,6 @@ impl Capture {
     }
 
     fn diagnostic(&mut self, line: &[u8]) {
-        use crate::map_compiler::activity::{Activity, PREFIX};
-        use crate::map_compiler::events::{LOCATION_PREFIX, Locations};
-        if let Some(body) = line.strip_prefix(PREFIX.as_bytes()) {
-            self.activity = Activity::decode(body).map(|value| (Instant::now(), Arc::new(value)));
-            return;
-        }
-        if let Some(body) = line.strip_prefix(LOCATION_PREFIX.as_bytes())
-            && let Ok(report) = serde_json::from_slice::<Locations>(body)
-            && report.coverage.samples.len()
-                <= crate::engine::lighting::transport::rtx_bake::SAMPLE_LIMIT
-            && report.coverage.samples.iter().all(|point| {
-                point
-                    .position
-                    .into_iter()
-                    .chain(point.triangle.into_iter().flatten().flatten())
-                    .all(|v| v.is_finite() && v.abs() <= 1.0e6)
-            })
-        {
-            self.locations = Some(Box::new(report));
-            return;
-        }
         let text = String::from_utf8_lossy(line);
         self.diagnostics.extend(text.chars().map(|character| {
             if character.is_control() {
@@ -509,11 +486,7 @@ fn consume_line(line: &[u8], overflow: bool, protocol: bool, capture: &Mutex<Cap
                 state.event(line);
             }
         } else {
-            if overflow && line.starts_with(crate::map_compiler::activity::PREFIX.as_bytes()) {
-                state.activity = None;
-            } else {
-                state.diagnostic(line);
-            }
+            state.diagnostic(line);
         }
     }
 }

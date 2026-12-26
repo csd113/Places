@@ -4,7 +4,7 @@ use super::{EnvironmentUniform, same_fragment_environment};
 
 #[test]
 fn rigid_instancing_ignores_only_pose_and_preserves_every_fragment_lighting_bit() {
-    let first = EnvironmentUniform::new([1.0; 3], false, crate::engine::render::FogState::SHIPPED);
+    let first = EnvironmentUniform::new(crate::engine::render::FogState::SHIPPED);
     let moved = first.with_model(glam::Mat4::from_scale_rotation_translation(
         glam::Vec3::splat(1.25),
         glam::Quat::from_rotation_y(0.7),
@@ -15,10 +15,10 @@ fn rigid_instancing_ignores_only_pose_and_preserves_every_fragment_lighting_bit(
         "pose differences alone can share a submission"
     );
     let mut changed = moved;
-    changed.entity_irradiance[0] = f32::from_bits(1);
+    changed.fog_color[0] = f32::from_bits(1);
     assert!(
         !same_fragment_environment(&first, &changed),
-        "even a single-bit independent probe sample prevents batching"
+        "even a single-bit difference in atmosphere prevents batching"
     );
     changed = moved;
     changed.opacity = 0.5;

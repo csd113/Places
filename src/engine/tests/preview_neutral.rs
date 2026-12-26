@@ -2,7 +2,6 @@
 use super::BatchBuilder;
 use crate::engine::{
     gltf::{PropModel, PropSubmesh, PropVertex},
-    lighting::LevelLighting,
     materials::{MaterialAlpha, MaterialEmission, MaterialResponse},
     props::LoadedPropAsset,
     spatial::Aabb,
@@ -66,14 +65,7 @@ fn environment_batch_reuse_shares_storage_and_rejects_changed_placements() -> Re
     let initial = planned(glam::Mat4::IDENTITY);
     let key = preview_batch_identity(&initial);
     let mut builder = initial.builder;
-    builder.push_resolved_instance(
-        &glam::Mat4::IDENTITY,
-        &asset,
-        &LevelLighting::default(),
-        None,
-        &Aabb::EMPTY,
-        (false, false, None),
-    );
+    builder.push_resolved_instance(&glam::Mat4::IDENTITY, &asset, &Aabb::EMPTY, None);
     let batches = vec![builder.finish()];
     let keys = vec![key.clone()];
     let mut cache =

@@ -1,8 +1,7 @@
 //! Opt-in views of data the existing native renderer actually consumes.
 //!
-//! No bake, mesh or material is changed. The camera's padding word carries the
-//! selector, and the production fragment body remains the final-mode body.
-//! Unsupported decomposition and chart/probe metadata are named explicitly.
+//! The camera's padding word selects a diagnostic view of the current
+//! geometry and materials. The final view uses the production fragment body.
 
 use std::borrow::Cow;
 
@@ -49,37 +48,49 @@ pub enum VisualDiagnosticMode {
     Albedo,
     VertexNormal,
     WorldNormal,
-    BakedLight,
-    LightmapValues,
-    ChartUv,
+    Direct,
+    Indirect,
+    Visibility,
     Roughness,
     Depth,
     Distance,
-    LightingState,
-    ProbeField,
-    ProbeNeighborhood,
-    EntityDirect,
-    EntityIndirect,
+    Validity,
+    Age,
+    Failures,
+    Specular,
+    Emission,
+    Ultraviolet,
+    Caustics,
+    Contact,
+    ScreenReflections,
+    Reflections,
+    Clusters,
 }
 
 impl VisualDiagnosticMode {
-    /// F8's stable order; mode codes and capture names are part of the contract.
-    pub const ALL: [Self; 15] = [
+    /// F8 and the named native capture selector use the same ordered list.
+    pub const ALL: [Self; 21] = [
         Self::Final,
         Self::Albedo,
         Self::VertexNormal,
         Self::WorldNormal,
-        Self::BakedLight,
-        Self::LightmapValues,
-        Self::ChartUv,
+        Self::Direct,
+        Self::Indirect,
+        Self::Visibility,
         Self::Roughness,
         Self::Depth,
         Self::Distance,
-        Self::LightingState,
-        Self::ProbeField,
-        Self::ProbeNeighborhood,
-        Self::EntityDirect,
-        Self::EntityIndirect,
+        Self::Validity,
+        Self::Age,
+        Self::Failures,
+        Self::Specular,
+        Self::Emission,
+        Self::Ultraviolet,
+        Self::Caustics,
+        Self::Contact,
+        Self::ScreenReflections,
+        Self::Reflections,
+        Self::Clusters,
     ];
 
     /// Parses a supported view, reporting unavailable data separately from typos.
@@ -106,14 +117,7 @@ impl VisualDiagnosticMode {
     #[must_use]
     pub fn unsupported_reason(name: &str) -> Option<&'static str> {
         match name {
-            "direct" | "indirect" | "filtered" | "filled" => Some(
-                "runtime payload contains combined baked coefficients only; solver stages are offline exports",
-            ),
-            "shadow" | "ao" => Some("there is no standalone shadow or AO coefficient payload"),
             "metallic" => Some("the renderer has no metallic shader input"),
-            "chart-boundaries" | "seams" => Some(
-                "true chart IDs and bounds are not resident; chart-uv shows atlas UVs and a grid only",
-            ),
             _ => None,
         }
     }
@@ -125,21 +129,27 @@ impl VisualDiagnosticMode {
             Self::Albedo => "albedo",
             Self::VertexNormal => "vertex-normal",
             Self::WorldNormal => "world-normal",
-            Self::BakedLight => "baked-light",
-            Self::LightmapValues => "lightmap-values",
-            Self::ChartUv => "chart-uv",
+            Self::Direct => "direct",
+            Self::Indirect => "indirect",
+            Self::Visibility => "visibility",
             Self::Roughness => "roughness",
             Self::Depth => "depth",
             Self::Distance => "distance",
-            Self::LightingState => "lighting-state",
-            Self::ProbeField => "probe-field",
-            Self::ProbeNeighborhood => "probe-neighborhood",
-            Self::EntityDirect => "entity-direct",
-            Self::EntityIndirect => "entity-indirect",
+            Self::Validity => "validity",
+            Self::Age => "age",
+            Self::Failures => "failures",
+            Self::Specular => "specular",
+            Self::Emission => "emission",
+            Self::Ultraviolet => "ultraviolet",
+            Self::Caustics => "caustics",
+            Self::Contact => "contact",
+            Self::ScreenReflections => "ssr",
+            Self::Reflections => "reflections",
+            Self::Clusters => "clusters",
         }
     }
 
-    /// Exact small integer represented in the camera's f32 padding word.
+    /// Exact small integer carried in camera padding, read by diagnostics.wgsl.
     #[must_use]
     pub const fn code(self) -> u16 {
         match self {
@@ -147,17 +157,52 @@ impl VisualDiagnosticMode {
             Self::Albedo => 1,
             Self::VertexNormal => 2,
             Self::WorldNormal => 3,
-            Self::BakedLight => 4,
-            Self::LightmapValues => 5,
-            Self::ChartUv => 6,
+            Self::Direct => 4,
+            Self::Indirect => 5,
+            Self::Visibility => 6,
             Self::Roughness => 7,
             Self::Depth => 8,
             Self::Distance => 9,
-            Self::LightingState => 10,
-            Self::ProbeField => 11,
-            Self::ProbeNeighborhood => 12,
-            Self::EntityDirect => 13,
-            Self::EntityIndirect => 14,
+            Self::Validity => 10,
+            Self::Age => 11,
+            Self::Failures => 12,
+            Self::Specular => 13,
+            Self::Emission => 14,
+            Self::Ultraviolet => 15,
+            Self::Caustics => 16,
+            Self::Contact => 17,
+            Self::ScreenReflections => 18,
+            Self::Reflections => 19,
+            Self::Clusters => 20,
+        }
+    }
+
+    /// Request optional per-probe counters or a compositor view. The isolated
+    /// direct-only benchmark overrides only normal presentation.
+    pub(super) const fn lighting_control(self, direct_only: bool) -> u32 {
+        match self {
+            Self::Final if direct_only => 1,
+            Self::Final => 0,
+            Self::Validity => 4,
+            Self::Age => 5,
+            Self::Failures => 6,
+            Self::Contact => 8,
+            Self::ScreenReflections => 9,
+            Self::Reflections => 10,
+            Self::Albedo
+            | Self::VertexNormal
+            | Self::WorldNormal
+            | Self::Direct
+            | Self::Indirect
+            | Self::Visibility
+            | Self::Roughness
+            | Self::Depth
+            | Self::Distance
+            | Self::Specular
+            | Self::Emission
+            | Self::Ultraviolet
+            | Self::Caustics
+            | Self::Clusters => 2,
         }
     }
 
@@ -179,64 +224,46 @@ impl VisualDiagnosticMode {
     #[must_use]
     pub const fn meaning(self) -> &'static str {
         match self {
-            Self::Final => {
-                "ordinary final composition including sky, fog, response, emission, reflections and post"
+            Self::Final => "Normal presentation with the selected exposure, atmosphere and bloom.",
+            Self::Albedo => "Linear base reflectance including vertex and material tints.",
+            Self::VertexNormal => "Interpolated world normal before the material normal map.",
+            Self::WorldNormal => "World-space shading normal after normal mapping and sidedness.",
+            Self::Direct => "Visible direct diffuse before albedo, compressed with x / (1 + x).",
+            Self::Indirect => {
+                "Probe irradiance on the current normal, compressed with x / (1 + x)."
             }
-            Self::Albedo => {
-                "sampled authored base image RGB only; excludes tint, lighting and post; source tint is not recoverable from vertex-lit static colors"
+            Self::Visibility => "Light visibility weighted by incident attenuation and cosine.",
+            Self::Roughness => "Authored roughness from the material binding.",
+            Self::Depth => "Projected depth in the camera clip range.",
+            Self::Distance => "Camera distance in metres, white at 100 m.",
+            Self::Validity => "Invalid, valid and visibility-weighted support in RGB.",
+            Self::Age => "Average probe age in frames, green at zero and red at 32.",
+            Self::Failures => "Rejected probe samples scaled by 64 in red.",
+            Self::Specular => {
+                "Direct specular radiance before atmosphere, compressed with x / (1 + x)."
             }
-            Self::VertexNormal => {
-                "uploaded interpolated world normal, normalized; RGB=(N+1)/2; missing source normals use geometric shading in world-normal mode"
+            Self::Emission => "Material emission including masks, switches and animation.",
+            Self::Ultraviolet => "Visible fluorescent response to active UV sources.",
+            Self::Caustics => "Signed caustic modulation, grey at zero.",
+            Self::Contact => "Screen-space ambient visibility, white for unobscured pixels.",
+            Self::ScreenReflections => "Confidence in the current screen-space reflection hit.",
+            Self::Reflections => {
+                "Opaque reflection radiance after screen and local environment blending."
             }
-            Self::WorldNormal => {
-                "actual oriented shading normal including normal map and posed actor geometric derivative; RGB=(N+1)/2"
-            }
-            Self::BakedLight => {
-                "combined linear HDR baked diffuse reconstructed at actual shading normal before material and dynamic lights; RGB=max(value,0)/(1+max(value,0)); entity fallback uses authored linear lighting; static vertex-lit coefficients unavailable"
-            }
-            Self::LightmapValues => {
-                "combined atlas irradiance RGB planes plus enabled switchable groups, before normal reconstruction; RGB=max(HDR,0)/(1+max(HDR,0)); actors and vertex fallback unavailable"
-            }
-            Self::ChartUv => {
-                "atlas UV in red/green, page identity in blue, white 16x16 atlas grid; grid is not chart IDs, boundaries or seam truth"
-            }
-            Self::Roughness => {
-                "actual material shader roughness scalar in RGB, including default plain-material input and disabled response; not metallic"
-            }
-            Self::Depth => {
-                "actual hardware fragment depth z in [0,1], grayscale; nonlinear perspective device depth"
-            }
-            Self::Distance => {
-                "radial eye-to-fragment distance in metres divided by 100 and clamped; not linear view depth"
-            }
-            Self::LightingState => {
-                "cyan=resident atlas, green=prepared entity probe, red=entity fallback, amber=static vertex fallback; state color is not illumination energy"
-            }
-            Self::ProbeField => {
-                "native markers at prepared lattice positions: green=valid air-labelled coefficient, red=invalid slot; grayscale background is actual baked response; markers depth-test against real scene"
-            }
-            Self::ProbeNeighborhood => {
-                "first movable object's bounds centre; cyan markers/links are accepted static+moving visibility contributors, brightness shows normalized weight; orange=rejected valid slot within support, red=invalid slot, yellow=query; grayscale background is actual baked response"
-            }
-            Self::EntityDirect => {
-                "selected local direct sources evaluated at the actual entity fragment, with finite taps, visibility and cosine; HDR/(1+HDR); static and legacy data unavailable"
-            }
-            Self::EntityIndirect => {
-                "entity residual probe response after selected local direct coefficients are subtracted before reconstruction; HDR/(1+HDR); static and legacy data unavailable"
-            }
+            Self::Clusters => "Potential light count per fragment, dark blue to yellow at 16.",
         }
     }
 }
 
-/// The exact insertion point is checked by tests; production WGSL is untouched.
-const SHADE_HOOK: &str = "    let normal = normals.material;";
+// Keep the actual coverage, tangent, emitter, and probe evaluations. Replace
+// only the result of the main camera, never the radiance fed back into a cube.
+const SHADE_HOOK: &str = "    if (editor_ceiling_hidden(in)) { discard; }";
 const DIAGNOSTIC_HOOK: &str = "
-    let visual_mode = u32(camera._padding);
-    if (visual_mode != 0u) {
-        var visual_result: Shaded;
-        visual_result.color = visual_diagnostic_color(in, base_linear, normal, visual_mode);
-        visual_result.alpha = alpha;
-        return visual_result;
+    let visual_mode = u32(max(0.0,camera.view_mode));
+    if visual_mode != 0u && (visual_mode < 17u || visual_mode > 19u) {
+        let base_color = base_linear * material.albedo_tint.rgb * in.color.rgb;
+        out.color = visual_diagnostic_color(in, base_color, normal, direct, indirect,
+            emission, fluorescence, focused, visual_mode);
     }";
 
 /// Adds a branch only in feature builds. Mode zero executes the original body.
@@ -244,22 +271,6 @@ const DIAGNOSTIC_HOOK: &str = "
 pub fn world_shader_source(production: &'static str) -> Cow<'static, str> {
     let replacement = format!("{SHADE_HOOK}{DIAGNOSTIC_HOOK}");
     let mut source = production.replacen(SHADE_HOOK, &replacement, 1);
-    let posed = super::posed_visibility::diagnostic_mode();
-    for (name, enabled) in [
-        ("DIRECT", !matches!(posed, "disabled" | "shader-disabled")),
-        (
-            "RESIDUAL",
-            !matches!(posed, "disabled" | "shader-disabled" | "direct-only"),
-        ),
-        ("FALLBACK", !posed.ends_with("cache-only")),
-    ] {
-        if !enabled {
-            source = source.replace(
-                &format!("const POSED_{name}_ENABLED:bool = true;"),
-                &format!("const POSED_{name}_ENABLED:bool = false;"),
-            );
-        }
-    }
     source.push_str(include_str!("diagnostics.wgsl"));
     Cow::Owned(source)
 }

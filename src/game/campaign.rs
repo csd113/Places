@@ -234,7 +234,7 @@ impl CampaignSession {
             .is_some_and(|owner| owner.same_owner(installation))
     }
 
-    fn pending_updates(&self, progress: &CampaignProgress) -> bool {
+    const fn pending_updates(&self, progress: &CampaignProgress) -> bool {
         progress.reset_pending()
             || progress.count() != self.saved_count
             || progress.generation() != self.saved_generation

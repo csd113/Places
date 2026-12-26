@@ -638,9 +638,7 @@ pub struct AssetEntry {
     pub grid_metres: Option<f32>,
     /// Linear RGB multiplier for a material or static prop colour preset.
     pub tint: Option<[f32; 3]>,
-    /// Emissive colour a material's surface reads with, if the catalog authors
-    /// one. Emission is additive on top of baked illumination and never lights
-    /// anything else; a material without it stays non-emissive.
+    /// Optional additive material emission in linear RGB.
     pub emissive: Option<[f32; 3]>,
     /// Scalar multiplier for [`Self::emissive`]; authored only together with it.
     pub emissive_intensity: Option<f32>,
@@ -2050,10 +2048,10 @@ impl AssetCatalog {
         id: &str,
         authored: &'a crate::engine::physics::PhysicsDef,
     ) -> std::borrow::Cow<'a, crate::engine::physics::PhysicsDef> {
-        self.placeable(id).map_or_else(
-            || std::borrow::Cow::Borrowed(authored),
-            |entry| entry.fitted_pickup_physics(authored),
-        )
+        self.placeable(id)
+            .map_or(std::borrow::Cow::Borrowed(authored), |entry| {
+                entry.fitted_pickup_physics(authored)
+            })
     }
 
     /// The entry with this logical id when it is a surface material.

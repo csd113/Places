@@ -25,41 +25,13 @@ fn caustic_volume(position: vec3<f32>, geometric_normal: vec3<f32>) -> u32 {
     return selected;
 }
 
-fn caustic_field(node: CausticNode, position: vec3<f32>) -> vec3<f32> {
-    if (node.links.w == 0u || any(node.grid.xyz < vec3<u32>(2u))) { return vec3<f32>(0.0); }
-    let dimensions = node.grid.xyz;
-    let coordinate = clamp((position - node.min.xyz) / max(node.max.xyz - node.min.xyz, vec3<f32>(1.0e-6)), vec3<f32>(0.0), vec3<f32>(1.0)) * vec3<f32>(dimensions - vec3<u32>(1u));
-    let lower = min(vec3<u32>(coordinate), dimensions - vec3<u32>(2u));
-    let fraction = coordinate - vec3<f32>(lower);
-    var sample = vec4<f32>(0.0);
-    for (var corner = 0u; corner < 8u; corner += 1u) {
-        let offset = vec3<u32>(corner & 1u, (corner >> 1u) & 1u, (corner >> 2u) & 1u);
-        let cells = dimensions - vec3<u32>(1u);
-        let cell = lower.x + cells.x * (lower.y + cells.y * lower.z);
-        let index = node.grid.w + cell * 8u + corner;
-        let weight = select(vec3<f32>(1.0) - fraction, fraction, offset != vec3<u32>(0u));
-        sample += caustic_samples[index] * weight.x * weight.y * weight.z;
-    }
-    // A shelf's sampled light cannot reach a receiver buried beneath its floor.
-    if (position.y < sample.w - 0.02) { return vec3<f32>(0.0); }
-    return sample.rgb;
-}
-
-// Numeric PNG imagery supplies the bands; source radiance supplies every RGB
+// The stored linear mask supplies the bands; source radiance supplies every RGB
 // channel. Mean subtraction redistributes only that source energy. Authored
 // tint multiplies it, so a red source cannot acquire blue from a blue tint.
-fn caustic_modulation(position: vec3<f32>, selected: u32, dx: vec2<f32>, dy: vec2<f32>, beam: vec3<f32>, receiver_light: vec4<f32>) -> vec3<f32> {
-    if (selected == 0u) { return vec3<f32>(0.0); }
+fn caustic_modulation(position: vec3<f32>, selected: u32, dx: vec2<f32>, dy: vec2<f32>, supported: vec3<f32>) -> vec3<f32> {
+    if selected == 0u { return vec3<f32>(0.0); }
     let node = caustics.nodes[selected - 1u];
-    var supported = receiver_light.rgb;
-    if (receiver_light.w <= 0.0) { supported = caustic_field(node, position); }
     let depth = node.min.w - position.y;
-    let source = dynamic_lights.flashlight.position_range.xyz;
-    if (source.y > node.min.w && any(beam > vec3<f32>(0.0))) {
-        let ray = source - position;
-        let entry = position.xz + ray.xz * (depth / max(ray.y, 1.0e-6));
-        if (caustic_contains(node, entry)) { supported += beam; }
-    }
     if (all(supported <= vec3<f32>(0.0)) || node.params.x <= 0.0) { return vec3<f32>(0.0); }
     let edge_box = min(position.xz - node.min.xz, node.max.xz - position.xz);
     var edge = min(edge_box.x, edge_box.y);

@@ -12,7 +12,7 @@
 //! baked into PropMeshBatch at load     deformed on each changed pose
 //! bind pose only                       pose follows LocomotionSnapshot
 //! one draw per model and cell          one draw per character per primitive
-//! part of the lightmap bake            spatial irradiance and direct lights
+//! fixed caster                         follows current posed geometry
 //! ```
 //!
 //! The bind pose remains in the neutral prop batch for resource budgets and
@@ -56,7 +56,6 @@ use std::sync::Arc;
 use glam::{Mat4, Quat, Vec3};
 
 use super::Vertex;
-use super::mesh::LIGHTMAP_NONE;
 use super::props::{prop_instance_matrix, transform_bounds};
 use super::{DynamicLight, DynamicLightSet};
 use crate::engine::entities::balloon::{BalloonPose, STRING_NODE_NAMES};
@@ -64,11 +63,7 @@ use crate::engine::entities::encounter::zombie_motion;
 use crate::engine::entity::GlowCue;
 use crate::engine::gltf::{AnimationInterpolation, PropAnimation, PropNode, PropSkin};
 use crate::engine::level::LevelSurfaces;
-use crate::engine::lighting::receiver_refresh::{
-    EntityCenterLightKey, EntityLightingRefreshContext, EntityLightingRefreshKey,
-    EntityLightingRefreshPlan,
-};
-use crate::engine::lighting::{LevelLighting, character_cavity::CharacterCavity};
+use crate::engine::lighting::character_cavity::CharacterCavity;
 use crate::engine::props::{LoadedPropAsset, PropAssets};
 use crate::engine::scene::{LocomotionSnapshot, LocomotionState, PlayerWave};
 use crate::engine::spatial::Aabb;
@@ -1328,6 +1323,8 @@ impl InfluenceBounds {
 
 pub struct Character {
     blood_identity: u64,
+    /// Stable source placement for lamps that follow this actor's root.
+    pub(in crate::engine::render) prop_index: Option<usize>,
     asset: Arc<LoadedPropAsset>,
     texture: Option<Arc<crate::engine::loader::RawImage>>,
     transform: Mat4,
@@ -1337,19 +1334,8 @@ pub struct Character {
     albedo: Vec<[f32; 4]>,
     albedo_revision: u64,
     albedo_tint: [f32; 3],
-    entity_lighting: super::light_transport::EntityLighting,
-    center_light_key: Option<EntityCenterLightKey>,
-    lighting_refresh_key: Option<EntityLightingRefreshKey>,
-    lighting_refresh_plan: EntityLightingRefreshPlan,
-    spatial_lighting: Option<Box<super::light_transport::EntitySpatialLighting>>,
-    spatial_key: Option<super::light_transport::EntitySpatialKey>,
-    lighting_surface_revision: u64,
-    static_rays: super::light_transport::EntityStaticRayCache,
-    lighting_local_centre: Vec3,
-    lighting_local_bounds: Aabb,
-    /// Immutable mesh envelope; posed/balloon lighting bounds can change independently.
+    /// Immutable model envelope for broad-phase scene queries.
     bind_bounds: Aabb,
-    contact_boxes: Vec<crate::engine::level::AnimatedDoorBox>,
     /// Applied latex tint; avoids repeating immutable albedo work each frame.
     balloon_color: Option<[f32; 3]>,
     world_bounds: Aabb,
@@ -1376,6 +1362,7 @@ pub struct Character {
     /// Suspended runtime props retain resources without drawing or lighting.
     runtime_visible: bool,
     shadow_only: bool,
+    occludes: bool,
     ragdoll: RagdollState,
     authored_transform: Mat4,
     pose_history: Vec<Mat4>,
@@ -1449,55 +1436,6 @@ impl Character {
         Some(self.transform.transform_point3(Vec3::from_array(local)))
     }
 
-    fn invalidate_changed_surface_support(&mut self) {
-        if self.lighting_surface_revision != self.animator.revision()
-            && self
-                .spatial_lighting
-                .as_ref()
-                .is_some_and(|sample| sample.uses_surface_support)
-        {
-            self.lighting_refresh_key = None;
-            self.spatial_key = None;
-            self.static_rays.invalidate_receiver_shape();
-        }
-    }
-
-    fn lighting_surface_supports(&self, lighting: &LevelLighting) -> Option<[[f32; 3]; 8]> {
-        super::light_transport::receiver_surface_supports(
-            lighting,
-            self.lighting_local_bounds,
-            self.transform(),
-            self.asset
-                .model
-                .vertices
-                .iter()
-                .enumerate()
-                .map(|(index, vertex)| {
-                    self.animator.skin_position(
-                        self.asset
-                            .model
-                            .joints
-                            .get(index)
-                            .copied()
-                            .unwrap_or([0; 4]),
-                        self.asset
-                            .model
-                            .weights
-                            .get(index)
-                            .copied()
-                            .unwrap_or([0.0; 4]),
-                        vertex.pos,
-                    )
-                }),
-        )
-    }
-
-    /// Original local receiver envelope for explicit full-recalculation checks.
-    #[cfg(feature = "visual-diagnostics")]
-    pub(in crate::engine::render) const fn lighting_bounds(&self) -> Aabb {
-        self.lighting_local_bounds
-    }
-
     /// The shared decoded model.
     #[must_use]
     pub const fn asset(&self) -> &Arc<LoadedPropAsset> {
@@ -1530,10 +1468,20 @@ impl Character {
         self.runtime_visible && self.opacity > 0.0 && !self.shadow_only
     }
 
+    pub(in crate::engine::render) const fn occludes(&self) -> bool {
+        self.occludes
+    }
+
+    /// Shadow-only actors are revealed exclusively by a handheld beam.
+    #[must_use]
+    pub const fn casts_world_shadow(&self) -> bool {
+        self.is_visible() && self.occludes
+    }
+
     /// Live presence for the real flashlight depth/visibility pass.
     #[must_use]
     pub const fn casts_flashlight_shadow(&self) -> bool {
-        self.runtime_visible && self.opacity > 0.0
+        self.runtime_visible && self.opacity > 0.0 && (self.occludes || self.shadow_only)
     }
 
     /// Authored colour suppression, independent of suspension and fade.
@@ -1561,52 +1509,6 @@ impl Character {
         self.transform
     }
 
-    /// The ordinary skinned body needs a contact aligned to the submitted pose.
-    /// Balloons and mechanisms have their own contact geometry.
-    pub(crate) fn uses_posed_contact(&self) -> bool {
-        self.asset.model.skin.is_some()
-            && self.animator.balloon_rig.is_none()
-            && self.contact_boxes.is_empty()
-    }
-
-    fn contact_bounds(&self, posed_bounds: Aabb) -> Aabb {
-        if !self.is_visible() {
-            return Aabb::EMPTY;
-        }
-        if self.balloon_color.is_some() {
-            return transform_bounds(&self.lighting_local_bounds, &self.transform);
-        }
-        if self.uses_posed_contact() {
-            return posed_bounds;
-        }
-        transform_bounds(&self.bind_bounds, &self.transform)
-    }
-
-    /// Independent posed solids for compound mechanisms. A frame's aperture
-    /// never becomes one broad fake grounding subject; overhead stock fades
-    /// through the ordinary floor-support query, not a special shadow bake.
-    pub fn contact_subject_bounds(&self, posed_bounds: Aabb) -> impl Iterator<Item = Aabb> + '_ {
-        std::iter::once(self.contact_bounds(posed_bounds))
-            .filter(|_| self.contact_boxes.is_empty())
-            .chain(
-                self.contact_boxes
-                    .iter()
-                    .filter(|shape| shape.grounding && self.is_visible())
-                    .filter_map(|shape| {
-                        let matrix = self
-                            .transform
-                            .mul_mat4(&self.animator.node_global(&shape.node)?);
-                        let [x, y, z] = shape.center;
-                        let [hx, hy, hz] = shape.size.map(|value| value * 0.5);
-                        let bounds = Aabb {
-                            min: [x - hx, y - hy, z - hz],
-                            max: [x + hx, y + hy, z + hz],
-                        };
-                        Some(transform_bounds(&bounds, &matrix))
-                    }),
-            )
-    }
-
     /// The placed-instance id this character is keyed by, if any.
     #[must_use]
     pub fn instance_id(&self) -> Option<&str> {
@@ -1617,22 +1519,15 @@ impl Character {
     /// This deliberate gameplay query is independent of padded culling bounds.
     #[must_use]
     pub fn posed_bounds(&self) -> Aabb {
-        self.posed_bounds_pair().1
+        self.bounds_for_skin(self.animator.draw_deltas())
     }
 
     /// Crowbar targeting uses the same locomotion pose during a smack or flinch.
     pub(in crate::engine::render) fn strike_bounds(&self) -> Aabb {
-        self.bounds_for_skin(&self.animator.deltas).1
+        self.bounds_for_skin(&self.animator.deltas)
     }
 
-    /// Collect both spaces in the existing skin walk so spatial light anchors
-    /// follow compressed articulated poses instead of an upright bind box.
-    fn posed_bounds_pair(&self) -> (Aabb, Aabb) {
-        self.bounds_for_skin(self.animator.draw_deltas())
-    }
-
-    fn bounds_for_skin(&self, deltas: &[Mat4]) -> (Aabb, Aabb) {
-        let mut local_bounds = Aabb::EMPTY;
+    fn bounds_for_skin(&self, deltas: &[Mat4]) -> Aabb {
         let mut bounds = Aabb::EMPTY;
         for (index, vertex) in self.asset.model.vertices.iter().enumerate() {
             let joints = self
@@ -1651,14 +1546,13 @@ impl Character {
                 .unwrap_or([0.0; 4]);
             let local =
                 CharacterAnimator::skin_position_with_deltas(deltas, joints, weights, vertex.pos);
-            local_bounds.expand(local);
             bounds.expand(
                 self.transform
                     .transform_point3(Vec3::from_array(local))
                     .to_array(),
             );
         }
-        (local_bounds, bounds)
+        bounds
     }
 
     /// The pose evaluator.
@@ -1739,11 +1633,6 @@ impl Character {
             return false;
         };
         let bounds = pose.body_bounds(rig.body_bounds);
-        if self.lighting_local_bounds != bounds {
-            self.lighting_local_bounds = bounds;
-            self.spatial_key = None;
-        }
-        self.lighting_local_centre = pose.body_centre(rig.body_bounds);
         let envelope = bounds
             .expanded([
                 pose.anchor.x - 0.04,
@@ -1810,26 +1699,6 @@ impl Character {
     #[must_use]
     pub const fn albedo_revision(&self) -> u64 {
         self.albedo_revision
-    }
-
-    /// Stable world-space lighting anchor: transformed bind-pose bounds centre.
-    #[must_use]
-    pub fn lighting_sample_position(&self) -> [f32; 3] {
-        self.transform
-            .transform_point3(self.lighting_local_centre)
-            .to_array()
-    }
-
-    /// Current environmental light, refreshed independently of animation.
-    #[must_use]
-    pub const fn entity_lighting(&self) -> super::light_transport::EntityLighting {
-        self.entity_lighting
-    }
-
-    /// Current spatial light samples, including articulated pose bounds.
-    #[must_use]
-    pub fn spatial_lighting(&self) -> Option<&super::light_transport::EntitySpatialLighting> {
-        self.spatial_lighting.as_deref()
     }
 
     /// Padded bind-pose envelope for scene queries and grounding.
@@ -2073,10 +1942,6 @@ impl CharacterScene {
         character.pose_history.clear();
         character.pose_delta = 0.0;
         character.world_bounds = character_bounds(character.bind_bounds, &character.transform);
-        character.lighting_local_bounds = character.bind_bounds;
-        character.lighting_local_centre =
-            Vec3::from_array(character.lighting_local_bounds.centre());
-        character.spatial_key = None;
         true
     }
 
@@ -2099,11 +1964,6 @@ impl CharacterScene {
                 };
                 let bounds = influences.posed(&character.animator, character.transform);
                 character.world_bounds = bounds;
-                character.lighting_local_bounds =
-                    transform_bounds(&bounds, &character.transform.inverse());
-                character.lighting_local_centre =
-                    Vec3::from_array(character.lighting_local_bounds.centre());
-                character.spatial_key = None;
             }
         }
     }
@@ -2175,18 +2035,12 @@ impl CharacterScene {
         &self.claimed_models
     }
 
-    /// Keeps live pose/cue playback across a graphics-only rebuild while
-    /// retaining the newly prepared environmental lighting. Identity is per
+    /// Keeps live pose and cue playback across graphics rebuilds. Identity is per
     /// placement; a changed model keeps its new animator instead of applying
     /// incompatible rig state from the previous asset.
     pub fn inherit_playback_from(&mut self, previous: &mut Self) {
-        // Runtime actors have no authored placement to re-create. Retain them
-        // across a graphics rebuild and re-sample the newly installed field.
+        // Runtime actors have no authored placement to recreate.
         self.runtime = std::mem::take(&mut previous.runtime);
-        for character in &mut self.runtime {
-            character.center_light_key = None;
-            character.lighting_refresh_key = None;
-        }
         self.runtime_generation = previous.runtime_generation;
         for character in &mut self.characters {
             let Some(id) = character.instance_id.as_deref() else {
@@ -2202,10 +2056,6 @@ impl CharacterScene {
             character.transform = old.transform;
             character.world_bounds = old.world_bounds;
             std::mem::swap(&mut character.ragdoll, &mut old.ragdoll);
-            if character.ragdoll.is_physical() {
-                character.lighting_local_bounds = old.lighting_local_bounds;
-                character.lighting_local_centre = old.lighting_local_centre;
-            }
             character.authored_transform = old.authored_transform;
             std::mem::swap(&mut character.pose_history, &mut old.pose_history);
             character.pose_delta = old.pose_delta;
@@ -2218,8 +2068,7 @@ impl CharacterScene {
     /// Claims every placed prop whose resolved model carries a skin.
     ///
     /// Placement uses the same transform as the static path, so a character
-    /// stands exactly where its prop entry says. Lighting uses the transformed
-    /// bind-pose bounds centre and refreshes after live transforms advance.
+    /// stands exactly where its prop entry says.
     /// A model whose asset fails to resolve is left to the
     /// static path's placeholder handling.
     #[must_use]
@@ -2227,19 +2076,6 @@ impl CharacterScene {
         level: &crate::engine::level::LevelDef,
         catalog: &crate::engine::loader::PropCatalog,
         assets: &mut PropAssets,
-        lighting: &LevelLighting,
-    ) -> Self {
-        Self::spawn_characters_with_field(level, catalog, assets, lighting, None)
-    }
-
-    /// [`Self::spawn_characters`] lighting each character from the prepared
-    /// irradiance field when one is available.
-    pub fn spawn_characters_with_field(
-        level: &crate::engine::level::LevelDef,
-        catalog: &crate::engine::loader::PropCatalog,
-        assets: &mut PropAssets,
-        lighting: &LevelLighting,
-        irradiance: Option<&crate::engine::lighting::probes::ProbeField>,
     ) -> Self {
         let surfaces = LevelSurfaces::new(level);
         let instance_ids = level.prop_instance_ids();
@@ -2267,8 +2103,6 @@ impl CharacterScene {
                     }
                 }
             });
-            let entity_lighting = sample_character_light(&asset, &transform, lighting, irradiance);
-            let lighting_local_centre = model_lighting_centre(&asset);
             let bind_bounds = asset_bounds(&asset);
             let world_bounds = character_bounds(bind_bounds, &transform);
             let instance_id = instance_ids
@@ -2276,8 +2110,8 @@ impl CharacterScene {
                 .map(|id| id.trim())
                 .filter(|id| !id.is_empty())
                 .map(str::to_string);
-            let lighting_local_bounds = bind_bounds;
             characters.push(Character {
+                prop_index: Some(prop_index),
                 blood_identity: next_blood_identity(),
                 ragdoll: RagdollState::for_asset(&asset),
                 asset,
@@ -2287,21 +2121,7 @@ impl CharacterScene {
                 albedo,
                 albedo_revision: 0,
                 albedo_tint: tint,
-                entity_lighting,
-                center_light_key: None,
-                lighting_refresh_key: None,
-                lighting_refresh_plan: EntityLightingRefreshPlan::default(),
-                spatial_lighting: None,
-                spatial_key: None,
-                lighting_surface_revision: 0,
-                static_rays: super::light_transport::EntityStaticRayCache::default(),
-                lighting_local_centre,
-                lighting_local_bounds,
                 bind_bounds,
-                contact_boxes: prop
-                    .animated_door
-                    .as_ref()
-                    .map_or_else(Vec::new, |door| door.boxes.clone()),
                 balloon_color: None,
 
                 authored_transform: transform,
@@ -2324,6 +2144,7 @@ impl CharacterScene {
                 runtime_glow: None,
                 runtime_visible: true,
                 shadow_only: prop.shadow_only,
+                occludes: prop.occludes,
             });
         }
         let claimed_models = plan.models;
@@ -2342,9 +2163,7 @@ impl CharacterScene {
     /// Resolves the model through `catalog`/`assets` exactly like
     /// [`Self::spawn_characters_with_field`], accepting either a catalogue
     /// registry id or a raw model path, and requires an animatable model
-    /// (`PropsModel::is_animatable` plus [`CharacterAnimator::new`]). The
-    /// initial environment is sampled from `lighting`/`irradiance` at its
-    /// bounds centre, exactly like a placed character's. Refuses when
+    /// (`PropsModel::is_animatable` plus [`CharacterAnimator::new`]). Refuses when
     /// the model cannot resolve, is not animatable, the position or scale are
     /// not finite/positive, or the placed + runtime character budget
     /// ([`MAX_CHARACTERS`]) is full. A live runtime character with the same
@@ -2356,15 +2175,13 @@ impl CharacterScene {
     /// scene untouched.
     #[expect(
         clippy::too_many_arguments,
-        reason = "one frozen spawn seam: model, placement and lighting inputs"
-    )] // one frozen spawn seam: model, placement and lighting inputs
+        reason = "one spawn operation resolves and places a model against the installed scene"
+    )]
     pub fn spawn_runtime_character(
         &mut self,
         level: &crate::engine::level::LevelDef,
         catalog: &crate::engine::loader::PropCatalog,
         assets: &mut PropAssets,
-        lighting: &LevelLighting,
-        irradiance: Option<&crate::engine::lighting::probes::ProbeField>,
         instance_id: &str,
         model: &str,
         position: Vec3,
@@ -2421,11 +2238,10 @@ impl CharacterScene {
             .unwrap_or(0.0);
         let transform = runtime_instance_matrix(position, base_y, yaw_degrees, scale);
         let tint = catalog.tint(model).unwrap_or([1.0; 3]);
-        let entity_lighting = sample_character_light(&asset, &transform, lighting, irradiance);
-        let lighting_local_centre = model_lighting_centre(&asset);
         let bind_bounds = asset_bounds(&asset);
         let world_bounds = character_bounds(bind_bounds, &transform);
         let character = Character {
+            prop_index: None,
             blood_identity: next_blood_identity(),
             albedo: tinted_albedo(&asset, tint, self.real_self_shadows),
             ragdoll: RagdollState::for_asset(&asset),
@@ -2435,18 +2251,7 @@ impl CharacterScene {
             animator,
             albedo_revision: 0,
             albedo_tint: tint,
-            entity_lighting,
-            center_light_key: None,
-            lighting_refresh_key: None,
-            lighting_refresh_plan: EntityLightingRefreshPlan::default(),
-            spatial_lighting: None,
-            spatial_key: None,
-            lighting_surface_revision: 0,
-            static_rays: super::light_transport::EntityStaticRayCache::default(),
-            lighting_local_centre,
-            lighting_local_bounds: bind_bounds,
             bind_bounds,
-            contact_boxes: Vec::new(),
             balloon_color: None,
 
             authored_transform: transform,
@@ -2464,6 +2269,7 @@ impl CharacterScene {
             runtime_glow: None,
             runtime_visible: true,
             shadow_only: false,
+            occludes: true,
         };
         match replaced {
             Some(index) => {
@@ -2516,6 +2322,8 @@ impl CharacterScene {
             return true;
         }
         actor.texture = texture;
+        // A replacement sheet can change MASK and BLEND coverage without a pose change.
+        actor.albedo_revision = actor.albedo_revision.wrapping_add(1);
         self.runtime_generation = self.runtime_generation.wrapping_add(1);
         true
     }
@@ -2745,178 +2553,6 @@ impl CharacterScene {
         CharacterUpdate { moved, finished }
     }
 
-    /// Retains exact immutable visibility answers across energy-only switches.
-    pub fn retain_static_visibility_on_source_change(&mut self, previous: u64, revision: u64) {
-        for character in self.characters.iter_mut().chain(self.runtime.iter_mut()) {
-            character
-                .static_rays
-                .advance_source_revision(previous, revision);
-        }
-    }
-
-    /// Refreshes all environmental samples after entity transforms advance.
-    pub fn refresh_lighting(
-        &mut self,
-        lighting: &LevelLighting,
-        irradiance: Option<&crate::engine::lighting::probes::ProbeField>,
-    ) {
-        self.refresh_lighting_with_scene(lighting, irradiance, None);
-    }
-
-    /// Use the same immutable triangle/alpha resource as rigid objects.
-    pub fn refresh_lighting_with_scene(
-        &mut self,
-        lighting: &LevelLighting,
-        irradiance: Option<&crate::engine::lighting::probes::ProbeField>,
-        scene: Option<&crate::engine::lighting::transport::TransportScene>,
-    ) {
-        self.refresh_lighting_with_visibility(lighting, irradiance, scene, None);
-    }
-
-    /// Rigid movable occluders use their current transforms; the animated
-    /// subject itself continues to use spatial bind-bounds lighting anchors.
-    pub fn refresh_lighting_with_visibility(
-        &mut self,
-        lighting: &LevelLighting,
-        irradiance: Option<&crate::engine::lighting::probes::ProbeField>,
-        scene: Option<&crate::engine::lighting::transport::TransportScene>,
-        visibility: Option<&super::dynamic_visibility::DynamicVisibility>,
-    ) {
-        self.refresh_lighting_with_revision(lighting, irradiance, scene, visibility, None);
-    }
-
-    /// Reuses center probes against a caller-owned lighting revision. Increment
-    /// it whenever authored lighting or field contents change, including
-    /// switches and in-place edits. Spatial samples still follow every movable
-    /// visibility revision and every exact placement transform.
-    pub fn refresh_lighting_with_visibility_and_revision(
-        &mut self,
-        lighting: &LevelLighting,
-        irradiance: Option<&crate::engine::lighting::probes::ProbeField>,
-        scene: Option<&crate::engine::lighting::transport::TransportScene>,
-        visibility: Option<&super::dynamic_visibility::DynamicVisibility>,
-        lighting_revision: u64,
-    ) {
-        self.refresh_lighting_with_revision(
-            lighting,
-            irradiance,
-            scene,
-            visibility,
-            Some(lighting_revision),
-        );
-    }
-
-    fn refresh_lighting_with_revision(
-        &mut self,
-        lighting: &LevelLighting,
-        irradiance: Option<&crate::engine::lighting::probes::ProbeField>,
-        scene: Option<&crate::engine::lighting::transport::TransportScene>,
-        visibility: Option<&super::dynamic_visibility::DynamicVisibility>,
-        lighting_revision: Option<u64>,
-    ) {
-        const PARALLEL_LIGHTING_MIN_RECEIVERS: usize = 8;
-        let spatial = super::light_transport::EntitySpatialLightingContext::new(
-            lighting,
-            irradiance,
-            scene,
-            visibility.map(super::dynamic_visibility::DynamicVisibility::as_entity_occluders),
-        );
-        let refresh_context = EntityLightingRefreshContext::new(
-            lighting,
-            irradiance,
-            scene,
-            visibility.map(super::dynamic_visibility::DynamicVisibility::as_entity_occluders),
-            lighting_revision,
-        );
-        let refresh = |character: &mut Character| {
-            let plan = std::mem::take(&mut character.lighting_refresh_plan);
-            if !plan.needed() {
-                return;
-            }
-            #[cfg(feature = "visual-diagnostics")]
-            let refresh_started = std::time::Instant::now();
-            if plan.center {
-                character.entity_lighting = super::light_transport::entity_lighting(
-                    lighting,
-                    irradiance,
-                    character.lighting_sample_position(),
-                );
-                character.center_light_key = character
-                    .lighting_refresh_key
-                    .map(EntityLightingRefreshKey::center_key);
-            }
-            if plan.spatial {
-                let transform = character.transform();
-                let spatial_key = spatial.key(transform, None);
-                if spatial_key.is_none() || character.lighting_local_bounds.is_empty() {
-                    character.spatial_key = None;
-                    character.spatial_lighting = None;
-                    character.static_rays.invalidate_receiver_shape();
-                } else if character.spatial_key != spatial_key
-                    || character.lighting_refresh_key.is_some()
-                {
-                    let supports = character.lighting_surface_supports(lighting);
-                    character.spatial_lighting = spatial.sample(
-                        character.lighting_local_bounds,
-                        transform,
-                        None,
-                        spatial_key,
-                        lighting_revision.map(|revision| (&mut character.static_rays, revision)),
-                        super::light_transport::EntitySamplingOptions {
-                            allow_unmapped: false,
-                            supports,
-                            anchor_bounds: None,
-                        },
-                    );
-                    character.spatial_key = spatial_key;
-                    character.lighting_surface_revision = character.animator.revision();
-                }
-            }
-            #[cfg(feature = "visual-diagnostics")]
-            character.static_rays.record_refresh(refresh_started);
-        };
-        // Each receiver owns its output; field/transport/visibility are shared
-        // immutable snapshots. Join before the backend observes these samples.
-        for receivers in [&mut self.characters, &mut self.runtime] {
-            let mut dirty_count = 0usize;
-            for character in &mut *receivers {
-                character.lighting_refresh_plan = EntityLightingRefreshPlan::default();
-                // A fully faded actor has no receiving-light consumer. Keep all
-                // dependency keys stale until fade-in; animation and sockets advance.
-                if !character.runtime_visible || character.opacity <= 0.0 {
-                    continue;
-                }
-                character.invalidate_changed_surface_support();
-                let key = refresh_context.key(
-                    character.transform(),
-                    character.lighting_local_bounds,
-                    character.lighting_sample_position(),
-                    None,
-                    character.lighting_refresh_key,
-                    Some(&character.static_rays),
-                );
-                character.lighting_refresh_plan = EntityLightingRefreshPlan::new(
-                    key,
-                    character.lighting_refresh_key,
-                    character.center_light_key,
-                );
-                character.lighting_refresh_key = key;
-                if character.lighting_refresh_plan.needed() {
-                    dirty_count = dirty_count.saturating_add(1);
-                }
-            }
-            if dirty_count == 0 {
-                continue;
-            }
-            let min_receivers = if dirty_count >= PARALLEL_LIGHTING_MIN_RECEIVERS {
-                PARALLEL_LIGHTING_MIN_RECEIVERS
-            } else {
-                usize::MAX
-            };
-            crate::engine::runtime_work::for_each_mut(receivers, min_receivers, refresh);
-        }
-    }
-
     /// Applies a character's attached light from the same handoff as its pose.
     ///
     /// One light per character whose frame carries a glow and whose effective
@@ -2965,15 +2601,14 @@ impl CharacterScene {
             return;
         }
         if !lights.insert(light) {
-            // The bounded set refused the value (a malformed cue or a full
-            // budget): never keep a stale light for the refused key.
+            // A malformed cue must not leave the previous light active.
             let _removed_value_3 = lights.remove(&key);
         }
     }
 
     /// The attached lights this frame's glow cues produced.
     ///
-    /// Rebuilt by the last [`Self::update`]; the backend uploads it verbatim.
+    /// The lighting subsystem resolves these alongside the authored sources.
     #[must_use]
     pub const fn dynamic_lights(&self) -> &DynamicLightSet {
         &self.dynamic_lights
@@ -3034,12 +2669,6 @@ impl CharacterScene {
                 serde_json::json!({"id":instance_id, "cue":cue, "revision":animator.revision,"pose_sockets":sockets,"native_pose_globals":(std::env::var_os("PLACES_BENCH").is_some() && std::env::var_os("PLACES_TALL_GUEST_DUMP_POSE").is_some()).then(||animator.named_globals().into_iter().map(|(name,matrix)|(name,character.transform.mul_mat4(&matrix))).collect::<Vec<_>>()),
                     "posed_bounds":{"min":posed.min,"max":posed.max},
                     "ragdoll_owned":character.ragdoll.is_physical(),
-                    "lighting": {"ray_cache":character.static_rays.diagnostic_snapshot(),
-                        "bounds_min":character.lighting_local_bounds.min,
-                        "bounds_max":character.lighting_local_bounds.max,
-                        "hdr":character.entity_lighting.display,
-                        "spatial":character.spatial_lighting.as_ref().map(|sample| serde_json::json!({
-                            "anchors":sample.anchors,"support_positions":sample.support_positions,"direct":sample.direct}))},
                     "mesh_visible":character.is_visible(), "shadow_only":character.shadow_only(),
                     "flashlight_caster":character.casts_flashlight_shadow(), "opacity":character.opacity(),
                     "automatic_clip":animator.clips.as_ref().and_then(|player| name_of(player.active)),
@@ -3215,9 +2844,6 @@ impl CharacterScene {
         character.shadow_only = previous.original_shadow_only;
         character.animator.restore_bind_pose();
         character.world_bounds = character_bounds(character.bind_bounds, &character.transform);
-        character.lighting_local_bounds = character.bind_bounds;
-        character.lighting_local_centre = Vec3::from_array(character.bind_bounds.centre());
-        character.spatial_key = None;
     }
 
     fn advance_frame_pose(
@@ -3280,13 +2906,7 @@ impl CharacterScene {
                     }
                 ))
         {
-            let (local_bounds, world_bounds) = character.posed_bounds_pair();
-            character.world_bounds = world_bounds;
-            if character.lighting_local_bounds != local_bounds {
-                character.lighting_local_bounds = local_bounds;
-                character.lighting_local_centre = Vec3::from_array(local_bounds.centre());
-                character.spatial_key = None;
-            }
+            character.world_bounds = character.posed_bounds();
         }
         changed
     }
@@ -3409,32 +3029,6 @@ fn runtime_instance_matrix(position: Vec3, base_y: f32, yaw_degrees: f32, scale:
     Mat4::from_translation(translation)
         .mul_mat4(&Mat4::from_rotation_y(yaw_degrees.to_radians()))
         .mul_mat4(&Mat4::from_scale(Vec3::splat(scale)))
-}
-
-/// Uses the same transformed bind-pose bounds centre as dynamic props.
-/// Animation does not move the anchor within the body, avoiding pose flicker.
-fn sample_character_light(
-    asset: &LoadedPropAsset,
-    transform: &Mat4,
-    lighting: &LevelLighting,
-    irradiance: Option<&crate::engine::lighting::probes::ProbeField>,
-) -> super::light_transport::EntityLighting {
-    let local = model_lighting_centre(asset);
-    super::light_transport::entity_lighting(
-        lighting,
-        irradiance,
-        transform.transform_point3(local).to_array(),
-    )
-}
-
-fn model_lighting_centre(asset: &LoadedPropAsset) -> Vec3 {
-    asset.model.bounds().map_or(Vec3::ZERO, |(min, max)| {
-        Vec3::new(
-            f32::midpoint(min[0], max[0]),
-            f32::midpoint(min[1], max[1]),
-            f32::midpoint(min[2], max[2]),
-        )
-    })
 }
 
 fn asset_bounds(asset: &LoadedPropAsset) -> Aabb {
@@ -5771,21 +5365,11 @@ fn swim_angles(pose: &NodePose, phase: f32, scale: f32) -> (f32, f32) {
     }
 }
 
-/// The neutral vertex a posed character vertex uploads as.
-///
-/// Colour contains only material albedo. The environment uniform supplies
-/// current lighting; no static lightmap channel is used.
+/// Upload a posed vertex with its original tint and coverage.
+/// The material shader evaluates the lighting at the current pose.
 #[must_use]
 pub const fn character_vertex(albedo: [f32; 4], uv: [f32; 2], position: [f32; 3]) -> Vertex {
-    Vertex {
-        pos: position,
-        color: albedo,
-        caustics_albedo: [albedo[0], albedo[1], albedo[2]],
-        uv,
-        lightmap: [0; 2],
-        lightmap_page: LIGHTMAP_NONE,
-        ..Vertex::UNLIT
-    }
+    Vertex::new(position, albedo, uv)
 }
 
 #[cfg(test)]

@@ -295,10 +295,8 @@ pub struct PropAnimation {
 /// A vertex outside the mesh that declared the target keeps a zero delta, so
 /// one target applies to the whole model's vertex list. Positions are already
 /// in model space (mesh-local deltas passed through the node transform or the
-/// rest skinning), so the runtime adds them to a baked vertex without another
-/// transform. Normals and tangents are retained for completeness; the
-/// vertex-lit character path bakes light into the albedo and does not consume
-/// them.
+/// rest skinning), so runtime morphing adds them directly to the bind pose.
+/// Normal and tangent deltas are stored separately from the position offsets.
 #[derive(Clone, Debug, Default)]
 pub struct PropMorphTarget {
     /// Per-vertex position deltas.
@@ -312,8 +310,8 @@ pub struct PropMorphTarget {
 /// A decoded, ready-to-render prop model.
 #[derive(Clone, Debug, Default)]
 pub struct PropModel {
-    /// Model-space vertices with baked per-face shading and material colour in
-    /// `color`. A skinned primitive's positions are the bind-pose skinned
+    /// Model-space vertices with material colour in `color`. A skinned
+    /// primitive's positions are the bind-pose skinned
     /// positions (`meshNodeInverseGlobal * jointGlobal(rest) * inverseBind *
     /// p`), so the static prop path draws the same rest pose the character
     /// path starts from.

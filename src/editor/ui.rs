@@ -6,7 +6,7 @@ use crate::engine::render::Vertex;
 use super::App;
 use super::document::{ObjectId, ObjectKind};
 
-mod bake_progress;
+mod build_progress;
 pub(super) mod components;
 pub(super) mod dock;
 pub(super) mod gameplay;
@@ -92,7 +92,6 @@ pub(super) enum Action {
     ExportBuildLog,
     OperationDetails,
     OperationPage(bool),
-    OperationFocus(usize),
     OperationDismiss,
     Scripts,
     Behavior(super::behavior::Command),
@@ -169,6 +168,7 @@ pub(super) enum Action {
     GameSetting(super::document::GameplaySetting),
     RemoveTriggerStep(usize),
     EnvironmentPreview,
+    PreviewQuality,
     MountSurface,
     ToggleFeltlingElf,
     ToggleLightMount,
@@ -183,10 +183,9 @@ pub(super) enum Action {
     Save,
     Undo,
     Redo,
-    BakeStatus,
-    BakeLevel(usize),
-    BakeCancel,
-    ToggleGpuLightingBakes,
+    CheckSavedLevels,
+    BuildLevel(usize),
+    CancelLevelCheck,
     Build,
     Play,
     PlayOptions,
@@ -501,10 +500,7 @@ fn rounded_rect(
 }
 
 pub(super) fn feedback_height(app: &App) -> Option<f32> {
-    app.compile
-        .as_ref()
-        .map(bake_progress::height)
-        .or_else(|| app.viewport.local_progress().map(|_| 30.0))
+    app.compile.as_ref().map(build_progress::height)
 }
 
 pub(super) fn build(app: &App) -> (Vec<Vertex>, Vec<Hit>) {
@@ -526,8 +522,7 @@ pub(super) fn build(app: &App) -> (Vec<Vertex>, Vec<Hit>) {
         popup.draw(app, &mut v, &mut hits);
     }
     let overlay = (v.len(), hits.len());
-    super::lighting::feedback(app, &mut v, &mut hits);
-    bake_progress::draw(app, &mut v, &mut hits);
+    build_progress::draw(app, &mut v, &mut hits);
     dock::anchor_bottom(
         app,
         v.get_mut(overlay.0..).unwrap_or_default(),

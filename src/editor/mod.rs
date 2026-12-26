@@ -5,9 +5,9 @@ mod actions;
 mod asset_actions;
 mod audio_preview;
 mod authoring;
-mod bakes;
 mod behavior;
 mod browser;
+mod build_status;
 mod cinematics;
 mod component_actions;
 mod construction;
@@ -131,8 +131,7 @@ struct App {
     object_scroll: usize,
     object_query: String,
     browser: browser::Browser,
-    bakes: bakes::Planner,
-    bake_preferences: bakes::Preferences,
+    build_status: build_status::Planner,
     sound_cues: Vec<String>,
     preview_audio: crate::engine::audio::AudioSystem,
     audio_capture: Option<crate::game::audio::Capture>,
@@ -179,8 +178,7 @@ impl App {
         self.play_floor_pick = false;
         self.escalator = None;
         self.lighting = lighting::Draft::default();
-        self.bakes.invalidate();
-        self.bakes.last_members.clear();
+        self.build_status.invalidate();
         self.preview_audio.clear_world();
         self.sound_preview_until = None;
         self.invalidate_navigation();
@@ -243,7 +241,7 @@ impl App {
         self.lighting.painting = false;
         self.viewport.set_focus(self.focus.clone());
         self.invalidate_navigation();
-        self.bakes.invalidate();
+        self.build_status.invalidate();
         self.cancel_safety();
         self.safety_choices.clear();
         self.safety_preview = None;
@@ -427,24 +425,12 @@ impl App {
         let workspace = (!self.runtime_active() && !self.runtime_preparing())
             .then(|| self.viewport.layout().viewport());
         let grid_floor = (workspace.is_some() && self.view.grid).then(|| self.placement_floor());
-        let activity = self
-            .compile
-            .as_ref()
-            .and_then(process::CompileJob::activity)
-            .zip(self.document.as_ref())
-            .filter(|(live, doc)| doc.matches_bake(&live.level, &live.hash))
-            .map(|(live, doc)| viewport::BakeOverlay {
-                live,
-                level: doc.level(),
-                focus: &self.focus,
-            });
         let presented = self.viewport.draw(
             window,
             &mut vertices,
             &mut self.preview_audio,
             workspace,
             grid_floor,
-            activity,
         );
         if let Some(capture) = &mut self.audio_capture {
             capture.drain(&mut self.preview_audio);
@@ -458,7 +444,7 @@ impl App {
         }
         self.poll_jobs();
         self.poll_runtime();
-        self.bakes.poll();
+        self.build_status.poll();
         self.poll_safety();
         self.poll_navigation();
     }
@@ -627,8 +613,7 @@ fn create_app(
         tools,
         catalog,
         browser,
-        bakes: bakes::Planner::default(),
-        bake_preferences: bakes::Preferences::load(),
+        build_status: build_status::Planner::default(),
         compile: None,
         mode_presets: Vec::new(),
         play_floor_pick: false,

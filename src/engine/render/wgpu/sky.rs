@@ -1,17 +1,9 @@
 //! The level's optional night-sky background.
 //!
-//! A level that declares a `sky` gets one fullscreen background draw at the
-//! start of the scene body, before any world geometry. The sheet is an
-//! equirectangular 2:1 PNG (`assets/environments/outdoor/textures/sky/...`)
-//! sampled by view direction, repeating in U and clamping at the poles, so a
-//! level can look at its own stars in any direction with one texture.
+//! An equirectangular sheet wraps at the horizon and clamps at the poles.
+//! Render the background before scene geometry. Diffuse rays use the sky's
+//! separately authored ambient energy when they escape the scene.
 //!
-//! Contract points, in one place:
-//!
-//! * **Background, not a light.** Nothing here reaches the baked lighting; the
-//!   world body draws over this pass with depth testing on, so a solid ceiling
-//!   always covers the sky indoors. The one opt-in environment term is
-//!   `sky.ambient`, which belongs to the lighting solve, not to this module.
 //! * **Colour.** The authored sRGB sheet uses the texture cache's colour
 //!   semantic: fitting and mips average linear light; sampling decodes once.
 //! * **Depth.** The sky pipeline tests depth with `Always` and writes nothing,
@@ -135,6 +127,7 @@ impl SkyUniform {
 /// changed, exactly like [`super::world::WorldPipeline`].
 pub struct SkyPipeline {
     scene: wgpu::RenderPipeline,
+    capture: wgpu::RenderPipeline,
     surface: wgpu::RenderPipeline,
     camera_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
@@ -183,7 +176,20 @@ impl SkyPipeline {
             ],
             immediate_size: 0,
         });
-        let build = |format: wgpu::TextureFormat, entry: &'static str| {
+        let build = |format: wgpu::TextureFormat, entry: &'static str, receivers: bool| {
+            let color = Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            });
+            let targets: &[Option<wgpu::ColorTargetState>] = if receivers {
+                &[
+                    color,
+                    Some(super::screen::target(wgpu::ColorWrites::empty())),
+                ]
+            } else {
+                &[color]
+            };
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("places-wgpu-sky"),
                 layout: Some(&pipeline_layout),
@@ -222,11 +228,7 @@ impl SkyPipeline {
                         constants: &super::surface::color_target_constants(format),
                         ..Default::default()
                     },
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
+                    targets,
                 }),
                 multiview_mask: None,
                 cache: None,
@@ -237,8 +239,24 @@ impl SkyPipeline {
         } else {
             SKY_FRAGMENT_ENTRY_RAW
         };
-        let surface = build(surface_format, surface_entry);
-        let scene = build(scene_format, SKY_FRAGMENT_ENTRY_RAW);
+        let surface = build(surface_format, surface_entry, false);
+        let scene = build(scene_format, SKY_FRAGMENT_ENTRY_RAW, true);
+        let capture = build(scene_format, SKY_FRAGMENT_ENTRY_RAW, false);
+        let (camera_buffer, bind_group) = Self::camera_binding(device, &camera_layout);
+        Self {
+            scene,
+            capture,
+            surface,
+            camera_buffer,
+            bind_group,
+            uploaded: None,
+        }
+    }
+
+    fn camera_binding(
+        device: &wgpu::Device,
+        camera_layout: &wgpu::BindGroupLayout,
+    ) -> (wgpu::Buffer, wgpu::BindGroup) {
         let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("places-wgpu-sky-camera"),
             size: SKY_UNIFORM_SIZE,
@@ -247,19 +265,13 @@ impl SkyPipeline {
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("places-wgpu-sky-camera"),
-            layout: &camera_layout,
+            layout: camera_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: camera_buffer.as_entire_binding(),
             }],
         });
-        Self {
-            scene,
-            surface,
-            camera_buffer,
-            bind_group,
-            uploaded: None,
-        }
+        (camera_buffer, bind_group)
     }
 
     /// Uploads the frame's view-projection and brightness when they changed.
@@ -290,6 +302,16 @@ impl SkyPipeline {
         filtering: TextureFiltering,
     ) {
         pass.set_pipeline(&self.scene);
+        self.encode_body(pass, sky, filtering);
+    }
+
+    pub(super) fn encode_capture<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        sky: &'a WgpuSky,
+        filtering: TextureFiltering,
+    ) {
+        pass.set_pipeline(&self.capture);
         self.encode_body(pass, sky, filtering);
     }
 

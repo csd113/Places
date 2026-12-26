@@ -270,10 +270,9 @@ fn door_model_captured_before_dependency_collection_stays_bound_to_validation() 
 }
 
 #[test]
-fn captured_catalog_drives_lighting_and_probe_reuse_independently() -> Result<(), String> {
+fn captured_catalog_and_assets_change_package_identity() -> Result<(), String> {
     use super::super::{
-        AssetInputs, BuildInputs, LightmapQuality, collect_dependencies, fingerprint,
-        fingerprint_with_build_inputs, lighting_stage_fingerprint, probe_inputs_match, probes,
+        AssetInputs, BuildInputs, collect_dependencies, fingerprint, package_fingerprint,
     };
     let root = Fixture::new()?;
     let level = asset_fixture(&root.0)?;
@@ -282,8 +281,7 @@ fn captured_catalog_drives_lighting_and_probe_reuse_independently() -> Result<()
     // operation still uses the catalog and attachment it already captured.
     fixture_catalog(&root.0, "alt.png")?;
     let changed = AssetInputs::read(&root.0)?;
-    let variants = [LightmapQuality::Full];
-    let keys = |assets: &AssetInputs, capture_probes| -> Result<_, String> {
+    let key = |assets: &AssetInputs| -> Result<_, String> {
         let dependencies = collect_dependencies(&level, assets, &mut Vec::new())?;
         let inputs = BuildInputs {
             revision: 2,
@@ -292,20 +290,12 @@ fn captured_catalog_drives_lighting_and_probe_reuse_independently() -> Result<()
             catalog_inputs: Some(assets.catalog_inputs(&level)),
             compiler_code_sha256: Some("tool".into()),
             tool_sha256: "tool".into(),
-            capture_probes,
-            probe_sky_sha256: capture_probes
-                .then(|| probes::sky_fingerprint(&level, assets.catalog().assets(), &dependencies))
-                .transpose()?,
             compact: false,
-            full_bake_backend: None,
         };
-        let full = fingerprint_with_build_inputs(
-            &fingerprint("source", &variants, &dependencies),
+        Ok(package_fingerprint(
+            &fingerprint("source", &dependencies),
             &inputs,
-        );
-        let lighting =
-            lighting_stage_fingerprint(&level, &variants, &dependencies, &inputs, assets)?;
-        Ok((full, lighting, inputs))
+        ))
     };
     assert_eq!(
         original
@@ -324,25 +314,8 @@ fn captured_catalog_drives_lighting_and_probe_reuse_independently() -> Result<()
             .and_then(serde_json::Value::as_str),
         Some("disc.png")
     );
-    let (original_full, original_lighting, before) = keys(&original, true)?;
-    let (changed_full, changed_lighting, after) = keys(&changed, true)?;
-    assert_ne!(original_full, changed_full);
-    assert_eq!(original_lighting, changed_lighting);
-    let captures = [crate::engine::package::manifest::ProbePayload {
-        face_edge: 64,
-        levels: 1,
-        count: 1,
-        cubemaps: vec!["probe.ktx2".into()],
-        positions: "positions.json".into(),
-    }];
-    assert!(probe_inputs_match(&before, &before, &captures));
-    assert!(!probe_inputs_match(&before, &after, &captures));
-    assert!(probe_inputs_match(&before, &after, &[]));
-    let (_, before_no_capture, disabled_before) = keys(&original, false)?;
-    let (_, after_no_capture, disabled_after) = keys(&changed, false)?;
-    assert_eq!(before_no_capture, after_no_capture);
-    assert!(probe_inputs_match(&disabled_before, &disabled_after, &[]));
-    assert!(!probe_inputs_match(&disabled_before, &after, &captures));
+    let changed_key = key(&changed)?;
+    assert_ne!(key(&original)?, changed_key);
     assert!(
         original
             .check()
@@ -351,26 +324,11 @@ fn captured_catalog_drives_lighting_and_probe_reuse_independently() -> Result<()
     changed.check()?;
     fs::write(root.0.join("alt.png"), b"disc edit").map_err(|e| e.to_string())?;
     let replacement = AssetInputs::read(&root.0)?;
-    let (_, replacement_lighting, replaced) = keys(&replacement, true)?;
-    assert_eq!(changed_lighting, replacement_lighting);
-    assert!(!probe_inputs_match(&after, &replaced, &captures));
+    assert_ne!(key(&replacement)?, changed_key);
     assert!(
         changed
             .check()
             .is_err_and(|error| error.contains("alt.png"))
-    );
-
-    let dependencies = collect_dependencies(&level, &changed, &mut Vec::new())?;
-    let mut exposure_edit = level.clone();
-    exposure_edit
-        .global_illuminators
-        .first_mut()
-        .and_then(|light| light.visual.as_mut())
-        .ok_or("fixture has no celestial disc")?
-        .brightness = 2.0;
-    assert_ne!(
-        probes::sky_fingerprint(&level, changed.catalog().assets(), &dependencies)?,
-        probes::sky_fingerprint(&exposure_edit, changed.catalog().assets(), &dependencies)?,
     );
     Ok(())
 }
@@ -381,7 +339,7 @@ fn captured_catalog_drives_lighting_and_probe_reuse_independently() -> Result<()
 // and in-memory level variants exercise this without decoding or baking.
 #[test]
 fn implicit_renderer_catalog_roots_follow_the_captured_bindings() -> Result<(), String> {
-    use super::super::{AssetInputs, collect_dependencies, probes};
+    use super::super::{AssetInputs, collect_dependencies};
     use crate::engine::{
         assets::CELESTIAL_BACKGROUND_TEXTURE,
         elevator::{ElevatorDef, MODEL_IDS, Stop},
@@ -419,10 +377,6 @@ fn implicit_renderer_catalog_roots_follow_the_captured_bindings() -> Result<(), 
             "{id}"
         );
     }
-    let probe_key = |assets: &AssetInputs, files: &[crate::engine::package::PackageDependency]| {
-        probes::sky_fingerprint(&level, assets.catalog().assets(), files)
-    };
-
     let entries = fixture_asset_entries(&mut document)?;
     let cabin = MODEL_IDS.first().ok_or("elevator model IDs missing")?;
     let model = entries
@@ -442,10 +396,6 @@ fn implicit_renderer_catalog_roots_follow_the_captured_bindings() -> Result<(), 
     );
     assert!(!rebound_files.iter().any(|file| file.path == "lift-0.glb"));
     assert_ne!(used_inputs, rebound.catalog_inputs(&level));
-    assert_eq!(
-        probe_key(&before, &old_files)?,
-        probe_key(&rebound, &rebound_files)?
-    );
 
     let retained = fixture_asset_entries(&mut document)?;
     retained.retain(|entry| {
@@ -456,10 +406,6 @@ fn implicit_renderer_catalog_roots_follow_the_captured_bindings() -> Result<(), 
     let after = AssetInputs::read(&root.0)?;
     let new_files = collect_dependencies(&level, &after, &mut Vec::new())?;
     assert!(!new_files.iter().any(|file| file.path == "background.png"));
-    assert_ne!(
-        probe_key(&rebound, &rebound_files)?,
-        probe_key(&after, &new_files)?
-    );
     let installed = CatalogInputs::for_level(&level, without_background.as_bytes())?;
     assert_eq!(installed, after.catalog_inputs(&level));
     assert_eq!(

@@ -19,8 +19,6 @@ pub(super) enum Command {
     Paint,
     Preview,
     NewSwitch,
-    Local,
-    CancelLocal,
 }
 
 #[derive(Default)]
@@ -77,7 +75,9 @@ impl App {
                 }
                 self.lighting.expected = Some(doc.raw().clone());
                 self.changed();
-                self.status = "Circuit updated in one undo step. Full lighting builds real switched illumination.".into();
+                self.status =
+                    "Circuit updated in one undo step. Test Map runs the switch and its lights."
+                        .into();
             }
             Command::Preview => {
                 self.lighting.preview_off = !self.lighting.preview_off;
@@ -95,20 +95,7 @@ impl App {
                 self.viewport.set_environment_preview(true);
                 self.viewport.rebuild_draft(&level);
                 self.popup = None;
-                self.status = "Editor circuit state only. Play runs native power and flicker with prepared illumination.".into();
-            }
-            Command::Local => {
-                let doc = self.document.as_ref().ok_or("Open a project first")?;
-                let scope = local_scope(doc.level(), self.selected)?;
-                self.focus = super::focus::Focus::default();
-                self.viewport.set_focus(self.focus.clone());
-                self.viewport.start_local_preview(doc.level(), scope);
-                self.popup = None;
-                self.status = "Local preview: non-final; full scene lights/occluders, bounded receiver halo. No export/cache writes.".into();
-            }
-            Command::CancelLocal => {
-                self.changed();
-                self.status = "Local preview cancelled / invalidated. Final packages and bake caches unchanged.".into();
+                self.status = "Preview only. Test Map runs power and flicker controls.".into();
             }
             Command::NewSwitch => {
                 let doc = self.document.as_mut().ok_or("Open a project first")?;
@@ -205,21 +192,6 @@ impl App {
 
 pub(super) fn toolbar(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     if app.popup.is_none() && app.document.is_some() {
-        if !app.lighting.preview_off
-            && matches!(
-                app.selected,
-                Some(ObjectId::Room(_) | ObjectId::FloorRegion(_))
-            )
-        {
-            ui::button(
-                v,
-                hits,
-                [228.0, 214.0, 138.0, 10.0],
-                "Preview room / region",
-                Action::Lighting(Command::Local),
-                !app.viewport.is_preparing(),
-            );
-        }
         ui::button(
             v,
             hits,
@@ -237,14 +209,7 @@ pub(super) fn toolbar(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
                 Action::Lighting(Command::Preview),
                 true,
             );
-            ui::text(
-                v,
-                "EDITOR CIRCUIT OFF / NOT A BAKE",
-                110.0,
-                200.0,
-                ui::INK,
-                60,
-            );
+            ui::text(v, "CIRCUIT OFF IN PREVIEW", 110.0, 200.0, ui::INK, 60);
         }
         if app.lighting.painting {
             ui::text(
@@ -320,10 +285,7 @@ pub(super) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
     }
     ui::text(
         v,
-        &format!(
-            "{} fixtures selected / Full lighting required",
-            app.lighting.fixtures.len()
-        ),
+        &format!("{} fixtures selected", app.lighting.fixtures.len()),
         120.0,
         174.0,
         ui::MUTED,
@@ -359,25 +321,6 @@ pub(super) fn draw(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
         Action::ClosePopup,
         true,
     );
-}
-
-fn local_scope(
-    level: &crate::engine::level::LevelDef,
-    selected: Option<ObjectId>,
-) -> Result<[f32; 4], String> {
-    match selected {
-        Some(ObjectId::Room(index)) => level
-            .rooms
-            .get(index)
-            .map(|r| [r.x, r.z, r.x + r.width, r.z + r.depth])
-            .ok_or_else(|| "Missing room".into()),
-        Some(ObjectId::FloorRegion(index)) => level
-            .floor_regions
-            .get(index)
-            .map(|r| [r.x, r.z, r.x + r.width, r.z + r.depth])
-            .ok_or_else(|| "Missing region".into()),
-        _ => Err("Select a room or floor region for local lighting preview".into()),
-    }
 }
 
 fn draw_members(app: &App, doc: &super::Document, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
@@ -442,40 +385,6 @@ fn draw_members(app: &App, doc: &super::Document, v: &mut Vec<Vertex>, hits: &mu
             &label,
             Action::Lighting(Command::Switch(index)),
             prop.physics.is_none() && prop.float.is_none() && prop.animated_door.is_none(),
-        );
-    }
-}
-
-pub(super) fn feedback(app: &App, v: &mut Vec<Vertex>, hits: &mut Vec<Hit>) {
-    if app.compile.is_none()
-        && let Some(progress) = app.viewport.local_progress()
-    {
-        ui::rect(
-            v,
-            [
-                0.0,
-                242.0,
-                480.0 + app.viewport.layout().right_offset(),
-                30.0,
-            ],
-            [0.07, 0.10, 0.13, 1.0],
-        );
-        ui::text(
-            v,
-            "LOCAL PREVIEW / NON-FINAL / outside bounce approximate",
-            5.0,
-            244.0,
-            ui::INK,
-            100,
-        );
-        ui::text(v, &progress, 5.0, 257.0, ui::MUTED, 86);
-        ui::button(
-            v,
-            hits,
-            [409.0, 257.0, 65.0, 9.0],
-            "Cancel / clear",
-            Action::Lighting(Command::CancelLocal),
-            true,
         );
     }
 }

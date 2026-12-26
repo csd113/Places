@@ -63,7 +63,7 @@ impl App {
         self.viewport.start_test(level, pose);
         self.popup = None;
         self.ui_focus = None;
-        self.status = "Preparing first-person test in this editor / no lighting bake".into();
+        self.status = "Preparing first-person test in this editor".into();
         Ok(())
     }
 }

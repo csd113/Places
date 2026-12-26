@@ -1,15 +1,15 @@
-//! Current opaque posed geometry for a receiving character's practical-light
-//! rays. World visibility and residual irradiance retain their existing paths.
+//! Current skinned geometry shared by light queries and self-occlusion.
+//! Deformation refits the topology without re-sampling material textures.
+use crate::engine::lighting::transport::tracing::PoseMaterials;
 use std::collections::HashMap;
 
 use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
-use crate::engine::lighting::posed_topology::Topology;
+use crate::engine::lighting::posed_topology::{Node, Topology, Triangle};
 use crate::engine::lighting::posed_visibility::{
-    GeometryKey, PoseKey, ambient_changed, ambient_reach,
+    GeometryKey, PoseKey, ambient_changed, ambient_reach, materials_changed,
 };
-use crate::engine::lighting::transport::runtime_visibility::{Node, Triangle};
 use crate::engine::render::common::CharacterScene;
 use crate::engine::render::common::character::Character;
 use crate::engine::spatial::Aabb;
@@ -22,15 +22,16 @@ struct GeometryCache {
 struct PreparedGeometry {
     nodes: Vec<Node>,
     triangles: Vec<Triangle>,
+    materials: Option<Vec<[u32; 4]>>,
     ambient: Vec<super::posed_ambient::Vertex>,
-    receivers: Vec<super::posed_depth::Receiver>,
 }
 
 pub struct PosedVisibility {
     pub(super) ambient: super::posed_ambient::Ambient,
-    pub(super) depth: super::posed_depth::Depth,
     pub nodes: wgpu::Buffer,
     pub triangles: wgpu::Buffer,
+    pub materials: wgpu::Buffer,
+    self_shadows: bool,
     pub generation: u64,
     pub error: Option<String>,
     pub node_count: usize,
@@ -38,7 +39,6 @@ pub struct PosedVisibility {
     keys: Vec<PoseKey>,
     roots: HashMap<usize, f32>,
     ambient_bases: HashMap<usize, f32>,
-    direct_bases: HashMap<usize, f32>,
     geometry: HashMap<usize, GeometryCache>,
 }
 
@@ -60,23 +60,6 @@ pub(super) const fn diagnostic_mode() -> &'static str {
     ""
 }
 
-// The fragment constants and ambient compute assemble the same query source.
-macro_rules! posed_query_source {
-    () => {
-        concat!(
-            include_str!("posed_query_options.wgsl"),
-            include_str!("../../lighting/posed_directions.wgsl"),
-            include_str!("posed_visibility_layout.wgsl"),
-            include_str!("../../lighting/posed_traversal.wgsl"),
-        )
-    };
-}
-pub(super) use posed_query_source;
-
-pub(super) const fn query_source() -> &'static str {
-    posed_query_source!()
-}
-
 impl PosedVisibility {
     pub fn new(device: &wgpu::Device) -> Self {
         let buffer = |label| {
@@ -88,9 +71,10 @@ impl PosedVisibility {
         };
         Self {
             ambient: super::posed_ambient::Ambient::new(device),
-            depth: super::posed_depth::Depth::new(device),
             nodes: buffer("places-posed-visibility-nodes"),
             triangles: buffer("places-posed-visibility-triangles"),
+            materials: buffer("places-posed-materials"),
+            self_shadows: false,
             generation: 0,
             error: None,
             node_count: 0,
@@ -98,7 +82,6 @@ impl PosedVisibility {
             keys: Vec::new(),
             roots: HashMap::new(),
             ambient_bases: HashMap::new(),
-            direct_bases: HashMap::new(),
             geometry: HashMap::new(),
         }
     }
@@ -120,20 +103,45 @@ impl PosedVisibility {
             .unwrap_or(0.0)
     }
 
-    pub fn direct_for(
-        &self,
-        character: &crate::engine::render::common::character::Character,
-    ) -> f32 {
-        self.direct_bases
-            .get(&std::ptr::from_ref(character).addr())
-            .copied()
-            .unwrap_or(0.0)
+    pub fn device_bytes(&self) -> u64 {
+        self.ambient
+            .device_bytes()
+            .saturating_add(self.nodes.size())
+            .saturating_add(self.triangles.size())
+            .saturating_add(self.materials.size())
     }
 
-    /// A settled pose/placement reuses its BVH and uploads nothing. Alpha-tested
-    /// and blended faces preserve the existing opaque snapshot's exclusion.
-    pub fn update(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, scene: &CharacterScene) {
-        if !scene.real_self_shadows() || diagnostic_mode() == "disabled" {
+    fn admit(&self, frame: &PreparedGeometry, limit: u64, available: u64) -> Result<(), String> {
+        use super::lighting_visibility::{bytes, capacity};
+        let nodes = capacity(self.nodes.size(), bytes(&frame.nodes), limit)?;
+        let triangles = capacity(self.triangles.size(), bytes(&frame.triangles), limit)?;
+        let materials = capacity(
+            self.materials.size(),
+            frame.materials.as_deref().map_or(0, bytes),
+            limit,
+        )?;
+        let ambient = self.ambient.projected_bytes(frame.ambient.len(), limit)?;
+        let needed = nodes
+            .saturating_add(triangles)
+            .saturating_add(materials)
+            .saturating_add(ambient);
+        if needed > available {
+            return Err(format!(
+                "Posed visibility needs {needed} bytes, {available} available"
+            ));
+        }
+        Ok(())
+    }
+
+    /// A settled pose/placement reuses its BVH and uploads nothing.
+    pub fn update(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &CharacterScene,
+        available: u64,
+    ) {
+        if diagnostic_mode() == "disabled" {
             self.keys.clear();
             self.geometry.clear();
             self.node_count = 0;
@@ -142,8 +150,6 @@ impl PosedVisibility {
             self.roots.clear();
             self.ambient_bases.clear();
             self.ambient.clear();
-            self.depth.clear();
-            self.direct_bases.clear();
             return;
         }
         let characters = || {
@@ -151,50 +157,55 @@ impl PosedVisibility {
                 .characters()
                 .iter()
                 .chain(scene.runtime_characters())
-                .filter(|character| {
-                    character.is_visible()
-                        && character.opacity() > 0.0
-                        && character.spatial_lighting().is_some()
-                        && character.asset().model.submeshes.iter().any(|part| {
-                            part.alpha.mode == crate::engine::materials::AlphaMode::Opaque
-                        })
-                })
+                .filter(|character| character.casts_world_shadow())
         };
         let keys: Vec<_> = characters()
             .map(|character| PoseKey {
                 identity: std::ptr::from_ref(character).addr(),
                 geometry: geometry_key(character),
+                opacity: character.opacity().to_bits(),
+                tint: character.albedo_revision(),
+                image: character
+                    .texture()
+                    .map_or(0, |image| std::sync::Arc::as_ptr(image).addr()),
                 transform: character.transform().to_cols_array(),
-                direct: character
-                    .spatial_lighting()
-                    .map_or_default(|lighting| lighting.direct.to_vec()),
             })
             .collect();
-        if self.keys == keys {
+        let self_shadows = scene.real_self_shadows() && diagnostic_mode() != "direct-only";
+        if self.keys == keys && self.self_shadows == self_shadows {
             return;
         }
-        let changed_ambient = ambient_changed(&self.keys, &keys);
+        let changed_ambient =
+            self.self_shadows != self_shadows || ambient_changed(&self.keys, &keys);
+        let paint = materials_changed(&self.keys, &keys);
+        self.self_shadows = self_shadows;
         self.keys = keys;
         self.geometry
             .retain(|identity, _| self.keys.iter().any(|key| key.identity == *identity));
         self.roots.clear();
         self.ambient_bases.clear();
-        self.direct_bases.clear();
-        self.depth.clear();
         self.error = None;
-        let frame = match self.gather_geometry(characters(), diagnostic_mode() != "direct-only") {
+        let limits = device.limits();
+        let limit = limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size);
+        let frame = match self.gather_geometry(characters(), self_shadows, paint.then_some(limit)) {
             Ok(frame) => frame,
             Err(error) => {
                 self.error = Some(error);
                 self.ambient_bases.clear();
                 self.ambient.clear();
-                self.direct_bases.clear();
                 for key in &self.keys {
                     let _old = self.roots.insert(key.identity, -1.0);
                 }
                 return;
             }
         };
+        if let Err(error) = self.admit(&frame, limit, available) {
+            self.error = Some(error);
+            self.ambient.clear();
+            return;
+        }
         self.publish_frame(device, queue, frame, changed_ambient);
     }
 
@@ -209,18 +220,20 @@ impl PosedVisibility {
             nodes,
             triangles,
             ambient: ambient_vertices,
-            receivers,
+            materials,
         } = frame;
         self.node_count = nodes.len();
         self.triangle_count = triangles.len();
-        let limit = device.limits().max_storage_buffer_binding_size;
+        let limits = device.limits();
+        let limit = limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size);
         if !storage_fits(nodes.len(), triangles.len(), limit) {
             self.error = Some("Posed visibility exceeds the current storage binding budget".into());
         }
         if self.error.is_some() {
             self.ambient_bases.clear();
             self.ambient.clear();
-            self.direct_bases.clear();
             for key in &self.keys {
                 let _previous_root = self.roots.insert(key.identity, -1.0);
             }
@@ -228,8 +241,6 @@ impl PosedVisibility {
         }
         if nodes.is_empty() {
             self.ambient.clear();
-            self.depth.clear();
-            self.direct_bases.clear();
             return;
         }
         let changed_nodes = upload(
@@ -246,26 +257,18 @@ impl PosedVisibility {
             bytemuck::cast_slice::<Triangle, u8>(&triangles),
             limit,
         );
+        let changed_materials = materials.is_some_and(|data| {
+            upload(
+                device,
+                queue,
+                &mut self.materials,
+                bytemuck::cast_slice(&data),
+                limit,
+            )
+        });
         let changed_ambient =
             self.prepare_ambient(device, queue, &ambient_vertices, ambient_changed);
-        let changed_depth = if diagnostic_mode() == "ray-direct" {
-            self.direct_bases.clear();
-            false
-        } else {
-            match self
-                .depth
-                .prepare(device, queue, &self.triangles, &receivers)
-            {
-                Ok(changed) => changed,
-                Err(error) => {
-                    self.depth.clear();
-                    self.direct_bases.clear();
-                    crate::engine::logging::info(error);
-                    false
-                }
-            }
-        };
-        if changed_nodes || changed_triangles || changed_ambient || changed_depth {
+        if changed_nodes || changed_triangles || changed_materials || changed_ambient {
             self.generation = self.generation.wrapping_add(1);
         }
     }
@@ -280,8 +283,7 @@ impl PosedVisibility {
         match self.ambient.prepare(
             device,
             queue,
-            &self.nodes,
-            &self.triangles,
+            [&self.nodes, &self.triangles, &self.materials],
             vertices,
             changed,
         ) {
@@ -299,52 +301,36 @@ impl PosedVisibility {
         &mut self,
         characters: impl Iterator<Item = &'a crate::engine::render::common::character::Character>,
         refresh_ambient: bool,
+        paint_limit: Option<u64>,
     ) -> Result<PreparedGeometry, String> {
         let mut frame = PreparedGeometry {
             nodes: Vec::new(),
             triangles: Vec::new(),
+            materials: None,
             ambient: Vec::new(),
-            receivers: Vec::new(),
         };
+        let mut materials = paint_limit.map(PoseMaterials::new).transpose()?;
         let mut ambient_count = 0_u32;
         for character in characters {
             let identity = std::ptr::from_ref(character).addr();
             self.cache_geometry(character)?;
             let cached = self
                 .geometry
-                .get(&identity)
+                .get_mut(&identity)
                 .ok_or("Current character visibility cache is unavailable")?;
-            let triangle_first = u32::try_from(frame.triangles.len()).map_err(|e| e.to_string())?;
+            if let Some(data) = &mut materials {
+                cached.geometry.paint(character, data)?;
+            }
             let topology = &cached.geometry.topology;
             let root = append_transformed(
                 topology,
+                character.opacity(),
                 character.transform(),
                 &mut frame.nodes,
                 &mut frame.triangles,
             )?;
             let _previous_root = self.roots.insert(identity, root);
-            if root > 0.0 {
-                let source_base = u32::try_from(frame.receivers.len())
-                    .map_err(|e| e.to_string())?
-                    .checked_mul(32)
-                    .ok_or("Posed source base overflow")?;
-                let _previous = self.direct_bases.insert(identity, exact_root(source_base));
-                let bounds = topology.nodes.first().ok_or("Posed bounds unavailable")?;
-                frame.receivers.push(super::posed_depth::Receiver {
-                    first: triangle_first,
-                    count: u32::try_from(topology.triangles.len()).map_err(|e| e.to_string())?,
-                    bounds: crate::engine::render::common::props::transform_bounds(
-                        &Aabb {
-                            min: bounds.minimum,
-                            max: bounds.maximum,
-                        },
-                        &character.transform(),
-                    ),
-                    sources: character
-                        .spatial_lighting()
-                        .ok_or("Posed source lighting unavailable")?
-                        .direct,
-                });
+            if root > 0.0 && refresh_ambient {
                 let _previous_base = self
                     .ambient_bases
                     .insert(identity, exact_root(ambient_count));
@@ -355,11 +341,10 @@ impl PosedVisibility {
                 if ambient_count >= 16_777_214 {
                     return Err("Posed ambient vertex range exceeds exact indexing".into());
                 }
-                if refresh_ambient {
-                    append_ambient(character, &cached.geometry.points, root, &mut frame.ambient)?;
-                }
+                append_ambient(character, &cached.geometry.points, root, &mut frame.ambient)?;
             }
         }
+        frame.materials = materials.map(PoseMaterials::finish);
         Ok(frame)
     }
 
@@ -391,11 +376,11 @@ impl PosedVisibility {
 }
 
 fn geometry_key(character: &Character) -> GeometryKey {
-    GeometryKey::new(
-        std::ptr::from_ref(character.asset().as_ref()).addr(),
-        character.animator().joint_pose(),
-        character.opacity(),
-    )
+    GeometryKey {
+        asset: std::ptr::from_ref(character.asset().as_ref()).addr(),
+        actor: character.blood_identity(),
+        pose: character.animator().revision(),
+    }
 }
 
 fn append_ambient(
@@ -443,6 +428,7 @@ fn append_ambient(
 
 fn append_transformed(
     topology: &Topology,
+    opacity: f32,
     transform: Mat4,
     nodes: &mut Vec<Node>,
     triangles: &mut Vec<Triangle>,
@@ -485,9 +471,9 @@ fn append_transformed(
         let edge0 = transform.transform_vector3(Vec3::from_slice(&source.edge0[..3]));
         let edge1 = transform.transform_vector3(Vec3::from_slice(&source.edge1[..3]));
         triangles.push(Triangle {
-            a_solid: [point.x, point.y, point.z, source.a_solid[3]],
-            edge0: [edge0.x, edge0.y, edge0.z, 0.0],
-            edge1: [edge1.x, edge1.y, edge1.z, 0.0],
+            a_solid: [point.x, point.y, point.z, opacity],
+            edge0: [edge0.x, edge0.y, edge0.z, source.edge0[3]],
+            edge1: [edge1.x, edge1.y, edge1.z, source.edge1[3]],
         });
     }
     Ok(exact_root(node_base))
@@ -514,7 +500,7 @@ fn upload(
     if changed {
         *buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("places-posed-visibility-capacity"),
-            size: size.next_power_of_two().min(limit),
+            size: size.checked_next_power_of_two().unwrap_or(size).min(limit),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });

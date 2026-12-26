@@ -1,18 +1,14 @@
-//! Small CPU-only emission fixtures protect compile-only section connection,
-//! real door/window holes and the tall-skirt chart gradient restart. They do
-//! not solve lighting, load images, bake shipped maps or create GPU resources.
+//! Small CPU geometry fixtures cover connections, openings and surface frames.
 
 use super::{
-    LightmapEmit, MaterialLookup, SkirtFace, SurfaceKey, SurfaceKind, WallAxis, emit_skirt_face,
+    MaterialLookup, SkirtFace, SurfaceKey, SurfaceKind, WallAxis, emit_skirt_face,
     finish_indexed_mesh, geometry, wall_layout,
 };
 use crate::engine::level::{LevelDef, LevelSurfaces};
-use crate::engine::lighting::LevelLighting;
-use crate::engine::lighting::lightmap::{LightmapConfig, LightmapPlan};
+use crate::engine::lighting::FixturePlacement;
 use crate::engine::loader::PropCatalog;
 use crate::engine::materials::MaterialTable;
 use crate::engine::spatial::SpatialBuckets;
-use std::cell::RefCell;
 
 fn level() -> Result<LevelDef, String> {
     LevelDef::from_json(r#"{
@@ -26,18 +22,42 @@ fn level() -> Result<LevelDef, String> {
     }"#).map_err(|error| error.to_string())
 }
 
-const fn config() -> LightmapConfig {
-    LightmapConfig {
-        texels_per_metre: 1.0,
-        page_edge: 64,
-        max_pages: 2,
-        padding: 1,
-        bytes_per_texel: 16,
-    }
+#[test]
+fn unshadowed_boxes_stay_visible_without_blocking_shared_light_rays() -> Result<(), String> {
+    let level=LevelDef::from_json(r#"{
+        "schema":"places-level","format_version":1,"id":"caster","name":"Caster",
+        "spawn":{"x":1,"z":1},"rooms":[{"width":6,"depth":4,"height":3}],
+        "void_walls":[
+            {"min":[2,0,1],"max":[2.1,2,3],"faces":"outward","material":"core:plaster","occludes":false},
+            {"min":[3,0,1],"max":[3.1,2,3],"faces":"outward","material":"core:plaster"}
+        ]
+    }"#).map_err(|error|error.to_string())?;
+    let materials = MaterialTable::default();
+    let mesh = geometry::build_level_geometry_mesh(
+        &level,
+        &PropCatalog::builtin(),
+        &[],
+        &FixturePlacement::new(&level),
+        &materials,
+    );
+    assert!(
+        mesh.ranges
+            .iter()
+            .any(|range| !range.key.occludes && !range.indices.is_empty()),
+        "non-caster still rendered"
+    );
+    let scene = super::light_transport::build_surface_scene(&level, &mesh, &[], &materials)
+        .ok_or("missing geometry")?;
+    let (distance, _) = scene
+        .intersect([1.0, 1.0, 1.75], [1.0, 0.0, 0.0])
+        .ok_or("missing blocker")?;
+    assert!(
+        (distance - 2.0).abs() < 0.0001,
+        "ray must first encounter second box"
+    );
+    Ok(())
 }
 
-// Actual mesh samples protect holes, face winding, material phase and shade,
-// not merely the optimizer's internal group count. Three sections cost <1 ms.
 #[test]
 fn matching_sections_connect_but_keep_openings_and_authoring() -> Result<(), String> {
     let level = level()?;
@@ -45,20 +65,13 @@ fn matching_sections_connect_but_keep_openings_and_authoring() -> Result<(), Str
     let materials = MaterialTable::default();
     let surfaces = LevelSurfaces::new(&level);
     let lookup = MaterialLookup::new(&materials);
-    assert_eq!(
-        wall_layout(&level, &surfaces, &lookup, false).units.len(),
-        3,
-        "Static and editable vertex-lit previews retain their original interpolation"
-    );
-    assert_eq!(wall_layout(&level, &surfaces, &lookup, true).units.len(), 1);
-    let mut plan = LightmapPlan::new(config());
-    let mesh = geometry::build_level_geometry_mesh_with_lightmaps(
+    assert_eq!(wall_layout(&level, &surfaces, &lookup).units.len(), 1);
+    let mesh = geometry::build_level_geometry_mesh(
         &level,
         &PropCatalog::builtin(),
         &[],
-        &LevelLighting::default(),
+        &FixturePlacement::new(&level),
         &materials,
-        Some(&mut plan),
     );
     let triangles = mesh.triangles_for(SurfaceKind::Wall);
     for (x, y, solid) in [
@@ -109,7 +122,6 @@ fn matching_sections_connect_but_keep_openings_and_authoring() -> Result<(), Str
         before,
         "geometry preparation must never rewrite editable authoring"
     );
-    assert!(!plan.failed(), "small connected geometry remains chartable");
     Ok(())
 }
 
@@ -152,14 +164,12 @@ fn section_connections_preserve_interleaved_cap_material_ownership() -> Result<(
             .material_ref()
             .ok_or("crossing material")?,
     );
-    let mut plan = LightmapPlan::new(config());
-    let mesh = geometry::build_level_geometry_mesh_with_lightmaps(
+    let mesh = geometry::build_level_geometry_mesh(
         &level,
         &PropCatalog::builtin(),
         &[],
-        &LevelLighting::default(),
+        &FixturePlacement::new(&level),
         &materials,
-        Some(&mut plan),
     );
     let mut owners = Vec::new();
     for range in &mesh.ranges {
@@ -191,19 +201,16 @@ fn section_connections_preserve_interleaved_cap_material_ownership() -> Result<(
 // metre face with a two-metre preview cap reproduces that discontinuity without
 // an atlas fill. Endpoint UVs and all shared world-height shades must agree.
 #[test]
-fn skirt_chart_tiles_retain_the_parent_gradient_and_uv_frame() -> Result<(), String> {
+fn skirt_face_retains_material_gradient_and_uv_frame() -> Result<(), String> {
     let materials = MaterialTable::default();
     let lookup = MaterialLookup::new(&materials);
     let level = level()?;
     let key = lookup.key(super::MaterialSlot::Wall, level.defaults.wall_ref());
-    let mut plan = LightmapPlan::new(config());
-    let cell = RefCell::new(&mut plan);
     let mut buckets = SpatialBuckets::<SurfaceKey>::new(16.0);
     emit_skirt_face(
         &mut buckets,
         &mut Vec::new(),
         &lookup,
-        &LevelLighting::default(),
         SkirtFace {
             axis: WallAxis::X,
             positive: true,
@@ -212,37 +219,16 @@ fn skirt_chart_tiles_retain_the_parent_gradient_and_uv_frame() -> Result<(), Str
             low: 0.0,
             high: 4.0,
             key,
-            room: None,
         },
-        Some(LightmapEmit {
-            plan: Some(&cell),
-            max_span_m: 2.0,
-        }),
     );
     let mesh = finish_indexed_mesh(buckets);
     let vertices = mesh.all_vertices();
-    let middle: Vec<_> = vertices
-        .iter()
-        .filter(|v| (v.pos[1] - 2.0).abs() < 0.00001)
-        .collect();
-    assert!(
-        middle.len() >= 4,
-        "both charts must expose their common edge"
-    );
-    let first = middle.first().ok_or("common edge")?;
-    for vertex in &middle {
+    for vertex in &vertices {
         assert_eq!(
-            vertex.color, first.color,
-            "chart subdivision must not restart material shade"
+            vertex.uv,
+            lookup.uv(key, vertex.pos[2], 4.0 - vertex.pos[1])
         );
-        assert!(
-            (vertex.uv[1] - first.uv[1]).abs() < 0.00001,
-            "texture V keeps its parent high reference"
-        );
-        assert!(
-            vertex.normal[0] > 0.99,
-            "normal remains outward across chart cuts"
-        );
+        assert!(vertex.normal[0] > 0.99, "normal must point outward");
     }
     let low = vertices
         .iter()
@@ -252,17 +238,14 @@ fn skirt_chart_tiles_retain_the_parent_gradient_and_uv_frame() -> Result<(), Str
         .iter()
         .find(|v| (v.pos[1] - 4.0).abs() < 0.00001)
         .ok_or("high vertex")?;
-    for ((actual, bottom), top) in first.color.iter().zip(low.color).zip(high.color).take(3) {
-        assert!(
-            (*actual - f32::midpoint(bottom, top)).abs() < 0.00001,
-            "shared shade must interpolate the original full face"
-        );
-    }
+    assert_ne!(
+        low.color, high.color,
+        "vertex tints retain the material gradient"
+    );
     Ok(())
 }
 
-// Coplanar grid edges must simplify without crossing a real gap, material,
-// room, normal or height discontinuity. Eight tiny records, no bake or assets.
+// Coplanar grid edges merge only while materials and surface frames agree.
 #[test]
 fn skirt_runs_merge_only_contiguous_compatible_receivers() -> Result<(), String> {
     let level = level()?;
@@ -277,7 +260,6 @@ fn skirt_runs_merge_only_contiguous_compatible_receivers() -> Result<(), String>
         low: -1.0,
         high: 0.0,
         key,
-        room: Some(0),
     };
     let faces = vec![
         SkirtFace {
@@ -291,7 +273,7 @@ fn skirt_runs_merge_only_contiguous_compatible_receivers() -> Result<(), String>
         },
         SkirtFace {
             span: (3.0, 4.0),
-            room: Some(1),
+            at: 0.1,
             ..base
         },
         SkirtFace {

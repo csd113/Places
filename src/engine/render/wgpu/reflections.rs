@@ -4,17 +4,9 @@
 //! Two deliberately limited sources, both opt-in per material (see
 //! [`crate::engine::materials::reflection`]):
 //!
-//! * **Static probes.** One or two cubemaps (64-texel faces at Reflections
-//!   Full, 48 at Medium, none at Off), baked once per level load at the
-//!   centroid of the reflective geometry that asked for one, from six
-//!   90-degree views of the whole scene. The reference renders
-//!   the six faces in the GL cube order +X/-X/+Y/-Y/+Z/-Z with the GL face-up
-//!   vectors, through [`glam::camera::rh::view::look_at_mat4`] and
-//!   [`glam::camera::rh::proj::opengl::perspective`]. A compiled package
-//!   stores each capture with an offline-prefiltered roughness mip chain
-//!   ([`crate::engine::lighting::reflection_probe`]); a developer install that bakes
-//!   its own probes fills level 0 only and the shader keeps its two-tap rough
-//!   fallback.
+//! * **Local captures.** One unfiltered six-face scratch image is shared by
+//!   the active anchors. Only complete views become visible, after filtering.
+//!   Face order is +X/-X/+Y/-Y/+Z/-Z.
 //! * **Planar mirrors.** A real second view of the level, mirrored through a
 //!   plane derived from the geometry itself: half the render size, its own
 //!   depth, rendered with the mirrored view-projection and a reversed front
@@ -29,13 +21,15 @@
 //! Captures and prefiltered mip chains use linear RGBA16F radiance. They have
 //! no exposure, display curve or sRGB encode, and sampling returns linear HDR.
 
+mod filter;
+use crate::engine::lighting::reflection_probe::mip_levels_for;
 use crate::engine::lighting::reflection_probe::{CUBE_FACE_DIRECTIONS, CUBE_FACE_UPS};
+use crate::engine::lighting::reflections::refresh::Face;
 use crate::engine::quality::ReflectionQuality;
 use crate::engine::render::common::reflections::{
     ReflectionPlane, mirror_matrix, planar_target_size,
 };
 use crate::engine::render::common::view::{DrawableSize, MAX_REFLECTION_PROBES};
-use crate::engine::render::common::{MAX_PROBE_MIPS, mip_levels_for, prefilter_hdr_cube};
 use crate::engine::spatial::{DepthRange, Frustum};
 
 /// The format every reflection target uses.
@@ -48,7 +42,7 @@ pub const PROBE_FACE_SIZE_FULL: u32 = 64;
 /// Cube face edge, in texels, at Reflections Medium.
 pub const PROBE_FACE_SIZE_MEDIUM: u32 = 48;
 
-/// The probe face edge a Reflections setting bakes, or `None` for
+/// The probe face edge a Reflections setting requests, or `None` for
 /// [`ReflectionQuality::Off`] (which has no probe cubemaps at all).
 ///
 /// The probe resolution is deliberately independent of [`crate::engine::quality::QualityLevel`]:
@@ -201,27 +195,14 @@ impl CaptureFrame {
     }
 }
 
-pub use crate::engine::lighting::reflections::probe_bake_position;
+pub use crate::engine::lighting::reflections::probe_capture_position;
 
-/// One probe cubemap with its own depth attachment.
-///
-/// The colour texture always carries the full packaging chain for its face
-/// size, so a packaged payload's levels always fit; a developer install writes
-/// level 0 and leaves the small coarse levels unread (`probe_max_mip` is zero,
-/// which selects the shader's two-tap fallback).
+/// Last complete filtered cube for one world-space anchor.
 pub struct ProbeCube {
-    /// Kept for ownership; the cube view references it, and the compiler
-    /// reads faces back from it.
     texture: wgpu::Texture,
     /// The sampling view, dimensioned `Cube`, over every mip level.
     view: wgpu::TextureView,
-    /// One render view per face at level 0, created once.
-    face_views: Vec<wgpu::TextureView>,
-    /// Kept for ownership; the face views reference it.
-    _depth_texture: wgpu::Texture,
-    /// One depth view per face, in cube face order.
-    depth_face_views: Vec<wgpu::TextureView>,
-    /// World position the probe was baked from.
+    /// World position the probe sees from.
     pub position: [f32; 3],
     /// Base face edge, in texels.
     pub face_size: u32,
@@ -229,27 +210,8 @@ pub struct ProbeCube {
     pub mip_levels: u32,
 }
 
-/// The edge of mip `level` of a probe captured at `face_edge`, or `None` past
-/// the chain.
-///
-/// Level 0 is the base edge; each level halves, and a level below one texel
-/// does not exist.
-#[must_use]
-pub const fn probe_mip_edge(face_edge: u32, level: u32) -> Option<u32> {
-    if face_edge == 0 || level >= u32::BITS {
-        return None;
-    }
-    let edge = face_edge >> level;
-    if edge == 0 { None } else { Some(edge) }
-}
-
 impl ProbeCube {
-    /// Creates one probe's cubemap and per-face depth attachments.
-    ///
-    /// `mip_levels` is clamped to the chain the face size supports
-    /// (`ilog2(face_size) + 1`), so an oversized request cannot make wgpu
-    /// reject the texture. The depth attachment stays one level: a capture
-    /// renders level 0 only.
+    /// Creates the persistent sampleable mip chain.
     #[must_use]
     pub fn create(
         device: &wgpu::Device,
@@ -272,8 +234,7 @@ impl ProbeCube {
             dimension: wgpu::TextureDimension::D2,
             texture_binding_view_dimension: None,
             format: REFLECTION_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
@@ -283,51 +244,9 @@ impl ProbeCube {
             dimension: Some(wgpu::TextureViewDimension::Cube),
             ..wgpu::TextureViewDescriptor::default()
         });
-        let face_views = (0..6)
-            .map(|face| {
-                texture.create_view(&wgpu::TextureViewDescriptor {
-                    label: Some("places-wgpu-probe-face"),
-                    dimension: Some(wgpu::TextureViewDimension::D2),
-                    base_array_layer: face,
-                    array_layer_count: Some(1),
-                    base_mip_level: 0,
-                    mip_level_count: Some(1),
-                    ..wgpu::TextureViewDescriptor::default()
-                })
-            })
-            .collect();
-        let depth_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("places-wgpu-probe-depth"),
-            size: wgpu::Extent3d {
-                width: resident_face_size,
-                height: resident_face_size,
-                depth_or_array_layers: 6,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            texture_binding_view_dimension: None,
-            format: REFLECTION_DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
-        let depth_face_views = (0..6)
-            .map(|face| {
-                depth_texture.create_view(&wgpu::TextureViewDescriptor {
-                    label: Some("places-wgpu-probe-depth-face"),
-                    dimension: Some(wgpu::TextureViewDimension::D2),
-                    base_array_layer: face,
-                    array_layer_count: Some(1),
-                    ..wgpu::TextureViewDescriptor::default()
-                })
-            })
-            .collect();
         Self {
             texture,
             view,
-            face_views,
-            _depth_texture: depth_texture,
-            depth_face_views,
             position,
             face_size: resident_face_size,
             mip_levels: resident_mip_levels,
@@ -340,114 +259,10 @@ impl ProbeCube {
         &self.view
     }
 
-    /// The owning texture, for the offline compiler's face read-back.
+    /// Backing storage for fresh faces and their filtered mip chain.
     #[must_use]
     pub const fn texture(&self) -> &wgpu::Texture {
         &self.texture
-    }
-
-    /// Writes one linear RGBA16F face into one resident cubemap mip.
-    ///
-    /// `rgba` must hold exactly `edge * edge * 8` bytes for `edge` the level's
-    /// edge (`face_size >> level`); a shorter buffer, a level past the resident
-    /// chain, or a face index past six is ignored rather than letting wgpu
-    /// validate the write.
-    pub fn write_face(&self, queue: &wgpu::Queue, level: u32, face: usize, rgba: &[u8]) {
-        if level >= self.mip_levels {
-            return;
-        }
-        let Some(level_edge) = probe_mip_edge(self.face_size, level) else {
-            return;
-        };
-        let expected = usize::try_from(level_edge)
-            .unwrap_or(usize::MAX)
-            .saturating_mul(usize::try_from(level_edge).unwrap_or(usize::MAX))
-            .saturating_mul(8);
-        if face >= 6 || rgba.len() != expected {
-            return;
-        }
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.texture,
-                mip_level: level,
-                origin: wgpu::Origin3d {
-                    x: 0,
-                    y: 0,
-                    z: u32::try_from(face).unwrap_or(0),
-                },
-                aspect: wgpu::TextureAspect::All,
-            },
-            rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(level_edge.saturating_mul(8)),
-                rows_per_image: Some(level_edge),
-            },
-            wgpu::Extent3d {
-                width: level_edge,
-                height: level_edge,
-                depth_or_array_layers: 1,
-            },
-        );
-    }
-
-    /// The render view of one face (one array layer, 2D view).
-    #[must_use]
-    pub fn face_view(&self, face: usize) -> Option<&wgpu::TextureView> {
-        self.face_views.get(face)
-    }
-
-    /// The depth view of one face.
-    #[must_use]
-    pub fn depth_face_view(&self, face: usize) -> Option<&wgpu::TextureView> {
-        self.depth_face_views.get(face)
-    }
-}
-
-/// One probe's captured faces, as the offline compiler packages them.
-///
-/// Linear RGBA16F, one `edge * edge * 8` buffer per face in the renderer's cube face
-/// order; [`Self::packaged_mips`] turns the capture into the roughness chain
-/// the compiler writes into one KTX2 cube and the player uploads back verbatim.
-#[derive(Clone, Debug)]
-pub struct ProbeFaceReadback {
-    /// World position the probe was captured from.
-    pub position: [f32; 3],
-    /// Base face edge in texels.
-    pub face_size: u32,
-    /// Six linear RGBA16F base faces in cube face order.
-    pub faces: [Vec<u8>; 6],
-}
-
-impl ProbeFaceReadback {
-    /// Maximum mip levels a packaged probe chain may carry.
-    ///
-    /// The package record validates against this; the value is the neutral
-    /// prefilter's [`MAX_PROBE_MIPS`].
-    pub const MAX_MIP_LEVELS: u32 = MAX_PROBE_MIPS;
-
-    /// The mip level count a packaged chain at `face_edge` carries.
-    #[must_use]
-    pub const fn packaged_mip_levels(face_edge: u32) -> u32 {
-        mip_levels_for(face_edge)
-    }
-
-    /// Builds the offline-prefiltered mip chain this capture packages.
-    ///
-    /// Level 0 is a copy of [`Self::faces`]; each later level is a cone average
-    /// with roughness growing to one, computed by
-    /// [`crate::engine::lighting::reflection_probe`]. The filter is deterministic and
-    /// thread-free, so two builds of the same capture package identical bytes.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the face buffers do not match `face_size`.
-    pub fn packaged_mips(&self) -> Result<Vec<[Vec<u8>; 6]>, String> {
-        prefilter_hdr_cube(
-            self.face_size,
-            &self.faces,
-            Self::packaged_mip_levels(self.face_size),
-        )
     }
 }
 
@@ -531,7 +346,31 @@ impl PlanarTarget {
 #[derive(Default)]
 pub struct ReflectionTargets {
     probes: Vec<ProbeCube>,
+    filter: Option<filter::Filter>,
     planar: Option<PlanarTarget>,
+}
+
+/// Persistent HDR cubes plus one reusable raw cube, one filtered chain,
+/// a shared face depth target and the filtering uniforms.
+pub(super) fn capture_bytes(quality: ReflectionQuality, points: usize) -> u64 {
+    let Some(edge) = probe_face_size(quality).filter(|_| points != 0) else {
+        return 0;
+    };
+    let levels = mip_levels_for(edge);
+    let copies = u64::try_from(points.min(MAX_REFLECTION_PROBES))
+        .unwrap_or(0)
+        .saturating_add(1);
+    let base = u64::from(edge).pow(2);
+    let chain = (0..levels).fold(0_u64, |total, mip| {
+        let n = edge.checked_shr(mip).unwrap_or(1).max(1);
+        total.saturating_add(u64::from(n).pow(2))
+    });
+    chain
+        .saturating_mul(copies)
+        .saturating_add(base)
+        .saturating_mul(6 * 8)
+        .saturating_add(base.saturating_mul(4))
+        .saturating_add(u64::from(levels).saturating_add(1).saturating_mul(16))
 }
 
 impl ReflectionTargets {
@@ -539,14 +378,13 @@ impl ReflectionTargets {
     ///
     /// The capture position is the reference's `point + 1.2 m Y`; the face edge
     /// follows the Reflections setting, and [`ReflectionQuality::Off`] creates
-    /// no cubemaps at all (nothing may sample a stale capture). Every cubemap
-    /// carries the packaging chain for its face size, so a compiled payload's
-    /// levels always fit; a live bake fills level 0 only.
+    /// no cubemaps or filter resources.
     #[must_use]
     pub fn for_quality(
         device: &wgpu::Device,
         quality: ReflectionQuality,
         probe_points: &[[f32; 3]],
+        cached: &std::sync::OnceLock<wgpu::ComputePipeline>,
     ) -> Self {
         let probes = probe_face_size(quality).map_or_else(Vec::new, |face_size| {
             probe_points
@@ -555,7 +393,7 @@ impl ReflectionTargets {
                 .map(|point| {
                     ProbeCube::create(
                         device,
-                        probe_bake_position(*point),
+                        probe_capture_position(*point),
                         face_size,
                         mip_levels_for(face_size),
                     )
@@ -563,12 +401,65 @@ impl ReflectionTargets {
                 .collect()
         });
         Self {
+            filter: filter::Filter::new(device, quality, &probes, cached),
             probes,
             planar: None,
         }
     }
 
-    /// The baked probe cubemaps.
+    pub(super) fn device_bytes(&self) -> u64 {
+        self.filter
+            .as_ref()
+            .map_or(0, |filter| capture_bytes(filter.quality, self.probes.len()))
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        if let Some(filter) = &mut self.filter {
+            filter.schedule.invalidate();
+        }
+    }
+
+    pub(super) fn next_face(&mut self, nearest: usize) -> Option<Face> {
+        let filter = self.filter.as_mut()?;
+        filter
+            .schedule
+            .advance(filter.quality, nearest, self.probes.len())
+    }
+
+    pub(super) fn anchors(&self) -> [[f32; 4]; MAX_REFLECTION_PROBES] {
+        self.filter
+            .as_ref()
+            .map_or([[0.0; 4]; MAX_REFLECTION_PROBES], |filter| {
+                filter
+                    .schedule
+                    .anchors(self.probes.iter().map(|probe| probe.position))
+            })
+    }
+
+    pub(super) fn face_views(
+        &self,
+        face: Face,
+    ) -> Option<(&wgpu::TextureView, &wgpu::TextureView)> {
+        let filter = self.filter.as_ref()?;
+        Some((filter.faces.get(face.side)?, &filter.depth))
+    }
+
+    pub(super) fn publish(
+        &self,
+        job: Face,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        timer: &super::gpu_timing::GpuTimer,
+    ) {
+        if job.last()
+            && let Some(filter) = &self.filter
+            && let Some(cube) = self.probes.get(job.probe)
+        {
+            filter.publish(job, cube, queue, encoder, timer);
+        }
+    }
+
+    /// The live cubemaps.
     #[must_use]
     pub fn probes(&self) -> &[ProbeCube] {
         &self.probes

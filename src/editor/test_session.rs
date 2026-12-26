@@ -22,7 +22,7 @@ use crate::game::{AppState, Game};
 
 pub(super) const LOGIC_ROWS: usize = 13;
 
-const LIMITATIONS: &str = "Quick test: approximate lighting. Cross-level travel, saved checkpoints, player forms, NPC ragdolls, mannequin pin games, actor carry/use assemblies require a final package test.";
+const LIMITATIONS: &str = "Quick test. Cross-level travel, saved checkpoints, player forms, NPC ragdolls, mannequin pin games, actor carry/use assemblies require a final package test.";
 
 pub(super) struct MessageView<'a> {
     pub title: &'a str,

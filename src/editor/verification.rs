@@ -335,6 +335,7 @@ impl Verification {
             "preparing": app.viewport.is_preparing(), "window": window.size(),
             "viewport_objects": app.viewport.object_count(),
             "environment_preview": app.viewport.environment_preview(),
+            "lighting_quality": app.viewport.lighting_quality().name(),
             "navigation": app.navigation.checkpoint(),
             "visible_controls": controls.iter().map(|hit| serde_json::json!({"action":format!("{:?}",hit.action),"center":hit.center()})).collect::<Vec<_>>(),
             "input_focus": window.has_input_focus(),
@@ -351,7 +352,7 @@ impl Verification {
 
 
             "thumbnail_cache_tiles":app.browser.cached_tiles(),
-            "bake_rows":app.bakes.rows.iter().map(|(id,result)|serde_json::json!({"id":id,"report":result.as_ref().ok(),"error":result.as_ref().err()})).collect::<Vec<_>>(),
+            "build_rows":app.build_status.rows.iter().map(|(id,result)|serde_json::json!({"id":id,"report":result.as_ref().ok(),"error":result.as_ref().err()})).collect::<Vec<_>>(),
             "drawable": window.size_in_pixels(), "camera_target": app.viewport.target(),
             "safety": safety,
         });
@@ -383,7 +384,7 @@ impl Verification {
             ("can_redo",serde_json::json!(app.document.as_ref().is_some_and(super::Document::can_redo))),
             (
                 "lighting",
-                serde_json::json!({"local_preview":app.viewport.local_progress(),"fixtures":app.lighting.fixtures,"switch":app.lighting.switch,"preview_off":app.lighting.preview_off}),
+                serde_json::json!({"fixtures":app.lighting.fixtures,"switch":app.lighting.switch,"preview_off":app.lighting.preview_off}),
             ),
             (
                 "placement_state",
@@ -464,7 +465,7 @@ const fn busy(app: &App) -> bool {
     app.compile.is_some()
         || app.viewport.is_preparing()
         || app.runtime_preparing()
-        || app.bakes.busy()
+        || app.build_status.busy()
         || app.safety_job.is_some()
         || app.navigation.is_baking()
 }

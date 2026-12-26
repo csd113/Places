@@ -34,9 +34,7 @@ use std::path::{Path, PathBuf};
 use crate::engine::game_mode::PLAYER_WALK_SPEED_MPS;
 use crate::engine::input::canonical_key_name;
 use crate::engine::level::PresentationLocks;
-use crate::engine::quality::{
-    AntiAliasing, GraphicsSpec, LightmapQuality, QualityLevel, ReflectionQuality,
-};
+use crate::engine::quality::{AntiAliasing, GraphicsSpec, QualityLevel, ReflectionQuality};
 
 pub const DEFAULT_SETTINGS_PATH: &str = "settings.json";
 
@@ -102,8 +100,8 @@ pub const QUALITY_OVERRIDE_ENV: &str = "PLACES_QUALITY";
 pub const NO_BLOOM_OVERRIDE_ENV: &str = "PLACES_NO_BLOOM";
 /// Environment override disabling reflections for one process.
 pub const NO_REFLECTIONS_OVERRIDE_ENV: &str = "PLACES_NO_REFLECTIONS";
-/// Environment override disabling lightmap baking for one process.
-pub const NO_LIGHTMAPS_OVERRIDE_ENV: &str = "PLACES_NO_LIGHTMAPS";
+/// Independent live lighting preset for this process.
+pub const LIGHTING_OVERRIDE_ENV: &str = "PLACES_LIGHTING_QUALITY";
 
 /// Keys the shell owns and an action may never bind.
 ///
@@ -475,7 +473,7 @@ pub struct StartupOverrides {
     pub quality: Option<QualityLevel>,
     pub bloom: Option<bool>,
     pub reflections: Option<ReflectionQuality>,
-    pub lightmaps: Option<LightmapQuality>,
+    pub lighting: Option<QualityLevel>,
     pub vsync: Option<bool>,
 }
 
@@ -491,7 +489,7 @@ pub struct StartupOverrides {
 )]
 pub struct SettingsApply {
     /// The requested graphics configuration changed (quality, filtering,
-    /// lightmaps, reflections, bloom or anti-aliasing): apply the whole graphics
+    /// lighting, reflections, bloom or anti-aliasing): apply the whole graphics
     /// transaction once, against the values in [`Settings`] at apply time.
     pub graphics: bool,
     /// The swap interval must be re-applied to the window.
@@ -613,8 +611,7 @@ pub struct Settings {
     pub blood: bool,
     /// Reflections quality: `"off"`, `"medium"` or `"full"`.
     ///
-    /// Independent of texture quality. Static lighting suspends reflections
-    /// while preserving this preference; Full lighting restores it. A missing
+    /// Independent of texture and lighting quality. A missing
     /// key derives the legacy preset from saved texture quality.
     /// `PLACES_NO_REFLECTIONS` overrides it for one process.
     #[serde(
@@ -622,18 +619,14 @@ pub struct Settings {
         deserialize_with = "deserialize_advanced_quality"
     )]
     pub reflections: String,
-    /// Lighting path: `"off"` (Static) or `"full"`; old `"medium"` reads as Full.
-    ///
-    /// Independent of texture quality. A missing key derives the legacy
-    /// preset from saved texture quality. `PLACES_NO_LIGHTMAPS`
-    /// overrides it for one process.
+    /// Live shadow, indirect lighting and ambient detail budget.
     #[serde(
-        default = "default_advanced_quality",
-        deserialize_with = "deserialize_advanced_quality"
+        default,
+        alias = "lightmaps",
+        deserialize_with = "deserialize_lighting"
     )]
-    pub lightmaps: String,
-    /// Legacy saved/scripted Low-lighting adapter. It selects Static without
-    /// rewriting the saved lighting path; the visible selector clears it.
+    pub lighting: QualityLevel,
+    /// Legacy saved/scripted Low override. The visible selector clears it.
     #[serde(default)]
     pub use_low_quality_lighting: bool,
     /// Expensive realtime opaque-character self-occlusion. Explicit opt-in.
@@ -802,7 +795,7 @@ impl Default for Settings {
             visual_style: VisualStyle::Standard,
             blood: true,
             reflections: ReflectionQuality::DEFAULT.name().to_string(),
-            lightmaps: LightmapQuality::DEFAULT.name().to_string(),
+            lighting: QualityLevel::DEFAULT,
             use_low_quality_lighting: false,
             real_character_self_shadows: false,
             window_mode: default_window_mode(),
@@ -903,24 +896,17 @@ fn resolve_texture_filtering(value: &str, quality: QualityLevel) -> &'static str
     }
 }
 
-/// Resolves a persisted Lightmaps value against the saved quality.
-///
-/// A missing key derives the legacy preset from saved texture quality.
-/// Medium settings migrate to Full; package parsing retains the old quality.
-fn resolve_lightmap_quality(value: &str, quality: QualityLevel) -> LightmapQuality {
-    let resolved = if value.trim().eq_ignore_ascii_case(AUTO_QUALITY) {
-        LightmapQuality::default_for(quality)
-    } else {
-        LightmapQuality::parse(value).unwrap_or_else(|| LightmapQuality::default_for(quality))
-    };
-    selectable_lightmaps(resolved)
-}
-
-const fn selectable_lightmaps(value: LightmapQuality) -> LightmapQuality {
-    match value {
-        LightmapQuality::Off => LightmapQuality::Off,
-        LightmapQuality::Medium | LightmapQuality::Full => LightmapQuality::Full,
+/// Preserve the former Static preference as the least expensive live
+/// preset. Full and unknown values use the default. New saves write lighting.
+fn deserialize_lighting<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<QualityLevel, D::Error> {
+    let value = deserialize_advanced_quality(deserializer)?;
+    let name = value.trim();
+    if name.eq_ignore_ascii_case("static") || name.eq_ignore_ascii_case("off") {
+        return Ok(QualityLevel::Low);
     }
+    Ok(QualityLevel::parse(name).unwrap_or_default())
 }
 
 /// Resolves a persisted Reflections value against the saved quality.
@@ -1020,9 +1006,6 @@ impl Settings {
         // overwritten here. Only an active `set_quality` cascades.
         self.texture_filtering =
             resolve_texture_filtering(&self.texture_filtering, quality).to_string();
-        self.lightmaps = resolve_lightmap_quality(&self.lightmaps, quality)
-            .name()
-            .to_string();
         self.reflections = resolve_reflection_quality(&self.reflections, quality)
             .name()
             .to_string();
@@ -1056,11 +1039,9 @@ impl Settings {
                 ReflectionQuality::Off,
                 ReflectionQuality::parse,
             ),
-            lightmaps: env_quality_override(
-                NO_LIGHTMAPS_OVERRIDE_ENV,
-                LightmapQuality::Off,
-                LightmapQuality::parse,
-            ),
+            lighting: std::env::var(LIGHTING_OVERRIDE_ENV)
+                .ok()
+                .and_then(|value| QualityLevel::parse(&value)),
             vsync,
         };
     }
@@ -1079,11 +1060,13 @@ impl Settings {
 
     /// The lighting path in force, independent of texture quality.
     #[must_use]
-    pub fn lighting_quality(&self) -> QualityLevel {
-        if self.lightmap_quality().is_off() {
+    pub const fn lighting_quality(&self) -> QualityLevel {
+        if self.use_low_quality_lighting {
             QualityLevel::Low
+        } else if let Some(level) = self.overrides.lighting {
+            level
         } else {
-            QualityLevel::High
+            self.lighting
         }
     }
 
@@ -1224,13 +1207,9 @@ impl Settings {
     ///
     /// The saved value, with the `PLACES_NO_REFLECTIONS` startup override
     /// applied for this process; a missing or unknown value resolves against
-    /// the saved texture quality. Static lighting takes precedence,
-    /// without changing either saved or startup preferences.
+    /// the saved texture quality.
     #[must_use]
     pub fn reflection_quality(&self) -> ReflectionQuality {
-        if self.lightmap_quality().is_off() {
-            return ReflectionQuality::default_for(QualityLevel::Low);
-        }
         if let Some(overridden) = self.overrides.reflections {
             return overridden;
         }
@@ -1279,62 +1258,20 @@ impl Settings {
         self.overrides.reflections.is_some()
     }
 
-    /// The Lightmaps quality in force.
-    ///
-    /// The saved value, with the `PLACES_NO_LIGHTMAPS` startup override
-    /// applied for this process; a missing or unknown value resolves against
-    /// the saved quality level. Low lighting selects the historical vertex-lit
-    /// path while enabled, without changing saved or startup preferences.
-    #[must_use]
-    pub fn lightmap_quality(&self) -> LightmapQuality {
-        if self.use_low_quality_lighting {
-            return LightmapQuality::default_for(QualityLevel::Low);
-        }
-        if let Some(overridden) = self.overrides.lightmaps {
-            return selectable_lightmaps(overridden);
-        }
-        resolve_lightmap_quality(&self.lightmaps, self.saved_quality())
-    }
-
-    /// Whether lightmaps should be baked and drawn.
-    ///
-    /// True for every quality except [`LightmapQuality::Off`].
-    #[must_use]
-    pub fn lightmaps_enabled(&self) -> bool {
-        !self.lightmap_quality().is_off()
-    }
-
-    /// Selects the Lightmaps quality, rebuilding the level's lighting at the
-    /// next apply.
-    ///
-    /// Clears the matching startup override, so an explicit change in Settings
-    /// outranks `PLACES_NO_LIGHTMAPS`; a real change records one graphics
-    /// apply.
-    pub fn set_lightmap_quality(&mut self, quality: LightmapQuality) -> bool {
-        let previous = self.lightmap_quality();
-        self.overrides.lightmaps = None;
+    /// A player selection replaces startup and legacy preference overrides.
+    pub fn set_lighting_quality(&mut self, quality: QualityLevel) -> bool {
+        let previous = self.lighting_quality();
+        self.overrides.lighting = None;
         self.use_low_quality_lighting = false;
-        self.lightmaps = selectable_lightmaps(quality).name().to_string();
-        let changed = previous != self.lightmap_quality();
-        if changed {
-            self.pending.graphics = true;
-        }
+        self.lighting = quality;
+        let changed = previous != quality;
+        self.pending.graphics |= changed;
         changed
     }
 
-    /// The Lightmaps quality a left/right input selects next.
     #[must_use]
-    pub fn lightmap_quality_step(current: LightmapQuality, direction: i32) -> LightmapQuality {
-        let all = LightmapQuality::ALL;
-        let index = all.iter().position(|level| *level == current).unwrap_or(0);
-        let next = cycle_index(index, direction, all.len());
-        all.get(next).copied().unwrap_or(current)
-    }
-
-    /// Whether Lightmaps is pinned by a startup override.
-    #[must_use]
-    pub const fn lightmap_quality_overridden(&self) -> bool {
-        self.overrides.lightmaps.is_some()
+    pub const fn lighting_quality_overridden(&self) -> bool {
+        self.overrides.lighting.is_some() && !self.use_low_quality_lighting
     }
 
     /// Whether the swap interval should wait for vertical refresh.
@@ -1557,7 +1494,6 @@ impl Settings {
             filtering: self.texture_filtering_preset(),
             bloom: self.bloom_enabled(),
             anti_aliasing: self.anti_aliasing,
-            lightmaps: self.lightmap_quality(),
             reflections: self.reflection_quality(),
         }
     }

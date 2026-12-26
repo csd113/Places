@@ -32,6 +32,40 @@ impl std::fmt::Display for MapAdmissionError {
     }
 }
 
+/// The overlap limit can sometimes be resolved by an explicit unload. A
+/// device or representation limit cannot, even when the GPU is otherwise idle.
+#[derive(Debug)]
+pub enum InstallError {
+    Budget(MapAdmissionError),
+    Limit(String),
+}
+
+impl std::fmt::Display for InstallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Budget(error) => error.fmt(f),
+            Self::Limit(message) => f.write_str(message),
+        }
+    }
+}
+
+/// Include in-flight submissions in the displayed charge until their fence
+/// signals. Count an allocation shared across configurations only once.
+pub const fn admit_gpu(
+    displayed: u64,
+    incoming: u64,
+    budget: u64,
+) -> Result<(), MapAdmissionError> {
+    if displayed.saturating_add(incoming) > budget {
+        return Err(MapAdmissionError {
+            displayed,
+            incoming,
+            budget,
+        });
+    }
+    Ok(())
+}
+
 pub fn cpu_budget() -> u64 {
     configured("PLACES_LOAD_MEMORY_MIB", 4096)
 }

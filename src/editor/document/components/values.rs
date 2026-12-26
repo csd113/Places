@@ -97,7 +97,7 @@ pub(super) fn parse(field: Field, text: &str) -> Result<Value, String> {
             if !number.is_finite() {
                 return Err("Enter a finite number".into());
             }
-            if field.target == Target::ZombieHorde {
+            if matches!(field.target, Target::ZombieHorde | Target::Light(_)) {
                 return serde_json::from_str(&number.to_string())
                     .map_err(|_error| "Enter a finite number".into());
             }

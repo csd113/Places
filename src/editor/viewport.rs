@@ -1,11 +1,5 @@
 //! The editor's shared-engine viewport and its camera/input policy.
 
-pub(super) struct BakeOverlay<'a> {
-    pub live: &'a crate::map_compiler::activity::Activity,
-    pub level: &'a LevelDef,
-    pub focus: &'a super::focus::Focus,
-}
-
 mod camera;
 mod overlay;
 mod picking;
@@ -28,7 +22,7 @@ pub(super) use test_runtime::TestReturn;
 
 use super::document::ObjectId;
 use crate::engine::level::LevelDef;
-use crate::engine::quality::{LightmapQuality, QualityLevel, ReflectionQuality};
+use crate::engine::quality::{QualityLevel, ReflectionQuality};
 use crate::engine::render::{DrawableSize, Renderer, Vertex};
 use crate::engine::spatial::Aabb;
 
@@ -37,14 +31,6 @@ enum Drag {
     Idle,
     Orbit,
     Pan,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LocalPreview {
-    Inactive,
-    Pending,
-    Ready,
-    Invalidated,
 }
 
 enum PreviewMode {
@@ -97,16 +83,15 @@ fn clear_admission_error(metrics: &mut serde_json::Value) {
 }
 
 struct PreviewCommit {
+    stamp: Option<preview::Stamp>,
     mesh: std::sync::Arc<crate::engine::render::LevelMesh>,
     floor: crate::engine::level::WalkableFloor,
     doors: Vec<crate::engine::collision::DoorCollider>,
     objects: Option<Vec<PickObject>>,
-    local_preview: LocalPreview,
 }
 
 enum HighlightStyle {
     Diagnostic,
-    BakeSample,
     Placement,
 }
 
@@ -125,6 +110,7 @@ pub(super) struct Viewport {
     play_floor: crate::engine::level::WalkableFloor,
     play_doors: Arc<[crate::engine::collision::DoorCollider]>,
     pending_preview: Option<PreviewCommit>,
+    published: Option<preview::Stamp>,
     upload_samples: Vec<f64>,
     volume_guides: Vec<overlay::VolumeGuide>,
     horde_guides: Vec<overlay::HordeGuide>,
@@ -145,7 +131,8 @@ pub(super) struct Viewport {
     drag: Drag,
     movement: Vec<Keycode>,
     preview_mode: PreviewMode,
-    local_preview: LocalPreview,
+    lighting: QualityLevel,
+    changing_lighting: bool,
     uploading: bool,
     editor_preview: EditorPreview,
     frame_next: bool,
@@ -163,10 +150,9 @@ impl Viewport {
         let mut renderer = Renderer::new_pumped(window, pump)?;
         renderer.set_editor_ui();
         renderer.set_quality(QualityLevel::High);
-        renderer.set_lighting_quality(QualityLevel::Low);
-        renderer.set_lightmap_quality(LightmapQuality::Off);
-        renderer.set_reflection_quality(ReflectionQuality::Off);
-        renderer.set_bloom_enabled(false);
+        renderer.set_lighting_quality(QualityLevel::DEFAULT);
+        renderer.set_reflection_quality(ReflectionQuality::default_for(QualityLevel::DEFAULT));
+        renderer.set_bloom_enabled(true);
         renderer.set_visual_style(0.0, 0.0);
         renderer.set_texture_filtering("high");
         let interval = renderer.set_swap_interval(!performance_test);
@@ -189,6 +175,7 @@ impl Viewport {
             play_floor: crate::engine::level::WalkableFloor::default(),
             play_doors: Arc::default(),
             pending_preview: None,
+            published: None,
             upload_samples: Vec::new(),
             volume_guides: Vec::new(),
             horde_guides: Vec::new(),
@@ -208,8 +195,9 @@ impl Viewport {
             window_size: window.size(),
             drag: Drag::Idle,
             movement: Vec::new(),
-            preview_mode: PreviewMode::Inspect,
-            local_preview: LocalPreview::Inactive,
+            preview_mode: PreviewMode::Authored,
+            lighting: QualityLevel::DEFAULT,
+            changing_lighting: false,
             uploading: false,
             editor_preview: EditorPreview::Document,
             frame_next: true,
@@ -252,16 +240,15 @@ impl Viewport {
             preview,
             Preview::Edit {
                 environment: self.environment_preview(),
+                kind,
             },
+            self.published,
         );
     }
 
     fn editor_snapshot(&mut self, level: &LevelDef, kind: EditorPreview) -> LevelDef {
         clear_admission_error(&mut self.preview_metrics);
         self.editor_preview = kind;
-        if self.local_preview != LocalPreview::Inactive {
-            self.local_preview = LocalPreview::Invalidated;
-        }
         self.wall_handles = level
             .walls
             .iter()
@@ -291,6 +278,9 @@ impl Viewport {
             .into_iter()
             .filter(|guide| self.focus.included(level, guide.id))
             .collect();
+        if self.identity_map != identities || self.frame_next {
+            self.published = None;
+        }
         self.identity_map = identities;
         preview
     }
@@ -303,31 +293,40 @@ impl Viewport {
         };
     }
 
-    pub fn start_local_preview(&mut self, level: &LevelDef, scope: [f32; 4]) {
-        // Scope never inherits isolation: outside lights and blockers remain visible to transport.
-        self.set_environment_preview(true);
-        let preview = self.editor_snapshot(level, EditorPreview::Document);
-        self.local_preview = LocalPreview::Pending;
-        self.worker.request(preview, Preview::LocalLighting(scope));
+    pub const fn lighting_quality(&self) -> QualityLevel {
+        self.lighting
     }
 
-    pub fn local_progress(&self) -> Option<String> {
-        match self.local_preview {
-            LocalPreview::Inactive => None,
-            LocalPreview::Pending => Some(if self.worker.is_preparing() {
-                self.worker.progress.label()
-            } else if self.uploading {
-                "Uploading preview".into()
-            } else {
-                "Preview failed / clear and retry / see status".into()
-            }),
-            LocalPreview::Ready => Some(if self.uploading {
-                "Uploading local preview".into()
-            } else {
-                "Ready / edit invalidates / no final export or cache writes".into()
-            }),
-            LocalPreview::Invalidated => {
-                Some("Stale preview invalidated / refreshing authoring view".into())
+    pub fn cycle_lighting(&mut self) {
+        let next = match self.lighting {
+            QualityLevel::Low => QualityLevel::Medium,
+            QualityLevel::Medium => QualityLevel::High,
+            QualityLevel::High => QualityLevel::Ultra,
+            QualityLevel::Ultra => QualityLevel::Low,
+        };
+        clear_admission_error(&mut self.preview_metrics);
+        self.renderer.set_lighting_quality(next);
+        self.changing_lighting = true;
+    }
+
+    fn advance_lighting(&mut self) {
+        if self.changing_lighting && !self.uploading {
+            match self.renderer.apply_frame_graphics() {
+                Ok(true) => {
+                    self.lighting = self.renderer.installed_identity().2;
+                    self.changing_lighting = false;
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    self.renderer.abort_graphics_request();
+                    self.changing_lighting = false;
+                    if let Some(metrics) = self.preview_metrics.as_object_mut() {
+                        drop(
+                            metrics
+                                .insert("admission_error".into(), serde_json::Value::String(error)),
+                        );
+                    }
+                }
             }
         }
     }
@@ -350,27 +349,6 @@ impl Viewport {
         self.highlight_surfaces.extend_from_slice(surfaces);
         self.placement_marker = None;
         self.highlight_style = HighlightStyle::Diagnostic;
-    }
-
-    pub(super) fn frame_bake_sample(
-        &mut self,
-        position: [f32; 3],
-        triangle: Option<[[f32; 3]; 3]>,
-    ) {
-        let bounds = Aabb {
-            min: position.map(|v| v - 0.14),
-            max: position.map(|v| v + 0.14),
-        };
-        self.cancel_navigation();
-        self.highlight(Some(bounds), triangle.as_slice());
-        self.highlight_style = HighlightStyle::BakeSample;
-        self.frame_bounds(bounds);
-    }
-
-    pub(super) fn clear_bake_marker(&mut self) {
-        if matches!(self.highlight_style, HighlightStyle::BakeSample) {
-            self.highlight(None, &[]);
-        }
     }
 
     pub fn highlight_placement(
@@ -414,15 +392,6 @@ impl Viewport {
             self.layout.viewport(),
         );
         guide.project(position)
-    }
-
-    pub(super) fn surface_owner(&self, triangle: [[f32; 3]; 3]) -> Option<ObjectId> {
-        let mut matches = self
-            .objects
-            .iter()
-            .filter(|object| object.matches_surface(triangle));
-        let object = matches.next()?;
-        matches.next().is_none().then_some(object.id)
     }
 
     pub fn frame_bounds(&mut self, bounds: Aabb) {
@@ -476,6 +445,7 @@ impl Viewport {
     pub const fn is_preparing(&self) -> bool {
         matches!(self.pipelines, PipelineReadiness::Preparing)
             || self.uploading
+            || self.changing_lighting
             || self.worker.is_preparing()
     }
 
@@ -673,20 +643,50 @@ impl Viewport {
         &self.preview_metrics
     }
 
-    fn start_preview(&mut self, preview: preview::PreparedPreview) -> bool {
+    fn accept_update(&mut self, update: preview::Update) -> bool {
+        match update {
+            preview::Update::Scene { preview, stamp } => self.start_preview(*preview, stamp),
+            preview::Update::Lighting {
+                level,
+                stamp,
+                mut metrics,
+            } => {
+                let started = Instant::now();
+                match self.renderer.relight_editor(*level) {
+                    Ok(mesh) => self.play_mesh = Some(mesh),
+                    Err(error) => {
+                        self.published = None;
+                        self.reject_preview(&error);
+                        return false;
+                    }
+                }
+                self.published = Some(stamp);
+                if let Some(data) = metrics.as_object_mut() {
+                    drop(data.insert(
+                        "lighting_update_ms".into(),
+                        serde_json::json!(started.elapsed().as_secs_f64() * 1000.0_f64),
+                    ));
+                    if let Some(requested) = self.requested.take() {
+                        drop(data.insert(
+                            "request_to_ready_ms".into(),
+                            serde_json::json!(requested.elapsed().as_secs_f64() * 1000.0_f64),
+                        ));
+                    }
+                }
+                self.preview_metrics = metrics;
+                true
+            }
+        }
+    }
+
+    fn start_preview(
+        &mut self,
+        preview: preview::PreparedPreview,
+        stamp: Option<preview::Stamp>,
+    ) -> bool {
         let is_test = preview.test.is_some();
         let admission_started = Instant::now();
-        if let Err(error) = self.renderer.check_prepared_atlas(&preview.build) {
-            self.reject_preview(&error);
-            return false;
-        }
         let mesh = std::sync::Arc::clone(&preview.build.mesh);
-        self.renderer
-            .set_lightmap_quality(if preview.build.lightmaps.is_some() {
-                LightmapQuality::Full
-            } else {
-                LightmapQuality::Off
-            });
         let admitted = match self.renderer.admit_prepared(
             &preview.loaded,
             preview.build,
@@ -698,15 +698,6 @@ impl Viewport {
                 self.reject_preview(&error.to_string());
                 return false;
             }
-        };
-        let local_preview = if preview
-            .metrics
-            .get("local_preview")
-            .is_some_and(serde_json::Value::is_array)
-        {
-            LocalPreview::Ready
-        } else {
-            LocalPreview::Inactive
         };
         let admission_ms = admission_started.elapsed().as_secs_f64() * 1_000.0_f64;
         self.preview_metrics = preview.metrics;
@@ -726,18 +717,14 @@ impl Viewport {
                 .collect()
         });
         self.pending_preview = Some(PreviewCommit {
+            stamp,
             mesh,
             floor: crate::engine::level::WalkableFloor::from_level(&preview.loaded.level),
             doors: crate::engine::door::Doors::from_level(&preview.loaded.level).colliders(),
             objects,
-            local_preview,
         });
         self.upload_samples.clear();
-        admitted.install_precompiled(
-            preview.characters,
-            false,
-            crate::engine::package::world::ProbeCaptures::default(),
-        );
+        admitted.install(preview.characters, false);
         // Renderer admission and picking are done borrowing this snapshot.
         self.testing.pending = preview
             .test
@@ -786,7 +773,7 @@ impl Viewport {
         };
         self.worker
             .poll(ready)
-            .is_none_or(|preview| self.start_preview(preview))
+            .is_none_or(|update| self.accept_update(update))
     }
 
     pub fn draw(
@@ -796,7 +783,6 @@ impl Viewport {
         audio: &mut crate::engine::audio::AudioSystem,
         workspace: Option<[f32; 4]>,
         grid_floor: Option<f32>,
-        activity: Option<BakeOverlay<'_>>,
     ) -> bool {
         let (width, height) = window.size_in_pixels();
         self.size = DrawableSize::new(width, height);
@@ -807,6 +793,7 @@ impl Viewport {
             return false;
         }
         self.advance_upload();
+        self.advance_lighting();
         let now = Instant::now();
         let delta = now.duration_since(self.last_frame).as_secs_f32().min(0.05);
         self.last_frame = now;
@@ -822,8 +809,11 @@ impl Viewport {
             return self.renderer.present(window);
         }
         self.advance_camera(delta);
-        self.renderer
-            .render_workspace(self.camera.render_camera(), workspace);
+        self.renderer.render_workspace(
+            self.camera.render_camera(),
+            workspace,
+            !self.environment_preview(),
+        );
         let mut guides = overlay::Guides::new(
             self.camera.matrix(self.size),
             self.size,
@@ -843,9 +833,6 @@ impl Viewport {
         }
         for guide in &self.horde_guides {
             guides.horde_spawn(guide);
-        }
-        if let Some(active) = activity.filter(|_| self.document_scene_ready()) {
-            guides.baking(&active);
         }
         if let Some(bounds) = self.selected_bounds() {
             guides.selection(bounds);
@@ -902,11 +889,11 @@ impl Viewport {
             if finished {
                 self.uploading = false;
                 if let Some(preview) = self.pending_preview.take() {
+                    self.published = preview.stamp;
                     if let Some(objects) = preview.objects {
                         self.play_mesh = Some(preview.mesh);
                         self.play_floor = preview.floor;
                         self.play_doors = preview.doors.into();
-                        self.local_preview = preview.local_preview;
                         self.objects = objects.into();
                         if self.frame_next {
                             self.frame_next = false;
@@ -915,7 +902,6 @@ impl Viewport {
                     } else {
                         // The staged test actually replaced the resident editor scene.
                         self.play_mesh = None;
-                        self.local_preview = LocalPreview::Inactive;
                     }
                 }
                 self.upload_samples.sort_by(f64::total_cmp);

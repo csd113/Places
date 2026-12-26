@@ -5,8 +5,8 @@ mod attached_light_yaw;
 mod authored_physics_removal;
 mod automatic_reset;
 mod caustics_metadata;
+mod caustics_sources;
 mod checkpoints;
-mod dense_prop_receivers;
 mod elevator_items;
 mod entity_frame_publication;
 mod entity_routes;
@@ -14,7 +14,6 @@ mod entity_sequences;
 mod essential_recovery;
 mod feltling;
 mod flashlight_visibility;
-mod floor_recovery;
 mod fog_volumes;
 mod gameplay_authoring;
 mod guardrail_items;
@@ -22,6 +21,7 @@ mod held_auto_drop;
 mod held_obstacle;
 mod held_turn;
 mod level_import;
+mod live_lighting;
 pub(super) mod navigation_ai;
 mod package_loading;
 mod paths;
@@ -53,16 +53,11 @@ mod collision_queries;
 
 mod celestial_sources;
 
-mod compact_lightmap_planes;
 mod validation_order;
 
 mod package_zstd;
 
-mod constant_lightmap_tiles;
-
 mod acoustics;
-
-mod gpu_probe;
 
 mod ai_travel;
 
@@ -81,8 +76,6 @@ mod tall_guest_player;
 mod tall_guest_live_solids;
 
 mod health;
-
-mod static_circuit;
 
 pub(super) struct Scratch(pub(super) std::path::PathBuf);
 
@@ -116,11 +109,8 @@ pub(super) fn vertex_bits(v: super::render::Vertex) -> Vec<u32> {
         .chain(v.uv)
         .chain(v.tangent)
         .chain([v.handedness])
-        .chain(v.caustics_albedo)
         .chain(v.color)
         .map(f32::to_bits)
-        .chain(v.lightmap.map(u32::from))
-        .chain([u32::from(v.lightmap_page)])
         .collect()
 }
 

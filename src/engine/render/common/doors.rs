@@ -10,11 +10,8 @@
 //! * the **leaf**, the moving slab with its round handle, its hinge leaves and
 //!   (for a sauna leaf, a wooden surround with a glass panel).
 //!
-//! Both models are ordinary [`PropModel`]s, so they travel the dynamic-object
-//! path unchanged: model-space vertices, a per-object transform, and light from
-//! the baked-light probe. The leaf's transform and the physical collider are
-//! both derived from the same [`DoorRuntime`](crate::engine::door::DoorRuntime) angle,
-//! so what the player sees and what stops them can never disagree.
+//! The frame and leaf are ordinary [`PropModel`]s. The dynamic draw, shadow
+//! caster and collider resolve the same hinge angle from [`crate::engine::door::DoorRuntime`].
 //!
 //! Textures come from the level's resolved [`MaterialTable`] by
 //! [`DoorDef`](crate::engine::level::DoorDef) material id, so a door's surfaces are
@@ -39,7 +36,6 @@ use crate::engine::gltf::{PropModel, PropSubmesh, PropVertex};
 use crate::engine::level::{DoorDef, DoorFrame, DoorKind, door_materials};
 use crate::engine::loader::RawImage;
 use crate::engine::materials::{MaterialAlpha, MaterialEmission, MaterialTable};
-use crate::engine::spatial::Aabb;
 
 /// Frame casing width on the wall face, in metres.
 const FRAME_CASING_M: f32 = 0.07;
@@ -117,30 +113,6 @@ const KNOB_SEGMENTS: usize = 12;
 
 const fn frame_stop(width: f32) -> f32 {
     FRAME_STOP_M.min(width * 0.1)
-}
-
-/// Keep the rotating lighting samples clear of the fixed latch jamb.
-/// In hinge space the largest possible X in either swing is hypot(x, z).
-/// Only sample locations move inward. The slab still interpolates over its
-/// full bounds and the fixed frame remains a separate shadow caster.
-#[must_use]
-pub fn leaf_anchor_bounds(def: &DoorDef, slab: Aabb, air_low: f32, air_high: f32) -> Aabb {
-    let stop = match def.kind {
-        DoorKind::Interior | DoorKind::Sauna => frame_stop(def.width),
-        DoorKind::Restroom => RESTROOM_STOP_M,
-    };
-    let radius = (def.width - stop).max(0.0);
-    // For a very deep or off-centre tunnel, limit the reach into the wall
-    // at the 45-degree diagonal so the latch samples stay on the latch half.
-    let max_z = radius * std::f32::consts::FRAC_1_SQRT_2;
-    let z_lo = air_low.clamp(-max_z, 0.0);
-    let z_hi = air_high.clamp(0.0, max_z);
-    let depth = z_lo.abs().max(z_hi);
-    let max_x = radius.mul_add(radius, -depth * depth).max(0.0).sqrt();
-    Aabb {
-        min: [slab.min[0].clamp(0.0, max_x), slab.min[1], z_lo],
-        max: [slab.max[0].clamp(0.0, max_x), slab.max[1], z_hi],
-    }
 }
 
 /// The models one door draws, plus the textures and alpha contracts their
@@ -290,14 +262,7 @@ fn material_image(materials: &MaterialTable, id: &str) -> Option<DoorMaterial> {
     })
 }
 
-/// The baked face shade of one emitted quad, from its hinge-space normal.
-///
-/// The dynamic path has no per-vertex normal: this constant stands in for the
-/// room's key light, the way the prop toolkit bakes face shades into an
-/// imported model's vertex colours. Faces that lie in the leaf's own plane keep
-/// full brightness, top edges keep most of it, and bottom edges and the reveal
-/// walls inside the frame are visibly darker, so a recess and a casing edge
-/// read as geometry.
+/// Local material shade for a hinge-space face.
 #[must_use]
 fn face_shade(normal: Vec3) -> f32 {
     if normal.z.abs() >= 0.9 {
@@ -342,14 +307,7 @@ impl MeshBuilder {
         self.runs.push((slot, first_index, index_count));
     }
 
-    /// Appends one quad with `p0 -> p1` as `u` and `p0 -> p3` as `v`.
-    ///
-    /// The corner order is the caller's winding; the UVs are the quad's own
-    /// metric size divided by the material's tiling period, so a door face
-    /// tiles at the same world scale as a wall built from the same material.
-    /// The vertex colour is the quad's baked face shade (`shade` scales the
-    /// orientation term), which is how a dynamic model with no per-vertex
-    /// normals still shows its relief.
+    /// Append a quad with a UV frame and neutral material shade.
     fn quad(&mut self, corners: [[f32; 3]; 4], paint: Paint) {
         let [p0, p1, _, p3] = corners.map(Vec3::from);
         let u = p1.distance(p0) / paint.tile;
@@ -877,12 +835,7 @@ fn push_restroom_leaf(
     }
 }
 
-/// The interior leaf: a panelled slab with a round brass handle and hinges.
-///
-/// The leaf is a stile-and-rail frame with two recessed panels rather than a
-/// flat face with raised strips: the recesses give the silhouette of a real
-/// door, and their side walls and floors carry the darker baked shades that
-/// make the relief read under the dynamic probe light.
+/// Panelled interior leaf with a handle, hinges and recessed trim.
 // bounded door dimensions
 fn push_interior_leaf(builder: &mut MeshBuilder, def: &DoorDef, slab_tile: f32, handle_tile: f32) {
     let half = def.thickness * 0.5;

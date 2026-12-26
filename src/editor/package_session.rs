@@ -102,7 +102,6 @@ impl App {
             document.root(),
             &package.origin,
             Some(&package.fingerprint),
-            self.bake_preferences,
         );
         self.status = format!("Building update for {}", package.origin.display());
         self.compile = Some(self.track_compiler_start(OperationKind::UpdatePackage, job)?);
@@ -127,7 +126,7 @@ impl App {
             Operation::OpenPackage(mut package) => {
                 package.record_fingerprint(&report.fingerprint)?;
                 self.load(output)?;
-                self.status = format!("Opened {}. Save or Update package rebakes it in place.", package.origin.display());
+                self.status = format!("Opened {}. Save or Update package rebuilds it in place.", package.origin.display());
                 self.package_session = Some(package);
             }
             Operation::UpdatePackage(then) => {

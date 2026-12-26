@@ -146,7 +146,12 @@ fn material_size_and_openings_change_decay_and_authored_values_validate() -> Res
 
 fn assert_audio_metadata_preserves_render_slots(level: &mut LevelDef) -> Result<(), String> {
     let render_ids = crate::engine::materials::referenced_material_ids(level);
-    let lighting_key = crate::map_compiler::lighting_fingerprint_with_revision(level, &[], &[], 1)?;
+    let geometry = |source: &LevelDef| {
+        crate::engine::package::mesh::write_mesh(&crate::engine::render::build_level_geometry(
+            source,
+        ))
+    };
+    let previous = geometry(level)?;
     level
         .acoustic_materials
         .push(crate::engine::audio::acoustics::AcousticMaterialDef {
@@ -160,9 +165,9 @@ fn assert_audio_metadata_preserves_render_slots(level: &mut LevelDef) -> Result<
         "audio-only material authoring must not allocate or reorder render slots"
     );
     assert_eq!(
-        crate::map_compiler::lighting_fingerprint_with_revision(level, &[], &[], 1)?,
-        lighting_key,
-        "audio-only edits must preserve solved lighting cache identity"
+        geometry(level)?,
+        previous,
+        "audio-only edits must preserve geometry"
     );
     Ok(())
 }
