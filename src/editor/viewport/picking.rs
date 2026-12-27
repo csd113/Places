@@ -3,7 +3,7 @@
 use glam::{Mat4, Vec3};
 
 use crate::editor::document::ObjectId;
-use crate::engine::level::{LevelDef, LevelSurfaces, WallAxis, wall_solid_slices_profiled};
+use crate::engine::level::{LevelDef, LevelSurfaces, WallAxis};
 use crate::engine::loader::PropCatalog;
 use crate::engine::props::PropAssets;
 use crate::engine::props::extractor_hood;
@@ -82,11 +82,7 @@ pub(super) fn objects(
     let surfaces = LevelSurfaces::new(level);
     for (index, wall) in level.walls.iter().enumerate() {
         let (x, z) = wall.min_corner();
-        let slices = wall_solid_slices_profiled(
-            wall,
-            |offset| surfaces.clear_ceiling_height_along(wall, offset),
-            &surfaces.wall_profile_breaks(wall),
-        );
+        let slices = surfaces.wall_solid_slices(wall);
         let mut bounds = Aabb::EMPTY;
         let boxes: Vec<_> = slices
             .into_iter()
@@ -338,22 +334,7 @@ fn fixture_objects(
     result: &mut Vec<PickObject>,
 ) {
     for (index, fixture) in level.ceiling_lights.iter().enumerate() {
-        let yaw = if fixture.mount == crate::engine::level::LightMount::Wall {
-            fixture.rotation_degrees
-        } else if crate::engine::lighting::fixture_is_turned(fixture.rotation_degrees) {
-            -90.0
-        } else {
-            0.0
-        };
-        let matrix = glam::Mat4::from_rotation_translation(
-            glam::Quat::from_rotation_y(yaw.to_radians()),
-            Vec3::new(
-                fixture.x,
-                lighting.fixture_y_for(fixture)
-                    + crate::engine::lighting::fixture_profile(&fixture.fixture).model_offset_y,
-                fixture.z,
-            ),
-        );
+        let matrix = lighting.fixture_model_matrix(fixture);
         let model = crate::engine::lighting::fixture_model_id(&fixture.fixture)
             .and_then(|id| catalog.get(id).model)
             .and_then(|path| assets.resolve(&path).ok());

@@ -51,6 +51,9 @@ mod light_power;
 pub mod logic;
 mod shared_lights;
 pub(crate) use shared_lights::{SharedLight, SharedLighting};
+#[cfg(test)]
+#[path = "../tests/installed_collision.rs"]
+mod installed_collision;
 pub mod npc_pistol;
 pub mod passengers;
 mod posed_actor_reset;
@@ -853,6 +856,43 @@ impl EntityWorld {
 
     /// Rebuilds this world from a level, invalidating every previous handle.
     pub fn resolve(&mut self, level: &LevelDef) {
+        self.resolve_world(level, None);
+    }
+
+    pub(crate) fn from_compiled(
+        level: &LevelDef,
+        statics: &crate::engine::package::collision::CompiledCollision,
+    ) -> Self {
+        let mut world = Self::new();
+        world.resolve_world(level, Some(statics));
+        world
+    }
+
+    fn resolve_surfaces(
+        &mut self,
+        level: &LevelDef,
+        statics: Option<&crate::engine::package::collision::CompiledCollision>,
+    ) {
+        if let Some(collision) = statics {
+            // Each visit owns mutable copies. Only agents gain the additional
+            // cabin landings used by navigation.
+            self.water = collision.water.clone();
+            self.ladders = collision.ladders.clone();
+            self.floor = collision.floor.clone().including_landings(level);
+            self.ceiling = collision.ceiling.clone();
+        } else {
+            self.water = WaterVolumes::from_level(level);
+            self.ladders = Ladders::from_level(level);
+            self.floor = WalkableFloor::with_elevator_landings(level);
+            self.ceiling = WalkableCeiling::from_level(level);
+        }
+    }
+
+    fn resolve_world(
+        &mut self,
+        level: &LevelDef,
+        statics: Option<&crate::engine::package::collision::CompiledCollision>,
+    ) {
         self.resolve_player_rules(level);
         self.transition_targets = level.transitions.iter().cloned().collect();
         self.scripts = crate::engine::scripting::ScriptRuntime::new(level);
@@ -908,10 +948,7 @@ impl EntityWorld {
 
         self.stimuli.clear();
         self.sim_time = 0.0;
-        self.water = WaterVolumes::from_level(level);
-        self.ladders = Ladders::from_level(level);
-        self.floor = WalkableFloor::with_elevator_landings(level);
-        self.ceiling = WalkableCeiling::from_level(level);
+        self.resolve_surfaces(level, statics);
         self.animated_emissions
             .clone_from(&level.animated_emissions);
         self.doors = Doors::from_level(level);
@@ -932,7 +969,7 @@ impl EntityWorld {
         self.resolve_volumes(level);
         self.resolve_environment(level);
         self.resolve_timers(level);
-        self.resolve_spawn_points(level, &surfaces);
+        self.resolve_spawn_points(level);
         self.resolve_sound_emitters(level);
         self.resolve_ai();
         self.resolve_routes(level);
@@ -1541,7 +1578,7 @@ impl EntityWorld {
         }
     }
 
-    fn resolve_spawn_points(&mut self, level: &LevelDef, surfaces: &LevelSurfaces<'_>) {
+    fn resolve_spawn_points(&mut self, level: &LevelDef) {
         for def in &level.spawn_points {
             let id = def.id.trim();
             if id.is_empty() || self.names.contains(id) {
@@ -1552,7 +1589,7 @@ impl EntityWorld {
             let y = def
                 .y
                 .filter(|y| y.is_finite())
-                .unwrap_or_else(|| surfaces.floor_y_at(def.x, def.z).unwrap_or(0.0));
+                .unwrap_or_else(|| self.floor.placement_height_at(def.x, def.z).unwrap_or(0.0));
             let _previous_value = self.components.transforms.insert(
                 handle,
                 Transform {

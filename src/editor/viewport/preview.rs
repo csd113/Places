@@ -335,7 +335,7 @@ fn prepare_test(
     crate::engine::progress::stage("Checking gameplay and scripts");
     crate::editor::test_prepare::validate(&level, catalog.assets())?;
     crate::engine::progress::stage("Preparing scene geometry");
-    let mut preview = prepare_scene(level, true, catalog, assets, textures, reuse)?;
+    let mut preview = prepare_scene(level, Preview::Test, catalog, assets, textures, reuse)?;
     crate::game::zombie_horde::validate_character_capacity(
         &preview.loaded.level,
         preview.characters.characters().len(),
@@ -362,15 +362,11 @@ fn prepare(
     textures: &mut TextureCache,
     reuse: &mut reuse::Reuse,
 ) -> Result<PreparedPreview, String> {
-    let environment = match preview {
-        Preview::Edit {
-            environment,
-            kind: _,
-        } => environment,
-        Preview::Test => return prepare_test(level, catalog, assets, textures, reuse),
-    };
+    if matches!(preview, Preview::Test) {
+        return prepare_test(level, catalog, assets, textures, reuse);
+    }
     configure_editor(&mut level);
-    prepare_scene(level, environment, catalog, assets, textures, reuse)
+    prepare_scene(level, preview, catalog, assets, textures, reuse)
 }
 
 fn configure_editor(level: &mut LevelDef) {
@@ -409,7 +405,7 @@ fn prepare_source(level: &mut LevelDef, environment: bool, catalog: &PropCatalog
 
 fn prepare_scene(
     mut level: LevelDef,
-    environment: bool,
+    preview: Preview,
     catalog: &PropCatalog,
     assets: &mut PropAssets,
     textures: &mut TextureCache,
@@ -419,7 +415,16 @@ fn prepare_scene(
     let cpu_started = timing::cpu_ms();
     let root = crate::engine::assets::resolve_asset_root()
         .ok_or_else(|| "Cannot locate built-in assets for the scene preview".to_string())?;
-    prepare_source(&mut level, environment, catalog);
+    match preview {
+        Preview::Edit {
+            environment,
+            kind: _,
+        } => prepare_source(&mut level, environment, catalog),
+        Preview::Test => {
+            prepare_source(&mut level, true, catalog);
+            level.check_prepared_decals()?;
+        }
+    }
     let source_ms = started.elapsed().as_secs_f64() * 1_000.0_f64;
     let materials_started = std::time::Instant::now();
     textures.begin_level();
@@ -492,8 +497,9 @@ fn prepare_assets(
     catalog: &PropCatalog,
     root: &std::path::Path,
     assets: &mut PropAssets,
-    reuse: &reuse::Reuse,
+    reuse: &mut reuse::Reuse,
 ) -> Result<String, String> {
+    use crate::engine::package::{DependencyKind, PackageDependency, dependencies};
     let mut paths: std::collections::BTreeSet<_> = level
         .props
         .iter()
@@ -514,6 +520,11 @@ fn prepare_assets(
         )
         .collect();
     paths.extend(crate::map_compiler::companion_models(level, catalog).map(str::to_owned));
+    // The compiler checks fitted stock and live panel parts separately
+    // from generic companions. A document reload rechecks those files too.
+    if crate::engine::electrical_panel::present(level) {
+        paths.extend(crate::engine::electrical_panel::asset_paths().map(str::to_owned));
+    }
     let appearances: std::collections::BTreeSet<&str> = level
         .props
         .iter()
@@ -525,31 +536,35 @@ fn prepare_assets(
                 .filter_map(|template| template.character_texture.as_deref()),
         )
         .collect();
-    let mut dependencies = Vec::with_capacity(paths.len());
-    for path in &paths {
+    let models = paths
+        .iter()
+        .map(|path| (path.as_str(), DependencyKind::Model));
+    let textures = appearances.iter().filter_map(|id| {
+        catalog
+            .assets()
+            .texture_path(id)
+            .map(|path| (path, DependencyKind::Texture))
+    });
+    let mut dependencies = Vec::with_capacity(paths.len().saturating_add(appearances.len()));
+    for (path, kind) in models.chain(textures) {
         crate::engine::resources::checkpoint()?;
-        dependencies.push(crate::engine::package::PackageDependency {
-            kind: crate::engine::package::DependencyKind::Model,
-            bytes: std::fs::metadata(root.join(path)).map_or(0, |metadata| metadata.len()),
-            path: path.clone(),
-            sha256: crate::engine::package::hash::sha256_file(&root.join(path)).unwrap_or_default(),
+        // Preview supports missing models and images. Use the same bounded
+        // logical bytes as Play, including a packed asset's referenced parts.
+        let (bytes, sha256) = dependencies::identity(root, path, kind).unwrap_or_default();
+        crate::engine::resources::checkpoint()?;
+        dependencies.push(PackageDependency {
+            path: path.to_owned(),
+            kind,
+            bytes,
+            sha256,
         });
-    }
-
-    for appearance in &appearances {
-        if let Some(path) = catalog.assets().texture_path(appearance) {
-            dependencies.push(crate::engine::package::PackageDependency {
-                kind: crate::engine::package::DependencyKind::Texture,
-                path: path.to_owned(),
-                sha256: crate::engine::package::hash::sha256_file(&root.join(path))
-                    .unwrap_or_default(),
-                bytes: std::fs::metadata(root.join(path)).map_or(0, |metadata| metadata.len()),
-            });
-        }
     }
     let inputs = format!("{dependencies:?}");
     if reuse.inputs != inputs {
         assets.synchronize_dependencies(&dependencies);
+        // The next request may arrive before materials or geometry finish.
+        // This identity tracks the model cache independently of publication.
+        reuse.inputs.clone_from(&inputs);
     }
     assets.retain_preview_models(&paths, &appearances);
     Ok(inputs)

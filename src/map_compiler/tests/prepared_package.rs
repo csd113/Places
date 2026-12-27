@@ -406,3 +406,281 @@ fn standalone_inspection_reads_geometry_once_and_checks_unused_records() -> Resu
     }
     Ok(())
 }
+
+// In-memory counterparts of compiler admission and the three affected records.
+// No archive, map, asset file or navigation bake is required.
+struct WallRecords {
+    level: crate::engine::level::LevelDef,
+    mesh: LevelMesh,
+    boxes: Vec<crate::engine::collision::WallAabb>,
+    same_mesh: bool,
+}
+
+fn wall_records(rooms: &str, walls: &str) -> Result<WallRecords, String> {
+    use crate::engine::{loader::PropCatalog, materials::MaterialTable, package::collision};
+    let catalog = PropCatalog::from_json_str(
+        r#"{"format_version":2,"assets":[
+        {"id":"m","display_name":"M","asset_class":"core","asset_type":"material","source":"definition","texture":"tex"},
+        {"id":"n","display_name":"N","asset_class":"core","asset_type":"material","source":"definition","texture":"tex"},
+        {"id":"tex","display_name":"Sheet","asset_class":"core","asset_type":"texture","source":"file","model":"unused.webp"}
+    ]}"#,
+    )?;
+    let mut level = crate::engine::level::LevelDef::from_json(&format!(
+        r#"{{
+        "schema":"places-level","format_version":1,"id":"joins","name":"Joins",
+        "defaults":{{"floor":"m","ceiling":"m","wall":"m"}},
+        "spawn":{{"x":1.5,"z":1}},"rooms":[{rooms}],"walls":[{walls}]}}"#
+    ))
+    .map_err(|e| e.to_string())?;
+    crate::engine::loader::validate_level(&level)?;
+    let mut ordinary = level.clone();
+    compiler::prepare_level(&mut ordinary, catalog.assets(), None);
+    let table = MaterialTable::logical(&ordinary, catalog.assets(), None);
+    let preview = crate::engine::render::build_level_geometry_with_catalog_and_materials(
+        &ordinary, &catalog, &table,
+    );
+    compiler::admit_build_level(&mut level, &catalog)?;
+    let semantics = crate::engine::canonical_json::canonical_json_bytes(&level)?;
+    let decoded: crate::engine::level::LevelDef =
+        serde_json::from_slice(&semantics).map_err(|e| e.to_string())?;
+    crate::engine::loader::validate_level(&decoded)?;
+    let mut assets = crate::engine::props::PropAssets::with_root(PathBuf::new());
+    let compiled = crate::engine::render::prepare_compiled_level_geometry(
+        &level,
+        &catalog,
+        &mut assets,
+        &table,
+    )?;
+    let mesh = mesh::read_mesh(&mesh::write_mesh(&compiled.mesh)?)?;
+    let body = collision::CompiledCollision::from_level(&level);
+    let collision = collision::read_collision(&collision::write_collision(&body)?)?;
+    assert_eq!(
+        collision,
+        collision::CompiledCollision::from_level(&decoded)
+    );
+    Ok(WallRecords {
+        level: decoded,
+        same_mesh: mesh.ranges == preview.ranges,
+        mesh,
+        boxes: collision.walls,
+    })
+}
+
+#[test]
+fn admission_preserves_per_section_ceiling_contacts() -> Result<(), String> {
+    let WallRecords {
+        level,
+        mesh: _,
+        boxes: walls,
+        same_mesh,
+    } = wall_records(
+        r#"{"x":0,"z":-2,"width":2,"depth":2,"height":3},{"x":1,"z":0.25,"width":5,"depth":2,"height":4}"#,
+        r#"{"x":0,"z":0,"width":2,"depth":0.25},{"x":2,"z":0,"width":4,"depth":0.25}"#,
+    )?;
+    let top = |x: f32| {
+        walls
+            .iter()
+            .filter(|a| a.min_x < x && x < a.max_x && a.min_z < 0.125 && a.max_z > 0.125)
+            .map(|a| a.max_y)
+            .reduce(f32::max)
+    };
+    assert_eq!(top(1.5), Some(3.0));
+    assert_eq!(top(4.5), Some(4.0));
+    assert_eq!(level.walls.len(), 2);
+    assert!(same_mesh, "contact coverage changed");
+    Ok(())
+}
+
+const FLAT_ROOM: &str = r#"{"width":6,"depth":5,"height":4}"#;
+
+#[test]
+fn admission_preserves_paint_priority_in_an_overlapping_run() -> Result<(), String> {
+    let WallRecords {
+        level,
+        mesh,
+        boxes: _,
+        same_mesh,
+    } = wall_records(
+        FLAT_ROOM,
+        r#"
+        {"x":0,"z":2,"width":2,"depth":0.25,"material":"m","height":3},
+        {"x":2.5,"z":2,"width":1,"depth":0.25,"material":"n","height":3},
+        {"x":2,"z":2,"width":2,"depth":0.25,"material":"m","height":3}"#,
+    )?;
+    let order: Vec<_> = level
+        .walls
+        .iter()
+        .filter_map(|w| w.material.as_deref())
+        .collect();
+    assert_eq!(order, ["m", "n", "m"]);
+    assert!(same_mesh, "ordered paint changed");
+    // Both long faces must belong to M at the overlap centre. A vertical
+    // strip spanning X=3 on this flat host covers the same constant height.
+    for z in [2.0_f32, 2.25] {
+        let owners: Vec<_> = mesh
+            .ranges
+            .iter()
+            .filter(|r| r.key.kind == SurfaceKind::Wall)
+            .filter(|r| {
+                r.indices.as_chunks::<3>().0.iter().any(|tri| {
+                    let vs = tri.map(|i| r.vertices.get(usize::from(i)).map(|v| v.pos));
+                    let [Some(a), Some(b), Some(c)] = vs else {
+                        return false;
+                    };
+                    [a, b, c].iter().all(|v| (v[2] - z).abs() < 1.0e-5)
+                        && a[0].min(b[0]).min(c[0]) <= 3.0
+                        && a[0].max(b[0]).max(c[0]) >= 3.0
+                        && a[1].max(b[1]).max(c[1]) > a[1].min(b[1]).min(c[1])
+                })
+            })
+            .map(|r| r.key.material)
+            .collect();
+        assert_eq!(owners, [0_u32]);
+    }
+    Ok(())
+}
+
+#[test]
+fn admission_keeps_an_exact_clear_run_and_respects_authored_gaps() -> Result<(), String> {
+    for (join, removed) in [("3", 1_usize), ("3.00005", 0)] {
+        let WallRecords {
+            mut level,
+            mesh,
+            boxes,
+            same_mesh,
+        } = wall_records(
+            FLAT_ROOM,
+            &format!(
+                r#"
+            {{"x":1,"z":2,"width":2,"depth":0.25,"height":3}},
+            {{"x":{join},"z":2,"width":2,"depth":0.25,"height":3}}"#
+            ),
+        )?;
+        assert_eq!(level.walls.len(), 2);
+        assert_eq!(boxes.len(), 2);
+        if removed == 1 {
+            assert!(
+                !mesh
+                    .triangles_for(SurfaceKind::Wall)
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .any(|triangle| triangle.iter().all(|v| (v.pos[0] - 3.0).abs() < 1.0e-6)),
+                "joined face must not leave a cap in the middle"
+            );
+        }
+        assert_eq!(compiler::source::stitch_wall_sections(&mut level), removed);
+        assert!(same_mesh, "visible run changed");
+    }
+    Ok(())
+}
+
+fn ceiling_vent() -> Result<crate::engine::level::LevelDef, String> {
+    crate::engine::level::LevelDef::from_json(r#"{
+        "schema":"places-level","format_version":1,"id":"vent","name":"Vent",
+        "spawn":{"x":1,"z":1},
+        "rooms":[{"width":8,"depth":4,"height":3,"ceiling_material":"core:ceiling_panel_01","ceiling_tile_rotation_degrees":90},
+                 {"width":8,"z":4,"depth":4,"height":4}],
+        "decals":[{"x":3.5,"z":3.5,"width":2,"height":0.4,"surface":"ceiling","align":"ceiling_grid","material":"core:decal_ceiling_vent_01"}]
+    }"#).map_err(|e|e.to_string())
+}
+
+#[test]
+fn check_the_composed_ceiling_vent_at_prepared_admission() -> Result<(), String> {
+    let catalog = crate::engine::loader::PropCatalog::load_default();
+    let source = ceiling_vent()?;
+    // Historically accepted source must stay readable, including for repair.
+    let bytes = crate::engine::canonical_json::canonical_json_bytes(&source)?;
+    let (_, mut level) = crate::engine::project::source::read_level_source(&bytes)?;
+    let admitted = compiler::admit_build_level(&mut level, &catalog);
+    let prepared = level.decals.first().ok_or("vent")?;
+    assert!(
+        (prepared.z - 3.5).abs() < 1.0e-5 && prepared.rotation_degrees.abs() < 1.0e-6,
+        "only the centre can be rewritten"
+    );
+    let materials =
+        crate::engine::materials::MaterialTable::logical(&level, catalog.assets(), None);
+    let preview = crate::engine::render::build_level_geometry_with_catalog_and_materials(
+        &level, &catalog, &materials,
+    );
+    let positions: Vec<_> = preview
+        .ranges
+        .iter()
+        .filter(|r| r.key.kind == SurfaceKind::Decal)
+        .flat_map(|r| r.vertices.iter().map(|v| v.pos))
+        .collect();
+    assert_eq!(
+        positions.len(),
+        4,
+        "the editable legacy preview retains its selectable quad"
+    );
+    for (z, y) in [(2.5_f32, 3.0_f32), (4.5, 4.0)] {
+        assert_eq!(
+            positions
+                .iter()
+                .filter(|p| (p[2] - z).abs() < 1.0e-5
+                    && (p[1] - (y - crate::engine::render::DECAL_SURFACE_OFFSET_M)).abs() < 1.0e-5)
+                .count(),
+            2
+        );
+    }
+    assert!(
+        admitted.is_err_and(|e| e.contains("Decal 0") && e.contains("height change")),
+        "the composed receiver crosses the step"
+    );
+    Ok(())
+}
+
+#[test]
+fn valid_prepared_ceiling_vent_is_not_rejected_for_a_raw_step() -> Result<(), String> {
+    let catalog = crate::engine::loader::PropCatalog::load_default();
+    let mut level = ceiling_vent()?;
+    level.decals.first_mut().ok_or("vent")?.rotation_degrees = 90.0;
+    let bytes = crate::engine::canonical_json::canonical_json_bytes(&level)?;
+    let (_, mut prepared) = crate::engine::project::source::read_level_source(&bytes)?;
+    compiler::admit_build_level(&mut prepared, &catalog)?;
+    crate::engine::loader::validate_level(&prepared)?;
+    compiler::prepare_level(&mut prepared, catalog.assets(), None);
+    let vent = prepared.decals.first().ok_or("vent")?;
+    assert!(
+        (prepared.ceiling_decal_rotation(vent) - 180.0).abs() < 1.0e-6
+            && (vent.rotation_degrees - 90.0).abs() < 1.0e-6,
+        "no accumulation on a second preparation"
+    );
+    Ok(())
+}
+
+#[test]
+fn ceiling_vent_checks_the_snapped_centre_and_five_centimetre_limit() -> Result<(), String> {
+    let catalog = crate::engine::loader::PropCatalog::load_default();
+    for (raw_z, height, base, step, fits) in [
+        (3.1_f32, 1.2_f32, 3.0_f32, 0.051_f32, false),
+        (3.1, 1.2, 3.0, 0.049, true),
+        (3.1, 1.2, 3.0, 0.05, true),
+        (3.1, 1.2, 4.0, 0.05, true),
+        (3.1, 1.2, 4.0, 4.05_f32.next_up() - 4.0, false),
+        (3.9, 0.4, 3.0, 1.0, true),
+    ] {
+        let mut level = ceiling_vent()?;
+        let first = level.rooms.first_mut().ok_or("first room")?;
+        first.ceiling_tile_rotation_degrees = None;
+        first.height = base;
+        level.rooms.last_mut().ok_or("second room")?.height = base + step;
+        let vent = level.decals.first_mut().ok_or("vent")?;
+        vent.z = raw_z;
+        vent.height = height;
+        let bytes = crate::engine::canonical_json::canonical_json_bytes(&level)?;
+        let (_, mut prepared) = crate::engine::project::source::read_level_source(&bytes)?;
+        let result = compiler::admit_build_level(&mut prepared, &catalog);
+        assert!(
+            (prepared.decals.first().ok_or("prepared")?.z - 3.5).abs() < 1.0e-6,
+            "actual 1 m grid snap"
+        );
+        assert_eq!(
+            result.is_ok(),
+            fits,
+            "{raw_z} -> 3.5, step {step} {result:?}"
+        );
+    }
+    Ok(())
+}

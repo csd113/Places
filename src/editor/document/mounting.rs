@@ -5,7 +5,7 @@ use glam::{EulerRot, Quat, Vec3};
 
 use super::{Document, ObjectId, Transform, objects};
 use crate::engine::level::{
-    CeilingProfileDef, LevelDef, LevelSurfaces, LightMount, WallAxis, wall_solid_slices_profiled,
+    CeilingProfileDef, LevelDef, LevelSurfaces, LightMount, RoomDef, WallAxis,
 };
 use crate::engine::loader::PropCatalog;
 use crate::engine::props::PropAssets;
@@ -305,20 +305,41 @@ fn floor_mount(
         .floor_y_at(x, z)
         .ok_or("Place the prop over a room surface before mounting it")?;
     let reference_y = source_base + transform.position[1];
-    let carrier = surfaces
-        .rooms()
-        .iter()
-        .filter(|room| room.contains(x, z))
-        .min_by(|first, second| {
-            (first.floor_y + surfaces.walkable_offset_at(x, z) - reference_y)
-                .abs()
-                .total_cmp(
-                    &(second.floor_y + surfaces.walkable_offset_at(x, z) - reference_y).abs(),
-                )
-        })
+    transform.position = [x, 0.0, z];
+    let candidates = surfaces.rooms().iter().filter(|room| room.contains(x, z));
+    let height = |room: &RoomDef| room.floor_y + surfaces.walkable_offset_in(room, x, z);
+    let distance = |room: &RoomDef| (height(room) - reference_y).abs();
+    let carrier = candidates
+        .clone()
+        .min_by(|a, b| distance(a).total_cmp(&distance(b)))
         .ok_or("Place the prop over a room surface before mounting it")?;
-    let floor = carrier.floor_y + surfaces.walkable_offset_at(x, z);
-    let normal = surfaces.ramp_at(x, z).map_or(Vec3::Y, |ramp| {
+    let mount = |room: &RoomDef| mount_on_floor(&surfaces, room, transform, bounds, source_base);
+    let result = mount(carrier);
+    if result.is_err() {
+        // At a flush join the same pivot can belong to a slope and a
+        // level deck. Accept the one that actually bears all four corners.
+        for room in candidates
+            .filter(|r| !std::ptr::eq(*r, carrier) && (height(r) - height(carrier)).abs() <= 0.0001)
+        {
+            if let Ok(fit) = mount(room) {
+                return Ok(fit);
+            }
+        }
+    }
+    result
+}
+
+fn mount_on_floor(
+    surfaces: &LevelSurfaces<'_>,
+    carrier: &RoomDef,
+    mut transform: Transform,
+    bounds: Aabb,
+    source_base: f32,
+) -> Result<Transform, String> {
+    let [x, _, z] = transform.position;
+    let (offset, slope) = surfaces.walkable_surface_in(carrier, x, z);
+    let floor = carrier.floor_y + offset;
+    let normal = slope.map_or(Vec3::Y, |ramp| {
         let (dx, dz) = match ramp.axis() {
             WallAxis::X => (ramp.rise / ramp.width, 0.0),
             WallAxis::Z => (0.0, ramp.rise / ramp.depth),
@@ -331,7 +352,6 @@ fn floor_mount(
     transform.yaw_degrees = yaw.to_degrees();
     transform.pitch_degrees = pitch.to_degrees();
     transform.roll_degrees = roll.to_degrees();
-    transform.position = [x, 0.0, z];
     let mut lift = f32::NEG_INFINITY;
     for point in corners(bounds) {
         let relative = rotation.mul_vec3(Vec3::from_array(
@@ -340,12 +360,12 @@ fn floor_mount(
                 .map(|coordinate| coordinate * transform.size[0]),
         ));
         let world = Vec3::new(x + relative.x, floor + relative.y, z + relative.z);
-        if !surfaces.rooms().iter().any(|room| {
+        let Some(owner) = surfaces.rooms().iter().find(|room| {
             room.contains(world.x, world.z) && (room.floor_y - carrier.floor_y).abs() <= 0.0001
-        }) {
+        }) else {
             return Err("The model footprint extends beyond its supporting surface; adjust manually or move it inward".into());
-        }
-        let support = carrier.floor_y + surfaces.walkable_offset_at(world.x, world.z);
+        };
+        let support = owner.floor_y + surfaces.walkable_offset_in(owner, world.x, world.z);
         let expected_support =
             floor - normal.x.mul_add(relative.x, normal.z * relative.z) / normal.y;
         if (support - expected_support).abs() > 0.002 {
@@ -403,41 +423,49 @@ fn wall_mount(
 ) -> Result<Transform, String> {
     let surfaces = LevelSurfaces::new(level);
     let origin = Vec3::from_array(transform.position);
-    let half_width = (bounds.max[0] - bounds.min[0]) * 0.5;
-    let half_height = (bounds.max[1] - bounds.min[1]) * 0.5;
     let mut best: Option<(f32, Vec3, f32)> = None;
     let backing = crate::engine::level::construction::recess_mount_carriers(level);
     for wall in level.walls.iter().chain(&backing) {
         let (x, z) = wall.min_corner();
-        for slice in wall_solid_slices_profiled(
-            wall,
-            |offset| surfaces.clear_ceiling_height_along(wall, offset),
-            &surfaces.wall_profile_breaks(wall),
-        ) {
-            let low = slice.start + half_width;
-            let high = slice.end - half_width;
-            let bottom = slice.bottom + half_height;
-            let top = slice.top - half_height;
-            if low > high || bottom > top {
-                continue;
-            }
-            let requested_along = match wall.axis() {
-                WallAxis::X => origin.x - x,
-                WallAxis::Z => origin.z - z,
-            };
-            let along = snapped(requested_along, snap_step).clamp(low, high);
-            let y = snapped(origin.y, snap_step).clamp(bottom, top);
-            let faces = match wall.axis() {
-                WallAxis::X => [
-                    (Vec3::new(x + along, y, z), Vec3::NEG_Z, 180.0),
-                    (Vec3::new(x + along, y, z + wall.depth.abs()), Vec3::Z, 0.0),
-                ],
-                WallAxis::Z => [
-                    (Vec3::new(x, y, z + along), Vec3::NEG_X, 270.0),
-                    (Vec3::new(x + wall.width.abs(), y, z + along), Vec3::X, 90.0),
-                ],
-            };
-            for (face, normal, yaw) in faces {
+        let (requested, faces) = match wall.axis() {
+            WallAxis::X => (origin.x - x, [(Vec3::NEG_Z, 180.0_f32), (Vec3::Z, 0.0)]),
+            WallAxis::Z => (origin.z - z, [(Vec3::NEG_X, 270.0), (Vec3::X, 90.0)]),
+        };
+        for slice in surfaces.wall_mount_slices(wall) {
+            for (normal, yaw) in faces {
+                // Local +X turns with the fixture. Fit the actual back
+                // corners, including models with an off-centre origin.
+                let [left, right] = if normal.z < 0.0 || normal.x > 0.0 {
+                    [-bounds.max[0], -bounds.min[0]]
+                } else {
+                    [bounds.min[0], bounds.max[0]]
+                };
+                let low = slice.start - left;
+                let high = slice.end - right;
+                if low > high {
+                    continue;
+                }
+                let along = snapped(requested, snap_step).clamp(low, high);
+                let positive = normal.x > 0.0 || normal.z > 0.0;
+                let Some([sill, lintel]) = surfaces.wall_face_limits(
+                    wall,
+                    &slice,
+                    positive,
+                    [along + left, along + right],
+                ) else {
+                    continue;
+                };
+                let bottom = sill - bounds.min[1];
+                let top = lintel - bounds.max[1];
+                if bottom > top {
+                    continue;
+                }
+                let y = snapped(origin.y, snap_step).clamp(bottom, top);
+                let across = if positive { wall.thickness() } else { 0.0 };
+                let face = match wall.axis() {
+                    WallAxis::X => Vec3::new(x + along, y, z + across),
+                    WallAxis::Z => Vec3::new(x + across, y, z + along),
+                };
                 let offset = CLEARANCE - bounds.min[2];
                 let position = Vec3::new(
                     normal.x.mul_add(offset, face.x),

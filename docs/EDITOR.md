@@ -50,8 +50,9 @@ places-map-compiler build <project> --level <id> --out <sibling.placesmap> \
 ```
 
 The editor displays compiler events for one job at a time. The compiler
-prepares one world for every quality setting. Rendering takes place in the
-editor or player. A failed publication preserves the previous package.
+prepares one neutral world per level. All quality settings share that
+world. The editor or player renders it. A failed publication preserves
+the previous package.
 
 After a successful build, choose **Open Map Folder**. In the standalone player,
 select **Explore → Import file** and open the resulting `.placesmap`.
@@ -61,6 +62,21 @@ Check final lighting and [LAN play](GAME.md#lan-play) there.
 including unsaved script buffers. The [preview worker](../src/editor/viewport/preview.rs)
 prepares this snapshot without a package or a player profile. Press **Esc**
 to discard the simulation and return to your edits.
+
+The [worker](../src/editor/viewport/preview/reuse.rs) captures the visible
+scene, materials and asset inputs. It keeps one previous build within its
+budget and can borrow a larger build while the viewport displays it.
+The budget includes scene and dependency keys. If those keys alone exceed
+the limit, the next geometry request starts fresh.
+It checks for a complete match and handles lighting updates. For a changed
+scene the [engine](../src/engine/render/common/preview_cache.rs) checks
+the mesh and prop dependencies before reusing any part. Opening a document
+rechecks assets even over a resident lighting draft. The worker compares
+the decoded file contents of packed models and appearances, including
+the electrical panel's moving parts and conduit models. A fitted escalator
+can be reused only while its source model still matches. Edit shows
+a placed magazine as a static model. Test gives the pickup to gameplay
+when the starter pistol is enabled.
 
 ## Map presentation locks
 
@@ -214,9 +230,10 @@ quarter-turn rotation swaps dimensions about the centre and displays zero yaw
 afterwards. Unsafe rotations of profiled/per-face/opening data are refused.
 Prop Y is relative to the room base. All scale fields change uniform scale.
 Choose an asset tile, then use **Place**, **Apply** or **Replace**. Use Scene to
-search and page through objects. The shared renderer applies compiler trim/fixture preparation, hides ceiling faces when viewed from above and shows their textured underside
-when looking up from inside. The ceiling mesh, collision and exported world stay
-intact. Switch the footer from **Neutral inspection** to **Authored lighting**
+search and page through objects. The preview worker applies the compiler's
+fixture alignment, ceiling decal snap and trim preparation to a working copy.
+The renderer hides ceiling faces from above and shows their textured underside
+from inside. The ceiling mesh, collision and exported world stay intact. Switch the footer from **Neutral inspection** to **Authored lighting**
 to view shadows, material response and atmosphere. The **Lighting** control
 cycles Low, Medium, High and Ultra independently of the player settings.
 Test Map uses the same [lighting engine](ENGINE.md#real-time-lighting).
@@ -363,8 +380,10 @@ WASD moves, mouse looks, Space jumps, Ctrl crouches, E uses/picks up/drops,
 left click throws a held item, F toggles the flashlight, and F1 requests authored guidance. Script instructions use a readable paged card: Page Up/Page Down browse and Enter continues. Quick testing queues up to 16 instruction messages; completed outcomes stay visible until Escape. Escape, Stop,
 focus loss and closing discard the temporary simulation and release input/audio.
 Preparation uses the existing single cancellable preview worker and reports its
-stage; Cancel returns safely while obsolete responses are rejected. The scene,
-selection, editor camera and undo history remain authoring state.
+stage. Cancel rejects obsolete responses. If the Document is still resident,
+the editor can keep that scene. When Test unloads the scene, the editor
+installs a complete preview before accepting another lighting-only update.
+Selection, editor camera and undo history remain authoring state.
 
 Use **Authored lighting** to inspect the current editing view. Run **Test Map**
 for gameplay, including switches and flicker. Use the player to check the
@@ -453,7 +472,10 @@ resized or finished separately.
 To draw manually, choose **Wall**, click
 the start on the floor, move the pointer to preview, then click the end.
 The segment follows X or Z and defaults to 0.20m thickness and the
-room's ceiling profile. Snap uses the toolbar step and nearby wall endpoints.
+room's ceiling profile. In the numeric fields, use the floor's world Y
+as the base and leave height blank to follow that storey's roof. A height
+value fixes the distance above the base. Snap uses the toolbar step and
+nearby wall endpoints.
 When the segment follows a room floor edge, the intended wall face is placed
 flush with that edge and the authored thickness stays inside the room; a line
 inside the floor stays centred. One wall may span adjoining rooms on the same
@@ -596,7 +618,21 @@ axis, shown by UP +/-X/Z. Width/Depth choose the run axis (ties select X). Turn
 uses quarter turns and preserves the two endpoint heights; square quarter turns
 are refused because the format cannot express their changed axis. Recess Offset
 is signed; negative lowers the basin and positive raises a platform. A region
-has no independent thickness. Water remains an independent preserved collection.
+has no independent thickness. Even narrow height changes retain their
+authored edges. Water remains an independent preserved collection.
+
+On a curved wall, the segment count controls the straight faces you see.
+Picking and collision follow the faces with short axis-aligned boxes.
+Trim follows the inner and outer edges, including the join on a full ring.
+Bottom trim needs a continuous floor and enough height under the lowest
+part of the wall. Ceiling trim needs a flat roof. Two bands must fit
+without overlap on the wall itself, even beside a taller room.
+
+A flight needs some room support. Its centre may extend over a void.
+The unsupported portion provides no walking surface. Where ordinary
+stairs overlap other stairs, or ramps overlap other ramps, the later
+entry covers the earlier one. Treads replace the floor surface even in
+a recess. Picking the tread selects its supporting room.
 
 Select a room, then `Shape >` to choose a snapped world-space rectangular
 opening or add an upper floor. A cut replaces the selected room with up to four
@@ -665,9 +701,11 @@ The checks are not an exhaustive no-clip, watertightness, reachability or render
 z-fighting proof. Edge sampling can miss narrow routes; motion, alpha pixels,
 water, ladders and every camera/depth situation are not simulated. Oversized
 scenes, missing models and exhausted budgets produce explicit incomplete-review
-findings. Play-test jumps, shafts and pools. Source and manifest formats remain
-unchanged; geometry revision 3 requires recompiling prior prepared output for
-full prop orientation and the preceding ramp correction. See [stage 4 evidence and limits](https://github.com/csd113/Places/blob/29e12d9aa52b6c54f1d5d2d46cf8a524cf5862f7/docs/reports/release-0.12.0.md#editor-0120-task4).
+findings. Play-test jumps, shafts and pools.
+
+The current geometry revision is **17**. The [compiler fingerprint](MAP_COMPILER.md#what-a-build-does)
+also tracks preparation code. Build the level again or export its complete
+project to include corrected mesh, props, collision and navigation together.
 
 `Ignore for this placement` dismisses only the selected warning and its measured
 instance/geometry context. Save persists it; normal finding navigation skips
@@ -1338,6 +1376,13 @@ surround, preserving the aperture. Frame and trim must fit the carrier edges.
 Use the record arrows to choose an opening. The niche form's later page has
 back/side materials and optional frame controls.
 
+When changing a wall, opening or room, keep the whole rectangular cut
+inside the wall and under the roof across its width. The same fit check
+runs while dragging a room edge and when changing the roof. Lower the sill, reduce
+the size or raise the ceiling if the editor reports a missing or partial cut.
+Older projects can still open for correction. An unrelated edit leaves
+existing glass and any physical blocker at their saved dimensions.
+
 The existing light **Mount Surface** command fits the actual niche backing.
 Moving the carrier wall carries that fitted light with its other attachments.
 After changing the niche depth or aperture, explicitly remount/review fittings;
@@ -1432,7 +1477,7 @@ separate from crouch tunnels.
 Five operational fluorescent variants appear in Add Light and use the existing
 Mount and Circuits workflow. Passive prop versions and static utility
 doors are labeled explicitly. The editor viewport is silent; Play owns local
-HVAC playback. See the [kit guide in the source repository](https://github.com/csd113/Places/blob/v0.14.0/assets/references/backrooms/phase6/INTEGRATION.md)
+HVAC playback. See the [kit guide](../assets/references/backrooms/phase6/INTEGRATION.md)
 and its non-release showcase for placement, collision and source conventions.
 
 ### Reuse tools: room prefabs, room styles and prop variation (0.13.1)
@@ -1543,7 +1588,11 @@ Floor, ceiling and wall decals use ordinary scene rows and viewport selection.
 Use Pose/numeric fields to move, resize or spin; Layers to lock; Delete, Undo and
 Redo normally. Keep these fitted square sheets square when resizing. Floor
 duplicates find clear supported space and become independent manual decals.
-Ceiling artwork requires deliberate placement rather than automatic duplication.
+Ceiling artwork requires deliberate placement. For a `ceiling_grid` decal,
+the editor checks the panel centre and the combined tile and decal rotation.
+Safety locates older placements that span a ceiling step. Move, turn or
+resize the decal to keep its four corners within 5 cm of one height before
+Test or export. The source retains the entered position and angle.
 
 The carrier stores `editor_surface_details` baselines/parameters; ordinary
 decals identify their group/slot through `editor_surface_detail`. Reapplying

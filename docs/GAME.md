@@ -57,6 +57,24 @@ Reuse requires the same manifest and Unix file identity, including change
 time. Windows checks the open file ID and decodes the requested records
 again. Replacing the file at the same path invalidates an in-flight load.
 
+The worker keeps each fixed light controller's original prop ID and slot
+with the decoded records. [Elevator cargo](../src/game/app/elevator_cargo.rs)
+can leave a member or return at the end of its prop list. After placing the
+passengers the worker checks the ordered controller IDs. If a prop slot
+moved, it adjusts the draw metadata for this visit before preparing rays
+and installing the scene. Fixture slots stay first. Meshes, vertex and
+index data and images stay shared. A graphics refresh keeps the running
+entity order and updates passenger poses in place. It maps the stored
+slots to that order even after a cache miss. A refresh keeps the
+player's live position and skips arrival checks at the map spawn.
+
+When the last passenger using a character model leaves, the worker
+suppresses its non-casting static pose for that visit. After a model
+reload, playback and surface marks follow the same actor only if its
+model path and complete decoded model still match. A physical passenger
+starts at its resolved entity transform. The installed floor and barriers
+then govern movement.
+
 A committed world gives the game a
 [`LoadedLevel`](../src/engine/loader/mod.rs). The game resets or resumes the
 player, installs physical props and entity state, applies the current map
@@ -88,6 +106,14 @@ presentation, and draws the scene and UI. The engine supplies collision,
 navigation, entity commands, camera math and rendering; the game supplies the
 player controller, interaction rules, menus, checkpoints, console and session
 policy.
+
+The controller tests step clearance against real treads and follows the
+walking pitch when grounded. Point queries include shared endpoints. Hull
+support needs positive area on the carrier. A clipped flight keeps its
+authored grade, and a later ordinary flight of the same kind replaces
+earlier support in the overlap. The controller uses the installed floor
+and rim records on the player's storey. It takes traction from the surface
+supporting the hull, which can differ from the surface under its centre.
 
 During play, SDL relative mouse motion updates the camera once per frame.
 Movement and jump presses carry over to the next 15 ms movement command.

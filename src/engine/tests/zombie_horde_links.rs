@@ -347,3 +347,43 @@ fn zombie_horde_rejects_board_slots_that_do_not_fit() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn an_interior_board_below_the_eave_keeps_its_historical_clearance() -> Result<(), String> {
+    let (_, mut level) = read_level_source(LEVEL.as_bytes())?;
+    level.rooms.first_mut().ok_or("room")?.ceiling =
+        crate::engine::level::CeilingProfileDef::Gable {
+            ridge: WallAxis::X,
+            ridge_rise: 10.0,
+        };
+    let wall = level.walls.first_mut().ok_or("wall")?;
+    wall.height = None;
+    let window = wall.openings.first_mut().ok_or("window")?;
+    window.height = 2.1;
+    window
+        .horde_entry
+        .as_mut()
+        .ok_or("entry")?
+        .boards
+        .push(BoardSlot { bottom: 0.5 });
+    let geometry = LevelSurfaces::new(&level);
+    let (north, opening, _) = entries(&level).next().ok_or("entry")?;
+    assert!(
+        !geometry.wall_contains_rectangular_opening(north, opening),
+        "a new pane cannot span the entire thickness"
+    );
+    validate_playable(&read(&level)?)?;
+    level
+        .walls
+        .first_mut()
+        .ok_or("wall")?
+        .openings
+        .first_mut()
+        .ok_or("window")?
+        .height = 2.5;
+    assert!(
+        validate_authoring(&level).is_err(),
+        "preserve the centreline head check"
+    );
+    Ok(())
+}

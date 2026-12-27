@@ -1,9 +1,10 @@
 //! One bounded previous preview, keyed by each prepared part's dependencies.
+use crate::editor::document::value_heap_charge;
 use crate::engine::{
-    level::{LevelDef, LevelSurfaces},
+    level::LevelDef,
     loader::PropCatalog,
     materials::MaterialTable,
-    render::LevelBuild,
+    render::{LevelBuild, PreviewDependencies, PreviewRequest},
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -15,13 +16,9 @@ pub(super) struct Reuse {
     pub(super) metrics: Value,
 }
 struct Entry {
-    scene: Value,
-    props: Value,
+    scene: Identity,
     build: BuildOwner,
-    complete_props: bool,
-    dependencies: crate::engine::render::PreviewDependencies,
-    architecture: Value,
-    inputs: String,
+    dependencies: PreviewDependencies,
 }
 
 enum BuildOwner {
@@ -56,20 +53,11 @@ impl Reuse {
     ) -> Result<(Arc<LevelBuild>, bool, bool), String> {
         crate::engine::resources::checkpoint()?;
         if self.previous.as_ref().is_some_and(|old| {
-            old.scene
-                .get("level")
-                .and_then(|value| value.get("id"))
-                .and_then(Value::as_str)
-                != Some(level.id.as_str())
+            old.scene.source.get("id").and_then(Value::as_str) != Some(level.id.as_str())
         }) {
             self.previous = None;
         }
-        inputs.clone_into(&mut self.inputs);
-        let Identity {
-            scene,
-            props,
-            architecture,
-        } = identities(level, materials, inputs)?;
+        let scene = identity(level, materials, inputs)?;
         if let Some(old) = &self.previous
             && old.scene == scene
             && let Some(build) = old.build.get()
@@ -77,72 +65,65 @@ impl Reuse {
             self.metrics = json!({"whole_build":true});
             return Ok((build, true, true));
         }
-        let reusable = self
-            .previous
-            .as_ref()
-            .filter(|old| old.complete_props && old.props == props)
-            .and_then(|old| old.build.get());
         let previous = self
             .previous
             .as_ref()
-            .filter(|old| old.inputs == inputs)
-            .and_then(|old| old.build.get().map(|build| (old, build)));
-        let (prepared, complete_props, dependencies) =
-            crate::engine::render::build_authoring_preview_reusing(
-                level,
-                catalog,
-                assets,
-                materials,
-                crate::engine::render::PreviewReuse {
-                    inspect: reusable.as_ref().map(|build| build.batches.as_slice()),
-                    previous: previous
-                        .as_ref()
-                        .map(|(old, build)| (build.as_ref(), &old.dependencies)),
-                    same_architecture: previous.as_ref().is_some_and(|(old, _)| {
-                        old.complete_props && old.architecture == architecture
-                    }),
-                },
-            );
+            // Avoid pinning an oversized display during an asset replacement.
+            .filter(|old| old.scene.inputs == inputs)
+            .and_then(|old| old.build.get().map(|build| (build, &old.dependencies)));
+        let (prepared, dependencies) = crate::engine::render::build_authoring_preview_reusing(
+            level,
+            catalog,
+            assets,
+            materials,
+            &PreviewRequest {
+                source: &scene.source,
+                materials: &scene.materials,
+                inputs,
+                previous: previous
+                    .as_ref()
+                    .map(|(build, facts)| (build.as_ref(), *facts)),
+            },
+        );
         crate::engine::resources::checkpoint()?;
-        self.metrics = json!({"whole_build":false,"reused_prop_batches":dependencies.reused_batches,"prop_batches":dependencies.batches.len(),"reused_mesh":dependencies.reused_mesh});
         let dependency_bytes = dependencies
-            .batches
-            .iter()
-            .fold(0_usize, |bytes, key| bytes.saturating_add(key.capacity()));
+            .reuse_key_bytes(value_heap_charge)
+            .saturating_add(value_heap_charge(&scene.source))
+            .saturating_add(value_heap_charge(&scene.materials))
+            .saturating_add(scene.inputs.capacity());
+        crate::engine::resources::checkpoint()?;
+        self.metrics = json!({
+            "key_bytes":dependency_bytes,"whole_build":false, "reused_prop_batches":dependencies.reused_batches,
+            "prop_batches":dependencies.batch_count(), "reused_mesh":dependencies.reused_mesh,
+        });
         let build = Arc::new(prepared);
-        let reused_props = reusable.is_some();
+        let reused_props = dependencies.reused_props;
         // One previous identity, with weak reuse for oversized displayed builds.
         // A cancelled undisplayed result expires without retaining its geometry.
         let optional_limit = usize::try_from(crate::engine::resources::cpu_budget() / 4)
             .unwrap_or(usize::MAX)
             .min(512 * 1024 * 1024);
-        self.previous = Some(Entry {
+        self.previous = (dependency_bytes <= optional_limit).then(|| Entry {
             scene,
-            props,
             build: if build.retained_bytes().saturating_add(dependency_bytes) <= optional_limit {
                 BuildOwner::Optional(Arc::clone(&build))
             } else {
                 BuildOwner::Displayed(Arc::downgrade(&build))
             },
-            complete_props,
             dependencies,
-            architecture,
-            inputs: inputs.to_owned(),
         });
         Ok((build, false, reused_props))
     }
 }
 
+#[derive(PartialEq)]
 struct Identity {
-    scene: Value,
-    props: Value,
-    architecture: Value,
+    source: Value,
+    materials: Value,
+    inputs: String,
 }
-fn identities(
-    level: &LevelDef,
-    materials: &MaterialTable,
-    inputs: &str,
-) -> Result<Identity, String> {
+
+fn identity(level: &LevelDef, materials: &MaterialTable, inputs: &str) -> Result<Identity, String> {
     let mut source = serde_json::to_value(level).map_err(|error| error.to_string())?;
     super::lighting::strip_photometry(&mut source);
     // Installation/character creation consume these fields; static geometry,
@@ -185,24 +166,9 @@ fn identities(
         .iter()
         .map(|texture| &texture.key)
         .collect();
-    let scene =
-        json!({"level":source,"materials":material_key,"textures":texture_keys,"inputs":inputs});
-    let surfaces = LevelSurfaces::new(level);
-    // Batches depend on support heights and the spatial grid.
-    let floors: Vec<_> = level
-        .props
-        .iter()
-        .map(|prop| surfaces.floor_y_at(prop.x, prop.z).unwrap_or(0.0).to_bits())
-        .collect();
-    let props = json!({"props":source.get("props"),"templates":level.spawn_templates,"fixtures":source.get("ceiling_lights"),"rooms":level.room_iter().map(|room| (room.x,room.z,room.width,room.depth,room.floor_y,room.height, &room.ceiling)).collect::<Vec<_>>(),"floors":floors,"grid":format!("{:?}",crate::engine::render::spatial_cell_grid(level)),"materials":material_key,"textures":texture_keys,"inputs":inputs});
-    let mut architecture_source = source.clone();
-    if let Some(fields) = architecture_source.as_object_mut() {
-        drop(fields.remove("props"));
-    }
-    let architecture = json!({"source":architecture_source,"grid":format!("{:?}",crate::engine::render::spatial_cell_grid(level)),"materials":material_key,"textures":texture_keys});
     Ok(Identity {
-        scene,
-        props,
-        architecture,
+        source,
+        materials: json!({"materials":material_key,"textures":texture_keys}),
+        inputs: inputs.to_owned(),
     })
 }

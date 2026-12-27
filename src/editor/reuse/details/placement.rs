@@ -1,9 +1,6 @@
 //! Features propose locations; the shared decal mounting frame admits them.
 use super::{DecalDef, ObjectId, Parameters};
-use crate::engine::level::{
-    DecalAlign, DecalSurface, LevelDef, LevelSurfaces, WallAxis, WallDef,
-    wall_solid_slices_profiled,
-};
+use crate::engine::level::{DecalAlign, DecalSurface, LevelDef, LevelSurfaces, WallAxis, WallDef};
 use glam::Vec3;
 
 const BUDGET: usize = 4_096;
@@ -147,7 +144,7 @@ fn room_wall_fit(level: &LevelDef, selected: ObjectId, decal: &DecalDef) -> bool
         return false;
     };
     let normal = Vec3::from_array(decal.surface.normal());
-    crate::engine::render::decal_quad_points(decal).is_some_and(|points| {
+    crate::engine::level::decal_quad_points(decal).is_some_and(|points| {
         points.iter().all(|point| {
             let probe = normal.mul_add(Vec3::splat(0.03), Vec3::from_array(*point));
             room.contains(probe.x, probe.z)
@@ -171,11 +168,7 @@ fn floor_edges(
 ) -> Result<(), String> {
     let wall = level.walls.get(index).ok_or("Missing wall")?;
     let surfaces = LevelSurfaces::new(level);
-    let slices = wall_solid_slices_profiled(
-        wall,
-        |offset| surfaces.clear_ceiling_height_along(wall, offset),
-        &surfaces.wall_profile_breaks(wall),
-    );
+    let slices = surfaces.wall_solid_slices(wall);
     let spacing = 0.85 * parameters.scale;
     for slot in 0_u16..=4_096 {
         let along = f32::from(slot).mul_add(spacing, spacing * 0.5);
@@ -374,7 +367,7 @@ fn vent_features<'a>(
                     let y = if ceiling {
                         LevelSurfaces::new(level).ceiling_y_at(decal.x, decal.z)
                     } else {
-                        crate::engine::render::decal_quad_points(decal).map_or(decal.y, |points| {
+                        crate::engine::level::decal_quad_points(decal).map_or(decal.y, |points| {
                             points
                                 .iter()
                                 .fold(decal.y, |bottom, point| bottom.min(point[1]))

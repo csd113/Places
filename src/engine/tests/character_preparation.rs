@@ -221,3 +221,65 @@ fn gpu_palette_preserves_scaled_normals_with_numeric_fallback() {
         "severely anisotropic joints retain CPU fallback"
     );
 }
+
+// Two visits reuse the same first runtime generation. The second has
+// a placed character before its first runtime spawn.
+#[test]
+fn first_runtime_actor_after_travel_needs_its_own_upload() -> Result<(), String> {
+    use super::{CharacterScene, WgpuCharacters};
+    use crate::engine::{level::LevelDef, loader::PropCatalog, props::PropAssets};
+
+    let level = LevelDef::from_json(
+        r#"{
+        "schema":"places-level","format_version":1,"id":"actors","name":"Actors",
+        "spawn":{"x":1,"z":1},"rooms":[{"width":4,"depth":4,"height":3}],
+        "props":[{"id":"resident","model":"mannequin","x":2,"z":2}]
+    }"#,
+    )
+    .map_err(|error| error.to_string())?;
+    let catalog = PropCatalog::load_default();
+    let mut assets = PropAssets::load_default();
+    assert!(!WgpuCharacters::needs_upload(None, &CharacterScene::new()));
+    let mut first = CharacterScene::new();
+    let mut next = CharacterScene::spawn_characters(&level, &catalog, &mut assets);
+    assert_eq!(next.len(), 1);
+    let mut spawn = |scene: &mut CharacterScene| {
+        scene.spawn_runtime_character(
+            &level,
+            &catalog,
+            &mut assets,
+            "visitor",
+            "mannequin",
+            glam::Vec3::new(1.0, 0.0, 1.0),
+            0.0,
+            1.0,
+        )
+    };
+    spawn(&mut first)?;
+    assert!(WgpuCharacters::needs_upload(None, &first));
+    let mut uploaded = WgpuCharacters::for_scene(&first);
+    assert!(!WgpuCharacters::needs_upload(Some(&uploaded), &first));
+
+    // The next install uploads placed actors before the first live spawn.
+    uploaded = WgpuCharacters::for_scene(&next);
+    assert!(!WgpuCharacters::needs_upload(Some(&uploaded), &next));
+    spawn(&mut next)?;
+    assert_eq!(first.runtime_generation(), next.runtime_generation());
+    assert!(WgpuCharacters::needs_upload(Some(&uploaded), &next));
+    uploaded = WgpuCharacters::for_scene(&next);
+    assert!(next.set_runtime_character_transform("visitor", glam::Vec3::new(1.5, 0.0, 1.0), 90.0));
+    assert!(
+        !WgpuCharacters::needs_upload(Some(&uploaded), &next),
+        "a pose update retains the actor"
+    );
+    spawn(&mut next)?;
+    assert_eq!(next.runtime_len(), 1);
+    assert!(
+        WgpuCharacters::needs_upload(Some(&uploaded), &next),
+        "same-id replacement still needs new bindings"
+    );
+    uploaded = WgpuCharacters::for_scene(&next);
+    assert!(next.despawn_runtime_character("visitor"));
+    assert!(WgpuCharacters::needs_upload(Some(&uploaded), &next));
+    Ok(())
+}

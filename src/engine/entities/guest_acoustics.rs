@@ -25,17 +25,19 @@ impl Layout {
     pub fn build(level: &LevelDef) -> Self {
         let surfaces = LevelSurfaces::new(level);
         let mut portals = Vec::new();
-        for wall in &level.walls {
-            for opening in wall
-                .openings
-                .iter()
-                .filter(|opening| opening.glass.is_none())
-            {
+        'walls: for wall in &level.walls {
+            if wall.openings.is_empty() {
+                continue;
+            }
+            for (opening, cut) in surfaces.wall_openings_at_centres(wall) {
                 if portals.len() >= 256 {
-                    break;
+                    break 'walls;
+                }
+                if opening.glass.is_some() || opening.recess.is_some() {
+                    continue;
                 }
                 let (start_x, start_z) = wall.length_origin();
-                let along = opening.width.mul_add(0.5, opening.offset);
+                let along = f32::midpoint(cut.start, cut.end);
                 let (x, z, normal, depth) = match wall.axis() {
                     WallAxis::X => (
                         start_x + along,
@@ -50,10 +52,7 @@ impl Layout {
                         wall.width.abs(),
                     ),
                 };
-                let y = surfaces.floor_y_at(x, z).unwrap_or(0.0)
-                    + wall.y
-                    + opening.sill
-                    + (opening.height * 0.5).min(1.2);
+                let y = cut.bottom + ((cut.top - cut.bottom) * 0.5).min(1.2);
                 portals.push(Portal {
                     id: u32::try_from(portals.len()).unwrap_or(u32::MAX),
                     center: Vec3::new(x, y, z),

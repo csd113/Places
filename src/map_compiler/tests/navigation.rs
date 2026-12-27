@@ -223,3 +223,29 @@ fn suspended_deck_navigation_keeps_both_levels_and_legacy_boxes() -> Result<(), 
     );
     Ok(())
 }
+
+#[test]
+fn nav_uses_the_first_chord_and_keeps_a_clear_strip_beyond_it() -> Result<(), String> {
+    // Only the first, horizontal chord crosses this small room. Its
+    // extent is z=2.985..3.158. Circular samples occupied z=1.9..2.37.
+    let level = tiny_level(serde_json::json!({
+        "rooms":[{"width":4_u32,"depth":5_u32,"height":4_u32}],
+        "arc_walls":[{"x":2_u32,"z":10_u32,"radius":8_u32,"thickness":0.2_f32,"height":3_u32,
+                     "start_degrees":-30_i32,"sweep_degrees":180_u32,"segments":3_u32}]
+    }))?;
+    crate::engine::loader::validate_level(&level)?;
+    let grid = baked(&level, crate::engine::nav::reference_class(), 1)?;
+    let nav = NavMesh::from_record(grid)?;
+    let near = Vec3::new(2.1, 0.0, 1.1);
+    let clear = Vec3::new(2.1, 0.0, 2.3);
+    let far = Vec3::new(2.1, 0.0, 4.1);
+    assert!(
+        complete(&nav, near, clear) && nav.segment_clear(0, near, clear, &NoDoors, false),
+        "room outside the actual chord stays navigable"
+    );
+    assert!(
+        !complete(&nav, near, far) && !nav.segment_clear(0, near, far, &NoDoors, false),
+        "neither links nor smoothing can pass the drawn chord"
+    );
+    Ok(())
+}

@@ -1,10 +1,7 @@
 //! Material coverage and sampled albedo for transport triangles.
 
 use super::transport::{TransportAlphaSurface, TransportTextureAddress};
-use crate::engine::level::WaterVolumes;
 use crate::engine::materials::{AlphaMode, RawImage};
-
-const WATER_SURFACE_EPS_M: f32 = 1.0e-3;
 
 pub(in crate::engine) fn alpha_surface(
     alpha: crate::engine::materials::MaterialAlpha,
@@ -19,33 +16,6 @@ pub(in crate::engine) fn alpha_surface(
         uv,
         vertex_alpha,
         address,
-    })
-}
-
-/// True when a triangle is one water volume's drawn surface: all three corners
-/// lie on one resolved footprint at its `surface_y` (so the triangle is
-/// horizontal) and the range resolves to that volume's material id.
-///
-/// The surface is drawn only for [`WaterVolumes`] entries, so matching the
-/// authored geometry back to the same resolution is what keeps the transmitted
-/// surface and the attenuating body one thing.
-pub(in crate::engine) fn is_water_surface(
-    corners: [[f32; 3]; 3],
-    material_id: Option<&str>,
-    water: &WaterVolumes,
-) -> bool {
-    let Some(surface_material) = material_id else {
-        return false;
-    };
-    water.volumes().iter().any(|volume| {
-        volume.material_id() == surface_material
-            && corners.iter().all(|corner| {
-                (corner[1] - volume.surface_y).abs() <= WATER_SURFACE_EPS_M
-                    && corner[0] >= volume.x0 - WATER_SURFACE_EPS_M
-                    && corner[0] <= volume.x1 + WATER_SURFACE_EPS_M
-                    && corner[2] >= volume.z0 - WATER_SURFACE_EPS_M
-                    && corner[2] <= volume.z1 + WATER_SURFACE_EPS_M
-            })
     })
 }
 

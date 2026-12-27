@@ -11,7 +11,7 @@ impl Document {
         &self,
         raw: Value,
     ) -> Result<(Value, crate::engine::level::LevelDef), String> {
-        let level = self.validate_candidate(&raw)?;
+        let (level, _) = self.validate_geometry_edit(&raw)?;
         Ok((raw, level))
     }
 
@@ -19,7 +19,7 @@ impl Document {
         &self,
         raw: &Value,
     ) -> Result<crate::engine::level::LevelDef, String> {
-        super::persistence::validate_raw(raw, self.level_id()).map(|(level, _)| level)
+        self.validate_source_edit(raw).map(|(level, _)| level)
     }
     pub(in crate::editor) fn apply_authoring_edit(
         &mut self,

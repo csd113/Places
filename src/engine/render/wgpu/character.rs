@@ -336,6 +336,8 @@ pub struct CharacterGpuStats {
 /// Every character the level draws.
 #[derive(Default)]
 pub struct WgpuCharacters {
+    // A new world starts counting again. The revision belongs to its uploaded actors.
+    runtime_generation: u64,
     pose_owners: HashMap<(usize, u32), usize>,
     skin_pipeline: Option<SkinPipeline>,
     blend_batches: Vec<blend::BlendBatch>,
@@ -443,6 +445,20 @@ fn node_hierarchy_culling_safe(nodes: &[crate::engine::gltf::PropNode]) -> bool 
 }
 
 impl WgpuCharacters {
+    fn for_scene(scene: &CharacterScene) -> Self {
+        Self {
+            runtime_generation: scene.runtime_generation(),
+            ..Self::default()
+        }
+    }
+
+    pub(super) const fn needs_upload(resident: Option<&Self>, scene: &CharacterScene) -> bool {
+        match resident {
+            Some(uploaded) => uploaded.runtime_generation != scene.runtime_generation(),
+            None => !scene.is_empty(),
+        }
+    }
+
     fn reuse_skin_pipeline(
         device: &wgpu::Device,
         previous: Option<&Self>,
@@ -472,7 +488,7 @@ impl WgpuCharacters {
         previous: Option<Self>,
         pipeline: Option<SkinPipeline>,
     ) -> Self {
-        let mut value = Self::default();
+        let mut value = Self::for_scene(scene);
         if scene.is_empty() {
             return value;
         }

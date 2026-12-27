@@ -317,16 +317,17 @@ impl CollisionWorld {
         mut statics: crate::engine::package::collision::CompiledCollision,
         navigation: Option<crate::engine::nav::NavMesh>,
     ) -> Self {
-        statics.floor.bind_escalator_lanes(level);
-        statics.floor.bind_deck_tops(level);
+        statics.floor.bind_supports(level);
+        statics.water = statics.water.with_motion(level);
+        let world = EntityWorld::from_compiled(level, &statics);
         Self {
             ground_surfaces: GroundSurfaces::default(),
             walls: statics.walls,
             floor: statics.floor,
-            water: statics.water.with_motion(level),
+            water: statics.water,
             ceiling: statics.ceiling,
             ladders: statics.ladders,
-            world: EntityWorld::from_level(level),
+            world,
             navigation,
             playable_space: PlayableSpace::from_level(level),
         }
@@ -353,8 +354,21 @@ impl CollisionWorld {
 /// spawn outside every room falls back to the global ground plane at `0.0`.
 #[must_use]
 pub fn spawn_position(level: &LevelDef) -> Vec3 {
-    let floor_y = LevelSurfaces::new(level)
-        .floor_y_at(level.spawn.x, level.spawn.z)
+    spawn_above(
+        level,
+        LevelSurfaces::new(level).floor_y_at(level.spawn.x, level.spawn.z),
+    )
+}
+
+pub(crate) fn installed_spawn(level: &LevelDef, floor: &WalkableFloor) -> Vec3 {
+    spawn_above(
+        level,
+        floor.placement_height_at(level.spawn.x, level.spawn.z),
+    )
+}
+
+fn spawn_above(level: &LevelDef, support: Option<f32>) -> Vec3 {
+    let floor_y = support
         .or_else(|| {
             level.elevators.iter().find_map(|def| {
                 let lift = crate::engine::elevator::Elevator::new(def);
@@ -1867,10 +1881,13 @@ impl Game {
         }
         let on_ice = !self.swimming
             && self.grounded
-            && self
-                .ground_surfaces
-                .at(self.player_position.x, self.player_position.z, self.feet_y)
-                == GroundSurface::Ice;
+            && self.ground_surfaces.under_hull(
+                &self.floor,
+                Vec2::new(self.player_position.x, self.player_position.z),
+                self.body_half() - CONTACT_EPS,
+                self.feet_y,
+                self.feet_y + PLAYER_STEP_HEIGHT + STEP_EPS,
+            ) == GroundSurface::Ice;
         if self.grounded || self.swimming {
             self.ice_airborne = on_ice;
         }

@@ -256,6 +256,9 @@ impl Viewport {
             }
             TestReturn::KeptEditorScene
         } else {
+            // A cancelled Test can still have the last Draft's stamp.
+            // Restore must install geometry after this unload.
+            self.published = None;
             self.renderer.unload_level();
             let _cleared = self.renderer.set_flashlight(None);
             self.renderer.set_editor_ui();

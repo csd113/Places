@@ -13,6 +13,7 @@ mod game_modes;
 pub(super) mod gameplay;
 mod geometry;
 mod history;
+pub(super) use history::value_heap_charge;
 mod local_floor;
 mod member_publication;
 pub(crate) mod room_resize;
@@ -628,13 +629,35 @@ impl Document {
             .saturating_add(self.selected.byte_count().saturating_mul(2))
     }
 
+    fn validate_source_edit(&self, edited: &Value) -> Result<(LevelDef, usize), String> {
+        let validated = persistence::validate_raw(edited, self.level_id())?;
+        if ["decals", "rooms", "defaults"]
+            .iter()
+            .any(|key| self.raw().get(key) != edited.get(key))
+        {
+            signs::validate_grid_edits(self.level(), &validated.0)?;
+        }
+        Ok(validated)
+    }
+
+    fn validate_geometry_edit(&self, edited: &Value) -> Result<(LevelDef, usize), String> {
+        let validated = self.validate_source_edit(edited)?;
+        if ["walls", "rooms"]
+            .iter()
+            .any(|key| self.raw().get(key) != edited.get(key))
+        {
+            wall_edit::validate_opening_edits(self.level(), &validated.0)?;
+        }
+        Ok(validated)
+    }
+
     fn prepare_edit(&mut self, edited: &Value) -> Result<(LevelDef, usize), String> {
         let mut timing = crate::engine::perf::loading::StageTimer::new("editor-edit");
         self.check_locked_edit(edited)?;
         timing.step("equality-locks");
         self.admit_document_bytes(self.edit_charge(edited))?;
         timing.step("admission");
-        let validated = persistence::validate_raw(edited, self.level_id())?;
+        let validated = self.validate_geometry_edit(edited)?;
         if self.raw().get("walls") != edited.get("walls")
             || self.raw().get("elevators") != edited.get("elevators")
         {

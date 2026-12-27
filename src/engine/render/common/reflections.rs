@@ -16,13 +16,13 @@ pub fn routing_from_mesh(
     reflections: &[MaterialReflection],
     material_count: usize,
 ) -> ReflectionRouting {
-    route_mesh(mesh, reflections, material_count, |_| false)
+    route_mesh(mesh, reflections, material_count, |_, _| false)
 }
 
 /// Add water reflection routing while retaining the dry surface routes.
 pub fn routing_for_world(
     mesh: &LevelMesh,
-    level: &crate::engine::level::LevelDef,
+    sheets: &super::water::WaterSheets,
     materials: &crate::engine::materials::MaterialTable,
 ) -> ReflectionRouting {
     use crate::engine::level::DEFAULT_WATER_MATERIAL;
@@ -32,39 +32,44 @@ pub fn routing_for_world(
         .map(|entry| entry.reflection)
         .collect();
     let pool = materials.index_of(DEFAULT_WATER_MATERIAL);
-    route_mesh(mesh, &reflections, reflections.len(), |range| {
+    route_mesh(mesh, &reflections, reflections.len(), |index, range| {
         range.key.kind == SurfaceKind::Floor
             && Some(range.key.material) == pool
-            && range.vertices.first().is_some_and(|v| v.normal[1] > 0.99)
-            && level.water.iter().any(|water| {
-                let (x0, x1, z0, z1) = water.bounds();
-                let [x, y, z] = range.bounds.min;
-                let [right, top, far] = range.bounds.max;
-                water.material_id() == DEFAULT_WATER_MATERIAL
-                    && (y - water.surface_y).abs() < 0.0001
-                    && (top - water.surface_y).abs() < 0.0001
-                    && x >= x0 - 0.0001
-                    && right <= x1 + 0.0001
-                    && z >= z0 - 0.0001
-                    && far <= z1 + 0.0001
-            })
+            && pool_range(range, sheets.range(index).len())
     })
+}
+
+/// A legacy range may combine disjoint sheets. Every triangle must belong
+/// to one pool and the entire draw must be at a single authored height.
+fn pool_range(range: &LevelMeshRange, wet: usize) -> bool {
+    let Some(first) = range.vertices.first() else {
+        return false;
+    };
+    wet != 0
+        && wet.saturating_mul(3) == range.indices.len()
+        && range
+            .vertices
+            .iter()
+            .all(|v| v.normal[1] > 0.99 && (v.pos[1] - first.pos[1]).abs() <= 0.0)
 }
 
 fn route_mesh(
     mesh: &LevelMesh,
     reflections: &[MaterialReflection],
     material_count: usize,
-    is_pool: impl Fn(&LevelMeshRange) -> bool,
+    is_pool: impl Fn(usize, &LevelMeshRange) -> bool,
 ) -> ReflectionRouting {
     route_surfaces(
-        mesh.ranges.iter().map(|range| ReflectionSurface {
-            pool: is_pool(range),
-            material: range.key.material,
-            bounds: range.bounds,
-            normal: range.vertices.first().map(|vertex| vertex.normal),
-            positions: range.vertices.iter().map(|vertex| vertex.pos),
-        }),
+        mesh.ranges
+            .iter()
+            .enumerate()
+            .map(|(index, range)| ReflectionSurface {
+                pool: is_pool(index, range),
+                material: range.key.material,
+                bounds: range.bounds,
+                normal: range.vertices.first().map(|vertex| vertex.normal),
+                positions: range.vertices.iter().map(|vertex| vertex.pos),
+            }),
         reflections,
         material_count,
     )
@@ -75,16 +80,14 @@ fn route_mesh(
 pub fn nearest_visible_reflection_plane(
     routing: &ReflectionRouting,
     camera: [f32; 3],
-    allow_pool: bool,
+    visible_pool: Option<usize>,
     frustum: &Frustum,
     occlusion: &super::occlusion::OcclusionView,
 ) -> Option<usize> {
-    crate::engine::lighting::reflections::nearest_visible_plane(
-        routing,
-        camera,
-        allow_pool,
-        |bounds| frustum.intersects_aabb(bounds) && !occlusion.hides(bounds),
-    )
+    crate::engine::lighting::reflections::nearest_visible_plane(routing, camera, false, |bounds| {
+        frustum.intersects_aabb(bounds) && !occlusion.hides(bounds)
+    })
+    .or(visible_pool)
 }
 
 /// The matrix that mirrors a world point through a plane.

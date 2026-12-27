@@ -4,15 +4,16 @@
 
 use std::collections::BTreeMap;
 
-use crate::engine::level::{LevelDef, WaterVolumes};
+use super::water::WaterSheets;
+use crate::engine::level::LevelDef;
 use crate::engine::lighting::transport::{
     TransportAlphaSurface, TransportScene, TransportTextureAddress, TransportTriangle,
 };
 use crate::engine::lighting::transport_surfaces::{
-    alpha_surface, is_water_surface, material_albedo, triangle_albedo,
+    alpha_surface, material_albedo, triangle_albedo,
 };
 use crate::engine::materials::MaterialTable;
-use crate::engine::render::{LevelMesh, MATERIAL_NONE, PropMeshBatch, SurfaceKey, SurfaceKind};
+use crate::engine::render::{LevelMesh, PropMeshBatch, SurfaceKey, SurfaceKind};
 /// Identity follows the source material/primitive, rather than the texture
 /// colour sampled at a triangle centroid. IDs are local to one prepared scene.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -89,29 +90,52 @@ impl SurfaceAttributes {
 }
 
 /// A single immutable ray scene shared by presentation collision and indirect
-/// light. Loading it does not evaluate illumination or require a probe field.
+/// light. Keep the same water ownership through packing and admission.
 pub fn prepare_runtime_transport(
     loaded: &crate::engine::loader::LoadedLevel,
     build: &crate::engine::render::LevelBuild,
-) -> Option<std::sync::Arc<TransportScene>> {
-    build_surface_scene(
+    volumes: Option<&crate::engine::level::WaterVolumes>,
+) -> Option<(std::sync::Arc<TransportScene>, WaterSheets)> {
+    let water = volumes.map_or_else(
+        || WaterSheets::new(&loaded.level, &build.mesh, &loaded.materials),
+        |resolved| {
+            WaterSheets::from_volumes(&loaded.level, &build.mesh, &loaded.materials, resolved)
+        },
+    );
+    surface_scene(
         &loaded.level,
         &build.mesh,
         &build.batches,
         &loaded.materials,
+        water,
     )
 }
 
-#[must_use]
+#[cfg(test)]
 pub fn build_surface_scene(
     level: &LevelDef,
     mesh: &LevelMesh,
     batches: &[PropMeshBatch],
     materials: &MaterialTable,
-) -> Option<std::sync::Arc<TransportScene>> {
+) -> Option<(std::sync::Arc<TransportScene>, WaterSheets)> {
+    surface_scene(
+        level,
+        mesh,
+        batches,
+        materials,
+        WaterSheets::new(level, mesh, materials),
+    )
+}
+
+fn surface_scene(
+    level: &LevelDef,
+    mesh: &LevelMesh,
+    batches: &[PropMeshBatch],
+    materials: &MaterialTable,
+    water: WaterSheets,
+) -> Option<(std::sync::Arc<TransportScene>, WaterSheets)> {
     let mut surfaces = SurfaceAttributes::default();
     let mut triangles = Vec::new();
-    let water = WaterVolumes::from_level(level);
     append_architecture_triangles(mesh, materials, &water, &mut triangles, &mut surfaces);
     append_prop_triangles(batches, &mut triangles, &mut surfaces);
     // Keep emitted radiance independent of the analytic source's power.
@@ -132,7 +156,7 @@ pub fn build_surface_scene(
         .with_surface_alpha(surfaces.alpha)?
         .with_surface_materials(surfaces.materials)?
         .with_emissions(surfaces.emissions);
-    Some(std::sync::Arc::new(scene))
+    Some((std::sync::Arc::new(scene), water))
 }
 
 /// Appends every architecture range's triangles to the transport scene.
@@ -143,11 +167,11 @@ pub fn build_surface_scene(
 fn append_architecture_triangles(
     mesh: &LevelMesh,
     materials: &MaterialTable,
-    water: &WaterVolumes,
+    water: &WaterSheets,
     triangles: &mut Vec<TransportTriangle>,
     surfaces: &mut SurfaceAttributes,
 ) {
-    for range in &mesh.ranges {
+    for (index, range) in mesh.ranges.iter().enumerate() {
         if !range.key.casts_shadow() {
             continue;
         }
@@ -156,9 +180,9 @@ fn append_architecture_triangles(
         let material = entry.map_or([0.8; 3], |item| {
             material_albedo(item.tint, item.image.as_deref())
         });
-        let material_id = material_id(materials, range.key.material);
+        let wet = water.range(index);
         let identity = surfaces.material(SurfaceMaterial::Architecture(range.key));
-        for chunk in range.indices.as_chunks::<3>().0 {
+        for (ordinal, chunk) in range.indices.as_chunks::<3>().0.iter().enumerate() {
             let (Some(a), Some(b), Some(c)) = (chunk.first(), chunk.get(1), chunk.get(2)) else {
                 continue;
             };
@@ -178,8 +202,9 @@ fn append_architecture_triangles(
                 material
             };
             if let Some(triangle) = TransportTriangle::new(va.pos, vb.pos, vc.pos, albedo) {
-                let corners = [va.pos, vb.pos, vc.pos];
-                let water_surface = is_water_surface(corners, material_id, water);
+                let water_surface = wet
+                    .binary_search_by_key(&ordinal, |item| item.triangle)
+                    .is_ok();
                 triangles.push(
                     triangle
                         .with_shading_normals([va.normal, vb.normal, vc.normal])
@@ -397,11 +422,4 @@ pub(in crate::engine::render) fn character_visibility_scene(
     TransportScene::new(triangles)?
         .with_surface_alpha(surfaces.alpha)?
         .with_surface_materials(surfaces.materials)
-}
-
-fn material_id(materials: &MaterialTable, material: u32) -> Option<&str> {
-    if material == MATERIAL_NONE {
-        return None;
-    }
-    materials.entry(material).map(|entry| entry.id.as_str())
 }

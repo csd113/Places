@@ -803,7 +803,10 @@ impl WgpuDecals {
             indices,
             vertex_bytes: vertices
                 .saturating_mul(usize::try_from(WORLD_VERTEX_STRIDE).unwrap_or(usize::MAX)),
-            index_bytes: indices.saturating_mul(std::mem::size_of::<u16>()),
+            index_bytes: chunks
+                .iter()
+                .map(|chunk| usize::try_from(chunk.index_buffer.size()).unwrap_or(usize::MAX))
+                .fold(0, usize::saturating_add),
             sheets: uploaded.sheets.len(),
             external_sheets: uploaded.external,
             diagnostic_sheets: uploaded.diagnostics,

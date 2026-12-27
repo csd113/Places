@@ -115,13 +115,6 @@ impl Surface {
     }
 }
 
-pub fn visible_bounds(surfaces: &[Surface], frame: &WorldFrame) -> Option<Aabb> {
-    surfaces
-        .iter()
-        .filter_map(|surface| surface.visible_bounds(frame))
-        .reduce(|left, right| left.union(&right))
-}
-
 #[derive(Clone, Copy)]
 pub struct GlassSurface {
     surface: Surface,

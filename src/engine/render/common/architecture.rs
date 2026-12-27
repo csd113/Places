@@ -27,14 +27,14 @@ use super::geometry::{EmitContext, WALL_BOTTOM_GRADIENT, WALL_TOP_GRADIENT};
 use super::{
     MaterialSlot, SMOOTH_NORMAL, SurfaceGrid, SurfaceKey, Vertex, WALL_COINCIDENCE_EPS,
     WALL_FACE_EAST_MULT, WALL_FACE_NORTH_MULT, WALL_FACE_SOUTH_MULT, WALL_FACE_WEST_MULT, add_quad,
-    emit_surface_grid, tiled_uv, wall_volume_contains,
+    emit_surface_grid, tiled_uv,
 };
 use crate::engine::level::construction::{RailBand, RailGeometry, rail_neighbors, rail_runs};
 use crate::engine::level::surface_cells;
 use crate::engine::level::{
-    ArcWallDef, ArchwayDef, BaseboardDef, BaseboardUvProjection, ColumnDef, GuardrailDef,
-    HalfWallDef, LevelDef, LevelSurfaces, MaterialRef, PillarDef, RampDef, StairDef, ThresholdDef,
-    VoidWallDef, WallAxis, axis_positions, round_point,
+    ArcWallDef, ArchwayDef, BaseboardDef, BaseboardUvProjection, ColumnDef, FloorEdge,
+    GuardrailDef, HalfWallDef, LevelDef, LevelSurfaces, MaterialRef, PillarDef, RampDef, StairDef,
+    ThresholdDef, VoidWallDef, WallAxis, axis_positions, round_point,
 };
 use crate::engine::spatial::SpatialBuckets;
 
@@ -50,11 +50,6 @@ const FLUSH_EPS_M: f32 = 0.02;
 /// produces exactly-flat segments; a real curve's segments climb by centimetres,
 /// far above this.
 const FLAT_SOFFIT_EPS_M: f32 = 1.0e-4;
-/// How far outside a ramp or staircase the surrounding floor is sampled, in
-/// metres. Small enough to sample the neighbour the piece actually meets, large
-/// enough to clear the piece's own boundary.
-const ADJACENT_PROBE_M: f32 = 0.05;
-
 /// One planar architectural face, ready to emit.
 #[derive(Clone, Copy)]
 pub(super) struct ArchitectureFace {
@@ -90,11 +85,11 @@ pub fn emit_architecture(
     buckets: &mut SpatialBuckets<SurfaceKey>,
     scratch: &mut Vec<Vertex>,
 ) {
-    for ramp in &context.level.ramps {
-        emit_ramp(context, buckets, scratch, ramp);
+    for (index, ramp) in context.level.ramps.iter().enumerate() {
+        emit_ramp(context, buckets, scratch, index, ramp);
     }
-    for stair in &context.level.stairs {
-        emit_stair(context, buckets, scratch, stair);
+    for (index, stair) in context.level.stairs.iter().enumerate() {
+        emit_stair(context, buckets, scratch, index, stair);
     }
     for piece in &context.level.half_walls {
         emit_half_wall(context, buckets, scratch, piece);
@@ -764,25 +759,21 @@ fn wall_key(context: &EmitContext<'_, '_>, material: Option<MaterialRef<'_>>) ->
     )
 }
 
-/// The material key for one floor surface reference, with a fallback to the
-/// level's floor default.
-fn floor_key(context: &EmitContext<'_, '_>, material: Option<MaterialRef<'_>>) -> SurfaceKey {
-    context.materials.key(
-        MaterialSlot::Floor,
-        material.unwrap_or_else(|| context.level.defaults.floor_ref()),
-    )
+fn floor_key(context: &EmitContext<'_, '_>, material: MaterialRef<'_>) -> SurfaceKey {
+    context.materials.key(MaterialSlot::Floor, material)
 }
 
 // ---------------------------------------------------------------------------
 // Ramps
 // ---------------------------------------------------------------------------
 
-/// Emits one ramp: its sloped top surface, its two closed sides and, where the
-/// author left the ends standing in the air, the end faces that close it.
+/// The cut changes extent only. Sample gradients and UVs in the original
+/// frame, including a new end created in the middle of a longer ramp.
 fn emit_ramp(
     context: &EmitContext<'_, '_>,
     buckets: &mut SpatialBuckets<SurfaceKey>,
     scratch: &mut Vec<Vertex>,
+    index: usize,
     ramp: &RampDef,
 ) {
     if !ramp.width.is_finite()
@@ -797,228 +788,117 @@ fn emit_ramp(
     let Some((_, room)) = context.surfaces.ramp_room(ramp) else {
         return;
     };
-    let room_floor = if room.floor_y.is_finite() {
-        room.floor_y
-    } else {
-        0.0
-    };
-    let key = floor_key(context, ramp.floor_ref());
-    let tile = context.materials.tile_metres(key);
-    emit_ramp_surface(context, buckets, scratch, ramp, room_floor, key, tile);
-    // The sides and the ends are closed down to whatever floor they actually
-    // meet, so a ramp on a raised platform is never a floating slab.
-    let edge_key = wall_key(context, ramp.edge_ref());
-    let edge_tile = context.materials.tile_metres(edge_key);
-    emit_ramp_sides(
-        context, buckets, scratch, ramp, room_floor, edge_key, edge_tile,
-    );
-    emit_ramp_ends(
-        context, buckets, scratch, ramp, room_floor, edge_key, edge_tile,
-    );
-}
-
-/// The ramp's sloped top surface, sampled on the same height function the
-/// walkable model answers with.
-fn emit_ramp_surface(
-    context: &EmitContext<'_, '_>,
-    buckets: &mut SpatialBuckets<SurfaceKey>,
-    scratch: &mut Vec<Vertex>,
-    ramp: &RampDef,
-    room_floor: f32,
-    key: SurfaceKey,
-    tile: f32,
-) {
-    let (x0, x1, z0, z1) = ramp.bounds();
-    let y_at = |x: f32, z: f32| room_floor + ramp.offset_at(x, z);
-    let cells_x = surface_cells(ramp.width.abs());
-    let cells_z = surface_cells(ramp.depth.abs());
-    let xs = axis_positions(x0, x1 - x0, cells_x);
-    let zs = axis_positions(z0, z1 - z0, cells_z);
-    scratch.clear();
-    emit_surface_grid(
-        scratch,
-        &xs,
-        &zs,
-        SurfaceGrid {
-            tint: context.materials.tint(key),
-            y_at,
-            ceiling: false,
-            region: None,
-        },
-        |x, z| tiled_uv(x, z, tile),
-        Some(context.contacts),
-    );
-    buckets.add_quads(key, scratch);
-}
-
-/// One ramp side's horizontal frame. Contact is directional across its edge:
-/// the ramp's own footprint never supplies its neighbour, and a gap does not
-/// become support merely because it lies inside a probe distance.
-#[derive(Clone, Copy)]
-struct RampSide {
-    axis: WallAxis,
-    at: f32,
-    sign: f32,
-    span: (f32, f32),
-    uv_top: f32,
-}
-
-impl RampSide {
-    /// The along-edge interval where a footprint actually meets this side.
-    fn contact_span(self, bounds: (f32, f32, f32, f32)) -> Option<(f32, f32)> {
-        let (x0, x1, z0, z1) = bounds;
-        let (along, across) = match self.axis {
-            WallAxis::X => ((x0, x1), (z0, z1)),
-            WallAxis::Z => ((z0, z1), (x0, x1)),
-        };
-        let touches = if self.sign < 0.0 {
-            across.0 < self.at && across.1 >= self.at
-        } else {
-            across.0 <= self.at && across.1 > self.at
-        };
-        let span = (along.0.max(self.span.0), along.1.min(self.span.1));
-        (touches && span.0 < span.1).then_some(span)
-    }
-
-    /// Whether a footprint owns the interior of this side's current interval.
-    fn covered_at(self, bounds: (f32, f32, f32, f32), along: f32) -> bool {
-        self.contact_span(bounds)
-            .is_some_and(|span| along > span.0 && along < span.1)
-    }
-
-    /// A point on the exact side plane, rather than an offset sampling plane.
-    const fn point(self, along: f32, y: f32) -> [f32; 3] {
-        match self.axis {
-            WallAxis::X => [along, y, self.at],
-            WallAxis::Z => [self.at, y, along],
-        }
-    }
-
-    const fn normal(self) -> [f32; 3] {
-        match self.axis {
-            WallAxis::X => [0.0, 0.0, self.sign],
-            WallAxis::Z => [self.sign, 0.0, 0.0],
-        }
-    }
-}
-
-/// Every point where neighbour ownership or its height function can change.
-fn ramp_side_knots(level: &LevelDef, side: RampSide) -> Vec<f32> {
-    let mut knots = vec![side.span.0, side.span.1];
-    let mut add = |along: f32| {
-        if along.is_finite() && along > side.span.0 && along < side.span.1 {
-            knots.push(along);
-        }
-    };
-    let footprints = level
-        .room_iter()
-        .map(crate::engine::level::RoomDef::bounds)
-        .chain(
-            level
-                .floor_regions
-                .iter()
-                .map(crate::engine::level::FloorRegionDef::bounds),
-        )
-        .chain(level.ramps.iter().map(RampDef::bounds))
-        .chain(level.stairs.iter().map(StairDef::bounds));
-    for bounds in footprints {
-        if let Some(span) = side.contact_span(bounds) {
-            add(span.0);
-            add(span.1);
-        }
-    }
-    for stair in &level.stairs {
-        if stair.axis() == side.axis && side.contact_span(stair.bounds()).is_some() {
-            for step in 0..stair.step_count() {
-                let (start, end) = stair.tread_span(step);
-                add(start);
-                add(end);
-            }
-        }
-    }
-    knots.sort_by(f32::total_cmp);
-    knots.dedup_by(|a, b| a.total_cmp(b).is_eq());
-    knots
-}
-
-/// The exact neighboring profile and whether its own architecture emits a
-/// side. Plain floors and regions delegate their ramp boundary to this slope.
-struct RampSideNeighbor {
-    heights: (f32, f32),
-    owns_side: bool,
-}
-
-/// Resolve ownership inside an interval, then evaluate both boundary endpoints
-/// against that same owner. Querying each endpoint independently would borrow a
-/// higher-precedence neighbour's height at a region edge or stair nosing.
-fn ramp_side_neighbor_heights(
-    context: &EmitContext<'_, '_>,
-    side: RampSide,
-    span: (f32, f32),
-) -> Option<RampSideNeighbor> {
-    let midpoint = f32::midpoint(span.0, span.1);
-    let room = context
-        .surfaces
-        .rooms()
-        .iter()
-        .find(|room| side.covered_at(room.bounds(), midpoint))?;
     let floor = if room.floor_y.is_finite() {
         room.floor_y
     } else {
         0.0
     };
-    let first = side.point(span.0, 0.0);
-    let last = side.point(span.1, 0.0);
-    if let Some(ramp) = context
-        .level
-        .ramps
-        .iter()
-        .rev()
-        .find(|ramp| side.covered_at(ramp.bounds(), midpoint))
-    {
-        return Some(RampSideNeighbor {
-            heights: (
-                floor + ramp.offset_at(first[0], first[2]),
-                floor + ramp.offset_at(last[0], last[2]),
-            ),
-            owns_side: true,
-        });
+    let key = floor_key(context, ramp.top_ref(&context.level.defaults));
+    let tile = context.materials.tile_metres(key);
+    let edge_key = wall_key(context, ramp.edge_ref());
+    let axis = ramp.axis();
+    let y_at = |x, z| floor + ramp.offset_at(x, z);
+    context.surfaces.ramp_parts(index, |part| {
+        let area = part.area;
+        let positions = |lo, hi| {
+            let mut lines = axis_positions(lo, hi - lo, surface_cells(hi - lo));
+            if let Some(last) = lines.last_mut() {
+                *last = hi;
+            }
+            lines
+        };
+        let xs = positions(area.x0, area.x1);
+        let zs = positions(area.z0, area.z1);
+        scratch.clear();
+        emit_surface_grid(
+            scratch,
+            &xs,
+            &zs,
+            SurfaceGrid {
+                tint: context.materials.tint(key),
+                y_at,
+                ceiling: false,
+                region: None,
+            },
+            |x, z| tiled_uv(x, z, tile),
+            Some(context.contacts),
+        );
+        buckets.add_quads(key, scratch);
+
+        for along in [axis, axis.perpendicular()] {
+            let (span, (low, high)) = area.spans(along);
+            let join = if along == axis {
+                FlightJoin::Side {
+                    backing: floor + ramp.low_offset(),
+                    uv_top: floor + ramp.high_offset(),
+                }
+            } else {
+                FlightJoin::Landing
+            };
+            for ((positive, at), edge) in [(false, low), (true, high)]
+                .into_iter()
+                .zip(part.edges(along.perpendicular()))
+            {
+                if edge {
+                    let side = FlightEdge {
+                        plane: FloorEdge { along, at, span },
+                        positive,
+                        floor,
+                        key: edge_key,
+                        join,
+                    };
+                    emit_flight_edge(context, buckets, scratch, side, |p| {
+                        let (x, z) = side.plane.point(p);
+                        y_at(x, z)
+                    });
+                }
+            }
+        }
+    });
+}
+
+/// Long sides retain their authored stringer or wedge at a free edge.
+/// A free landing is open. A foot retains its first riser.
+#[derive(Clone, Copy)]
+enum FlightJoin {
+    Side { backing: f32, uv_top: f32 },
+    Foot { base: f32 },
+    Landing,
+}
+
+#[derive(Clone, Copy)]
+struct FlightEdge {
+    plane: FloorEdge,
+    positive: bool,
+    floor: f32,
+    key: SurfaceKey,
+    join: FlightJoin,
+}
+
+impl FlightEdge {
+    const fn point(self, along: f32, y: f32) -> [f32; 3] {
+        let (x, z) = self.plane.point(along);
+        [x, y, z]
     }
-    let middle = side.point(midpoint, 0.0);
-    let neighboring_stair = context
-        .level
-        .stairs
-        .iter()
-        .rev()
-        .find(|stair| side.covered_at(stair.bounds(), midpoint));
-    let offset = neighboring_stair.map_or_else(
-        || {
-            context
-                .level
-                .floor_regions
-                .iter()
-                .rev()
-                .find(|region| side.covered_at(region.bounds(), midpoint))
-                .map(crate::engine::level::FloorRegionDef::offset)
-        },
-        |stair| Some(stair.offset_at(middle[0], middle[2])),
-    );
-    let height = floor + offset.unwrap_or(0.0);
-    Some(RampSideNeighbor {
-        heights: (height, height),
-        owns_side: neighboring_stair.is_some(),
-    })
+
+    const fn normal(self) -> [f32; 3] {
+        let sign = if self.positive { 1.0 } else { -1.0 };
+        match self.plane.along {
+            WallAxis::X => [0.0, 0.0, sign],
+            WallAxis::Z => [sign, 0.0, 0.0],
+        }
+    }
 }
 
 /// Two linear edge heights over one interval with stable neighbour ownership.
 #[derive(Clone, Copy)]
-struct RampSideSpan {
+struct EdgeHeights {
     span: (f32, f32),
     top: (f32, f32),
     bottom: (f32, f32),
 }
 
-impl RampSideSpan {
+impl EdgeHeights {
     /// Clip at a crossing of the two slopes, retaining only the interval where
     /// this ramp stands above its neighbour. The adjoining ramp owns the face
     /// on the other interval, so the shared edge is never emitted twice.
@@ -1046,98 +926,82 @@ impl RampSideSpan {
     }
 }
 
-/// The ramp's two sides drop only to the actual surface beside each interval.
-fn emit_ramp_sides(
+/// Resolve each interval from one neighbouring owner. Between two
+/// flights only the higher side emits. A bare carrier delegates both
+/// directions to the flight, including inward faces above a recess.
+fn emit_flight_edge(
     context: &EmitContext<'_, '_>,
     buckets: &mut SpatialBuckets<SurfaceKey>,
     scratch: &mut Vec<Vertex>,
-    ramp: &RampDef,
-    room_floor: f32,
-    edge_key: SurfaceKey,
-    edge_tile: f32,
+    side: FlightEdge,
+    y_at: impl Fn(f32) -> f32,
 ) {
-    let (x0, x1, z0, z1) = ramp.bounds();
-    let axis = ramp.axis();
-    let (across_low, across_high) = match axis {
-        WallAxis::X => (z0, z1),
-        WallAxis::Z => (x0, x1),
-    };
-    let span = match axis {
-        WallAxis::X => (x0, x1),
-        WallAxis::Z => (z0, z1),
-    };
-    for sign in [-1.0f32, 1.0] {
-        let side = RampSide {
-            axis,
-            at: if sign < 0.0 { across_low } else { across_high },
-            sign,
-            span,
-            uv_top: room_floor + ramp.high_offset(),
-        };
-        for endpoints in ramp_side_knots(context.level, side).windows(2) {
-            let &[start, end] = endpoints else { continue };
-            // Exterior sides retain their low-end backing. A real neighbor
-            // supplies its actual surface; a higher deck needs an inward face
-            // above this recessed slope, rather than a buried wedge below it.
-            let (bottom, close_recess) = ramp_side_neighbor_heights(context, side, (start, end))
-                .map_or_else(
-                    || {
-                        let backing = room_floor + ramp.low_offset();
-                        ((backing, backing), false)
-                    },
-                    |neighbor| (neighbor.heights, !neighbor.owns_side),
-                );
-            let first = side.point(start, 0.0);
-            let last = side.point(end, 0.0);
-            let profile = RampSideSpan {
-                span: (start, end),
-                top: (
-                    room_floor + ramp.offset_at(first[0], first[2]),
-                    room_floor + ramp.offset_at(last[0], last[2]),
-                ),
-                bottom,
+    context.surfaces.flight_edge_profiles(
+        side.plane,
+        side.positive,
+        side.floor,
+        |span, adjacent| {
+            let top = (y_at(span.0), y_at(span.1));
+            let (bottom, close_recess) = if let Some(neighbour) = adjacent {
+                (neighbour.heights, !neighbour.flight)
+            } else {
+                let height = match side.join {
+                    FlightJoin::Landing => return,
+                    FlightJoin::Foot { base } => base,
+                    FlightJoin::Side { backing, uv_top: _ } => backing,
+                };
+                ((height, height), false)
             };
+            if matches!(side.join, FlightJoin::Landing)
+                && (top.0 - bottom.0).abs() <= FLUSH_EPS_M
+                && (top.1 - bottom.1).abs() <= FLUSH_EPS_M
+            {
+                return;
+            }
+            let profile = EdgeHeights { span, top, bottom };
             if let Some(exposed) = profile.exposed() {
-                emit_ramp_side_span(
-                    context, buckets, scratch, side, exposed, edge_key, edge_tile,
-                );
+                emit_flight_face(context, buckets, scratch, side, exposed);
             }
             if close_recess
-                && let Some(exposed) = (RampSideSpan {
-                    span: profile.span,
-                    top: profile.bottom,
-                    bottom: profile.top,
+                && let Some(exposed) = (EdgeHeights {
+                    span,
+                    top: bottom,
+                    bottom: top,
                 })
                 .exposed()
             {
-                emit_ramp_side_span(
+                emit_flight_face(
                     context,
                     buckets,
                     scratch,
-                    RampSide {
-                        sign: -side.sign,
+                    FlightEdge {
+                        positive: !side.positive,
                         ..side
                     },
                     exposed,
-                    edge_key,
-                    edge_tile,
                 );
             }
-        }
-    }
+        },
+    );
 }
 
 /// Emit one exposed segment, preserving the ramp's world texture frame and
 /// vertical gradient. Collapsed upper/bottom pairs take the same bottom shade.
-fn emit_ramp_side_span(
+fn emit_flight_face(
     context: &EmitContext<'_, '_>,
     buckets: &mut SpatialBuckets<SurfaceKey>,
     scratch: &mut Vec<Vertex>,
-    side: RampSide,
-    profile: RampSideSpan,
-    key: SurfaceKey,
-    tile: f32,
+    side: FlightEdge,
+    profile: EdgeHeights,
 ) {
+    let key = side.key;
+    let tile = context.materials.tile_metres(key);
+    let (uv_top, kind) = match side.join {
+        FlightJoin::Side { uv_top, backing: _ } => (uv_top, PatchKind::Skirt),
+        FlightJoin::Landing | FlightJoin::Foot { base: _ } => {
+            (profile.top.0.max(profile.top.1), PatchKind::Wall)
+        }
+    };
     let mut points = [
         side.point(profile.span.0, profile.bottom.0),
         side.point(profile.span.1, profile.bottom.1),
@@ -1151,11 +1015,11 @@ fn emit_ramp_side_span(
         profile.top.0 - profile.bottom.0 > 1e-4,
     ];
     let mut uv = map_corners(points, |point| {
-        let along = match side.axis {
+        let along = match side.plane.along {
             WallAxis::X => point[0],
             WallAxis::Z => point[2],
         };
-        tiled_uv(along, side.uv_top - point[1], tile)
+        tiled_uv(along, uv_top - point[1], tile)
     });
     let normal = side.normal();
     orient(&mut points, &mut uv, &mut top, normal);
@@ -1171,163 +1035,20 @@ fn emit_ramp_side_span(
             vertical: true,
             up: false,
             key,
-            kind: PatchKind::Skirt,
+            kind,
         },
     );
 }
 
-/// The ramp's two end faces: closed against the floors they meet, and skipped
-/// where the ramp lands flush on one (the landing's own floor already owns that
-/// plane, so a second face there would be two coplanar surfaces).
-fn emit_ramp_ends(
-    context: &EmitContext<'_, '_>,
-    buckets: &mut SpatialBuckets<SurfaceKey>,
-    scratch: &mut Vec<Vertex>,
-    ramp: &RampDef,
-    room_floor: f32,
-    edge_key: SurfaceKey,
-    edge_tile: f32,
-) {
-    let (x0, x1, z0, z1) = ramp.bounds();
-    let axis = ramp.axis();
-    let (across_low, across_high) = match axis {
-        WallAxis::X => (z0, z1),
-        WallAxis::Z => (x0, x1),
-    };
-    for end in [0.0f32, 1.0] {
-        let end_y = room_floor + ramp.rise().mul_add(end, ramp.base_offset());
-        // Probe outside the end along the run, so the sample lands on the
-        // neighbouring floor rather than inside the ramp.
-        let probe_fraction = if end < 0.5 {
-            -ADJACENT_PROBE_M / ramp.length().max(1e-3)
-        } else {
-            1.0 + ADJACENT_PROBE_M / ramp.length().max(1e-3)
-        };
-        let (probe_x, probe_z) = span_point(axis, x0, x1, z0, z1, probe_fraction);
-        let adjacent = context
-            .surfaces
-            .floor_y_at(probe_x, probe_z)
-            .unwrap_or(end_y);
-        if (adjacent - end_y).abs() <= FLUSH_EPS_M {
-            continue;
-        }
-        let outward = if end > 0.5 { 1.0 } else { -1.0 };
-        let sign = if end_y < adjacent { -outward } else { outward };
-        let expected = match axis {
-            WallAxis::X => [sign, 0.0, 0.0],
-            WallAxis::Z => [0.0, 0.0, sign],
-        };
-        let at = match axis {
-            WallAxis::X => {
-                if end > 0.5 {
-                    x1
-                } else {
-                    x0
-                }
-            }
-            WallAxis::Z => {
-                if end > 0.5 {
-                    z1
-                } else {
-                    z0
-                }
-            }
-        };
-        let span = (across_low, across_high);
-        let (bottom, top) = (adjacent.min(end_y), adjacent.max(end_y));
-        let mut points: [[f32; 3]; 4] = match axis {
-            WallAxis::X => [
-                [at, bottom, span.0],
-                [at, bottom, span.1],
-                [at, top, span.1],
-                [at, top, span.0],
-            ],
-            WallAxis::Z => [
-                [span.0, bottom, at],
-                [span.1, bottom, at],
-                [span.1, top, at],
-                [span.0, top, at],
-            ],
-        };
-        let mut top_flags = [false, false, true, true];
-        let mut uv: [[f32; 2]; 4] = map_corners(points, |point| {
-            let along = match axis {
-                WallAxis::X => point[2],
-                WallAxis::Z => point[0],
-            };
-            tiled_uv(along, top - point[1], edge_tile)
-        });
-        orient(&mut points, &mut uv, &mut top_flags, expected);
-        emit_face(
-            context,
-            buckets,
-            scratch,
-            ArchitectureFace {
-                points,
-                uv,
-                top: top_flags,
-                normal: expected,
-                vertical: true,
-                up: false,
-                key: edge_key,
-                kind: PatchKind::Wall,
-            },
-        );
-    }
-}
-
-/// A point at run fraction `fraction` (0 or 1 for the ends, or just outside)
-/// of an axis-aligned footprint.
-fn span_point(axis: WallAxis, x0: f32, x1: f32, z0: f32, z1: f32, fraction: f32) -> (f32, f32) {
-    match axis {
-        WallAxis::X => ((x1 - x0).mul_add(fraction, x0), f32::midpoint(z0, z1)),
-        WallAxis::Z => (f32::midpoint(x0, x1), (z1 - z0).mul_add(fraction, z0)),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Staircases
-// ---------------------------------------------------------------------------
-
-/// The resolved constants of one staircase, shared by its sub-emitters.
-struct StairFrame {
-    axis: WallAxis,
-    reverse: bool,
-    across_low: f32,
-    across_high: f32,
-    /// World Y of the walking surface at the foot of the flight.
-    base_y: f32,
-    /// Height of one riser, in metres.
-    riser: f32,
-    steps: u32,
-    /// World Y of the floor just outside the foot: where the first riser
-    /// starts when the flight stands above the room floor.
-    foot_floor: f32,
-    tread_key: SurfaceKey,
-    tread_tile: f32,
-    riser_key: SurfaceKey,
-    riser_tile: f32,
-    side_key: SurfaceKey,
-    side_tile: f32,
-}
-
-impl StairFrame {
-    /// World Y of tread `step`'s top surface.
-    const fn tread_y(&self, step: u32) -> f32 {
-        self.riser
-            .mul_add(u32_to_f32(step.saturating_add(1)), self.base_y)
-    }
-}
-
-/// Emits one staircase: closed sides, risers, treads and a landing face.
+/// A staircase retains the authored run, step heights and materials
+/// even when only part of a tread survives a later placement.
 fn emit_stair(
     context: &EmitContext<'_, '_>,
     buckets: &mut SpatialBuckets<SurfaceKey>,
     scratch: &mut Vec<Vertex>,
+    index: usize,
     stair: &StairDef,
 ) {
-    let (x0, x1, z0, z1) = stair.bounds();
-    let (cx, cz) = (f32::midpoint(x0, x1), f32::midpoint(z0, z1));
     if !stair.width.is_finite()
         || !stair.depth.is_finite()
         || stair.width <= 0.0
@@ -1337,306 +1058,116 @@ fn emit_stair(
     {
         return;
     }
-    let Some(room_floor) = context.surfaces.room_floor_y_at(cx, cz) else {
+    let Some((_, room)) = context.surfaces.stair_room(stair) else {
         return;
     };
-    let axis = stair.axis();
-    let steps = stair.step_count();
-    let (head_x, head_z) = span_point(axis, x0, x1, z0, z1, if stair.reverse { 0.0 } else { 1.0 });
-    let probe = ADJACENT_PROBE_M;
-    // Just outside the flight's ends: the floor a walker meets at the foot and
-    // the floor the top tread lands on (a raised platform closes the flight's
-    // own end face, so it is only emitted when nothing else does).
-    let outside = |fraction: f32, before: bool| -> (f32, f32) {
-        let (x, z) = span_point(
-            axis,
-            x0,
-            x1,
-            z0,
-            z1,
-            if stair.reverse {
-                1.0 - fraction
-            } else {
-                fraction
-            },
-        );
-        let offset = (if before { -probe } else { probe }) * if stair.reverse { -1.0 } else { 1.0 };
-        match axis {
-            WallAxis::X => (x + offset, z),
-            WallAxis::Z => (x, z + offset),
-        }
-    };
-    let foot_floor = context
-        .surfaces
-        .floor_y_at(outside(0.0, true).0, outside(0.0, true).1)
-        .unwrap_or_else(|| room_floor + stair.base_offset());
-    let frame = StairFrame {
-        axis,
-        reverse: stair.reverse,
-        across_low: if axis == WallAxis::X { z0 } else { x0 },
-        across_high: if axis == WallAxis::X { z1 } else { x1 },
-        base_y: room_floor + stair.base_offset(),
-        riser: stair.rise() / u32_to_f32(steps),
-        steps,
-        foot_floor,
-        tread_key: floor_key(context, stair.tread_ref()),
-        tread_tile: 0.0,
-        riser_key: wall_key(context, stair.riser_ref()),
-        riser_tile: 0.0,
-        side_key: wall_key(context, stair.side_ref()),
-        side_tile: 0.0,
-    };
-    let tiled_frame = StairFrame {
-        tread_tile: context.materials.tile_metres(frame.tread_key),
-        riser_tile: context.materials.tile_metres(frame.riser_key),
-        side_tile: context.materials.tile_metres(frame.side_key),
-        ..frame
-    };
-    for step in 0..steps {
-        emit_stair_step(context, buckets, scratch, stair, &tiled_frame, step);
-    }
-    emit_stair_landing(context, buckets, scratch, &tiled_frame, head_x, head_z);
+    context.surfaces.stair_parts(index, |part| {
+        emit_stair_part(context, buckets, scratch, stair, room.floor_y, part);
+    });
 }
 
-/// One tread of a staircase: its two closed side panels, its riser and its top.
-fn emit_stair_step(
+fn emit_stair_part(
     context: &EmitContext<'_, '_>,
     buckets: &mut SpatialBuckets<SurfaceKey>,
     scratch: &mut Vec<Vertex>,
     stair: &StairDef,
-    frame: &StairFrame,
-    step: u32,
+    floor: f32,
+    part: crate::engine::level::FlightPart,
 ) {
-    let tread_y = frame.tread_y(step);
-    let (span_start, span_end) = stair.tread_span(step);
-
-    for side in [-1.0f32, 1.0] {
-        emit_stair_side(
+    let surface = stair.surface();
+    let axis = surface.axis();
+    let base = floor + stair.base_offset();
+    let tread_key = floor_key(context, stair.top_ref(&context.level.defaults));
+    let tile = context.materials.tile_metres(tread_key);
+    let riser = wall_key(context, stair.riser_ref());
+    let side = wall_key(context, stair.side_ref());
+    let (run, across) = part.area.spans(axis);
+    let [low, high] = part.edges(axis);
+    for step in surface.treads_in(run) {
+        let (start, end) = surface.tread_span(step);
+        let span = (start.max(run.0), end.min(run.1));
+        if span.0 >= span.1 {
+            continue;
+        }
+        let y = floor + surface.tread_offset(step);
+        for ((positive, at), edge) in [(false, across.0), (true, across.1)]
+            .into_iter()
+            .zip(part.edges(axis.perpendicular()))
+        {
+            if edge {
+                let plane = FloorEdge {
+                    along: axis,
+                    at,
+                    span,
+                };
+                let face = FlightEdge {
+                    plane,
+                    positive,
+                    floor,
+                    key: side,
+                    join: FlightJoin::Side {
+                        backing: base,
+                        uv_top: y,
+                    },
+                };
+                emit_flight_edge(context, buckets, scratch, face, |_| y);
+            }
+        }
+        // A real cut can expose the front or back of a partial
+        // tread. An internal subdivision still has just one nosing.
+        for (positive, at, outer, nosing) in [
+            (false, span.0, low && start <= run.0, start >= run.0),
+            (true, span.1, high && end >= run.1, end <= run.1),
+        ] {
+            let front = positive == stair.reverse;
+            let plane = FloorEdge {
+                along: axis.perpendicular(),
+                at,
+                span: across,
+            };
+            let edge = FlightEdge {
+                plane,
+                positive,
+                floor,
+                key: if front { riser } else { side },
+                join: if front {
+                    FlightJoin::Foot { base }
+                } else {
+                    FlightJoin::Landing
+                },
+            };
+            if outer {
+                emit_flight_edge(context, buckets, scratch, edge, |_| y);
+            } else if front && nosing && step > 0 {
+                let previous = floor + surface.tread_offset(step.saturating_sub(1));
+                emit_flight_face(
+                    context,
+                    buckets,
+                    scratch,
+                    edge,
+                    EdgeHeights {
+                        span: across,
+                        top: (y, y),
+                        bottom: (previous, previous),
+                    },
+                );
+            }
+        }
+        emit_horizontal(
             context,
             buckets,
             scratch,
-            stair,
-            frame,
-            side,
-            (span_start, span_end),
-            tread_y,
+            tread_key,
+            PatchKind::Floor,
+            HorizontalRect {
+                axis,
+                span,
+                across,
+                y,
+            },
+            tile,
         );
     }
-
-    // The riser at this tread's front edge. The first one starts at the
-    // surrounding floor (or the authored foot offset, whichever is lower), so a
-    // flight standing above the room floor is closed at its foot too.
-    let riser_bottom = if step == 0 {
-        frame.base_y.min(frame.foot_floor)
-    } else {
-        frame.riser.mul_add(u32_to_f32(step), frame.base_y)
-    };
-    let front = if frame.reverse { span_end } else { span_start };
-    let expected = match frame.axis {
-        WallAxis::X => [if frame.reverse { 1.0 } else { -1.0 }, 0.0, 0.0],
-        WallAxis::Z => [0.0, 0.0, if frame.reverse { 1.0 } else { -1.0 }],
-    };
-    let mut points: [[f32; 3]; 4] = match frame.axis {
-        WallAxis::X => [
-            [front, riser_bottom, frame.across_low],
-            [front, riser_bottom, frame.across_high],
-            [front, tread_y, frame.across_high],
-            [front, tread_y, frame.across_low],
-        ],
-        WallAxis::Z => [
-            [frame.across_low, riser_bottom, front],
-            [frame.across_high, riser_bottom, front],
-            [frame.across_high, tread_y, front],
-            [frame.across_low, tread_y, front],
-        ],
-    };
-    let mut top_flags = [false, false, true, true];
-    let mut uv: [[f32; 2]; 4] = map_corners(points, |point| {
-        let along = match frame.axis {
-            WallAxis::X => point[2],
-            WallAxis::Z => point[0],
-        };
-        tiled_uv(along, tread_y - point[1], frame.riser_tile)
-    });
-    orient(&mut points, &mut uv, &mut top_flags, expected);
-    emit_face(
-        context,
-        buckets,
-        scratch,
-        ArchitectureFace {
-            points,
-            uv,
-            top: top_flags,
-            normal: expected,
-            vertical: true,
-            up: false,
-            key: frame.riser_key,
-            kind: PatchKind::Wall,
-        },
-    );
-
-    emit_horizontal(
-        context,
-        buckets,
-        scratch,
-        frame.tread_key,
-        PatchKind::Floor,
-        HorizontalRect {
-            axis: frame.axis,
-            span: (span_start, span_end),
-            across: (frame.across_low, frame.across_high),
-            y: tread_y,
-        },
-        frame.tread_tile,
-    );
-}
-
-/// One closed side panel of a staircase step, dropping from the tread to the
-/// surrounding floor line outside the flight.
-///
-/// Each side takes one flat base height, sampled just outside that side at both
-/// ends of the flight: adjacent panels then share their bottom edge, the profile
-/// reads as a closed stringer, and no panel can collapse into a zero-area quad
-/// where the floor beside the flight rises to meet the treads.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one step's frame, side and material"
-)] // one step's frame, side and material
-fn emit_stair_side(
-    context: &EmitContext<'_, '_>,
-    buckets: &mut SpatialBuckets<SurfaceKey>,
-    scratch: &mut Vec<Vertex>,
-    stair: &StairDef,
-    frame: &StairFrame,
-    side: f32,
-    span: (f32, f32),
-    tread_y: f32,
-) {
-    let (span_start, span_end) = span;
-    let beside = |fraction: f32| -> f32 {
-        let (x, z) = stair.side_probe(side, fraction, ADJACENT_PROBE_M);
-        context.surfaces.floor_y_at(x, z).unwrap_or(frame.base_y)
-    };
-    let bottom = beside(0.02).min(beside(0.98));
-    if tread_y - bottom <= 1e-4 {
-        return;
-    }
-    let at = if side < 0.0 {
-        frame.across_low
-    } else {
-        frame.across_high
-    };
-    let expected = match frame.axis {
-        WallAxis::X => [0.0, 0.0, side],
-        WallAxis::Z => [side, 0.0, 0.0],
-    };
-    let mut points: [[f32; 3]; 4] = match frame.axis {
-        WallAxis::X => [
-            [span_start, bottom, at],
-            [span_end, bottom, at],
-            [span_end, tread_y, at],
-            [span_start, tread_y, at],
-        ],
-        WallAxis::Z => [
-            [at, bottom, span_start],
-            [at, bottom, span_end],
-            [at, tread_y, span_end],
-            [at, tread_y, span_start],
-        ],
-    };
-    let mut top_flags = [false, false, true, true];
-    let mut uv: [[f32; 2]; 4] = map_corners(points, |point| {
-        let along = match frame.axis {
-            WallAxis::X => point[0],
-            WallAxis::Z => point[2],
-        };
-        tiled_uv(along, tread_y - point[1], frame.side_tile)
-    });
-    orient(&mut points, &mut uv, &mut top_flags, expected);
-    emit_face(
-        context,
-        buckets,
-        scratch,
-        ArchitectureFace {
-            points,
-            uv,
-            top: top_flags,
-            normal: expected,
-            vertical: true,
-            up: false,
-            key: frame.side_key,
-            kind: PatchKind::Skirt,
-        },
-    );
-}
-
-/// The landing face at the top of a staircase, emitted only when the top tread
-/// stands above the floor beyond it: a flight that lands on a platform of the
-/// same height is already closed by that platform's own skirt.
-fn emit_stair_landing(
-    context: &EmitContext<'_, '_>,
-    buckets: &mut SpatialBuckets<SurfaceKey>,
-    scratch: &mut Vec<Vertex>,
-    frame: &StairFrame,
-    head_x: f32,
-    head_z: f32,
-) {
-    let top_y = frame.tread_y(frame.steps.saturating_sub(1));
-    let probe = ADJACENT_PROBE_M * if frame.reverse { -1.0 } else { 1.0 };
-    let (beyond_x, beyond_z) = match frame.axis {
-        WallAxis::X => (head_x + probe, head_z),
-        WallAxis::Z => (head_x, head_z + probe),
-    };
-    let beyond = context
-        .surfaces
-        .floor_y_at(beyond_x, beyond_z)
-        .unwrap_or(top_y);
-    if (beyond - top_y).abs() <= FLUSH_EPS_M {
-        return;
-    }
-    let expected = match frame.axis {
-        WallAxis::X => [if frame.reverse { -1.0 } else { 1.0 }, 0.0, 0.0],
-        WallAxis::Z => [0.0, 0.0, if frame.reverse { -1.0 } else { 1.0 }],
-    };
-    let (bottom, top) = (beyond.min(top_y), beyond.max(top_y));
-    let mut points: [[f32; 3]; 4] = match frame.axis {
-        WallAxis::X => [
-            [head_x, bottom, frame.across_low],
-            [head_x, bottom, frame.across_high],
-            [head_x, top, frame.across_high],
-            [head_x, top, frame.across_low],
-        ],
-        WallAxis::Z => [
-            [frame.across_low, bottom, head_z],
-            [frame.across_high, bottom, head_z],
-            [frame.across_high, top, head_z],
-            [frame.across_low, top, head_z],
-        ],
-    };
-    let mut top_flags = [false, false, true, true];
-    let mut uv: [[f32; 2]; 4] = map_corners(points, |point| {
-        let along = match frame.axis {
-            WallAxis::X => point[2],
-            WallAxis::Z => point[0],
-        };
-        tiled_uv(along, top - point[1], frame.side_tile)
-    });
-    orient(&mut points, &mut uv, &mut top_flags, expected);
-    emit_face(
-        context,
-        buckets,
-        scratch,
-        ArchitectureFace {
-            points,
-            uv,
-            top: top_flags,
-            normal: expected,
-            vertical: true,
-            up: false,
-            key: frame.side_key,
-            kind: PatchKind::Wall,
-        },
-    );
 }
 
 /// `u32` to `f32` for the small counts (steps, segments) the level bounds.
@@ -1675,7 +1206,7 @@ fn emit_box(
     // A box wholly inside one wall solid has no visible surface. Collision is
     // built from the authored box separately, and the enclosing wall still
     // owns the boundary and its occluder geometry.
-    if wall_volume_contains(context.coverages, min, max) {
+    if context.contacts.wall_contains(min, max) {
         return;
     }
     let tile = context.materials.tile_metres(keys.faces);
@@ -1891,7 +1422,7 @@ fn emit_void_wall(
         let deck = piece.deck_material.as_deref().filter(|_| up);
         let (key, kind) = deck.map_or((wall, PatchKind::Wall), |material| {
             (
-                floor_key(context, Some(MaterialRef::with_shine(material, None))),
+                floor_key(context, MaterialRef::id(material)),
                 PatchKind::Floor,
             )
         });
@@ -1980,7 +1511,6 @@ fn emit_arc_wall(
     {
         return;
     }
-    let segments = piece.resolved_segments();
     let base = piece.base_y(context.surfaces);
     let keys = RoundKeys {
         inner: wall_key(context, piece.inner_ref()),
@@ -1988,79 +1518,28 @@ fn emit_arc_wall(
         cap: wall_key(context, piece.cap_ref()),
         end: wall_key(context, piece.end_ref()),
     };
-    let authored_height = piece
-        .height
-        .is_some_and(|height| height.is_finite() && height > 0.0);
-    let full_ring = piece.is_full_ring();
-    let count = f32::from(u16::try_from(segments).unwrap_or(u16::MAX));
-    // Reuse each boundary position on both adjacent segments. Close the
-    // last segment on the first position to keep the seam exact.
-    let ring_len = usize::try_from(segments)
-        .unwrap_or(0)
-        .saturating_add(usize::from(!full_ring))
-        .max(1);
-    let ring_point = |radius: f32, index: usize| -> (f32, f32) {
-        let index_f = f32::from(u16::try_from(index).unwrap_or(u16::MAX));
-        let angle = piece
+    // Both sides keep one vertical datum along a graded wall.
+    let mut datum = None;
+    for [start, end] in piece.chords(context.surfaces) {
+        let reference = *datum.get_or_insert(start.top);
+        let a0 = piece
             .sweep_degrees
-            .mul_add(index_f / count, piece.start_degrees);
-        round_point(piece.x, piece.z, radius, angle)
-    };
-    let centre_ring: Vec<(f32, f32)> = (0..ring_len)
-        .map(|index| ring_point(piece.radius, index))
-        .collect();
-    let inner_ring: Vec<(f32, f32)> = (0..ring_len)
-        .map(|index| ring_point(inner_radius, index))
-        .collect();
-    let outer_ring: Vec<(f32, f32)> = (0..ring_len)
-        .map(|index| ring_point(outer_radius, index))
-        .collect();
-    for index in 0..segments {
-        let index_f = f32::from(u16::try_from(index).unwrap_or(u16::MAX));
-        let fraction0 = index_f / count;
-        let fraction1 = if index.saturating_add(1) >= segments {
-            1.0
-        } else {
-            (index_f + 1.0) / count
-        };
-        let a0 = piece.sweep_degrees.mul_add(fraction0, piece.start_degrees);
-        let a1 = piece.sweep_degrees.mul_add(fraction1, piece.start_degrees);
-        let (mx, mz) = piece.centreline_point(f32::midpoint(fraction0, fraction1));
-        let top_mid = piece.top_y_at(context.surfaces, mx, mz);
-        if base + 1.0e-3 >= top_mid {
-            continue;
-        }
-        let arc0 = piece.sweep_degrees.to_radians() * fraction0;
-        let arc1 = piece.sweep_degrees.to_radians() * fraction1;
-        let here = usize::try_from(index).unwrap_or(0);
-        let next = {
-            let candidate = here.saturating_add(1);
-            if candidate >= ring_len {
-                candidate.saturating_sub(ring_len)
-            } else {
-                candidate
-            }
-        };
-        let (bx, bz) = centre_ring.get(here).copied().unwrap_or((piece.x, piece.z));
-        let (b1x, b1z) = centre_ring.get(next).copied().unwrap_or((bx, bz));
-        // The top follows the ceiling per segment end when no height is
-        // authored (a wall without a height climbs a gable), so both ends are
-        // resolved from their own position rather than one shared plane.
-        let (top0, top1) = if authored_height {
-            (top_mid, top_mid)
-        } else {
-            (
-                piece.top_y_at(context.surfaces, bx, bz),
-                piece.top_y_at(context.surfaces, b1x, b1z),
-            )
-        };
-        let ceiling_mid = context.surfaces.ceiling_y_at(mx, mz);
+            .mul_add(start.fraction, piece.start_degrees);
+        let a1 = piece
+            .sweep_degrees
+            .mul_add(end.fraction, piece.start_degrees);
+        let arc0 = piece.sweep_degrees.to_radians() * start.fraction;
+        let arc1 = piece.sweep_degrees.to_radians() * end.fraction;
+        let (mx, mz) = (
+            f32::midpoint(start.centre.0, end.centre.0),
+            f32::midpoint(start.centre.1, end.centre.1),
+        );
+        let (top0, top1) = (start.top, end.top);
         let tile_outer = context.materials.tile_metres(keys.outer);
         let tile_inner = context.materials.tile_metres(keys.inner);
 
         // The convex outer face.
-        let p_out0 = outer_ring.get(here).copied().unwrap_or((piece.x, piece.z));
-        let p_out1 = outer_ring.get(next).copied().unwrap_or(p_out0);
+        let (p_out0, p_out1) = (start.outer, end.outer);
         let mut points = [
             [p_out0.0, base, p_out0.1],
             [p_out1.0, base, p_out1.1],
@@ -2068,10 +1547,10 @@ fn emit_arc_wall(
             [p_out0.0, top0, p_out0.1],
         ];
         let mut uv = [
-            tiled_uv(-outer_radius * arc0, top0 - base, tile_outer),
-            tiled_uv(-outer_radius * arc1, top0 - base, tile_outer),
-            tiled_uv(-outer_radius * arc1, top0 - top1, tile_outer),
-            tiled_uv(-outer_radius * arc0, 0.0, tile_outer),
+            tiled_uv(-outer_radius * arc0, reference - base, tile_outer),
+            tiled_uv(-outer_radius * arc1, reference - base, tile_outer),
+            tiled_uv(-outer_radius * arc1, reference - top1, tile_outer),
+            tiled_uv(-outer_radius * arc0, reference - top0, tile_outer),
         ];
         let mut top = [false, false, true, true];
         let normal = outer_normal(a0, a1);
@@ -2093,8 +1572,7 @@ fn emit_arc_wall(
         );
 
         // The concave inner face.
-        let p_in0 = inner_ring.get(here).copied().unwrap_or((piece.x, piece.z));
-        let p_in1 = inner_ring.get(next).copied().unwrap_or(p_in0);
+        let (p_in0, p_in1) = (start.inner, end.inner);
         let mut inner_points = [
             [p_in0.0, base, p_in0.1],
             [p_in1.0, base, p_in1.1],
@@ -2102,10 +1580,10 @@ fn emit_arc_wall(
             [p_in0.0, top0, p_in0.1],
         ];
         let mut inner_uv = [
-            tiled_uv(inner_radius * arc0, top0 - base, tile_inner),
-            tiled_uv(inner_radius * arc1, top0 - base, tile_inner),
-            tiled_uv(inner_radius * arc1, top0 - top1, tile_inner),
-            tiled_uv(inner_radius * arc0, 0.0, tile_inner),
+            tiled_uv(inner_radius * arc0, reference - base, tile_inner),
+            tiled_uv(inner_radius * arc1, reference - base, tile_inner),
+            tiled_uv(inner_radius * arc1, reference - top1, tile_inner),
+            tiled_uv(inner_radius * arc0, reference - top0, tile_inner),
         ];
         let mut inner_top = [false, false, true, true];
         let inner_face_normal = inner_normal(a0, a1);
@@ -2131,12 +1609,8 @@ fn emit_arc_wall(
             },
         );
 
-        // The ring caps. The top cap is skipped whenever it lands on the
-        // ceiling plane exactly — including an authored height equal to the
-        // ceiling height — so it never fights the ceiling; a wall authored
-        // above or clearly below the ceiling keeps its cap.
         let cap_tile = context.materials.tile_metres(keys.cap);
-        if (top_mid - ceiling_mid).abs() > 1.0e-4 {
+        context.surfaces.chord_cap([start, end], |clip| {
             let mut top_cap_points = [
                 [p_in0.0, top0, p_in0.1],
                 [p_in1.0, top1, p_in1.1],
@@ -2151,28 +1625,41 @@ fn emit_arc_wall(
                 &mut top_cap_flags,
                 [0.0, 1.0, 0.0],
             );
-            emit_face(
-                context,
-                buckets,
-                scratch,
-                ArchitectureFace {
-                    points: top_cap_points,
-                    uv: top_cap_uv,
-                    top: top_cap_flags,
-                    normal: [0.0, 1.0, 0.0],
-                    vertical: false,
-                    up: true,
-                    key: keys.cap,
-                    kind: PatchKind::Wall,
-                },
-            );
-        }
-        let (probe_floor_x, probe_floor_z) =
-            round_point(piece.x, piece.z, piece.radius, f32::midpoint(a0, a1));
-        let floor = context
-            .surfaces
-            .floor_y_at(probe_floor_x, probe_floor_z)
-            .unwrap_or(base);
+            let cap = ArchitectureFace {
+                points: top_cap_points,
+                uv: top_cap_uv,
+                top: top_cap_flags,
+                normal: [0.0, 1.0, 0.0],
+                vertical: false,
+                up: true,
+                key: keys.cap,
+                kind: clip.map_or(PatchKind::Wall, PatchKind::ChordCap),
+            };
+            if top0.to_bits() == top1.to_bits() {
+                emit_face(context, buckets, scratch, cap);
+            } else {
+                // A graded chord is tapered in plan. Clip the two planes
+                // separately along the same diagonal as the physical roof.
+                let [a, b, c, d] = cap.points;
+                let [ua, ub, uc, ud] = cap.uv;
+                for (vertices, texture) in [
+                    ([a, b, c, c], [ua, ub, uc, uc]),
+                    ([a, c, d, d], [ua, uc, ud, ud]),
+                ] {
+                    emit_face(
+                        context,
+                        buckets,
+                        scratch,
+                        ArchitectureFace {
+                            points: vertices,
+                            uv: texture,
+                            ..cap
+                        },
+                    );
+                }
+            }
+        });
+        let floor = context.surfaces.floor_y_at(mx, mz).unwrap_or(base);
         if base > floor + 0.02 {
             let mut bottom_cap_points = [
                 [p_in0.0, base, p_in0.1],
@@ -2212,12 +1699,12 @@ fn emit_arc_wall(
     // normal is the run tangent with the sweep's own sign, so a negative
     // (counter-clockwise) sweep faces its ends out the same way a positive one
     // does.
-    if !full_ring {
+    if !piece.is_full_ring() {
         let end_tile = context.materials.tile_metres(keys.end);
-        let (start_x, start_z) = piece.centreline_point(0.0);
-        let (end_x, end_z) = piece.centreline_point(1.0);
-        let start_top = piece.top_y_at(context.surfaces, start_x, start_z);
-        let end_top = piece.top_y_at(context.surfaces, end_x, end_z);
+        let mut ends = piece.stations(context.surfaces);
+        let (Some(start), Some(end)) = (ends.next(), ends.next_back()) else {
+            return;
+        };
         let sweep_sign = if piece.sweep_degrees < 0.0 { -1.0 } else { 1.0 };
         let tangent = |angle_degrees: f32| {
             let radians = angle_degrees.to_radians();
@@ -2235,17 +1722,12 @@ fn emit_arc_wall(
             0.0,
             sweep_sign * end_tangent[2],
         ];
-        for (angle, top, expected, reversed) in [
-            (piece.start_degrees, start_top, start_expected, false),
-            (
-                piece.start_degrees + piece.sweep_degrees,
-                end_top,
-                end_expected,
-                true,
-            ),
-        ] {
-            let inner = round_point(piece.x, piece.z, inner_radius, angle);
-            let outer = round_point(piece.x, piece.z, outer_radius, angle);
+        for (station, expected, reversed) in
+            [(start, start_expected, false), (end, end_expected, true)]
+        {
+            let inner = station.inner;
+            let outer = station.outer;
+            let top = station.top;
             let (low, high) = if reversed {
                 (outer, inner)
             } else {
@@ -2537,7 +2019,6 @@ fn emit_archway(
     piece: &ArchwayDef,
 ) {
     let (x0, x1, z0, z1) = piece.bounds();
-    let (cx, cz) = (f32::midpoint(x0, x1), f32::midpoint(z0, z1));
     if !piece.width.is_finite()
         || !piece.depth.is_finite()
         || !piece.height.is_finite()
@@ -2547,9 +2028,7 @@ fn emit_archway(
     {
         return;
     }
-    let Some(base) = context.surfaces.floor_y_at(cx, cz) else {
-        return;
-    };
+    let base = piece.base_y(context.surfaces);
     let axis = piece.axis();
     let length = piece.length();
     if !length.is_finite() || length <= 0.0 {
@@ -2577,8 +2056,8 @@ fn emit_archway(
     emit_archway_faces(context, buckets, scratch, piece, &frame);
     emit_archway_soffit(context, buckets, scratch, piece, &frame);
     emit_archway_reveals(context, buckets, scratch, &frame);
-    let ceiling = context.surfaces.ceiling_y_at(cx, cz);
-    if (frame.top - ceiling).abs() > FLUSH_EPS_M {
+    context.surfaces.archway_cap(piece, frame.top, |area| {
+        let (span, across) = area.spans(frame.axis);
         emit_horizontal(
             context,
             buckets,
@@ -2587,13 +2066,13 @@ fn emit_archway(
             PatchKind::Wall,
             HorizontalRect {
                 axis: frame.axis,
-                span: (0.0, length),
-                across: (frame.t0, frame.t1),
+                span,
+                across,
                 y: frame.top,
             },
             frame.tile,
         );
-    }
+    });
 }
 
 /// The archway's two faces: its piers and the spandrel above the arch.
@@ -3677,10 +3156,12 @@ fn emit_baseboard(
     // Raised profile bands share the adjacent floor's print origin. Sampling
     // just beyond the front avoids a back plane buried in wall/outside room.
     let (floor_x, floor_z) = board.point_at(0.5, thickness + 0.001);
-    let uv_base = context
-        .surfaces
-        .floor_y_at(floor_x, floor_z)
-        .unwrap_or(base);
+    let uv_base = if board.y.is_some() {
+        context.surfaces.floor_under(floor_x, floor_z, base)
+    } else {
+        context.surfaces.floor_y_at(floor_x, floor_z)
+    }
+    .unwrap_or(base);
 
     // Joints: other runs this board's ends butt into. An earlier run is kept
     // whole; this board subtracts its cap rectangle and skips the end face
@@ -3774,12 +3255,14 @@ fn emit_baseboard(
     }
 
     let (mid_x, mid_z) = board.point_at(0.5, thickness * 0.5);
-    let ceiling = context.surfaces.ceiling_y_at(mid_x, mid_z);
-    let floor = context.surfaces.floor_y_at(mid_x, mid_z);
+    let at_ceiling = context.surfaces.rooms().iter().any(|room| {
+        room.contains(mid_x, mid_z)
+            && room.ceiling.is_flat()
+            && (top - room.ceiling_y_at(mid_x, mid_z)).abs() < 1.0e-4
+    });
+    let floor = context.surfaces.floor_under(mid_x, mid_z, base);
     for (cap_y, up) in [(top, true), (base, false)] {
-        if (up && (top - ceiling).abs() < 1.0e-4)
-            || (!up && floor.is_some_and(|y| (base - y).abs() < 1.0e-4))
-        {
+        if (up && at_ceiling) || (!up && floor.is_some_and(|y| (base - y).abs() < 1.0e-4)) {
             continue;
         }
         let cap_normal = [0.0, if up { 1.0 } else { -1.0 }, 0.0];

@@ -71,12 +71,11 @@ impl DecalUpload {
                 u64::try_from(chunk.vertices.len())
                     .unwrap_or(u64::MAX)
                     .saturating_mul(WORLD_VERTEX_STRIDE)
+                    .max(4)
                     .saturating_add(
-                        u64::try_from(chunk.indices.len())
-                            .unwrap_or(u64::MAX)
-                            .saturating_mul(2),
+                        u64::try_from(super::super::world::index_buffer_bytes(chunk.indices.len()))
+                            .unwrap_or(u64::MAX),
                     )
-                    .saturating_add(8) // minimum buffers and alignment
             })
             .fold(0, u64::saturating_add)
     }
@@ -272,7 +271,12 @@ impl DecalUpload {
             indices,
             vertex_bytes: vertices
                 .saturating_mul(usize::try_from(WORLD_VERTEX_STRIDE).unwrap_or(usize::MAX)),
-            index_bytes: indices.saturating_mul(std::mem::size_of::<u16>()),
+            index_bytes: self
+                .value
+                .chunks
+                .iter()
+                .map(|chunk| usize::try_from(chunk.index_buffer.size()).unwrap_or(usize::MAX))
+                .fold(0, usize::saturating_add),
             sheets: self.value.sheets.len(),
             external_sheets: self.sheet_ids.len(),
             diagnostic_sheets: self.diagnostics,
@@ -286,3 +290,7 @@ impl DecalUpload {
         self.value
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/mesh_packing.rs"]
+mod mesh_packing;

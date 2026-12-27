@@ -954,11 +954,6 @@ pub struct WgpuRenderer {
     world_characters: Option<WgpuCharacters>,
     character_skin_pipeline: Option<super::skinning::SkinPipeline>,
     character_pipeline_job: Option<startup::CharacterPipelineWorker>,
-    /// The `CharacterScene::runtime_generation` the GPU side was last built
-    /// from. A runtime spawn or despawn bumps the scene's generation;
-    /// `sync_characters` rebuilds `world_characters` when this differs, so
-    /// the change is visible on the frame it happens.
-    character_runtime_generation: u64,
     /// Exact prepared triangles and alpha for moving-source visibility; no solve.
     world_surfaces: Option<std::sync::Arc<crate::engine::lighting::transport::TransportScene>>,
     static_visibility: super::lighting_visibility::StaticVisibility,
@@ -1364,7 +1359,6 @@ impl WgpuRenderer {
             world_characters: None,
             character_skin_pipeline: None,
             character_pipeline_job: None,
-            character_runtime_generation: 0,
             world_surfaces: None,
             static_visibility,
             dynamic_visibility:
@@ -3411,10 +3405,8 @@ impl WgpuRenderer {
 
         let lighting_started = cpu_trace_start(self.animation_seconds);
         self.sync_pose_visibility();
-        let generation = self.characters.runtime_generation();
         cpu_trace_finish("character_lighting", lighting_started);
-        if generation != self.character_runtime_generation {
-            self.character_runtime_generation = generation;
+        if WgpuCharacters::needs_upload(self.world_characters.as_ref(), &self.characters) {
             self.upload_characters_gpu();
         }
         let environment = self.level_environment();
@@ -3967,7 +3959,7 @@ impl WgpuRenderer {
         loaded: &LoadedLevel,
         build: &Arc<LevelBuild>,
         assets: &crate::engine::props::PropAssets,
-        world_bytes: usize,
+        upload: &super::world::WorldUpload,
         decal_bytes: u64,
         ray_bytes: u64,
     ) -> Result<MapGpuPlan, crate::engine::resources::InstallError> {
@@ -3981,13 +3973,14 @@ impl WgpuRenderer {
             loaded,
             build,
             ray_bytes,
+            upload.water_sheets(),
         )
         .map_err(InstallError::Limit)?;
         let mut plan = Self::map_gpu_plan(
             loaded,
             build,
             assets,
-            world_bytes,
+            upload.geometry_bytes(),
             self.graphics_requested.quality,
             self.device.limits().max_texture_dimension_2d,
             setup,
@@ -4658,6 +4651,11 @@ impl WgpuRenderer {
                 &pending.build.mesh,
                 &pending.materials,
                 self.editor_ui,
+                crate::engine::render::common::water::WaterSheets::new(
+                    &pending.loaded.level,
+                    &pending.build.mesh,
+                    &pending.loaded.materials,
+                ),
             ));
             return;
         }
@@ -5889,14 +5887,16 @@ impl WgpuRenderer {
         }
         // Use the same clipped water triangles for reflection and refraction.
         // A merged plane's bounds alone can include gaps between separate pools.
-        let water_bounds = self.water_interactions.visible_bounds(&frame);
+        let pools = (self.reflections.planar_wanted()
+            && self.reflections.planar_pool_enabled()
+            && self.water_optics_enabled())
+        .then_some(&self.reflections.routing);
+        let (water_bounds, visible_pool) = self.water_interactions.visible_water(&frame, pools);
         let mut plane_index = if self.reflections.planar_wanted() {
             nearest_visible_reflection_plane(
                 &self.reflections.routing,
                 frame.eye.into(),
-                self.reflections.planar_pool_enabled()
-                    && self.water_optics_enabled()
-                    && water_bounds.is_some(),
+                visible_pool,
                 &frame.frustum,
                 &frame.occlusion,
             )

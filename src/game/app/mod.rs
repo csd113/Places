@@ -5531,6 +5531,22 @@ impl FrameLoop<'_> {
         self.apply_map_presentation(presentation);
     }
 
+    fn set_installed_spawn(
+        &mut self,
+        level: &crate::engine::level::LevelDef,
+        collision: &CollisionWorld,
+        resumed: Option<&Game>,
+    ) {
+        if let Some(arrival) = resumed.filter(|_| self.linked_arrival.is_some()) {
+            *self.spawn_pos = arrival.spawn_position();
+            *self.spawn_yaw = arrival.player_yaw;
+        } else {
+            let floor = resumed.map_or(&collision.floor, |candidate| &candidate.floor);
+            *self.spawn_pos = game::installed_spawn(level, floor);
+            *self.spawn_yaw = level.spawn.yaw_degrees.to_radians();
+        }
+    }
+
     fn install_loaded_world(&mut self, pending: PendingCommit) {
         let PendingCommit {
             cargo,
@@ -5577,14 +5593,7 @@ impl FrameLoop<'_> {
         } else {
             spawn_level_demonstration(self.renderer, &loaded);
             install_timer.step("dynamic-content");
-            *self.spawn_pos = game::spawn_position(&loaded.level);
-            *self.spawn_yaw = loaded.level.spawn.yaw_degrees.to_radians();
-            if self.linked_arrival.is_some()
-                && let Some(candidate) = &resumed
-            {
-                *self.spawn_pos = candidate.spawn_position();
-                *self.spawn_yaw = candidate.player_yaw;
-            }
+            self.set_installed_spawn(&loaded.level, &collision, resumed.as_deref());
             self.install_resumed_game(resumed, collision, transport.as_deref());
             self.sync_mechanisms();
             if let Some(binding) = campaign {

@@ -178,3 +178,90 @@ fn mounted_panel_is_not_reported_as_a_duplicate_surface() -> Result<(), String> 
     );
     Ok(())
 }
+
+#[test]
+fn a_model_on_the_upper_landing_does_not_add_the_flight_twice() -> Result<(), String> {
+    let mut level = scene()?;
+    level.rooms.first_mut().ok_or("carrier")?.width = 5.0;
+    let mut upper = level.rooms.first().ok_or("carrier")?.clone();
+    upper.x = 5.0;
+    upper.floor_y = 1.0;
+    level.rooms.insert(0, upper);
+    crate::engine::loader::validate_level(&level)?;
+    let local = Aabb {
+        min: [0.0, 0.0, -0.1],
+        max: [0.3, 0.8, 0.1],
+    };
+    let mut at = pose([5.0, 0.0, 2.0]);
+    at.yaw_degrees = 0.0;
+    for _ in 0_u8..2 {
+        let mounted = floor_mount(&level, at, local, None)?;
+        assert!(
+            mounted.roll_degrees.abs() < 1e-5 && (mounted.position[1] - CLEARANCE).abs() < 1e-5
+        );
+        level.rooms.reverse();
+    }
+    Ok(())
+}
+
+#[test]
+fn a_sign_and_a_light_require_actual_face_height_across_their_whole_back() -> Result<(), String> {
+    use super::super::signs::fit_wall_footprint;
+    use crate::engine::level::{CeilingProfileDef, DecalSurface, WallAxis};
+
+    let mut level = scene()?;
+    level.ramps.clear();
+    let room = level.rooms.first_mut().ok_or("room")?;
+    room.height = 3.0;
+    room.ceiling = CeilingProfileDef::Gable {
+        ridge: WallAxis::X,
+        ridge_rise: 2.0,
+    };
+    let wall = level.walls.first_mut().ok_or("wall")?;
+    wall.height = None;
+    wall.z = -0.75;
+    wall.depth = 1.0;
+    let bounds = Aabb {
+        min: [-0.2, -0.15, 0.0],
+        max: [0.2, 0.15, 0.12],
+    };
+    for (face, z, expected) in [
+        (DecalSurface::WallNorth, -0.75_f32, 2.85_f32),
+        (DecalSurface::WallSouth, 0.25, 2.975),
+    ] {
+        let at = Vec3::new(2.0, 3.25, z);
+        let fitted = fit_wall_footprint(&level, 0, face, at, None, (0.2, 0.15))?;
+        let mounted = wall_mount(&level, pose(at.to_array()), bounds, None)?;
+        assert!((fitted.y - expected).abs() < 1.0e-5, "{face:?} {fitted:?}");
+        assert!(
+            (mounted.position[1] - expected).abs() < 1.0e-5,
+            "{face:?} {:?}",
+            mounted.position
+        );
+    }
+    level.rooms.first_mut().ok_or("room")?.ceiling = CeilingProfileDef::Gable {
+        ridge: WallAxis::Z,
+        ridge_rise: 2.0,
+    };
+    let at = Vec3::new(2.0, 4.5, 0.25);
+    // The low corner at X=1.8 meets the slope at Y=3.9.
+    let fitted = fit_wall_footprint(&level, 0, DecalSurface::WallSouth, at, None, (0.2, 0.15))?;
+    assert!((fitted.y - 3.75).abs() < 1.0e-5, "{fitted:?}");
+    let mounted = wall_mount(&level, pose(at.to_array()), bounds, None)?;
+    assert!(
+        (mounted.position[1] - 3.75).abs() < 1.0e-5,
+        "{:?}",
+        mounted.position
+    );
+    let shifted = Aabb {
+        min: [-0.2, 0.0, 0.0],
+        max: [0.2, 0.30, 0.12],
+    };
+    let off_centre = wall_mount(&level, pose(at.to_array()), shifted, None)?;
+    assert!(
+        (off_centre.position[1] - 3.6).abs() < 1.0e-5,
+        "{:?}",
+        off_centre.position
+    );
+    Ok(())
+}

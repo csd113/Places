@@ -1,7 +1,7 @@
 use crate::engine::level::wall_segments;
 use crate::engine::level::{
-    FloorPatchDef, LevelDef, LevelSurfaces, MaterialRef, PropDef, RoomDef, RoomFloorGrid, WallAxis,
-    WallDef, WallSlice,
+    FloorEdge, FloorPatchDef, LevelDef, LevelSurfaces, MaterialRef, PropDef, RoomDef,
+    RoomFloorGrid, WallAxis, WallDef, WallSlice,
 };
 use crate::engine::materials::{MaterialTable, ResolvedMaterial};
 use contact::PatchKind;
@@ -226,16 +226,15 @@ const fn count_to_f32(value: usize) -> f32 {
 }
 
 fn quad_normal(points: [[f32; 3]; 4]) -> [f32; 3] {
-    let [origin, next, diagonal, _] = points;
-    let edge = std::array::from_fn(|axis| {
-        next.get(axis).copied().unwrap_or(0.0) - origin.get(axis).copied().unwrap_or(0.0)
-    });
-    let other = std::array::from_fn(|axis| {
-        diagonal.get(axis).copied().unwrap_or(0.0) - origin.get(axis).copied().unwrap_or(0.0)
-    });
-    glam::Vec3::from_array(edge)
-        .cross(glam::Vec3::from_array(other))
-        .normalize_or_zero()
+    let [a, b, c, d] = points;
+    let edge = |p: [f32; 3], q: [f32; 3]| glam::Vec3::new(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+    let diagonal = edge(c, a);
+    let first = edge(b, a).cross(diagonal);
+    // A tapered reveal can collapse either edge. Winding is defined by
+    // the surviving triangle, including when the first has zero area.
+    first
+        .try_normalize()
+        .unwrap_or_else(|| diagonal.cross(edge(d, a)).normalize_or_zero())
         .to_array()
 }
 
@@ -273,6 +272,7 @@ struct WallFaceStrip<'a, Y: Fn(f32) -> f32, S: Fn(f32, f32) -> [f32; 3]> {
     /// Whether `u` is negated so the face reads unmirrored from its own side.
     flip_u: bool,
     contacts: &'a contact::Contacts,
+    owner: usize,
     tile_metres: f32,
 }
 
@@ -370,7 +370,30 @@ impl<Y: Fn(f32) -> f32, S: Fn(f32, f32) -> [f32; 3]> WallFaceStrip<'_, Y, S> {
                     ),
                 ],
             );
-            contact::clip_quad(self.contacts, vertices, first, PatchKind::Wall, None);
+            contact::clip_quad(
+                self.contacts,
+                vertices,
+                first,
+                PatchKind::Section(self.owner, self.axis),
+                None,
+            );
+            // Intersections on sloping faces need the source wall's gradient,
+            // which is not affine across the clipped polygon.
+            if let Some(clipped) = vertices.get_mut(first..) {
+                for vertex in clipped {
+                    if corners.contains(&vertex.pos) {
+                        continue;
+                    }
+                    let [x, y, z] = vertex.pos;
+                    let at = match self.axis {
+                        WallAxis::X => x,
+                        WallAxis::Z => z,
+                    };
+                    let [red, green, blue] = (self.shade_at)(at, y);
+                    vertex.color = [red, green, blue, 1.0];
+                    vertex.uv = self.uv(uv_v_ref, at, y);
+                }
+            }
         }
     }
 }
@@ -393,6 +416,7 @@ fn add_wall_length_face(
     reversed: bool,
     flip_u: bool,
     contacts: &contact::Contacts,
+    owner: usize,
     tile_metres: f32,
 ) {
     let strip = WallFaceStrip {
@@ -407,6 +431,7 @@ fn add_wall_length_face(
         reversed,
         flip_u,
         contacts,
+        owner,
         tile_metres,
     };
     strip.emit(vertices);
@@ -490,11 +515,7 @@ pub const GEOMETRY_REVISION: u32 = 17;
 /// emitter walks: the low-thickness face first (north on an X-axis wall, west
 /// on a Z-axis wall), the high-thickness face second (south/east).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct WallMaterialRun {
-    pub start: f32,
-    pub end: f32,
-    pub bottom: f32,
-    pub top: f32,
+pub(in crate::engine::render) struct WallMaterialRun {
     faces: [SurfaceKey; 2],
     /// Key used by sills, headers and reveals inside this run.
     pub body: SurfaceKey,
@@ -542,15 +563,15 @@ impl WallUnit<'_> {
     }
 
     /// Every authored wall index whose volume this unit emits.
-    fn members(&self) -> Vec<usize> {
+    fn members(&self) -> &[usize] {
         match self {
-            Self::Plain { index, wall: _ } => vec![*index],
+            Self::Plain { index, wall: _ } => std::slice::from_ref(index),
             Self::Coalesced {
                 members,
                 wall: _,
                 slices: _,
                 runs: _,
-            } => members.clone(),
+            } => members,
         }
     }
 
@@ -588,10 +609,9 @@ impl WallUnit<'_> {
         }
     }
 
-    /// The material run covering a local length position at a world height, if
-    /// this unit was coalesced. Plain walls keep their authored per-face
-    /// materials.
-    fn run_at(&self, position: f32, y: f32) -> Option<&WallMaterialRun> {
+    /// Group resolution and merging keep exactly one finish per solid
+    /// slice. A shared edge cannot disambiguate which side owns the paint.
+    fn material_run(&self, index: usize) -> Option<WallMaterialRun> {
         match self {
             Self::Plain { index: _, wall: _ } => None,
             Self::Coalesced {
@@ -599,46 +619,7 @@ impl WallUnit<'_> {
                 members: _,
                 wall: _,
                 slices: _,
-            } => runs.iter().find(|run| {
-                position >= run.start - WALL_COINCIDENCE_EPS
-                    && position <= run.end + WALL_COINCIDENCE_EPS
-                    && y >= run.bottom - WALL_COINCIDENCE_EPS
-                    && y <= run.top + WALL_COINCIDENCE_EPS
-            }),
-        }
-    }
-
-    /// Material runs intersecting a local length span and world height span,
-    /// clipped to both.
-    ///
-    /// Empty for a plain wall, which draws its authored material across the
-    /// whole face.
-    fn runs_between(&self, start: f32, end: f32, bottom: f32, top: f32) -> Vec<WallMaterialRun> {
-        match self {
-            Self::Plain { index: _, wall: _ } => Vec::new(),
-            Self::Coalesced {
-                runs,
-                members: _,
-                wall: _,
-                slices: _,
-            } => runs
-                .iter()
-                .filter_map(|run| {
-                    let low = run.start.max(start);
-                    let high = run.end.min(end);
-                    let run_bottom = run.bottom.max(bottom);
-                    let run_top = run.top.min(top);
-                    (high - low > WALL_COINCIDENCE_EPS
-                        && run_top - run_bottom > WALL_COINCIDENCE_EPS)
-                        .then_some(WallMaterialRun {
-                            start: low,
-                            end: high,
-                            bottom: run_bottom,
-                            top: run_top,
-                            ..*run
-                        })
-                })
-                .collect(),
+            } => runs.get(index).copied(),
         }
     }
 }
@@ -777,15 +758,13 @@ struct MemberSolid {
     end: f32,
     bottom: f32,
     top: f32,
-    sloped_bottom: Option<[f32; 2]>,
 }
 
 /// The resolved wall emission plan for one level build.
 pub(in crate::engine::render) struct WallLayout<'a> {
     /// One emission unit per wall or coincident group, in authored order.
     pub units: Vec<WallUnit<'a>>,
-    /// Every authored wall's solid volume, for the cross-section coverage test
-    /// that keeps wall faces from being emitted underneath an abutting wall.
+    /// Flat sections used for early ceiling and slab clipping.
     pub coverages: Vec<WallCoverage>,
 }
 
@@ -826,13 +805,39 @@ pub(in crate::engine::render) fn wall_layout<'a>(
     let groups = wall_groups(&slabs, Some(joins.as_slice()));
 
     let mut units: Vec<WallUnit<'a>> = Vec::with_capacity(groups.len());
+    let mut cap_groups: Vec<_> = (0..walls.len()).collect();
     for group in groups {
-        if group.len() == 1 {
-            if let Some(index) = group.first().copied()
-                && let Some(wall) = walls.get(index)
-            {
-                units.push(WallUnit::Plain { index, wall });
+        // The whole collinear group has one priority against a crossing
+        // partition, even when different height frames require separate
+        // emission. Otherwise pairwise precedence can form a cycle.
+        if let Some(&first) = group.first() {
+            for &index in &group {
+                if let Some(group_id) = cap_groups.get_mut(index) {
+                    *group_id = first;
+                }
             }
+        }
+        // Only a common rigid frame can be represented by rectangular cells.
+        // Other unions keep each source's own aperture, UVs and gradient.
+        // The contact tree clips those faces against the other real prisms.
+        let host = group.first().and_then(|&i| walls.get(i));
+        let common_frame = host.is_some_and(|first| {
+            first.height.is_some()
+                && group.iter().all(|&index| {
+                    walls.get(index).is_some_and(|wall| {
+                        wall.y.to_bits() == first.y.to_bits()
+                            && wall.height == first.height
+                            && !wall.openings.iter().any(|opening| opening.shape.is_arch())
+                    })
+                })
+        });
+        if group.len() == 1 || !common_frame {
+            units.extend(group.into_iter().filter_map(|index| {
+                Some(WallUnit::Plain {
+                    index,
+                    wall: walls.get(index)?,
+                })
+            }));
             continue;
         }
         if let Some(unit) =
@@ -844,10 +849,11 @@ pub(in crate::engine::render) fn wall_layout<'a>(
     // The unit each authored wall is emitted by, keyed by the unit's earliest
     // member: the deterministic order the cross-wall cap ownership rule uses.
     // A wall outside every unit keeps its own index, which is also its order.
+    units.sort_by_key(WallUnit::first_member);
     let mut owners: Vec<usize> = (0..walls.len()).collect();
     for unit in &units {
         let first = unit.first_member();
-        for member in unit.members() {
+        for &member in unit.members() {
             if let Some(owner) = owners.get_mut(member) {
                 *owner = first;
             }
@@ -858,8 +864,8 @@ pub(in crate::engine::render) fn wall_layout<'a>(
         .enumerate()
         .map(|(index, wall)| {
             wall_coverage(
-                index,
                 owners.get(index).copied().unwrap_or(index),
+                cap_groups.get(index).copied().unwrap_or(index),
                 wall,
                 surfaces,
             )
@@ -1106,18 +1112,14 @@ fn group_union_span(group: &[usize], slabs: &[Option<WallSlab>]) -> (f32, f32) {
         })
 }
 
-/// One authored wall's solid volume, prepared for the cross-section coverage
-/// test.
+/// Exact rectangles only. Contact prisms handle the remaining slopes.
 #[derive(Debug)]
 pub(in crate::engine::render) struct WallCoverage {
-    index: usize,
-    /// Earliest authored wall index of the unit that emits this wall: the
-    /// ordering key cross-wall cap ownership compares, so a wall coalesced
-    /// into a unit is ordered by the unit's earliest member.
+    /// The first member of the emitting unit prevents self-clipping.
     owner: usize,
+    /// The first member of the collinear union controls crossing caps.
+    cap_group: usize,
     axis: WallAxis,
-    /// World span along the wall's length axis.
-    length: (f32, f32),
     /// World span across the wall's thickness axis.
     thickness: (f32, f32),
     /// Solid rectangles as `(world length start, world length end, bottom Y,
@@ -1127,8 +1129,8 @@ pub(in crate::engine::render) struct WallCoverage {
 
 /// Resolves one authored wall's solid volume and its solid patches.
 fn wall_coverage(
-    index: usize,
     owner: usize,
+    cap_group: usize,
     wall: &WallDef,
     surfaces: &LevelSurfaces<'_>,
 ) -> WallCoverage {
@@ -1141,18 +1143,28 @@ fn wall_coverage(
         wall.z.min(wall.z + wall.depth),
         wall.z.max(wall.z + wall.depth),
     );
-    let (thickness, length) = match axis {
-        WallAxis::X => ((z0, z1), (x0, x1)),
-        WallAxis::Z => ((x0, x1), (z0, z1)),
+    let thickness = match axis {
+        WallAxis::X => (z0, z1),
+        WallAxis::Z => (x0, x1),
     };
     let (origin_x, origin_z) = wall.length_origin();
     let origin = match axis {
         WallAxis::X => origin_x,
         WallAxis::Z => origin_z,
     };
-    let slices = surfaces.wall_solid_slices(wall);
+    let slices = surfaces.wall_mesh_slices(wall);
     let mut solids: Vec<(f32, f32, f32, f32)> = slices
         .iter()
+        .filter(|slice| {
+            slice.sloped_bottom.is_none()
+                && (wall.height.is_some()
+                    || surfaces
+                        .wall_ceiling_room(wall, f32::midpoint(slice.start, slice.end))
+                        .is_some_and(|room| {
+                            room.ceiling.ridge_axis().is_none()
+                                && wall.y.to_bits() == room.floor_y.to_bits()
+                        }))
+        })
         .map(|slice| {
             (
                 origin + slice.start,
@@ -1164,156 +1176,12 @@ fn wall_coverage(
         .collect();
     solids.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     WallCoverage {
-        index,
         owner,
+        cap_group,
         axis,
-        length,
         thickness,
         solids,
     }
-}
-
-/// The rectangles of a cross-section plane that other walls' solid volumes
-/// cover, as `(across low, across high, bottom Y, top Y)`.
-///
-/// A wall end (or a reveal) sits where the wall's solid profile changes, which
-/// is very often exactly the plane of the wall it abuts. The abutting wall's
-/// own surface already draws that plane, so the cross-section must not be
-/// emitted there: two coplanar faces at the same depth are exactly the
-/// z-fighting the coincidence resolution exists to remove. Every wall whose
-/// volume contains the plane contributes its own footprint rectangle, and the
-/// caller subtracts their union from the exposed face.
-pub(in crate::engine::render) fn cross_section_covered(
-    coverages: &[WallCoverage],
-    axis: WallAxis,
-    at: f32,
-    owners: &[usize],
-) -> Vec<(f32, f32, f32, f32)> {
-    covered_on_plane(coverages, axis, at, owners, false)
-}
-
-/// The rectangles of a wall length-face plane that lie strictly inside another
-/// wall's solid volume.
-///
-/// A length face is buried only when the other solid actually spans across its
-/// plane. A face that merely touches another wall's boundary stays: the
-/// touching wall's own surface owns that plane, and subtracting both would
-/// open a seam between them.
-pub(in crate::engine::render) fn wall_face_covered(
-    coverages: &[WallCoverage],
-    axis: WallAxis,
-    at: f32,
-    owners: &[usize],
-) -> Vec<(f32, f32, f32, f32)> {
-    covered_on_plane(coverages, axis, at, owners, true)
-}
-
-/// World `(x0, x1, z0, z1)` footprints of other walls' solids that strictly
-/// contain the horizontal plane `y`.
-///
-/// A cap on that plane is an interior surface when another wall's volume spans
-/// through it; the other wall's own faces close the union there. A cap that is
-/// merely coplanar with another wall's top or bottom is not covered here: the
-/// existing cap-ownership rule decides which single surface keeps that plane.
-pub(in crate::engine::render) fn horizontal_solid_covered(
-    coverages: &[WallCoverage],
-    y: f32,
-    owners: &[usize],
-) -> Vec<(f32, f32, f32, f32)> {
-    let mut covered = Vec::new();
-    for coverage in coverages {
-        if owners.contains(&coverage.index) {
-            continue;
-        }
-        for &(start, end, bottom, top) in &coverage.solids {
-            if y <= bottom + WALL_COINCIDENCE_EPS || y >= top - WALL_COINCIDENCE_EPS {
-                continue;
-            }
-            covered.push(match coverage.axis {
-                WallAxis::X => (start, end, coverage.thickness.0, coverage.thickness.1),
-                WallAxis::Z => (coverage.thickness.0, coverage.thickness.1, start, end),
-            });
-        }
-    }
-    covered
-}
-
-/// True when one wall solid strictly contains the whole axis-aligned box.
-///
-/// Used by the box emitters (columns, half walls and construction pieces). A
-/// box wholly inside a wall solid has no visible surface; the enclosing wall
-/// owns the boundary, so its mesh can be omitted while collision and the
-/// wall's own occluder geometry remain. A box that touches or crosses any
-/// boundary is kept.
-pub(in crate::engine::render) fn wall_volume_contains(
-    coverages: &[WallCoverage],
-    min: [f32; 3],
-    max: [f32; 3],
-) -> bool {
-    coverages.iter().any(|coverage| {
-        coverage.solids.iter().any(|&(start, end, bottom, top)| {
-            let (x0, x1, z0, z1) = match coverage.axis {
-                WallAxis::X => (start, end, coverage.thickness.0, coverage.thickness.1),
-                WallAxis::Z => (coverage.thickness.0, coverage.thickness.1, start, end),
-            };
-            min[0] > x0 + WALL_COINCIDENCE_EPS
-                && max[0] < x1 - WALL_COINCIDENCE_EPS
-                && min[2] > z0 + WALL_COINCIDENCE_EPS
-                && max[2] < z1 - WALL_COINCIDENCE_EPS
-                && min[1] >= bottom - WALL_COINCIDENCE_EPS
-                && max[1] <= top + WALL_COINCIDENCE_EPS
-        })
-    })
-}
-
-fn covered_on_plane(
-    coverages: &[WallCoverage],
-    axis: WallAxis,
-    at: f32,
-    owners: &[usize],
-    interior_only: bool,
-) -> Vec<(f32, f32, f32, f32)> {
-    let mut covered = Vec::new();
-    for coverage in coverages {
-        if owners.contains(&coverage.index) {
-            continue;
-        }
-        // A parallel wall covers the plane when its length span reaches it; a
-        // perpendicular wall covers it when its thickness span does.
-        let (plane_low, plane_high) = if coverage.axis == axis {
-            coverage.length
-        } else {
-            coverage.thickness
-        };
-        let on_plane = if interior_only {
-            at > plane_low + WALL_COINCIDENCE_EPS && at < plane_high - WALL_COINCIDENCE_EPS
-        } else {
-            at >= plane_low - WALL_COINCIDENCE_EPS && at <= plane_high + WALL_COINCIDENCE_EPS
-        };
-        if !on_plane {
-            continue;
-        }
-        for &(start, end, bottom, top) in &coverage.solids {
-            let across = if coverage.axis == axis {
-                let inside = if interior_only {
-                    at > start + WALL_COINCIDENCE_EPS && at < end - WALL_COINCIDENCE_EPS
-                } else {
-                    at >= start - WALL_COINCIDENCE_EPS && at <= end + WALL_COINCIDENCE_EPS
-                };
-                if !inside {
-                    continue;
-                }
-                coverage.thickness
-            } else {
-                // A perpendicular wall only covers its solid slices, never
-                // the openings between them. Using its full length hides
-                // exposed jambs and lets the camera see inside the wall.
-                (start, end)
-            };
-            covered.push((across.0, across.1, bottom, top));
-        }
-    }
-    covered
 }
 
 /// Subtracts covered rectangles from an exposed `(across low, across high,
@@ -1387,15 +1255,8 @@ fn subtract_rectangles_with_tolerance(
     remaining
 }
 
-/// Coalesces one group of coincident walls into a single synthetic unit.
-///
-/// The unit's solid volume is the *union* of its members' solid slices (an
-/// opaque member covers another's opening, exactly as the duplicate surfaces
-/// used to show), and each `(length, height)` cell takes the material of the
-/// last member whose solid volume covers it, in authored order: a damage
-/// overlay authored after the wall it covers keeps winning, and two walls that
-/// merely share a plane over part of their height each contribute their own
-/// cell instead of two coplanar faces.
+/// Coalesces coincident rectangular sections with one shared rigid frame.
+/// A solid covers an earlier aperture. Last paint wins within each cell.
 fn coalesce_wall_group<'a>(
     group: &[usize],
     slabs: &[Option<WallSlab>],
@@ -1408,7 +1269,7 @@ fn coalesce_wall_group<'a>(
     let host_index = *group.first()?;
     let host = walls.get(host_index)?;
 
-    let solids = group_member_solids(group, slabs, walls, surfaces);
+    let solids = group_member_solids(group, walls, surfaces);
 
     let (mut slices, mut runs) = group_solid_cells(&solids, lo, hi, walls, materials, default_wall);
     // Folding neighbouring cells is what keeps an ordinary group down to one
@@ -1418,24 +1279,6 @@ fn coalesce_wall_group<'a>(
     // The synthetic wall spans the group's whole union, sharing the host's
     // thickness; its solid profile and materials travel separately. Collision
     // keeps using the authored walls, so this is a rendering-only resolution.
-    let host_base = slabs
-        .get(host_index)
-        .copied()
-        .flatten()
-        .map_or(host.y, |slab| slab.base);
-    let host_top = slabs
-        .get(host_index)
-        .copied()
-        .flatten()
-        .map_or_else(|| host.y + host.resolved_height(host_base), |slab| slab.top);
-    let group_base = group
-        .iter()
-        .filter_map(|index| slabs.get(*index).copied().flatten())
-        .fold(host_base, |low, slab| low.min(slab.base));
-    let group_top = group
-        .iter()
-        .filter_map(|index| slabs.get(*index).copied().flatten())
-        .fold(host_top, |high, slab| high.max(slab.top));
     let (t0, t1) = match host.axis() {
         WallAxis::X => (
             host.z.min(host.z + host.depth),
@@ -1448,8 +1291,6 @@ fn coalesce_wall_group<'a>(
     };
     let mut wall = host.clone();
     wall.openings = Vec::new();
-    wall.y = group_base;
-    wall.height = Some(group_top - group_base);
     match host.axis() {
         WallAxis::X => {
             wall.x = lo;
@@ -1475,7 +1316,6 @@ fn coalesce_wall_group<'a>(
 /// Every member's solid patches, in world length coordinates.
 fn group_member_solids(
     group: &[usize],
-    slabs: &[Option<WallSlab>],
     walls: &[WallDef],
     surfaces: &LevelSurfaces<'_>,
 ) -> Vec<MemberSolid> {
@@ -1489,105 +1329,17 @@ fn group_member_solids(
             WallAxis::X => origin_x,
             WallAxis::Z => origin_z,
         };
-        let slices = if isolated_arch_openings(wall, origin, *index, group, slabs) {
-            surfaces.wall_mesh_slices(wall)
-        } else {
-            surfaces.wall_solid_slices(wall)
-        };
-        for slice in slices {
+        for slice in surfaces.wall_mesh_slices(wall) {
             solids.push(MemberSolid {
                 index: *index,
                 start: origin + slice.start,
                 end: origin + slice.end,
                 bottom: slice.bottom,
                 top: slice.top,
-                sloped_bottom: slice.sloped_bottom,
             });
         }
     }
     solids
-}
-
-/// An overlay elsewhere on the same wall must not force its clear arch into
-/// the box representation used for overlapping material and collision cells.
-fn isolated_arch_openings(
-    wall: &WallDef,
-    origin: f32,
-    index: usize,
-    group: &[usize],
-    slabs: &[Option<WallSlab>],
-) -> bool {
-    let mut arches = wall
-        .openings
-        .iter()
-        .filter(|opening| opening.shape.is_arch())
-        .peekable();
-    arches.peek().is_some()
-        && arches.all(|opening| {
-            let start = origin + opening.offset;
-            let end = origin + opening.end();
-            group
-                .iter()
-                .copied()
-                .filter(|&other| other != index)
-                .filter_map(|other| slabs.get(other).copied().flatten())
-                .all(|other| {
-                    other.length.1 <= start + WALL_COINCIDENCE_EPS
-                        || other.length.0 >= end - WALL_COINCIDENCE_EPS
-                })
-        })
-}
-
-fn append_isolated_arch_cells(
-    covering: &[&MemberSolid],
-    span: [f32; 2],
-    origin: f32,
-    walls: &[WallDef],
-    materials: &MaterialLookup<'_>,
-    default_wall: MaterialRef<'_>,
-    result: (&mut Vec<WallSlice>, &mut Vec<WallMaterialRun>),
-) -> bool {
-    let Some(first) = covering.first() else {
-        return false;
-    };
-    if !covering.iter().any(|solid| solid.sloped_bottom.is_some())
-        || covering.iter().any(|solid| solid.index != first.index)
-    {
-        return false;
-    }
-    let Some(wall) = walls.get(first.index) else {
-        return false;
-    };
-    let (faces, body) = wall_material_keys(wall, default_wall, materials);
-    let [start, end] = span.map(|point| point - origin);
-    let (slices, runs) = result;
-    for solid in covering {
-        let edge = solid.sloped_bottom.map(|ys| {
-            span.map(|at| {
-                (ys[1] - ys[0]).mul_add(
-                    ((at - solid.start) / (solid.end - solid.start)).clamp(0.0, 1.0),
-                    ys[0],
-                )
-            })
-        });
-        let bottom = edge.map_or(solid.bottom, |ys| ys[0].min(ys[1]));
-        slices.push(WallSlice {
-            start,
-            end,
-            bottom,
-            top: solid.top,
-            sloped_bottom: edge,
-        });
-        runs.push(WallMaterialRun {
-            start,
-            end,
-            bottom,
-            top: solid.top,
-            faces,
-            body,
-        });
-    }
-    true
 }
 
 /// Partitions a group's union into `(length, height)` cells, each carrying the
@@ -1627,17 +1379,7 @@ fn group_solid_cells(
                     && solid.end >= end - WALL_COINCIDENCE_EPS
             })
             .collect();
-        if covering.is_empty()
-            || append_isolated_arch_cells(
-                &covering,
-                [start, end],
-                lo,
-                walls,
-                materials,
-                default_wall,
-                (&mut slices, &mut runs),
-            )
-        {
+        if covering.is_empty() {
             continue;
         }
         let mut y_cuts: Vec<f32> = Vec::new();
@@ -1673,14 +1415,7 @@ fn group_solid_cells(
                 top,
                 sloped_bottom: None,
             });
-            runs.push(WallMaterialRun {
-                start: start - lo,
-                end: end - lo,
-                bottom,
-                top,
-                faces,
-                body,
-            });
+            runs.push(WallMaterialRun { faces, body });
         }
     }
     (slices, runs)
@@ -1714,9 +1449,6 @@ fn merge_cells(slices: &mut Vec<WallSlice>, runs: &mut Vec<WallMaterialRun>, ver
     for (slice, run) in slices.drain(..).zip(runs.drain(..)) {
         let flat = |a: f32, b: f32| (a - b).abs() <= WALL_COINCIDENCE_EPS;
         let adjacent = merged_slices.last().is_some_and(|last| {
-            if last.sloped_bottom.is_some() || slice.sloped_bottom.is_some() {
-                return false;
-            }
             if vertical {
                 flat(last.start, slice.start)
                     && flat(last.end, slice.end)
@@ -1736,11 +1468,6 @@ fn merge_cells(slices: &mut Vec<WallSlice>, runs: &mut Vec<WallMaterialRun>, ver
                 last.top = last.top.max(slice.top);
                 last.bottom = last.bottom.min(slice.bottom);
             }
-            if let Some(last) = merged_runs.last_mut() {
-                last.end = last.end.max(run.end);
-                last.top = last.top.max(run.top);
-                last.bottom = last.bottom.min(run.bottom);
-            }
         } else {
             merged_slices.push(slice);
             merged_runs.push(run);
@@ -1748,62 +1475,6 @@ fn merge_cells(slices: &mut Vec<WallSlice>, runs: &mut Vec<WallMaterialRun>, ver
     }
     *slices = merged_slices;
     *runs = merged_runs;
-}
-
-/// Merges overlapping/adjacent Y intervals into a sorted, disjoint list.
-fn merge_intervals(mut intervals: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
-    intervals.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    let mut merged: Vec<(f32, f32)> = Vec::with_capacity(intervals.len());
-    for (bottom, top) in intervals {
-        if let Some(last) = merged.last_mut()
-            && bottom <= last.1 + 1e-3
-        {
-            last.1 = last.1.max(top);
-            continue;
-        }
-        merged.push((bottom, top));
-    }
-    merged
-}
-
-/// Y ranges that are solid on exactly one of the two sides of a wall cross
-/// section: the faces exposed by an opening or by the wall's end.
-fn interval_symmetric_difference(left: &[(f32, f32)], right: &[(f32, f32)]) -> Vec<(f32, f32)> {
-    let merged_left = merge_intervals(left.to_vec());
-    let merged_right = merge_intervals(right.to_vec());
-
-    let mut cuts: Vec<f32> = Vec::with_capacity(
-        merged_left
-            .len()
-            .saturating_add(merged_right.len())
-            .saturating_mul(2),
-    );
-    for (bottom, top) in merged_left.iter().chain(merged_right.iter()) {
-        cuts.push(*bottom);
-        cuts.push(*top);
-    }
-    cuts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    cuts.dedup_by(|a, b| (*a - *b).abs() <= 1e-3);
-
-    let covers = |intervals: &[(f32, f32)], y: f32| {
-        intervals
-            .iter()
-            .any(|(bottom, top)| *bottom <= y && y <= *top)
-    };
-
-    let mut difference = Vec::new();
-    for pair in cuts.windows(2) {
-        let [lower, upper] = pair else { continue };
-        let (bottom, top) = (*lower, *upper);
-        if top <= bottom + 1e-3 {
-            continue;
-        }
-        let middle = f32::midpoint(bottom, top);
-        if covers(&merged_left, middle) != covers(&merged_right, middle) {
-            difference.push((bottom, top));
-        }
-    }
-    merge_intervals(difference)
 }
 
 /// Wall end cap or opening reveal oriented along the length axis.
@@ -1822,6 +1493,7 @@ fn add_wall_cross_quad(
     top: [f32; 2],
     facing_positive: bool,
     contacts: &contact::Contacts,
+    owner: usize,
     corners: [[f32; 3]; 4],
     tile_metres: f32,
 ) {
@@ -1866,7 +1538,7 @@ fn add_wall_cross_quad(
             (order[3].0, order[3].1, uv(order[3].0)),
         ],
     );
-    contact::clip_quad(contacts, vertices, first, PatchKind::Wall, None);
+    contact::clip_quad(contacts, vertices, first, PatchKind::End(owner, axis), None);
 }
 
 /// Emit the catalogued fallback box with its authored colour.
@@ -1972,80 +1644,6 @@ const WALL_FACE_EAST_MULT: f32 = 0.94;
 /// fixture it hangs from. Decals on a ceiling use it too, for the same reason.
 const CEILING_TINT: [f32; 3] = [0.72, 0.72, 0.70];
 
-/// The four world-space corners of a decal quad, in winding order.
-///
-/// The corners are `bottom-left, bottom-right, top-right, top-left` as seen
-/// from the decal's normal side, so the triangle winding faces the normal and
-/// the shared V axis points up the decal. Returns `None` for a decal whose
-/// placement or size is not finite; the loader rejects those, but the builder
-/// must never emit a NaN vertex.
-#[must_use]
-pub fn decal_quad_points(decal: &crate::engine::level::DecalDef) -> Option<[[f32; 3]; 4]> {
-    decal_quad_points_rotated(decal, decal.rotation_degrees)
-}
-
-/// [`decal_quad_points`] with an explicit in-plane rotation.
-///
-/// The level's ceiling-tile frame can add its own rotation to a decal that
-/// opted into `align: "ceiling_grid"`. The composition happens here, at
-/// emission, rather than being written back into the decal, so snapping stays
-/// idempotent and the authored value is never lost. Every other caller keeps
-/// [`decal_quad_points`] and the authored rotation.
-#[must_use]
-#[expect(
-    clippy::arithmetic_side_effects,
-    reason = "glam vector math is float-only and cannot cause integer overflow or panic"
-)] // glam vector math is float-only and cannot overflow or panic
-pub fn decal_quad_points_rotated(
-    decal: &crate::engine::level::DecalDef,
-    rotation_degrees: f32,
-) -> Option<[[f32; 3]; 4]> {
-    if !decal.x.is_finite()
-        || !decal.y.is_finite()
-        || !decal.z.is_finite()
-        || !decal.width.is_finite()
-        || !decal.height.is_finite()
-        || !rotation_degrees.is_finite()
-        || decal.width <= 0.0
-        || decal.height <= 0.0
-    {
-        return None;
-    }
-
-    let normal = glam::Vec3::from(decal.surface.normal());
-    // `cross(up, normal)` gives the in-plane axis that reads left-to-right for
-    // a viewer standing in front of a wall decal; horizontal surfaces have no
-    // single such axis, so they start from world +X.
-    let tangent = if decal.surface.is_horizontal() {
-        glam::Vec3::X
-    } else {
-        glam::Vec3::Y.cross(normal).normalize_or_zero()
-    };
-    let bitangent = normal.cross(tangent);
-    if tangent.length_squared() < 0.5 || bitangent.length_squared() < 0.5 {
-        return None;
-    }
-
-    let (sin, cos) = rotation_degrees.to_radians().sin_cos();
-    let u_axis = tangent * cos + bitangent * sin;
-    let v_axis = -tangent * sin + bitangent * cos;
-
-    let center = glam::Vec3::new(decal.x, decal.y, decal.z);
-    let [half_u, half_v] = decal.half_extents();
-    let u = u_axis * half_u;
-    let v = v_axis * half_v;
-    let points = [
-        center - u - v,
-        center + u - v,
-        center + u + v,
-        center - u + v,
-    ];
-    points
-        .iter()
-        .all(|point| point.is_finite())
-        .then(|| points.map(|point| point.to_array()))
-}
-
 /// Per-decal shading tint: the surface family's face shade, so a decal sits in
 /// the same light as the surface it is printed on.
 #[must_use]
@@ -2064,8 +1662,7 @@ pub const fn decal_surface_tint(surface: crate::engine::level::DecalSurface) -> 
 
 /// Emits one decal as a lit quad carrying the shared decal sheet.
 ///
-/// The quad is placed in two steps, and every decal a level authors goes
-/// through both because they happen here and nowhere else:
+/// The prepared receiver supplies the corners before presentation bias.
 ///
 /// 1. Its vertical placement follows the *actual* floor or ceiling under it, so
 ///    a decal in an elevated room or a recessed region stays on the surface
@@ -2085,33 +1682,10 @@ fn add_decal_quad(
     decal: &crate::engine::level::DecalDef,
     surfaces: &LevelSurfaces<'_>,
     uv: [[f32; 2]; 4],
-    rotation_degrees: f32,
 ) {
-    let Some(mut points) = decal_quad_points_rotated(decal, rotation_degrees) else {
+    let Some(mut points) = surfaces.decal_receiver(decal) else {
         return;
     };
-    let surface_y = |point: [f32; 3]| -> f32 {
-        match decal.surface {
-            crate::engine::level::DecalSurface::Floor => {
-                surfaces.floor_y_at(point[0], point[2]).unwrap_or(point[1])
-            }
-            crate::engine::level::DecalSurface::Ceiling => {
-                surfaces.ceiling_y_at(point[0], point[2])
-            }
-            crate::engine::level::DecalSurface::WallNorth
-            | crate::engine::level::DecalSurface::WallSouth
-            | crate::engine::level::DecalSurface::WallWest
-            | crate::engine::level::DecalSurface::WallEast => point[1],
-        }
-    };
-    if decal.surface.is_horizontal() {
-        for point in &mut points {
-            let y = surface_y(*point);
-            if y.is_finite() {
-                point[1] = y;
-            }
-        }
-    }
     let normal = glam::Vec3::from(decal.surface.normal());
     // The single place a decal acquires its depth separation: offset along the
     // surface normal, after the horizontal snap above so the lift is measured
@@ -2422,7 +1996,7 @@ struct FloorSurface {
 struct FloorPlates<'a> {
     upper: &'a [crate::engine::escalator::Lane],
     lower: &'a [crate::engine::escalator::Lane],
-    room_y: f32,
+    room: &'a RoomDef,
 }
 
 /// Resolves every floor grid cell of a room to its surface (height offset and
@@ -2454,19 +2028,19 @@ fn floor_surfaces(
                 continue;
             };
             let x = f32::midpoint(x0, x1);
-            // Architecture emits the ramp's actual slope. Keeping this
-            // carrier would cover a recessed ramp with an invisible deck and
-            // would retain a buried second floor under an ascending one.
+            // The flight supplies the exposed top. Its independent
+            // structural patch still supplies the underside and backing.
             let offset = grid.offset_at(ix, iz);
-            if surfaces_at.ramp_at(x, z).is_some()
+            let cell = crate::engine::level::FloorRect::new((x0, x1, z0, z1));
+            if surfaces_at.ramp_in_cell(cell).is_some()
+                || surfaces_at.stair_in_cell(plates.room, cell).is_some()
                 || plates
                     .upper
                     .iter()
                     .any(|lane| lane.covers_upper_plate(x, z))
-                || plates
-                    .lower
-                    .iter()
-                    .any(|lane| lane.covers_lower_fixture((x0, x1, z0, z1), plates.room_y + offset))
+                || plates.lower.iter().any(|lane| {
+                    lane.covers_lower_fixture((x0, x1, z0, z1), plates.room.floor_y + offset)
+                })
             {
                 continue;
             }
@@ -2474,7 +2048,7 @@ fn floor_surfaces(
             // floor patch, then the room's floor material. Each carrier's own
             // shine override travels with it.
             let key = surfaces_at
-                .region_at(x, z)
+                .region_in_cell((x0, x1, z0, z1))
                 .and_then(crate::engine::level::FloorRegionDef::floor_ref)
                 .map_or_else(
                     || {
@@ -2500,8 +2074,8 @@ fn floor_surfaces(
                     },
                     |index| u32::try_from(index).unwrap_or(u32::MAX),
                 );
-            if let Some(cell) = labels.get_mut(iz.saturating_mul(cells_x).saturating_add(ix)) {
-                *cell = label;
+            if let Some(value) = labels.get_mut(iz.saturating_mul(cells_x).saturating_add(ix)) {
+                *value = label;
             }
         }
     }
@@ -2600,48 +2174,6 @@ fn emit_skirt_face(
     buckets.add_quads(key, scratch);
 }
 
-/// Whether a ramp replaces the flat carrier in this exact floor cell.
-fn cell_has_ramp(level: &LevelDef, grid: &RoomFloorGrid, ix: usize, iz: usize) -> bool {
-    let (Some(&x0), Some(&x1), Some(&z0), Some(&z1)) = (
-        grid.xs.get(ix),
-        grid.xs.get(ix.saturating_add(1)),
-        grid.zs.get(iz),
-        grid.zs.get(iz.saturating_add(1)),
-    ) else {
-        return false;
-    };
-    level
-        .ramps
-        .iter()
-        .any(|ramp| ramp.contains(f32::midpoint(x0, x1), f32::midpoint(z0, z1)))
-}
-
-/// The floor region owning cell `(ix, iz)`, if any: the latest authored region
-/// whose bounds contain the cell centre.
-fn region_at_cell<'a>(
-    level: &'a LevelDef,
-    room: &RoomDef,
-    grid: &RoomFloorGrid,
-    ix: usize,
-    iz: usize,
-) -> Option<&'a crate::engine::level::FloorRegionDef> {
-    let (x0, x1, z0, z1) = room.bounds();
-    let (Some(&x_start), Some(&x_end)) = (grid.xs.get(ix), grid.xs.get(ix.saturating_add(1)))
-    else {
-        return None;
-    };
-    let (Some(&z_start), Some(&z_end)) = (grid.zs.get(iz), grid.zs.get(iz.saturating_add(1)))
-    else {
-        return None;
-    };
-    let x = f32::midpoint(x_start, x_end);
-    let z = f32::midpoint(z_start, z_end);
-    level.floor_regions.iter().rev().find(|region| {
-        let (rx0, rx1, rz0, rz1) = region.bounds();
-        rx1 > x0 && rx0 < x1 && rz1 > z0 && rz0 < z1 && region.contains(x, z)
-    })
-}
-
 /// Emits the vertical transition faces around a room's floor regions.
 ///
 /// Every grid edge whose two sides stand at different heights gets a real quad
@@ -2657,7 +2189,7 @@ fn emit_floor_skirts(
     context: &geometry::EmitContext<'_, '_>,
     belts: &[crate::engine::escalator::Lane],
 ) {
-    let mut faces = floor_skirt_faces(room, grid, context.level, context.materials);
+    let mut faces = floor_skirt_faces(room, grid, context);
     // The actual tread and landing plate close this break. Retain the deck
     // skirt on both flanks, but not across the moving lane itself.
     faces.retain(|face| {
@@ -2673,128 +2205,101 @@ fn emit_floor_skirts(
     }
 }
 
-/// Collect the exact authored grid transitions before any atlas-only merging.
+/// Interior pairs and adjoining room pairs use the same negative-to-positive
+/// order. A shared boundary is visited from its negative side only. A true
+/// outer edge returns to this room's own plane in either orientation.
 fn floor_skirt_faces(
     room: &RoomDef,
     grid: &RoomFloorGrid,
-    level: &LevelDef,
-    materials: &MaterialLookup<'_>,
+    context: &geometry::EmitContext<'_, '_>,
 ) -> Vec<SkirtFace> {
-    let (cells_x, cells_z) = (grid.cells_x(), grid.cells_z());
-    if cells_x == 0 || cells_z == 0 {
-        return Vec::new();
-    }
-    // A room has floor and ceiling materials but no wall material of its own, so
-    // the documented fallback for a transition face is the level's wall material.
-    // A region with its own `edge_material` overrides it.
-    let default_edge = materials.key(MaterialSlot::Wall, level.defaults.wall_ref());
-
     let mut faces = Vec::new();
-    let region_owner = |ix: usize, iz: usize| region_at_cell(level, room, grid, ix, iz);
-    let ramp_owner = |ix: usize, iz: usize| cell_has_ramp(level, grid, ix, iz);
-
-    // The region owning a cell is the one whose material describes the faces
-    // that cell's height difference creates.
-    let edge_key = |region: Option<&crate::engine::level::FloorRegionDef>| -> SurfaceKey {
-        region
-            .and_then(crate::engine::level::FloorRegionDef::edge_ref)
-            .map_or(default_edge, |material| {
-                materials.key(MaterialSlot::Wall, material)
-            })
-    };
-
-    // A transition face belongs to the region that owns the height change, and
-    // that region can be on either side of it. Only the lower-indexed cell of an
-    // adjacent pair emits their shared face, so a recess on that cell's side
-    // would otherwise be keyed by the cell outside the recess and fall back to
-    // the room's wall material instead of the region's `edge_material`.
-    let face_key = |inside: (usize, usize), outside: (usize, usize)| -> SurfaceKey {
-        let (ix, iz) = inside;
-        let (ox, oz) = outside;
-        edge_key(region_owner(ix, iz).or_else(|| region_owner(ox, oz)))
-    };
-
-    for iz in 0..cells_z {
-        for ix in 0..cells_x {
-            // Ramp sides/ends close against the actual neighboring profile.
-            // A region's unmodified carrier skirt would otherwise seal a
-            // flush recessed landing from the old room plane downwards.
-            if ramp_owner(ix, iz) {
-                continue;
-            }
-            let y = grid.y_at(room, ix, iz);
-            let next_x = ix.saturating_add(1);
-            // Transition to the next cell along X, or to the room's own floor
-            // plane when this is the room's last column.
-            let right = if next_x < cells_x && !ramp_owner(next_x, iz) {
-                Some(grid.y_at(room, next_x, iz))
-            } else if next_x == cells_x {
-                Some(room.floor_y)
-            } else {
-                None
+    if context.level.floor_regions.is_empty() {
+        return faces;
+    }
+    for (axis, planes, lines) in [
+        (WallAxis::X, &grid.xs, &grid.zs),
+        (WallAxis::Z, &grid.zs, &grid.xs),
+    ] {
+        let (Some(&start), Some(&end)) = (lines.first(), lines.last()) else {
+            continue;
+        };
+        let along = match axis {
+            WallAxis::X => WallAxis::Z,
+            WallAxis::Z => WallAxis::X,
+        };
+        for (index, &at) in planes.iter().enumerate() {
+            let first = index == 0;
+            let last = index.saturating_add(1) == planes.len();
+            let plane = FloorEdge {
+                along,
+                at,
+                span: (start, end),
             };
-            if let Some(other) = right
-                && (other - y).abs() > HEIGHT_MERGE_EPS
-            {
-                let key = if next_x < cells_x {
-                    face_key((next_x, iz), (ix, iz))
-                } else {
-                    edge_key(region_owner(ix, iz))
-                };
-                let Some(&at) = grid.xs.get(next_x) else {
-                    continue;
-                };
-                let (Some(&span_start), Some(&span_end)) =
-                    (grid.zs.get(iz), grid.zs.get(iz.saturating_add(1)))
-                else {
-                    continue;
-                };
-                faces.push(SkirtFace {
-                    axis: WallAxis::X,
-                    // The face belongs to the lower side's volume, so its
-                    // normal points toward it: a recess wall faces into the
-                    // recess, a raised platform's rim faces outward.
-                    positive: y > other,
-                    at,
-                    span: (span_start, span_end),
-                    low: y.min(other),
-                    high: y.max(other),
-                    key,
-                });
-            }
-
-            let next_z = iz.saturating_add(1);
-            let back = if next_z < cells_z && !ramp_owner(ix, next_z) {
-                Some(grid.y_at(room, ix, next_z))
-            } else if next_z == cells_z {
-                Some(room.floor_y)
+            // A region in the *other* room need not cross this room's
+            // interior, so its endpoints can be absent from this grid.
+            let mut boundary;
+            let cuts = if first || last {
+                boundary = context.surfaces.edge_cuts(plane);
+                boundary.extend_from_slice(lines);
+                boundary.sort_by(f32::total_cmp);
+                boundary.dedup();
+                &boundary
             } else {
-                None
+                lines
             };
-            if let Some(other) = back
-                && (other - y).abs() > HEIGHT_MERGE_EPS
-            {
-                let key = if next_z < cells_z {
-                    face_key((ix, next_z), (ix, iz))
-                } else {
-                    edge_key(region_owner(ix, iz))
+            for &span in cuts.array_windows::<2>() {
+                let edge = FloorEdge {
+                    span: span.into(),
+                    ..plane
                 };
-                let Some(&at) = grid.zs.get(next_z) else {
+                if first && context.surfaces.edge_has_room(edge, room.floor_y, false) {
                     continue;
+                }
+                let has_right = !last || context.surfaces.edge_has_room(edge, room.floor_y, true);
+                let owns = |bounds, positive| edge.contact(bounds, positive).is_some();
+                let flight = |side| {
+                    context.level.ramps.iter().any(|r| owns(r.bounds(), side))
+                        || context.level.stairs.iter().any(|s| {
+                            owns(s.bounds(), side)
+                                && context.surfaces.stair_room(s).is_some_and(|(_, owner)| {
+                                    (owner.floor_y - room.floor_y).abs()
+                                        <= crate::engine::level::STAIR_CONTACT_EPS_M
+                                })
+                        })
                 };
-                let (Some(&span_start), Some(&span_end)) =
-                    (grid.xs.get(ix), grid.xs.get(ix.saturating_add(1)))
-                else {
+                if (!first && flight(false)) || (has_right && flight(true)) {
                     continue;
+                }
+                let region = |side| {
+                    context
+                        .level
+                        .floor_regions
+                        .iter()
+                        .rev()
+                        .find(|r| owns(r.bounds(), side))
                 };
+                let left = if first { None } else { region(false) };
+                let right = if has_right { region(true) } else { None };
+                let low_side =
+                    room.floor_y + left.map_or(0.0, crate::engine::level::FloorRegionDef::offset);
+                let high_side =
+                    room.floor_y + right.map_or(0.0, crate::engine::level::FloorRegionDef::offset);
+                if (low_side - high_side).abs() <= HEIGHT_MERGE_EPS {
+                    continue;
+                }
+                let material = right
+                    .or(left)
+                    .and_then(crate::engine::level::FloorRegionDef::edge_ref)
+                    .unwrap_or_else(|| context.level.defaults.wall_ref());
                 faces.push(SkirtFace {
-                    axis: WallAxis::Z,
-                    positive: y > other,
+                    axis,
                     at,
-                    span: (span_start, span_end),
-                    low: y.min(other),
-                    high: y.max(other),
-                    key,
+                    span: edge.span,
+                    positive: low_side > high_side,
+                    low: low_side.min(high_side),
+                    high: low_side.max(high_side),
+                    key: context.materials.key(MaterialSlot::Wall, material),
                 });
             }
         }
@@ -2856,3 +2361,6 @@ fn flush_wall_run(
 #[cfg(test)]
 #[path = "../../tests/compiled_sections.rs"]
 mod compiled_sections_tests;
+#[cfg(test)]
+#[path = "../../tests/round_architecture.rs"]
+mod round_architecture;

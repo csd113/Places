@@ -7,6 +7,7 @@ use glam::{Mat4, Vec2, Vec3};
 use wgpu::util::DeviceExt;
 
 use crate::engine::level::{LevelDef, WaterVolumes};
+use crate::engine::lighting::reflections::{NearestPlane, ReflectionRouting};
 #[cfg(test)]
 use crate::engine::render::DrawableSize;
 use crate::engine::render::common::dynamic::{DynamicId, WaterMotion};
@@ -75,10 +76,15 @@ struct Track {
     next: f32,
 }
 
+pub(super) struct WaterSurface {
+    range: Option<usize>,
+    surface: Surface,
+}
+
 #[derive(Default)]
 pub struct Interactions {
     volumes: WaterVolumes,
-    surfaces: Vec<Surface>,
+    surfaces: Vec<WaterSurface>,
     visible_bounds: Option<Aabb>,
     tracks: HashMap<DynamicId, Track>,
     ripples: Vec<Ripple>,
@@ -91,12 +97,16 @@ pub struct Interactions {
 
 /// Prepare only actual tagged water triangles at upload, never per frame.
 /// Any tagged corner conservatively retains the entire installed triangle.
-pub fn surface_bounds(vertices: &[super::world::WorldVertex], indices: &[u16]) -> Vec<Surface> {
+pub(super) fn surface_bounds<'a>(
+    vertices: &'a [super::world::WorldVertex],
+    indices: &'a [u16],
+    range: usize,
+) -> impl Iterator<Item = WaterSurface> + 'a {
     indices
         .as_chunks::<3>()
         .0
         .iter()
-        .filter_map(|[a, b, c]| {
+        .filter_map(move |[a, b, c]| {
             let corners = [
                 vertices.get(usize::from(*a))?,
                 vertices.get(usize::from(*b))?,
@@ -105,11 +115,11 @@ pub fn surface_bounds(vertices: &[super::world::WorldVertex], indices: &[u16]) -
             if !corners.iter().any(|vertex| vertex.water_surface > 0.5) {
                 return None;
             }
-            Some(Surface::from_triangle(
-                corners.map(|vertex| vertex.position),
-            ))
+            Some(WaterSurface {
+                range: Some(range),
+                surface: Surface::from_triangle(corners.map(|vertex| vertex.position)),
+            })
         })
-        .collect()
 }
 
 impl Interactions {
@@ -118,11 +128,12 @@ impl Interactions {
         let surfaces = volumes
             .volumes()
             .iter()
-            .map(|volume| {
-                Surface::from_bounds(Aabb {
+            .map(|volume| WaterSurface {
+                range: None,
+                surface: Surface::from_bounds(Aabb {
                     min: [volume.x0, volume.surface_y - 0.01, volume.z0],
                     max: [volume.x1, volume.surface_y + 0.01, volume.z1],
-                })
+                }),
             })
             .collect();
         *self = Self {
@@ -135,21 +146,42 @@ impl Interactions {
 
     /// Runtime installation replaces source fallback boxes with the actual
     /// tagged mesh footprint, retaining allocation across camera turns.
-    pub fn install_surfaces(&mut self, surfaces: Vec<Surface>) {
+    pub(super) fn install_surfaces(&mut self, surfaces: Vec<WaterSurface>) {
         self.surfaces = surfaces;
         self.visible_bounds = None;
     }
 
-    /// Test prepared surface boxes, never the empty space between separate pools.
-    /// Cache their visible union once for the copy; no geometry scan or allocation.
-    pub fn visible_bounds(&mut self, frame: &super::world::WorldFrame) -> Option<Aabb> {
-        self.visible_bounds = super::refraction::visible_bounds(&self.surfaces, frame);
-        self.visible_bounds
+    /// Clip each installed triangle once. All visible water contributes to
+    /// refraction. Only a member of an eligible draw may request a capture.
+    pub(super) fn visible_water(
+        &mut self,
+        frame: &super::world::WorldFrame,
+        routing: Option<&ReflectionRouting>,
+    ) -> (Option<Aabb>, Option<usize>) {
+        let mut nearest = NearestPlane::default();
+        self.visible_bounds = None;
+        for member in &self.surfaces {
+            let Some(bounds) = member.surface.visible_bounds(frame) else {
+                continue;
+            };
+            self.visible_bounds = Some(
+                self.visible_bounds
+                    .map_or(bounds, |other| other.union(&bounds)),
+            );
+            if let (Some(routes), Some(range)) = (routing, member.range)
+                && let Some(index) = routes.plane_of_range(range)
+                && let Some(plane) = routes.planes.get(index)
+                && plane.pool
+            {
+                nearest.consider(index, plane, frame.eye.to_array(), bounds);
+            }
+        }
+        (self.visible_bounds, nearest.index())
     }
 
     #[cfg(test)]
     fn visible(&mut self, frame: &super::world::WorldFrame) -> bool {
-        self.visible_bounds(frame).is_some()
+        self.visible_water(frame, None).0.is_some()
     }
 
     #[cfg(test)]
@@ -306,7 +338,7 @@ impl Interactions {
 
     #[cfg(feature = "visual-diagnostics")]
     pub fn diagnostics(&self) -> serde_json::Value {
-        serde_json::json!({"surface_bounds": self.surfaces.iter().take(64).map(|surface| [surface.bounds.min, surface.bounds.max]).collect::<Vec<_>>(), "surface_count": self.surfaces.len(), "visible_bounds": self.visible_bounds.map(|bounds| [bounds.min, bounds.max]), "active":self.ripples.len(),"capacity":MAX_RIPPLES,"tracked":self.tracks.len(),"event_allocation":self.ripples.capacity(),"track_allocation":self.tracks.capacity(),"emitted":self.emitted,"replaced":self.replaced})
+        serde_json::json!({"surface_bounds": self.surfaces.iter().take(64).map(|member| [member.surface.bounds.min, member.surface.bounds.max]).collect::<Vec<_>>(), "surface_count": self.surfaces.len(), "visible_bounds": self.visible_bounds.map(|bounds| [bounds.min, bounds.max]), "active":self.ripples.len(),"capacity":MAX_RIPPLES,"tracked":self.tracks.len(),"event_allocation":self.ripples.capacity(),"track_allocation":self.tracks.capacity(),"emitted":self.emitted,"replaced":self.replaced})
     }
 }
 

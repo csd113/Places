@@ -467,3 +467,42 @@ fn project_transition_admission_requires_membership_and_checkpoint_capability() 
     level.transitions.clear();
     world::validate_semantics_for_project(&manifest, &level, |_| false)
 }
+
+#[test]
+fn stored_ceiling_vents_must_fit_a_supported_angle_contract() -> Result<(), String> {
+    let mut level = crate::engine::level::LevelDef::from_json(r#"{
+        "schema":"places-level","format_version":1,"id":"package_snapshot","name":"Vent",
+        "spawn":{"x":1,"z":1},
+        "rooms":[{"width":8,"depth":4,"height":3,"ceiling_tile_rotation_degrees":90},
+                 {"width":8,"z":4,"depth":4,"height":4}],
+        "decals":[{"x":3.5,"z":3.5,"width":2,"height":0.4,"surface":"ceiling","align":"ceiling_grid","material":"vent"}]
+    }"#).map_err(|e|e.to_string())?;
+    let manifest = minimal_manifest()?;
+    world::validate_member_semantics(&manifest, &level)?;
+    assert!(
+        level.check_prepared_decals().is_err(),
+        "historical receiver is recoverable but cannot be newly compiled"
+    );
+    level.decals.first_mut().ok_or("vent")?.rotation_degrees = 90.0;
+    world::validate_member_semantics(&manifest, &level)?;
+    level.check_prepared_decals()?;
+    let mut mixed = level.clone();
+    let mut other = mixed.decals.first().ok_or("vent")?.clone();
+    other.x = 6.5;
+    other.rotation_degrees = 0.0;
+    mixed.decals.push(other);
+    for _ in 0_u8..2 {
+        assert!(
+            world::validate_member_semantics(&manifest, &mixed).is_err(),
+            "a member cannot combine mutually exclusive receiver contracts"
+        );
+        mixed.decals.reverse();
+    }
+    level.decals.first_mut().ok_or("vent")?.height = 2.0;
+    assert!(
+        world::validate_member_semantics(&manifest, &level)
+            .is_err_and(|error| error.contains("height change")),
+        "neither angle fits"
+    );
+    Ok(())
+}

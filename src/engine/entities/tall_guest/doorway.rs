@@ -91,13 +91,13 @@ fn derive(guest: &mut Guest, level: &LevelDef, mut passage: Passage) -> Stage {
 fn aperture(level: &LevelDef, entry: Vec3, exit: Vec3) -> Option<Aperture> {
     let delta = exit - entry;
     let surfaces = LevelSurfaces::new(level);
-    let mut nearest: Option<(f32, Aperture)> = None;
+    let mut nearest: Option<((f32, f32, f32), Aperture)> = None;
+    let direction = delta.normalize_or_zero();
     for wall in &level.walls {
         let along_x = wall.width >= wall.depth;
         let normal = if along_x { Vec3::Z } else { Vec3::X };
         let tangent = if along_x { Vec3::X } else { Vec3::Z };
-        let direction = delta.normalize_or_zero();
-        if direction.dot(normal).abs() < 0.995 {
+        if wall.openings.is_empty() || direction.dot(normal).abs() < 0.995 {
             continue;
         }
         let center = Vec3::new(
@@ -112,31 +112,34 @@ fn aperture(level: &LevelDef, entry: Vec3, exit: Vec3) -> Option<Aperture> {
             continue;
         }
         let crossing = entry + delta * fraction;
-        for opening in &wall.openings {
-            let length_origin = if along_x { wall.x } else { wall.z };
-            let cut = opening.width.mul_add(0.5, length_origin + opening.offset);
-            if (crossing.dot(tangent) - cut).abs() > opening.width * 0.5 {
+        let origin = if along_x { wall.x } else { wall.z };
+        let along = crossing.dot(tangent) - origin;
+        for (opening, cut) in surfaces.wall_openings_at(wall, Some(along)) {
+            if opening.recess.is_some() {
                 continue;
             }
-            let floor = surfaces
-                .floor_y_at(crossing.x, crossing.z)
-                .unwrap_or(entry.y);
-            let base = floor + wall.y + opening.sill;
-            let portal = normal * mid + tangent * cut + Vec3::Y * base;
+            let middle = origin + f32::midpoint(cut.start, cut.end);
+            let portal = normal * mid + tangent * middle + Vec3::Y * cut.bottom;
             let sign = direction.dot(normal).signum();
             let candidate = Aperture {
                 near: portal - normal * (sign * depth * 0.5),
                 far: portal + normal * (sign * depth * 0.5),
                 tangent,
                 center: portal,
-                width: opening.width,
-                top: base + opening.height,
+                width: cut.end - cut.start,
+                top: cut.top,
             };
-            if nearest
-                .as_ref()
-                .is_none_or(|(distance, _)| fraction < *distance)
-            {
-                nearest = Some((fraction, candidate));
+            // Prefer the crossed storey even when wall thickness or position
+            // varies upstairs. Keep the first crossing within the storey,
+            // including raised sills, and let the live sweep decide fit.
+            // Feet may touch the floor. A lintel exactly at foot height
+            // belongs to the storey below and offers no headroom here.
+            let gap = (wall.y - crossing.y)
+                .max(crossing.y - cut.top.next_down())
+                .max(0.0);
+            let rank = (gap, fraction, (cut.bottom - crossing.y).abs());
+            if nearest.as_ref().is_none_or(|(prior, _)| rank < *prior) {
+                nearest = Some((rank, candidate));
             }
         }
     }
@@ -195,3 +198,7 @@ fn envelope(guest: &mut Guest, aperture: &Aperture, entry: Vec3, direction: Vec3
     guest.fill_vertices();
     (leading, trailing)
 }
+
+#[cfg(test)]
+#[path = "../../tests/guest_apertures.rs"]
+mod tests;

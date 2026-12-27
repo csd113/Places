@@ -101,3 +101,107 @@ fn blend_shader_omits_opaque_varying_with_either_checkout_line_ending() -> Resul
     }
     Ok(())
 }
+
+#[test]
+fn blend_pipeline_reads_the_actor_and_emission_stream() -> Result<(), String> {
+    use wgpu::naga::{AddressSpace, Binding, Scalar, StorageAccess, TypeInner, VectorSize};
+    let source = super::shader_source().ok_or("missing BLEND shader")?;
+    let module = wgpu::naga::front::wgsl::parse_str(&source)
+        .map_err(|error| error.emit_to_string(&source))?;
+    let layout = super::vertex_layout();
+    assert_eq!(layout.array_stride, 16);
+    assert_eq!(size_of::<super::BlendVertex>(), 16);
+    assert_eq!(
+        layout.attributes,
+        wgpu::vertex_attr_array![11 => Uint32, 12 => Float32x3]
+    );
+    let vertex = module
+        .entry_points
+        .iter()
+        .find(|entry| entry.name == "vs_main")
+        .ok_or("missing blend vertex entry")?;
+    let locations: Vec<_> = vertex
+        .function
+        .arguments
+        .iter()
+        .filter_map(|arg| {
+            if let Some(Binding::Location {
+                location,
+                interpolation: _,
+                sampling: _,
+                blend_src: None,
+                per_primitive: false,
+            }) = arg.binding
+            {
+                Some((location, &module.types[arg.ty].inner))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        locations,
+        [
+            (11, &TypeInner::Scalar(Scalar::U32)),
+            (
+                12,
+                &TypeInner::Vector {
+                    size: VectorSize::Tri,
+                    scalar: Scalar::F32
+                }
+            )
+        ]
+    );
+    let env = module
+        .global_variables
+        .iter()
+        .find_map(|(_, var)| (var.name.as_deref() == Some("blend_environments")).then_some(var))
+        .ok_or("missing per-actor environment")?;
+    assert_eq!(
+        env.binding.as_ref().map(|b| (b.group, b.binding)),
+        Some((3, 0))
+    );
+    assert_eq!(
+        env.space,
+        AddressSpace::Storage {
+            access: StorageAccess::LOAD
+        }
+    );
+    let TypeInner::Array {
+        base,
+        stride,
+        size: wgpu::naga::ArraySize::Dynamic,
+    } = module.types[env.ty].inner
+    else {
+        return Err("expected an environment array".into());
+    };
+    assert_eq!(module.types[base].name.as_deref(), Some("Environment"));
+    assert_eq!(
+        usize::try_from(stride).ok(),
+        Some(size_of::<
+            crate::engine::render::wgpu::world::EnvironmentUniform,
+        >())
+    );
+    assert!(!source.contains("self_ambient"));
+    assert_eq!(
+        source.matches("let visual_mode =").count(),
+        usize::from(cfg!(feature = "visual-diagnostics"))
+    );
+    for entry in [
+        "fs_main",
+        "fs_main_raw",
+        "fs_emission_blend",
+        "fs_shadow_blend",
+    ] {
+        assert!(
+            source
+                .split_once(&format!("fn {entry}("))
+                .and_then(|(_, signature)| signature.split_once('{'))
+                .is_some_and(|(_, body)| body
+                    .trim_start()
+                    .starts_with("blend_actor = in.blend_actor;")),
+            "missing actor selection in {entry}"
+        );
+    }
+    Ok(())
+}

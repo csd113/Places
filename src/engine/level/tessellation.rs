@@ -3,7 +3,7 @@
 //! collision inset and material split when scene lighting changes.
 
 const CELL_M: f32 = 2.5;
-const MAX_SURFACE_CELLS: u16 = 12;
+pub(super) const MAX_SURFACE_CELLS: u16 = 12;
 const MAX_WALL_SEGMENTS: u16 = 8;
 
 fn cells(extent_m: f32, limit: u16) -> u32 {

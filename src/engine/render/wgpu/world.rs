@@ -47,6 +47,7 @@ use crate::engine::render::common::mesh::{
     LevelMesh, LevelMeshRange, MaterialIndex, SurfaceKey, SurfaceKind, SurfaceShine, Vertex,
 };
 use crate::engine::render::common::view::DrawableSize;
+use crate::engine::render::common::water::WaterSheets;
 use crate::engine::render::common::{MeshChunk, MeshPacker};
 use crate::engine::spatial::{Aabb, Frustum};
 
@@ -1027,6 +1028,8 @@ pub struct WorldDraw {
     /// resolution, so one material used on two planes never collapses to a
     /// single GPU material state.
     pub range: usize,
+    /// First triangle of the original range in this placement.
+    first_triangle: usize,
     /// The material-defined pass this range draws in.
     pub pass: BatchPass,
 }
@@ -1082,6 +1085,7 @@ pub struct WorldGeometryStats {
 pub fn pack_world_ranges(
     mesh: &LevelMesh,
     materials: &MaterialRenderState,
+    water: &WaterSheets,
 ) -> (MeshPacker, Vec<WorldDraw>) {
     let mut packer = MeshPacker::default();
     let mut draws: Vec<WorldDraw> = Vec::new();
@@ -1090,13 +1094,19 @@ pub fn pack_world_ranges(
             continue;
         }
         let pass = range_pass(range, materials);
-        append_world_draws(
-            &mut draws,
-            packer.push(&range.vertices, &range.indices),
-            range,
-            range_index,
-            pass,
-        );
+        let wet = water.range(range_index);
+        let placements = if pass == BatchPass::Translucent
+            && !wet.is_empty()
+            && wet.len().saturating_mul(3) < range.indices.len()
+        {
+            packer.push_partitioned(&range.vertices, &range.indices, |ordinal| {
+                wet.binary_search_by_key(&ordinal, |item| item.triangle)
+                    .is_ok()
+            })
+        } else {
+            packer.push(&range.vertices, &range.indices)
+        };
+        append_world_draws(&mut draws, placements, range, range_index, pass);
     }
     (packer, draws)
 }
@@ -1109,9 +1119,12 @@ fn append_world_draws(
     range_index: usize,
     pass: BatchPass,
 ) {
+    let mut cursor = 0_usize;
     for packed in placements {
         let index_start = u32::try_from(packed.index_start).unwrap_or(u32::MAX);
         let index_count = u32::try_from(packed.index_count).unwrap_or(u32::MAX);
+        let first_triangle = cursor;
+        cursor = cursor.saturating_add(usize::try_from(index_count / 3).unwrap_or(usize::MAX));
         let vertex_count = u32::try_from(packed.vertex_count).unwrap_or(u32::MAX);
         if let Some(previous) = draws.last_mut()
             && previous.range == range_index
@@ -1134,6 +1147,7 @@ fn append_world_draws(
             frosting: range.key.frosting,
             occludes: range.key.occludes,
             range: range_index,
+            first_triangle,
             pass,
         });
     }
@@ -1147,7 +1161,7 @@ pub struct WgpuWorldGeometry {
     chunks: Vec<WorldChunk>,
     draws: Vec<WorldDraw>,
     pass_indices: WorldPassIndices,
-    water_surfaces: Vec<super::refraction::Surface>,
+    water_surfaces: Vec<super::water::WaterSurface>,
     glass_surfaces: Vec<super::refraction::GlassSurface>,
     pub occluders: crate::engine::render::common::occlusion::Occluders,
     stats: WorldGeometryStats,
@@ -1161,10 +1175,20 @@ pub(in crate::engine::render) struct WorldUpload {
     cursor: usize,
     vertices: Vec<WorldVertex>,
     water_hints: Option<Vec<u16>>,
+    water: WaterSheets,
 }
 impl WorldUpload {
-    pub fn new(mesh: &LevelMesh, materials: &MaterialRenderState, editor_cutaway: bool) -> Self {
-        let (packer, draws) = pack_world_ranges(mesh, materials);
+    pub(super) const fn water_sheets(&self) -> &WaterSheets {
+        &self.water
+    }
+
+    pub fn new(
+        mesh: &LevelMesh,
+        materials: &MaterialRenderState,
+        editor_cutaway: bool,
+        water: WaterSheets,
+    ) -> Self {
+        let (packer, draws) = pack_world_ranges(mesh, materials, &water);
         crate::engine::perf::startup_mark("world geometry: pack");
 
         let chunks = Vec::new();
@@ -1180,7 +1204,11 @@ impl WorldUpload {
             chunks: packer.chunks.len(),
             vertex_bytes: uploaded_vertices
                 .saturating_mul(usize::try_from(WORLD_VERTEX_STRIDE).unwrap_or(usize::MAX)),
-            index_bytes: uploaded_indices.saturating_mul(std::mem::size_of::<u16>()),
+            index_bytes: packer
+                .chunks
+                .iter()
+                .map(|chunk| index_buffer_bytes(chunk.indices.len()))
+                .fold(0, usize::saturating_add),
         };
         let occluders = crate::engine::render::common::occlusion::Occluders::new(
             mesh.ranges
@@ -1231,6 +1259,7 @@ impl WorldUpload {
             cursor: 0,
             vertices: Vec::new(),
             water_hints: None,
+            water,
         }
     }
     pub fn advance(
@@ -1269,11 +1298,9 @@ impl WorldUpload {
             &self.world.draws,
             self.cursor,
             self.water_hints.as_deref().unwrap_or_default(),
-            water_source,
+            &self.water,
+            &mut self.world.water_surfaces,
         );
-        self.world
-            .water_surfaces
-            .extend(super::water::surface_bounds(&self.vertices, &chunk.indices));
         let ribbed_material =
             water_source.and_then(|(_, table)| super::refraction::glass_material(table));
         self.world
@@ -1370,7 +1397,7 @@ impl WorldPassIndices {
 
 impl WgpuWorldGeometry {
     /// Transfer the exact uploaded water footprint to its presentation owner.
-    pub fn take_water_surfaces(&mut self) -> Vec<super::refraction::Surface> {
+    pub(super) fn take_water_surfaces(&mut self) -> Vec<super::water::WaterSurface> {
         std::mem::take(&mut self.water_surfaces)
     }
 
@@ -1626,6 +1653,16 @@ impl WorldTextures {
     }
 }
 
+/// Account for each allocation separately. Padding an odd triangle extends
+/// the buffer but does not extend the logical index range.
+pub(super) const fn index_buffer_bytes(count: usize) -> usize {
+    if count == 0 {
+        4
+    } else {
+        count.div_ceil(2).saturating_mul(4)
+    }
+}
+
 /// Uploads 16-bit indices with wgpu's required four-byte copy padding. An odd
 /// triangle count has an odd index count; padding storage must not add indices
 /// to the draw. Mapped initialization avoids an unaligned queue write.
@@ -1654,13 +1691,7 @@ pub(super) fn staged_index_buffer(
 ) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
-        size: u64::try_from(count)
-            .unwrap_or(u64::MAX)
-            .saturating_mul(2)
-            .saturating_add(3)
-            .saturating_div(4)
-            .saturating_mul(4)
-            .max(4),
+        size: u64::try_from(index_buffer_bytes(count)).unwrap_or(u64::MAX),
         usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
@@ -1688,65 +1719,50 @@ pub(super) fn write_index_slice(
     }
 }
 
-/// Classify once at upload using the floor draw's actual material and mean
-/// plane. It supports full coverage and never animates dynamic/model vertices
-/// or a different transparent surface merely touching the same water height.
+/// Apply the preflight's triangle ownership to this upload placement.
+/// Shared wet and dry corners have distinct indices at this point.
 fn mark_water_surfaces(
     vertices: &mut [WorldVertex],
     chunk: &MeshChunk,
     draws: &[WorldDraw],
     chunk_index: usize,
     hints: &[u16],
-    source: Option<(
-        &crate::engine::level::LevelDef,
-        &crate::engine::materials::MaterialTable,
-    )>,
+    water: &WaterSheets,
+    surfaces: &mut Vec<super::water::WaterSurface>,
 ) {
-    let Some((level, materials)) = source else {
-        return;
-    };
     for draw in draws.iter().filter(|draw| {
         draw.chunk == chunk_index
             && draw.kind == SurfaceKind::Floor
             && draw.pass == BatchPass::Translucent
     }) {
+        let wet = water.range(draw.range);
+        if wet.is_empty() {
+            continue;
+        }
         let start = usize::try_from(draw.index_start).unwrap_or(usize::MAX);
         let end = start.saturating_add(usize::try_from(draw.index_count).unwrap_or(0));
         let Some(indices) = chunk.indices.get(start..end) else {
             continue;
         };
-        for (water_index, water) in level.water.iter().enumerate() {
-            if materials.index_of(water.material_id()) != Some(draw.material) {
-                continue;
-            }
-            let (x0, x1, z0, z1) = water.bounds();
-            for index in indices {
-                let Some(vertex) = vertices.get_mut(usize::from(*index)) else {
-                    continue;
-                };
-                let [x, y, z] = vertex.position;
-                let in_circle = water.radius.is_none_or(|radius| {
-                    let dx = x - f32::midpoint(x0, x1);
-                    let dz = z - f32::midpoint(z0, z1);
-                    dx.hypot(dz) <= radius + 0.0001
-                });
-                if vertex.normal[1] > 0.99
-                    && (y - water.surface_y).abs() < 0.0001
-                    && x >= x0 - 0.0001
-                    && x <= x1 + 0.0001
-                    && z >= z0 - 0.0001
-                    && z <= z1 + 0.0001
-                    && in_circle
-                    // Shared boundary corners can match adjacent bays. Keep
-                    // the first valid hint; replacing it can force an entire
-                    // large triangle through the neighbour's fallback query.
+        let triangles = indices.as_chunks::<3>().0;
+        for item in wet
+            .iter()
+            .skip_while(|item| item.triangle < draw.first_triangle)
+        {
+            let Some(triangle) = triangles.get(item.triangle.saturating_sub(draw.first_triangle))
+            else {
+                break;
+            };
+            for index in triangle {
+                if let Some(vertex) = vertices.get_mut(usize::from(*index))
                     && vertex.water_surface <= 1.0
                 {
                     vertex.water_surface =
-                        1.0 + f32::from(hints.get(water_index).copied().unwrap_or(0));
+                        1.0 + f32::from(hints.get(item.volume).copied().unwrap_or(0));
                 }
             }
         }
+        surfaces.extend(super::water::surface_bounds(vertices, indices, draw.range));
     }
 }
 
@@ -4259,3 +4275,7 @@ impl WgpuWorldGeometry {
 #[cfg(test)]
 #[path = "../../tests/capture_visibility.rs"]
 mod capture_visibility_tests;
+
+#[cfg(test)]
+#[path = "../../tests/water_draws.rs"]
+mod water_draws;

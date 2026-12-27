@@ -38,6 +38,7 @@ impl Setup {
         loaded: &LoadedLevel,
         build: &LevelBuild,
         geometry: u64,
+        water: &crate::engine::render::common::water::WaterSheets,
     ) -> Result<Self, String> {
         let level = &loaded.level;
         let sources = Sources::resolve(level, &build.placement);
@@ -46,7 +47,7 @@ impl Setup {
             plan,
             sources,
             reflections: graphics.reflections,
-            routing: routing_for_world(&build.mesh, level, &loaded.materials),
+            routing: routing_for_world(&build.mesh, water, &loaded.materials),
         })
     }
 

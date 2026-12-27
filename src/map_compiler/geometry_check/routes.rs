@@ -4,13 +4,16 @@ use super::{Checker, Severity};
 use crate::engine::collision::{
     CROUCH_HEIGHT, PLAYER_HEIGHT, PLAYER_RADIUS, PLAYER_STEP_HEIGHT, WallAabb,
 };
-use crate::engine::level::{LevelSurfaces, WalkableFloor, WallAxis};
+use crate::engine::level::{
+    FloorRect, LevelSurfaces, STAIR_CONTACT_EPS_M, WalkableFloor, WallAxis,
+};
 
 pub(super) fn check(checker: &mut Checker<'_>) {
     let level = checker.level;
     let surfaces = LevelSurfaces::new(level);
     let boxes = level.collision_aabbs();
-    openings(checker, &boxes);
+    let floor = WalkableFloor::from_level(level);
+    openings(checker, &boxes, &floor);
     for (index, ramp) in level.ramps.iter().enumerate() {
         let Some((_, room)) = surfaces.ramp_room(ramp) else {
             continue;
@@ -24,20 +27,26 @@ pub(super) fn check(checker: &mut Checker<'_>) {
             rise: ramp.rise,
             steps: false,
         };
-        route.check(checker, &surfaces, &boxes, |x, z| {
-            ramp.surface().offset_at(x, z)
-        });
+        let mut visible = false;
+        surfaces.ramp_parts(index, |_| visible = true);
+        if visible {
+            route.check(checker, &floor, &boxes, |x, z| {
+                surfaces
+                    .ramp_at(x, z)
+                    .filter(|owner| std::ptr::eq(*owner, ramp))
+                    .map(|owner| owner.offset_at(x, z))
+            });
+        }
     }
     for (index, stair) in level.stairs.iter().enumerate() {
-        let (x0, x1, z0, z1) = stair.bounds();
-        let base = surfaces
-            .room_floor_y_at(f32::midpoint(x0, x1), f32::midpoint(z0, z1))
-            .unwrap_or(0.0);
+        let Some((_, room)) = surfaces.stair_room(stair) else {
+            continue;
+        };
         let route = Route {
             label: format!("stairs {index}"),
             bounds: stair.bounds(),
             axis: stair.axis(),
-            base,
+            base: room.floor_y,
             offset: stair.offset_y + if stair.reverse { stair.rise } else { 0.0 },
             rise: if stair.reverse {
                 -stair.rise
@@ -46,9 +55,49 @@ pub(super) fn check(checker: &mut Checker<'_>) {
             },
             steps: true,
         };
-        route.check(checker, &surfaces, &boxes, |x, z| {
-            stair.surface().offset_at(x, z)
+        let mut visible = false;
+        // Source compatibility allows a tiny overlap below the historical
+        // storey check. Sample that actual supported interval as well, even
+        // when none of the equally spaced route probes lands on it.
+        let mut blocked = None;
+        surfaces.stair_parts(index, |part| {
+            visible = true;
+            if blocked.is_none() {
+                blocked = level
+                    .room_iter()
+                    .filter(|r| {
+                        !r.ceiling.is_open()
+                            && (r.floor_y - room.floor_y).abs() <= STAIR_CONTACT_EPS_M
+                            && r.floor_y + stair.top_offset() >= r.eave_y()
+                    })
+                    .find_map(|r| {
+                        let area = part.area.intersection(FloorRect::new(r.bounds()))?;
+                        let run = area.spans(stair.axis()).0;
+                        let surface = stair.surface();
+                        let step = *surface.treads_in(run).end();
+                        let tread = surface.tread_span(step);
+                        let t = f32::midpoint(tread.0.max(run.0), tread.1.min(run.1));
+                        let (x, z) = match stair.axis() {
+                            WallAxis::X => (t, f32::midpoint(area.z0, area.z1)),
+                            WallAxis::Z => (f32::midpoint(area.x0, area.x1), t),
+                        };
+                        let y = r.floor_y + surface.tread_offset(step);
+                        (y >= r.ceiling_y_at(x, z)).then_some([x, y, z])
+                    });
+            }
         });
+        if let Some(point) = blocked {
+            checker.push("route-headroom",Severity::Warning,&route.label,
+                "The supported tread reaches or passes through the ceiling. Lower the flight or move it clear of this room.",point);
+        }
+        if visible {
+            route.check(checker, &floor, &boxes, |x, z| {
+                surfaces
+                    .stair_at(x, z)
+                    .filter(|owner| std::ptr::eq(*owner, stair))
+                    .map(|owner| owner.offset_at(x, z))
+            });
+        }
     }
     let x = level.spawn.x;
     let z = level.spawn.z;
@@ -56,9 +105,8 @@ pub(super) fn check(checker: &mut Checker<'_>) {
         let _blocked = clearance(checker, "spawn", [x, foot, z], &boxes);
     }
 }
-fn openings(checker: &mut Checker<'_>, boxes: &[WallAabb]) {
+fn openings(checker: &mut Checker<'_>, boxes: &[WallAabb], floor: &WalkableFloor) {
     let level = checker.level;
-    let floor = WalkableFloor::from_level(level);
     for (index, wall) in level.walls.iter().enumerate() {
         let (x, z) = wall.length_origin();
         for (opening_index, opening) in wall
@@ -137,9 +185,9 @@ impl Route {
     fn check(
         &self,
         checker: &mut Checker<'_>,
-        _surfaces: &LevelSurfaces<'_>,
+        floor: &WalkableFloor,
         boxes: &[WallAabb],
-        height: impl Fn(f32, f32) -> f32,
+        height: impl Fn(f32, f32) -> Option<f32>,
     ) {
         let (x0, x1, z0, z1) = self.bounds;
         let (length, width) = match self.axis {
@@ -155,16 +203,15 @@ impl Route {
         }
         for sample in 0_u16..=12 {
             let (x, z) = self.point(f32::from(sample) / 12.0);
-            if clearance(
-                checker,
-                &self.label,
-                [x, self.base + height(x, z), z],
-                boxes,
-            ) {
+            let Some(offset) = height(x, z) else {
+                continue;
+            };
+            if floor.height_at(x, z).is_some()
+                && clearance(checker, &self.label, [x, self.base + offset, z], boxes)
+            {
                 break;
             }
         }
-        let floor = WalkableFloor::from_level(checker.level);
         for (fraction, expected) in [
             (-PLAYER_RADIUS / length, self.base + self.offset),
             (
@@ -172,6 +219,10 @@ impl Route {
                 self.base + self.offset + self.rise,
             ),
         ] {
+            let (end_x, end_z) = self.point(fraction.clamp(0.0, 1.0));
+            if height(end_x, end_z).is_none() {
+                continue;
+            }
             let (x, z) = self.point(fraction);
             let landing = floor.height_below(x, z, expected + PLAYER_STEP_HEIGHT);
             if landing.is_none_or(|y| (y - expected).abs() > PLAYER_STEP_HEIGHT + 0.001) {

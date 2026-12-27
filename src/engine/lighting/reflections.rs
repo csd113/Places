@@ -328,7 +328,10 @@ fn merge_plane(
             .iter()
             .zip(normal)
             .all(|(left, right)| (left - right).abs() <= PLANE_MERGE_EPS);
-        if pool == plane.pool && same_normal && (plane.offset - offset).abs() <= PLANE_MERGE_EPS {
+        // Authored pool heights are exact. Mirror surfaces still need
+        // tolerance for their reconstructed normals and offsets.
+        let tolerance = if pool { 0.0 } else { PLANE_MERGE_EPS };
+        if pool == plane.pool && same_normal && (plane.offset - offset).abs() <= tolerance {
             let route = u16::try_from(index).ok()?;
             plane.bounds = union_bounds(plane.bounds, bounds);
             return Some(route);
@@ -374,28 +377,46 @@ pub fn nearest_visible_plane(
     allow_pool: bool,
     is_visible: impl Fn(&Aabb) -> bool,
 ) -> Option<usize> {
-    let eye = glam::Vec3::from_array(camera);
-    let mut best: Option<(bool, f32, usize)> = None;
+    let mut nearest = NearestPlane::default();
     for (index, plane) in routing.planes.iter().enumerate() {
-        if plane.pool && (!allow_pool || plane.distance(camera) <= 0.0) {
-            continue;
-        }
-        if !is_visible(&plane.bounds) {
-            continue;
-        }
-        let closest = eye.clamp(
-            glam::Vec3::from_array(plane.bounds.min),
-            glam::Vec3::from_array(plane.bounds.max),
-        );
-        let distance = eye.distance_squared(closest);
-        if !distance.is_finite() {
-            continue;
-        }
-        if best.is_none_or(|(pool, nearest, _)| (plane.pool, distance) < (pool, nearest)) {
-            best = Some((plane.pool, distance, index));
+        if (!plane.pool || allow_pool) && is_visible(&plane.bounds) {
+            nearest.consider(index, plane, camera, plane.bounds);
         }
     }
-    best.map(|(_, _, index)| index)
+    nearest.index()
+}
+
+/// The same priority and distance rule applies to whole mirrors and
+/// individual visible pieces of a batched pool. Break ties in routing order.
+#[derive(Default)]
+pub struct NearestPlane(Option<(bool, f32, usize)>);
+
+impl NearestPlane {
+    pub(crate) fn consider(
+        &mut self,
+        index: usize,
+        plane: &ReflectionPlane,
+        camera: [f32; 3],
+        bounds: Aabb,
+    ) {
+        if plane.pool && plane.distance(camera) <= 0.0 {
+            return;
+        }
+        let eye = glam::Vec3::from_array(camera);
+        let closest = eye.clamp(
+            glam::Vec3::from_array(bounds.min),
+            glam::Vec3::from_array(bounds.max),
+        );
+        let distance = eye.distance_squared(closest);
+        let candidate = (plane.pool, distance, index);
+        if distance.is_finite() && self.0.is_none_or(|best| candidate < best) {
+            self.0 = Some(candidate);
+        }
+    }
+
+    pub(crate) fn index(self) -> Option<usize> {
+        self.0.map(|(_, _, index)| index)
+    }
 }
 
 /// The nearest resident probe to the camera, by squared distance.

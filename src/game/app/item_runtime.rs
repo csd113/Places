@@ -71,14 +71,17 @@ pub struct PreparedItems {
 impl PreparedItems {
     pub fn prepare(
         loaded: &crate::engine::loader::LoadedLevel,
-        walls: &[crate::engine::collision::WallAabb],
+        collision: &crate::game::CollisionWorld,
         assets: &mut crate::engine::props::PropAssets,
     ) -> Result<Self, String> {
         let level = &loaded.level;
         let mut prepared = Self {
-            world: crate::engine::physics::ItemWorld::from_level_with_materials(
+            world: crate::engine::physics::ItemWorld::from_installed(
                 level,
-                walls,
+                &collision.walls,
+                &collision.floor,
+                &collision.ceiling,
+                &collision.water,
                 &loaded.materials,
             ),
             authored: Vec::new(),
@@ -114,11 +117,16 @@ impl PreparedItems {
             };
             let (min, max) =
                 crate::engine::props::rigid_model_bounds(assets, catalog, &prop.model)?;
-            let position = Vec3::new(
-                prop.x,
-                surfaces.floor_y_at(prop.x, prop.z).unwrap_or(0.0) + prop.y,
-                prop.z,
-            );
+            // A transported prop's relative Y already encodes its live world
+            // pose. Sampling a historical support record again can move it
+            // away from the entity. The record governs subsequent contacts.
+            let id = ids.get(index).ok_or("Missing physical prop identity")?;
+            let position = collision
+                .world
+                .handle_of(id)
+                .and_then(|handle| collision.world.components().transforms.get(handle))
+                .ok_or_else(|| format!("Physical prop '{id}' has no resolved pose"))?
+                .position;
             let key = crate::engine::physics::prop_fracture::authored_item_key(index);
             let physics = catalog.fitted_pickup_physics(&prop.model, def);
             prepared.world.spawn_authored_oriented(
@@ -131,11 +139,9 @@ impl PreparedItems {
             )?;
             prepared.world.install_breakable(key, prop);
             prepared.spawns.push((key, index, position.to_array()));
-            prepared.authored.push((
-                key,
-                ids.get(index).cloned().unwrap_or_default(),
-                prop.model.clone(),
-            ));
+            prepared
+                .authored
+                .push((key, id.clone(), prop.model.clone()));
         }
         prepared.barricades = crate::game::zombie_horde::Barricades::prepare(
             level,

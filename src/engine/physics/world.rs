@@ -517,6 +517,38 @@ impl ItemWorld {
     /// Retains the existing collision descriptors; no static mesh is baked.
     #[must_use]
     pub fn from_level(level: &LevelDef, walls: &[WallAabb]) -> Self {
+        Self::with_surfaces(
+            level,
+            walls,
+            WalkableFloor::from_level(level),
+            WalkableCeiling::from_level(level),
+            WaterVolumes::from_level(level),
+        )
+    }
+
+    /// Item contacts use the same installed samplers as the player. Derive
+    /// only material coefficients and the item-specific collider selection.
+    pub(crate) fn from_installed(
+        level: &LevelDef,
+        walls: &[WallAabb],
+        floor: &WalkableFloor,
+        ceiling: &WalkableCeiling,
+        water: &WaterVolumes,
+        materials: &MaterialTable,
+    ) -> Self {
+        Self {
+            surfaces: FloorSurfaces::from_level(level, materials),
+            ..Self::with_surfaces(level, walls, floor.clone(), ceiling.clone(), water.clone())
+        }
+    }
+
+    fn with_surfaces(
+        level: &LevelDef,
+        walls: &[WallAabb],
+        floor: WalkableFloor,
+        ceiling: WalkableCeiling,
+        water: WaterVolumes,
+    ) -> Self {
         let mut level_surfaces = None;
         let model_stock = level
             .props
@@ -536,12 +568,12 @@ impl ItemWorld {
         Self {
             walls: level.item_collision_aabbs_from(walls),
             rails: guardrail_geometry(level),
-            floor: WalkableFloor::from_level(level),
+            floor,
             surfaces: FloorSurfaces::default(),
             belt_frame_seconds: None,
             surface_materials: SurfaceMaterials::from_level(level),
-            ceiling: WalkableCeiling::from_level(level),
-            water: WaterVolumes::from_level(level),
+            ceiling,
+            water,
             model_stock,
             fixed_props: Vec::new(),
             recovery_space: RecoverySpace::from_level(level, walls),

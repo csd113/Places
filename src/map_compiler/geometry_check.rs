@@ -59,8 +59,8 @@ use serde::Serialize;
 
 use crate::engine::collision::{CROUCH_HEIGHT, DoorCollider, PLAYER_STEP_HEIGHT, WallAabb};
 use crate::engine::level::{
-    ArcWallDef, ArchitectureBox, LevelDef, LevelSurfaces, PillarDef, RoomDef, WalkableFloor,
-    WallAxis, WallDef, wall_solid_slices_profiled,
+    ArcWallDef, ArchitectureBox, LevelDef, LevelSurfaces, OpeningFit, PillarDef, RoomDef,
+    WalkableFloor, WallAxis, WallDef,
 };
 use crate::engine::materials::MaterialTable;
 use crate::engine::package::hash::sha256_hex;
@@ -225,15 +225,11 @@ struct WallJointCandidate {
     y: (f32, f32),
 }
 
-/// Replays the engine's own wall decomposition for every authored wall, the
-/// same way `authored_colliders` does (profile breaks and the clear-ceiling
-/// closure), so lintels and headers participate in the classification.
+/// Use the solid extent of each owned roof span, including lintels and headers.
 fn level_wall_slices(level: &LevelDef, surfaces: &LevelSurfaces<'_>) -> Vec<WallSlices> {
     let mut out = Vec::new();
     for (index, wall) in level.walls.iter().enumerate() {
-        let breaks = surfaces.wall_profile_breaks(wall);
-        let clear = |offset: f32| surfaces.clear_ceiling_height_along(wall, offset);
-        let slices = wall_solid_slices_profiled(wall, clear, &breaks);
+        let slices = surfaces.wall_solid_slices(wall);
         let (min_x, max_x) = (
             wall.x.min(wall.x + wall.width),
             wall.x.max(wall.x + wall.width),
@@ -1108,6 +1104,27 @@ fn check_controlled<'a>(
         checker.check_openings(&surfaces);
     }
     if !checker.cancelled() {
+        for (slot, decal) in level.decals.iter().enumerate() {
+            if checker.cancelled() {
+                break;
+            }
+            if let Err(message) = surfaces.check_decal_receiver(slot, decal) {
+                let height = if decal.surface.is_ceiling() {
+                    surfaces.ceiling_y_at(decal.x, decal.z)
+                } else {
+                    surfaces.floor_y_at(decal.x, decal.z).unwrap_or(decal.y)
+                };
+                checker.push(
+                    "decal-receiver",
+                    Severity::Error,
+                    format!("decal {slot}"),
+                    message,
+                    [decal.x, height, decal.z],
+                );
+            }
+        }
+    }
+    if !checker.cancelled() {
         checker.check_curves(&surfaces);
     }
     if !checker.cancelled() {
@@ -1418,16 +1435,12 @@ struct Collider {
 
 /// Every wall and architectural solid as a collider, with provenance.
 ///
-/// This replays the engine's own decomposition (`wall_solid_slices_profiled`
-/// plus the architecture solids) so each box can be named; the checker then
-/// compares the result against the engine's own `collision_aabbs()` to prove
-/// the two interpretations agree.
+/// Derive labelled boxes independently from the resolved spans. Compare
+/// against the engine's collision set to check coordinate and source mapping.
 fn authored_colliders(level: &LevelDef, surfaces: &LevelSurfaces<'_>) -> Vec<Collider> {
     let mut out = Vec::new();
     for (index, wall) in level.walls.iter().enumerate() {
-        let breaks = surfaces.wall_profile_breaks(wall);
-        let clear = |offset: f32| surfaces.clear_ceiling_height_along(wall, offset);
-        for slice in wall_solid_slices_profiled(wall, clear, &breaks) {
+        for slice in surfaces.wall_solid_slices(wall) {
             out.push(Collider {
                 source: format!("wall {index}"),
                 aabb: wall_slice_aabb(wall, &slice),
@@ -3112,8 +3125,12 @@ impl Checker<'_> {
     /// Overlapping opening pairs and openings that miss the wall solid.
     fn check_openings(&mut self, surfaces: &LevelSurfaces<'_>) {
         for (index, wall) in self.level.walls.iter().enumerate() {
-            let (wall_base, wall_top) = wall_extent_pair(wall, surfaces);
-            let length = wall.length();
+            let wall_base = wall.y;
+            let arch_top = wall
+                .openings
+                .iter()
+                .any(|o| o.shape.is_arch())
+                .then(|| wall_extent_pair(wall, surfaces).1);
             for (first, opening) in wall.openings.iter().enumerate() {
                 let start = opening.offset;
                 let end = opening.end();
@@ -3122,19 +3139,32 @@ impl Checker<'_> {
                 if end <= start || top <= bottom {
                     continue;
                 }
-                let outside = end < -1.0e-3
-                    || start > length + 1.0e-3
-                    || top < wall_base - 1.0e-3
-                    || bottom > wall_top + 1.0e-3;
-                if outside {
-                    self.push(
-                        "opening-unused",
-                        Severity::Warning,
-                        format!("wall {index} opening {first}"),
-                        "the opening does not intersect the wall solid; it cuts nothing",
-                        wall_point(wall, f32::midpoint(start, end), wall_base),
-                    );
-                    continue;
+                let fit = if !opening.shape.is_arch() {
+                    surfaces.rectangular_opening_fit(wall, opening)
+                } else if arch_top.is_some_and(|limit| bottom > limit + 1.0e-3) {
+                    OpeningFit::Missing
+                } else {
+                    OpeningFit::Full
+                };
+                let problem = match fit {
+                    OpeningFit::Missing => Some(("opening-unused", "no cut survives")),
+                    OpeningFit::Partial => Some(("opening-partial", "only part of the cut fits")),
+                    OpeningFit::Full => None,
+                };
+                if let Some((check, issue)) = problem {
+                    let pane = if opening.solid {
+                        " The glass and its blocker keep their authored size."
+                    } else if opening.glass_material().is_some() {
+                        " The glass keeps its authored size."
+                    } else {
+                        ""
+                    };
+                    self.push(check,Severity::Warning,format!("wall {index} opening {first}"),
+                        format!("At this wall height {issue}.{pane} Lower the sill, resize the opening or raise the roof."),
+                        wall_point(wall,f32::midpoint(start,end),bottom));
+                    if fit == OpeningFit::Missing {
+                        continue;
+                    }
                 }
                 for (second, other) in wall
                     .openings
@@ -3289,28 +3319,18 @@ impl Checker<'_> {
             return;
         }
         let base = piece.base_y(surfaces);
-        let top = piece.top_y_at(surfaces, piece.x, piece.z);
-        let probe_y = if top > base {
-            f32::midpoint(base, top)
-        } else {
-            base + 0.5
-        };
-        for segment in 0..segments {
-            let count = f32::from(u16::try_from(segments).unwrap_or(u16::MAX));
-            let fraction = (f32::from(u16::try_from(segment).unwrap_or(u16::MAX)) + 0.5) / count;
-            let angle = piece.sweep_degrees.mul_add(fraction, piece.start_degrees);
-            for radius in [piece.inner_radius(), piece.radius, piece.outer_radius()] {
-                let (x, z) = crate::engine::level::round_point(piece.x, piece.z, radius, angle);
-                if !covered_by_boxes(&boxes, x, probe_y, z) {
-                    self.push(
-                        "curved-collision-gap",
-                        Severity::Error,
-                        label.clone(),
-                        format!(
-                            "collision does not cover the drawn ring at segment {segment} (radius {radius:.2})"
-                        ),
-                        [x, probe_y, z],
-                    );
+        for (segment, [start, end]) in piece.chords(surfaces).enumerate() {
+            let mut spans = Vec::new();
+            for (face, a, b) in [
+                ("inner", start.inner, end.inner),
+                ("outer", start.outer, end.outer),
+                ("centre", start.centre, end.centre),
+            ] {
+                let first = [a.0, start.top, a.1];
+                let last = [b.0, end.top, b.1];
+                if let Some(at) = chord_gap(&boxes, base, first, last, &mut spans) {
+                    self.push("curved-collision-gap",Severity::Error,label.clone(),
+                        format!("collision does not cover the {face} chord of segment {segment} at its full height"),at);
                     break;
                 }
             }
@@ -3335,7 +3355,7 @@ impl Checker<'_> {
                             "a collision box corner reaches {distance:.3} m from the axis, past the {:.2} m outer radius",
                             piece.outer_radius()
                         ),
-                        [corner[0], probe_y, corner[1]],
+                        [corner[0], f32::midpoint(boxed.min[1],boxed.max[1]), corner[1]],
                     );
                     break;
                 }
@@ -3470,6 +3490,64 @@ const fn footprint_corners(boxed: &ArchitectureBox) -> [[f32; 2]; 4] {
         [boxed.max[0], boxed.max[2]],
         [boxed.min[0], boxed.max[2]],
     ]
+}
+
+/// Project each candidate box onto the actual top edge, then measure the
+/// union. The boxes must reach the base too. This does not depend on the
+/// collision subdivision count, ordering or a shared midpoint probe.
+fn chord_gap(
+    boxes: &[ArchitectureBox],
+    base: f32,
+    first: [f32; 3],
+    last: [f32; 3],
+    spans: &mut Vec<(f32, f32)>,
+) -> Option<[f32; 3]> {
+    const SLACK: f32 = 1.0e-4;
+    spans.clear();
+    for b in boxes {
+        if b.min[1] > base + SLACK {
+            continue;
+        }
+        let (mut start, mut end) = (0.0_f32, 1.0_f32);
+        for ((a, z), (low, high)) in first
+            .into_iter()
+            .zip(last)
+            .zip(b.min.into_iter().zip(b.max))
+        {
+            let delta = z - a;
+            if delta.abs() < f32::MIN_POSITIVE {
+                if a < low - SLACK || a > high + SLACK {
+                    end = -1.0;
+                    break;
+                }
+            } else {
+                let from = (low - SLACK - a) / delta;
+                let to = (high + SLACK - a) / delta;
+                start = start.max(from.min(to));
+                end = end.min(from.max(to));
+            }
+        }
+        if start <= end {
+            spans.push((start, end));
+        }
+    }
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let point = |t: f32| {
+        let mix = |a: f32, b: f32| (b - a).mul_add(t, a);
+        [
+            mix(first[0], last[0]),
+            mix(first[1], last[1]),
+            mix(first[2], last[2]),
+        ]
+    };
+    let mut covered = 0.0_f32;
+    for &(start, end) in spans.iter() {
+        if start > covered {
+            return Some(point(f32::midpoint(covered, start)));
+        }
+        covered = covered.max(end);
+    }
+    (covered < 1.0).then(|| point(f32::midpoint(covered, 1.0)))
 }
 
 /// True when a point lies inside any architecture box.

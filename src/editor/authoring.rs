@@ -671,6 +671,18 @@ impl Draft {
         } else if self.tool == Tool::EmptyWindow {
             generators::check_empty_window(level, self.owner, self.index)?;
         }
+        if matches!(
+            self.tool,
+            Tool::Wall
+                | Tool::Room
+                | Tool::Ceiling
+                | Tool::LocalFloor
+                | Tool::Shaft
+                | Tool::Glazing
+                | Tool::Recess
+        ) {
+            super::document::wall_edit::validate_opening_edits(doc.level(), level)?;
+        }
         Ok(())
     }
 

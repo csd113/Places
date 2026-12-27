@@ -103,7 +103,7 @@ fn trim(revisions: &mut VecDeque<Revision>) {
 
 /// Conservative owned JSON heap estimate, including strings, array capacity and
 /// map-node overhead. Serialized text length alone misses heavily fragmented JSON.
-pub(super) fn value_heap_charge(value: &Value) -> usize {
+pub(in crate::editor) fn value_heap_charge(value: &Value) -> usize {
     match value {
         Value::String(text) => text.capacity(),
         Value::Array(values) => values

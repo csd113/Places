@@ -1041,24 +1041,7 @@ impl FixtureModelAdmissions {
             if !builder.has_room_for(&asset.model) {
                 continue;
             }
-            // Ceiling families keep the established quarter-turn interpretation;
-            // wall fixtures use their exact authored yaw, with local +Z in front.
-            let rotation = if fixture.mount == crate::engine::level::LightMount::Wall {
-                fixture.rotation_degrees
-            } else if crate::engine::lighting::fixture_is_turned(fixture.rotation_degrees) {
-                -90.0
-            } else {
-                0.0
-            };
-            let transform = glam::Mat4::from_rotation_translation(
-                glam::Quat::from_rotation_y(rotation.to_radians()),
-                glam::Vec3::new(
-                    fixture.x,
-                    placement.fixture_y_for(fixture)
-                        + crate::engine::lighting::fixture_profile(&fixture.fixture).model_offset_y,
-                    fixture.z,
-                ),
-            );
+            let transform = placement.fixture_model_matrix(fixture);
             let Some((min, max)) = asset.model.bounds() else {
                 continue;
             };

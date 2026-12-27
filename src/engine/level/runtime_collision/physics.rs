@@ -3,6 +3,7 @@
 use glam::Vec3;
 use std::collections::BTreeMap;
 
+use super::super::FloorRect as Rect;
 use super::{CeilingProfileDef, WalkableCeiling, WalkableFloor, WallAxis};
 
 /// One convex, vertical prism. Its upper or lower surface may be sloped.
@@ -64,10 +65,11 @@ fn add_step_face(
     ]);
 }
 
-/// Only shared, opposite-facing patch edges make internal step sides. Room
-/// exteriors and overlapping storeys never fabricate a thick wall below a floor.
-fn close_steps(patches: &[PhysicalPatch], output: &mut Vec<[Vec3; 4]>) {
-    let mut groups: BTreeMap<(u8, u32), Vec<Edge>> = BTreeMap::new();
+/// Opposite edges may belong to different rooms on the same storey.
+/// Keep overlays out of the set and never bridge floors at different Y.
+type StepEdges = BTreeMap<(u32, u8, u32), Vec<Edge>>;
+
+fn collect_steps(patches: &[PhysicalPatch], groups: &mut StepEdges) {
     for patch in patches {
         let [a, b, c, d] = patch.corners;
         for (axis, line, edge) in [
@@ -117,12 +119,19 @@ fn close_steps(patches: &[PhysicalPatch], output: &mut Vec<[Vec3; 4]>) {
             ),
         ] {
             groups
-                .entry((axis, coordinate_key(line)))
+                .entry((
+                    coordinate_key(patch.room_floor_y),
+                    axis,
+                    coordinate_key(line),
+                ))
                 .or_default()
                 .push(edge);
         }
     }
-    for ((axis_tag, line_key), edges) in groups {
+}
+
+fn close_steps(groups: StepEdges, output: &mut Vec<[Vec3; 4]>) {
+    for ((_, axis_tag, line_key), edges) in groups {
         let axis = if axis_tag == 0 {
             WallAxis::X
         } else {
@@ -169,67 +178,7 @@ fn close_steps(patches: &[PhysicalPatch], output: &mut Vec<[Vec3; 4]>) {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Rect {
-    x0: f32,
-    x1: f32,
-    z0: f32,
-    z1: f32,
-}
-
 impl Rect {
-    const fn new(bounds: (f32, f32, f32, f32)) -> Self {
-        Self {
-            x0: bounds.0,
-            x1: bounds.1,
-            z0: bounds.2,
-            z1: bounds.3,
-        }
-    }
-
-    fn intersection(self, other: Self) -> Option<Self> {
-        let clipped = Self {
-            x0: self.x0.max(other.x0),
-            x1: self.x1.min(other.x1),
-            z0: self.z0.max(other.z0),
-            z1: self.z1.min(other.z1),
-        };
-        (clipped.x1 > clipped.x0 && clipped.z1 > clipped.z0).then_some(clipped)
-    }
-
-    fn subtract(self, cut: Self, output: &mut Vec<Self>) {
-        let Some(overlap) = self.intersection(cut) else {
-            output.push(self);
-            return;
-        };
-        for candidate in [
-            Self {
-                x1: overlap.x0,
-                ..self
-            },
-            Self {
-                x0: overlap.x1,
-                ..self
-            },
-            Self {
-                x0: overlap.x0,
-                x1: overlap.x1,
-                z1: overlap.z0,
-                ..self
-            },
-            Self {
-                x0: overlap.x0,
-                x1: overlap.x1,
-                z0: overlap.z1,
-                ..self
-            },
-        ] {
-            if candidate.x1 > candidate.x0 && candidate.z1 > candidate.z0 {
-                output.push(candidate);
-            }
-        }
-    }
-
     fn corners(self, height: impl Fn(f32, f32) -> f32) -> [Vec3; 4] {
         [
             Vec3::new(self.x0, height(self.x0, self.z0), self.z0),
@@ -240,31 +189,39 @@ impl Rect {
     }
 }
 
-/// Cut only at authored physical boundaries.
-fn consume_patch(
-    remaining: &mut Vec<Rect>,
-    bounds: Rect,
-    height: impl Fn(f32, f32) -> f32,
-    backing: f32,
-    belt: Option<usize>,
-    output: &mut Vec<PhysicalPatch>,
-) {
+/// Remove a whole footprint from the carrier once. A nosing inside the
+/// flight must not split the adjacent floor all the way to the room edge.
+fn consume_patch(remaining: &mut Vec<Rect>, bounds: Rect, mut visit: impl FnMut(Rect)) {
     let mut next = Vec::with_capacity(remaining.len());
     for old in remaining.drain(..) {
         if let Some(visible) = old.intersection(bounds) {
-            let corners = visible.corners(&height);
-            let bottom = corners.iter().fold(backing, |low, point| low.min(point.y));
-            output.push(PhysicalPatch {
-                corners,
-                backing: bottom - super::MIN_STRUCTURE_M,
-                ceiling: false,
-                room_floor_y: backing,
-                belt,
-            });
+            visit(visible);
         }
         old.subtract(bounds, &mut next);
     }
     *remaining = next;
+}
+
+impl PhysicalPatch {
+    fn floor(area: Rect, floor: f32, height: f32) -> Self {
+        Self {
+            corners: area.corners(|_, _| height),
+            backing: floor.min(height) - super::MIN_STRUCTURE_M,
+            ceiling: false,
+            room_floor_y: floor,
+            belt: None,
+        }
+    }
+
+    fn ramp(area: Rect, prism: Rect, ramp: &super::WalkableRamp) -> Self {
+        Self {
+            corners: area.corners(|x, z| ramp.height_at(x, z)),
+            backing: ramp.backing(prism) - super::MIN_STRUCTURE_M,
+            ceiling: false,
+            room_floor_y: ramp.floor_y,
+            belt: ramp.belt,
+        }
+    }
 }
 
 impl WalkableFloor {
@@ -283,6 +240,7 @@ impl WalkableFloor {
     ) -> (Vec<PhysicalPatch>, Vec<[Vec3; 4]>) {
         let mut output = Vec::new();
         let mut barriers = Vec::new();
+        let mut steps = StepEdges::new();
         let mut prior_rooms: Vec<(Rect, f32)> = Vec::new();
         for room in &self.rooms {
             let patch_start = output.len();
@@ -303,69 +261,66 @@ impl WalkableFloor {
             prior_rooms.push((bounds, room.floor_y));
             // This is the same precedence as room_height_at: ramps, stairs,
             // then regions, with the latest authored entry in each class winning.
-            for ramp in room.ramps.iter().rev().filter(|ramp| !ramp.overlay) {
-                consume_patch(
-                    &mut remaining,
-                    Rect::new(ramp.surface.bounds()),
-                    |x, z| ramp.height_at(x, z),
-                    room.floor_y,
-                    ramp.belt,
-                    &mut output,
-                );
+            for (index, ramp) in room
+                .ramps
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, ramp)| !ramp.overlay)
+            {
+                let footprint = Rect::new(ramp.surface.bounds());
+                footprint.visible_prisms(room.later_ramps(index), |strip| {
+                    if let Some(prism) = strip.intersection(bounds) {
+                        consume_patch(&mut remaining, prism, |area| {
+                            output.push(PhysicalPatch::ramp(area, prism, ramp));
+                        });
+                    }
+                });
             }
             for stair in room.stairs.iter().rev() {
-                let (x0, x1, z0, z1) = stair.surface.bounds();
-                for tread in 0..stair.surface.step_count() {
-                    let (start, end) = stair.surface.tread_span(tread);
-                    let tread_bounds = match stair.surface.axis() {
-                        WallAxis::X => (start, end, z0, z1),
-                        WallAxis::Z => (x0, x1, start, end),
-                    };
-                    consume_patch(
-                        &mut remaining,
-                        Rect::new(tread_bounds),
-                        |_, _| stair.tread_height(tread),
-                        room.floor_y,
-                        None,
-                        &mut output,
-                    );
-                }
+                let surface = stair.surface;
+                let axis = surface.axis();
+                consume_patch(&mut remaining, Rect::new(surface.bounds()), |visible| {
+                    let (run, (lo, hi)) = visible.spans(axis);
+                    for tread in surface.treads_in(run) {
+                        let (start, end) = surface.tread_span(tread);
+                        let patch = match axis {
+                            WallAxis::X => (start, end, lo, hi),
+                            WallAxis::Z => (lo, hi, start, end),
+                        };
+                        if let Some(area) = visible.intersection(Rect::new(patch)) {
+                            output.push(PhysicalPatch::floor(
+                                area,
+                                room.floor_y,
+                                stair.tread_height(tread),
+                            ));
+                        }
+                    }
+                });
             }
             for region in room.regions.iter().rev() {
                 consume_patch(
                     &mut remaining,
                     Rect::new((region.x0, region.x1, region.z0, region.z1)),
-                    |_, _| region.y,
-                    room.floor_y,
-                    None,
-                    &mut output,
+                    |area| output.push(PhysicalPatch::floor(area, room.floor_y, region.y)),
                 );
             }
-            consume_patch(
-                &mut remaining,
-                bounds,
-                |_, _| room.floor_y,
-                room.floor_y,
-                None,
-                &mut output,
+            output.extend(
+                remaining
+                    .into_iter()
+                    .map(|area| PhysicalPatch::floor(area, room.floor_y, room.floor_y)),
             );
             if barriers_needed && let Some(room_patches) = output.get(patch_start..) {
-                close_steps(room_patches, &mut barriers);
+                collect_steps(room_patches, &mut steps);
             }
             // Freestanding belts sit above the architectural floor. Their
             // slabs don't consume it or produce a floor-region step face.
             for ramp in room.ramps.iter().filter(|ramp| ramp.overlay) {
                 let overlay = Rect::new(ramp.surface.bounds());
-                consume_patch(
-                    &mut vec![overlay],
-                    overlay,
-                    |x, z| ramp.height_at(x, z),
-                    ramp.floor_y,
-                    ramp.belt,
-                    &mut output,
-                );
+                output.push(PhysicalPatch::ramp(overlay, overlay, ramp));
             }
         }
+        close_steps(steps, &mut barriers);
         (output, barriers)
     }
 }

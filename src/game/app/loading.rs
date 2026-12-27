@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 
+use super::elevator_cargo::VisitOwners;
 use crate::engine::loader::{LevelEntry, LevelManager, LevelSourceType, LoadedLevel};
 use crate::engine::package::collision::CompiledCollision;
 use crate::engine::package::world::PackageRevision;
@@ -200,6 +201,7 @@ pub struct Request {
 #[derive(Clone)]
 pub struct PreparedLease {
     records: Arc<PreparedRecords>,
+    visit_bytes: usize,
     transport: Option<std::sync::Weak<crate::engine::lighting::transport::TransportScene>>,
 }
 
@@ -215,7 +217,9 @@ impl PreparedLease {
     /// CPU bytes retained by the active prepared records, including lazy diagnostics.
     #[must_use]
     pub fn retained_bytes(&self) -> usize {
-        self.records.retained_bytes()
+        self.records
+            .retained_bytes()
+            .saturating_add(self.visit_bytes)
     }
 
     pub fn image_breakdown(&self, loaded: &LoadedLevel) -> serde_json::Value {
@@ -248,7 +252,7 @@ impl PreparedLease {
     }
 
     pub fn memory_breakdown(&self) -> serde_json::Value {
-        serde_json::json!({"build":self.records.build.memory_breakdown(),"collision_record_bytes":self.records.collision.retained_heap_bytes(),"navigation_bytes":self.records.navigation.retained_heap_bytes()})
+        serde_json::json!({"build":self.records.build.memory_breakdown(),"visit_metadata_bytes":self.visit_bytes,"light_owner_bytes":self.records.owners.light_bytes(),"actor_owner_bytes":self.records.owners.actor_bytes(),"collision_record_bytes":self.records.collision.retained_heap_bytes(),"navigation_bytes":self.records.navigation.retained_heap_bytes()})
     }
 }
 
@@ -576,6 +580,7 @@ impl PackageKey {
 
 /// One decoded world retained by the worker cache.
 struct PreparedRecords {
+    owners: VisitOwners,
     build: Arc<LevelBuild>,
     collision: CompiledCollision,
     /// Validated immutable navigation and region statistics, shared by installs.
@@ -586,6 +591,7 @@ impl PreparedRecords {
     fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             .saturating_add(std::mem::size_of::<usize>().saturating_mul(2))
+            .saturating_add(self.owners.retained_bytes())
             .saturating_add(self.build.retained_bytes())
             .saturating_add(self.collision.retained_heap_bytes())
             .saturating_add(self.navigation.retained_heap_bytes())
@@ -775,7 +781,7 @@ fn prepare_world(
     let mut planned: Option<(PackageKey, Option<Arc<PreparedRecords>>)> = None;
     // The world records, already read while the level's own assets resolved.
     let mut prefetched_world: Option<crate::engine::package::world::LoadedWorld> = None;
-    let prepare_physical = matches!(&request.source, Source::Entry(_, _));
+    let fresh_entry = matches!(&request.source, Source::Entry(_, _));
     let mut installation = None;
     let mut loaded = match request.source {
         Source::Entry(mut entry, identity) => {
@@ -881,9 +887,11 @@ fn prepare_world(
             "[loading] compiled-cache miss level={}",
             loaded.level.id,
         ));
-        let world = match prefetched_world {
-            Some(world) => world,
-            None => load_entry_world(&loaded.entry, &key, assets)?,
+        // A retained definition can already be missing passengers. On a
+        // miss, capture the owners from the same checked input as the world.
+        let (world, owners) = match prefetched_world {
+            Some(world) => (world, VisitOwners::capture(&loaded.level, &loaded.catalog)?),
+            None => load_entry_world(&loaded.entry, &key, assets, &loaded.catalog)?,
         };
         let build = Arc::new(LevelBuild {
             mesh: Arc::new(world.mesh),
@@ -892,6 +900,7 @@ fn prepare_world(
             timings: crate::engine::render::BuildTimings::default(),
         });
         let records = Arc::new(PreparedRecords {
+            owners,
             build,
             collision: world.collision,
             navigation: crate::engine::nav::NavMesh::from_record(world.navigation)
@@ -910,8 +919,20 @@ fn prepare_world(
     // A malformed navigation record fails the load: there is no runtime
     // bake or repair path, and a world without navigation would silently
     // disable every AI behavior.
-    let cargo = request.cargo.apply(&mut loaded.level, &loaded.catalog)?;
-    crate::engine::loader::validate_level(&loaded.level)?;
+    let cargo = if fresh_entry {
+        request.cargo.apply(&mut loaded.level, &loaded.catalog)?
+    } else {
+        request.cargo.refresh(&mut loaded.level, &loaded.catalog)?
+    };
+    crate::engine::loader::validate_installed_level(&loaded.level, &records.collision)?;
+    let build = records
+        .owners
+        .visit_build(&loaded.level, &loaded.catalog, &records.build)?;
+    let visit_bytes = if Arc::ptr_eq(&build, &records.build) {
+        0
+    } else {
+        build.metadata_bytes()
+    };
     let navigation = records.navigation.clone();
     let collision = CollisionWorld::from_compiled_playable(
         &loaded.level,
@@ -921,9 +942,8 @@ fn prepare_world(
     .with_ground_materials(&loaded.level, &loaded.materials);
     collision.world.validate_guest_capability()?;
     let mut physical_timer = crate::engine::perf::loading::StageTimer::new("prepare");
-    let physical = if prepare_physical {
-        let mut items =
-            super::item_runtime::PreparedItems::prepare(&loaded, &collision.walls, assets)?;
+    let physical = if fresh_entry {
+        let mut items = super::item_runtime::PreparedItems::prepare(&loaded, &collision, assets)?;
         cargo.restore_npc_residents(
             &loaded.level.id,
             key.revision.manifest_sha256(),
@@ -968,7 +988,11 @@ fn prepare_world(
         return Ok(None);
     }
     let mut timer = crate::engine::perf::loading::StageTimer::new("prepare");
-    let geometry = crate::engine::render::PreparedGeometry::new(&loaded, &records.build, false)?;
+    let geometry = crate::engine::render::PreparedGeometry::from_compiled(
+        &loaded,
+        &build,
+        &records.collision.water,
+    )?;
     let transport = Some(Arc::clone(&geometry.transport));
     timer.step("world-pack-occlusion");
     let caustics = crate::engine::render::PreparedCaustics::prepare(&loaded.level);
@@ -995,13 +1019,14 @@ fn prepare_world(
         loaded,
         canonical,
         revision: key.revision,
-        build: Arc::clone(&records.build),
+        build,
         collision,
         physical,
         characters,
         assets: assets.clone(),
         lease: PreparedLease {
             records,
+            visit_bytes,
             transport: transport_probe,
         },
     }))
@@ -1172,11 +1197,13 @@ fn load_entry_world(
     entry: &LevelEntry,
     key: &PackageKey,
     assets: &mut PropAssets,
-) -> Result<crate::engine::package::world::LoadedWorld, String> {
+    catalog: &crate::engine::loader::PropCatalog,
+) -> Result<(crate::engine::package::world::LoadedWorld, VisitOwners), String> {
     match entry.source_type {
         LevelSourceType::Bundled | LevelSourceType::Installed => {
             let inputs = key.revision.open_for_play(&entry.path, &entry.id)?;
-            inputs.load_world(&entry.path, assets)
+            let owners = VisitOwners::capture(&inputs.opened().level, catalog)?;
+            Ok((inputs.load_world(&entry.path, assets)?, owners))
         }
     }
 }

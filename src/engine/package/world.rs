@@ -313,6 +313,31 @@ pub(crate) fn validate_semantics_for_project(
     validate_member_semantics(manifest, level)
 }
 
+fn validate_stored_receivers(level: &LevelDef) -> Result<(), String> {
+    // One producer prepared the entire member. Try the effective angles
+    // first. Only a member that passes as a whole at the historical angles
+    // can use that compatibility path. Neither check mutates the record.
+    let surfaces = crate::engine::level::LevelSurfaces::new(level);
+    let gridded = level
+        .decals
+        .iter()
+        .enumerate()
+        .filter(|(_, decal)| decal.follows_ceiling_grid());
+    if let Err(error) = gridded
+        .clone()
+        .try_for_each(|(index, decal)| surfaces.check_decal_receiver(index, decal))
+    {
+        for (index, decal) in gridded {
+            let mut legacy = decal.clone();
+            legacy.align = crate::engine::level::DecalAlign::None;
+            if surfaces.check_decal_receiver(index, &legacy).is_err() {
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Compiler reuse also checks a detached member before its siblings are
 /// assembled. Only the enclosing project can admit transition destinations.
 pub(crate) fn validate_member_semantics(
@@ -338,6 +363,7 @@ pub(crate) fn validate_member_semantics(
         return Err("Level transitions require the complete project package and project-transitions-v1 capability; use Export project or Build+Play".into());
     }
     crate::engine::loader::validate_level(level)?;
+    validate_stored_receivers(level)?;
     zombie_horde::validate_playable(level)?;
     zombie_horde::validate_zombie_dependencies(level, &manifest.dependencies)
         .map_err(|error| format!("{error}; rebuild this package"))?;

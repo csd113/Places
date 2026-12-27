@@ -195,6 +195,11 @@ impl FrameLoop<'_> {
         &self,
         prepared: &mut loading::PreparedWorld,
     ) -> Result<(Option<Box<crate::game::Game>>, Option<Snapshot>), String> {
+        // A settings rebuild keeps the running Game and its passengers.
+        // It must not test an unrelated arrival at the authored spawn.
+        if matches!(self.load_intent, Some(LoadIntent::Graphics)) {
+            return Ok((None, None));
+        }
         if self.elevator_arrival.is_some()
             || self.linked_arrival.is_some()
             || prepared.cargo.has_host(&prepared.loaded.level.id)
@@ -216,7 +221,7 @@ impl FrameLoop<'_> {
         let snapshot = &resume.snapshot;
         let collision = std::mem::take(&mut prepared.collision);
         let mut candidate = crate::game::Game::new(
-            crate::game::spawn_position(&prepared.loaded.level),
+            crate::game::installed_spawn(&prepared.loaded.level, &collision.floor),
             prepared.loaded.level.spawn.yaw_degrees.to_radians(),
             collision,
         );

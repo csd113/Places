@@ -1,7 +1,8 @@
 //! Authored geometry and generated surface admission.
 
 use crate::engine::level::{
-    LevelDef, LevelSurfaces, MAX_LEVEL_FLOOR_AREA_M2, MAX_LEVEL_VERTICES, WALL_SLICE_EPS, WallAxis,
+    LevelDef, LevelSurfaces, MAX_LEVEL_FLOOR_AREA_M2, MAX_LEVEL_VERTICES, STAIR_CONTACT_EPS_M,
+    WALL_SLICE_EPS, WallAxis,
 };
 
 /// Per-room dimensions, floor elevation and ceiling profile.
@@ -513,7 +514,7 @@ pub(super) fn validate_architecture(level: &LevelDef) -> Result<(), String> {
     validate_guardrails(level)?;
     validate_thresholds(level)?;
     validate_baseboards(level)?;
-    crate::map_compiler::trim::validate_attachments(level)?;
+    crate::engine::level::trim::validate_attachments(level)?;
     validate_architecture_overlaps(level)
 }
 
@@ -588,7 +589,7 @@ fn validate_ramps(level: &LevelDef) -> Result<(), String> {
                 "Ramp {i} materials must be non-empty ids when specified"
             ));
         }
-        if !rect_overlaps_room(level, ramp.bounds()) {
+        if LevelSurfaces::new(level).ramp_room(ramp).is_none() {
             return Err(format!("Ramp {i} lies outside every room section"));
         }
         // The high end of the ramp must fit below the ceiling in each room the
@@ -688,17 +689,19 @@ fn validate_stairs(level: &LevelDef) -> Result<(), String> {
                 "Staircase {i} materials must be non-empty ids when specified"
             ));
         }
-        if !rect_overlaps_room(level, stair.bounds()) {
+        if LevelSurfaces::new(level).stair_room(stair).is_none() {
             return Err(format!("Staircase {i} lies outside every room section"));
         }
         // Every room the flight crosses must share one floor plane: the mesh is
-        // generated once from the room under the flight's centre, while the
+        // generated once from the supporting room, while the
         // walkable surface resolves each room's own floor.
         let mut stair_floor: Option<f32> = None;
         for (room_index, room) in level.room_iter().enumerate() {
             let (sx0, sx1, sz0, sz1) = stair.bounds();
             let (rx0, rx1, rz0, rz1) = room.bounds();
-            if sx1.min(rx1) - sx0.max(rx0) <= 1.0e-4 || sz1.min(rz1) - sz0.max(rz0) <= 1.0e-4 {
+            if sx1.min(rx1) - sx0.max(rx0) <= STAIR_CONTACT_EPS_M
+                || sz1.min(rz1) - sz0.max(rz0) <= STAIR_CONTACT_EPS_M
+            {
                 continue;
             }
             let top = room.floor_y + stair.top_offset();
@@ -1472,48 +1475,15 @@ pub(super) fn validate_decals(level: &LevelDef) -> Result<(), String> {
     Ok(())
 }
 
-/// Decals on horizontal surfaces are snapped to the real surface height, so
-/// they follow an elevated room or a recessed region.
-///
-/// A gable ceiling is a sloped surface and cannot carry a single planar decal,
-/// and a decal whose footprint straddles a height change (a recess edge, a room
-/// boundary at a different elevation) cannot be projected onto one plane
-/// either: both are rejected clearly instead of being drawn at a nonsense
-/// height.
+/// Ordinary receivers are final here. A gridded ceiling decal still needs
+/// material resolution to determine its actual centre and orientation. Its
+/// fit is checked after snapping in Test and compiler admission. A gable
+/// cannot snap at all, so keep that source error at its existing position.
 pub(super) fn validate_decal_surfaces(level: &LevelDef) -> Result<(), String> {
-    let surfaces = crate::engine::level::LevelSurfaces::new(level);
-    for (i, decal) in level.decals.iter().enumerate() {
-        if decal.surface.is_ceiling() && !surfaces.ceiling_is_flat_at(decal.x, decal.z) {
-            return Err(format!(
-                "Ceiling decal {i} targets a gable ceiling; sloped ceiling decals are not supported"
-            ));
-        }
-        if !decal.surface.is_horizontal() {
-            continue;
-        }
-        let Some(corners) = crate::engine::render::decal_quad_points(decal) else {
-            continue;
-        };
-        let heights = corners.map(|point| match decal.surface {
-            crate::engine::level::DecalSurface::Floor => {
-                surfaces.floor_y_at(point[0], point[2]).unwrap_or(point[1])
-            }
-            crate::engine::level::DecalSurface::Ceiling
-            | crate::engine::level::DecalSurface::WallNorth
-            | crate::engine::level::DecalSurface::WallSouth
-            | crate::engine::level::DecalSurface::WallWest
-            | crate::engine::level::DecalSurface::WallEast => {
-                surfaces.ceiling_y_at(point[0], point[2])
-            }
-        });
-        let (low, high) = heights.iter().fold((f32::MAX, f32::MIN), |(low, high), y| {
-            (low.min(*y), high.max(*y))
-        });
-        if high - low > 0.05 {
-            return Err(format!(
-                "Decal {i} spans a floor or ceiling height change ({low:.2} m to {high:.2} m); \
-                 place it entirely on one surface"
-            ));
+    let surfaces = LevelSurfaces::new(level);
+    for (index, decal) in level.decals.iter().enumerate() {
+        if !decal.follows_ceiling_grid() || !surfaces.ceiling_is_flat_at(decal.x, decal.z) {
+            surfaces.check_decal_receiver(index, decal)?;
         }
     }
     Ok(())

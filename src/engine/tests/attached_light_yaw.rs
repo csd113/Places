@@ -90,3 +90,40 @@ fn attached_light_composes_extreme_yaw_and_keeps_invalid_local_fallback() -> Res
     }
     Ok(())
 }
+
+#[test]
+fn fixture_markers_follow_the_mount_and_model_pivot() -> Result<(), String> {
+    use glam::Vec3;
+    let mut level = yaw_test_level()?;
+    let mut upstairs = level.rooms.first().ok_or("missing room")?.clone();
+    upstairs.floor_y = 4.0;
+    level.rooms.push(upstairs);
+    let placement = FixturePlacement::new(&level);
+    let fixture = level.ceiling_lights.first_mut().ok_or("missing light")?;
+    fixture.fixture = "laboratory:cassette".into();
+    for (yaw, marker) in [
+        (0.0, Vec3::new(2.0, 2.919, 1.0)),
+        (90.0, Vec3::new(1.0, 2.919, 2.0)),
+    ] {
+        fixture.rotation_degrees = yaw;
+        let matrix = placement.fixture_model_matrix(fixture);
+        assert!(matrix.transform_point3(Vec3::X).abs_diff_eq(marker, 1.0e-5));
+    }
+
+    fixture.y = Some(5.75);
+    fixture.mount = crate::engine::level::LightMount::Wall;
+    fixture.fixture = "maintenance:warm_bulkhead".into();
+    let matrix = placement.fixture_model_matrix(fixture);
+    assert!(
+        matrix
+            .transform_point3(Vec3::Z)
+            .abs_diff_eq(Vec3::new(2.0, 5.75, 1.0), 1.0e-5)
+    );
+    fixture.rotation_degrees = 30.0;
+    let wall = placement.fixture_model_matrix(fixture);
+    assert!(
+        wall.transform_point3(Vec3::X)
+            .abs_diff_eq(Vec3::new(1.866_025_4, 5.75, 0.5), 1.0e-5)
+    );
+    Ok(())
+}

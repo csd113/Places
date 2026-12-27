@@ -337,6 +337,26 @@ impl FixturePlacement {
         ) - FIXTURE_DROP_M
     }
 
+    /// Local housing to world space. Ceiling models keep their quarter turn,
+    /// while a wall model faces local +Z before its exact authored yaw.
+    pub(crate) fn fixture_model_matrix(&self, fixture: &LightFixtureDef) -> glam::Mat4 {
+        let rotation = if fixture.mount == LightMount::Wall {
+            fixture.rotation_degrees
+        } else if super::fixture_is_turned(fixture.rotation_degrees) {
+            -90.0
+        } else {
+            0.0
+        };
+        glam::Mat4::from_rotation_translation(
+            glam::Quat::from_rotation_y(rotation.to_radians()),
+            glam::Vec3::new(
+                fixture.x,
+                self.fixture_y_for(fixture) + fixture_profile(&fixture.fixture).model_offset_y,
+                fixture.z,
+            ),
+        )
+    }
+
     /// Explicit world heights take precedence over automatic mounting.
     #[must_use]
     pub fn fixture_y_for(&self, light: &LightFixtureDef) -> f32 {

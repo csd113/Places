@@ -1,6 +1,4 @@
-//! One CPU-only junction regression protects the new contact subtraction before
-//! atlas creation: a straight face meeting a polygonal circle and coplanar trim
-//! cap ownership. No rendering, solve, files or assets are involved.
+//! CPU checks for contact clipping, ordered trim ownership and exposed patches.
 use super::{Contacts, area};
 use crate::engine::{
     level::{LevelDef, LevelSurfaces},
@@ -33,7 +31,7 @@ fn circular_junction_cuts_buried_faces_and_trim_caps_have_one_owner() -> Result<
     })).map_err(|error|error.to_string())?;
     crate::engine::loader::validate_level(&level)?;
     let surfaces = LevelSurfaces::new(&level);
-    let contacts = Contacts::new(&level, &surfaces);
+    let contacts = Contacts::new(&level, &surfaces, &[]);
     let pieces = contacts.clip(
         polygon([
             [0.0_f32, 0.0_f32, 2.1_f32],
@@ -43,7 +41,7 @@ fn circular_junction_cuts_buried_faces_and_trim_caps_have_one_owner() -> Result<
         ]),
         Vec3::Z,
         None,
-        false,
+        super::PatchKind::Wall,
     );
     let visible_area: f32 = pieces.iter().map(|piece| area(piece)).sum();
     assert!(
@@ -66,7 +64,7 @@ fn circular_junction_cuts_buried_faces_and_trim_caps_have_one_owner() -> Result<
         ]),
         Vec3::Y,
         Some(0),
-        false,
+        super::PatchKind::Wall,
     );
     let second = contacts.clip(
         polygon([
@@ -77,7 +75,7 @@ fn circular_junction_cuts_buried_faces_and_trim_caps_have_one_owner() -> Result<
         ]),
         Vec3::Y,
         Some(1),
-        false,
+        super::PatchKind::Wall,
     );
     let union_area: f32 = first
         .iter()
@@ -112,7 +110,7 @@ fn duplicate_front_area(contacts: &Contacts, owner: usize) -> f32 {
             ]),
             Vec3::Z,
             Some(owner),
-            false,
+            super::PatchKind::Wall,
         )
         .iter()
         .map(|piece| area(piece))
@@ -126,7 +124,7 @@ fn bare_floor_excludes_hidden_receivers(level: &LevelDef) {
     for wall in &mut bare.walls {
         wall.trim = None;
     }
-    let bare_contacts = Contacts::new(&bare, &LevelSurfaces::new(&bare));
+    let bare_contacts = Contacts::new(&bare, &LevelSurfaces::new(&bare), &[]);
     let floor = bare_contacts.clip(
         polygon([
             [0.0, 0.0, 3.0],
@@ -136,7 +134,7 @@ fn bare_floor_excludes_hidden_receivers(level: &LevelDef) {
         ]),
         Vec3::Y,
         None,
-        true,
+        super::PatchKind::Floor,
     );
     let exposed_area: f32 = floor.iter().map(|piece| area(piece)).sum();
     assert!(
@@ -179,4 +177,99 @@ fn roundoff_fragment_is_removed(contacts: &Contacts) -> bool {
         super::clip_quad(contacts, &mut vertices, 0, super::PatchKind::Wall, None);
         vertices.is_empty()
     })
+}
+
+#[test]
+fn arch_facets_do_not_subdivide_the_room_ceiling_beyond_the_wall() -> Result<(), String> {
+    let mut level = LevelDef::from_json(
+        r#"{
+        "schema":"places-level","format_version":1,"id":"arched","name":"Arched",
+        "spawn":{"x":1,"z":1},"rooms":[{"width":8,"depth":8,"height":3}],
+        "walls":[{"x":1,"z":3,"width":6,"depth":0.25,"openings":[
+            {"shape":"arch","offset":0.75,"width":1.6,"height":2.2},
+            {"shape":"arch","offset":3.75,"width":1.6,"height":2.2}
+        ]}]
+    }"#,
+    )
+    .map_err(|error| error.to_string())?;
+    for _ in 0_u8..2 {
+        crate::engine::loader::validate_level(&level)?;
+        let contacts = Contacts::new(&level, &LevelSurfaces::new(&level), &[]);
+        let pieces = contacts.clip(
+            polygon([
+                [0.0, 3.0, 0.0],
+                [8.0, 3.0, 0.0],
+                [8.0, 3.0, 8.0],
+                [0.0, 3.0, 8.0],
+            ]),
+            Vec3::NEG_Y,
+            None,
+            super::PatchKind::Ceiling,
+        );
+        let visible: f32 = pieces.iter().map(|piece| area(piece)).sum();
+        assert!(
+            (visible - 62.5).abs() < 0.0001,
+            "only the 6 by 0.25 m footprint meets the ceiling, got {visible}"
+        );
+        assert!(
+            pieces.len() <= 4,
+            "one continuous lintel needs at most four outside strips, got {}",
+            pieces.len()
+        );
+        let wall = level.walls.first_mut().ok_or("missing fixture wall")?;
+        std::mem::swap(&mut wall.x, &mut wall.z);
+        std::mem::swap(&mut wall.width, &mut wall.depth);
+    }
+    Ok(())
+}
+
+#[test]
+fn rounded_chord_corners_preserve_coverage_and_winding() {
+    // A chord cut twice. The middle corner rounds just inside the segment
+    // between its neighbours. A fan from either endpoint folds over itself.
+    let mut corners = [
+        [11.8, 5.297_668_5],
+        [10.686_119, 4.702_285_3],
+        [10.5, 4.602_802_3],
+        [10.5, 4.987_053_4],
+        [11.8, 5.412_587],
+    ]
+    .map(|[x, z]| Vertex {
+        pos: [x, 0.0, z],
+        uv: [z, -x],
+        ..Vertex::UNLIT
+    });
+    let edge = |a: &Vertex, b: &Vertex| {
+        f64::from(a.pos[2]).mul_add(
+            f64::from(b.pos[0]),
+            -f64::from(a.pos[0]) * f64::from(b.pos[2]),
+        )
+    };
+    for normal in [Vec3::Y, Vec3::NEG_Y] {
+        let expected: f64 = corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .map(|(a, b)| edge(a, b))
+            .sum();
+        for _ in 0..corners.len() {
+            let mut piece = super::clean_polygon(corners.to_vec());
+            let mut vertices = Vec::new();
+            super::emit_clipped_piece(&mut vertices, &mut piece, normal);
+            assert_eq!(vertices.len(), 18);
+            assert!(corners.iter().all(|v| vertices.contains(v)));
+            assert!(vertices.iter().all(|v| corners.contains(v)));
+            let mut total = 0.0_f64;
+            for [a, b, c, ..] in vertices.as_chunks::<6>().0 {
+                let signed = edge(a, b) + edge(b, c) + edge(c, a);
+                assert!(
+                    signed * f64::from(normal.y) > 0.0_f64,
+                    "reversed contact triangle, doubled area {signed}"
+                );
+                total += signed;
+            }
+            assert!((total - expected).abs() < 1.0e-12_f64);
+            corners.rotate_left(1);
+        }
+        corners.reverse();
+    }
 }

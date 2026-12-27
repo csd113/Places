@@ -21,7 +21,7 @@ impl FrameLoop<'_> {
     ) -> Result<(Option<Box<crate::game::Game>>, Option<Snapshot>), String> {
         let collision = std::mem::take(&mut prepared.collision);
         let mut candidate = crate::game::Game::new(
-            crate::game::spawn_position(&prepared.loaded.level),
+            crate::game::installed_spawn(&prepared.loaded.level, &collision.floor),
             prepared.loaded.level.spawn.yaw_degrees.to_radians(),
             collision,
         );
@@ -44,8 +44,9 @@ impl FrameLoop<'_> {
                         arrival.marker, arrival.level
                     )
                 })?;
-            let y = crate::engine::level::LevelSurfaces::new(level)
-                .floor_y_at(point.x, point.z)
+            let y = candidate
+                .floor
+                .placement_height_at(point.x, point.z)
                 .ok_or_else(|| format!("No floor at arrival '{}'", arrival.marker))?;
             let pose = candidate
                 .play_pose_on_floor(

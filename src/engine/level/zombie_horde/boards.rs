@@ -195,7 +195,7 @@ pub(super) fn validate(
     let end = mounting_area.end();
     if start < 0.0
         || end > wall.length()
-        || !surfaces.wall_contains_rectangular_opening(wall, &mounting_area)
+        || !surfaces.wall_supports_board_span(wall, &mounting_area)
     {
         return Err("boards need an unclipped opening and 6 cm of wall on both sides");
     }

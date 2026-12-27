@@ -53,7 +53,11 @@ you can check one interaction all the way from the editor to the player.
 
 The [editor preview worker](../src/editor/viewport/preview.rs) prepares
 visible objects for editing or a scene for lighting preview and Test Map.
-A fixture edit can [reuse the scene](../src/editor/viewport/preview/lighting.rs).
+Drawing and picking use the same [fixture placement](../src/engine/lighting/placement.rs).
+The worker retains one scene. The [common builder](../src/engine/render/common/preview_cache.rs)
+checks which products it can carry into a changed scene.
+A fixture edit can [reuse the resident scene](../src/editor/viewport/preview/lighting.rs).
+Unloading a Test or Draft clears that permission before restoration.
 Test Map runs the unsaved map without writing a package.
 The script checker and the test use the same [snapshot routine](../src/editor/document/scripts.rs).
 Once the renderer finishes reading the snapshot, the editor hands it to the
@@ -96,15 +100,38 @@ The editor keeps [Basic room selection](EDITOR.md#basic-authoring) in the
 workspace. Its [perimeter planner](../src/editor/document/wall_edit/perimeter.rs)
 subtracts shared intervals by elevation and resolves corners against the
 proposed walls before one checked document edit. The engine and compiler
-receive ordinary wall records.
+receive ordinary wall records. [Admission](MAP_COMPILER.md#what-a-build-does)
+keeps the section order for height, finish and contact ownership. The level
+selects the roof on the wall's storey before rendering combines compatible
+exposed faces. [Contact clipping](../src/engine/render/common/contact.rs)
+keeps the original section's frame on slopes and arches and checks
+triangle winding against the source face.
+Admission accounts for wall crossings and cuts in floors and ceilings.
+The editor and geometry checker share the level's opening fit query.
+Guest staging and sound paths take absolute clearances from the same
+wall cuts, with live collision and hearing policy in the entity system.
+Arc walls supply the same chord endpoints to contacts, trim, mesh and
+collision. [Compiler checks](MAP_COMPILER.md) measure box coverage along
+those chords. Archway faces and collision share the block's absolute base.
 
-A few shared admission checks cross the usual line today: engine validation
-calls the trim check in
-[`src/map_compiler/trim.rs`](../src/map_compiler/trim.rs), and shared scripting
-and entity validation use the game's representation eligibility. Treat those as
-shared validation helpers, not permission for the engine to own application
-policy. New feature policy belongs in the subsystem that owns the feature; keep
-the editor, game and compiler integrations thin.
+[Level geometry](ENGINE.md#what-the-engine-owns) resolves the top finish
+and exposed parts of ramps and stairs. The [surface queries](../src/engine/level/surfaces.rs)
+resolve room ownership and preserve height breaks on both sides of a
+floor seam. Collision retains the supporting storey for each rim.
+The [motion validator](../src/engine/loader/validation/motion.rs) uses
+source geometry during authoring and the decoded collision record for
+an installed visit.
+[Player movement](GAME.md) uses these surfaces for tread clearance and
+walking pitch. The floor model checks flight barriers along the swept path.
+Level geometry also projects decal corners for the loader, editor and renderer. Test and
+compiler admission check receivers after the ceiling grid snap. The
+[mesh packer](../src/engine/render/common/mesh.rs) preserves triangle order
+when a world or decal draw crosses a GPU buffer boundary.
+The [level trim planner](../src/engine/level/trim.rs) checks explicit
+attachments and clips bands at openings. Compiler preparation applies the
+plan alongside catalog defaults. Shared scripting and entity validation
+still use the game's representation eligibility. Keep application policy
+with its owner and the editor, game and compiler integrations thin.
 
 ## Data that crosses the boundaries
 
@@ -122,6 +149,8 @@ A compiled ordinary map is described by
 [`Manifest`](../src/engine/package/manifest.rs). It records the package and
 project identity, release version, automatic Places target, compiler
 fingerprint, capabilities, dependencies, archive entries and a single world.
+All lighting settings use that level's neutral world. The [compiler identity](MAP_COMPILER.md#what-a-build-does)
+includes both geometry revision 17 and a hash of the preparation code.
 Engine owns the [bounded CPU readers](ENGINE.md#prepared-package-records)
 for prepared records. [Compiler validation and reuse](MAP_COMPILER.md#prepared-record-validation)
 and [Play](GAME.md#choosing-and-loading-a-place) share these checks. Only
@@ -145,7 +174,10 @@ The current format constants are:
 
 ## Runtime flow
 
-The player starts in [`game::run`](../src/game/mod.rs). Startup resolves the
+The [player executable](../src/main.rs) dispatches the developer commands
+`--check-geometry` and `--repair-geometry` before game startup. See the
+[compiler boundary](MAP_COMPILER.md#limits-and-deliberate-boundaries).
+Normal play starts in [`game::run`](../src/game/mod.rs). Startup resolves the
 asset root and user paths, loads `settings.json`, creates the window and
 renderer, then asks [`LevelManager`](../src/engine/loader/manager.rs) what maps
 are installed. The main menu is static and starts without a loaded world.
@@ -159,6 +191,12 @@ checks the [map GPU budget](ENGINE.md#runtime-systems) for the incoming and
 displayed worlds together, including during live graphics changes. The game
 stages the admitted world across frames. Installing a new level resets the
 player and entities. A graphics-only change preserves their state.
+The [loading worker](../src/game/app/loading.rs) checks the fixed prop
+owners after elevator travel. Draws and ray geometry use the same live
+controller indices while the prepared records remain unchanged. The
+worker also removes a departed character's static pose from that visit.
+Runtime character revisions belong to the [GPU character set](../src/engine/render/wgpu/character.rs)
+installed for that visit.
 
 The game owns input, menus, player movement, checkpoints, local LAN sessions and
 the application state machine. The engine owns scene validation, collision,
@@ -188,6 +226,11 @@ invalidation and probe scheduling. The [wgpu renderer](../src/engine/render/wgpu
 owns device admission, resources and pass execution. Doors and moving props
 use the same current poses for lighting and drawing. [Pool reflections](ENGINE.md#pool-reflections)
 share the planar capture with mirrors and can use live environment probes.
+Common geometry groups water by height and recovers triangle membership
+from the prepared volume definitions and indexed mesh. The GPU upload
+keeps distinct wet and dry corners even on a shared edge. The renderer
+checks individual sheet bounds when choosing a visible reflection plane.
+
 For [LAN play](GAME.md#lan-play), the game samples the host world and the
 session worker schedules framed messages on the socket. The
 [engine](ENGINE.md#runtime-systems) identifies reset bodies and routes

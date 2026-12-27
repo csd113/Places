@@ -164,14 +164,14 @@ impl PropNode {
 
 /// Unmodified source coordinates for topology/normal grouping. Rest skinning
 /// arithmetic can move seam duplicates across a micron quantization boundary.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SourceVertex {
     pub position: [f32; 3],
     pub normal: Option<[f32; 3]>,
 }
 
 /// The retained skeleton of a skinned model.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PropSkin {
     pub source_vertices: Vec<SourceVertex>,
     /// Joint node indices, in skin order. A vertex's `JOINTS_0` values are
@@ -227,7 +227,7 @@ pub enum AnimationInterpolation {
 }
 
 /// One sampled animation channel: a node, a transform path and its keys.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PropAnimationChannel {
     /// Target node index.
     pub node: u16,
@@ -270,7 +270,7 @@ impl PropAnimationChannel {
 }
 
 /// One named animation clip.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PropAnimation {
     pub name: String,
     /// The clip's last keyframe time, in seconds.
@@ -297,7 +297,7 @@ pub struct PropAnimation {
 /// in model space (mesh-local deltas passed through the node transform or the
 /// rest skinning), so runtime morphing adds them directly to the bind pose.
 /// Normal and tangent deltas are stored separately from the position offsets.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PropMorphTarget {
     /// Per-vertex position deltas.
     pub position: Vec<[f32; 3]>,
@@ -308,7 +308,7 @@ pub struct PropMorphTarget {
 }
 
 /// A decoded, ready-to-render prop model.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PropModel {
     /// Model-space vertices with material colour in `color`. A skinned
     /// primitive's positions are the bind-pose skinned

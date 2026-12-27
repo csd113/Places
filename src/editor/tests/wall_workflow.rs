@@ -158,6 +158,7 @@ fn perimeter(doc: &mut Document, root: &std::path::Path) -> Result<(), String> {
         json!({"x":8.0_f32, "width":2.0_f32, "depth":2.0_f32}),
     ]);
     apply(doc, separate)?;
+    check_upper_wall(doc)?;
     let all = BTreeSet::from([0, 1, 2]);
     assert_eq!(doc.add_perimeter_walls(&all)?, 12);
     assert_eq!(
@@ -170,6 +171,17 @@ fn perimeter(doc: &mut Document, root: &std::path::Path) -> Result<(), String> {
     );
     assert_eq!(doc.add_perimeter_walls(&all)?, 0);
     apply(doc, original)
+}
+
+fn check_upper_wall(doc: &Document) -> Result<(), String> {
+    let (draft, _) = doc.wall_segment_candidate([1.0, 3.0, 1.0], [5.0, 3.0, 1.0])?;
+    let typed: crate::engine::level::LevelDef =
+        serde_json::from_value(draft).map_err(|e| e.to_string())?;
+    let placed = typed.walls.last().ok_or("candidate wall")?;
+    assert!(placed.height.is_none());
+    let surfaces = crate::engine::level::LevelSurfaces::new(&typed);
+    assert_eq!(surfaces.wall_span_tops(placed, 0.0, 4.0), Some([5.0; 2]));
+    Ok(())
 }
 
 fn workflow(doc: &mut Document, root: &std::path::Path) -> Result<(), String> {

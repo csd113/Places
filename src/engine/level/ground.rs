@@ -43,7 +43,50 @@ fn contains(bounds: (f32, f32, f32, f32), x: f32, z: f32) -> bool {
     x >= x0 && x <= x1 && z >= z0 && z <= z1
 }
 
+pub(super) enum FlightContact<'a> {
+    Belt,
+    Ramp(&'a RampSurface),
+    Stair(&'a StairSurface),
+}
+
 impl GroundSurfaces {
+    /// Use the installed floor and the player's existing step reach to
+    /// identify a supported flight. Match the full surface descriptor in
+    /// paint order, including when an earlier flight was omitted on disk.
+    pub(crate) fn under_hull(
+        &self,
+        floor: &super::WalkableFloor,
+        point: glam::Vec2,
+        half: f32,
+        feet: f32,
+        max_y: f32,
+    ) -> GroundSurface {
+        if self.rooms.is_empty() {
+            return GroundSurface::Normal;
+        }
+        let flight = if self.ramps.is_empty() && self.stairs.is_empty() {
+            None
+        } else {
+            floor.supporting_flight(point, half, feet, max_y)
+        };
+        match flight {
+            None => self.at(point.x, point.y, feet),
+            Some(FlightContact::Belt) => GroundSurface::Normal,
+            Some(FlightContact::Ramp(owner)) => self
+                .ramps
+                .iter()
+                .rev()
+                .find(|(r, _)| r == owner)
+                .map_or(GroundSurface::Normal, |(_, s)| *s),
+            Some(FlightContact::Stair(owner)) => self
+                .stairs
+                .iter()
+                .rev()
+                .find(|(s, _)| s == owner)
+                .map_or(GroundSurface::Normal, |(_, s)| *s),
+        }
+    }
+
     /// Builds traction descriptors from a world's resolved material properties.
     #[must_use]
     pub fn from_level(level: &LevelDef, materials: &MaterialTable) -> Self {
@@ -89,22 +132,12 @@ impl GroundSurfaces {
             ramps: level
                 .ramps
                 .iter()
-                .map(|ramp| {
-                    (
-                        ramp.surface(),
-                        ramp.material.as_deref().map_or(default, surface),
-                    )
-                })
+                .map(|ramp| (ramp.surface(), surface(ramp.top_ref(&level.defaults).id)))
                 .collect(),
             stairs: level
                 .stairs
                 .iter()
-                .map(|stair| {
-                    (
-                        stair.surface(),
-                        stair.material.as_deref().map_or(default, surface),
-                    )
-                })
+                .map(|stair| (stair.surface(), surface(stair.top_ref(&level.defaults).id)))
                 .collect(),
         }
     }

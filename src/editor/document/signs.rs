@@ -4,9 +4,7 @@ use glam::Vec3;
 #[path = "../tests/signs.rs"]
 mod tests;
 use super::{Document, ObjectId, Transform, objects};
-use crate::engine::level::{
-    DecalDef, DecalSurface, LevelDef, LevelSurfaces, WallAxis, wall_solid_slices_profiled,
-};
+use crate::engine::level::{DecalDef, DecalSurface, LevelDef, LevelSurfaces, WallAxis};
 use serde_json::{Value, json};
 
 pub(in crate::editor) const ART: [(&str, &str, f32); 15] = [
@@ -61,10 +59,10 @@ pub(super) fn set_transform(
     Ok(())
 }
 
-/// Exact quad frame shared with the production decal emitter, including bias.
+/// Authored frame used for source annotations before grid resolution.
 pub(in crate::editor) fn corners(decal: &DecalDef) -> Option<[Vec3; 4]> {
     let normal = Vec3::from_array(decal.surface.normal());
-    crate::engine::render::decal_quad_points(decal).map(|points| {
+    crate::engine::level::decal_quad_points(decal).map(|points| {
         points.map(|point| {
             normal.mul_add(
                 Vec3::splat(crate::engine::render::DECAL_SURFACE_OFFSET_M),
@@ -86,7 +84,7 @@ pub(in crate::editor) fn floor_fit(
     candidate: &DecalDef,
     selected: ObjectId,
 ) -> bool {
-    let Some(points) = crate::engine::render::decal_quad_points(candidate) else {
+    let Some(points) = crate::engine::level::decal_quad_points(candidate) else {
         return false;
     };
     let bounds = points.iter().fold(
@@ -146,13 +144,7 @@ pub(in crate::editor) fn floor_fit(
         } else {
             (z0 - wz, z1 - wz)
         };
-        if wall_solid_slices_profiled(
-            wall,
-            |offset| surfaces.clear_ceiling_height_along(wall, offset),
-            &surfaces.wall_profile_breaks(wall),
-        )
-        .iter()
-        .any(|slice| {
+        if surfaces.wall_solid_slices(wall).iter().any(|slice| {
             slice.start < hi
                 && slice.end > lo
                 && slice.bottom <= candidate.y + 0.01
@@ -168,24 +160,19 @@ pub(in crate::editor) fn receiving_corners(
     level: &LevelDef,
     decal: &DecalDef,
 ) -> Option<[Vec3; 4]> {
-    let surfaces = LevelSurfaces::new(level);
-    let normal = decal.surface.normal();
-    crate::engine::render::decal_quad_points_rotated(decal, level.ceiling_decal_rotation(decal))
+    let normal = Vec3::from_array(decal.surface.normal());
+    LevelSurfaces::new(level)
+        .decal_receiver(decal)
         .map(|points| {
-            points.map(|mut point| {
-                if decal.surface == DecalSurface::Floor {
-                    point[1] = surfaces.floor_y_at(point[0], point[2]).unwrap_or(point[1]);
-                } else if decal.surface == DecalSurface::Ceiling {
-                    point[1] = surfaces.ceiling_y_at(point[0], point[2]);
-                }
-                Vec3::new(
-                    normal[0].mul_add(crate::engine::render::DECAL_SURFACE_OFFSET_M, point[0]),
-                    normal[1].mul_add(crate::engine::render::DECAL_SURFACE_OFFSET_M, point[1]),
-                    normal[2].mul_add(crate::engine::render::DECAL_SURFACE_OFFSET_M, point[2]),
+            points.map(|point| {
+                normal.mul_add(
+                    Vec3::splat(crate::engine::render::DECAL_SURFACE_OFFSET_M),
+                    Vec3::from_array(point),
                 )
             })
         })
 }
+
 fn receiving_plane(level: &LevelDef, decal: &DecalDef) -> f32 {
     let surfaces = LevelSurfaces::new(level);
     match decal.surface {
@@ -356,55 +343,55 @@ pub(in crate::editor) fn fit_wall_footprint(
         at.z - z
     };
     let snap = |v: f32| step.map_or(v, |s| (v / s).round() * s);
-    let slices = wall_solid_slices_profiled(
-        wall,
-        |offset| surfaces.clear_ceiling_height_along(wall, offset),
-        &surfaces.wall_profile_breaks(wall),
-    );
+    let slices = surfaces.wall_mount_slices(wall);
+    let positive = matches!(face, DecalSurface::WallEast | DecalSurface::WallSouth);
     if hw * 2.0 > wall.length() {
         return Err("The sign is wider than this wall; choose a smaller size".into());
     }
     let requested = snap(along).clamp(hw, wall.length() - hw);
+    let limits = |slice: &crate::engine::level::WallSlice, a: f32| {
+        surfaces.wall_face_limits(wall, slice, positive, [a - hw, a + hw])
+    };
     let covered = |a: f32, y: f32| {
-        let mut intervals: Vec<_> = slices
-            .iter()
-            .filter(|slice| slice.bottom <= y - hh + 0.00001 && slice.top >= y + hh - 0.00001)
-            .map(|slice| (slice.start, slice.end))
-            .collect();
-        intervals.sort_by(|first, second| first.0.total_cmp(&second.0));
+        // Slices are produced in span order. A lintel can cover a sign
+        // continuously even if a jamb or roof break splits it in two.
         let mut edge = a - hw;
-        for (lo, hi) in intervals {
-            if lo > edge + 0.00001 {
+        for slice in &slices {
+            if slice.start > edge + 0.00001 {
                 break;
             }
-            if hi >= edge {
-                edge = edge.max(hi);
+            if slice.end <= edge {
+                continue;
             }
-            if edge >= a + hw - 0.00001 {
-                return true;
+            if let Some([bottom, top]) = limits(slice, a)
+                && bottom <= y - hh + 0.00001
+                && top >= y + hh - 0.00001
+            {
+                edge = slice.end;
+                if edge >= a + hw - 0.00001 {
+                    return true;
+                }
             }
         }
         false
     };
     let mut best = None;
     for slice in &slices {
-        let bottom = slice.bottom + hh;
-        let top = slice.top - hh;
-        if bottom > top {
-            continue;
-        }
-        let y = snap(at.y).clamp(bottom, top);
         let lo = slice.start + hw;
         let hi = slice.end - hw;
-        let alternatives = [
-            requested,
-            if lo <= hi {
-                snap(along).clamp(lo, hi)
-            } else {
-                requested
-            },
-        ];
-        for a in alternatives {
+        let within = (lo <= hi)
+            .then(|| requested.clamp(lo, hi))
+            .filter(|a| (*a - requested).abs() > f32::EPSILON);
+        for a in std::iter::once(requested).chain(within) {
+            let Some([low, high]) = limits(slice, a) else {
+                continue;
+            };
+            let bottom = low + hh;
+            let top = high - hh;
+            if bottom > top {
+                continue;
+            }
+            let y = snap(at.y).clamp(bottom, top);
             let distance = (a - along).mul_add(a - along, (y - at.y).powi(2));
             if best.is_none_or(|(prior, _, _)| distance < prior) && covered(a, y) {
                 best = Some((distance, a, y));
@@ -587,4 +574,70 @@ impl Document {
         ));
         self.accept_edit(raw)
     }
+}
+
+/// Match old conflicts by the authored transform and the actual projected
+/// corners. Inserting a different decal may change an existing decal's index.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct GridConflict {
+    pose: [u32; 5],
+    receiver: Option<[[u32; 3]; 4]>,
+}
+
+fn grid_conflicts(level: &LevelDef) -> impl Iterator<Item = (GridConflict, String)> {
+    let surfaces = LevelSurfaces::new(level);
+    let materials = crate::engine::render::logical_materials(level);
+    level
+        .decals
+        .iter()
+        .enumerate()
+        .filter_map(move |(index, source)| {
+            if !source.follows_ceiling_grid() {
+                return None;
+            }
+            let mut decal = source.clone();
+            if let Some((x, z)) =
+                surfaces.decal_grid_centre(&level.defaults.ceiling, source, &materials)
+            {
+                decal.x = x;
+                decal.z = z;
+            }
+            let error = surfaces.check_decal_receiver(index, &decal).err()?;
+            let key = GridConflict {
+                pose: [
+                    source.x,
+                    source.z,
+                    source.width,
+                    source.height,
+                    source.rotation_degrees,
+                ]
+                .map(f32::to_bits),
+                receiver: surfaces
+                    .decal_receiver(&decal)
+                    .map(|points| points.map(|p| p.map(f32::to_bits))),
+            };
+            Some((key, error))
+        })
+}
+
+pub(super) fn validate_grid_edits(before: &LevelDef, after: &LevelDef) -> Result<(), String> {
+    if !after.decals.iter().any(DecalDef::follows_ceiling_grid) {
+        return Ok(());
+    }
+    let mut prior = None;
+    for (key, error) in grid_conflicts(after) {
+        let counts = prior.get_or_insert_with(|| {
+            let mut counts = std::collections::BTreeMap::new();
+            for (old, _) in grid_conflicts(before) {
+                let count = counts.entry(old).or_insert(0_usize);
+                *count = count.saturating_add(1);
+            }
+            counts
+        });
+        let Some(count) = counts.get_mut(&key).filter(|value| **value > 0) else {
+            return Err(error);
+        };
+        *count = count.saturating_sub(1);
+    }
+    Ok(())
 }

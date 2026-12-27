@@ -207,8 +207,14 @@ fn disconnected_water_does_not_activate_the_gap_or_expand_a_visible_copy() {
     };
     let mut state = Interactions {
         surfaces: vec![
-            super::Surface::from_bounds(left),
-            super::Surface::from_bounds(right),
+            super::WaterSurface {
+                range: None,
+                surface: super::Surface::from_bounds(left),
+            },
+            super::WaterSurface {
+                range: None,
+                surface: super::Surface::from_bounds(right),
+            },
         ],
         ..Interactions::default()
     };
@@ -253,7 +259,8 @@ fn disconnected_water_does_not_activate_the_gap_or_expand_a_visible_copy() {
         vertex([0.5, 0.0, -0.5], 0.0),
         vertex([0.0, 0.0, 0.5], 0.0),
     ];
-    let prepared = super::surface_bounds(&vertices, &[0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    let prepared =
+        super::surface_bounds(&vertices, &[0, 1, 2, 3, 4, 5, 6, 7, 8], 0).collect::<Vec<_>>();
     assert_eq!(prepared.len(), 2);
     state.install_surfaces(prepared);
     assert!(!state.visible(&gap));
@@ -292,7 +299,9 @@ fn clipped_water_keeps_visible_patches_and_rejects_covered_screen_portion() {
         vertex([0.1, -0.1, -1.0], 1.0),
         vertex([0.0, 0.1, -1.0], 1.0),
     ];
-    let clipped_surfaces = super::surface_bounds(&wet, &[0, 1, 2]);
+    let clipped_surfaces = super::surface_bounds(&wet, &[0, 1, 2], 0)
+        .map(|member| member.surface)
+        .collect::<Vec<_>>();
     assert_eq!(clipped_surfaces.len(), 1);
     let camera =
         crate::engine::render::RenderCamera::new(glam::Vec3::new(0.0, 0.0, 3.0), 0.0, 0.0, 30.0);

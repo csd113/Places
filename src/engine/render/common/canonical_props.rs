@@ -143,22 +143,7 @@ fn add_fixture_placements(
         let Some((min, max)) = asset.model.bounds() else {
             continue;
         };
-        let rotation = if fixture.mount == crate::engine::level::LightMount::Wall {
-            fixture.rotation_degrees
-        } else if crate::engine::lighting::fixture_is_turned(fixture.rotation_degrees) {
-            -90.0
-        } else {
-            0.0
-        };
-        let model = glam::Mat4::from_rotation_translation(
-            glam::Quat::from_rotation_y(rotation.to_radians()),
-            glam::Vec3::new(
-                fixture.x,
-                lighting.fixture_y_for(fixture)
-                    + crate::engine::lighting::fixture_profile(&fixture.fixture).model_offset_y,
-                fixture.z,
-            ),
-        );
+        let model = lighting.fixture_model_matrix(fixture);
         placements
             .entry(path)
             .or_default()

@@ -764,7 +764,7 @@ fn append_horizontals(
     let grids: Vec<_> = surfaces
         .rooms()
         .iter()
-        .map(|room| surfaces.floor_grid(room))
+        .map(|room| surfaces.finish_grid(room))
         .collect();
     for patch in floors.iter().chain(&ceilings) {
         let [origin, along_x, opposite, along_z] = patch.corners;

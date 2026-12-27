@@ -114,3 +114,116 @@ fn generator_refusals_and_stair_corners_follow_actual_sources() -> Result<(), St
     );
     Ok(())
 }
+
+#[test]
+fn changing_a_window_host_guards_new_clipping_but_allows_old_repairs() -> Result<(), String> {
+    use super::wall_edit::validate_opening_edits;
+    let mut framed = level(&source())?;
+    let wall = framed.walls.first_mut().ok_or("wall")?;
+    wall.height = None;
+    wall.openings.last_mut().ok_or("window")?.glass = Some("core:glass_window_clear_01".into());
+    let mut clear = framed.clone();
+    let strip = |value: &mut LevelDef| -> Result<(), String> {
+        value
+            .walls
+            .first_mut()
+            .and_then(|w| w.openings.last_mut())
+            .ok_or("window")?
+            .surround = None;
+        Ok(())
+    };
+    strip(&mut clear)?;
+    validate_opening_edits(&framed, &clear)?;
+    let mut clipped = clear.clone();
+    clipped.rooms.first_mut().ok_or("room")?.height = 1.95;
+    assert!(validate_opening_edits(&framed, &clipped).is_err());
+    assert!(validate_opening_edits(&clear, &clipped).is_err());
+    validate_opening_edits(&clipped, &clipped)?;
+    validate_opening_edits(&clipped, &clear)?;
+    let mut bare = clipped.clone();
+    bare.walls
+        .first_mut()
+        .and_then(|w| w.openings.last_mut())
+        .ok_or("window")?
+        .glass = None;
+    validate_opening_edits(&clipped, &bare)?;
+    assert!(validate_opening_edits(&bare, &clipped).is_err());
+    let mut beyond = clear.clone();
+    beyond
+        .walls
+        .first_mut()
+        .and_then(|w| w.openings.last_mut())
+        .ok_or("window")?
+        .width = 3.0005;
+    assert!(
+        validate_opening_edits(&clear, &beyond).is_err(),
+        "a clipped end must not leave a full width pane"
+    );
+    Ok(())
+}
+
+#[test]
+fn historical_cut_matching_preserves_multiplicity_and_pane_type_in_any_order() -> Result<(), String>
+{
+    use super::wall_edit::validate_opening_edits;
+    let mut old=LevelDef::from_json(r#"{
+        "schema":"places-level","format_version":1,"id":"old","name":"Old","spawn":{"x":1,"z":1},
+        "rooms":[{"width":6,"depth":5,"height":3}],
+        "walls":[{"x":0,"z":2,"width":4,"depth":0.2,"height":2,"openings":[
+           {"kind":"window","offset":1,"width":1,"sill":1.5,"height":1},
+           {"kind":"window","offset":1,"width":1,"sill":1.5,"height":1},
+           {"kind":"window","offset":1,"width":1,"sill":1.5,"height":1,"glass":"core:glass_window_clear_01"}]}]
+    }"#).map_err(|e| e.to_string())?;
+    crate::engine::loader::validate_level(&old)?;
+    let mut next = old.clone();
+    next.rooms.first_mut().ok_or("room")?.width = 7.0;
+    for _ in 0_u8..3 {
+        validate_opening_edits(&old, &next)?;
+        old.walls.first_mut().ok_or("wall")?.openings.rotate_left(1);
+    }
+    let cuts = &mut next.walls.first_mut().ok_or("wall")?.openings;
+    let glass = cuts.last().ok_or("window")?.clone();
+    *cuts.first_mut().ok_or("window")? = glass;
+    assert!(
+        validate_opening_edits(&old, &next).is_err(),
+        "a new unsupported pane cannot borrow another pane's clearance"
+    );
+    let mut doubled = old.clone();
+    let duplicates = &mut doubled.walls.first_mut().ok_or("wall")?.openings;
+    duplicates.push(duplicates.first().ok_or("window")?.clone());
+    assert!(validate_opening_edits(&old, &doubled).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_split_preserves_an_unrelated_historical_aperture_at_a_fractional_offset() -> Result<(), String>
+{
+    use super::wall_edit::validate_opening_edits;
+    let old=LevelDef::from_json(r#"{
+        "schema":"places-level","format_version":1,"id":"old","name":"Old","spawn":{"x":1,"z":1},
+        "rooms":[{"width":6,"depth":5,"height":3}],
+        "walls":[{"x":0,"z":2,"width":5,"depth":0.2,"height":2,"openings":[
+           {"kind":"window","offset":3.4,"width":0.8,"sill":1.5,"height":1,"glass":"core:glass_window_clear_01"}]}]
+    }"#).map_err(|e| e.to_string())?;
+    let mut next = old.clone();
+    let first = next.walls.first_mut().ok_or("wall")?;
+    let mut far = first.clone();
+    first.width = 1.0;
+    first.openings.clear();
+    far.x = 1.0;
+    far.width = 4.0;
+    far.openings.first_mut().ok_or("opening")?.offset = 2.4;
+    next.walls.push(far);
+    validate_opening_edits(&old, &next)?;
+    let cut = next
+        .walls
+        .last_mut()
+        .and_then(|w| w.openings.first_mut())
+        .ok_or("window")?;
+    cut.width = cut.width.next_up();
+    assert!(
+        validate_opening_edits(&old, &next).is_err(),
+        "a width change is not a rebase"
+    );
+    Ok(())
+}

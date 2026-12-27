@@ -37,7 +37,10 @@ mod project_spool;
 mod publication;
 pub mod source;
 mod storage;
-pub mod trim;
+/// Compatibility path for the shared attachment validator.
+pub mod trim {
+    pub use crate::engine::level::trim::validate_attachments;
+}
 mod verification;
 
 pub use application::run;
@@ -760,7 +763,9 @@ fn admit_build_level(
 ) -> Result<(), String> {
     crate::engine::level::zombie_horde::validate_playable(level)?;
     prepare_level(level, catalog.assets(), None);
-    let _stitched_sections = source::stitch_wall_sections(level);
+    level.check_prepared_decals()?;
+    // Even an exact join changes the floor cut list and collision ordinals.
+    // Keep prepared sections in source order. Rendering can group their faces.
     crate::engine::project::validate_level_assets(level, catalog.assets())?;
     if let Some(issue) = crate::engine::structure::clearances(level).first() {
         return Err(format!(

@@ -239,6 +239,25 @@ fn free_escalator_lower_plate_replaces_only_coplanar_floor() -> Result<(), Strin
         "components":[{"component":"animation","clip":"escalator_run","looped":true}]}]}"#,
     )
     .map_err(|error| error.to_string())?;
+    // A lane only cuts the decks on which its plates actually sit.
+    // Adding a distant room costs the same with or without that lane.
+    let added_room = |mut work: LevelDef| -> Result<u64, String> {
+        let before = work.estimate_geometry().total_vertices;
+        let mut remote = work.rooms.first().ok_or("owner")?.clone();
+        remote.x = 30.0;
+        work.rooms.push(remote);
+        Ok(work
+            .estimate_geometry()
+            .total_vertices
+            .saturating_sub(before))
+    };
+    let mut empty = level.clone();
+    empty.props.clear();
+    assert_eq!(
+        added_room(level.clone())?,
+        added_room(empty)?,
+        "an unrelated room has no belt cuts"
+    );
     let base = Vec3::new(7.0, 0.0, 7.0);
     for (yaw, along) in [
         (0.0, Vec3::Z),

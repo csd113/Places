@@ -16,8 +16,15 @@ pub use runtime_collision::{
 };
 pub(crate) use runtime_collision::{MeshClearance, PhysicalPatch};
 pub(crate) mod structure;
+mod surfaces;
+pub use surfaces::{
+    FLOOR_CUT_EPS, LevelSurfaces, MIN_STRUCTURE_M, RIM_BACKING, RIM_PROBE_M, RIM_SEGMENT_M,
+    RoomFloorGrid, axis_positions, cut_positions, wall_point,
+};
+pub(crate) use surfaces::{FlightPart, FloorEdge, FloorRect};
 mod tessellation;
 pub(in crate::engine) use tessellation::{surface_cells, wall_segments};
+pub(crate) mod trim;
 mod water_motion;
 pub(crate) mod zombie_horde;
 pub use water_motion::WaterMotionDef;
@@ -661,6 +668,13 @@ impl WaterVolumeDef {
         }
     }
 }
+
+/// Fan segments one circular water surface draws with.
+///
+/// With 48 segments, a circular surface looks round without using much of the
+/// level's geometry budget. A fixed count also gives an authored circle the
+/// same vertices every time.
+pub(in crate::engine) const WATER_DISC_SEGMENTS: usize = 48;
 
 /// The material a water volume draws with when it names none.
 pub const DEFAULT_WATER_MATERIAL: &str = "core:water_pool_01";
@@ -3046,6 +3060,10 @@ pub const MAX_RAMP_RISE_M: f32 = 50.0;
 /// (where the two floats can differ by a few ulps).
 pub const MAX_STAIR_RISER_M: f32 = PLAYER_STEP_HEIGHT;
 
+/// Historical clearance and common-storey tolerance for stair contacts.
+/// Positive overlap below it can still be the flight's only support.
+pub(crate) const STAIR_CONTACT_EPS_M: f32 = 1.0e-4;
+
 /// Shallowest staircase tread the loader accepts, in metres.
 ///
 /// A tread shorter than a foot is not a step; it is a malformed staircase, and
@@ -3087,7 +3105,7 @@ pub struct RampDef {
     pub offset_y: f32,
     /// Signed height change to the far end along the length axis, in metres.
     pub rise: f32,
-    /// Top-surface material id; falls back to the room's floor material.
+    /// Top-surface material id. Rendering and traction fall back to the level floor.
     #[serde(default)]
     pub material: Option<String>,
     /// Per-surface shine override for [`Self::material`].
@@ -3269,7 +3287,13 @@ impl RampDef {
         RampSurface::new(self)
     }
 
-    /// The ramp's top material reference, if it overrides the room's floor.
+    /// Finish for drawing, traction, item contacts and impacts. Acoustics
+    /// uses the containing room's material before the level default.
+    pub(crate) fn top_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
+        self.floor_ref().unwrap_or_else(|| defaults.floor_ref())
+    }
+
+    /// The ramp's top material reference, if authored.
     #[must_use]
     pub fn floor_ref(&self) -> Option<MaterialRef<'_>> {
         self.material
@@ -3394,7 +3418,7 @@ pub struct StairDef {
     pub rise: f32,
     /// Number of risers and treads; at least 2.
     pub steps: u32,
-    /// Tread material id; falls back to the room's floor material.
+    /// Tread material id. Rendering and traction fall back to the level floor.
     #[serde(default)]
     pub material: Option<String>,
     /// Per-surface shine override for [`Self::material`].
@@ -3605,7 +3629,10 @@ impl StairSurface {
     /// flight from the room floor is one ordinary step.
     #[must_use]
     pub fn offset_at(&self, x: f32, z: f32) -> f32 {
-        let step = self.step_index(self.fraction_at(x, z));
+        self.tread_offset(self.step_index(self.fraction_at(x, z)))
+    }
+
+    pub(crate) fn tread_offset(&self, step: u32) -> f32 {
         #[expect(
             clippy::as_conversions,
             clippy::cast_precision_loss,
@@ -3688,6 +3715,37 @@ impl StairSurface {
         )
     }
 
+    /// Select the tread immediately on the requested side of a run
+    /// coordinate. Search the actual, shared nosing positions, so this
+    /// also works when no representable midpoint fits beside the edge.
+    pub(crate) fn tread_beside(&self, at: f32, positive: bool) -> u32 {
+        let index = |pos: u32| {
+            if self.reversed() {
+                self.steps.saturating_sub(pos.saturating_add(1))
+            } else {
+                pos
+            }
+        };
+        let mut low = 0_u32;
+        let mut high = self.steps.saturating_sub(1);
+        while low < high {
+            let mid = u32::midpoint(low, high);
+            let (_, end) = self.tread_span(index(mid));
+            if end < at || (positive && end <= at) {
+                low = mid.saturating_add(1);
+            } else {
+                high = mid;
+            }
+        }
+        index(low)
+    }
+
+    pub(crate) fn treads_in(&self, (start, end): (f32, f32)) -> std::ops::RangeInclusive<u32> {
+        let a = self.tread_beside(start, true);
+        let b = self.tread_beside(end, false);
+        a.min(b)..=a.max(b)
+    }
+
     /// A world point just outside one side of the flight, at run fraction
     /// `fraction`, used to sample the floor the closed sides meet.
     #[must_use]
@@ -3708,7 +3766,13 @@ impl StairSurface {
 }
 
 impl StairDef {
-    /// The tread material reference, if it overrides the room's floor.
+    /// Finish for drawing, traction, item contacts and impacts. Acoustics
+    /// uses the containing room's material before the level default.
+    pub(crate) fn top_ref<'a>(&'a self, defaults: &'a LevelDefaults) -> MaterialRef<'a> {
+        self.tread_ref().unwrap_or_else(|| defaults.floor_ref())
+    }
+
+    /// The tread material reference, if authored.
     #[must_use]
     pub fn tread_ref(&self) -> Option<MaterialRef<'_>> {
         self.material
@@ -3917,6 +3981,13 @@ pub enum WallAxis {
 }
 
 impl WallAxis {
+    pub(crate) const fn perpendicular(self) -> Self {
+        match self {
+            Self::X => Self::Z,
+            Self::Z => Self::X,
+        }
+    }
+
     /// Picks the axis a wall of the given dimensions runs along.
     ///
     /// The wall's length is the larger of `width`/`depth`; ties resolve to `X`.
@@ -3963,6 +4034,26 @@ pub struct WallDef {
 }
 
 impl WallDef {
+    fn on_storey(&self, room: &RoomDef) -> bool {
+        (room.floor_y - self.y).abs() <= WALL_SLICE_EPS
+    }
+
+    fn clearance_in(&self, room: &RoomDef, x: f32, z: f32) -> f32 {
+        let base = if self.on_storey(room) {
+            self.y
+        } else if room.floor_y.is_finite() {
+            room.floor_y
+        } else {
+            0.0
+        };
+        let clear = room.ceiling_y_at(x, z) - base;
+        if clear.is_finite() && clear > 0.0 {
+            clear
+        } else {
+            DEFAULT_CEILING_HEIGHT_M
+        }
+    }
+
     /// The wall's own length-face material reference, if it overrides
     /// `defaults.wall`.
     #[must_use]
@@ -4077,6 +4168,14 @@ impl TryFrom<u8> for GlassFrosting {
             Err("Glass frosting must be a whole percent from 0 to 100")
         }
     }
+}
+
+/// Agreement of a rectangular aperture with its authored extents.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) enum OpeningFit {
+    Missing,
+    Partial,
+    Full,
 }
 
 /// A cutout through a wall's thickness: doorway, window, passage, vent.
@@ -4241,15 +4340,18 @@ impl ArchitectureBox {
 
     /// The box as a collision box.
     #[must_use]
-    pub fn to_wall_aabb(&self) -> WallAabb {
-        WallAabb::with_y(
-            self.min[0],
-            self.min[1],
-            self.min[2],
-            self.max[0] - self.min[0],
-            self.max[1] - self.min[1],
-            self.max[2] - self.min[2],
-        )
+    pub const fn to_wall_aabb(&self) -> WallAabb {
+        // Preserve the producer's outward-rounded ends. Subtracting
+        // then adding a distant origin can round the far face inwards.
+        WallAabb {
+            min_x: self.min[0],
+            max_x: self.max[0],
+            min_y: self.min[1],
+            max_y: self.max[1],
+            min_z: self.min[2],
+            max_z: self.max[2],
+            step_up: 0.0,
+        }
     }
 }
 
@@ -4533,12 +4635,10 @@ pub const ROUND_SEGMENTS_MAX: u32 = 128;
 pub const DEFAULT_ARC_WALL_THICKNESS_M: f32 = 0.3;
 /// Default sweep of an arc wall, in degrees.
 pub const DEFAULT_ARC_SWEEP_DEGREES: f32 = 90.0;
-/// How many axis-aligned collision sub-boxes each rendered arc wall segment
-/// contributes.
+/// Minimum number of axis-aligned collision boxes per rendered chord.
 ///
-/// An AABB around a curved segment over-covers its ring at the diagonals;
-/// splitting the segment keeps that slack to a few centimetres while collision
-/// still comes from the same radii, base and top the emitter draws.
+/// Subdivide the straight chords to limit the overreach of diagonal
+/// axis-aligned boxes. The authored segment count stays unchanged.
 pub const ARC_COLLISION_STEPS: usize = 4;
 /// How many concentric radial bands a circular pillar's collision ring is
 /// split into.
@@ -4704,6 +4804,32 @@ const fn default_arc_sweep_degrees() -> f32 {
     DEFAULT_ARC_SWEEP_DEGREES
 }
 
+/// The shared radial edge of two consecutive straight wall segments.
+/// On a closed ring the final station repeats the first position but
+/// reaches the end of the full sweep for continuous texture coordinates.
+#[derive(Clone, Copy)]
+pub(crate) struct ArcStation {
+    pub fraction: f32,
+    pub inner: (f32, f32),
+    pub outer: (f32, f32),
+    pub centre: (f32, f32),
+    pub top: f32,
+}
+
+/// Round a chord strip outwards only where storing its exact extremum
+/// would shrink it. A one-ulp gap can exceed contact slack far from zero.
+fn arc_bound(value: glam::DVec3, upper: bool) -> [f32; 3] {
+    let mut result = value.as_vec3().to_array();
+    for (coordinate, exact) in result.iter_mut().zip(value.to_array()) {
+        if upper && f64::from(*coordinate) < exact {
+            *coordinate = coordinate.next_up();
+        } else if !upper && f64::from(*coordinate) > exact {
+            *coordinate = coordinate.next_down();
+        }
+    }
+    result
+}
+
 impl ArcWallDef {
     /// Radius of the concave face.
     #[must_use]
@@ -4754,7 +4880,10 @@ impl ArcWallDef {
     /// unusable.
     #[must_use]
     pub fn top_y_at(&self, surfaces: &LevelSurfaces<'_>, x: f32, z: f32) -> f32 {
-        let base = self.base_y(surfaces);
+        self.top_from(self.base_y(surfaces), surfaces, x, z)
+    }
+
+    fn top_from(&self, base: f32, surfaces: &LevelSurfaces<'_>, x: f32, z: f32) -> f32 {
         if let Some(height) = self
             .height
             .filter(|value| value.is_finite() && *value > 0.0)
@@ -4769,65 +4898,102 @@ impl ArcWallDef {
         }
     }
 
-    /// The arc's solid as one collision box per rendered segment.
-    ///
-    /// This is the same interpretation the emitter draws: the segment's four
-    /// plan corners at the inner and outer radius, from the wall base to the
-    /// segment's top. A curved wall therefore blocks where it is drawn — it is
-    /// never one oversized rectangle around the whole sweep.
+    pub(crate) fn stations<'a>(
+        &'a self,
+        surfaces: &'a LevelSurfaces<'_>,
+    ) -> impl DoubleEndedIterator<Item = ArcStation> + 'a {
+        let count = self.resolved_segments();
+        let divisor = f32::from(u16::try_from(count).unwrap_or(u16::MAX));
+        let base = self.base_y(surfaces);
+        (0..=count).map(move |index| {
+            let fraction = f32::from(u16::try_from(index).unwrap_or(u16::MAX)) / divisor;
+            let angle = if index == count && self.is_full_ring() {
+                self.start_degrees
+            } else {
+                self.sweep_degrees.mul_add(fraction, self.start_degrees)
+            };
+            let point = |radius| round_point(self.x, self.z, radius, angle);
+            let centre = point(self.radius);
+            ArcStation {
+                fraction,
+                inner: point(self.inner_radius()),
+                outer: point(self.outer_radius()),
+                centre,
+                top: self.top_from(base, surfaces, centre.0, centre.1),
+            }
+        })
+    }
+
+    pub(crate) fn chords<'a>(
+        &'a self,
+        surfaces: &'a LevelSurfaces<'_>,
+    ) -> impl Iterator<Item = [ArcStation; 2]> + 'a {
+        let mut ends = self.stations(surfaces);
+        let first = ends.next();
+        ends.scan(first, |previous, end| {
+            previous.replace(end).map(|start| [start, end])
+        })
+    }
+
+    /// A coarse, oblique chord can put the corner of a box well inside a
+    /// neighbouring doorway. Retain the four original strips, bisecting
+    /// them until each accounts for at most two degrees of sweep. This
+    /// only interpolates straight lines and never exceeds the existing
+    /// 128 segments × 4 boxes per arc limit.
+    fn chord_strips(&self) -> usize {
+        let count = usize::try_from(self.resolved_segments()).unwrap_or(usize::MAX);
+        let limit = usize::try_from(ROUND_SEGMENTS_MAX)
+            .unwrap_or(0)
+            .saturating_mul(ARC_COLLISION_STEPS);
+        let mut strips = ARC_COLLISION_STEPS;
+        while count.saturating_mul(strips).saturating_mul(2) <= limit {
+            let total = count.saturating_mul(strips);
+            if self.sweep_degrees.abs() <= 2.0 * f32::from(u16::try_from(total).unwrap_or(u16::MAX))
+            {
+                break;
+            }
+            strips = strips.saturating_mul(2);
+        }
+        strips
+    }
+
+    /// Each box bounds a strip between the actual chord endpoints. Include
+    /// the top cap's inner-start to outer-end diagonal: a varying roof on a
+    /// tapered strip can make the two triangles non-coplanar.
     #[must_use]
     pub fn collision_boxes(&self, surfaces: &LevelSurfaces<'_>) -> Vec<ArchitectureBox> {
-        let segments = self.resolved_segments();
-        let inner = self.inner_radius();
-        let outer = self.outer_radius();
         let base = self.base_y(surfaces);
-        let count = f32::from(u16::try_from(segments).unwrap_or(u16::MAX));
-        let steps = f32::from(u16::try_from(ARC_COLLISION_STEPS).unwrap_or(u16::MAX));
+        let strips = self.chord_strips();
         let mut boxes = Vec::with_capacity(
-            usize::try_from(segments)
+            usize::try_from(self.resolved_segments())
                 .unwrap_or(0)
-                .saturating_mul(ARC_COLLISION_STEPS),
+                .saturating_mul(strips),
         );
-        for index in 0..segments {
-            let index_f = f32::from(u16::try_from(index).unwrap_or(u16::MAX));
-            for step in 0..ARC_COLLISION_STEPS {
-                let step_f = f32::from(u16::try_from(step).unwrap_or(u16::MAX));
-                let f0 = (index_f + step_f / steps) / count;
-                let last = index.saturating_add(1) >= segments
-                    && step.saturating_add(1) >= ARC_COLLISION_STEPS;
-                let f1 = if last {
-                    1.0
-                } else {
-                    (index_f + (step_f + 1.0) / steps) / count
-                };
-                let a0 = self.sweep_degrees.mul_add(f0, self.start_degrees);
-                let a1 = self.sweep_degrees.mul_add(f1, self.start_degrees);
-                let corners = [
-                    round_point(self.x, self.z, inner, a0),
-                    round_point(self.x, self.z, outer, a0),
-                    round_point(self.x, self.z, outer, a1),
-                    round_point(self.x, self.z, inner, a1),
+        let steps = f64::from(u16::try_from(strips).unwrap_or(u16::MAX));
+        for [start, end] in self.chords(surfaces) {
+            let point = |(x, z), y| glam::Vec3::new(x, y, z).as_dvec3();
+            let inside = point(start.inner, start.top);
+            let outside = point(start.outer, start.top);
+            let far_inside = point(end.inner, end.top);
+            let far_outside = point(end.outer, end.top);
+            let mut previous = [inside, outside, inside];
+            for step in 1..=strips {
+                let t = f64::from(u16::try_from(step).unwrap_or(u16::MAX)) / steps;
+                let next = [
+                    inside.lerp(far_inside, t),
+                    outside.lerp(far_outside, t),
+                    inside.lerp(far_outside, t),
                 ];
-                let (min_x, max_x) = corners
-                    .iter()
-                    .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), (x, _)| {
-                        (lo.min(*x), hi.max(*x))
-                    });
-                let (min_z, max_z) = corners
-                    .iter()
-                    .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), (_, z)| {
-                        (lo.min(*z), hi.max(*z))
-                    });
-                let (x0, z0) = round_point(self.x, self.z, self.radius, a0);
-                let (x1, z1) = round_point(self.x, self.z, self.radius, a1);
-                let top = self
-                    .top_y_at(surfaces, x0, z0)
-                    .max(self.top_y_at(surfaces, x1, z1));
-                if let Some(boxed) =
-                    ArchitectureBox::from_corners([min_x, base, min_z], [max_x, top, max_z])
+                let vertices = previous.into_iter().chain(next);
+                let mut low = vertices.clone().fold(previous[0], glam::DVec3::min);
+                low.y = f64::from(base);
+                let high = vertices.fold(low, glam::DVec3::max);
+                if let Some(bounds) =
+                    ArchitectureBox::from_corners(arc_bound(low, false), arc_bound(high, true))
                 {
-                    boxes.push(boxed);
+                    boxes.push(bounds);
                 }
+                previous = next;
             }
         }
         boxes
@@ -6057,7 +6223,8 @@ fn solid_wall_slices(
         // Engine spans evaluate exact endpoints against their midpoint roof
         // owner. Generic caller profiles have no owner identity: preserve their
         // interior extrapolation rather than borrowing a neighbour's endpoint.
-        let segment_ceiling = span_maximum(start, end).unwrap_or_else(|| {
+        let supported_top = span_maximum(start, end);
+        let segment_ceiling = supported_top.unwrap_or_else(|| {
             let first = top_at((end - start).mul_add(0.25, start));
             let last = top_at((end - start).mul_add(0.75, start));
             0.5_f32.mul_add((last - first).abs(), first.max(last))
@@ -6077,9 +6244,12 @@ fn solid_wall_slices(
 
         let mut bottom_edge = [base; 2];
         for (hole_bottom, hole_top) in holes {
+            // The opening may bridge rooms with different roofs. Its sill
+            // cannot add solid wall above this span's actual ceiling.
+            let sill = supported_top.map_or(hole_bottom, |top| top.min(hole_bottom));
             let lowest = bottom_edge[0].min(bottom_edge[1]);
-            if hole_bottom > lowest + WALL_SLICE_EPS {
-                slices.push(wall_slice_with_edge(start, end, bottom_edge, hole_bottom));
+            if sill > lowest + WALL_SLICE_EPS {
+                slices.push(wall_slice_with_edge(start, end, bottom_edge, sill));
             }
             bottom_edge[0] = bottom_edge[0].max(hole_top[0]);
             bottom_edge[1] = bottom_edge[1].max(hole_top[1]);
@@ -6298,11 +6468,83 @@ const fn decal_opacity_is_full(value: &f32) -> bool {
 }
 
 impl DecalDef {
+    pub(crate) fn follows_ceiling_grid(&self) -> bool {
+        self.align == DecalAlign::CeilingGrid && self.surface == DecalSurface::Ceiling
+    }
+
     /// Half-size along the decal's own horizontal and vertical axes, in metres.
     #[must_use]
     pub const fn half_extents(&self) -> [f32; 2] {
         [self.width * 0.5, self.height * 0.5]
     }
+}
+
+/// The four world-space corners of a decal quad, in winding order.
+///
+/// The corners are `bottom-left, bottom-right, top-right, top-left` as seen
+/// from the decal's normal side, so the triangle winding faces the normal and
+/// the shared V axis points up the decal. Returns `None` for a decal whose
+/// placement or size is not finite; the loader rejects those, but the builder
+/// must never emit a NaN vertex.
+#[must_use]
+pub fn decal_quad_points(decal: &DecalDef) -> Option<[[f32; 3]; 4]> {
+    decal_quad_points_rotated(decal, decal.rotation_degrees)
+}
+
+/// [`decal_quad_points`] with an explicit in-plane rotation.
+///
+/// Use the composed angle when projecting an aligned decal. The authored
+/// rotation remains unchanged.
+#[must_use]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "glam vector math is float-only and cannot cause integer overflow or panic"
+)] // glam vector math is float-only and cannot overflow or panic
+pub fn decal_quad_points_rotated(decal: &DecalDef, rotation_degrees: f32) -> Option<[[f32; 3]; 4]> {
+    if !decal.x.is_finite()
+        || !decal.y.is_finite()
+        || !decal.z.is_finite()
+        || !decal.width.is_finite()
+        || !decal.height.is_finite()
+        || !rotation_degrees.is_finite()
+        || decal.width <= 0.0
+        || decal.height <= 0.0
+    {
+        return None;
+    }
+
+    let normal = glam::Vec3::from(decal.surface.normal());
+    // `cross(up, normal)` gives the in-plane axis that reads left-to-right for
+    // a viewer standing in front of a wall decal; horizontal surfaces have no
+    // single such axis, so they start from world +X.
+    let tangent = if decal.surface.is_horizontal() {
+        glam::Vec3::X
+    } else {
+        glam::Vec3::Y.cross(normal).normalize_or_zero()
+    };
+    let bitangent = normal.cross(tangent);
+    if tangent.length_squared() < 0.5 || bitangent.length_squared() < 0.5 {
+        return None;
+    }
+
+    let (sin, cos) = rotation_degrees.to_radians().sin_cos();
+    let u_axis = tangent * cos + bitangent * sin;
+    let v_axis = -tangent * sin + bitangent * cos;
+
+    let center = glam::Vec3::new(decal.x, decal.y, decal.z);
+    let [half_u, half_v] = decal.half_extents();
+    let u = u_axis * half_u;
+    let v = v_axis * half_v;
+    let points = [
+        center - u - v,
+        center + u - v,
+        center + u + v,
+        center - u + v,
+    ];
+    points
+        .iter()
+        .all(|point| point.is_finite())
+        .then(|| points.map(|point| point.to_array()))
 }
 
 /// Where a light fixture is mounted inside its room.
@@ -8276,16 +8518,15 @@ pub const MAX_LEVEL_GUARDRAILS: u64 = 8_000;
 pub const MAX_LEVEL_THRESHOLDS: u64 = 4_000;
 /// Hard ceiling on the number of baseboard runs a level may define.
 pub const MAX_LEVEL_BASEBOARDS: u64 = 8_000;
-/// Bound on extra ramp faces beyond the top surface grid.
+/// Allowance for the ends and sides of one unsplit ramp.
 pub const MAX_RAMP_EXTRA_QUADS: u64 = 12;
-/// Upper bound on the quads a staircase emits beyond its treads and risers.
+/// Additional allowance for one unsplit staircase.
 pub const MAX_STAIR_EXTRA_QUADS: u64 = 8;
 /// Upper bound on the quads one half wall emits: length faces, ends and caps.
 pub const MAX_HALF_WALL_QUADS: u64 = 6;
 /// Upper bound on the quads one column emits.
 pub const MAX_COLUMN_QUADS: u64 = 6;
-/// Upper bound on the quads an archway emits beyond its two arch curves (front
-/// and back).
+/// Allowance for the archway piers, reveals, block ends and cap.
 pub const MAX_ARCHWAY_EXTRA_QUADS: u64 = 16;
 /// Upper bound on the quads a guardrail emits beyond its posts.
 pub const MAX_GUARDRAIL_EXTRA_QUADS: u64 = 16;
@@ -8427,52 +8668,6 @@ fn grid_aligned_fixture_centre(
     // origin/rotation is honoured; an unauthored frame is the world origin at
     // zero rotation, which is exactly the historical formula.
     let (local_x, local_z) = room.ceiling_tile_local(light.x, light.z);
-    Some(room.ceiling_tile_world(snap(local_x), snap(local_z)))
-}
-
-/// The snapped centre of one `align: "ceiling_grid"` ceiling decal, or `None`
-/// when the decal does not qualify for grid alignment.
-///
-/// Qualification mirrors the fixture rule: a flat ceiling, inside a room whose
-/// resolved ceiling material declares a positive finite period, and a finite
-/// authored centre. The snap period is the material's visible panel module
-/// (`grid_metres`, falling back to `tile_metres` when the sheet paints one
-/// panel per repeat), and the snapped position is a panel **centre** in the
-/// room's ceiling tile frame.
-fn ceiling_grid_decal_centre(
-    surfaces: &LevelSurfaces<'_>,
-    default_ceiling: &str,
-    decal: &DecalDef,
-    materials: &crate::engine::materials::MaterialTable,
-) -> Option<(f32, f32)> {
-    if decal.surface != DecalSurface::Ceiling || !decal.x.is_finite() || !decal.z.is_finite() {
-        return None;
-    }
-    if !surfaces.ceiling_is_flat_at(decal.x, decal.z) {
-        return None;
-    }
-    let room = surfaces.room_at(decal.x, decal.z)?;
-    let material_id = room
-        .ceiling_material
-        .as_deref()
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .unwrap_or_else(|| default_ceiling.trim());
-    let entry = materials.entry_of(material_id)?;
-    // The visible panel module, which falls back to the sheet repeat for a
-    // sheet that paints one panel per tile; a vent should sit inside one
-    // panel, not straddle the T-bar between four.
-    let period = if entry.grid_metres.is_finite() && entry.grid_metres > 0.0 {
-        entry.grid_metres
-    } else {
-        entry.tile_metres
-    };
-    if !period.is_finite() || period <= 0.0 {
-        return None;
-    }
-    let half = period * 0.5;
-    let snap = |value: f32| period.mul_add(((value - half) / period).round(), half);
-    let (local_x, local_z) = room.ceiling_tile_local(decal.x, decal.z);
     Some(room.ceiling_tile_world(snap(local_x), snap(local_z)))
 }
 
@@ -8735,11 +8930,8 @@ impl LevelDef {
         {
             let surfaces = LevelSurfaces::new(self);
             for (index, decal) in self.decals.iter().enumerate() {
-                if decal.align != DecalAlign::CeilingGrid {
-                    continue;
-                }
                 let Some((x, z)) =
-                    ceiling_grid_decal_centre(&surfaces, &self.defaults.ceiling, decal, materials)
+                    surfaces.decal_grid_centre(&self.defaults.ceiling, decal, materials)
                 else {
                     continue;
                 };
@@ -8769,19 +8961,17 @@ impl LevelDef {
     /// idempotent and the level file keeps the author's intent.
     #[must_use]
     pub fn ceiling_decal_rotation(&self, decal: &DecalDef) -> f32 {
-        if decal.align != DecalAlign::CeilingGrid
-            || decal.surface != DecalSurface::Ceiling
-            || !decal.rotation_degrees.is_finite()
-        {
-            return decal.rotation_degrees;
-        }
+        LevelSurfaces::new(self).decal_rotation(decal)
+    }
+
+    /// Check the actual prepared centres. The raw document may still be
+    /// opened for repairs without projecting its unsnapped grid decals.
+    pub(crate) fn check_prepared_decals(&self) -> Result<(), String> {
         let surfaces = LevelSurfaces::new(self);
-        surfaces
-            .room_at(decal.x, decal.z)
-            .map_or(decal.rotation_degrees, |room| {
-                let (_, _, rotation) = room.ceiling_tile_frame();
-                decal.rotation_degrees + rotation
-            })
+        for (index, decal) in self.decals.iter().enumerate() {
+            surfaces.check_decal_receiver(index, decal)?;
+        }
+        Ok(())
     }
 
     /// Floor regions overlapping the given room, in authored order.
@@ -8792,40 +8982,19 @@ impl LevelDef {
     /// walkable surface all read.
     #[must_use]
     pub fn floor_regions_for_room(&self, room: &RoomDef) -> Vec<&FloorRegionDef> {
-        let (x0, x1, z0, z1) = room.bounds();
-        self.floor_regions
-            .iter()
-            .filter(|region| {
-                let (rx0, rx1, rz0, rz1) = region.bounds();
-                rx1 > x0 && rx0 < x1 && rz1 > z0 && rz0 < z1
-            })
-            .collect()
+        LevelSurfaces::new(self).regions_for_room(room)
     }
 
     /// Ramps overlapping the given room's footprint, in authored order.
     #[must_use]
     pub fn ramps_for_room(&self, room: &RoomDef) -> Vec<&RampDef> {
-        let (x0, x1, z0, z1) = room.bounds();
-        self.ramps
-            .iter()
-            .filter(|ramp| {
-                let (rx0, rx1, rz0, rz1) = ramp.bounds();
-                rx1 > x0 && rx0 < x1 && rz1 > z0 && rz0 < z1
-            })
-            .collect()
+        LevelSurfaces::new(self).ramps_for_room(room)
     }
 
     /// Staircases overlapping the given room's footprint, in authored order.
     #[must_use]
     pub fn stairs_for_room(&self, room: &RoomDef) -> Vec<&StairDef> {
-        let (x0, x1, z0, z1) = room.bounds();
-        self.stairs
-            .iter()
-            .filter(|stair| {
-                let (sx0, sx1, sz0, sz1) = stair.bounds();
-                sx1.min(x1) - sx0.max(x0) > 1.0e-4 && sz1.min(z1) - sz0.max(z0) > 1.0e-4
-            })
-            .collect()
+        LevelSurfaces::new(self).stairs_for_room(room)
     }
 
     /// Every solid architectural piece as one axis-aligned box, in authored
@@ -8869,40 +9038,72 @@ impl LevelDef {
         boxes
     }
 
-    /// Upper bound on the extra floor-grid cut lines the floor patches,
-    /// regions and ramps overlapping `room` add, as an `(x, z)` count pair.
-    ///
-    /// Every patch/region/ramp edge inside the room becomes a cut line, so the
-    /// floor's cell count grows by at most two per axis per intersecting
-    /// element. Including them keeps [`Self::estimate_geometry`] an upper bound
-    /// on what the builder emits.
-    fn room_floor_cut_counts(&self, room: &RoomDef) -> (u64, u64) {
-        let (x0, x1, z0, z1) = room.bounds();
-        // At most two cuts per axis for each fitted upper landing plate.
-        let belt_cuts = u64::try_from(
-            self.props
-                .iter()
-                .filter(|prop| prop.escalator.is_some())
-                .count(),
-        )
-        .unwrap_or(u64::MAX)
-        .saturating_mul(2);
-        let mut x_cuts = belt_cuts;
-        let mut z_cuts = belt_cuts;
-        let edges = self
-            .floor_patches
-            .iter()
-            .map(FloorPatchDef::bounds)
-            .chain(self.floor_regions.iter().map(FloorRegionDef::bounds))
-            .chain(self.ramps.iter().map(RampDef::bounds));
-        for (ex0, ex1, ez0, ez1) in edges {
-            if ex1 <= x0 || ex0 >= x1 || ez1 <= z0 || ez0 >= z1 {
-                continue;
+    /// A single wall can cut many separate floor finishes, even with no
+    /// wall-to-wall contact. Each interior division of a cutter can split
+    /// two more strips on opposite sides. Count only lines it crosses.
+    fn floor_contact_quads(&self, xs: &[f32], zs: &[f32]) -> u64 {
+        let (Some(&x0), Some(&x1), Some(&z0), Some(&z1)) =
+            (xs.first(), xs.last(), zs.first(), zs.last())
+        else {
+            return 0;
+        };
+        let crossings = |cuts: &[f32], low, high| {
+            let first = cuts.partition_point(|&at| at <= low);
+            let end = cuts.partition_point(|&at| at < high);
+            u64::try_from(end.saturating_sub(first)).unwrap_or(u64::MAX)
+        };
+        let mut count = 0_u64;
+        for wall in &self.walls {
+            let (x, z) = wall.min_corner();
+            let right = x + wall.width.abs();
+            let far = z + wall.depth.abs();
+            if right > x0 && x < x1 && far > z0 && z < z1 {
+                count = count
+                    .saturating_add(crossings(xs, x, right))
+                    .saturating_add(crossings(zs, z, far));
             }
-            x_cuts = x_cuts.saturating_add(2);
-            z_cuts = z_cuts.saturating_add(2);
         }
-        (x_cuts, z_cuts)
+        count.saturating_mul(2)
+    }
+
+    fn curved_wall_quads(&self, surfaces: &LevelSurfaces<'_>) -> u64 {
+        let mut wall_quads = 0_u64;
+        for piece in &self.arc_walls {
+            let segments = u64::from(piece.resolved_segments());
+            let ends = if piece.is_full_ring() { 0 } else { 2 };
+            wall_quads = wall_quads
+                .saturating_add(segments.saturating_mul(4))
+                .saturating_add(ends);
+            for chord in piece.chords(surfaces) {
+                surfaces.chord_cap(chord, |clip| {
+                    // A rectangular clip can leave an octagon. A fan of
+                    // six triangles uses at most six folded quads.
+                    if clip.is_some() {
+                        wall_quads = wall_quads.saturating_add(6);
+                    }
+                });
+            }
+        }
+        for piece in &self.pillars {
+            wall_quads = wall_quads
+                .saturating_add(u64::from(piece.resolved_segments()))
+                .saturating_add(2);
+        }
+        for piece in &self.archways {
+            let mut caps = 0_u64;
+            surfaces.archway_cap(piece, piece.base_y(surfaces) + piece.height, |_| {
+                caps = caps.saturating_add(1);
+            });
+            wall_quads = wall_quads
+                .saturating_add(caps.saturating_sub(1))
+                .saturating_add(
+                    // Front, back and soffit each follow every segment.
+                    u64::from(ARCHWAY_SEGMENTS)
+                        .saturating_mul(3)
+                        .saturating_add(MAX_ARCHWAY_EXTRA_QUADS),
+                );
+        }
+        wall_quads
     }
 
     /// Upper bound on the extra floor and wall quads the architectural pieces
@@ -8911,17 +9112,35 @@ impl LevelDef {
     fn architecture_estimate(&self) -> (u64, u64) {
         let mut floor_quads: u64 = 0;
         let mut wall_quads: u64 = 0;
-        for ramp in &self.ramps {
+        let surfaces = LevelSurfaces::new(self);
+        for (index, ramp) in self.ramps.iter().enumerate() {
             let cells = u64::from(surface_cells(ramp.width.abs()))
                 .saturating_mul(u64::from(surface_cells(ramp.depth.abs())));
-            floor_quads = floor_quads
-                .saturating_add(cells)
-                .saturating_add(MAX_RAMP_EXTRA_QUADS);
+            let mut exposed = 0_u64;
+            if let Some((_, room)) = surfaces.ramp_room(ramp) {
+                surfaces.ramp_parts(index, |part| {
+                    exposed =
+                        exposed.saturating_add(surfaces.flight_quads(part, room.floor_y, None));
+                });
+            }
+            floor_quads =
+                floor_quads.saturating_add(exposed.max(cells.saturating_add(MAX_RAMP_EXTRA_QUADS)));
         }
-        for stair in &self.stairs {
-            wall_quads = wall_quads
-                .saturating_add(u64::from(stair.step_count()).saturating_mul(4))
+        for (index, stair) in self.stairs.iter().enumerate() {
+            let whole = u64::from(stair.step_count())
+                .saturating_mul(4)
                 .saturating_add(MAX_STAIR_EXTRA_QUADS);
+            let mut exposed = 0_u64;
+            if let Some((_, room)) = surfaces.stair_room(stair) {
+                surfaces.stair_parts(index, |part| {
+                    exposed = exposed.saturating_add(surfaces.flight_quads(
+                        part,
+                        room.floor_y,
+                        Some(stair.surface()),
+                    ));
+                });
+            }
+            wall_quads = wall_quads.saturating_add(whole.max(exposed));
         }
         for _ in &self.half_walls {
             wall_quads = wall_quads.saturating_add(MAX_HALF_WALL_QUADS);
@@ -8929,25 +9148,7 @@ impl LevelDef {
         for _ in &self.columns {
             wall_quads = wall_quads.saturating_add(MAX_COLUMN_QUADS);
         }
-        for piece in &self.arc_walls {
-            let segments = u64::from(piece.resolved_segments());
-            let ends = if piece.is_full_ring() { 0 } else { 2 };
-            wall_quads = wall_quads
-                .saturating_add(segments.saturating_mul(4))
-                .saturating_add(ends);
-        }
-        for piece in &self.pillars {
-            wall_quads = wall_quads
-                .saturating_add(u64::from(piece.resolved_segments()))
-                .saturating_add(2);
-        }
-        for _ in &self.archways {
-            wall_quads = wall_quads.saturating_add(
-                u64::from(ARCHWAY_SEGMENTS)
-                    .saturating_mul(2)
-                    .saturating_add(MAX_ARCHWAY_EXTRA_QUADS),
-            );
-        }
+        wall_quads = wall_quads.saturating_add(self.curved_wall_quads(&surfaces));
         for rail in self
             .guardrails
             .iter()
@@ -8998,7 +9199,9 @@ impl LevelDef {
         let mut floor_area_m2: u64 = 0;
         let mut floor_quads: u64 = 0;
         let mut ceiling_quads: u64 = 0;
-        for room in self.room_iter() {
+        let surfaces = LevelSurfaces::new(self);
+        let lanes = crate::engine::escalator::support_lanes(self, &surfaces);
+        for (index, room) in self.room_iter().enumerate() {
             let w = clamped_ceil_u64(room.width, 1_000_000.0);
             let d = clamped_ceil_u64(room.depth, 1_000_000.0);
             floor_area_m2 = floor_area_m2.saturating_add(w.saturating_mul(d));
@@ -9007,11 +9210,37 @@ impl LevelDef {
             // and regions add two exact cuts per axis. A gable adds one ridge.
             let cells_x = u64::from(surface_cells(room.width.abs()));
             let cells_z = u64::from(surface_cells(room.depth.abs()));
-            let (edge_x, edge_z) = self.room_floor_cut_counts(room);
-            let floor_cells = cells_x
-                .saturating_add(edge_x)
-                .saturating_mul(cells_z.saturating_add(edge_z));
-            floor_quads = floor_quads.saturating_add(floor_cells);
+            let belts = lanes
+                .iter()
+                .filter(|&&(owner, lane)| lane.cuts_deck_in(index, owner))
+                .map(|&(_, lane)| lane.floor_cuts());
+            let plates = lanes
+                .iter()
+                .filter(|&&(owner, _)| owner == index)
+                .map(|&(_, lane)| lane.lower_fixture_cuts());
+            let regions = !self.floor_regions_for_room(room).is_empty();
+            // A bare carrier has an underside and up to four open edges.
+            floor_quads = floor_quads.saturating_add(5);
+            for (xs, zs) in surfaces.floor_cuts(room, belts.chain(plates)).bands() {
+                let cols = u64::try_from(xs.len()).unwrap_or(u64::MAX);
+                let rows = u64::try_from(zs.len()).unwrap_or(u64::MAX);
+                let cells = cols
+                    .saturating_sub(1)
+                    .saturating_mul(rows.saturating_sub(1));
+                floor_quads = floor_quads
+                    .saturating_add(cells)
+                    .saturating_add(self.floor_contact_quads(&xs, &zs));
+                if regions {
+                    // One skirt and one backing band per exposed edge,
+                    // with the perimeter counted on both axes.
+                    let edges = cols
+                        .saturating_mul(rows)
+                        .saturating_mul(2)
+                        .saturating_add(cols.saturating_mul(2))
+                        .saturating_add(rows.saturating_mul(2));
+                    floor_quads = floor_quads.saturating_add(edges);
+                }
+            }
 
             let (ridge_x, ridge_z) = match room.ceiling.ridge_axis() {
                 Some(WallAxis::X) => (0, 1),
@@ -9022,61 +9251,17 @@ impl LevelDef {
                 .saturating_add(ridge_x)
                 .saturating_mul(cells_z.saturating_add(ridge_z));
             ceiling_quads = ceiling_quads.saturating_add(ceiling_cells);
-
-            // Recessed/raised regions need real vertical transition faces.
-            // Every grid edge can carry at most one skirt, so the perimeter of
-            // the room's floor grid bounds them, and a room without regions
-            // adds none.
-            if !self.floor_regions_for_room(room).is_empty() {
-                let cols = cells_x.saturating_add(edge_x).saturating_add(1);
-                let rows = cells_z.saturating_add(edge_z).saturating_add(1);
-                let skirts = cols
-                    .saturating_mul(rows)
-                    .saturating_mul(2)
-                    .saturating_add(cols.saturating_mul(2))
-                    .saturating_add(rows.saturating_mul(2));
-                floor_quads = floor_quads.saturating_add(skirts);
-            }
         }
 
-        // Walls are bounded by replaying the same solid-slice decomposition the
-        // geometry builder uses (`LevelSurfaces::wall_solid_slices`), so the estimate
-        // tracks per-slice segment counts and opening reveals instead of
-        // assuming a fixed number of faces per wall. Everything saturates, so
-        // malformed dimensions cannot overflow the total.
-        let surfaces = LevelSurfaces::new(self);
-        let mut wall_quads: u64 = 0;
-        for wall in &self.walls {
-            let slices = surfaces.wall_solid_slices(wall);
-            for slice in &slices {
-                let segments = u64::from(wall_segments(slice.end - slice.start));
-                wall_quads =
-                    wall_quads.saturating_add(segments.saturating_mul(2).saturating_add(2));
-            }
-
-            // Cross-section faces appear at slice boundaries. The builder's
-            // symmetric difference of the solid intervals on either side can
-            // emit at most one merged interval per interval present, so the
-            // number of intervals meeting at a boundary is a safe bound.
-            let mut boundaries: Vec<f32> =
-                Vec::with_capacity(slices.len().saturating_mul(2).saturating_add(2));
-            boundaries.push(0.0);
-            boundaries.push(wall.length());
-            for slice in &slices {
-                boundaries.push(slice.start);
-                boundaries.push(slice.end);
-            }
-            boundaries.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-            boundaries.dedup_by(|a, b| (*a - *b).abs() <= 1e-3);
-            for position in boundaries {
-                let caps = slices.iter().fold(0_u64, |count, slice| {
-                    let ending = u64::from((slice.end - position).abs() <= 1e-3);
-                    let starting = u64::from((slice.start - position).abs() <= 1e-3);
-                    count.saturating_add(ending).saturating_add(starting)
-                });
-                wall_quads = wall_quads.saturating_add(caps);
-            }
+        // Each fan segment enters the spatial grid as a folded quad.
+        for volume in &self.water {
+            floor_quads = floor_quads.saturating_add(match volume.shape {
+                WaterShape::Rect => 1,
+                WaterShape::Circle => u64::try_from(WATER_DISC_SEGMENTS).unwrap_or(u64::MAX),
+            });
         }
+
+        let mut wall_quads = surfaces.wall_mesh_quads(&self.walls);
         // Architectural pieces. Ramps and staircases are walking surfaces (their
         // top faces join the floor count); half walls, columns, archways,
         // guardrails, thresholds and baseboards are wall-like solids and trim.
@@ -9245,18 +9430,27 @@ impl LevelDef {
                     .filter(move |&&(owner, lane)| lane.cuts_deck_in(room_index, owner))
                     .map(|&(_, lane)| lane)
             };
-            let grid = surfaces.floor_grid_with_cuts(
+            let mut previous = None;
+            for grid in surfaces.floor_bands(
                 room,
                 belts().map(crate::engine::escalator::Lane::floor_cuts),
-            );
-            // Rims compare the actual walking support on either side. The
-            // escalator pitch line becomes flush before the authored +3 m
-            // deck. Using only the room floor here leaves a phantom curb.
-            grid.push_region_rims_with_support(
-                |x, z| surfaces.floor_y_at(x, z).unwrap_or(room.floor_y),
-                |x, z| belts().find_map(|lane| lane.support_height_at(x, z)),
-                &mut aabbs,
-            );
+            ) {
+                // Rims compare the actual walking support on either side. The
+                // escalator pitch line becomes flush before the authored +3 m
+                // deck. Using only the room floor here leaves a phantom curb.
+                grid.push_region_rims_with_support(
+                    |cell, x, z| surfaces.cell_height(room, cell, x, z),
+                    |x, z| belts().find_map(|lane| lane.support_height_at(x, z)),
+                    previous,
+                    |area| {
+                        belts().next().is_none()
+                            && surfaces.ramp_in_cell(area).is_none()
+                            && surfaces.stair_in_cell(room, area).is_none()
+                    },
+                    &mut aabbs,
+                );
+                previous = grid.xs.last_chunk::<2>().map(|&[x, _]| x);
+            }
         }
 
         self.append_scenery_colliders(&surfaces, &mut aabbs, explicit_fixed_shapes);
@@ -9512,1018 +9706,4 @@ impl PropDef {
         self.has_fixed_physics_shape()
             || crate::engine::props::model_collision::stock(self).is_some()
     }
-}
-
-// ---------------------------------------------------------------------------
-// Centralised vertical surface queries
-// ---------------------------------------------------------------------------
-
-/// One room's floor grid: the axis positions of the tessellation plus the
-/// vertical offset of every cell relative to the room's floor.
-///
-/// The grid splits at regular cell boundaries and at every floor
-/// patch/region edge, exactly like the mesh the renderer emits, so rendering,
-/// collision and the walkable surface can all answer "how high is the floor
-/// here" from the same cells rather than re-deriving the geometry.
-#[derive(Debug, Clone, Default)]
-pub struct RoomFloorGrid {
-    pub xs: Vec<f32>,
-    pub zs: Vec<f32>,
-    /// One offset in metres per cell, row-major over `xs` × `zs`.
-    pub offsets: Vec<f32>,
-}
-
-impl RoomFloorGrid {
-    /// Number of cells along X.
-    #[must_use]
-    pub const fn cells_x(&self) -> usize {
-        self.xs.len().saturating_sub(1)
-    }
-
-    /// Number of cells along Z.
-    #[must_use]
-    pub const fn cells_z(&self) -> usize {
-        self.zs.len().saturating_sub(1)
-    }
-
-    /// Vertical offset of cell `(ix, iz)` from the room's floor.
-    #[must_use]
-    pub fn offset_at(&self, ix: usize, iz: usize) -> f32 {
-        self.offsets
-            .get(iz.saturating_mul(self.cells_x()).saturating_add(ix))
-            .copied()
-            .unwrap_or(0.0)
-    }
-
-    /// World Y of cell `(ix, iz)`'s floor.
-    #[must_use]
-    pub fn y_at(&self, room: &RoomDef, ix: usize, iz: usize) -> f32 {
-        room.floor_y + self.offset_at(ix, iz)
-    }
-
-    /// World Y of the cell containing `(x, z)`, sampled from its centre.
-    ///
-    /// The lookup is the inverse of the grid's own construction: a point is
-    /// resolved to the cell whose span contains it, and a point outside every
-    /// cell resolves to the nearest cell.
-    #[must_use]
-    pub fn height_at(&self, room: &RoomDef, x: f32, z: f32) -> f32 {
-        let index_of = |positions: &[f32], value: f32, cells: usize| -> usize {
-            positions
-                .windows(2)
-                .position(|span| {
-                    let (&low, &high) = (
-                        span.first().unwrap_or(&value),
-                        span.get(1).unwrap_or(&value),
-                    );
-                    value >= low && value < high
-                })
-                .unwrap_or_else(|| cells.saturating_sub(1))
-        };
-        let ix = index_of(&self.xs, x, self.cells_x());
-        let iz = index_of(&self.zs, z, self.cells_z());
-        self.y_at(room, ix, iz)
-    }
-
-    /// Emits a solid box for every grid edge where the walking surface changes
-    /// by more than a walkable step, spanning the edge and the height
-    /// difference.
-    ///
-    /// Shallow steps are deliberately *not* solid: the player controller steps
-    /// up and down them, which is what makes staircases built from floor regions
-    /// work without any stair-specific code.
-    ///
-    /// `heights` supplies the walking-surface height at a point, and is what
-    /// lets the rim rule see the *walking* surface rather than the bare region
-    /// grid: a staircase or ramp crossing a grid edge raises one side of the
-    /// edge, so a flight or slope that arrives at a raised platform is not
-    /// walled off by that platform's rim. Callers that want the region grid
-    /// alone pass the grid's own cell heights. Each edge is sampled
-    /// [`RIM_PROBE_M`] either side of it, which reads the two sides of a cliff
-    /// without blurring a gradual slope into the same answer.
-    ///
-    /// Each rim's blocking face sits exactly on the boundary, so a player
-    /// standing on the lower side stops one player radius short of the visible
-    /// transition face, exactly as they do at an authored wall. The box is
-    /// [`RIM_BACKING`] deep *under the higher floor* to give the boundary a
-    /// finite box; the controller's radius-bounded sweep prevents tunnelling. Because
-    /// the box also carries [`crate::engine::collision::PLAYER_STEP_HEIGHT`] of
-    /// `step_up`, it never blocks a player whose feet are already within a
-    /// walkable step of the rim's top (a ramp or staircase arriving beside the
-    /// platform), which is what a rim is not allowed to do.
-    pub fn push_region_rims(&self, heights: impl Fn(f32, f32) -> f32, out: &mut Vec<WallAabb>) {
-        self.push_region_rims_with_support(heights, |_, _| None, out);
-    }
-
-    fn push_region_rims_with_support(
-        &self,
-        heights: impl Fn(f32, f32) -> f32,
-        support: impl Fn(f32, f32) -> Option<f32>,
-        out: &mut Vec<WallAabb>,
-    ) {
-        let actual_step = |first: (f32, f32), second: (f32, f32)| {
-            let before = heights(first.0, first.1);
-            let after = heights(second.0, second.1);
-            let is_rim = |a: f32, b: f32| (b - a).abs() > PLAYER_STEP_HEIGHT + 1e-3;
-            // The cut grid can subdivide authored edges, but a moving lane
-            // must never turn a previously flat grid line into a new wall.
-            if !is_rim(before, after) {
-                return None;
-            }
-            let near = support(first.0, first.1).unwrap_or(before);
-            let far = support(second.0, second.1).unwrap_or(after);
-            is_rim(near, far).then_some((near, far))
-        };
-        let (cells_x, cells_z) = (self.cells_x(), self.cells_z());
-        if cells_x == 0 || cells_z == 0 {
-            return;
-        }
-        // Every interior grid line across X, one rim per cell row.
-        for (ix, &at) in self.xs.iter().enumerate().skip(1) {
-            if ix >= cells_x {
-                break;
-            }
-            for z_span in self.zs.windows(2) {
-                let &[z0, z1] = z_span else {
-                    continue;
-                };
-                for (sz0, sz1) in split_rim_span(z0, z1) {
-                    let mid = f32::midpoint(sz0, sz1);
-                    let Some((near, far)) =
-                        actual_step((at - RIM_PROBE_M, mid), (at + RIM_PROBE_M, mid))
-                    else {
-                        continue;
-                    };
-                    // Extend under the higher side so the blocking face is the
-                    // boundary itself.
-                    let (rx0, rx1) = if near > far {
-                        (at - RIM_BACKING, at)
-                    } else {
-                        (at, at + RIM_BACKING)
-                    };
-                    out.push(
-                        WallAabb::with_y(
-                            rx0,
-                            near.min(far),
-                            sz0,
-                            rx1 - rx0,
-                            (near - far).abs(),
-                            sz1 - sz0,
-                        )
-                        .allowing_step(),
-                    );
-                }
-            }
-        }
-        // Every interior grid line across Z, the mirror case.
-        for (iz, &at) in self.zs.iter().enumerate().skip(1) {
-            if iz >= cells_z {
-                break;
-            }
-            for x_span in self.xs.windows(2) {
-                let &[x0, x1] = x_span else {
-                    continue;
-                };
-                for (sx0, sx1) in split_rim_span(x0, x1) {
-                    let mid = f32::midpoint(sx0, sx1);
-                    let Some((near, far)) =
-                        actual_step((mid, at - RIM_PROBE_M), (mid, at + RIM_PROBE_M))
-                    else {
-                        continue;
-                    };
-                    let (rz0, rz1) = if near > far {
-                        (at - RIM_BACKING, at)
-                    } else {
-                        (at, at + RIM_BACKING)
-                    };
-                    out.push(
-                        WallAabb::with_y(
-                            sx0,
-                            near.min(far),
-                            rz0,
-                            sx1 - sx0,
-                            (near - far).abs(),
-                            rz1 - rz0,
-                        )
-                        .allowing_step(),
-                    );
-                }
-            }
-        }
-    }
-}
-
-/// Distance either side of a floor-grid edge at which a rim samples the
-/// walking surface, in metres.
-///
-/// Close enough that a rising slope is read at the edge itself rather than at
-/// its cell's average, far enough that the sample lands clearly on one side.
-pub const RIM_PROBE_M: f32 = 0.01;
-
-/// Longest run of a floor-region rim segment along the boundary, in metres.
-///
-/// A rim's height is sampled at the segment's midpoint, and a sloped walking
-/// surface changes height across the segment. At the loader's maximum slope
-/// (2 m per metre) a 0.25 m segment is within 0.25 m of the local surface
-/// anywhere inside it, which is inside the walkable-step tolerance a rim
-/// carries ([`WallAabb::allowing_step`]); one rim per whole grid cell used a
-/// ceiling sampled from the cell's middle and blocked a player climbing the
-/// lower half of a steep ramp that ran beside a platform edge.
-pub const RIM_SEGMENT_M: f32 = 0.25;
-
-/// Splits one rim span into sub-spans of at most [`RIM_SEGMENT_M`].
-///
-/// At least one span is returned for a non-finite or empty input so callers
-/// never drop a rim entirely.
-fn split_rim_span(low: f32, high: f32) -> Vec<(f32, f32)> {
-    let span = high - low;
-    if !span.is_finite() || span <= RIM_SEGMENT_M {
-        return vec![(low, high)];
-    }
-    let pieces = (span / RIM_SEGMENT_M).ceil().clamp(1.0, 4096.0);
-    #[expect(
-        clippy::as_conversions,
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "The integral rim subdivision count is clamped to 1..=4096 before conversion."
-    )]
-    // `pieces` is clamped to [1, 4096] before the cast.
-    let count = pieces as u32;
-    // Fits u16 by the clamp above, so the conversions below are exact.
-    let count_f = f32::from(u16::try_from(count).unwrap_or(u16::MAX));
-    let step = span / count_f;
-    (0..count)
-        .map(|index| {
-            let index_f = f32::from(u16::try_from(index).unwrap_or(u16::MAX));
-            let start = step.mul_add(index_f, low);
-            let end = if index.saturating_add(1) >= count {
-                high
-            } else {
-                step.mul_add(index_f + 1.0, low)
-            };
-            (start, end)
-        })
-        .collect()
-}
-
-/// Minimum structural backing below authored walking surfaces, in metres.
-/// Shared by rendered undersides, player head/edge contact and rigid terrain.
-pub const MIN_STRUCTURE_M: f32 = 0.15;
-
-/// Depth of a floor-region rim collider under the higher floor, in metres.
-///
-/// The rim is a zero-thickness face in the mesh; the collider is a real box so
-/// the circle-vs-box test is well-conditioned. The player's radius-bounded
-/// sweep already prevents tunnelling through a thin slab. Thick backing would
-/// incorrectly fill narrow ramps from both sides and block their low end.
-pub const RIM_BACKING: f32 = 0.01;
-
-/// The vertical geometry of a level: rooms, their ceiling profiles and their
-/// local floor regions, queried through one deterministic ownership rule.
-///
-/// Rendering, collision and lighting resolve room ownership through the same surface queries.
-///
-/// Ownership follows the clear-ceiling query: the first room in `rooms` order
-/// whose footprint contains the point (with [`ROOM_EDGE_EPS_M`] tolerance)
-/// wins. Wall profiles additionally resolve a touching closed roof when their
-/// centre plane sits outside that room or inside an adjoining open volume.
-#[derive(Debug, Clone)]
-pub struct LevelSurfaces<'a> {
-    rooms: &'a [RoomDef],
-    regions: &'a [FloorRegionDef],
-    patches: &'a [FloorPatchDef],
-    ramps: &'a [RampDef],
-    stairs: &'a [StairDef],
-}
-
-/// Exact wall/room contact as an interval along the wall. Contact across the
-/// thickness may be a shared boundary, but a real gap never supplies support.
-fn wall_room_contact(wall: &WallDef, room: &RoomDef) -> Option<(f32, f32)> {
-    let (wx0, wz0) = wall.min_corner();
-    let (wx1, wz1) = (wx0 + wall.width.abs(), wz0 + wall.depth.abs());
-    let (x0, x1, z0, z1) = room.bounds();
-    if wx1 < x0
-        || wx0 > x1
-        || wz1 < z0
-        || wz0 > z1
-        || wall.y >= room.ridge_y().unwrap_or_else(|| room.eave_y())
-    {
-        return None;
-    }
-    let (start, end) = match wall.axis() {
-        WallAxis::X => (wx0.max(x0) - wx0, wx1.min(x1) - wx0),
-        WallAxis::Z => (wz0.max(z0) - wz0, wz1.min(z1) - wz0),
-    };
-    (start < end).then_some((start, end))
-}
-
-impl<'a> LevelSurfaces<'a> {
-    /// Borrows the authored surface arrays without copying or allocating.
-    #[must_use]
-    pub fn new(level: &'a LevelDef) -> Self {
-        Self {
-            rooms: &level.rooms,
-            regions: &level.floor_regions,
-            patches: &level.floor_patches,
-            ramps: &level.ramps,
-            stairs: &level.stairs,
-        }
-    }
-
-    /// Every room of the level, in resolution order.
-    #[must_use]
-    pub const fn rooms(&self) -> &'a [RoomDef] {
-        self.rooms
-    }
-
-    /// Index of the room containing `(x, z)`, first match in level order.
-    #[must_use]
-    pub fn room_index_at(&self, x: f32, z: f32) -> Option<usize> {
-        self.rooms.iter().position(|room| room.contains(x, z))
-    }
-
-    /// The room containing `(x, z)`.
-    #[must_use]
-    pub fn room_at(&self, x: f32, z: f32) -> Option<&'a RoomDef> {
-        self.room_index_at(x, z)
-            .and_then(|index| self.rooms.get(index))
-    }
-
-    /// The last (highest-precedence) floor region covering `(x, z)`.
-    ///
-    /// A region is not scoped to a room: it applies to every room it overlaps,
-    /// resolved against that room's own floor. When two regions overlap the
-    /// later one wins, matching the mesh builder's cell labelling exactly.
-    #[must_use]
-    pub fn region_at(&self, x: f32, z: f32) -> Option<&'a FloorRegionDef> {
-        self.regions
-            .iter()
-            .rev()
-            .find(|region| region.contains(x, z))
-    }
-
-    /// Vertical offset of the walkable floor from the containing room's floor
-    /// plane at `(x, z)`: zero outside every region.
-    ///
-    /// This is the **floor region** lookup only; it is what the floor grid,
-    /// its cells and its skirts are built from, so a sloped ramp or a
-    /// staircase never distorts the room's own tessellation. Use
-    /// [`Self::walkable_offset_at`] for "what height does the player stand
-    /// at".
-    #[must_use]
-    pub fn floor_offset_at(&self, x: f32, z: f32) -> f32 {
-        self.region_at(x, z).map_or(0.0, FloorRegionDef::offset)
-    }
-
-    /// The last (highest-precedence) ramp covering `(x, z)`.
-    #[must_use]
-    pub fn ramp_at(&self, x: f32, z: f32) -> Option<&'a RampDef> {
-        self.indexed_ramp_at(x, z).map(|(_, ramp)| ramp)
-    }
-
-    fn indexed_ramp_at(&self, x: f32, z: f32) -> Option<(usize, &'a RampDef)> {
-        self.ramps
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, ramp)| ramp.contains(x, z))
-    }
-
-    /// Render owner of a ramp. Prefer its centre; a loader-valid partial
-    /// overlap whose centre is outside every room uses the first overlapping
-    /// carrier. Validation ensures overlapping carriers share one floor plane.
-    #[must_use]
-    pub fn ramp_room(&self, ramp: &RampDef) -> Option<(usize, &'a RoomDef)> {
-        let (x0, x1, z0, z1) = ramp.bounds();
-        let centre = (f32::midpoint(x0, x1), f32::midpoint(z0, z1));
-        let owner = self.room_index_at(centre.0, centre.1).or_else(|| {
-            self.rooms.iter().position(|room| {
-                let (rx0, rx1, rz0, rz1) = room.bounds();
-                rx0 < x1 && rx1 > x0 && rz0 < z1 && rz1 > z0
-            })
-        })?;
-        self.rooms.get(owner).map(|room| (owner, room))
-    }
-
-    /// The last (highest-precedence) staircase covering `(x, z)`.
-    #[must_use]
-    pub fn stair_at(&self, x: f32, z: f32) -> Option<&'a StairDef> {
-        self.stairs.iter().rev().find(|stair| stair.contains(x, z))
-    }
-
-    /// Vertical offset of the **walkable** floor at `(x, z)` from the
-    /// containing room's floor plane.
-    ///
-    /// A ramp wins over a staircase, and both win over a floor region: they are
-    /// authored walking surfaces, and a level that overlaps them is asking for
-    /// the sloped or stepped surface to be the one underfoot. With none of
-    /// them, the region offset applies, and with no region the room's own floor
-    /// is the walking surface (offset zero).
-    #[must_use]
-    pub fn walkable_offset_at(&self, x: f32, z: f32) -> f32 {
-        self.walkable_offset_and_ramp_at(x, z).0
-    }
-
-    /// Resolves the walking height and the winning ramp for a sloped receiver.
-    pub(crate) fn walkable_offset_and_ramp_at(&self, x: f32, z: f32) -> (f32, Option<usize>) {
-        if let Some((index, ramp)) = self.indexed_ramp_at(x, z) {
-            return (ramp.offset_at(x, z), Some(index));
-        }
-        let offset = self
-            .stair_at(x, z)
-            .map_or_else(|| self.floor_offset_at(x, z), |stair| stair.offset_at(x, z));
-        (offset, None)
-    }
-
-    /// World Y of the room's own floor plane at `(x, z)`, ignoring floor
-    /// regions. Walls and beams are measured against this plane.
-    #[must_use]
-    pub fn room_floor_y_at(&self, x: f32, z: f32) -> Option<f32> {
-        self.room_at(x, z).map(|room| {
-            if room.floor_y.is_finite() {
-                room.floor_y
-            } else {
-                0.0
-            }
-        })
-    }
-
-    /// World Y of the walkable floor surface at `(x, z)`: the containing room's
-    /// floor plus any ramp, staircase or floor region offset. `None` outside
-    /// every room.
-    #[must_use]
-    pub fn floor_y_at(&self, x: f32, z: f32) -> Option<f32> {
-        let room = self.room_at(x, z)?;
-        let floor_y = if room.floor_y.is_finite() {
-            room.floor_y
-        } else {
-            0.0
-        };
-        Some(floor_y + self.walkable_offset_at(x, z))
-    }
-
-    /// World Y of the ceiling surface at `(x, z)`.
-    ///
-    /// Outside every room the first room's ceiling is used, and with no rooms
-    /// at all the historical reference height stands in, so a wall or fixture
-    /// that was authored off-room still resolves deterministically.
-    #[must_use]
-    pub fn ceiling_y_at(&self, x: f32, z: f32) -> f32 {
-        if let Some(room) = self.room_at(x, z) {
-            return room.ceiling_y_at(x, z);
-        }
-        self.rooms
-            .first()
-            .map_or(DEFAULT_CEILING_HEIGHT_M, RoomDef::eave_y)
-    }
-
-    /// Clear floor-to-ceiling height at `(x, z)` for point-based authoring
-    /// queries. Wall profiles use [`Self::clear_ceiling_height_along`].
-    #[must_use]
-    pub fn clear_ceiling_height_at(&self, x: f32, z: f32) -> f32 {
-        let ceiling = self.ceiling_y_at(x, z);
-        let floor = self.room_floor_y_at(x, z).unwrap_or(0.0);
-        let clear = ceiling - floor;
-        if clear.is_finite() && clear > 0.0 {
-            clear
-        } else {
-            DEFAULT_CEILING_HEIGHT_M
-        }
-    }
-
-    /// The ceiling owner of a wall sample. A containing closed room keeps the
-    /// normal first-room precedence. Otherwise the wall's exact footprint may
-    /// contact a closed room even when its centre plane lies outside it. The
-    /// sample must lie along that contact; only the outermost corner ends may
-    /// extend by the wall's actual thickness. Interior gaps stay unsupported.
-    /// An open air volume cannot displace a contacting real roof.
-    #[must_use]
-    pub(crate) fn wall_ceiling_room(&self, wall: &WallDef, offset: f32) -> Option<&'a RoomDef> {
-        let (x, z) = wall_point(wall, offset);
-        let containing = self.room_at(x, z);
-        if let Some(closed) = self
-            .rooms
-            .iter()
-            .find(|room| !room.ceiling.is_open() && room.contains(x, z))
-        {
-            return Some(closed);
-        }
-        let mut best = None;
-        let mut best_contact = 0.0_f32;
-        let mut first_contact = f32::INFINITY;
-        let mut last_contact = f32::NEG_INFINITY;
-        let mut first_room = None;
-        let mut last_room = None;
-        for room in self.rooms {
-            if room.ceiling.is_open() {
-                continue;
-            }
-            let Some((start, end)) = wall_room_contact(wall, room) else {
-                continue;
-            };
-            if start < first_contact {
-                first_contact = start;
-                first_room = Some(room);
-            }
-            if end > last_contact {
-                last_contact = end;
-                last_room = Some(room);
-            }
-            let contact = end - start;
-            if offset >= start && offset <= end && contact > best_contact {
-                best_contact = contact;
-                best = Some(room);
-            }
-        }
-        if best.is_some() {
-            return best;
-        }
-        let rounding = 8.0 * f32::EPSILON * offset.abs().max(wall.length()).max(1.0);
-        let corner = wall.thickness() + rounding;
-        if offset >= 0.0 && offset < first_contact && first_contact - offset <= corner {
-            return first_room;
-        }
-        if offset <= wall.length() && offset > last_contact && offset - last_contact <= corner {
-            return last_room;
-        }
-        containing
-    }
-
-    /// Ceiling of the wall's owning room on an actual wall face. Profiles,
-    /// collision extents and mesh faces use the same room; only the sample's
-    /// position across the thickness changes.
-    #[must_use]
-    pub(crate) fn wall_ceiling_y_at(&self, wall: &WallDef, x: f32, z: f32) -> f32 {
-        let (origin_x, origin_z) = wall.length_origin();
-        let offset = match wall.axis() {
-            WallAxis::X => x - origin_x,
-            WallAxis::Z => z - origin_z,
-        };
-        self.wall_ceiling_room(wall, offset)
-            .map_or_else(|| self.ceiling_y_at(x, z), |room| room.ceiling_y_at(x, z))
-    }
-
-    /// Clear ceiling height at a distance along a wall's length axis, resolved
-    /// against the same supported roof that draws its faces.
-    #[must_use]
-    pub fn clear_ceiling_height_along(&self, wall: &WallDef, offset: f32) -> f32 {
-        let (x, z) = wall_point(wall, offset);
-        self.wall_ceiling_room(wall, offset).map_or_else(
-            || self.clear_ceiling_height_at(x, z),
-            |room| {
-                let floor = if room.floor_y.is_finite() {
-                    room.floor_y
-                } else {
-                    0.0
-                };
-                let clear = room.ceiling_y_at(x, z) - floor;
-                if clear.is_finite() && clear > 0.0 {
-                    clear
-                } else {
-                    DEFAULT_CEILING_HEIGHT_M
-                }
-            },
-        )
-    }
-
-    /// Authored openings clipped by the wall-slice geometry at their centres.
-    pub(crate) fn wall_openings_at_centres<'w>(
-        &self,
-        wall: &'w WallDef,
-    ) -> impl Iterator<Item = (&'w WallOpeningDef, WallSlice)> {
-        let length = wall.length();
-        let top_at = |offset| wall_top_at(wall, || self.clear_ceiling_height_along(wall, offset));
-        let base = if !length.is_finite() || length <= WALL_SLICE_EPS {
-            f32::NAN
-        } else if wall.height.is_some() {
-            wall.y.min(top_at(0.0))
-        } else {
-            wall_slice_base(wall.y, length, &self.wall_profile_breaks(wall), &top_at)
-        };
-        wall.openings.iter().filter_map(move |opening| {
-            if !base.is_finite() {
-                return None;
-            }
-            let mut slice = clamp_wall_opening(opening, length, base, &top_at)?;
-            let centre = f32::midpoint(slice.start, slice.end);
-            let local_top = top_at(centre);
-            if !local_top.is_finite() {
-                return None;
-            }
-            slice.top = slice.top.min(local_top);
-            if opening.shape.is_arch() {
-                slice.top = slice.top.min(slice.bottom + opening.clearance_at(centre));
-            }
-            (slice.top > slice.bottom + WALL_SLICE_EPS).then_some((opening, slice))
-        })
-    }
-
-    /// Solid wall spans with exact endpoint maxima from each span's own roof.
-    ///
-    /// The midpoint owner remains fixed at both endpoints, so a shared boundary
-    /// cannot borrow its neighbour's roof. Evaluating the owned endpoints also
-    /// avoids rounding an interior-sample extrapolation below a real ridge.
-    #[must_use]
-    pub(crate) fn wall_solid_slices(&self, wall: &WallDef) -> Vec<WallSlice> {
-        self.wall_slices(wall, WallSliceDetail::Collision)
-    }
-
-    pub(crate) fn wall_mesh_slices(&self, wall: &WallDef) -> Vec<WallSlice> {
-        self.wall_slices(wall, WallSliceDetail::Mesh)
-    }
-
-    /// Whether a new rectangular cut fits the wall's supported height across its full width.
-    pub(crate) fn wall_contains_rectangular_opening(
-        &self,
-        wall: &WallDef,
-        opening: &WallOpeningDef,
-    ) -> bool {
-        if !opening.shape.is_rectangle() {
-            return false;
-        }
-        let length = wall.length();
-        let breaks = self.wall_profile_breaks(wall);
-        let top_at = |offset| wall_top_at(wall, || self.clear_ceiling_height_along(wall, offset));
-        let base = wall_slice_base(wall.y, length, &breaks, &top_at);
-        let Some(cutout) = clamp_wall_opening(opening, length, base, &top_at) else {
-            return false;
-        };
-        let required_top = cutout.bottom + opening.height;
-        if cutout.end - cutout.start + WALL_SLICE_EPS < opening.width
-            || cutout.top + WALL_SLICE_EPS < required_top
-        {
-            return false;
-        }
-        let mut start = cutout.start;
-        for end in breaks
-            .into_iter()
-            .filter(|at| *at > cutout.start && *at < cutout.end)
-            .chain(std::iter::once(cutout.end))
-        {
-            let [left, right] = self
-                .wall_span_tops(wall, start, end)
-                .unwrap_or_else(|| [top_at(start), top_at(end)]);
-            if left.min(right) + WALL_SLICE_EPS < required_top {
-                return false;
-            }
-            start = end;
-        }
-        true
-    }
-
-    fn wall_slices(&self, wall: &WallDef, detail: WallSliceDetail) -> Vec<WallSlice> {
-        let breaks = self.wall_profile_breaks(wall);
-        wall_solid_slices_with_span_maximum(
-            wall,
-            |offset| self.clear_ceiling_height_along(wall, offset),
-            &breaks,
-            |start, end| {
-                self.wall_span_tops(wall, start, end)
-                    .map(|[left, right]| left.max(right))
-            },
-            detail,
-        )
-    }
-
-    pub(crate) fn wall_span_tops(&self, wall: &WallDef, start: f32, end: f32) -> Option<[f32; 2]> {
-        if let Some(height) = wall.height {
-            return Some([wall.y + height; 2]);
-        }
-        let room = self.wall_ceiling_room(wall, f32::midpoint(start, end))?;
-        let floor = if room.floor_y.is_finite() {
-            room.floor_y
-        } else {
-            0.0
-        };
-        Some([start, end].map(|offset| {
-            let (x, z) = wall_point(wall, offset);
-            let clear = room.ceiling_y_at(x, z) - floor;
-            wall.y
-                + if clear.is_finite() && clear > 0.0 {
-                    clear
-                } else {
-                    DEFAULT_CEILING_HEIGHT_M
-                }
-        }))
-    }
-
-    /// World Y of the ceiling above a point given as a distance along a wall.
-    #[must_use]
-    pub fn ceiling_y_along(&self, wall: &WallDef, offset: f32) -> f32 {
-        let (x, z) = wall_point(wall, offset);
-        self.wall_ceiling_y_at(wall, x, z)
-    }
-
-    /// Length offsets where the wall's supported ceiling changes room or
-    /// crosses a gable ridge, so each solid slice stays within one linear span.
-    #[must_use]
-    pub fn wall_profile_breaks(&self, wall: &WallDef) -> Vec<f32> {
-        let length = wall.length();
-        if !length.is_finite() || length <= 0.0 {
-            return Vec::new();
-        }
-        let axis = wall.axis();
-        let mut candidates = vec![0.0, length];
-        let mut first_contact = f32::INFINITY;
-        let mut last_contact = f32::NEG_INFINITY;
-        for room in self.rooms {
-            let Some((start, end)) = wall_room_contact(wall, room) else {
-                continue;
-            };
-            candidates.extend([start, end]);
-            if !room.ceiling.is_open() {
-                first_contact = first_contact.min(start);
-                last_contact = last_contact.max(end);
-            }
-            if room
-                .ceiling
-                .ridge_axis()
-                .is_some_and(|ridge_axis| ridge_axis != axis)
-                && let Some(ridge) = room.ridge_across()
-            {
-                let offset = match axis {
-                    WallAxis::X => ridge - wall.length_origin().0,
-                    WallAxis::Z => ridge - wall.length_origin().1,
-                };
-                if offset > start && offset < end {
-                    candidates.push(offset);
-                }
-            }
-        }
-        candidates.extend([
-            first_contact - wall.thickness(),
-            last_contact + wall.thickness(),
-        ]);
-        candidates.retain(|offset| offset.is_finite() && *offset >= 0.0 && *offset <= length);
-        candidates.sort_by(f32::total_cmp);
-        candidates.dedup_by(|left, right| (*left - *right).abs() <= WALL_SLICE_EPS);
-        let mut breaks = Vec::new();
-        for span in candidates.windows(3) {
-            let &[before, offset, after] = span else {
-                continue;
-            };
-            let left = self.wall_ceiling_room(wall, f32::midpoint(before, offset));
-            let right = self.wall_ceiling_room(wall, f32::midpoint(offset, after));
-            let same_owner = match (left, right) {
-                (Some(first), Some(second)) => std::ptr::eq(first, second),
-                (None, None) => true,
-                (Some(_), None) | (None, Some(_)) => false,
-            };
-            let on_ridge = left.is_some_and(|room| {
-                room.ceiling
-                    .ridge_axis()
-                    .is_some_and(|ridge_axis| ridge_axis != axis)
-                    && room.ridge_across().is_some_and(|ridge| {
-                        let world = match axis {
-                            WallAxis::X => wall.length_origin().0 + offset,
-                            WallAxis::Z => wall.length_origin().1 + offset,
-                        };
-                        (ridge - world).abs() <= WALL_SLICE_EPS
-                    })
-            });
-            if !same_owner || on_ridge {
-                breaks.push(offset);
-            }
-        }
-        breaks
-    }
-
-    /// True when the ceiling over `(x, z)` is a single horizontal plane.
-    #[must_use]
-    pub fn ceiling_is_flat_at(&self, x: f32, z: f32) -> bool {
-        self.room_at(x, z).is_none_or(|room| room.ceiling.is_flat())
-    }
-
-    /// Floor patches overlapping `room`, in authored order.
-    #[must_use]
-    pub fn patches_for_room(&self, room: &RoomDef) -> Vec<&'a FloorPatchDef> {
-        let (x0, x1, z0, z1) = room.bounds();
-        self.patches
-            .iter()
-            .filter(|patch| {
-                let (px0, px1, pz0, pz1) = (
-                    patch.x.min(patch.x + patch.width),
-                    patch.x.max(patch.x + patch.width),
-                    patch.z.min(patch.z + patch.depth),
-                    patch.z.max(patch.z + patch.depth),
-                );
-                px1 > x0 && px0 < x1 && pz1 > z0 && pz0 < z1
-            })
-            .collect()
-    }
-
-    /// The resolved floor grid of one room: cut positions and per-cell offsets.
-    #[must_use]
-    pub fn floor_grid(&self, room: &RoomDef) -> RoomFloorGrid {
-        self.floor_grid_with_cuts(room, std::iter::empty())
-    }
-
-    pub(crate) fn floor_grid_with_cuts(
-        &self,
-        room: &RoomDef,
-        extra_cuts: impl Iterator<Item = (f32, f32, f32, f32)>,
-    ) -> RoomFloorGrid {
-        self.floor_grid_with_exact_cuts(room, extra_cuts, std::iter::empty())
-    }
-
-    pub(crate) fn floor_grid_with_exact_cuts(
-        &self,
-        room: &RoomDef,
-        extra_cuts: impl Iterator<Item = (f32, f32, f32, f32)>,
-        exact_cuts: impl Iterator<Item = (f32, f32, f32, f32)>,
-    ) -> RoomFloorGrid {
-        let cells_x = surface_cells(room.width.abs());
-        let cells_z = surface_cells(room.depth.abs());
-        let mut edges_x: Vec<f32> = Vec::new();
-        let mut edges_z: Vec<f32> = Vec::new();
-        for region in self.regions_for_room(room) {
-            let (x0, x1, z0, z1) = region.bounds();
-            edges_x.push(x0);
-            edges_x.push(x1);
-            edges_z.push(z0);
-            edges_z.push(z1);
-        }
-        // A ramp owns its entire walking footprint. Its boundary must be a
-        // floor-cell edge so the flat carrier can be omitted there, including
-        // when a descending slope lies below the room's original floor.
-        for ramp in self.ramps_for_room(room) {
-            let (x0, x1, z0, z1) = ramp.bounds();
-            edges_x.extend([x0, x1]);
-            edges_z.extend([z0, z1]);
-        }
-        for patch in self.patches_for_room(room) {
-            edges_x.push(patch.x);
-            edges_x.push(patch.x + patch.width);
-            edges_z.push(patch.z);
-            edges_z.push(patch.z + patch.depth);
-        }
-        for (x0, x1, z0, z1) in extra_cuts {
-            edges_x.extend([x0, x1]);
-            edges_z.extend([z0, z1]);
-        }
-        let mut xs = cut_positions(room.x, room.width, cells_x, &edges_x);
-        let mut zs = cut_positions(room.z, room.depth, cells_z, &edges_z);
-        // Render plates replace whole cells. Keep their exact boundaries even
-        // when a floor patch or nominal grid line lies within FLOOR_CUT_EPS.
-        let mut plate_cuts = exact_cuts.peekable();
-        if plate_cuts.peek().is_some() {
-            for (x0, x1, z0, z1) in plate_cuts {
-                xs.extend(
-                    [x0, x1]
-                        .into_iter()
-                        .filter(|x| room.x < *x && *x < room.x + room.width),
-                );
-                zs.extend(
-                    [z0, z1]
-                        .into_iter()
-                        .filter(|z| room.z < *z && *z < room.z + room.depth),
-                );
-            }
-            for positions in [&mut xs, &mut zs] {
-                positions.sort_by(f32::total_cmp);
-                positions
-                    .dedup_by(|a, b| (*a).partial_cmp(b).is_some_and(std::cmp::Ordering::is_eq));
-            }
-        }
-        let mut offsets = Vec::with_capacity(
-            xs.len()
-                .saturating_sub(1)
-                .saturating_mul(zs.len().saturating_sub(1)),
-        );
-        for z_span in zs.windows(2) {
-            let &[z0, z1] = z_span else {
-                continue;
-            };
-            for x_span in xs.windows(2) {
-                let &[x0, x1] = x_span else {
-                    continue;
-                };
-                offsets.push(self.floor_offset_at(f32::midpoint(x0, x1), f32::midpoint(z0, z1)));
-            }
-        }
-        RoomFloorGrid { xs, zs, offsets }
-    }
-
-    /// Rooms whose floor regions overlap `room`, in authored order.
-    #[must_use]
-    pub fn regions_for_room(&self, room: &RoomDef) -> Vec<&'a FloorRegionDef> {
-        let (x0, x1, z0, z1) = room.bounds();
-        self.regions
-            .iter()
-            .filter(|region| {
-                let (rx0, rx1, rz0, rz1) = region.bounds();
-                rx1 > x0 && rx0 < x1 && rz1 > z0 && rz0 < z1
-            })
-            .collect()
-    }
-
-    /// Ramps whose footprint overlaps `room`, in authored order.
-    #[must_use]
-    pub fn ramps_for_room(&self, room: &RoomDef) -> Vec<&'a RampDef> {
-        let (x0, x1, z0, z1) = room.bounds();
-        self.ramps
-            .iter()
-            .filter(|ramp| {
-                let (rx0, rx1, rz0, rz1) = ramp.bounds();
-                rx1 > x0 && rx0 < x1 && rz1 > z0 && rz0 < z1
-            })
-            .collect()
-    }
-
-    /// Staircases whose footprint overlaps `room`, in authored order.
-    #[must_use]
-    pub fn stairs_for_room(&self, room: &RoomDef) -> Vec<&'a StairDef> {
-        let (x0, x1, z0, z1) = room.bounds();
-        self.stairs
-            .iter()
-            .filter(|stair| {
-                let (sx0, sx1, sz0, sz1) = stair.bounds();
-                sx1.min(x1) - sx0.max(x0) > 1.0e-4 && sz1.min(z1) - sz0.max(z0) > 1.0e-4
-            })
-            .collect()
-    }
-
-    /// Ceiling grid positions with an extra cut at a gable ridge.
-    #[must_use]
-    pub fn ceiling_grid(&self, room: &RoomDef) -> (Vec<f32>, Vec<f32>) {
-        let cells_x = surface_cells(room.width.abs());
-        let cells_z = surface_cells(room.depth.abs());
-        let mut xs = axis_positions(room.x, room.width, cells_x);
-        let mut zs = axis_positions(room.z, room.depth, cells_z);
-        if let Some(ridge) = room.ridge_across() {
-            match room.ceiling.ridge_axis() {
-                Some(WallAxis::X) => insert_cut(&mut zs, ridge, room.z, room.depth),
-                Some(WallAxis::Z) => insert_cut(&mut xs, ridge, room.x, room.width),
-                None => {}
-            }
-        }
-        (xs, zs)
-    }
-}
-
-/// World `(x, z)` of a point at a distance along a wall's length axis.
-#[must_use]
-pub fn wall_point(wall: &WallDef, offset: f32) -> (f32, f32) {
-    let (origin_x, origin_z) = wall.length_origin();
-    match wall.axis() {
-        WallAxis::X => (
-            origin_x + offset,
-            f32::midpoint(wall.z, wall.z + wall.depth),
-        ),
-        WallAxis::Z => (
-            f32::midpoint(wall.x, wall.x + wall.width),
-            origin_z + offset,
-        ),
-    }
-}
-
-/// Evenly spaced surface positions, `cells + 1` values.
-///
-/// Every call site passes a bounded surface cell count, capped at
-/// 12 subdivisions, so `index` and `cells` both stay
-/// far below `f32`'s exact-integer limit of 2^24.
-#[must_use]
-pub fn axis_positions(origin: f32, extent: f32, cells: u32) -> Vec<f32> {
-    if cells == 0 {
-        return vec![origin];
-    }
-    #[expect(
-        clippy::as_conversions,
-        clippy::cast_precision_loss,
-        reason = "Surface axes are capped at 12 cells, so interpolation indices are exact in f32."
-    )]
-    let position = |index: u32| origin + extent * (index as f32) / (cells as f32);
-    (0..=cells).map(position).collect()
-}
-
-/// Tolerance used when merging floor cut lines and matching patch edges.
-pub const FLOOR_CUT_EPS: f32 = 1e-3;
-
-/// Surface positions at the lighting resolution plus every supplied edge that
-/// falls strictly inside the surface.
-#[must_use]
-pub fn cut_positions(origin: f32, extent: f32, cells: u32, edges: &[f32]) -> Vec<f32> {
-    let mut positions = axis_positions(origin, extent, cells);
-    let (low, high) = (origin + FLOOR_CUT_EPS, origin + extent - FLOOR_CUT_EPS);
-    for edge in edges {
-        if !edge.is_finite() || *edge <= low || *edge >= high {
-            continue;
-        }
-        positions.push(*edge);
-    }
-    positions.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    positions.dedup_by(|a, b| (*a - *b).abs() <= FLOOR_CUT_EPS);
-    positions
-}
-
-/// Inserts one extra cut position into a surface axis when it is strictly
-/// inside the span.
-fn insert_cut(positions: &mut Vec<f32>, at: f32, origin: f32, extent: f32) {
-    let (low, high) = (origin + FLOOR_CUT_EPS, origin + extent - FLOOR_CUT_EPS);
-    if !at.is_finite() || at <= low || at >= high {
-        return;
-    }
-    positions.push(at);
-    positions.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    positions.dedup_by(|a, b| (*a - *b).abs() <= FLOOR_CUT_EPS);
 }

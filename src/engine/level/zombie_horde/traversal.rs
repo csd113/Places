@@ -17,7 +17,7 @@ use crate::engine::{
 use super::{
     ExteriorSide, LevelDef, LevelSurfaces, WallAxis, WallDef, WallOpeningDef, enabled, entries,
 };
-use crate::engine::level::WallSlice;
+use crate::engine::level::{FloorRect, WallSlice};
 
 /// Standing approach and landing with the feet height used for crossing in a crouch.
 #[derive(Clone, Copy)]
@@ -441,11 +441,15 @@ impl Crossing {
             });
         check_cancelled()?;
         let direction = Vec2::new(self.to.x - self.from.x, self.to.y - self.from.y);
-        world
-            .floor
-            .for_each_terrain_barrier(feet, CROUCH_HEIGHT, 0.0, |barrier, outward| {
+        world.floor.for_each_terrain_barrier(
+            FloorRect::swept(self.from, self.to, reference_class().radius),
+            feet,
+            CROUCH_HEIGHT,
+            0.0,
+            |barrier, outward| {
                 blocked = blocked || (direction.dot(outward) < 0.0 && self.hits(barrier));
-            });
+            },
+        );
         check_cancelled()?;
         world.floor.for_each_boundary(|boundary, surface| {
             if blocked || boundary.supports_center(self.from.x, self.from.y) || !self.hits(boundary)

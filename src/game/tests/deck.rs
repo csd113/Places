@@ -38,6 +38,7 @@ fn suspended_deck_walks_flush_both_ways_and_keeps_ground_walkable() -> Result<()
         (below - 3.25).abs() < 0.001,
         "underside must honor authored thickness"
     );
+    check_route_over_deck(&level, &decoded)?;
     let restored = CollisionWorld::from_compiled(&level, decoded, None);
     let height = restored
         .floor
@@ -83,5 +84,27 @@ fn suspended_deck_walks_flush_both_ways_and_keeps_ground_walkable() -> Result<()
             "seam obstructed movement at {feet:?}"
         );
     }
+    Ok(())
+}
+
+fn check_route_over_deck(level: &LevelDef, record: &CompiledCollision) -> Result<(), String> {
+    use crate::engine::loader::{validate_installed_level, validate_level};
+    let mut routed = level.clone();
+    routed.props.push(serde_json::from_str(
+        r#"{"id":"actor","model":"core:plant","x":-0.75,"z":1.5,"y":3.5,"size":[0.2,1,0.2],"solid":false}"#
+    ).map_err(|e|e.to_string())?);
+    routed.routes.push(
+        serde_json::from_str(
+            r#"{"id":"actor","steps":[{"step":"move_to","x":4.75,"z":1.5,"speed":1}]}"#,
+        )
+        .map_err(|e| e.to_string())?,
+    );
+    validate_level(&routed)?;
+    validate_installed_level(&routed, record)?;
+    routed.void_walls.clear();
+    assert!(
+        validate_installed_level(&routed, record).is_err(),
+        "a slab without a deck tag cannot support a route"
+    );
     Ok(())
 }

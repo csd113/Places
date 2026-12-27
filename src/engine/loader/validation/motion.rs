@@ -1,27 +1,49 @@
 //! Floating objects, route sweeps and moving door admission.
 
-use crate::engine::level::{ComponentDef, LevelDef, LevelSurfaces};
+use crate::engine::collision::WallAabb;
+use crate::engine::level::{ComponentDef, LevelDef, LevelSurfaces, WalkableFloor};
+use crate::engine::package::collision::CompiledCollision;
 use glam::Vec3;
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 /// One validation call owns at most one exact static collision derivation.
 /// This is request-local scratch, never a retained or revision-keyed cache.
-pub(super) struct Geometry<'a> {
-    level: &'a LevelDef,
-    solids: OnceCell<Vec<crate::engine::collision::WallAabb>>,
+pub(super) enum Geometry<'a> {
+    Source {
+        level: &'a LevelDef,
+        colliders: OnceCell<Vec<WallAabb>>,
+    },
+    Checked(&'a CompiledCollision),
 }
 
 impl<'a> Geometry<'a> {
     pub(super) const fn new(level: &'a LevelDef) -> Self {
-        Self {
+        Self::Source {
             level,
-            solids: OnceCell::new(),
+            colliders: OnceCell::new(),
         }
     }
 
-    fn solids(&self) -> &[crate::engine::collision::WallAabb] {
-        self.solids.get_or_init(|| self.level.collision_aabbs())
+    fn solids(&self) -> &[WallAabb] {
+        match self {
+            Self::Source { level, colliders } => colliders.get_or_init(|| level.collision_aabbs()),
+            Self::Checked(record) => &record.walls,
+        }
+    }
+
+    fn floor<'s>(&'s self, level: &LevelDef) -> std::borrow::Cow<'s, WalkableFloor> {
+        if let Self::Checked(record) = self {
+            let mut floor = std::borrow::Cow::Borrowed(&record.floor);
+            if !level.void_walls.is_empty()
+                || level.props.iter().any(|prop| prop.escalator.is_some())
+            {
+                floor.to_mut().bind_supports(level);
+            }
+            floor
+        } else {
+            std::borrow::Cow::Owned(WalkableFloor::from_level(level))
+        }
     }
 }
 
@@ -178,7 +200,7 @@ pub(super) fn validate_routes(level: &LevelDef, geometry: &Geometry<'_>) -> Resu
         .collect();
     let walls = geometry.solids();
     let collision_index = crate::engine::collision_index::CollisionIndex::build(walls);
-    let floor = crate::engine::level::WalkableFloor::from_level(level);
+    let floor = geometry.floor(level);
     let surfaces = LevelSurfaces::new(level);
     let mut seen: HashSet<String> = HashSet::new();
     for (route_index, route) in level.routes.iter().enumerate() {
@@ -424,7 +446,7 @@ fn validate_route_steps(
 
 /// True when a straight route segment stays clear of walls and floor breaks.
 ///
-/// The segment is sampled every 10 cm; each sample must rest on a walkable
+/// The segment is sampled every 2 cm; each sample must rest on a walkable
 /// floor, and no wall may block the body there. The height change between
 /// consecutive samples is bounded by the entity step, so a route cannot climb
 /// a cliff in one sample.
@@ -458,6 +480,9 @@ fn route_path_is_clear(
     let samples = route_sample_count(distance / SAMPLE_M, context)?;
     let mut previous_y = from.y;
     for index in 0..=samples {
+        if index.is_multiple_of(4096) {
+            crate::engine::progress::check_cancelled()?;
+        }
         #[expect(
             clippy::as_conversions,
             clippy::cast_precision_loss,
@@ -522,6 +547,7 @@ pub(super) fn validate_doors(level: &LevelDef, geometry: &Geometry<'_>) -> Resul
     let surfaces = LevelSurfaces::new(level);
     let solids = geometry.solids();
     for (i, door) in level.doors.iter().enumerate() {
+        crate::engine::progress::check_cancelled()?;
         validate_door_fields(i, door)?;
         // The hinge must stand somewhere with a floor: a door floating in the
         // void has no base to swing from.

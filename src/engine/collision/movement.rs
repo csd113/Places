@@ -566,6 +566,11 @@ pub fn sweep_player_hull_path(
             }
         });
         world.floor.for_each_terrain_barrier(
+            crate::engine::level::FloorRect::swept(
+                position,
+                point_on_path(position, remaining, 1.0),
+                radius,
+            ),
             feet,
             height,
             if allow_steps {

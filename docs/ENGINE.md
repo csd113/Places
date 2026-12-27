@@ -31,6 +31,114 @@ rooms, walls, floors, props, lights, doors, water, triggers, scripts, transition
 and optional presentation locks. Unknown fields are preserved by editor saves,
 but the typed fields are validated before load.
 
+[LevelSurfaces and RoomFloorGrid](../src/engine/level/surfaces.rs) borrow
+the level's records or derive cells from them. Both types are available
+through `engine::level`. The room lists on `LevelDef` delegate to these
+queries. Footprints need positive overlap and keep their authored order.
+Point lookups can include the shared boundary of two rooms.
+
+An implicit wall follows the ceiling of the room supporting its base.
+Within that storey, a containing closed room takes precedence over a roof
+touching the wall footprint. A corner can continue the contact by one
+wall thickness. Open rooms supply the eave height. A suspended or embedded
+base without a matching storey retains the footprint fallback. An explicit
+height is always relative to the wall base. Trim and end faces use the
+wall's storey without changing general point queries.
+
+Collision, picking and attachment searches use the maximum at the endpoints
+of each span and any ridge inside the thickness. The public callback form
+estimates that maximum for callers without level data. Rendering follows
+the actual roof on each face. Only matching rigid frames can share rectangular cells.
+The [contact tree](../src/engine/render/common/contact.rs) subtracts sloped
+wall volumes and arch facets before batching. A later overlapping finish
+wins on a shared face. At a crossing, the first group of collinear
+sections owns the cap. Reveals between roofs follow both planes across
+the full wall thickness. Floors and ceilings are clipped against the same
+solids after merging coplanar cells. Flat ceilings keep the 1 mm wall
+cap fit tolerance. A sloping roof keeps its true plane. If rounding at
+a cut would reverse a triangle, the renderer tries another corner of
+the clipped polygon as the fan origin. The boundary and its UVs stay
+fixed.
+
+The geometry estimate counts each wall's profile spans, including lintel
+facets, and the new floor and ceiling strips a partition can create. It
+also budgets face splits where solid spans overlap in three dimensions.
+A partition that fits through a doorway or clears the wall on another
+storey adds no crossing cost. The estimate counts a shared cut once and
+keeps each section's own face allowance. It can stop counting crossings
+as soon as the level exceeds the geometry limit.
+
+Opening sills are relative to the wall's absolute base. The Tall Guest
+checks the resulting clear interval at the actual crossing for bow staging.
+Sound paths sample the centre of each unglazed through opening, up to 1.2 m
+above its sill. Both samples follow the arch or roof at that point. Live
+door leaves still obstruct sound, and only a swept pose can admit passage.
+
+An arc wall's radius and signed sweep locate the endpoints of each straight
+segment. Adjacent segments share their inside, outside and centreline
+positions. An omitted base Y still samples the floor under the middle
+angle at the authored radius. Segment count does not move that anchor.
+The roof height at each centreline endpoint applies to both faces.
+Their vertical texture coordinates share the first endpoint's height.
+A full ring closes on the first position and keeps the final texture
+phase. Trim follows the chords and checks their endpoint heights.
+Collision starts with four strips per chord. For a wide angular sweep
+the engine bisects those strips down to two degrees or less, within
+512 boxes per arc. The strips interpolate along the straight segment.
+Each box encloses both triangles of the graded cap over its strip.
+A diagonal box can still extend beyond the face.
+
+A freestanding archway uses its absolute base Y, otherwise the centre
+floor or zero when no floor supports the centre. The piers and curved
+soffit share that base. An exposed cap uses the block's world plan.
+Archways and arc walls omit only the part of the cap that meets a
+flat roof within the piece's flush tolerance. An open eave supplies
+height without covering the cap. Collision closes an archway header
+at the spring line, below the visible crown.
+
+Rectangular openings retain the endpoint ceiling clamp. A cut can shrink
+or disappear even when a taller ridge crosses its centre. The level query
+checks the surviving cut across all roof spans. Glass and its optional
+physical blocker keep the authored extents on previously accepted levels.
+Any solid under a partial opening stops at the lower of the sill and roof.
+
+Level geometry supplies raw decal corners in the authored frame or at an
+explicit rotation. The rendering facade retains both corner functions.
+On a prepared snapshot, `LevelSurfaces::decal_receiver` composes the grid
+rotation and resolves the four corners on their actual floor or ceiling.
+The receiver check permits a height spread up to 0.05 m and excludes
+sloped ceilings. Only presentation and picking add the normal offset.
+
+Floor grids retain distinct height boundaries, including ones close to
+tile cuts. Adjacent cells determine the exposed height on each side.
+A same-storey seam has one owner and no skirt where both tops agree.
+Outer steps return to the room base. Slab backing is separate. Collision
+rims use the same room on both sides of each internal edge, so a global
+region on stacked floors produces blockers on each storey. Local cuts
+stay in the bands they affect. A uniform rim can share one box along
+its length. Slope and belt transitions retain their separate samples.
+
+The level selects a flight's carrier by positive overlap. It prefers a
+supported centre but can use an end when the centre lies outside a room.
+Within one family the later ordinary footprint owns the overlap. Exposed
+parts keep their original slope or tread positions. The mesh replaces the
+carrier top there and compares each side and landing against changing
+neighbours. Void landings can stay open. Freestanding escalators keep a
+separate lane above the floor.
+
+For player movement and clamber checks, the collision sweep supplies its
+full path and body radius. The [floor model](../src/engine/level/runtime_collision.rs)
+skips distant flights before resolving overlaps. It keeps the entire
+footprint of each candidate so only real edges can block movement.
+The hull can stand on a narrow patch even if its centre misses it.
+The supporting surface also supplies traction.
+
+Ramp tops and stair treads use their authored finish or the level floor
+default for rendering, traction, contact friction and impact identity.
+Acoustics tries the room finish before the level default. A floor patch
+on the underlying carrier changes neither choice. Ramp edges and stair
+risers and sides keep their own references.
+
 The **asset catalog** is [`assets/catalog.json`](../assets/catalog.json), read by
 [`src/engine/assets/mod.rs`](../src/engine/assets/mod.rs). A level refers to a
 logical id such as `core:desk`; the catalog resolves that id to a model,
@@ -59,6 +167,10 @@ When graphics settings rebuild a live world, the renderer prepares the
 textures for its current players and other runtime characters at the new
 quality too. If a character joins, leaves or changes its texture after
 texture planning and before the switch, the current world stays active.
+The [uploaded characters](../src/engine/render/wgpu/character.rs) track
+the runtime revision of their own scene. Each new visit can start at the
+same revision as an earlier visit. Spawning, replacing or removing an actor
+refreshes its GPU bindings. Moving it updates the pose and bounds.
 
 Prop and character colour sheets use WebP quality 95 with lossless alpha.
 Exclusive surface and decal artwork for Beach, Frutiger Aero, Christmas and
@@ -147,6 +259,12 @@ shared prop streams. The reader checks for cancellation and reserves space
 before decoding. Inspection can release mesh data before reading props. Play
 keeps the decoded world for installation together with the validated
 [`LoadedLevel`](../src/engine/loader/mod.rs) and resolved materials.
+
+Play checks doors and routes against the installed static geometry after
+placing travellers. The [floor model](../src/engine/level/runtime_collision.rs)
+binds deck tops and escalator lanes before sampling. Players, agents and
+rigid items use the same decoded support. Agents additionally have the
+landing surfaces needed for cabin navigation.
 
 Each map contains one neutral world. Vertex colour carries the authored
 tint and alpha. The mesh and props carry neither illumination nor addresses
@@ -253,6 +371,12 @@ prepares renderer-neutral geometry, material state, camera data and atmosphere.
 `Renderer` type the rest of the engine names, and
 [`src/engine/render/wgpu/`](../src/engine/render/wgpu/) owns the GPU backend.
 Game code talks to the facade, never to wgpu directly.
+The [mesh packer](../src/engine/render/common/mesh.rs) rebases whole
+triangles into buffers with 65,536 local vertex slots. A repeated corner
+can still use slot 65,535 in a full buffer. The world and both decal
+upload paths share this rule. A stored PMW1 vertex takes 64 bytes. The
+runtime world stream adds one water value for a 68-byte stride. Skinning
+writes just position and normal in that stream.
 
 ### Trigger occupancy and logic
 
@@ -294,6 +418,9 @@ keep hard edges. The planar facets define visibility.
 
 ### Real-time lighting
 
+[Fixture placement](../src/engine/lighting/placement.rs) resolves the model
+pivot and mount height for drawing, shared model matching and editor picking.
+Wall housings follow authored yaw. Ceiling housings use the quarter turn.
 [Sources](../src/engine/lighting/sources.rs) resolve fixture profiles,
 prop emitters, attached lights, flashlights and global illuminators. Power
 belongs to the gameplay controller. One switch can control several
@@ -344,6 +471,19 @@ With Full reflections and water optics enabled, the renderer can spend its
 single half-resolution planar capture on a visible pool below the camera.
 [Reflection routing](../src/engine/render/common/reflections.rs) matches
 upward-facing ranges of the default pool material to authored water volumes.
+[Water surfaces](../src/engine/render/common/water.rs) keep separate draws
+for each surface height and for dry floors, even in a single material and
+spatial cell. The mesh format stays the same. Installation matches
+ordered triangle corners, material, surface height and resolved opacity
+against the rectangle or disc fan from each volume. Each sheet claims
+its triangles once. A coincident dry floor stays separate, even at full
+water opacity. A draw may share one plane across several pools. Capture
+selection tests the bounds of each pool, so a gap between two offscreen
+pools cannot win the capture. Ambiguous draws use a probe. Refraction
+and light transmission follow the individual triangles, including the
+rim of the drawn disc. Upload separates shared wet and dry vertices
+so the tag cannot interpolate onto the dry floor. Swimming still uses the
+disc's open interior.
 The reflected camera clips geometry below the waterline and omits the
 reflecting surface. The renderer limits drawing to the projected pool bounds
 plus a margin for ripples and filtering. It draws the full capture if a
@@ -358,6 +498,16 @@ reflection has no information. Reflections Off disables reflection work.
 Capture and filtering require no package records.
 
 ### Prepared world installation
+
+The [common geometry builder](../src/engine/render/common/level_build.rs)
+prepares a complete world for compilation. For previews it can also compare
+the [dependencies](../src/engine/render/common/preview_cache.rs) of the
+previous mesh, prop set and individual planned batches. A fallback prop
+can change the world mesh. Fixture model coverage must also agree before
+the builder shares that mesh. The mesh comparison includes resolved
+escalator lanes because both plates can replace floor cells. Static prop
+eligibility includes magazine pickup rules. A panel with changed support
+requires a fresh conduit fit. Unchanged cabinet batches remain reusable.
 
 The player and editor preview use `Renderer::admit_prepared` to check whether a
 prepared world can overlap the displayed one. The returned `AdmittedWorld` owns
@@ -514,8 +664,10 @@ invalid package even if it did not come from this editor.
   chooses and schedules them; the game does not.
 - GPU objects stay inside the renderer backend. Package records stay CPU-owned.
 - New reverse dependencies from engine to application modules need a clear
-  shared-validation reason. The existing trim and representation checks are
-  narrow examples, not a general pattern.
+  shared-validation reason. The existing game representation check is one
+  narrow example. The [explicit trim planner](../src/engine/level/trim.rs)
+  belongs to level geometry. Validation and preparation share its contact,
+  miter, texture phase and opening rules.
 
 ## Reference
 

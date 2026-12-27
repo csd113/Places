@@ -10,6 +10,7 @@ mod project_spool;
 mod publication;
 mod scripting;
 mod source_validation;
+mod trim;
 mod water;
 
 // Only a successfully created directory belongs to this test.

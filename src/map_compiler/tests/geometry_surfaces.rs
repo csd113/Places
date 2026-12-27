@@ -213,3 +213,252 @@ fn separated_sheets_complete_with_bounded_coplanar_work() {
     );
     assert_eq!(limited_pairs.len(), 64, "the pair cap must remain exact");
 }
+
+#[test]
+fn clamped_eave_uses_the_full_wall_solid_and_reports_a_short_box() -> Result<(), String> {
+    use crate::engine::level::{LevelSurfaces, wall_solid_slices_profiled};
+    let mut level = LevelDef::from_json(
+        r#"{
+        "schema":"places-level","format_version":1,"id":"eave","name":"Eave",
+        "spawn":{"x":1,"z":1},"rooms":[{"width":4,"depth":4,"height":3}],
+        "walls":[{"x":-0.25,"z":-0.25,"width":0.75,"depth":0.25}]
+    }"#,
+    )
+    .map_err(|e| e.to_string())?;
+    level.rooms.first_mut().ok_or("room")?.ceiling =
+        crate::engine::level::CeilingProfileDef::Gable {
+            ridge: crate::engine::level::WallAxis::Z,
+            ridge_rise: 2.0,
+        };
+    crate::engine::loader::validate_level(&level)?;
+    let surfaces = LevelSurfaces::new(&level);
+    let wall = level.walls.first().ok_or("wall")?;
+    let generic = wall_solid_slices_profiled(
+        wall,
+        |at| surfaces.clear_ceiling_height_along(wall, at),
+        &surfaces.wall_profile_breaks(wall),
+    );
+    let approximate = generic.first().ok_or("generic solid")?.top;
+    assert_eq!(approximate, 3.46875);
+    let inventory = super::level_wall_slices(&level, &surfaces);
+    let slices = &inventory.first().ok_or("wall inventory")?.slices;
+    assert_eq!(slices.first().ok_or("labelled span")?.top, 3.5);
+    let colliders = super::authored_colliders(&level, &surfaces);
+    let collider = colliders.first().ok_or("labelled box")?;
+    assert_eq!(
+        (collider.source.as_str(), collider.aabb.max_y),
+        ("wall 0", 3.5)
+    );
+    let mut actual = level.collision_aabbs();
+    let mismatch = |boxes: &[_]| {
+        let mut checker = Checker::new(&level);
+        checker.check_colliders(&colliders, boxes, &[], &super::SpatialHash::build(&[]));
+        checker
+            .findings
+            .iter()
+            .any(|f| f.check == "collision-mismatch")
+    };
+    assert!(!mismatch(&actual));
+    actual.first_mut().ok_or("engine box")?.max_y = approximate;
+    assert!(
+        mismatch(&actual),
+        "the independent checker must catch a real 31.25 mm gap"
+    );
+    Ok(())
+}
+
+#[test]
+fn opening_warnings_match_the_surviving_cut_without_rewriting_old_panes() -> Result<(), String> {
+    use crate::engine::level::{CeilingProfileDef, LevelSurfaces, WallAxis};
+    let mut level=LevelDef::from_json(r#"{
+        "schema":"places-level","format_version":1,"id":"roof","name":"Roof",
+        "spawn":{"x":1,"z":1},"rooms":[{"width":8,"depth":5,"height":3}],
+        "walls":[{"x":0,"z":2,"width":8,"depth":0.2,"openings":[
+          {"kind":"window","offset":2,"width":4,"sill":4.1,"height":0.5,"glass":"core:glass_window_clear_01"}
+        ]}]
+    }"#).map_err(|e|e.to_string())?;
+    level.rooms.first_mut().ok_or("room")?.ceiling = CeilingProfileDef::Gable {
+        ridge: WallAxis::Z,
+        ridge_rise: 2.0,
+    };
+    for (sill, solid, bare, warning, top) in [
+        (4.1_f32, false, false, Some("opening-unused"), None),
+        (4.1, true, false, Some("opening-unused"), None),
+        (3.8, false, false, Some("opening-partial"), Some(4.0_f32)),
+        (3.8, false, true, Some("opening-partial"), Some(4.0)),
+        (3.5, true, false, None, Some(4.0)),
+        (3.5, false, true, None, Some(4.0)),
+    ] {
+        let opening = level
+            .walls
+            .first_mut()
+            .and_then(|w| w.openings.first_mut())
+            .ok_or("window")?;
+        opening.sill = sill;
+        opening.solid = solid;
+        opening.glass = (!bare).then(|| "core:glass_window_clear_01".to_owned());
+        crate::engine::loader::validate_level(&level)?;
+        let surfaces = LevelSurfaces::new(&level);
+        let wall = level.walls.first().ok_or("wall")?;
+        assert_eq!(
+            surfaces
+                .wall_openings_at_centres(wall)
+                .next()
+                .map(|(_, cut)| cut.top),
+            top
+        );
+        let boxes = level.collision_aabbs();
+        let pane = boxes
+            .iter()
+            .find(|b| (b.max_z - b.min_z - 0.06).abs() < 0.0001);
+        assert_eq!(pane.is_some(), solid);
+        if let Some(b) = pane {
+            assert_eq!((b.min_y, b.max_y), (sill, sill + 0.5));
+        }
+        let mesh = crate::engine::render::build_level_geometry(&level);
+        let faces = mesh.triangles_for(SurfaceKind::Wall);
+        let glass: Vec<_> = faces
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|tri| tri.iter().all(|v| (v.pos[2] - 2.1).abs() < 0.00001))
+            .collect();
+        assert_eq!(glass.len(), if bare { 0 } else { 2 });
+        for v in glass.into_iter().flatten() {
+            assert!((v.pos[1] - sill).abs() < 0.0001 || (v.pos[1] - sill - 0.5).abs() < 0.0001);
+        }
+        assert_eq!(
+            boxes.iter().any(|b| b.min_x < 4.0
+                && b.max_x >= 4.0
+                && b.min_y <= sill + 0.1
+                && b.max_y >= sill + 0.1
+                && b.min_z < 2.01),
+            top.is_none()
+        );
+        let mut checker = Checker::new(&level);
+        checker.check_openings(&surfaces);
+        assert_eq!(
+            checker.findings.first().map(|f| f.check),
+            warning,
+            "sill {sill}, glass {}",
+            !bare
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn curved_wall_check_measures_the_chords_of_the_installed_solid() -> Result<(), String> {
+    let level = LevelDef::from_json(r#"{
+        "schema":"places-level","format_version":1,"id":"chord","name":"Chord","spawn":{"x":1,"z":1},
+        "rooms":[{"x":-10,"z":-10,"width":20,"depth":20,"height":5}],
+        "arc_walls":[{"x":0,"z":0,"radius":8,"height":3,"thickness":0.2,
+                      "start_degrees":-30,"sweep_degrees":180,"segments":3},
+                     {"x":0,"z":0,"radius":2,"height":3,"thickness":0.01,
+                      "start_degrees":7.5,"sweep_degrees":-90,"segments":6}]
+    }"#).map_err(|e|e.to_string())?;
+    let surfaces = crate::engine::level::LevelSurfaces::new(&level);
+    let mut checker = Checker::new(&level);
+    checker.check_curves(&surfaces);
+    assert_eq!(
+        checker
+            .findings
+            .iter()
+            .filter(|f| f.check == "curve-coarse")
+            .count(),
+        1
+    );
+    assert!(
+        checker
+            .findings
+            .iter()
+            .all(|f| f.severity != Severity::Error),
+        "sampling a true circle away from the chord gives false gaps: {:?}",
+        checker.findings
+    );
+    Ok(())
+}
+
+#[test]
+fn chord_checker_rejects_a_gap_between_probes_or_a_short_roof() {
+    use crate::engine::level::ArchitectureBox;
+    let mut boxes = [
+        ArchitectureBox {
+            min: [1.0, 0.0, -1.0],
+            max: [4.0, 3.0, 1.0],
+        },
+        ArchitectureBox {
+            min: [0.0, 0.0, -1.0],
+            max: [1.0, 2.25, 1.0],
+        },
+    ];
+    let mut spans = Vec::new();
+    let mut gap = |colliders: &[ArchitectureBox]| {
+        super::chord_gap(colliders, 0.0, [0.0, 2.0, 0.0], [4.0, 3.0, 0.0], &mut spans)
+    };
+    assert!(
+        gap(&boxes).is_none(),
+        "two boxes cover the grade in either order"
+    );
+    boxes[1].max[0] = 0.99;
+    assert!(
+        gap(&boxes).is_some_and(|p| p[0] > 0.99 && p[0] < 1.0),
+        "midpoint-only probes miss this gap"
+    );
+    boxes[1].max[0] = 1.0;
+    boxes[0].max[1] = 2.9;
+    assert!(
+        gap(&boxes).is_some_and(|p| p[1] > 2.9),
+        "a box ending below the chord leaves a gap"
+    );
+}
+
+#[test]
+fn chord_coverage_survives_translation_and_the_maximum_segment_count() -> Result<(), String> {
+    let mut level = LevelDef::from_json(
+        r#"{
+        "schema":"places-level","format_version":1,"id":"offset_arc","name":"Offset arc",
+        "spawn":{"x":0,"z":0},"rooms":[{"x":-1,"z":-1,"width":2,"depth":2,"height":5}],
+        "arc_walls":[{"x":4096,"z":-4096,"y":1,"radius":2,"height":3,"thickness":0.01,
+                      "start_degrees":-7.5,"sweep_degrees":-360,"segments":128}]
+    }"#,
+    )
+    .map_err(|e| e.to_string())?;
+    for count in [6_u32, 128] {
+        level.arc_walls.first_mut().ok_or("arc")?.segments = Some(count);
+        crate::engine::loader::validate_level(&level)?;
+        let surfaces = crate::engine::level::LevelSurfaces::new(&level);
+        let mut checker = Checker::new(&level);
+        checker.check_curves(&surfaces);
+        let gap = checker
+            .findings
+            .iter()
+            .find(|f| f.check == "curved-collision-gap");
+        assert!(gap.is_none(), "{gap:?} at {count} segments");
+    }
+    Ok(())
+}
+
+#[test]
+fn route_reports_a_visible_stair_sliver_inside_the_ceiling_without_disallowing_correction()
+-> Result<(), String> {
+    let mut level = LevelDef::from_json(
+        r#"{
+        "schema":"places-level","format_version":1,"id":"route","name":"Route",
+        "spawn":{"x":1,"z":1},"rooms":[{"width":4,"depth":4,"height":3}],
+        "stairs":[{"x":3.99995,"z":1,"width":4,"depth":1,"steps":4,"offset_y":3.1,"rise":0.8}]
+    }"#,
+    )
+    .map_err(|e| e.to_string())?;
+    for (offset, blocked) in [(3.1_f32, true), (0.0, false)] {
+        level.stairs.first_mut().ok_or("flight")?.offset_y = offset;
+        crate::engine::loader::validate_level(&level)?;
+        let mut checker = Checker::new(&level);
+        super::routes::check(&mut checker);
+        assert_eq!(
+            checker.findings.iter().any(|f| f.check == "route-headroom"),
+            blocked
+        );
+    }
+    Ok(())
+}

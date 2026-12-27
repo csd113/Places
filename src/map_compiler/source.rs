@@ -1,6 +1,7 @@
 //! Authoring adjustments applied once before a map is compiled.
 
 use crate::engine::assets::AssetCatalog;
+use crate::engine::level::trim::{BASEBOARD_OVERLAP_M, attached_baseboards, baseboard_segments_at};
 use crate::engine::level::{
     BASEBOARD_DEFAULT_HEIGHT_M, BASEBOARD_DEFAULT_THICKNESS_M, BaseboardDef, LevelDef,
     LevelSurfaces, WallAxis, WallDef,
@@ -20,15 +21,6 @@ const BASEBOARD_BASE_AGREEMENT_M: f32 = 0.05;
 const BASEBOARD_FLOOR_FRACTIONS: [f32; 5] = [0.02, 0.25, 0.5, 0.75, 0.98];
 /// Plane separation under which two baseboard runs count as the same plane.
 const BASEBOARD_SAME_PLANE_M: f32 = 1.0e-3;
-/// Run overlap under which two collinear runs do not suppress each other.
-const BASEBOARD_OVERLAP_M: f32 = 1.0e-3;
-
-/// Plane and frame tolerance for stitching authored wall sections, in metres.
-const WALL_STITCH_EPS_M: f32 = 1.0e-3;
-/// Maximum authored gap still treated as a shared wall end. Kept much tighter
-/// than the plane tolerance so a deliberate near-touch gap keeps both records.
-const WALL_STITCH_JOIN_EPS_M: f32 = 1.0e-4;
-
 fn wall_length_span(wall: &WallDef) -> (f32, f32) {
     match wall.axis() {
         WallAxis::X => (
@@ -55,116 +47,116 @@ fn set_wall_length_span(wall: &mut WallDef, low: f32, high: f32) {
     }
 }
 
-fn same_float(first: f32, second: f32) -> bool {
-    (first - second).abs() <= WALL_STITCH_EPS_M
-}
-
-fn same_optional_float(first: Option<f32>, second: Option<f32>) -> bool {
-    match (first, second) {
-        (None, None) => true,
-        (Some(a), Some(b)) => same_float(a, b),
-        _ => false,
-    }
-}
-
-fn same_trim(
-    first: Option<&crate::engine::level::TrimDef>,
-    second: Option<&crate::engine::level::TrimDef>,
-) -> bool {
-    match (first, second) {
-        (None, None) => true,
-        (Some(a), Some(b)) => {
-            a.placement == b.placement
-                && same_float(a.height, b.height)
-                && same_float(a.thickness, b.thickness)
-                && a.material == b.material
-        }
-        _ => false,
-    }
-}
-
-/// True when two authored walls are safe to represent as one continuous
-/// surface. Anything an author can use to separate walls deliberately —
-/// openings, materials, trim, height or thickness — keeps its own record.
+/// Only an exact shared end is a candidate. Do not bridge a gap, reorder
+/// paint, flatten a roof profile or turn two attachments into one.
 fn walls_stitch(first: &WallDef, second: &WallDef) -> bool {
     if first.axis() != second.axis()
-        || (first.y - second.y).abs() > WALL_STITCH_EPS_M
-        || !same_optional_float(first.height, second.height)
+        || first.y.to_bits() != second.y.to_bits()
+        || first.height.is_none()
+        || first.height != second.height
         || !first.openings.is_empty()
         || !second.openings.is_empty()
         || first.material != second.material
-        || !same_optional_float(first.shine, second.shine)
+        || first.shine != second.shine
         || first.faces != second.faces
         || first.face_shine != second.face_shine
-        || !same_trim(first.trim.as_ref(), second.trim.as_ref())
+        || first.trim.is_some()
+        || second.trim.is_some()
     {
         return false;
     }
     let (first_low, first_high) = wall_length_span(first);
     let (second_low, second_high) = wall_length_span(second);
-    let touching = (first_high - second_low).abs() <= WALL_STITCH_JOIN_EPS_M
-        || (second_high - first_low).abs() <= WALL_STITCH_JOIN_EPS_M;
-    if !touching {
+    if first_high.to_bits() != second_low.to_bits() && second_high.to_bits() != first_low.to_bits()
+    {
         return false;
     }
     match first.axis() {
         WallAxis::X => {
-            (first.z - second.z).abs() <= WALL_STITCH_EPS_M
-                && (first.depth - second.depth).abs() <= WALL_STITCH_EPS_M
+            first.z.to_bits() == second.z.to_bits()
+                && first.depth.to_bits() == second.depth.to_bits()
         }
         WallAxis::Z => {
-            (first.x - second.x).abs() <= WALL_STITCH_EPS_M
-                && (first.width - second.width).abs() <= WALL_STITCH_EPS_M
+            first.x.to_bits() == second.x.to_bits()
+                && first.width.to_bits() == second.width.to_bits()
         }
     }
 }
 
-/// Joins compatible, contiguous, coplanar wall sections into continuous
-/// authored records before preparing the render mesh and collision geometry.
+/// An opt-in source edit for callers explicitly requesting fewer records.
 ///
-/// Room records and all room-scoped behavior stay untouched; an intentional
-/// gap, opening, material change or height/thickness step stops a join.
-/// Returns the number of removed duplicate sections.
+/// Compilation preserves the records, even when a continuous face can be
+/// rendered, because section boundaries also define cuts and collider indices.
+/// Returns the number of joined sections. Only consecutive, isolated, rigid
+/// runs on one flat floor without dependent attachments qualify.
 pub fn stitch_wall_sections(level: &mut LevelDef) -> usize {
-    let mut removed: usize = 0;
-    let mut host = 0;
-    while host < level.walls.len() {
-        let mut joined = true;
-        while joined {
-            joined = false;
-            let mut other = 0;
-            while other < level.walls.len() {
-                if other == host {
-                    other = other.saturating_add(1);
-                    continue;
-                }
-                let union = match (level.walls.get(host), level.walls.get(other)) {
-                    (Some(a), Some(b)) if walls_stitch(a, b) => {
-                        let (first_low, first_high) = wall_length_span(a);
-                        let (second_low, second_high) = wall_length_span(b);
-                        Some((first_low.min(second_low), first_high.max(second_high)))
-                    }
-                    _ => None,
-                };
-                let Some((low, high)) = union else {
-                    other = other.saturating_add(1);
-                    continue;
-                };
-                if let Some(wall) = level.walls.get_mut(host) {
-                    set_wall_length_span(wall, low, high);
-                }
-                drop(level.walls.remove(other));
-                removed = removed.saturating_add(1);
-                if other < host {
-                    host = host.saturating_sub(1);
-                }
-                joined = true;
-                break;
-            }
-        }
-        host = host.saturating_add(1);
+    if !level.baseboards.is_empty()
+        || !level.floor_regions.is_empty()
+        || !level.ramps.is_empty()
+        || !level.stairs.is_empty()
+        || crate::engine::electrical_panel::present(level)
+    {
+        return 0;
     }
-    removed
+    let original = level.walls.len();
+    let mut index = 0_usize;
+    while index.saturating_add(1) < level.walls.len() {
+        if let Some((low, high)) = next_join(level, index) {
+            if let Some(host) = level.walls.get_mut(index) {
+                set_wall_length_span(host, low, high);
+            }
+            drop(level.walls.remove(index.saturating_add(1)));
+        } else {
+            index = index.saturating_add(1);
+        }
+    }
+    original.saturating_sub(level.walls.len())
+}
+
+fn next_join(level: &LevelDef, index: usize) -> Option<(f32, f32)> {
+    let next = index.saturating_add(1);
+    let a = level.walls.get(index)?;
+    let b = level.walls.get(next)?;
+    if !walls_stitch(a, b) {
+        return None;
+    }
+    let (a0, a1) = wall_length_span(a);
+    let (b0, b1) = wall_length_span(b);
+    let (low, high) = (a0.min(b0), a1.max(b1));
+    let (x0, x1, z0, z1) = match a.axis() {
+        WallAxis::X => (low, high, a.z, a.z + a.depth),
+        WallAxis::Z => (a.x, a.x + a.width, low, high),
+    };
+    let touches = |(left, right, near, far)| left <= x1 && right >= x0 && near <= z1 && far >= z0;
+    let mut rooms = level.room_iter().filter(|room| touches(room.bounds()));
+    let room = rooms.next()?;
+    let (left, right, near, far) = room.bounds();
+    if rooms.next().is_some()
+        || !room.ceiling.is_flat()
+        || room.floor_y.to_bits() != a.y.to_bits()
+        || left > x0
+        || right < x1
+        || near > z0
+        || far < z1
+        || (low + (high - low)).to_bits() != high.to_bits()
+        || level.walls.iter().enumerate().any(|(i, other)| {
+            let (start, end) = wall_length_span(other);
+            let extends =
+                (start >= high || end <= low) && (walls_stitch(other, a) || walls_stitch(other, b));
+            i != index
+                && i != next
+                && !extends
+                && touches((
+                    other.x,
+                    other.x + other.width,
+                    other.z,
+                    other.z + other.depth,
+                ))
+        })
+    {
+        return None;
+    }
+    Some((low, high))
 }
 
 /// One wall length face a baseboard run can sit on: the face's `faces` name,
@@ -234,7 +226,7 @@ pub fn prepare_level(level: &mut LevelDef, catalog: &AssetCatalog, pack: Option<
 /// authored run already covers the same plane and span.
 fn generate_automatic_baseboards(level: &mut LevelDef, catalog: &AssetCatalog) -> usize {
     level.baseboards.retain(|board| !board.generated);
-    let attached = super::trim::attached_baseboards(level);
+    let attached = attached_baseboards(level);
     let authored_count = level.baseboards.len();
     let mut generated: Vec<BaseboardDef> = Vec::new();
     let mut remaining = crate::engine::level::MAX_LEVEL_BASEBOARDS.saturating_sub(
@@ -390,7 +382,7 @@ fn baseboard_face_floor(
         let along = length * fraction;
         let x = dx.mul_add(along, ax.mul_add(BASEBOARD_FLOOR_PROBE_M, face.start.0));
         let z = dz.mul_add(along, az.mul_add(BASEBOARD_FLOOR_PROBE_M, face.start.1));
-        let sample = surfaces.floor_y_at(x, z)?;
+        let sample = surfaces.wall_floor_y_at(wall, x, z)?;
         if floor.is_some_and(|previous| (sample - previous).abs() > BASEBOARD_FLOOR_AGREEMENT_M) {
             return None;
         }
@@ -425,51 +417,6 @@ fn baseboard_segments(wall: &WallDef, length: f32, along_positive: bool) -> Vec<
         wall.y,
         wall.y + BASEBOARD_DEFAULT_HEIGHT_M,
     )
-}
-
-pub(super) fn baseboard_segments_at(
-    wall: &WallDef,
-    length: f32,
-    along_positive: bool,
-    bottom: f32,
-    top: f32,
-) -> Vec<(f32, f32)> {
-    let mut spans = vec![(0.0, length)];
-    for opening in &wall.openings {
-        if !opening.sill.is_finite()
-            || wall.y + opening.sill >= top - 1.0e-4
-            || wall.y + opening.sill + opening.height <= bottom + 1.0e-4
-        {
-            continue;
-        }
-        let (low, high) = if along_positive {
-            (opening.offset, opening.end())
-        } else {
-            (length - opening.end(), length - opening.offset)
-        };
-        let clipped_low = low.max(0.0);
-        let clipped_high = high.min(length);
-        if clipped_high <= clipped_low {
-            continue;
-        }
-        let mut next: Vec<(f32, f32)> = Vec::new();
-        for (span_low, span_high) in spans {
-            if clipped_high <= span_low || clipped_low >= span_high {
-                next.push((span_low, span_high));
-                continue;
-            }
-            if clipped_low > span_low {
-                next.push((span_low, clipped_low));
-            }
-            if clipped_high < span_high {
-                next.push((clipped_high, span_high));
-            }
-        }
-        spans = next;
-    }
-    spans.retain(|(low, high)| high - low > BASEBOARD_OVERLAP_M);
-    spans.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    spans
 }
 
 /// True when a run's midpoint lies inside a wall solid: a perpendicular wall

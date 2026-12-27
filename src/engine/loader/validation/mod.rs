@@ -14,6 +14,7 @@ pub use geometry::point_buried_in_wall;
 
 use crate::engine::level::LevelDef;
 use crate::engine::loader::validate_prop_physics;
+use crate::engine::package::collision::CompiledCollision;
 use entities::{
     collect_sequence_owners, validate_audio_references, validate_bindings, validate_effects,
     validate_instance_ids, validate_sequences, validate_sound_emitters, validate_spawns,
@@ -44,6 +45,19 @@ use props::validate_props;
 /// duplicate id, non-finite or out-of-range dimensions, a prop outside its
 /// budgets, or malformed openings and patches.
 pub fn validate_level(level: &LevelDef) -> Result<(), String> {
+    validate_using(level, &motion::Geometry::new(level))
+}
+
+/// Re-check visits against the collision that will be installed, including
+/// any actors and routes changed by a transfer. No static record is rebuilt.
+pub fn validate_installed_level(
+    level: &LevelDef,
+    collision: &CompiledCollision,
+) -> Result<(), String> {
+    validate_using(level, &motion::Geometry::Checked(collision))
+}
+
+fn validate_using(level: &LevelDef, geometry: &motion::Geometry<'_>) -> Result<(), String> {
     let mut timing = crate::engine::perf::loading::StageTimer::new("level-validation");
     validate_general(level)?;
     timing.step("header-environment");
@@ -68,8 +82,10 @@ pub fn validate_level(level: &LevelDef) -> Result<(), String> {
     timing.step("prop-physics");
     validate_prop_lights(level)?;
     timing.step("prop-lights");
-    let geometry = motion::Geometry::new(level);
-    validate_doors(level, &geometry)?;
+    // Door and route checks can materialize the full collision grid.
+    validate_geometry_budget(level)?;
+    timing.step("geometry-budget");
+    validate_doors(level, geometry)?;
     crate::engine::elevator::validate(level)?;
     timing.step("doors");
     validate_effects(level)?;
@@ -86,7 +102,7 @@ pub fn validate_level(level: &LevelDef) -> Result<(), String> {
     validate_sequences(level, &index)?;
     validate_zero_delay_cycles(level, &index)?;
     timing.step("instances-gameplay");
-    validate_routes(level, &geometry)?;
+    validate_routes(level, geometry)?;
     timing.step("routes");
     validate_floats(level)?;
     timing.step("floats");
@@ -97,8 +113,6 @@ pub fn validate_level(level: &LevelDef) -> Result<(), String> {
     validate_fog_regions(level)?;
     validate_void_walls(level)?;
     timing.step("environment-tail");
-    validate_geometry_budget(level)?;
-    timing.step("geometry-budget");
     Ok(())
 }
 

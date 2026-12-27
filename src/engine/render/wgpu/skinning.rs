@@ -95,20 +95,20 @@ pub(super) struct SkinPipeline {
     pipeline: wgpu::ComputePipeline,
 }
 
+pub(super) fn shader_source() -> String {
+    include_str!("skinning.wgsl").replace(
+        "__WORLD_VERTEX_WORDS__",
+        &super::world::WORLD_VERTEX_STRIDE
+            .saturating_div(4)
+            .to_string(),
+    )
+}
+
 impl SkinPipeline {
     pub fn new(device: &wgpu::Device) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("places-skin-deformation"),
-            source: wgpu::ShaderSource::Wgsl(
-                include_str!("skinning.wgsl")
-                    .replace(
-                        "__WORLD_VERTEX_WORDS__",
-                        &super::world::WORLD_VERTEX_STRIDE
-                            .saturating_div(4)
-                            .to_string(),
-                    )
-                    .into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(shader_source().into()),
         });
         Self {
             pipeline: device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {

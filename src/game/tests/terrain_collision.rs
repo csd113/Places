@@ -149,3 +149,101 @@ fn relay_stair_and_elevated_ramp_jump_keep_real_terrain_contact() -> Result<(), 
     }
     Ok(())
 }
+
+#[test]
+fn the_player_stops_at_the_raised_rim_on_either_storey() -> Result<(), String> {
+    let mut level = LevelDef::from_json(
+        r#"{"schema":"places-level","format_version":1,"id":"rim","name":"Rim",
+        "spawn":{"x":1,"z":1},"rooms":[{"width":8,"depth":8,"height":3},
+        {"width":8,"depth":8,"floor_y":4,"height":3}],
+        "floor_regions":[{"x":2,"z":2,"width":2,"depth":2,"offset_y":1}]}"#,
+    )
+    .map_err(|error| error.to_string())?;
+    for _ in 0..2_u8 {
+        for feet in [0.0_f32, 4.0] {
+            let eye = Vec3::new(1.55, feet + EYE_HEIGHT, 2.875);
+            let mut game = Game::new(eye, 0.0, CollisionWorld::from_level(&level));
+            game.player_position = eye;
+            game.feet_y = feet;
+            game.grounded = true;
+            game.move_horizontal(Vec3::X, 3.0, 0.05, HorizontalMode::Walk);
+            assert!(
+                (1.55..=1.601).contains(&game.player_position.x),
+                "rim must stop the leading side on floor {feet}: {:?}",
+                game.player_position
+            );
+            assert!(
+                (game.feet_y - feet).abs() < 1.0e-4 && game.grounded,
+                "remain on the approach"
+            );
+            game.move_horizontal(Vec3::NEG_X, 3.0, 0.05, HorizontalMode::Walk);
+            assert!(
+                game.player_position.x < 1.5,
+                "the approach must be traversable"
+            );
+        }
+        level.rooms.reverse();
+    }
+    Ok(())
+}
+
+#[test]
+fn walking_traction_follows_the_flight_supporting_the_hull() -> Result<(), String> {
+    use crate::engine::{
+        assets::AssetCatalog,
+        collision::{CONTACT_EPS, PLAYER_RADIUS},
+        materials::MaterialTable,
+    };
+    use crate::game::{Settings, VERTICAL_SUBSTEP, input::InputState};
+    let catalog = AssetCatalog::from_json_str(
+        r#"{"format_version":2,"assets":[
+        {"id":"ice","display_name":"Ice","asset_class":"core","asset_type":"material","source":"definition","texture":"tile","ground_surface":"ice"},
+        {"id":"tile","display_name":"Sheet","asset_class":"core","asset_type":"texture","source":"file","model":"unused.webp"}]}"#,
+    )?;
+    let mut level = LevelDef::from_json(
+        r#"{"schema":"places-level","format_version":1,"id":"ice","name":"Ice",
+        "spawn":{"x":0.5,"z":0.5},"rooms":[{"width":6,"depth":6,"height":4}],
+        "ramps":[{"x":1,"z":1,"width":4,"depth":1,"rise":0.8,"material":"ice"}],
+        "stairs":[{"x":1,"z":3,"width":4,"depth":1,"rise":0.8,"steps":4,"material":"ice"}]}"#,
+    )
+    .map_err(|e| e.to_string())?;
+    for normal in [false, true] {
+        if normal {
+            let mut ramp = level.ramps.first().ok_or("ramp")?.clone();
+            let mut stair = level.stairs.first().ok_or("stair")?.clone();
+            ramp.material = None;
+            stair.material = None;
+            level.ramps.push(ramp);
+            level.stairs.push(stair);
+        }
+        crate::engine::loader::validate_level(&level)?;
+        let materials = MaterialTable::logical(&level, &catalog, None);
+        for (z, centre) in [(1.5_f32, 0.3_f32), (3.5, 0.5)] {
+            let feet = 0.2_f32.mul_add(PLAYER_RADIUS - CONTACT_EPS, centre);
+            let mut game = Game::new(
+                Vec3::new(2.5, feet + EYE_HEIGHT, z),
+                0.0,
+                CollisionWorld::from_level(&level).with_ground_materials(&level, &materials),
+            );
+            let _moved = game.update_locomotion_step(
+                &InputState::default(),
+                &Settings::default(),
+                VERTICAL_SUBSTEP,
+                None,
+                0.0,
+            );
+            assert!(
+                game.grounded && (game.feet_y() - feet).abs() < 0.001,
+                "z={z}, feet={} wanted {feet}",
+                game.feet_y()
+            );
+            let expected = if normal { 1.0 } else { 0.2 };
+            assert!(
+                (game.surface_friction - expected).abs() < 1e-5,
+                "support at {z} gave friction {}",
+                game.surface_friction
+            );
+        }
+    }
+    Ok(())
+}

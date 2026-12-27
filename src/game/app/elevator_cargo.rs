@@ -3,10 +3,13 @@ use super::{FrameLoop, item_runtime::Items};
 use crate::engine::{
     elevator::{CabinFrame, Elevator},
     level::{LevelDef, LevelSurfaces, PropDef},
+    loader::PropCatalog,
+    render::LevelBuild,
 };
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 const MAX_TRAVELLERS: usize = 32;
 
@@ -73,6 +76,22 @@ struct Traveller {
 }
 
 impl Traveller {
+    fn floor_y(&self, level: &LevelDef) -> f32 {
+        LevelSurfaces::new(level)
+            .floor_y_at(self.position.x, self.position.z)
+            .unwrap_or(0.0)
+    }
+
+    fn place(&self, prop: &mut PropDef, floor_y: f32) {
+        prop.x = self.position.x;
+        prop.z = self.position.z;
+        prop.y = self.position.y - floor_y;
+        let (yaw, pitch, roll) = self.orientation.to_euler(glam::EulerRot::YXZ);
+        prop.rotation_degrees = yaw.to_degrees();
+        prop.pitch_degrees = pitch.to_degrees();
+        prop.roll_degrees = roll.to_degrees();
+    }
+
     fn runtime_id(&self) -> &str {
         if self.host == self.origin_level {
             &self.origin_id
@@ -547,6 +566,179 @@ impl Ledger {
     }
 }
 
+/// Only fixed light ordinals and mobile actor model identities can change
+/// the interpretation of the otherwise immutable prepared batches.
+pub(super) struct VisitOwners {
+    fixtures: u32,
+    props: Vec<(u32, String)>,
+    actors: Vec<String>,
+}
+
+fn placed_model(catalog: &PropCatalog, prop: &PropDef) -> Option<String> {
+    let path = catalog.assets().placeable(&prop.model)?.model.as_deref()?;
+    Some(crate::engine::props::model_variant_identity(
+        path,
+        &prop.material_overrides,
+    ))
+}
+
+impl VisitOwners {
+    pub(super) fn capture(level: &LevelDef, catalog: &PropCatalog) -> Result<Self, String> {
+        let mut actors: Vec<_> = level
+            .props
+            .iter()
+            .filter(|p| {
+                !p.is_physics_movable()
+                    && !p.shadow_only
+                    && p.components
+                        .iter()
+                        .any(|c| matches!(c, crate::engine::level::ComponentDef::Ai(_)))
+            })
+            .filter_map(|p| placed_model(catalog, p))
+            .collect();
+        actors.sort_unstable();
+        actors.dedup();
+        let prefix = level.ceiling_lights.len();
+        let fixtures = u32::try_from(prefix).map_err(|e| e.to_string())?;
+        let mut props = Vec::new();
+        if level
+            .props
+            .iter()
+            .any(|prop| prop.light_control().is_some())
+        {
+            for (index, (prop, id)) in level
+                .props
+                .iter()
+                .zip(level.prop_instance_ids())
+                .enumerate()
+            {
+                if prop.light_control().is_some() {
+                    let ordinal = prop
+                        .light_control_index(prefix, index)
+                        .ok_or("Prop light controller index overflow")?;
+                    props.push((ordinal, id));
+                }
+            }
+        }
+        Ok(Self {
+            fixtures,
+            props,
+            actors,
+        })
+    }
+
+    pub(super) fn retained_bytes(&self) -> usize {
+        self.light_bytes().saturating_add(self.actor_bytes())
+    }
+
+    pub(super) fn actor_bytes(&self) -> usize {
+        self.actors.iter().fold(
+            self.actors.capacity().saturating_mul(size_of::<String>()),
+            |n, model| n.saturating_add(model.capacity()),
+        )
+    }
+
+    pub(super) fn light_bytes(&self) -> usize {
+        self.props.iter().fold(
+            self.props
+                .capacity()
+                .saturating_mul(size_of::<(u32, String)>()),
+            |total, (_, id)| total.saturating_add(id.capacity()),
+        )
+    }
+
+    /// Both inputs have passed entity validation, including unique instance
+    /// IDs. Check their correspondence even on a retained graphics reload.
+    pub(super) fn visit_build(
+        &self,
+        level: &LevelDef,
+        catalog: &PropCatalog,
+        stored: &Arc<LevelBuild>,
+    ) -> Result<Arc<LevelBuild>, String> {
+        let live = Self::capture(level, catalog)?;
+        if self.fixtures != live.fixtures
+            || self
+                .props
+                .iter()
+                .map(|(_, id)| id)
+                .ne(live.props.iter().map(|(_, id)| id))
+        {
+            return Err("Elevator travel changed a fixed light owner".into());
+        }
+        // A departed model no longer participates in the live character
+        // claim plan. Keep that absence from resurrecting its old bind pose.
+        // A batch shared with any remaining placement must stay available.
+        let mut departed: std::collections::BTreeSet<_> = self
+            .actors
+            .iter()
+            .filter(|path| live.actors.binary_search(path).is_err())
+            .collect();
+        if !departed.is_empty() {
+            for model in level
+                .props
+                .iter()
+                .filter(|p| !p.is_physics_movable() && !p.shadow_only && p.float.is_none())
+                .filter_map(|p| placed_model(catalog, p))
+            {
+                let _remaining = departed.remove(&model);
+            }
+        }
+        let moved = self.props != live.props || !departed.is_empty();
+        let mut batches = Vec::new();
+        let _reservation = if moved {
+            let reservation = crate::engine::resources::allocation(stored.metadata_bytes())?;
+            batches
+                .try_reserve_exact(stored.batches.len())
+                .map_err(|e| e.to_string())?;
+            Some(reservation)
+        } else {
+            None
+        };
+        for (index, batch) in stored.batches.iter().enumerate() {
+            if index.is_multiple_of(1024) {
+                crate::engine::resources::checkpoint()?;
+            }
+            if !batch.casts_static_lighting
+                && batch.light_control.is_none()
+                && departed.contains(&batch.model)
+            {
+                continue;
+            }
+            let mut control = batch.light_control;
+            if let Some(ordinal) = control
+                && ordinal >= self.fixtures
+            {
+                let owner = self
+                    .props
+                    .binary_search_by_key(&ordinal, |(key, _)| *key)
+                    .ok()
+                    .and_then(|slot| live.props.get(slot))
+                    .ok_or_else(|| {
+                        format!("Prepared prop batch {index} has no light owner {ordinal}")
+                    })?;
+                control = Some(owner.0);
+            }
+            if moved {
+                // Vertices, indices and images are Arc-backed, including
+                // compact and shared records. Only the draw metadata differs.
+                batches.push(crate::engine::render::PropMeshBatch {
+                    light_control: control,
+                    ..batch.clone()
+                });
+            }
+        }
+        if !moved {
+            return Ok(Arc::clone(stored));
+        }
+        Ok(Arc::new(LevelBuild {
+            mesh: Arc::clone(&stored.mesh),
+            batches,
+            placement: stored.placement.clone(),
+            timings: stored.timings,
+        }))
+    }
+}
+
 impl Visit {
     fn validate(&self, catalog: &crate::engine::loader::PropCatalog) -> Result<(), String> {
         if self.ledger.entries.len() > MAX_TRAVELLERS {
@@ -574,6 +766,44 @@ impl Visit {
         }
         Ok(())
     }
+
+    /// A graphics refresh retains the running `EntityWorld`. A passenger
+    /// moved by a local elevator still occupies its original prop slot.
+    /// Update only the live pose, preserving implicit IDs and all ordering.
+    pub(super) fn refresh(
+        self,
+        level: &mut LevelDef,
+        catalog: &crate::engine::loader::PropCatalog,
+    ) -> Result<Ledger, String> {
+        self.validate(catalog)?;
+        if self.transfer.is_some() {
+            return Err("A graphics refresh cannot transfer elevator passengers".into());
+        }
+        let mut residents = self
+            .ledger
+            .entries
+            .iter()
+            .filter(|record| record.host == level.id)
+            .peekable();
+        if residents.peek().is_some() {
+            let ids = level.prop_instance_ids();
+            for record in residents {
+                let floor_y = record.floor_y(level);
+                let prop = ids
+                    .iter()
+                    .position(|id| id == record.runtime_id())
+                    .and_then(|slot| level.props.get_mut(slot))
+                    .ok_or("Elevator passenger missing from the displayed level")?;
+                portable_definition(prop)?;
+                if prop.model != record.definition.model {
+                    return Err("Elevator passenger model changed during graphics refresh".into());
+                }
+                record.place(prop, floor_y);
+            }
+        }
+        Ok(self.ledger)
+    }
+
     /// Runs on the loading worker before physics, AI and character preparation.
     pub fn apply(
         mut self,
@@ -646,16 +876,7 @@ impl Visit {
         for record in self.ledger.entries.iter().filter(|r| r.host == level.id) {
             let mut prop = record.definition.clone();
             prop.id = Some(record.runtime_id().into());
-            prop.x = record.position.x;
-            prop.z = record.position.z;
-            prop.y = record.position.y
-                - LevelSurfaces::new(level)
-                    .floor_y_at(prop.x, prop.z)
-                    .unwrap_or(0.0);
-            let (yaw, pitch, roll) = record.orientation.to_euler(glam::EulerRot::YXZ);
-            prop.rotation_degrees = yaw.to_degrees();
-            prop.pitch_degrees = pitch.to_degrees();
-            prop.roll_degrees = roll.to_degrees();
+            record.place(&mut prop, record.floor_y(level));
             level.props.push(prop);
         }
         if level
@@ -973,3 +1194,7 @@ fn check_npc_space(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../tests/visit_controls.rs"]
+pub(super) mod visit_controls;

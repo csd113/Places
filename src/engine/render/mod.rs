@@ -16,13 +16,14 @@ pub mod font;
 pub mod weather;
 mod wgpu;
 
+pub use crate::engine::level::{decal_quad_points, decal_quad_points_rotated};
 pub use crate::engine::lighting::flashlight::Flashlight;
 pub use common::blood::ShotImpact;
 pub use common::blood::{BloodEmission, MAX_REQUESTS as MAX_BLOOD_REQUESTS};
 pub use common::camera::RenderCamera;
 pub(crate) use common::character::PhysicalCharacterPose;
 pub(crate) use common::level_build::prepare_compiled_level_geometry;
-pub(crate) use common::light_transport::prepare_runtime_transport;
+use common::light_transport::prepare_runtime_transport;
 #[cfg(test)]
 pub(crate) fn test_surface_scene(
     level: &crate::engine::level::LevelDef,
@@ -33,6 +34,7 @@ pub(crate) fn test_surface_scene(
         &[],
         &crate::engine::materials::MaterialTable::default(),
     )
+    .map(|(scene, _)| scene)
     .ok_or_else(|| "no caster geometry".to_owned())
 }
 pub use common::materials::MaterialRenderState;
@@ -58,9 +60,9 @@ pub use common::{
     Vertex, WALK_CYCLES_PER_METRE, build_authoring_preview, build_level_geometry,
     build_level_geometry_with_assets, build_level_geometry_with_catalog,
     build_level_geometry_with_catalog_and_materials, build_level_geometry_with_materials,
-    character_vertex, decal_external_sheet_ids, decal_material_slot, decal_quad_points,
-    decal_quad_points_rotated, decal_sheet_index, decal_uv_rect, decal_uv_rect_full,
-    dequantize_unit, logical_materials, spatial_cell_grid, tiled_uv,
+    character_vertex, decal_external_sheet_ids, decal_material_slot, decal_sheet_index,
+    decal_uv_rect, decal_uv_rect_full, dequantize_unit, logical_materials, spatial_cell_grid,
+    tiled_uv,
 };
 pub use facade::{PreparedCaustics, PreparedGeometry, Renderer, RuntimeModelInfo};
 // The surface creation and ownership contract lives in `render::wgpu::surface`:
@@ -76,4 +78,4 @@ pub struct UiImage {
 }
 
 pub(crate) use common::level_build::build_authoring_preview_reusing;
-pub(crate) use common::preview_cache::{PreviewDependencies, PreviewReuse};
+pub(crate) use common::preview_cache::{PreviewDependencies, PreviewRequest};

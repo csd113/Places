@@ -41,12 +41,24 @@ impl Player {
             path: path.into(),
             retained_file: None,
         };
-        let request = Request {
-            source: Source::entry(entry),
-            cargo: Visit {
+        self.prepare(Source::entry(entry))
+    }
+
+    fn prepare(&mut self, source: Source) -> Result<PreparedWorld, String> {
+        self.prepare_visit(
+            source,
+            Visit {
                 ledger: Ledger::default(),
                 transfer: None,
             },
+        )
+    }
+
+    fn prepare_visit(&mut self, source: Source, cargo: Visit) -> Result<PreparedWorld, String> {
+        let retained = matches!(&source, Source::Retained(_, _));
+        let request = Request {
+            source,
+            cargo,
             temporary_archive: None,
         };
         let control = Control::new();
@@ -64,7 +76,8 @@ impl Player {
         crate::engine::logging::info(format!(
             "[fixture] semantic reads, catalog parses, mesh reads {counts:?}"
         ));
-        assert_eq!(counts, [1, 1, u64::from(!prepared.cache_hit)]);
+        let inputs = u64::from(!retained || !prepared.cache_hit);
+        assert_eq!(counts, [inputs, inputs, u64::from(!prepared.cache_hit)]);
         Ok(prepared)
     }
 }
@@ -146,5 +159,91 @@ fn play_rechecks_same_path_and_reuses_prepared_materials() -> Result<(), String>
     let reopened = player.load(&fixture.path)?;
     assert!(!reopened.cache_hit);
     assert_eq!(reopened.loaded.package_identity, previous);
+
+    // Refresh can find the original records in the LRU or in a displayed
+    // world's weak index, or need a fresh decode of the same member.
+    let refresh = Source::retained(reopened.loaded.clone());
+    for evict in [false, true] {
+        if evict {
+            player.builds = BuildCache::default();
+        }
+        let active = player.prepare(refresh.clone())?;
+        assert_eq!(active.cache_hit, cfg!(unix));
+        assert_eq!(
+            std::sync::Arc::ptr_eq(&active.build, &reopened.build),
+            cfg!(unix),
+            "unaffected visit keeps the original allocation on a cache hit, evict={evict}"
+        );
+        assert_eq!(active.lease.visit_bytes, 0);
+        assert!(
+            active.physical.is_none(),
+            "a graphics change preserves the live items"
+        );
+    }
+    let fresh = Player::new(&fixture.path).prepare(refresh)?;
+    assert!(!fresh.cache_hit, "new worker must reopen the member");
+    assert_eq!(
+        fresh.loaded.level.prop_instance_ids(),
+        reopened.loaded.level.prop_instance_ids()
+    );
+    assert_eq!(fresh.build.batches.len(), reopened.build.batches.len());
+    passenger_refresh(&mut player, &reopened)
+}
+
+/// Exercise the same checked member with an in-memory passenger. Neither
+/// the cached package nor the destination dependencies declare its model.
+fn passenger_refresh(player: &mut Player, source: &PreparedWorld) -> Result<(), String> {
+    use crate::game::app::elevator_cargo::visit_controls::incoming_actor;
+    let entry = &source.loaded.entry;
+    let mut active =
+        player.prepare_visit(Source::entry(entry.clone()), incoming_actor(&entry.id)?)?;
+    assert!(active.physical.is_some() && active.cargo.has_host(&entry.id));
+    let receiver = active
+        .characters
+        .character("passenger")
+        .ok_or("missing passenger")?
+        .blood_identity();
+    for evict in [false, true] {
+        if evict {
+            player.builds = BuildCache::default();
+        }
+        let mut refreshed = player.prepare_visit(
+            Source::retained(active.loaded.clone()),
+            incoming_actor(&entry.id)?,
+        )?;
+        assert_eq!(refreshed.cache_hit, cfg!(unix), "evict={evict}");
+        assert!(refreshed.physical.is_none());
+        assert_eq!(
+            refreshed.loaded.level.prop_instance_ids(),
+            active.loaded.level.prop_instance_ids()
+        );
+        refreshed
+            .characters
+            .inherit_playback_from(&mut active.characters);
+        assert_eq!(
+            refreshed
+                .characters
+                .character("passenger")
+                .ok_or("refresh")?
+                .blood_identity(),
+            receiver
+        );
+        active = refreshed;
+    }
+    let mut cold = Player::new(&entry.path).prepare_visit(
+        Source::retained(active.loaded.clone()),
+        incoming_actor(&entry.id)?,
+    )?;
+    assert!(!cold.cache_hit);
+    cold.characters
+        .inherit_playback_from(&mut active.characters);
+    assert_eq!(
+        cold.characters
+            .character("passenger")
+            .ok_or("cold refresh")?
+            .blood_identity(),
+        receiver
+    );
+    assert!(source.characters.character("passenger").is_none());
     Ok(())
 }

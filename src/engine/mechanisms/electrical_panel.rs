@@ -7,7 +7,6 @@ use crate::engine::{
     collision::{CONTACT_EPS, DoorCollider, WallAabb},
     level::{
         ComponentDef, LevelDef, LevelSurfaces, PropDef, RoomDef, WalkableFloor, WallAxis, WallDef,
-        wall_solid_slices_profiled,
     },
     spatial::Aabb,
 };
@@ -219,7 +218,7 @@ fn covers_wall(
     top: f32,
 ) -> bool {
     let ceiling = |along| surfaces.clear_ceiling_height_along(wall, along);
-    let mut spans = wall_solid_slices_profiled(wall, ceiling, &surfaces.wall_profile_breaks(wall));
+    let mut spans = surfaces.wall_solid_slices(wall);
     spans.sort_by(|a, b| a.start.total_cmp(&b.start));
     let mut coverage = left;
     for slice in spans {

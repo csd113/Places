@@ -1,10 +1,13 @@
 //! Saved trim attachments use the ordinary baseboard geometry and material path.
 //! Fit admission is shared by source loading, editor previews and compilation.
 
-use crate::engine::level::{
+use super::{
     BaseboardDef, BaseboardUvProjection, LevelDef, LevelSurfaces, TrimDef, TrimPlacement, WallAxis,
-    round_point,
+    WallDef,
 };
+
+/// Run overlap under which two collinear runs do not suppress each other.
+pub const BASEBOARD_OVERLAP_M: f32 = 1.0e-3;
 
 const FIT_EPS: f32 = 0.0001;
 
@@ -38,7 +41,7 @@ pub fn validate_attachments(level: &LevelDef) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn attached_baseboards(level: &LevelDef) -> Vec<BaseboardDef> {
+pub fn attached_baseboards(level: &LevelDef) -> Vec<BaseboardDef> {
     plan(level).boards
 }
 
@@ -142,40 +145,37 @@ fn plan_arcs(level: &LevelDef, surfaces: &LevelSurfaces<'_>, out: &mut Plan) {
         if trim.placement == TrimPlacement::None {
             continue;
         }
-        let count = arc.resolved_segments();
-        let divisor = f32::from(u16::try_from(count).unwrap_or(u16::MAX));
-        for (radius, reverse) in [
-            (arc.outer_radius(), arc.sweep_degrees > 0.0),
-            (arc.inner_radius(), arc.sweep_degrees < 0.0),
+        let base = arc.base_y(surfaces);
+        let mut stations = arc.stations(surfaces);
+        let Some(first) = stations.next() else {
+            continue;
+        };
+        // Only the upper band requires a flat roof. A bottom band has
+        // to clear the lowest point and fit the floor along both chords.
+        let (low, high) = stations.fold((first.top, first.top), |(low, high), end| {
+            (low.min(end.top), high.max(end.top))
+        });
+        if trim.placement != TrimPlacement::Bottom && high - low > FIT_EPS {
+            out.issues.push(format!(
+                "Curved wall {} trim: varying roof height requires a flat wall height",
+                index.saturating_add(1)
+            ));
+            continue;
+        }
+        let top = low;
+        for (outer, reverse) in [
+            (true, arc.sweep_degrees > 0.0),
+            (false, arc.sweep_degrees < 0.0),
         ] {
-            let mut points: Vec<_> = (0..=count)
-                .map(|step| {
-                    let fraction = f32::from(u16::try_from(step).unwrap_or(u16::MAX)) / divisor;
-                    round_point(
-                        arc.x,
-                        arc.z,
-                        radius,
-                        arc.sweep_degrees.mul_add(fraction, arc.start_degrees),
-                    )
-                })
+            let mut points: Vec<_> = arc
+                .stations(surfaces)
+                .map(|end| if outer { end.outer } else { end.inner })
                 .collect();
             if arc.is_full_ring() {
                 let _last = points.pop();
             }
             if reverse {
                 points.reverse();
-            }
-            let base = arc.base_y(surfaces);
-            let top = arc.top_y_at(surfaces, arc.x, arc.z);
-            if points
-                .iter()
-                .any(|(x, z)| (arc.top_y_at(surfaces, *x, *z) - top).abs() > FIT_EPS)
-            {
-                out.issues.push(format!(
-                    "Curved wall {} trim: varying roof height requires a flat wall height",
-                    index.saturating_add(1)
-                ));
-                continue;
             }
             polygon_bands(
                 out,
@@ -227,7 +227,7 @@ fn wall_face(
     level: &LevelDef,
     surfaces: &LevelSurfaces<'_>,
     out: &mut Plan,
-    wall: &crate::engine::level::WallDef,
+    wall: &WallDef,
     trim: &TrimDef,
     owner: &str,
     (name, start, end): (&str, (f32, f32), (f32, f32)),
@@ -240,7 +240,13 @@ fn wall_face(
         .into_iter()
         .map(|fraction| {
             let (px, pz) = probe.point_at(fraction, trim.thickness + 0.001);
-            (surfaces.floor_y_at(px, pz), surfaces.ceiling_y_at(px, pz))
+            (
+                surfaces.wall_floor_y_at(wall, px, pz),
+                surfaces.wall_room_at(wall, px, pz).map_or_else(
+                    || surfaces.ceiling_y_at(px, pz),
+                    |room| room.ceiling_y_at(px, pz),
+                ),
+            )
         })
         .collect();
     if samples.iter().all(|(floor, _)| floor.is_none()) {
@@ -261,7 +267,9 @@ fn wall_face(
             .into_iter()
             .any(|fraction| {
                 let (px, pz) = probe.point_at(fraction, trim.thickness + 0.001);
-                !surfaces.ceiling_is_flat_at(px, pz)
+                surfaces
+                    .wall_room_at(wall, px, pz)
+                    .is_some_and(|room| !room.ceiling.is_flat())
             })
     {
         out.issues.push(format!("{owner} {name} trim: ceiling trim requires a flat closed ceiling; keep bottom trim or split the wall"));
@@ -279,7 +287,8 @@ fn wall_face(
         out.issues.push(format!("{owner} {name} trim: wall must meet one flat floor/ceiling exactly; split at steps, slopes or open ceilings"));
         return false;
     }
-    if top - wall.y
+    let band_top = surfaces.wall_band_top(wall, top);
+    if band_top - wall.y
         <= trim.height
             * if trim.placement == TrimPlacement::Both {
                 2.0
@@ -292,18 +301,14 @@ fn wall_face(
         ));
         return false;
     }
-    for base in band_bases(trim, wall.y, top) {
+    for base in band_bases(trim, wall.y, band_top) {
         let forward = match wall.axis() {
             WallAxis::X => end.0 > start.0,
             WallAxis::Z => end.1 > start.1,
         };
-        for (low, high) in super::source::baseboard_segments_at(
-            wall,
-            probe.length,
-            forward,
-            base,
-            base + trim.height,
-        ) {
+        for (low, high) in
+            baseboard_segments_at(wall, probe.length, forward, base, base + trim.height)
+        {
             let a = probe.point_at(low / probe.length, 0.0);
             let b = probe.point_at(high / probe.length, 0.0);
             let mut run = board(trim, a, b, base, material);
@@ -436,10 +441,6 @@ fn check_perimeter(
     }
 }
 
-#[cfg(test)]
-#[path = "tests/trim.rs"]
-mod tests;
-
 fn surface_fractions(level: &LevelDef, run: &BaseboardDef) -> Vec<f32> {
     let (dx, dz) = run.direction();
     let mut cuts = vec![0.0, 1.0];
@@ -486,4 +487,49 @@ fn surface_fractions(level: &LevelDef, run: &BaseboardDef) -> Vec<f32> {
         Some(f32::midpoint(a, b))
     }));
     probes
+}
+
+pub fn baseboard_segments_at(
+    wall: &WallDef,
+    length: f32,
+    along_positive: bool,
+    bottom: f32,
+    top: f32,
+) -> Vec<(f32, f32)> {
+    let mut spans = vec![(0.0, length)];
+    for opening in &wall.openings {
+        if !opening.sill.is_finite()
+            || wall.y + opening.sill >= top - 1.0e-4
+            || wall.y + opening.sill + opening.height <= bottom + 1.0e-4
+        {
+            continue;
+        }
+        let (low, high) = if along_positive {
+            (opening.offset, opening.end())
+        } else {
+            (length - opening.end(), length - opening.offset)
+        };
+        let clipped_low = low.max(0.0);
+        let clipped_high = high.min(length);
+        if clipped_high <= clipped_low {
+            continue;
+        }
+        let mut next: Vec<(f32, f32)> = Vec::new();
+        for (span_low, span_high) in spans {
+            if clipped_high <= span_low || clipped_low >= span_high {
+                next.push((span_low, span_high));
+                continue;
+            }
+            if clipped_low > span_low {
+                next.push((span_low, clipped_low));
+            }
+            if clipped_high < span_high {
+                next.push((clipped_high, span_high));
+            }
+        }
+        spans = next;
+    }
+    spans.retain(|(low, high)| high - low > BASEBOARD_OVERLAP_M);
+    spans.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    spans
 }

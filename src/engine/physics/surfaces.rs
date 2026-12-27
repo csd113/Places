@@ -265,22 +265,12 @@ impl FloorSurfaces {
             ramps: level
                 .ramps
                 .iter()
-                .map(|ramp| {
-                    (
-                        ramp.surface(),
-                        ramp.material.as_deref().map_or(default, friction),
-                    )
-                })
+                .map(|ramp| (ramp.surface(), friction(ramp.top_ref(&level.defaults).id)))
                 .collect(),
             stairs: level
                 .stairs
                 .iter()
-                .map(|stair| {
-                    (
-                        stair.surface(),
-                        stair.material.as_deref().map_or(default, friction),
-                    )
-                })
+                .map(|stair| (stair.surface(), friction(stair.top_ref(&level.defaults).id)))
                 .collect(),
             fallback: Some(default),
         }
@@ -397,22 +387,12 @@ impl SurfaceMaterials {
             ramps: level
                 .ramps
                 .iter()
-                .map(|ramp| {
-                    (
-                        ramp.surface(),
-                        ramp.material.as_deref().unwrap_or(default).into(),
-                    )
-                })
+                .map(|ramp| (ramp.surface(), ramp.top_ref(&level.defaults).id.into()))
                 .collect(),
             stairs: level
                 .stairs
                 .iter()
-                .map(|stair| {
-                    (
-                        stair.surface(),
-                        stair.material.as_deref().unwrap_or(default).into(),
-                    )
-                })
+                .map(|stair| (stair.surface(), stair.top_ref(&level.defaults).id.into()))
                 .collect(),
         }
     }
@@ -480,3 +460,7 @@ impl SurfaceMaterials {
         (height, height, material)
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/flight_materials.rs"]
+mod tests;

@@ -185,8 +185,10 @@ impl App {
         self.focus = focus::Focus::default();
         self.reset_map_selection();
         self.viewport.set_focus(self.focus.clone());
-        self.viewport.rebuild(document.level());
+        // Invalidate the previous document's lighting stamp before the
+        // snapshot, even when two projects have identical object IDs.
         self.viewport.frame_next_preview();
+        self.viewport.rebuild(document.level());
         self.document = Some(document);
         self.placement = None;
         self.wall_drag = None;

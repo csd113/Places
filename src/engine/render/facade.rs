@@ -36,22 +36,49 @@ impl PreparedGeometry {
         build: &super::LevelBuild,
         editor_cutaway: bool,
     ) -> Result<Self, String> {
+        Self::prepare(loaded, build, editor_cutaway, None)
+    }
+
+    /// The checked collision record carries the opacity resolved at build
+    /// time, including the original inferred basin depth.
+    pub(crate) fn from_compiled(
+        loaded: &LoadedLevel,
+        build: &super::LevelBuild,
+        volumes: &crate::engine::level::WaterVolumes,
+    ) -> Result<Self, String> {
+        Self::prepare(loaded, build, false, Some(volumes))
+    }
+
+    fn prepare(
+        loaded: &LoadedLevel,
+        build: &super::LevelBuild,
+        editor_cutaway: bool,
+        volumes: Option<&crate::engine::level::WaterVolumes>,
+    ) -> Result<Self, String> {
         let _reservation = crate::engine::resources::allocation(
             build
                 .mesh
                 .vertex_count
                 .saturating_mul(std::mem::size_of::<super::Vertex>())
-                .saturating_mul(2),
+                .saturating_mul(2)
+                .saturating_add(super::common::water::WaterSheets::scratch_bytes(
+                    &loaded.level,
+                )),
         )?;
         let materials = super::MaterialRenderState::from_table(&loaded.materials);
-        let transport = super::prepare_runtime_transport(loaded, build)
+        let (transport, water) = super::prepare_runtime_transport(loaded, build, volumes)
             .ok_or("Could not admit complete world geometry for ray queries")?;
         let rays = transport.trace_mesh(crate::engine::resources::cpu_budget())?;
         let prepared = Self {
             transport,
             rays,
             decals: super::wgpu::decals::DecalUpload::prepare(loaded, &build.mesh),
-            upload: super::wgpu::world::WorldUpload::new(&build.mesh, &materials, editor_cutaway),
+            upload: super::wgpu::world::WorldUpload::new(
+                &build.mesh,
+                &materials,
+                editor_cutaway,
+                water,
+            ),
         };
         crate::engine::resources::checkpoint()?;
         Ok(prepared)
@@ -246,7 +273,7 @@ impl Renderer {
             loaded,
             &build,
             &assets,
-            geometry.upload.geometry_bytes(),
+            &geometry.upload,
             decals,
             geometry.rays.bytes(),
         )?;

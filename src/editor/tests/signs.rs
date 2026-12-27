@@ -152,3 +152,48 @@ fn sign_edits_keep_lock_history_duplicate_metadata_and_saved_artwork() -> Result
     );
     Ok(())
 }
+
+#[test]
+fn ceiling_vent_edits_preserve_old_conflicts_but_reject_new_receiver_changes() -> Result<(), String>
+{
+    let historical=LevelDef::from_json(r#"{
+        "schema":"places-level","format_version":1,"id":"vent","name":"Vent",
+        "spawn":{"x":1,"z":1},
+        "rooms":[{"width":8,"depth":4,"height":3,"ceiling_material":"core:ceiling_panel_01","ceiling_tile_rotation_degrees":90},
+                 {"width":8,"z":4,"depth":4,"height":4}],
+        "decals":[{"x":3.2,"z":3.15,"width":2,"height":0.4,"surface":"ceiling","align":"ceiling_grid","material":"core:decal_ceiling_vent_01"}]
+    }"#).map_err(|e|e.to_string())?;
+    let mut fixed = historical.clone();
+    fixed.decals.first_mut().ok_or("vent")?.rotation_degrees = 90.0;
+    validate_grid_edits(&historical, &fixed)?;
+    assert!(
+        validate_grid_edits(&fixed, &historical).is_err_and(|e| e.contains("height change")),
+        "changing the vent must check the real receiver"
+    );
+    let mut shifted = fixed.clone();
+    shifted
+        .rooms
+        .first_mut()
+        .ok_or("receiver")?
+        .ceiling_tile_rotation_degrees = None;
+    assert!(
+        validate_grid_edits(&fixed, &shifted).is_err(),
+        "changing the grid can invalidate an unchanged vent"
+    );
+    let mut two = historical.clone();
+    two.decals
+        .insert(0, fixed.decals.first().ok_or("fixed")?.clone());
+    validate_grid_edits(&historical, &two)?;
+    validate_grid_edits(&two, &historical)?;
+    two.decals
+        .push(historical.decals.first().ok_or("old")?.clone());
+    assert!(
+        validate_grid_edits(&historical, &two).is_err(),
+        "cannot duplicate an old conflict"
+    );
+    assert_eq!(
+        historical.decals.first().ok_or("vent")?.z.to_bits(),
+        3.15_f32.to_bits()
+    );
+    Ok(())
+}

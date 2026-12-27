@@ -141,7 +141,7 @@ fn static_package_surface_index_needs_no_lighting_field() -> Result<(), String> 
         vertex_count: 3,
         index_count: 3,
     };
-    let scene = crate::engine::render::common::light_transport::build_surface_scene(
+    let (scene, _) = crate::engine::render::common::light_transport::build_surface_scene(
         &level,
         &mesh,
         &[],

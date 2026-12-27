@@ -1,11 +1,120 @@
 //! Wall edits preserve world-space attachments and commit as one transaction.
 use super::{Document, ObjectId, Transform, objects, persistence};
 use crate::engine::level::{
-    LevelDef, LevelSurfaces, OpeningShape, WallAxis, WallDef, WallOpeningDef,
+    LevelDef, LevelSurfaces, OpeningFit, OpeningShape, WallAxis, WallDef, WallOpeningDef,
+    wall_point,
 };
 use serde_json::{Value, json};
 
 mod perimeter;
+
+/// Only an edit introducing a new conflict needs repair. Compare aperture
+/// positions, not array slots, so removing an earlier wall or splitting a
+/// section can keep an unrelated historical window editable.
+pub(in crate::editor) fn validate_opening_edits(
+    before: &LevelDef,
+    after: &LevelDef,
+) -> Result<(), String> {
+    use std::collections::BTreeMap;
+    let mut conflicts = clipped_openings(after);
+    if conflicts.is_empty() {
+        return Ok(());
+    }
+    let mut prior = BTreeMap::new();
+    for (key, old) in clipped_openings(before) {
+        let counts = prior.entry(key).or_insert_with(BTreeMap::new);
+        let count = counts
+            .entry((old.fit, old.glass, old.solid))
+            .or_insert(0_usize);
+        *count = count.saturating_add(1);
+    }
+
+    // Satisfy solid panes before decorative panes and bare cuts. For
+    // each, spend a partial cut before a missing one so a repair cannot
+    // consume the only match for an unchanged, more restricted opening.
+    conflicts.sort_by_key(|(_, item)| (!item.solid, !item.glass, item.fit));
+    for (key, conflict) in conflicts {
+        if let Some(counts) = prior.get_mut(&key)
+            && let Some((_, count)) =
+                counts
+                    .iter_mut()
+                    .rev()
+                    .find(|((fit, glass, solid), count)| {
+                        **count > 0
+                            && *fit <= conflict.fit
+                            && (!conflict.glass || *glass)
+                            && (!conflict.solid || *solid)
+                    })
+        {
+            *count = count.saturating_sub(1);
+            continue;
+        }
+        let extent = if conflict.fit == OpeningFit::Missing {
+            "would have no cut"
+        } else {
+            "would fit only partially"
+        };
+        let pane = if conflict.glass {
+            " The glass needs a complete opening."
+        } else {
+            ""
+        };
+        return Err(format!(
+            "Wall {} opening {} {extent}.{pane} Lower the sill, resize the opening or raise the ceiling.",
+            conflict.wall.saturating_add(1),
+            conflict.opening.saturating_add(1)
+        ));
+    }
+    Ok(())
+}
+
+struct ClippedOpening {
+    wall: usize,
+    opening: usize,
+    fit: OpeningFit,
+    glass: bool,
+    solid: bool,
+}
+
+fn clipped_openings(level: &LevelDef) -> Vec<([u32; 7], ClippedOpening)> {
+    let surfaces = LevelSurfaces::new(level);
+    let mut conflicts = Vec::new();
+    for (index, wall) in level.walls.iter().enumerate() {
+        for (slot, opening) in wall.openings.iter().enumerate() {
+            if opening.shape.is_arch() {
+                continue;
+            }
+            let fit = surfaces.rectangular_opening_fit(wall, opening);
+            if fit == OpeningFit::Full {
+                continue;
+            }
+            let (x0, z0) = wall_point(wall, opening.offset);
+            // Store authored extents directly. A split rebases the local
+            // offset, so computing origin + (offset + width) can round
+            // differently even with an identical world start and width.
+            let key = [
+                x0.to_bits(),
+                z0.to_bits(),
+                u32::from(wall.axis() == WallAxis::Z),
+                opening.bottom(wall.y).to_bits(),
+                opening.width.to_bits(),
+                opening.height.to_bits(),
+                wall.thickness().to_bits(),
+            ];
+            conflicts.push((
+                key,
+                ClippedOpening {
+                    wall: index,
+                    opening: slot,
+                    fit,
+                    glass: opening.glass_material().is_some(),
+                    solid: opening.solid,
+                },
+            ));
+        }
+    }
+    conflicts
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::editor) enum WallSide {
@@ -617,7 +726,7 @@ impl Document {
         let records = objects::array_mut(&mut raw, "walls")?;
         let far_index = records.len();
         records.push(Value::Object(far));
-        let (checked, _) = persistence::validate_raw(&raw, self.level_id())?;
+        let (checked, _) = self.validate_geometry_edit(&raw)?;
         if ![index, far_index].iter().all(|i| {
             checked
                 .walls
@@ -694,7 +803,7 @@ impl Document {
         let records = objects::array_mut(&mut raw, "walls")?;
         let id = ObjectId::Wall(records.len());
         records.push(wall_record(&wall));
-        let (level, _) = persistence::validate_raw(&raw, self.level_id())?;
+        let (level, _) = self.validate_geometry_edit(&raw)?;
         conflict(
             self.level(),
             level.walls.last().ok_or("Missing wall")?,
@@ -799,7 +908,7 @@ impl Document {
         } else {
             ObjectId::Wall(index)
         };
-        let _validated = persistence::validate_raw(&raw, self.level_id())?;
+        let _validated = self.validate_geometry_edit(&raw)?;
         Ok((raw, id))
     }
 }
@@ -1022,7 +1131,8 @@ pub fn edit_candidate(
     pose: Transform,
 ) -> Result<Value, String> {
     let raw = edit_raw(source, level, index, pose)?;
-    let _validated = persistence::validate_raw(&raw, &level.id)?;
+    let (candidate, _) = persistence::validate_raw(&raw, &level.id)?;
+    validate_opening_edits(level, &candidate)?;
     Ok(raw)
 }
 

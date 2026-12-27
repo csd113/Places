@@ -7,6 +7,7 @@ mod automatic_reset;
 mod caustics_metadata;
 mod caustics_sources;
 mod checkpoints;
+mod decal_projection;
 mod elevator_items;
 mod entity_frame_publication;
 mod entity_routes;

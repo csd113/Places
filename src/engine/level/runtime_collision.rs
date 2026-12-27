@@ -8,9 +8,9 @@ pub use mesh::MeshClearance;
 pub use physics::PhysicalPatch;
 
 use super::{
-    ArchitectureBox, CeilingProfileDef, DEFAULT_WATER_MATERIAL, LevelDef, LevelSurfaces,
-    MIN_STRUCTURE_M, ROOM_EDGE_EPS_M, RampSurface, StairSurface, WallAxis, WaterMotionDef,
-    WaterShape, ceiling_y_for_volume,
+    ArchitectureBox, CeilingProfileDef, DEFAULT_WATER_MATERIAL, FlightPart, FloorRect, LevelDef,
+    LevelSurfaces, MIN_STRUCTURE_M, ROOM_EDGE_EPS_M, RampSurface, StairSurface, WallAxis,
+    WaterMotionDef, WaterShape, ceiling_y_for_volume,
 };
 use crate::engine::collision::WallAabb;
 use crate::engine::package::binary::{Reader, Writer};
@@ -43,10 +43,23 @@ struct WalkableRamp {
     overlay: bool,
 }
 
+const fn outward(axis: WallAxis) -> [glam::Vec2; 2] {
+    match axis {
+        WallAxis::X => [glam::Vec2::NEG_X, glam::Vec2::X],
+        WallAxis::Z => [glam::Vec2::NEG_Y, glam::Vec2::Y],
+    }
+}
+
 impl WalkableRamp {
     /// World Y of the sloped surface at `(x, z)`.
     fn height_at(&self, x: f32, z: f32) -> f32 {
         self.floor_y + self.surface.offset_at(x, z)
+    }
+
+    fn backing(&self, area: FloorRect) -> f32 {
+        self.floor_y
+            .min(self.height_at(area.x0, area.z0))
+            .min(self.height_at(area.x1, area.z1))
     }
 
     fn body_limit(&self, head: f32) -> f32 {
@@ -65,23 +78,80 @@ impl WalkableRamp {
         })
     }
 
-    fn visit_contour(
+    fn for_each_body_barrier(
         &self,
-        at: f32,
-        backing: f32,
-        outward: f32,
+        part: FlightPart,
+        feet: f32,
+        height: f32,
+        step: f32,
         visit: &mut impl FnMut(&WallAabb, glam::Vec2),
     ) {
-        let (x0, x1, z0, z1) = self.surface.bounds();
-        match self.surface.axis() {
-            WallAxis::X => visit(
-                &WallAabb::with_y(at, backing, z0, 0.0, 0.0, z1 - z0),
-                glam::Vec2::new(outward, 0.0),
-            ),
-            WallAxis::Z => visit(
-                &WallAabb::with_y(x0, backing, at, x1 - x0, 0.0, 0.0),
-                glam::Vec2::new(0.0, outward),
-            ),
+        let threshold = feet + step + crate::engine::collision::CONTACT_EPS;
+        let backing = self.backing(part.prism);
+        let limit = self.body_limit(feet + height);
+        if feet + height <= backing + crate::engine::collision::CONTACT_EPS
+            || self.floor_y + self.surface.high_offset() <= threshold
+            || self.floor_y + self.surface.low_offset() >= limit
+        {
+            return;
+        }
+        let axis = self.surface.axis();
+        let (run, across) = part.area.spans(axis);
+        let ((start, end), _) = FloorRect::new(self.surface.bounds()).spans(axis);
+        let rise = self.surface.rise();
+        let crossing = self.crossing(start, end, threshold).unwrap_or(start);
+        let ceiling = self.crossing(start, end, limit);
+        let [backward, forward] = outward(axis);
+        let [left, right] = outward(axis.perpendicular());
+        let face = |a, b, width, depth| match axis {
+            WallAxis::X => WallAabb::with_y(a, backing, b, width, 0.0, depth),
+            WallAxis::Z => WallAabb::with_y(b, backing, a, depth, 0.0, width),
+        };
+        let end_face = |at| face(at, across.0, 0.0, across.1 - across.0);
+        // The feet plane through a wedge also blocks an airborne approach
+        // from inside its footprint. Emit a contour at a subdivision once.
+        let interior = |at| at > start && at < end && at >= run.0 && at < run.1;
+        if step <= 0.0 && interior(crossing) {
+            visit(
+                &end_face(crossing),
+                if rise > 0.0 { backward } else { forward },
+            );
+        }
+        if self.overlay
+            && let Some(at) = ceiling.filter(|&at| interior(at))
+        {
+            visit(&end_face(at), if rise > 0.0 { forward } else { backward });
+        }
+        let (low, high) = if rise > 0.0 {
+            (crossing, ceiling.unwrap_or(end))
+        } else if rise < 0.0 {
+            (ceiling.unwrap_or(start), crossing)
+        } else {
+            (start, end)
+        };
+        let low_at = run.0.max(low);
+        let high_at = run.1.min(high);
+        if low_at < high_at {
+            for ((at, normal), edge) in [(across.0, left), (across.1, right)]
+                .into_iter()
+                .zip(part.edges(axis.perpendicular()))
+            {
+                if edge {
+                    visit(&face(low_at, at, high_at - low_at, 0.0), normal);
+                }
+            }
+        }
+        for ((at, normal), edge) in [(run.0, backward), (run.1, forward)]
+            .into_iter()
+            .zip(part.edges(axis))
+        {
+            let top = match axis {
+                WallAxis::X => self.height_at(at, across.0),
+                WallAxis::Z => self.height_at(across.0, at),
+            };
+            if edge && top > threshold && top < limit {
+                visit(&end_face(at), normal);
+            }
         }
     }
 
@@ -129,12 +199,7 @@ impl WalkableStair {
     }
 
     fn tread_height(&self, index: u32) -> f32 {
-        let (x0, x1, z0, z1) = self.surface.bounds();
-        let (start, end) = self.surface.tread_span(index);
-        match self.surface.axis() {
-            WallAxis::X => self.height_at(f32::midpoint(start, end), f32::midpoint(z0, z1)),
-            WallAxis::Z => self.height_at(f32::midpoint(x0, x1), f32::midpoint(start, end)),
-        }
+        self.floor_y + self.surface.tread_offset(index)
     }
 
     fn face(&self, run: (f32, f32), across: (f32, f32), y: (f32, f32)) -> WallAabb {
@@ -150,6 +215,7 @@ impl WalkableStair {
     /// governed by the same pitch line and step allowance as ordinary walking.
     fn for_each_body_barrier(
         &self,
+        part: FlightPart,
         feet: f32,
         height: f32,
         step: f32,
@@ -166,45 +232,49 @@ impl WalkableStair {
             crate::engine::collision::CONTACT_EPS
         };
         let threshold = feet + step + tolerance;
-        let (x0, x1, z0, z1) = self.surface.bounds();
-        let (across, mut front, mut back, low_side, high_side) = match self.surface.axis() {
-            WallAxis::X => (
-                (z0, z1),
-                -glam::Vec2::X,
-                glam::Vec2::X,
-                -glam::Vec2::Y,
-                glam::Vec2::Y,
-            ),
-            WallAxis::Z => (
-                (x0, x1),
-                -glam::Vec2::Y,
-                glam::Vec2::Y,
-                -glam::Vec2::X,
-                glam::Vec2::X,
-            ),
+        let axis = self.surface.axis();
+        let (run, across) = part.area.spans(axis);
+        let [backward, forward] = outward(axis);
+        let [left, right] = outward(axis.perpendicular());
+        let [low, high] = part.edges(axis);
+        let (front, back, foot, head_edge) = if self.surface.reversed() {
+            (forward, backward, high, low)
+        } else {
+            (backward, forward, low, high)
         };
-        if self.surface.reversed() {
-            std::mem::swap(&mut front, &mut back);
-        }
-        for index in 0..self.surface.step_count() {
+        for index in self.surface.treads_in(run) {
             let top = self.tread_height(index);
             if top <= threshold {
                 continue;
             }
-            let (start, end) = self.surface.tread_span(index);
-            let (riser_at, back_at) = if self.surface.reversed() {
-                (end, start)
-            } else {
-                (start, end)
-            };
-            let riser_bottom = if index == 0 {
-                backing
-            } else {
-                self.tread_height(index.saturating_sub(1))
-            };
-            for (at, normal) in [(across.0, low_side), (across.1, high_side)] {
-                visit(&self.face((start, end), (at, at), (backing, top)), normal);
+            let tread = self.surface.tread_span(index);
+            let (start, end) = (run.0.max(tread.0), run.1.min(tread.1));
+            if start >= end {
+                continue;
             }
+            let (riser_at, back_at, at_foot, at_back, on_riser) = if self.surface.reversed() {
+                (end, start, end >= run.1, start <= run.0, end >= tread.1)
+            } else {
+                (start, end, start <= run.0, end >= run.1, start <= tread.0)
+            };
+            for ((at, normal), edge) in [(across.0, left), (across.1, right)]
+                .into_iter()
+                .zip(part.edges(axis.perpendicular()))
+            {
+                if edge {
+                    visit(&self.face((start, end), (at, at), (backing, top)), normal);
+                }
+            }
+            if head_edge && at_back {
+                visit(&self.face((back_at, back_at), across, (backing, top)), back);
+            }
+            let riser_bottom = if foot && at_foot {
+                backing
+            } else if on_riser && index > 0 {
+                self.tread_height(index.saturating_sub(1))
+            } else {
+                continue;
+            };
             // Grounded pitch-line walking may span multiple short treads with
             // its leading disc. Each legal riser is still an ordinary step;
             // airborne bodies must instead clear that riser's actual top.
@@ -215,9 +285,6 @@ impl WalkableStair {
                     &self.face((riser_at, riser_at), across, (riser_bottom, top)),
                     front,
                 );
-            }
-            if index.saturating_add(1) == self.surface.step_count() {
-                visit(&self.face((back_at, back_at), across, (backing, top)), back);
             }
         }
     }
@@ -237,6 +304,124 @@ struct WalkableRoom {
     stairs: Vec<WalkableStair>,
     /// Regions resolved against this room, in authored order (later wins).
     regions: Vec<WalkableRegion>,
+}
+
+impl WalkableRoom {
+    const fn bounds(&self) -> FloorRect {
+        FloorRect::new((self.x0, self.x1, self.z0, self.z1))
+    }
+
+    /// Resolve flat ownership over the actual contact area, including
+    /// strips narrower than the spacing between hull probes.
+    fn flat_support(&self, window: FloorRect, max_y: f32) -> Option<f32> {
+        let area = self.bounds().intersection(window)?;
+        let mut best = None;
+        let flights = self
+            .ramps
+            .iter()
+            .filter(|r| !r.overlay)
+            .map(|r| r.surface.bounds())
+            .chain(self.stairs.iter().map(|s| s.surface.bounds()));
+        let region_bounds = |r: &WalkableRegion| (r.x0, r.x1, r.z0, r.z1);
+        let mut consider = |candidate: FloorRect, height: f32, later: &[WalkableRegion]| {
+            if height > max_y || best.is_some_and(|y| y >= height) {
+                return;
+            }
+            let masks = flights.clone().chain(later.iter().map(region_bounds));
+            candidate.visible_prisms(masks, |_| best = Some(height));
+        };
+        for (index, region) in self.regions.iter().enumerate().rev() {
+            if let Some(visible) = area.intersection(FloorRect::new(region_bounds(region))) {
+                consider(
+                    visible,
+                    region.y,
+                    self.regions
+                        .get(index.saturating_add(1)..)
+                        .unwrap_or_default(),
+                );
+            }
+        }
+        consider(area, self.floor_y, &self.regions);
+        best
+    }
+
+    fn later_ramps(&self, index: usize) -> impl Iterator<Item = (f32, f32, f32, f32)> + Clone {
+        self.ramps
+            .iter()
+            .skip(index.saturating_add(1))
+            .filter(|other| !other.overlay)
+            .map(|other| other.surface.bounds())
+    }
+
+    fn ramp_parts<'a>(
+        &'a self,
+        window: FloorRect,
+        mut visit: impl FnMut(&'a WalkableRamp, FlightPart),
+    ) {
+        for (index, ramp) in self.ramps.iter().enumerate() {
+            let bounds = FloorRect::new(ramp.surface.bounds());
+            if window.intersection(bounds).is_none() {
+                continue;
+            }
+            // Overlay lanes deliberately keep both the belt and the floor
+            // below. Their independently supported strips can span a void.
+            let carrier = if ramp.overlay { bounds } else { self.bounds() };
+            let later = self
+                .later_ramps(index)
+                .take(if ramp.overlay { 0 } else { usize::MAX });
+            bounds.visible_parts(later, |part| {
+                if let Some(area) = part.in_room(carrier) {
+                    visit(ramp, area);
+                }
+            });
+        }
+    }
+
+    fn stair_parts<'a>(
+        &'a self,
+        window: FloorRect,
+        mut visit: impl FnMut(&'a WalkableStair, FlightPart),
+    ) {
+        for (index, stair) in self.stairs.iter().enumerate() {
+            let bounds = FloorRect::new(stair.surface.bounds());
+            if window.intersection(bounds).is_none() {
+                continue;
+            }
+            let later = self
+                .stairs
+                .iter()
+                .skip(index.saturating_add(1))
+                .map(|other| other.surface.bounds());
+            bounds.visible_parts(later, |part| {
+                if let Some(area) = part.in_room(self.bounds()) {
+                    visit(stair, area);
+                }
+            });
+        }
+    }
+}
+
+impl FloorRect {
+    /// Conservative candidates for the whole sweep. Include contact at
+    /// either endpoint, even where adding the tolerance rounds away.
+    pub(crate) fn swept(from: glam::Vec2, to: glam::Vec2, radius: f32) -> Self {
+        let half = radius + crate::engine::collision::CONTACT_EPS;
+        Self::new((
+            (from.x.min(to.x) - half).next_down(),
+            (from.x.max(to.x) + half).next_up(),
+            (from.y.min(to.y) - half).next_down(),
+            (from.y.max(to.y) + half).next_up(),
+        ))
+    }
+
+    fn around(point: glam::Vec2, half: f32) -> Self {
+        Self::new((
+            point.x - half,
+            point.x + half,
+            point.y - half,
+            point.y + half,
+        ))
+    }
 }
 
 /// Owned, allocation-light floor model the player controller samples while
@@ -274,6 +459,12 @@ enum RoomSurface<'a> {
     Flat(f32),
     Ramp(&'a WalkableRamp),
     Stair(&'a WalkableStair),
+}
+
+struct HullContact<'a> {
+    height: f32,
+    normal: glam::Vec3,
+    surface: RoomSurface<'a>,
 }
 
 impl RoomSurface<'_> {
@@ -421,7 +612,10 @@ impl WalkableFloor {
         }
     }
 
-    pub(crate) fn bind_deck_tops(&mut self, level: &LevelDef) {
+    /// PCL1 stores belt geometry as ordinary ramps and deck slabs as
+    /// solids. Reattach these semantic tags before route or live sampling.
+    pub(crate) fn bind_supports(&mut self, level: &LevelDef) {
+        self.bind_escalator_lanes(level);
         self.deck_tops = level
             .void_walls
             .iter()
@@ -438,7 +632,7 @@ impl WalkableFloor {
 
     /// Reattaches lane identity to the certified floor surfaces after package
     /// decoding, without altering the compiled floor codec or older maps.
-    pub(crate) fn bind_escalator_lanes(&mut self, level: &LevelDef) {
+    fn bind_escalator_lanes(&mut self, level: &LevelDef) {
         let surfaces = LevelSurfaces::new(level);
         for (slot, strip) in escalator_strips(level, &surfaces) {
             if let Some(room) = self.rooms.get_mut(strip.room)
@@ -458,16 +652,20 @@ impl WalkableFloor {
     /// landing; the player still uses the actual car floor at its current Y.
     #[must_use]
     pub fn with_elevator_landings(level: &LevelDef) -> Self {
-        let mut floor = Self::from_level(level);
+        Self::from_level(level).including_landings(level)
+    }
+
+    pub(in crate::engine) fn including_landings(mut self, level: &LevelDef) -> Self {
+        self.cabins.clear();
         for def in &level.elevators {
             for stop in def.stops.iter().filter(|s| s.is_landing()) {
-                floor.cabins.push(crate::engine::elevator::CabinFrame {
+                self.cabins.push(crate::engine::elevator::CabinFrame {
                     origin: def.point(0.0, stop.y, 0.0),
                     rotation_degrees: def.rotation_degrees,
                 });
             }
         }
-        floor
+        self
     }
 
     /// True when the level contains no rooms at all.
@@ -595,35 +793,36 @@ impl WalkableFloor {
     /// actual flight foot, followed by the continuous nosing pitch line.
     #[must_use]
     pub fn height_below_disc(&self, point: glam::Vec2, radius: f32, max_y: f32) -> Option<f32> {
-        self.rooms
-            .iter()
-            .flat_map(|room| {
-                let x = point.x.clamp(room.x0, room.x1);
-                let z = point.y.clamp(room.z0, room.z1);
-                let floor = (point.distance_squared(glam::Vec2::new(x, z)) < radius * radius)
-                    .then(|| Self::room_height_at(room, x, z, StairSampling::Stepped))
-                    .flatten()
-                    .filter(|height| *height <= max_y);
-                // An internal ramp edge is a landing surface too. Otherwise a
-                // descending body's leading edge enters the wedge while its
-                // centre still samples the lower room floor beside the ramp.
-                let ramps = room.ramps.iter().filter_map(move |ramp| {
-                    let (x0, x1, z0, z1) = ramp.surface.bounds();
-                    let ramp_x = point.x.clamp(x0, x1);
-                    let ramp_z = point.y.clamp(z0, z1);
-                    let height = ramp.height_at(ramp_x, ramp_z);
-                    (point.distance_squared(glam::Vec2::new(ramp_x, ramp_z)) < radius * radius
-                        && height <= max_y)
-                        .then_some(height)
-                });
-                floor.into_iter().chain(ramps)
-            })
-            .max_by(f32::total_cmp)
+        let mut best = None;
+        let window = FloorRect::around(point, radius);
+        let mut offer = |x, z, y| {
+            if point.distance_squared(glam::Vec2::new(x, z)) < radius * radius
+                && y <= max_y
+                && best.is_none_or(|previous| y > previous)
+            {
+                best = Some(y);
+            }
+        };
+        for room in &self.rooms {
+            let x = point.x.clamp(room.x0, room.x1);
+            let z = point.y.clamp(room.z0, room.z1);
+            if let Some(y) = Self::room_height_at(room, x, z, StairSampling::Stepped) {
+                offer(x, z, y);
+            }
+            // A descending body's leading edge can land on a ramp even
+            // while its centre still samples the lower floor beside it.
+            room.ramp_parts(window, |ramp, part| {
+                let rx = point.x.clamp(part.area.x0, part.area.x1);
+                let rz = point.y.clamp(part.area.z0, part.area.z1);
+                offer(rx, rz, ramp.height_at(rx, rz));
+            });
+        }
+        best
     }
 
     /// Highest support touched by a fixed square hull. Explicit ramps and
-    /// treads are clipped to its whole rectangular footprint; room samples
-    /// retain the existing ordered floor-region ownership.
+    /// treads and flat regions are clipped to its whole rectangular footprint
+    /// with the same last-owner precedence as point support.
     pub(crate) fn hull_support(
         &self,
         point: glam::Vec2,
@@ -631,7 +830,7 @@ impl WalkableFloor {
         max_y: f32,
     ) -> Option<(f32, glam::Vec3)> {
         self.hull_support_sampled(point, half, max_y, StairSampling::Stepped)
-            .map(|(height, normal, _)| (height, normal))
+            .map(|contact| (contact.height, contact.normal))
     }
 
     /// Grounded support follows the stair nosings over the complete hull.
@@ -643,7 +842,7 @@ impl WalkableFloor {
         max_y: f32,
     ) -> Option<(f32, glam::Vec3)> {
         self.hull_support_sampled(point, half, max_y, StairSampling::PitchLine)
-            .map(|(height, normal, _)| (height, normal))
+            .map(|contact| (contact.height, contact.normal))
     }
 
     pub(crate) fn walking_hull_support_with_belt(
@@ -653,7 +852,37 @@ impl WalkableFloor {
         max_y: f32,
     ) -> Option<(f32, Option<usize>)> {
         self.hull_support_sampled(point, half, max_y, StairSampling::PitchLine)
-            .map(|(height, _, belt)| (height, belt))
+            .map(|contact| {
+                let belt = match contact.surface {
+                    RoomSurface::Ramp(ramp) => ramp.belt,
+                    RoomSurface::Stair(_) | RoomSurface::Flat(_) => None,
+                };
+                (contact.height, belt)
+            })
+    }
+
+    /// Keep the owner selected over the hull. A second point probe at
+    /// its centre can miss a slope or select a different painted flight.
+    pub(super) fn supporting_flight(
+        &self,
+        point: glam::Vec2,
+        half: f32,
+        feet: f32,
+        max_y: f32,
+    ) -> Option<super::ground::FlightContact<'_>> {
+        use super::ground::FlightContact;
+        let contact = self.hull_support_sampled(point, half, max_y, StairSampling::PitchLine)?;
+        if (contact.height - feet).abs() > crate::engine::collision::CONTACT_EPS {
+            return None;
+        }
+        match contact.surface {
+            RoomSurface::Ramp(ramp) if ramp.overlay || ramp.belt.is_some() => {
+                Some(FlightContact::Belt)
+            }
+            RoomSurface::Ramp(ramp) => Some(FlightContact::Ramp(&ramp.surface)),
+            RoomSurface::Stair(stair) => Some(FlightContact::Stair(&stair.surface)),
+            RoomSurface::Flat(_) => None,
+        }
     }
 
     pub(crate) fn escalator_under_point(&self, feet: glam::Vec3) -> Option<usize> {
@@ -689,79 +918,80 @@ impl WalkableFloor {
         half: f32,
         max_y: f32,
         sampling: StairSampling,
-    ) -> Option<(f32, glam::Vec3, Option<usize>)> {
-        let mut best: Option<(f32, glam::Vec3, Option<usize>)> = None;
-        let mut offer = |height: f32, normal: glam::Vec3, belt| {
-            if height <= max_y && best.is_none_or(|current| height >= current.0) {
-                best = Some((height, normal, belt));
+    ) -> Option<HullContact<'_>> {
+        let mut best: Option<HullContact<'_>> = None;
+        let mut offer = |height: f32, normal: glam::Vec3, surface| {
+            if height <= max_y && best.as_ref().is_none_or(|current| height >= current.height) {
+                best = Some(HullContact {
+                    height,
+                    normal,
+                    surface,
+                });
             }
         };
         for room in &self.rooms {
-            let low_x = (point.x - half).max(room.x0);
-            let high_x = (point.x + half).min(room.x1);
-            let low_z = (point.y - half).max(room.z0);
-            let high_z = (point.y + half).min(room.z1);
-            if low_x >= high_x || low_z >= high_z {
+            let window = FloorRect::around(point, half);
+            if window.intersection(room.bounds()).is_none() {
                 continue;
             }
-            for x in [low_x, point.x.clamp(low_x, high_x), high_x] {
-                for z in [low_z, point.y.clamp(low_z, high_z), high_z] {
-                    if let Some(height) = Self::room_height_at(room, x, z, sampling) {
-                        let tread = Self::room_height_at(room, x, z, StairSampling::Stepped);
-                        if tread.is_some_and(|value| value <= max_y) {
-                            offer(height.min(max_y), glam::Vec3::Y, None);
-                        }
-                    }
-                }
+            if let Some(height) = room.flat_support(window, max_y) {
+                offer(height, glam::Vec3::Y, RoomSurface::Flat(height));
             }
-            for ramp in &room.ramps {
-                let (x0, x1, z0, z1) = ramp.surface.bounds();
-                let a = (point.x - half).max(x0);
-                let b = (point.x + half).min(x1);
-                let c = (point.y - half).max(z0);
-                let d = (point.y + half).min(z1);
-                if a >= b || c >= d {
-                    continue;
-                }
-                let top = [ramp.height_at(a, c), ramp.height_at(b, d)]
-                    .into_iter()
-                    .max_by(f32::total_cmp);
-                let gradient = ramp.surface.rise()
-                    / match ramp.surface.axis() {
-                        WallAxis::X => x1 - x0,
-                        WallAxis::Z => z1 - z0,
-                    };
+            room.ramp_parts(window, |ramp, part| {
+                let Some(area) = part.area.intersection(window) else {
+                    return;
+                };
+                let height = ramp
+                    .height_at(area.x0, area.z0)
+                    .max(ramp.height_at(area.x1, area.z1));
+                // Clipping changes the extent, never the authored pitch.
+                let gradient = ramp.surface.rise() / ramp.surface.length();
                 let normal = match ramp.surface.axis() {
                     WallAxis::X => glam::Vec3::new(-gradient, 1.0, 0.0),
                     WallAxis::Z => glam::Vec3::new(0.0, 1.0, -gradient),
                 }
                 .normalize();
-                if let Some(height) = top {
-                    offer(height, normal, ramp.belt);
-                }
-            }
-            for stair in &room.stairs {
-                let (x0, x1, z0, z1) = stair.surface.bounds();
-                let a = (point.x - half).max(x0);
-                let b = (point.x + half).min(x1);
-                let c = (point.y - half).max(z0);
-                let d = (point.y + half).min(z1);
-                if a < b && c < d && stair.height_at(a, c).max(stair.height_at(b, d)) <= max_y {
-                    offer(
-                        match sampling {
-                            StairSampling::Stepped => {
-                                stair.height_at(a, c).max(stair.height_at(b, d))
-                            }
-                            StairSampling::PitchLine => {
-                                stair.pitch_height_at(a, c).max(stair.pitch_height_at(b, d))
-                            }
-                        }
-                        .min(max_y),
-                        glam::Vec3::Y,
-                        None,
+                if height > max_y && !ramp.overlay {
+                    let centre = ramp.height_at(
+                        point.x.clamp(area.x0, area.x1),
+                        point.y.clamp(area.z0, area.z1),
                     );
+                    offer(centre, normal, RoomSurface::Ramp(ramp));
+                    offer(
+                        ramp.height_at(area.x0, area.z0)
+                            .min(ramp.height_at(area.x1, area.z1)),
+                        normal,
+                        RoomSurface::Ramp(ramp),
+                    );
+                } else {
+                    offer(height, normal, RoomSurface::Ramp(ramp));
                 }
-            }
+            });
+            room.stair_parts(window, |stair, part| {
+                let Some(area) = part.area.intersection(window) else {
+                    return;
+                };
+                let axis = stair.surface.axis();
+                let (run, _) = area.spans(axis);
+                let middle = match axis {
+                    WallAxis::X => point.x,
+                    WallAxis::Z => point.y,
+                };
+                for at in [run.0, middle.clamp(run.0, run.1), run.1] {
+                    let step = stair.surface.tread_beside(at, at < run.1);
+                    let stepped = stair.tread_height(step);
+                    if stepped <= max_y {
+                        let height = match sampling {
+                            StairSampling::Stepped => stepped,
+                            StairSampling::PitchLine => match axis {
+                                WallAxis::X => stair.pitch_height_at(at, area.z0),
+                                WallAxis::Z => stair.pitch_height_at(area.x0, at),
+                            },
+                        };
+                        offer(height.min(max_y), glam::Vec3::Y, RoomSurface::Stair(stair));
+                    }
+                }
+            });
         }
         best
     }
@@ -772,87 +1002,23 @@ impl WalkableFloor {
     /// rather than making a whole-run box whose highest endpoint walls off the
     /// low end. Both signed rises share the rendered ramp's surface arithmetic.
     /// Ramp interiors stay heightfields; stair contacts use actual tread spans.
+    /// Reject distant flights before looking for later owners. Subdivide
+    /// the full footprint so the sweep window cannot create an edge.
     pub(crate) fn for_each_terrain_barrier(
         &self,
+        window: FloorRect,
         feet: f32,
         height: f32,
         step: f32,
         mut visit: impl FnMut(&WallAabb, glam::Vec2),
     ) {
-        let threshold = feet + step + crate::engine::collision::CONTACT_EPS;
         for room in &self.rooms {
-            for ramp in &room.ramps {
-                let backing = room.floor_y + ramp.surface.low_offset().min(0.0);
-                let limit = ramp.body_limit(feet + height);
-                if feet + height <= backing + crate::engine::collision::CONTACT_EPS
-                    || room.floor_y + ramp.surface.high_offset() <= threshold
-                    || room.floor_y + ramp.surface.low_offset() >= limit
-                {
-                    continue;
-                }
-                let (x0, x1, z0, z1) = ramp.surface.bounds();
-                let (start, end) = match ramp.surface.axis() {
-                    WallAxis::X => (x0, x1),
-                    WallAxis::Z => (z0, z1),
-                };
-                let rise = ramp.surface.rise();
-                let crossing = ramp.crossing(start, end, threshold).unwrap_or(start);
-                // An airborne body can enter the rising slope from *inside*
-                // the footprint. Perimeter faces alone cannot catch it. The
-                // contour at the feet plane closes that horizontal section of
-                // the wedge; walking continues to use its legal step rule.
-                if step <= 0.0 && crossing > start && crossing < end {
-                    ramp.visit_contour(crossing, backing, -rise.signum(), &mut visit);
-                }
-                let ceiling_crossing = ramp.crossing(start, end, limit);
-                if ramp.overlay
-                    && let Some(at) = ceiling_crossing.filter(|v| *v > start && *v < end)
-                {
-                    // From below, this is the point where the fitted shell
-                    // meets the head rather than an invisible full-height rim.
-                    ramp.visit_contour(at, backing, rise.signum(), &mut visit);
-                }
-                let (low, high) = if rise > 0.0 {
-                    (crossing, ceiling_crossing.unwrap_or(end))
-                } else if rise < 0.0 {
-                    (ceiling_crossing.unwrap_or(start), crossing)
-                } else {
-                    (start, end)
-                };
-                match ramp.surface.axis() {
-                    WallAxis::X => {
-                        for (z, normal) in [(z0, -glam::Vec2::Y), (z1, glam::Vec2::Y)] {
-                            visit(
-                                &WallAabb::with_y(low, backing, z, high - low, 0.0, 0.0),
-                                normal,
-                            );
-                        }
-                        for (x, normal) in [(x0, -glam::Vec2::X), (x1, glam::Vec2::X)] {
-                            let top = ramp.height_at(x, z0);
-                            if top > threshold && top < limit {
-                                visit(&WallAabb::with_y(x, backing, z0, 0.0, 0.0, z1 - z0), normal);
-                            }
-                        }
-                    }
-                    WallAxis::Z => {
-                        for (x, normal) in [(x0, -glam::Vec2::X), (x1, glam::Vec2::X)] {
-                            visit(
-                                &WallAabb::with_y(x, backing, low, 0.0, 0.0, high - low),
-                                normal,
-                            );
-                        }
-                        for (z, normal) in [(z0, -glam::Vec2::Y), (z1, glam::Vec2::Y)] {
-                            let top = ramp.height_at(x0, z);
-                            if top > threshold && top < limit {
-                                visit(&WallAabb::with_y(x0, backing, z, x1 - x0, 0.0, 0.0), normal);
-                            }
-                        }
-                    }
-                }
-            }
-            for stair in &room.stairs {
-                stair.for_each_body_barrier(feet, height, step, &mut visit);
-            }
+            room.ramp_parts(window, |ramp, part| {
+                ramp.for_each_body_barrier(part, feet, height, step, &mut visit);
+            });
+            room.stair_parts(window, |stair, part| {
+                stair.for_each_body_barrier(part, feet, height, step, &mut visit);
+            });
         }
     }
 
@@ -881,6 +1047,28 @@ impl WalkableFloor {
             .filter_map(move |ramp| ramp.underside(point, radius, feet, square))
     }
 
+    /// The prism beneath a surviving ramp reaches its own low end.
+    /// An overwritten or unsupported extension cannot lower this ceiling.
+    fn backing_at(room: &WalkableRoom, x: f32, z: f32) -> Option<f32> {
+        let (surface, _, _) = Self::room_surface_at(room, x, z)?;
+        let mut low = room
+            .floor_y
+            .min(surface.height_at(x, z, StairSampling::Stepped));
+        if let RoomSurface::Ramp(winner) = surface {
+            let point = glam::Vec2::new(x, z);
+            room.ramp_parts(FloorRect::swept(point, point, 0.0), |ramp, part| {
+                let area = part.area;
+                if std::ptr::eq(ramp, winner)
+                    && (area.x0..=area.x1).contains(&x)
+                    && (area.z0..=area.z1).contains(&z)
+                {
+                    low = low.min(ramp.backing(part.prism));
+                }
+            });
+        }
+        Some(low - MIN_STRUCTURE_M)
+    }
+
     fn room_underside_disc(
         room: &WalkableRoom,
         point: glam::Vec2,
@@ -899,16 +1087,7 @@ impl WalkableFloor {
         if point.distance_squared(glam::Vec2::new(x, z)) >= radius * radius {
             return None;
         }
-        Self::room_height_at(room, x, z, StairSampling::Stepped)
-            .map(|top| {
-                let ramp_low = room
-                    .ramps
-                    .iter()
-                    .find(|r| r.surface.contains(x, z))
-                    .map_or(top, |r| r.floor_y + r.surface.low_offset());
-                top.min(room.floor_y).min(ramp_low) - MIN_STRUCTURE_M
-            })
-            .filter(|height| *height > above_feet)
+        Self::backing_at(room, x, z).filter(|height| *height > above_feet)
     }
 
     /// Same authored surfaces queried by the fixed square player hull.
@@ -927,15 +1106,7 @@ impl WalkableFloor {
                 if (point.x - x).abs() >= radius || (point.y - z).abs() >= radius {
                     return None;
                 }
-                Self::room_height_at(room, x, z, StairSampling::Stepped)
-                    .map(|top| {
-                        let ramp_low = room
-                            .ramps
-                            .iter()
-                            .find(|r| r.surface.contains(x, z))
-                            .map_or(top, |r| r.floor_y + r.surface.low_offset());
-                        top.min(room.floor_y).min(ramp_low) - MIN_STRUCTURE_M
-                    })
+                Self::backing_at(room, x, z)
                     .filter(|height| *height > feet + crate::engine::collision::CONTACT_EPS)
             })
             .chain(self.overlay_undersides(point, radius, feet, true))
@@ -1069,7 +1240,25 @@ impl WalkableFloor {
         Some(surface.height_at(room_x, room_z, stair_sampling))
     }
 
+    /// Authored floor-relative positions omit moving belt strips. Use the
+    /// same ordinary floor as collision, including its stored membership.
+    pub(crate) fn placement_height_at(&self, x: f32, z: f32) -> Option<f32> {
+        self.rooms.iter().find_map(|room| {
+            let (surface, px, pz) = Self::room_surface(room, x, z, false)?;
+            Some(surface.height_at(px, pz, StairSampling::Stepped))
+        })
+    }
+
     fn room_surface_at(room: &WalkableRoom, x: f32, z: f32) -> Option<(RoomSurface<'_>, f32, f32)> {
+        Self::room_surface(room, x, z, true)
+    }
+
+    fn room_surface(
+        room: &WalkableRoom,
+        x: f32,
+        z: f32,
+        include_belts: bool,
+    ) -> Option<(RoomSurface<'_>, f32, f32)> {
         if !x.is_finite() || !z.is_finite() {
             return None;
         }
@@ -1085,12 +1274,11 @@ impl WalkableFloor {
         // in the epsilon strip and briefly expose the lower base floor.
         let room_x = x.clamp(room.x0, room.x1);
         let room_z = z.clamp(room.z0, room.z1);
-        if let Some(ramp) = room
-            .ramps
-            .iter()
-            .rev()
-            .find(|ramp| !ramp.overlay && ramp.surface.contains(room_x, room_z))
-        {
+        if let Some(ramp) = room.ramps.iter().rev().find(|ramp| {
+            !ramp.overlay
+                && (include_belts || ramp.belt.is_none())
+                && ramp.surface.contains(room_x, room_z)
+        }) {
             return Some((RoomSurface::Ramp(ramp), room_x, room_z));
         }
         if let Some(stair) = room

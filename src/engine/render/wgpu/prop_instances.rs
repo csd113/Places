@@ -14,6 +14,16 @@ pub(super) struct Instance {
     rigid: u32,
 }
 
+#[cfg(test)]
+impl Instance {
+    pub(super) const FIELD_OFFSETS: [usize; 4] = [
+        std::mem::offset_of!(Self, model),
+        std::mem::offset_of!(Self, normal),
+        std::mem::offset_of!(Self, tint),
+        std::mem::offset_of!(Self, rigid),
+    ];
+}
+
 pub struct SharedChunk {
     pub binding: wgpu::BindGroup,
     instances: wgpu::Buffer,

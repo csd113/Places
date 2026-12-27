@@ -347,7 +347,11 @@ fn face(
             vertical: normal[1].abs() < 0.5,
             up: false,
             key,
-            kind: super::contact::PatchKind::Skirt,
+            kind: if normal[1].abs() < 0.5 {
+                super::contact::PatchKind::Backing
+            } else {
+                super::contact::PatchKind::Skirt
+            },
         },
     );
 }

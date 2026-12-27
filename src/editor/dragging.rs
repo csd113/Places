@@ -263,7 +263,7 @@ impl App {
             let drag_id = drag.id;
             let checked_candidate = drag.raw_candidate(doc, &self.catalog).and_then(|raw| {
                 self.check_focused_edit(&raw)?;
-                doc.validate_candidate(&raw)
+                doc.validated_preview(raw).map(|(_, level)| level)
             });
             match checked_candidate {
                 Ok(level) => {

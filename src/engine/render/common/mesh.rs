@@ -543,8 +543,20 @@ impl LevelMesh {
 /// free of normal arithmetic and no emitter can forget to set a normal.
 pub fn finish_indexed_mesh(
     mut buckets: crate::engine::spatial::SpatialBuckets<SurfaceKey>,
+    mut water: crate::engine::spatial::SpatialBuckets<(SurfaceKey, u32)>,
 ) -> LevelMesh {
-    let drained = buckets.drain_indexed();
+    let mut drained = buckets.drain_indexed();
+    if water.cell_count() != 0 {
+        // The plane discriminator is construction-only. A stable sort keeps
+        // dry ranges first, then the indexed runs in deterministic plane order.
+        drained.extend(
+            water
+                .drain_indexed()
+                .into_iter()
+                .map(|(((key, _), cell), range)| ((key, cell), range)),
+        );
+        drained.sort_by_key(|(key, _)| *key);
+    }
     let mut ranges: Vec<LevelMeshRange> = Vec::with_capacity(drained.len());
     let mut batches = LevelMeshBatches::default();
     // Aggregates live in a virtual index space that walks the ranges in draw
@@ -905,67 +917,74 @@ pub struct PackedRange {
 impl MeshPacker {
     /// Appends one indexed range, splitting it across chunks as needed.
     ///
-    /// A range can be larger than the 16-bit index space — a single prop batch
-    /// holding hundreds of instances comfortably is — so this walks the index
-    /// list, fills the current chunk until it can take no more vertices, and
-    /// starts another. Every returned placement is independently drawable and
-    /// re-based into its chunk, so no index ever exceeds
-    /// [`crate::engine::spatial::MAX_INDEX_VERTICES`].
+    /// Each placement is independently drawn. Keep the whole next triangle
+    /// together, even when a range starts near the end of a previous chunk.
     pub fn push(&mut self, vertices: &[Vertex], indices: &[u16]) -> Vec<PackedRange> {
-        let mut placements: Vec<PackedRange> = Vec::new();
-        if indices.is_empty() {
+        self.push_partitioned(vertices, indices, |_| false)
+    }
+
+    /// A legacy world range can share a corner across incompatible upload
+    /// attributes. Keep two local maps in that case, preserving source order
+    /// and the same independent triangle preflight as an ordinary push.
+    pub(in crate::engine::render) fn push_partitioned(
+        &mut self,
+        vertices: &[Vertex],
+        indices: &[u16],
+        secondary: impl Fn(usize) -> bool,
+    ) -> Vec<PackedRange> {
+        use crate::engine::spatial::MAX_INDEX_VERTICES;
+        let mut placements = Vec::new();
+        let mut pending = indices.as_chunks::<3>().0;
+        if pending.is_empty() {
             return placements;
         }
-        let limit = crate::engine::spatial::MAX_INDEX_VERTICES;
-        // Source vertex -> index inside the current chunk, rebuilt whenever the
-        // chunk changes. `u16::MAX` means "not in this chunk yet".
-        let mut remap = vec![u16::MAX; vertices.len()];
-
-        let mut cursor = 0usize;
-        while cursor < indices.len() {
-            let needs_chunk = self
-                .chunks
-                .last()
-                .is_none_or(|chunk| chunk.vertices.len() >= limit);
-            if needs_chunk {
-                self.chunks.push(MeshChunk::default());
-                remap.fill(u16::MAX);
-            }
-            let Some(chunk_index) = self.chunks.len().checked_sub(1) else {
-                break;
-            };
-            let Some(chunk) = self.chunks.get_mut(chunk_index) else {
+        // Every u16, including 65,535, is a valid destination.
+        let total = pending.len();
+        let mut primary = vec![None; vertices.len().min(MAX_INDEX_VERTICES)];
+        let mut other = Vec::new();
+        if self.chunks.is_empty() {
+            self.chunks.push(MeshChunk::default());
+        }
+        while !pending.is_empty() {
+            let chunk_index = self.chunks.len().saturating_sub(1);
+            let Some(chunk) = self.chunks.last_mut() else {
                 break;
             };
             let index_start = i32::try_from(chunk.indices.len()).unwrap_or(i32::MAX);
             let vertex_start = i32::try_from(chunk.vertices.len()).unwrap_or(i32::MAX);
 
-            while let Some(&index) = indices.get(cursor) {
-                let source = usize::from(index);
-                let Some(vertex) = vertices.get(source) else {
-                    // Malformed index: skip it rather than fabricating geometry.
-                    cursor = cursor.saturating_add(1);
+            while let Some((triangle, rest)) = pending.split_first() {
+                let sources = triangle.map(usize::from);
+                let [Some(a), Some(b), Some(c)] = sources.map(|i| vertices.get(i)) else {
+                    // A bad source triangle cannot contribute to the next one.
+                    pending = rest;
                     continue;
                 };
-                let Some(remapped) = remap.get_mut(source) else {
-                    cursor = cursor.saturating_add(1);
-                    continue;
+                let remap = if secondary(total.saturating_sub(pending.len())) {
+                    other.resize(primary.len(), None);
+                    &mut other
+                } else {
+                    &mut primary
                 };
-                if *remapped == u16::MAX {
-                    if chunk.vertices.len() >= limit {
-                        break;
-                    }
-                    *remapped = u16::try_from(chunk.vertices.len()).unwrap_or(u16::MAX);
-                    chunk.vertices.push(*vertex);
+                let free = MAX_INDEX_VERTICES.saturating_sub(chunk.vertices.len());
+                if free < 3 && new_vertices(sources, remap) > free {
+                    break;
                 }
-                chunk.indices.push(*remapped);
-                cursor = cursor.saturating_add(1);
+                for (source, vertex) in sources.into_iter().zip([a, b, c]) {
+                    if let Some(slot) = remap.get_mut(source) {
+                        let local = slot.get_or_insert_with(|| {
+                            // The preflight reserves one slot per distinct new corner.
+                            let next = u16::try_from(chunk.vertices.len()).unwrap_or(u16::MAX);
+                            chunk.vertices.push(*vertex);
+                            next
+                        });
+                        chunk.indices.push(*local);
+                    }
+                }
+                pending = rest;
             }
 
-            let Some(resident_chunk) = self.chunks.get(chunk_index) else {
-                break;
-            };
-            let index_end = i32::try_from(resident_chunk.indices.len()).unwrap_or(i32::MAX);
+            let index_end = i32::try_from(chunk.indices.len()).unwrap_or(i32::MAX);
             let index_count = index_end.saturating_sub(index_start);
             if index_count > 0_i32 {
                 placements.push(PackedRange {
@@ -973,12 +992,24 @@ impl MeshPacker {
                     index_start,
                     index_count,
                     vertex_start,
-                    vertex_count: i32::try_from(resident_chunk.vertices.len())
+                    vertex_count: i32::try_from(chunk.vertices.len())
                         .unwrap_or(i32::MAX)
                         .saturating_sub(vertex_start),
                 });
             }
+            if !pending.is_empty() {
+                self.chunks.push(MeshChunk::default());
+                primary.fill(None);
+                other.fill(None);
+            }
         }
         placements
     }
+}
+
+fn new_vertices([a, b, c]: [usize; 3], remap: &[Option<u16>]) -> usize {
+    let missing = |index: usize| remap.get(index).is_some_and(Option::is_none);
+    usize::from(missing(a))
+        .saturating_add(usize::from(b != a && missing(b)))
+        .saturating_add(usize::from(c != a && c != b && missing(c)))
 }

@@ -3,8 +3,8 @@
 The Map Compiler reads editable project JSON, checks it, prepares geometry,
 collision and navigation, and writes the `.placesmap`
 package the game loads. It also exports complete projects, recovers their
-sources, validates packages and compares a package with its source. The player
-never runs this work.
+sources, validates packages and compares a package with its source. The
+standalone compiler owns publication. The player loads prepared records.
 
 For a visual build use [Build Map in the editor](EDITOR.md#saving-and-building).
 For terminal use, open the folder containing the extracted app and run
@@ -34,12 +34,26 @@ The public entry point is [`map_compiler::build`](../src/map_compiler/mod.rs) wi
    project member, checks the schema and semantic rules, and runs
    [`prepare_level`](../src/map_compiler/source.rs). Preparation applies
    deterministic authoring steps such as fixture alignment, ceiling-decal
-   snapping and automatic baseboards. It then stitches compatible, contiguous,
-   coplanar wall sections into continuous records before navigation, collision
-   and mesh generation. Openings, gaps, material or per-face changes and
-   height or thickness changes stop a stitch, and room records are untouched.
-   The result becomes the package's `semantics.json`; the game does not repeat
-   it.
+   snapping and automatic baseboards. For gridded decals, admission checks
+   the four projected corners after snapping and composing the tile rotation.
+   An older member remains readable when its gridded decals all fit at
+   the original angles. A single member must satisfy one consistent check.
+   The [level planner](../src/engine/level/trim.rs)
+   fits explicit bands to the supporting wall and clips runs at openings.
+   The geometry budget accounts for crossing walls, exposed stair backing
+   and local floor cuts before door and route checks build collision.
+   Preparation retains authored boards,
+   reserves space for attached runs and fills the remaining budget with
+   catalog defaults before appending the attachments.
+   Admission keeps the prepared wall sections in source order. Section
+   endpoints can determine which room supplies a roof, which paint wins and
+   how a floor is cut. The renderer groups compatible faces without replacing
+   the records used for collision, navigation or attachments.
+   The public source edit `stitch_wall_sections` remains opt-in. It requires
+   consecutive, isolated sections with the same explicit frame, exact
+   shared end, finish and flat supporting room. Openings, trim and dependent
+   supports can prevent it. The game consumes the prepared `semantics.json`
+   without repeating these edits.
 2. **Resolve assets and dependencies.** Logical material, model and texture ids
    are resolved through the asset catalog. Every external dependency is
    recorded with a SHA-256 identity and byte size. Desktop-packed image and
@@ -53,7 +67,11 @@ The public entry point is [`map_compiler::build`](../src/map_compiler/mod.rs) wi
    missing or changed installed dependencies and `verify --require-current` to
    check a newly prepared release package.
 3. **Prepare one world.** Build navigation and collision, emit neutral
-   geometry and factor reusable prop streams. Preserve authored emission,
+   geometry and factor reusable prop streams. Collision keeps floor changes
+   on each affected storey. Routes use the supporting room even for a
+   partially supported stair. Navigation samples the winning walking
+   surface. Water stays in the floor family with separate ranges for
+   distinct heights and dry surfaces. Preserve authored emission,
    material assignments, transparency and fixture controls. The game and
    editor resolve emitter placement, shadows, indirect light and reflections
    [at runtime](ENGINE.md#real-time-lighting).
@@ -61,9 +79,13 @@ The public entry point is [`map_compiler::build`](../src/map_compiler/mod.rs) wi
    the archive, then publishes atomically. A failed build leaves the previous
    package untouched.
 
-Reuse compares source and dependency fingerprints, record versions, geometry
-revision, catalog inputs and compiler provenance. A tool or feature change
-can require rebuilding a playable package to pass `--require-current`.
+Reuse checks source, dependencies, record versions, catalog inputs and
+[geometry revision 17](../src/engine/render/common/mod.rs). The [build script](../build.rs)
+also hashes preparation file paths and contents, selected features and target
+settings. That identity contributes to both the package fingerprint and the
+[navigation cache](../src/map_compiler/navigation_cache.rs). Moving a preparation
+file can therefore require a rebuild for `--require-current` even when the
+world is unchanged. Runtime admission checks compatible packages separately.
 The compiler checks canonical prepared semantics and validates the required
 gameplay capabilities before accepting a cache hit.
 
@@ -205,6 +227,16 @@ Useful options:
 - Lighting profile and backend arguments have been removed. Update both the
   editor and compiler when switching package formats.
 
+For curved walls the checker projects the boxes onto each inner, centre
+and outer chord. The intervals must cover the full span from base to roof.
+The separate coarse-curve warning compares the polygon with an ideal arc.
+
+The [geometry checker](../src/map_compiler/geometry_check.rs) labels
+colliders from the level's solid spans and compares them with the engine's
+collision boxes. It reports a missing rectangular cut as `opening-unused`
+and a clipped one as `opening-partial`. Both are warnings. They do not
+resize the opening, a pane or its blocker during preparation.
+
 ### Prepared record validation
 
 The [Engine CPU reader](ENGINE.md#prepared-package-records) checks mesh,
@@ -241,7 +273,11 @@ fail admission. Single-map `verify` keeps its existing report.
 
 ## Limits and deliberate boundaries
 
-- The compiler is a native desktop tool; it is not part of the game executable.
+- The editor invokes the native `places-map-compiler` executable for package
+  builds and exports. The [player entry point](../src/main.rs) also dispatches
+  two developer tools before starting the game. `places --check-geometry`
+  runs the [geometry checker](../src/map_compiler/geometry_check.rs) and
+  `places --repair-geometry` produces a repair plan. Neither builds a package.
 - It does not edit source files or invent geometry. The editor owns authoring.
 - It does not load a map for gameplay. `validate` and `verify` inspect records
   without starting the game.

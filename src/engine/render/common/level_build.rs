@@ -1,7 +1,9 @@
 //! Prepare one set of unlit surface and prop geometry for all runtime qualities.
 
 use super::geometry::build_level_geometry_mesh_with_fixture_models;
-use super::preview_cache::{PreviewDependencies, PreviewReuse, PropReuse, finish_dependencies};
+use super::preview_cache::{
+    PreviewDependencies, PreviewRequest, PreviewReuse, finish_dependencies,
+};
 use super::props::{PropMeshBatch, build_prop_batches, plan_prop_draws};
 use super::{
     LevelDef, LevelMesh, LevelSurfaces, MaterialTable, PropDef, build_level_geometry_mesh,
@@ -19,7 +21,7 @@ pub fn build_level_geometry_with_assets(
     assets: &mut crate::engine::props::PropAssets,
 ) -> (LevelMesh, Vec<PropMeshBatch>) {
     let materials = logical_materials(level);
-    let (build, _, _) = prepare_geometry(level, catalog, assets, &materials, None);
+    let (build, _) = prepare_geometry(level, catalog, assets, &materials, None);
     (Arc::unwrap_or_clone(build.mesh), build.batches)
 }
 
@@ -93,16 +95,30 @@ impl LevelBuild {
         })
     }
 
+    /// Cost of another set of draw descriptors sharing all geometry, index
+    /// buffers and pixels. Used before changing controls on a live visit.
+    pub(crate) fn metadata_bytes(&self) -> usize {
+        let initial = size_of::<Self>()
+            .saturating_add(allocation_bytes(&self.batches))
+            .saturating_add(self.placement.retained_heap_bytes());
+        self.batches.iter().fold(initial, |bytes, batch| {
+            bytes
+                .saturating_add(batch.model.capacity())
+                .saturating_add(allocation_bytes(&batch.submeshes))
+                .saturating_add(allocation_bytes(&batch.source_primitives))
+                .saturating_add(allocation_bytes(&batch.textures))
+        })
+    }
+
     /// Conservative retained data size. Shared images are counted once within
     /// this build and may also be owned by another cache.
     #[must_use]
     pub fn retained_bytes(&self) -> usize {
-        let mut bytes = std::mem::size_of::<Self>()
+        let mut bytes = self
+            .metadata_bytes()
             .saturating_add(std::mem::size_of::<LevelMesh>())
             .saturating_add(std::mem::size_of::<usize>().saturating_mul(2))
-            .saturating_add(allocation_bytes(&self.mesh.ranges))
-            .saturating_add(allocation_bytes(&self.batches))
-            .saturating_add(self.placement.retained_heap_bytes());
+            .saturating_add(allocation_bytes(&self.mesh.ranges));
         for range in &self.mesh.ranges {
             bytes = bytes
                 .saturating_add(allocation_bytes(&range.vertices))
@@ -116,12 +132,8 @@ impl LevelBuild {
                     .saturating_add(std::mem::size_of::<usize>().saturating_mul(4)),
             );
             bytes = bytes
-                .saturating_add(batch.model.capacity())
                 .saturating_add(batch.vertices.retained_bytes())
-                .saturating_add(allocation_bytes(&batch.indices))
-                .saturating_add(allocation_bytes(&batch.submeshes))
-                .saturating_add(allocation_bytes(&batch.source_primitives))
-                .saturating_add(allocation_bytes(&batch.textures));
+                .saturating_add(allocation_bytes(&batch.indices));
             for image in &batch.textures {
                 if images.insert(Arc::as_ptr(image)) {
                     bytes = bytes
@@ -149,7 +161,7 @@ pub fn prepare_compiled_level_geometry(
     materials: &MaterialTable,
 ) -> Result<LevelBuild, String> {
     crate::engine::progress::check_cancelled()?;
-    let (build, _, _) = prepare_geometry(level, catalog, assets, materials, None);
+    let (build, _) = prepare_geometry(level, catalog, assets, materials, None);
     crate::engine::progress::check_cancelled()?;
     Ok(build)
 }
@@ -177,9 +189,15 @@ pub fn build_authoring_preview_reusing(
     catalog: &PropCatalog,
     assets: &mut PropAssets,
     materials: &MaterialTable,
-    reuse: PreviewReuse<'_>,
-) -> (LevelBuild, bool, PreviewDependencies) {
-    prepare_geometry(level, catalog, assets, materials, Some(reuse))
+    request: &PreviewRequest<'_>,
+) -> (LevelBuild, PreviewDependencies) {
+    prepare_geometry(
+        level,
+        catalog,
+        assets,
+        materials,
+        Some(PreviewReuse::select(level, request)),
+    )
 }
 
 fn prepare_geometry(
@@ -188,17 +206,14 @@ fn prepare_geometry(
     assets: &mut PropAssets,
     materials: &MaterialTable,
     preview: Option<PreviewReuse<'_>>,
-) -> (LevelBuild, bool, PreviewDependencies) {
+) -> (LevelBuild, PreviewDependencies) {
     let started = Instant::now();
     let placement = FixturePlacement::new(level);
     let placement_millis = elapsed_millis(started);
     let props_started = Instant::now();
+    let is_preview = preview.is_some();
     let reuse = preview.unwrap_or_default();
-    let mut prop_reuse = PropReuse::new(
-        reuse
-            .previous
-            .map(|(build, old)| (old.batches.as_slice(), build.batches.as_slice())),
-    );
+    let mut prop_reuse = reuse.prop_reuse();
     let (mut batches, fallbacks) = reuse.inspect.map_or_else(
         || {
             let surfaces = LevelSurfaces::new(level);
@@ -210,13 +225,13 @@ fn prepare_geometry(
                 &placement,
                 materials,
                 &draws,
-                preview.map(|_| &mut prop_reuse),
+                is_preview.then_some(&mut prop_reuse),
             );
             (batches, draws.fallbacks(level))
         },
         |previous| (previous.to_vec(), Vec::new()),
     );
-    if preview.is_some()
+    if is_preview
         && reuse.inspect.is_none()
         && let Err(error) = super::canonical_props::share_canonical_props(
             &mut batches,
@@ -231,9 +246,8 @@ fn prepare_geometry(
     let complete_props = fallbacks.is_empty();
     let props_millis = elapsed_millis(props_started);
     let surfaces_started = Instant::now();
-    let reusable_mesh = reuse.previous.filter(|(build, _)| {
-        reuse.same_architecture
-            && complete_props
+    let reusable_mesh = reuse.mesh.filter(|build| {
+        complete_props
             && fixture_model_identity(&batches, level.ceiling_lights.len())
                 == fixture_model_identity(&build.batches, level.ceiling_lights.len())
     });
@@ -245,7 +259,7 @@ fn prepare_geometry(
                 level, catalog, &fallbacks, &placement, materials, &controls,
             ))
         },
-        |(build, _)| Arc::clone(&build.mesh),
+        |build| Arc::clone(&build.mesh),
     );
     let timings = BuildTimings {
         placement_millis,
@@ -259,8 +273,7 @@ fn prepare_geometry(
             placement,
             timings,
         },
-        complete_props,
-        finish_dependencies(reuse, prop_reuse, reused_mesh),
+        finish_dependencies(reuse, prop_reuse, reused_mesh, complete_props),
     )
 }
 

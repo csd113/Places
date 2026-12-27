@@ -343,6 +343,10 @@ impl PropAssets {
                 && !changed(path)
                 && !motion_dependencies(path).any(changed)
         });
+        // A displayed character can keep a previously fitted asset alive
+        // after its source has changed at the same path and rise.
+        self.escalator_fits
+            .retain(|(path, _), fit| self.models.contains_key(path) && fit.strong_count() > 0);
         self.inputs.retain(|path, _| {
             self.model_identities.get(path).is_some_and(|previous| {
                 identities

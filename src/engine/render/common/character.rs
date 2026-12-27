@@ -2042,12 +2042,25 @@ impl CharacterScene {
         // Runtime actors have no authored placement to recreate.
         self.runtime = std::mem::take(&mut previous.runtime);
         self.runtime_generation = previous.runtime_generation;
+        // Transported actors need not be dependencies of the destination
+        // member. After eviction their freshly decoded allocation can differ.
+        // Compare the complete model (including skin and supplemented clips)
+        // just once per live pair, never by name, vertex count or rig alone.
+        let mut equivalent = HashMap::new();
         for character in &mut self.characters {
             let Some(id) = character.instance_id.as_deref() else {
                 continue;
             };
             let Some(old) = previous.characters.iter_mut().find(|old| {
-                old.instance_id.as_deref() == Some(id) && Arc::ptr_eq(&old.asset, &character.asset)
+                if old.instance_id.as_deref() != Some(id)
+                    || old.asset.model_path != character.asset.model_path
+                {
+                    return false;
+                }
+                Arc::ptr_eq(&old.asset, &character.asset)
+                    || *equivalent
+                        .entry((Arc::as_ptr(&old.asset), Arc::as_ptr(&character.asset)))
+                        .or_insert_with(|| old.asset.model == character.asset.model)
             }) else {
                 continue;
             };
@@ -3512,24 +3525,32 @@ impl CharacterAnimator {
         asset: &Arc<LoadedPropAsset>,
         visible: &crate::engine::gltf::PropModel,
     ) -> Option<Self> {
-        type Definitions = std::collections::HashMap<usize, std::sync::Weak<AnimatorDefinition>>;
+        // Playback can outlast a decoded allocation. Hold a weak reference
+        // to the key too, so a recycled address cannot inherit that rig.
+        type Definitions = HashMap<
+            usize,
+            (
+                std::sync::Weak<LoadedPropAsset>,
+                std::sync::Weak<AnimatorDefinition>,
+            ),
+        >;
         static CACHE: std::sync::OnceLock<std::sync::Mutex<Definitions>> =
             std::sync::OnceLock::new();
         let mut cache = CACHE
             .get_or_init(|| std::sync::Mutex::new(Definitions::new()))
             .lock()
             .ok()?;
-        cache.retain(|_, entry| entry.strong_count() > 0);
+        cache.retain(|_, (source, entry)| source.strong_count() > 0 && entry.strong_count() > 0);
         let key = Arc::as_ptr(asset).addr();
         let definition =
-            if let Some(definition) = cache.get(&key).and_then(std::sync::Weak::upgrade) {
+            if let Some(definition) = cache.get(&key).and_then(|(_, entry)| entry.upgrade()) {
                 definition
             } else {
                 let definition = Arc::new(AnimatorDefinition::new(
                     &asset.model,
                     crate::engine::props::motion_aliases(&asset.model_path),
                 )?);
-                drop(cache.insert(key, Arc::downgrade(&definition)));
+                drop(cache.insert(key, (Arc::downgrade(asset), Arc::downgrade(&definition))));
                 definition
             };
         drop(cache);
